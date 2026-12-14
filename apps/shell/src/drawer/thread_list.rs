@@ -135,6 +135,10 @@ pub(crate) fn harness_icon(mark: &HarnessMark, size: f32, ground: u32, p: Palett
             .when(mark.dimmed.is_some(), |icon| icon.opacity(0.38));
     };
     art.icon(size, p.is_dark(), mark.badge(), ground)
+        .when(
+            mark.kind == Some(crowbar_protocol::lever::HarnessKind::OpenCode) && mark.dimmed.is_none(),
+            |icon| icon.opacity(0.78),
+        )
         .when(mark.dimmed.is_some(), |icon| icon.opacity(0.38))
 }
 
@@ -226,6 +230,7 @@ impl AgentSurface {
             Stand::Draft => (style::accent_ink(p), false),
             Stand::Ago(_) => (p.muted, false),
         };
+        let child_status = !thread.working && !thread.waiting && !row.reviews.is_empty() && stand_dot;
         let stands = !matches!(row.stand, Stand::Ago(_));
         let quiet = style::mix(p.muted, p.canvas, 0.25);
         let name = row.name();
@@ -261,7 +266,7 @@ impl AgentSurface {
                     .text_color(rgb(stand_color))
                     .when(stands, |stand| stand.font_weight(FontWeight::MEDIUM))
                     .when(stand_dot, |stand| stand.child(style::state_dot(stand_color)))
-                    .child(row.stand.label().to_string()),
+                    .when(!child_status, |stand| stand.child(row.stand.label().to_string())),
             );
 
         let second = if renaming {

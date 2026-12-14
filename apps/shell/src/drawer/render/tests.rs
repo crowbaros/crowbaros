@@ -1897,6 +1897,7 @@ fn review_group_progress_keeps_the_work_first_and_only_folds_success() {
     let live = ReviewGroup::new(&tasks, &[], true, None, 25);
     assert_eq!(live.purpose, "Reviewing the change");
     assert_eq!(live.progress, "3 working");
+    assert!(live.incomplete.is_none());
     assert_eq!(live.elapsed, "15s");
     assert!(live.open && !live.attention);
     assert!(!ReviewGroup::new(&tasks, &[], true, Some(false), 25).open);
@@ -1931,6 +1932,10 @@ fn review_group_progress_keeps_the_work_first_and_only_folds_success() {
         tasks[1].state = state;
         let problem = ReviewGroup::new(&tasks, &[], true, Some(false), 70);
         assert!(problem.open && problem.attention, "{}", problem.progress);
+        assert_eq!(
+            problem.incomplete.as_deref(),
+            Some("Partial results from 2 of 3 reviews.")
+        );
     }
     tasks[1].state = TaskState::Done;
     tasks[1].child = None;

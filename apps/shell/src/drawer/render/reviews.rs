@@ -86,6 +86,7 @@ pub(super) struct ReviewGroup {
     pub(super) progress: String,
     pub(super) elapsed: String,
     pub(super) attention: bool,
+    pub(super) incomplete: Option<String>,
     pub(super) open: bool,
     accents: Vec<(std::ops::Range<usize>, Activity)>,
 }
@@ -156,7 +157,22 @@ impl ReviewGroup {
             progress.push_str(" · ");
             progress.push_str(activity.label());
         }
+        let incomplete = (tasks.len() > 1
+            && first.kind.is_review()
+            && !tasks.iter().any(|t| t.state.is_active())
+            && tasks
+                .iter()
+                .any(|t| matches!(t.state, TaskState::Failed | TaskState::Refused | TaskState::Interrupted)))
+        .then(|| {
+            let done = tasks.iter().filter(|t| t.state == TaskState::Done).count();
+            if done == 0 {
+                "No reviews completed.".to_owned()
+            } else {
+                format!("Partial results from {done} of {} reviews.", tasks.len())
+            }
+        });
         Self {
+            incomplete,
             purpose,
             progress,
             elapsed,
@@ -466,11 +482,11 @@ impl AgentSurface {
         let control = controls::control_id(&action);
         let title = format!("{} · {} · {}", summary.purpose, summary.progress, summary.elapsed);
         let mut marks = div().flex_none().flex().items_center().gap(px(4.));
-        for (i, task) in tasks.iter().enumerate().filter(|_| !summary.open) {
-            if !tasks[..i].iter().any(|t| t.instance == task.instance) {
+        if !summary.open {
+            for task in tasks.iter().take(crowbar_protocol::lever::MAX_ACTIVE_REVIEWS) {
                 marks = marks.child(thread_list::harness_icon(
                     &harness(task, state),
-                    16.,
+                    14.,
                     style::block_fill(p),
                     p,
                 ));
@@ -548,7 +564,30 @@ impl AgentSurface {
             for (index, task) in tasks.iter().enumerate() {
                 group = group
                     .child(div().mx(px(12.)).h(px(1.)).bg(rgb(style::mix(p.canvas, p.line, 0.35))))
-                    .child(self.task_row(controller, task, index + 1 == tasks.len(), p, now, cx));
+                    .child(self.task_row(
+                        controller,
+                        task,
+                        index + 1 == tasks.len() && summary.incomplete.is_none(),
+                        p,
+                        now,
+                        cx,
+                    ));
+            }
+            if let Some(note) = summary.incomplete {
+                group = group.child(
+                    div()
+                        .px(px(12.))
+                        .py(px(9.))
+                        .border_t_1()
+                        .border_color(rgb(style::mix(p.canvas, p.line, 0.35)))
+                        .flex()
+                        .items_center()
+                        .gap(px(8.))
+                        .text_size(px(style::SMALL))
+                        .font_weight(FontWeight::MEDIUM)
+                        .child(icon("alert", p.warning(), 14.))
+                        .child(note),
+                );
             }
         }
         group
@@ -633,7 +672,7 @@ impl AgentSurface {
                     .id(SharedString::from(format!("review-harness:{}", task.id)))
                     .flex_none()
                     .pt(px(1.))
-                    .child(thread_list::harness_icon(&mark, 16., p.canvas, p))
+                    .child(thread_list::harness_icon(&mark, 15., p.canvas, p))
                     .tooltip(move |_, cx| cx.new(|_| style::Tip::new(details.clone(), p)).into()),
             )
             .child(

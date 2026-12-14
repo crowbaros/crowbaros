@@ -637,7 +637,7 @@ impl Render for AgentSurface {
                     .child(
                         div()
                             .id("agent-thread")
-                            .when(!inline_question, |d| d.flex_1())
+                            .when(!inline_question, gpui::Styled::flex_1)
                             .min_h_0()
                             .overflow_y_scroll()
                             .track_scroll(&self.scroll.active.handle)
