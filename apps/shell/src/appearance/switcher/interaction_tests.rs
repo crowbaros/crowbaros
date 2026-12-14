@@ -959,6 +959,39 @@ fn a_ready_preview_never_puts_keep_under_the_pointer_that_was_over_cancel(cx: &m
 }
 
 #[gpui::test]
+fn trials_keep_navigation_visible_and_only_offer_enter_on_the_previewed_tile(cx: &mut TestAppContext) {
+    use gpui::{Role, px, size};
+    let mut ui = Switcher::open(false, cx);
+    ui.window.simulate_resize(size(px(1440.), px(900.)));
+    ui.window.run_until_parked();
+    ui.keys("right");
+    ui.observe(1);
+    let hints = |ui: &mut Switcher, expected: &str| {
+        let report = crowbar_ui::assert_window_tree(&mut ui.window);
+        let status = report
+            .controls
+            .iter()
+            .find(|item| item.role == Role::Status && item.name.contains("reopen"))
+            .unwrap();
+        assert!(status.name.contains(expected), "{}", status.name);
+        let cancel = report.find(Role::Button, "Cancel").unwrap();
+        assert!(status.bounds.unwrap().x1 <= cancel.bounds.unwrap().x0);
+    };
+    hints(&mut ui, "↓ Wallpapers   Enter Keep   Esc Cancel");
+    ui.keys("down");
+    hints(&mut ui, "↑ Themes   Enter Keep   Esc Cancel");
+    ui.keys("ctrl-f");
+    assert!(
+        crowbar_ui::assert_window_tree(&mut ui.window)
+            .controls
+            .iter()
+            .all(|c| c.role != Role::Status || !c.name.contains("Enter Keep"))
+    );
+    ui.keys("escape");
+    assert!(ui.calls("apply_theme").is_empty());
+}
+
+#[gpui::test]
 fn an_empty_theme_search_offers_recovery_in_place_of_cursor_directions(cx: &mut TestAppContext) {
     let mut ui = Switcher::open(false, cx);
     ui.window.simulate_resize(gpui::size(gpui::px(1024.), gpui::px(768.)));
@@ -973,7 +1006,7 @@ fn an_empty_theme_search_offers_recovery_in_place_of_cursor_directions(cx: &mut 
     ui.window.run_until_parked();
     let tree = crowbar_ui::assert_window_tree(&mut ui.window);
     assert!(tree.find(gpui::Role::Status, "No matching themes").is_some());
-    assert!(tree.find(gpui::Role::Status, "Ctrl L  Show all themes").is_some());
+    assert!(tree.find(gpui::Role::Status, "Ctrl+L  Show all themes").is_some());
     assert!(tree.find(gpui::Role::Tab, "Wallpapers").unwrap().disabled);
     let clear = tree.find(gpui::Role::Button, "Clear search").unwrap().bounds.unwrap();
     assert!(clear.y0 < position.y1 && clear.x1 <= position.x1);
@@ -2256,6 +2289,9 @@ fn the_switcher_leaves_the_desktop_visible_and_only_offers_relevant_actions(cx: 
         .unwrap();
     let scale = f64::from(ui.window.update(|w, _| w.scale_factor()));
     assert!(panel.y0 > 540. * scale, "{panel:?}");
+    assert!(panel.y1 <= 888. * scale, "{panel:?}");
+    let strip = report.find(Role::RadioGroup, "Themes").unwrap().bounds.unwrap();
+    assert!((strip.x0 - panel.x0) < 24. * scale, "{strip:?} {panel:?}");
     for hidden in ["Keep", "Create theme…", "Favorite", "Next theme", "Next wallpaper"] {
         assert!(report.find(Role::Button, hidden).is_none(), "{hidden}");
     }

@@ -567,7 +567,7 @@ impl AppearancePage {
                     .child(
                         search_field(&self.gallery.search, clear, p, window, cx)
                             .when(show_key, |field| {
-                                field.child(crowbar_ui::compact::keycap("Ctrl F", p).mr_1())
+                                field.child(crowbar_ui::compact::keycap("Ctrl+F", p).mr_1())
                             })
                             .ml_2()
                             .w(px(204.)),

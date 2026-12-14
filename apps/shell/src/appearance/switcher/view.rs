@@ -407,11 +407,16 @@ impl ThemeSwitcher {
             ("theme-list", "Themes", Control::PreviousTheme, Control::NextTheme)
         };
         let arrows = layout.results > layout.limit && layout.width >= 326.;
+        if !arrows {
+            content = content.justify_start();
+        }
         let mut strip = row()
             .id(id)
             .role(Role::RadioGroup)
             .aria_label(title)
-            .justify_center()
+            .when(!arrows && layout.results == layout.limit, |strip| {
+                strip.w_full().justify_between()
+            })
             .on_scroll(cx.listener(Self::scroll_strip));
         if arrows {
             content = content.child(self.arrow(previous, w, cx));
@@ -433,7 +438,7 @@ impl ThemeSwitcher {
         self.displayed(cx).map(|live| live.choice.index).or(self.browser.active)
     }
 
-    fn status(&self, cx: &App) -> Stateful<Div> {
+    fn status(&self, layout: &Layout, w: &Window, cx: &App) -> Stateful<Div> {
         let p = self.model.read(cx).palette().ui;
         let line = || {
             div()
@@ -457,8 +462,8 @@ impl ThemeSwitcher {
         }
         if self.browser.index().is_none() && !self.browser.themes.is_empty() {
             return line()
-                .aria_label("Ctrl L  Show all themes")
-                .child(shortcut("Ctrl L", "Show all themes", p));
+                .aria_label("Ctrl+L  Show all themes")
+                .child(shortcut("Ctrl+L", "Show all themes", p));
         }
         if let Some(index) = self.browser.index()
             && self.desktop_index(cx) != Some(index)
@@ -471,8 +476,34 @@ impl ThemeSwitcher {
         if self.model.read(cx).preferences.studio {
             return message("Studio Mode keeps the desktop neutral.".into());
         }
-        if self.live.is_some() {
-            return message("Some apps may need reopening after you choose Keep.".into());
+        if let Some(live) = self.displayed(cx) {
+            let note = "Some apps may need reopening.";
+            if self.busy || self.menu_open || !self.cursor_focused(w) || layout.width < 798. {
+                return message(note.into());
+            }
+            let mut keys = Vec::new();
+            if !self.backgrounds().is_empty() && layout.width >= 904. {
+                keys.push(if layout.wallpapers {
+                    ("↑", "Themes")
+                } else {
+                    ("↓", "Wallpapers")
+                });
+            }
+            if self.browser.cursor.as_ref().is_some_and(|choice| live.matches(choice)) {
+                keys.push(("Enter", "Keep"));
+            }
+            keys.push(("Esc", "Cancel"));
+            let hints = keys
+                .iter()
+                .map(|(key, action)| format!("{key} {action}"))
+                .collect::<Vec<_>>()
+                .join("   ");
+            return line().aria_label(format!("{hints}   {note}")).child(
+                row()
+                    .gap_4()
+                    .children(keys.into_iter().map(|(key, action)| shortcut(key, action, p)))
+                    .child(label(note)),
+            );
         }
         if self.browser.wallpapers && !self.backgrounds().is_empty() {
             return line().aria_label("← →  Try wallpapers     ↑  Themes").child(
@@ -541,6 +572,7 @@ impl ThemeSwitcher {
             search_field(&self.input, clear, p.ui, w, cx)
         };
         let search = row()
+            .min_h(px(34.))
             .child(field.w(px(if layout.width < 700. { 144. } else { 216. })))
             .child(
                 self.action(Control::More, "•••", true, w, cx)
@@ -585,7 +617,7 @@ impl ThemeSwitcher {
                 .as_ref()
                 .map_or_else(|| "Browsing themes".into(), |name| format!("Saved · {name}"))
         };
-        let status = self.status(cx);
+        let status = self.status(layout, w, cx);
         let mut heading = row()
             .flex_wrap()
             .child(label(title).font_weight(FontWeight::SEMIBOLD).text_size(px(14.)));
@@ -704,7 +736,7 @@ impl Render for ThemeSwitcher {
             .text_color(rgb(p.text))
             .flex()
             .items_end()
-            .pb(px(4.))
+            .pb(px(14.))
             .justify_center()
             .key_context("ThemeSwitcher")
             .on_action(cx.listener(|s, _: &Close, w, cx| s.escape(w, cx)))

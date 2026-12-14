@@ -16,17 +16,17 @@ pub(super) fn items(browser: &Browser) -> Vec<Item> {
         Item {
             control: Control::Filter(Filter::All),
             title: "All themes",
-            shortcut: "Ctrl 1",
+            shortcut: "Ctrl+1",
         },
         Item {
             control: Control::Filter(Filter::Favorites),
             title: "Favorites",
-            shortcut: "Ctrl 2",
+            shortcut: "Ctrl+2",
         },
         Item {
             control: Control::Filter(Filter::Recent),
             title: "Recent",
-            shortcut: "Ctrl 3",
+            shortcut: "Ctrl+3",
         },
     ];
     if let Some(marked) = favorite {
@@ -37,7 +37,7 @@ pub(super) fn items(browser: &Browser) -> Vec<Item> {
             } else {
                 "Add to favorites"
             },
-            shortcut: "Ctrl D",
+            shortcut: "Ctrl+D",
         });
     }
     items.push(Item {
