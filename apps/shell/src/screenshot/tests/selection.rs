@@ -439,3 +439,52 @@ fn the_dimensions_leave_a_short_drag_visible_in_both_directions(cx: &mut TestApp
         picking(&mut win, Mode::Region, true);
     }
 }
+
+#[gpui::test]
+fn a_double_click_on_hide_shortcuts_does_not_place_a_mark_open_text_or_sample(cx: &mut TestAppContext) {
+    let model = test_model(LauncherClient::default(), cx);
+    let mut win = show(&model, cx);
+    resize(&mut win, 1280., 800.);
+    win.simulate_keystrokes("e ctrl-a");
+    for (key, tool) in [
+        ("c", Tool::Number),
+        ("t", Tool::Text),
+        ("i", Tool::Sample),
+        ("f", Tool::Pen),
+        ("h", Tool::Highlighter),
+    ] {
+        win.simulate_keystrokes(key);
+        win.simulate_keystrokes("shift-/");
+        win.run_until_parked();
+        let position = inside(&mut win, "Hide shortcuts").center();
+        click(&mut win, "Hide shortcuts");
+        win.simulate_event(gpui::MouseDownEvent {
+            position,
+            button: MouseButton::Left,
+            modifiers: Default::default(),
+            click_count: 2,
+            first_mouse: false,
+        });
+        win.simulate_event(gpui::MouseUpEvent {
+            position,
+            button: MouseButton::Left,
+            modifiers: Default::default(),
+            click_count: 2,
+        });
+        win.run_until_parked();
+        win.update(|w, cx| {
+            let view = w.root::<Overlay>().unwrap().unwrap();
+            let Screen::Edit(e) = &view.read(cx).screen else {
+                panic!("not editing")
+            };
+            let viewport = e.viewport(super::super::input::window_size(w));
+            assert!(viewport.contains(super::Pt::from_xy(position.x.into(), position.y.into())));
+            assert!(
+                e.picture().layers.is_empty() && e.label.is_none() && !e.dragging(),
+                "{tool:?}"
+            );
+            assert_eq!(e.color, super::super::editor::COLORS[0]);
+            assert_eq!(e.tool, tool);
+        });
+    }
+}
