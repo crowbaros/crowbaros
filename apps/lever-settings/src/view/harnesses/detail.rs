@@ -118,10 +118,10 @@ pub(super) fn render_instance_detail(
             let sign_focused = sign_focus.is_focused(window);
             d.child(subtle_button(
                 sign_id,
-                if inst.state == crowbar_protocol::lever::InstanceState::SignedIn {
-                    "Sign in again"
-                } else {
-                    "Sign in"
+                match inst.state {
+                    InstanceState::SignedIn => "Sign in again",
+                    InstanceState::Locked => "Account sign-in",
+                    _ => "Sign in",
                 },
                 inst.state == crowbar_protocol::lever::InstanceState::NotSignedIn,
                 false,
@@ -210,11 +210,29 @@ pub(super) fn render_instance_detail(
             d.child(super::install::failure(view, f, palette, window, cx))
         })
         .when_some(note, |d, text| {
+            let locked = installing.is_none() && inst.state == InstanceState::Locked;
             d.child(
-                crate::view::widgets::message("instance-details", text.to_string(), palette.muted)
+                div()
                     .flex_none()
                     .mx(px(16.))
-                    .mt(px(8.)),
+                    .mt(px(8.))
+                    .flex()
+                    .items_center()
+                    .gap(px(8.))
+                    .when(locked, |d| {
+                        d.rounded(px(crowbar_ui::RADIUS_CONTROL))
+                            .p(px(8.))
+                            .bg(rgb(palette.warning).opacity(0.08))
+                            .child(Icon::Warning.draw(16., palette.warning))
+                    })
+                    .child(
+                        crate::view::widgets::message(
+                            "instance-details",
+                            text.to_string(),
+                            if locked { palette.text } else { palette.muted },
+                        )
+                        .flex_1(),
+                    ),
             )
         })
         .child(tabs)

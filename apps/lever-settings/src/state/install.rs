@@ -24,6 +24,22 @@ pub(crate) struct InstallFailure {
     pub(crate) detail: String,
 }
 
+fn install_detail(message: &str) -> String {
+    if let Some((url, code)) = message.rsplit_once(" answered with HTTP status ")
+        && url.starts_with("https://")
+        && !url.contains(char::is_whitespace)
+        && let Ok(status @ 400..=599) = code.parse::<u16>()
+    {
+        let summary = if status == 503 {
+            "Download service unavailable (HTTP status 503). Try again later.".to_string()
+        } else {
+            format!("Download failed with HTTP status {status}.")
+        };
+        return format!("{summary}\n{url}");
+    }
+    message.to_owned()
+}
+
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub(crate) enum Installation {
     #[default]
@@ -368,7 +384,7 @@ impl LeverSettingsState {
             self.install = Installation::Failed(InstallFailure {
                 instance: run.expected.id,
                 name,
-                detail: err.message().to_owned(),
+                detail: install_detail(err.message()),
             });
             // Re-check after failure because rollback may have removed the binary.
             return self.connected;

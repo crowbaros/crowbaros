@@ -43,6 +43,10 @@ fn setup_actions_are_available_at_the_minimum_size(cx: &mut TestAppContext) {
 fn offline_settings_announce_unavailable_actions_and_keep_navigation(cx: &mut TestAppContext) {
     let (view, window) = open("stopped", cx);
     let tree = assert_window_tree(window);
+    assert!(tree.controls.iter().any(|c| c.role == Role::Status
+        && c.name.contains("Monitor")
+        && c.name.contains("Services & Storage")
+        && c.name.contains("crowbar-lever")));
     let add = tree.find(Role::Button, "Add harness").unwrap();
     assert!(add.disabled);
     let scale = window.update(|window, _| window.scale_factor());
@@ -183,6 +187,8 @@ fn retrying_a_failed_install_asks_again_and_keeps_the_download_reason_with_the_i
         .iter()
         .find(|c| c.role == Role::Status && c.name.contains("HTTP status 503"))
         .unwrap();
+    let (summary, source) = reason.name.split_once('\n').unwrap();
+    assert!(summary.contains("HTTP status 503") && source.starts_with("https://downloads.claude.ai/"));
     assert!(reason.bounds.unwrap().y1 <= tree.find(Role::Tab, "Setup").unwrap().bounds.unwrap().y0);
     let other = tree
         .controls
@@ -217,6 +223,12 @@ fn the_locked_keyring_keeps_variable_names_and_disables_removal(cx: &mut TestApp
         .find(Role::Button, "Remove sensitive variable OPENAI_API_KEY")
         .unwrap();
     assert!(remove.disabled && !remove.hidden);
+    assert!(
+        tree.controls
+            .iter()
+            .any(|c| c.role == Role::Status && c.name.contains("Unlock the desktop"))
+    );
+    assert!(tree.find(Role::Button, "Account sign-in").is_some());
     assert!(tree.find(Role::Button, "Replace").is_none());
     assert!(tree.find(Role::PasswordInput, "New secret value").is_none());
 }
