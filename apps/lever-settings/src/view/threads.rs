@@ -96,6 +96,20 @@ fn last_pick_note(state: &LeverSettingsState) -> Option<String> {
     })
 }
 
+fn compact(window: &Window) -> bool {
+    window.viewport_size().height < px(760.)
+}
+
+fn thread_row(
+    title: &'static str,
+    description: Option<&str>,
+    control: impl IntoElement,
+    palette: UiPalette,
+    window: &Window,
+) -> gpui::Div {
+    settings_row(title, description, control, palette).when(compact(window), |d| d.py(px(4.)).line_height(px(17.)))
+}
+
 fn manage_limits(
     view: &LeverSettingsView,
     state: &LeverSettingsState,
@@ -109,7 +123,7 @@ fn manage_limits(
         1 => "One folder has a limit. It also applies to subfolders.".into(),
         n => format!("{n} folders have limits. All matching limits apply."),
     };
-    settings_row(
+    thread_row(
         "Project limits",
         Some(&summary),
         subtle_button(
@@ -126,6 +140,7 @@ fn manage_limits(
             }),
         ),
         palette,
+        window,
     )
 }
 
@@ -394,7 +409,7 @@ fn delegation_group(
     } else {
         None
     };
-    let group = settings_group(palette).child(settings_row(
+    let group = settings_group(palette).child(thread_row(
         "When to delegate",
         Some(detail),
         dropdown_wrap(
@@ -416,6 +431,7 @@ fn delegation_group(
             cx,
         ),
         palette,
+        window,
     ));
     div()
         .flex()
@@ -530,7 +546,7 @@ pub(crate) fn render_threads(
     } else {
         None
     };
-    let mut group = settings_group(palette).child(settings_row(
+    let mut group = settings_group(palette).child(thread_row(
         "Harness",
         Some(harness_hint),
         dropdown_wrap(
@@ -552,6 +568,7 @@ pub(crate) fn render_threads(
             cx,
         ),
         palette,
+        window,
     ));
 
     let model_enabled = enabled && chosen_instance.is_some();
@@ -599,7 +616,7 @@ pub(crate) fn render_threads(
     } else {
         None
     };
-    group = group.child(settings_row(
+    group = group.child(thread_row(
         "Model",
         Some(if chosen_instance.is_none() {
             "Pick a harness above to pin a starting Model."
@@ -625,6 +642,7 @@ pub(crate) fn render_threads(
             cx,
         ),
         palette,
+        window,
     ));
 
     let effort_enabled = enabled && chosen_instance.is_some() && chosen_model.is_some() && !efforts.is_empty();
@@ -668,7 +686,7 @@ pub(crate) fn render_threads(
     } else {
         None
     };
-    group = group.child(settings_row(
+    group = group.child(thread_row(
         "Effort",
         Some(if chosen_model.is_none() {
             "Pick a Model above to pin an effort level."
@@ -696,6 +714,7 @@ pub(crate) fn render_threads(
             cx,
         ),
         palette,
+        window,
     ));
 
     let mut options = Vec::new();
@@ -748,7 +767,7 @@ pub(crate) fn render_threads(
     } else {
         None
     };
-    group = group.child(settings_row(
+    group = group.child(thread_row(
         "Mode",
         Some(&description),
         dropdown_wrap(
@@ -770,6 +789,7 @@ pub(crate) fn render_threads(
             cx,
         ),
         palette,
+        window,
     ));
 
     let titles = state.effective_titles();
@@ -847,7 +867,7 @@ pub(crate) fn render_threads(
     } else {
         None
     };
-    let mut titles_group = settings_group(palette).child(settings_row(
+    let mut titles_group = settings_group(palette).child(thread_row(
         "Harness",
         Some("Chooses who writes the title."),
         dropdown_wrap(
@@ -869,6 +889,7 @@ pub(crate) fn render_threads(
             cx,
         ),
         palette,
+        window,
     ));
 
     let title_model_enabled = enabled && title_instance_id.is_some();
@@ -911,7 +932,7 @@ pub(crate) fn render_threads(
     } else {
         None
     };
-    titles_group = titles_group.child(settings_row(
+    titles_group = titles_group.child(thread_row(
         "Model",
         Some(if title_instance_id.is_none() {
             "Pick a harness above to choose the Model that writes titles."
@@ -937,9 +958,11 @@ pub(crate) fn render_threads(
             cx,
         ),
         palette,
+        window,
     ));
 
     page(state, palette)
+        .when(compact(window), |d| d.gap(px(10.)))
         .child(page_title("Threads", palette))
         .child(
             div()

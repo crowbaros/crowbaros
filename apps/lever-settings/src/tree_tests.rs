@@ -1055,6 +1055,24 @@ fn saving_or_discarding_setup_returns_focus_to_the_current_tab(cx: &mut TestAppC
 }
 
 #[gpui::test]
+fn thread_defaults_fit_the_minimum_window_without_cutting_the_title_choices(cx: &mut TestAppContext) {
+    for scene in ["threads", "threads-titles"] {
+        let (_, window) = open(scene, cx);
+        let scale = f64::from(window.update(|w, _| w.scale_factor()));
+        let tree = assert_window_tree(window);
+        for name in ["Harness that writes thread titles", "Model that writes thread titles"] {
+            let control = tree.find(Role::ComboBox, name).unwrap();
+            let b = control.bounds.unwrap();
+            assert!(
+                !control.hidden && b.height() >= 31. * scale && b.y1 <= 636. * scale,
+                "{scene} {name} {b:?}"
+            );
+        }
+        window.update(|w, _| w.remove_window());
+    }
+}
+
+#[gpui::test]
 fn opening_a_picker_at_the_bottom_reveals_its_choices(cx: &mut TestAppContext) {
     cx.update(crate::bind_settings_keys);
     let (_, window) = open("threads-titles", cx);
