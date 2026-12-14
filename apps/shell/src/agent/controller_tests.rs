@@ -8799,6 +8799,48 @@ fn review_evidence_stays_with_its_assignment_and_a_recheck_begins_as_an_editable
 }
 
 #[test]
+fn review_evidence_keeps_the_final_task_outcome_when_the_report_and_the_parent_update_cross() {
+    use super::wire::parse_agent_event;
+    use crowbar_protocol::lever::TaskState;
+    use serde_json::json;
+    for report_first in [true, false] {
+        let mut ctrl = connected_controller();
+        ctrl.handle_intent(AgentIntent::DrawerOpened);
+        act(&mut ctrl, ThreadAction::Open("child".into()));
+        ctrl.handle_event(completed_assignment("child"));
+        let task = |child: &str, state: &str| {
+            json!({"id":"retry","group":"retry-group","turn":2,
+            "position":0,"instance":"cd","model":"example","started":1,"child":{"thread":child,"turn":1},"state":state})
+        };
+        ctrl.handle_event(parse_agent_event(&json!({"reply":"review-parent","thread":"child",
+            "parent":{"thread":"parent","turns":[{"turn":2,"state":"done","message":"Review","tasks":[task("child","working")]}]}
+        })).unwrap());
+        let mut report = finding("child", "retry");
+        let AgentEvent::ReviewEvidence {
+            evidence: Some(record), ..
+        } = &mut report
+        else {
+            panic!()
+        };
+        record.outcome = TaskState::Working;
+        let done = |child: &str| {
+            parse_agent_event(&json!({"event":"task","thread":"parent","task":task(child,"done")})).unwrap()
+        };
+        let outcome = |c: &AgentController| c.render_snapshot().review_evidence.unwrap().outcome.clone();
+        if report_first {
+            ctrl.handle_event(report.clone());
+            ctrl.handle_event(done("other"));
+            assert_eq!(outcome(&ctrl), TaskState::Working);
+        }
+        ctrl.handle_event(done("child"));
+        if !report_first {
+            ctrl.handle_event(report);
+        }
+        assert_eq!(outcome(&ctrl), TaskState::Done);
+    }
+}
+
+#[test]
 fn review_evidence_quotes_only_the_assigned_answer_in_an_editable_recheck() {
     let mut ctrl = connected_controller();
     ctrl.handle_intent(AgentIntent::DrawerOpened);

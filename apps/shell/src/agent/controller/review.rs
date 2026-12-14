@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MIT
 use super::{AgentEffect, AgentState};
 use crate::agent::types::{AgentCommand, AgentEvent, ResumedThread};
-use crowbar_protocol::lever::ReviewEvidence;
+use crowbar_protocol::lever::{ReviewEvidence, TaskSummary};
 use std::sync::Arc;
 
 pub(super) fn recheck_message(state: &AgentState, turn: u64) -> String {
@@ -96,6 +96,18 @@ impl Review {
     }
 
     pub(super) fn update(&mut self, state: &AgentState, event: &AgentEvent, effects: &mut Vec<AgentEffect>) -> bool {
+        let changed = self.apply_event(state, event, effects);
+        if changed
+            && let Some(evidence) = self.evidence.as_mut().filter(|e| e.outcome.is_active())
+            && let Some(task) = assigned_task(self.parent.as_deref(), state, evidence)
+            && !task.state.is_active()
+        {
+            Arc::make_mut(evidence).outcome = task.state.clone();
+        }
+        changed
+    }
+
+    fn apply_event(&mut self, state: &AgentState, event: &AgentEvent, effects: &mut Vec<AgentEffect>) -> bool {
         match event {
             AgentEvent::Connected {
                 resumed: Some(record), ..
@@ -140,4 +152,26 @@ impl Review {
         }
         false
     }
+}
+
+fn assigned_task<'a>(
+    parent: Option<&'a AgentState>,
+    state: &AgentState,
+    evidence: &ReviewEvidence,
+) -> Option<&'a TaskSummary> {
+    let link = state.task_parent().filter(|link| link.task == evidence.task)?;
+    let parent = parent.filter(|p| p.thread() == Some(&link.thread))?;
+    let tasks = parent
+        .turns()
+        .iter()
+        .find(|t| t.turn == link.turn)
+        .map_or_else(|| parent.earlier_tasks(), |t| t.tasks.as_slice());
+    tasks.iter().find(|t| {
+        t.id == link.task
+            && t.group == link.group
+            && t.turn == link.turn
+            && t.child
+                .as_ref()
+                .is_some_and(|c| c.turn == evidence.assigned.turn && state.thread() == Some(&c.thread))
+    })
 }
