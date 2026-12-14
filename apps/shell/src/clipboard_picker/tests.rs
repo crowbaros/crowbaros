@@ -181,3 +181,69 @@ fn composing_text_cannot_move_or_copy_a_choice(cx: &mut TestAppContext) {
     assert!(copied(cx).is_none());
     assert!(panel.model.read_with(cx, |m, _| m.popover::<Picker>().is_some()));
 }
+
+#[gpui::test]
+fn a_lost_selection_requires_a_new_choice(cx: &mut TestAppContext) {
+    let (mut panel, peer) = history(
+        cx,
+        vec![
+            (READ, HISTORY),
+            (READ, &[r#"{"reply":"clipboard_history","items":["replacement"]}"#]),
+        ],
+    );
+    panel.win.simulate_keystrokes("down");
+    cx.update(|cx| {
+        crate::handle_events(&panel.model, vec![Event::ClipboardChanged], cx);
+    });
+    panel.win.run_until_parked();
+    peer.join().unwrap();
+    panel.win.simulate_keystrokes("enter");
+    assert!(copied(cx).is_none());
+    panel.win.simulate_keystrokes("down enter");
+    assert_eq!(copied(cx).as_deref(), Some("replacement"));
+}
+
+#[gpui::test]
+fn a_modified_space_on_clear_does_not_send_a_request(cx: &mut TestAppContext) {
+    let (mut panel, peer) = history(cx, vec![(READ, HISTORY)]);
+    peer.join().unwrap();
+    panel.win.simulate_keystrokes("tab shift-space");
+    panel.win.run_until_parked();
+    assert!(panel.handle.read_with(cx, |v, _| v.history.can_copy()).unwrap());
+}
+
+#[gpui::test]
+fn clicking_a_previous_page_during_navigation_cannot_copy_its_text(cx: &mut TestAppContext) {
+    use gpui::{MouseButton, MouseDownEvent, MouseUpEvent, PlatformInput};
+    let mut panel = characters(cx);
+    let position = point(px(414.), px(190.));
+    panel.win.simulate_mouse_move(position, None, Default::default());
+    panel.win.update(|w, cx| {
+        let view = w.root::<Picker>().unwrap().unwrap();
+        for _ in 0..7 {
+            view.update(cx, |v, cx| v.step(1, w, cx));
+        }
+        w.dispatch_event(
+            PlatformInput::MouseDown(MouseDownEvent {
+                position,
+                button: MouseButton::Left,
+                modifiers: Default::default(),
+                click_count: 1,
+                first_mouse: false,
+            }),
+            cx,
+        );
+        w.dispatch_event(
+            PlatformInput::MouseUp(MouseUpEvent {
+                position,
+                button: MouseButton::Left,
+                modifiers: Default::default(),
+                click_count: 1,
+            }),
+            cx,
+        );
+    });
+    assert!(copied(cx).is_none());
+    panel.win.simulate_keystrokes("enter");
+    assert_eq!(copied(cx).as_deref(), Some("’"));
+}
