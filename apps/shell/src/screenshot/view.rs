@@ -53,14 +53,13 @@ fn panel(p: Palette) -> Div {
     card(p).on_any_mouse_down(|_, _, cx| cx.stop_propagation())
 }
 
-fn button(id: impl Into<ElementId>, label: impl Into<SharedString>, p: Palette, selected: bool) -> Stateful<Div> {
+fn button(id: impl Into<ElementId>, label: impl Into<SharedString>, p: Palette, primary: bool) -> Stateful<Div> {
     let label = label.into();
     div()
         .id(id)
         .debug_selector(|| label.to_string())
         .role(Role::Button)
         .aria_label(label)
-        .aria_selected(selected)
         .h(px(32.))
         .px(px(9.))
         .flex_none()
@@ -71,8 +70,8 @@ fn button(id: impl Into<ElementId>, label: impl Into<SharedString>, p: Palette, 
         .rounded(px(6.))
         .font_weight(FontWeight::SEMIBOLD)
         .cursor_pointer()
-        .when(selected, |d| d.bg(rgb(p.accent)).text_color(rgb(p.on_accent)))
-        .when(!selected, |d| d.hover(move |d| d.bg(rgb(p.surface_elevated))))
+        .when(primary, |d| d.bg(rgb(p.accent)).text_color(rgb(p.on_accent)))
+        .when(!primary, |d| d.hover(move |d| d.bg(rgb(p.surface_elevated))))
 }
 
 impl Render for Overlay {

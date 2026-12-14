@@ -6,7 +6,7 @@ use tiny_skia::Point as Pt;
 use super::{
     Output, Overlay, SHORTCUT_HEIGHT, Screen, Sheet, coords,
     document::{Mark, Shape},
-    editor::{Label, Tool, color_for_key, times},
+    editor::{Label, Tool, color_for_key},
     lettering,
     menu::{Choice, EditMenu, navigate},
     picker::Mode,
@@ -137,18 +137,22 @@ impl Overlay {
         }
     }
 
+    pub(super) fn set_sheet(&mut self, sheet: Option<Sheet>) {
+        self.repeat_key = None;
+        self.sheet = sheet;
+    }
+
     pub(super) fn shortcuts(&mut self, cx: &mut Context<Self>) {
         let available = match &self.screen {
             Screen::Pick(picker, _) => !picker.dragging(),
             Screen::Edit(editor) => editor.label.is_none() && !editor.dragging(),
         };
         if !self.busy && available {
-            self.repeat_key = None;
-            self.sheet = if matches!(self.sheet, Some(Sheet::Shortcuts(_))) {
+            self.set_sheet(if matches!(self.sheet, Some(Sheet::Shortcuts(_))) {
                 None
             } else {
                 Some(Sheet::Shortcuts(ScrollHandle::new()))
-            };
+            });
             cx.notify();
         }
     }
@@ -157,14 +161,14 @@ impl Overlay {
         if matches!(self.sheet, Some(Sheet::Modes(_)))
             && let Screen::Pick(picker, _) = &mut self.screen
         {
-            self.sheet = None;
             picker.set_mode(mode);
+            self.set_sheet(None);
             cx.notify();
         }
     }
 
     pub(super) fn close_sheet(&mut self, w: &mut Window, cx: &mut Context<Self>) {
-        self.sheet = None;
+        self.set_sheet(None);
         if let Screen::Edit(editor) = &self.screen
             && let Some(label) = &editor.label
         {
@@ -185,11 +189,11 @@ impl Overlay {
         {
             return;
         }
-        self.sheet = Some(Sheet::Edit {
+        self.set_sheet(Some(Sheet::Edit {
             menu,
             cursor: menu.start(editor),
             hover: None,
-        });
+        }));
         w.focus(&self.focus, cx);
         cx.notify();
     }
@@ -233,7 +237,7 @@ impl Overlay {
             *hover = None;
             *cursor = Some(choice);
         } else {
-            self.sheet = None;
+            self.set_sheet(None);
         }
         match choice {
             Choice::Tool(tool) => self.action(Action::Choose(tool), w, cx),
@@ -295,9 +299,7 @@ impl Overlay {
         if self.busy {
             return;
         }
-        if self.sheet.is_some() {
-            self.repeat_key = None;
-        } else if event.is_held {
+        if event.is_held {
             if self.repeat_key.as_ref() != Some(&event.keystroke) {
                 return;
             }
@@ -337,7 +339,10 @@ impl Overlay {
                     return;
                 }
                 match key {
-                    "m" if !picker.dragging() => self.sheet = Some(Sheet::Modes(picker.mode)),
+                    "m" if !picker.dragging() => {
+                        let mode = picker.mode;
+                        self.set_sheet(Some(Sheet::Modes(mode)));
+                    }
                     "space" if !picker.dragging() => picker.tools_at_top = !picker.tools_at_top,
                     "tab" => picker.aspect.cycle(modifiers.shift),
                     "e" | "a" => picker.annotate = !picker.annotate,
@@ -439,7 +444,7 @@ impl Overlay {
             Action::Nudge(delta, held) => editor.nudge(window_size(w), delta, held),
             Action::Duplicate => editor.duplicate(),
             Action::Delete => editor.delete(),
-            Action::Zoom(scale) => editor.zoom_at(window_size(w), times(window_size(w), 0.5), scale),
+            Action::Zoom(scale) => editor.zoom_centered(window_size(w), scale),
             Action::Fit => editor.fit(),
         }
         if self.sheet.is_none()

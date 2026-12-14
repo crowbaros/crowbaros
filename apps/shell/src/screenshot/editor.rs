@@ -296,6 +296,10 @@ impl Editor {
         self.clamp_pan(window);
     }
 
+    pub(super) fn zoom_centered(&mut self, window: Point, factor: f32) {
+        self.zoom_at(window, EditorLayout::new(window).center(window), factor);
+    }
+
     pub(super) fn zoom_at(&mut self, window: Point, at: Point, factor: f32) {
         let before = self.viewport(window).image(at);
         self.zoom = (self.zoom * factor).clamp(0.25, 16.);

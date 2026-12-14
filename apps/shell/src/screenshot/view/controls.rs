@@ -58,7 +58,7 @@ impl Overlay {
                     && let Screen::Pick(picker, _) = &s.screen
                     && !picker.dragging()
                 {
-                    s.sheet = Some(Sheet::Modes(picker.mode));
+                    s.set_sheet(Some(Sheet::Modes(picker.mode)));
                     cx.notify();
                 }
             }));
