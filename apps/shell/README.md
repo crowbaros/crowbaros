@@ -988,10 +988,10 @@ desktop.
 
 The cards show [personal accents](../studio-settings/README.md#personal-accents)
 when you have chosen one for a design or locked one across themes.
-The line below the cards explains the selected design's accent,
-including contrast adjustments and Studio Mode. **See theme defaults**
-shows the original card colors. In Studio Mode you can compare them
-while the desktop stays neutral.
+When the selected design has a personal accent, the line below the cards
+explains the adjustment or lock and any effect of contrast or Studio Mode.
+**See theme defaults** shows the original card colors. In Studio Mode
+you can compare them while the desktop stays neutral.
 
 The shell, window frames and participating apps follow a
 [connected preview](../../base/launcher/README.md#desktop-previews).

@@ -285,8 +285,10 @@ conventions:
    event. Appearance uses the [theme store's watcher](../crowbar-theme/README.md#change-notifications)
    and shares [snapshot delivery](../crowbar-fs/src/dir_watcher/snapshot.rs)
    with the other settings. A published revision is visible even while the
-   writer still holds the lock. A duplicate or older revision leaves an
-   open draft alone. Idle windows do no polling.
+   writer still holds the lock. The catalog watcher also reports a
+   replacement store whose revision numbers start over. Studio Settings
+   verifies changed choices in the background before updating a draft.
+   Idle windows do no polling.
 
 ## Acts as root off the desktop
 

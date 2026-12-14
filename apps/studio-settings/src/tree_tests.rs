@@ -4,6 +4,21 @@
 mod accents;
 mod history;
 
+pub(crate) fn publish_accent(
+    paths: &crowbar_actions::appearance::AppearancePaths,
+    choice: &str,
+) -> crowbar_actions::appearance::Appearance {
+    use crowbar_actions::appearance::{self, AppearanceSetArgs};
+    appearance::set(
+        paths,
+        &AppearanceSetArgs {
+            accent: Some(choice.to_owned().try_into().unwrap()),
+            ..Default::default()
+        },
+    )
+    .unwrap()
+}
+
 pub(crate) fn add_harbor(paths: &crowbar_actions::appearance::AppearancePaths) -> crowbar_theme::Theme {
     let temp = tempfile::tempdir().unwrap();
     let pictures = [("harbor-east.png", 75), ("harbor-west.png", 191)].map(|(name, red)| {
