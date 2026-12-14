@@ -1,8 +1,7 @@
 // SPDX-License-Identifier: MIT
 use crate::state::LeverSettingsState;
 use crate::view::LeverSettingsView;
-use crate::view::widgets::{WidgetCtx, attach_activation, harness_icon, has_twin, status_line, switch};
-use crowbar_protocol::lever::InstanceState;
+use crate::view::widgets::{HarnessStatus, WidgetCtx, attach_activation, harness_icon, has_twin, switch};
 use crowbar_ui::{RADIUS_CONTROL, TEXT_LABEL, UiPalette};
 use gpui::{Context, FontWeight, Role, Window, div, prelude::*, px, rgb};
 
@@ -28,27 +27,7 @@ pub(super) fn render_left_rail(
         let id_select = id.clone();
         let id_toggle = id.clone();
         let next_enabled = !inst.config.enabled;
-        let label = state.instance_label(&id);
-        let notice = match state.model_notice(inst) {
-            Some(_) if state.refreshing_models.contains(&id) => Some("Refreshing…"),
-            note => note,
-        };
-        let short = if let Some(note) = notice {
-            note
-        } else if state.install.running().is_some_and(|run| run.expected.id == id) {
-            label.as_str()
-        } else {
-            match inst.state {
-                InstanceState::UnsupportedVersion => "Update needed",
-                InstanceState::SignedIn => "Signed in",
-                _ => label.as_str(),
-            }
-        };
-        let version = inst
-            .version
-            .as_ref()
-            .map_or_else(String::new, |v| format!(", version {v}"));
-        let extra = notice.map_or_else(String::new, |note| format!(", {note}"));
+        let status = HarnessStatus::new(state, inst, palette);
         let row_id = format!("harness-row-{id}");
         let row_focus = view.focus_for(&row_id, cx);
         let row_focused = row_focus.is_focused(window);
@@ -76,11 +55,8 @@ pub(super) fn render_left_rail(
         let row = div()
             .id(row_id)
             .role(Role::ListItem)
-            .aria_label(format!("{}, {id}, {label}{extra}{version}", inst.config.name))
-            .tooltip(crate::view::widgets::tip(
-                format!("{} · {id}\n{label}{extra}{version}", inst.config.name),
-                palette,
-            ))
+            .aria_label(status.accessible.clone())
+            .tooltip(crate::view::widgets::tip(status.accessible.clone(), palette))
             .aria_selected(selected)
             .w_full()
             .flex_none()
@@ -122,7 +98,7 @@ pub(super) fn render_left_rail(
                             .overflow_hidden()
                             .child(inst.config.name.clone()),
                     )
-                    .child(status_line(state, inst, short.to_owned(), palette).flex_none()),
+                    .child(status.line(true, palette)),
             )
             .child(toggle);
 

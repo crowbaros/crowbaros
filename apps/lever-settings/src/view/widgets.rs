@@ -325,37 +325,74 @@ pub(crate) fn state_tone(state: InstanceState, palette: UiPalette) -> u32 {
     }
 }
 
-/// An instance's state, with a dot where it has one, read as `label`.
-pub(crate) fn status_line(
-    state: &LeverSettingsState,
-    status: &HarnessInstanceStatus,
-    label: String,
-    palette: UiPalette,
-) -> Div {
-    let tone = if state.model_notice(status).is_some() {
-        if state.offers.contains_key(&status.config.id) {
-            palette.warning
+pub(super) struct HarnessStatus {
+    pub(super) accessible: String,
+    pub(super) models_need_attention: bool,
+    summary: String,
+    full: String,
+    tone: u32,
+}
+
+impl HarnessStatus {
+    pub(super) fn new(state: &LeverSettingsState, inst: &HarnessInstanceStatus, palette: UiPalette) -> Self {
+        let id = &inst.config.id;
+        let label = state.instance_label(id);
+        let (summary, full, tone, models_need_attention) = if let Some(notice) = state.model_notice(inst) {
+            let refreshing = state.refreshing_models.contains(id);
+            let note = if refreshing { "Refreshing…" } else { notice };
+            (
+                note.to_string(),
+                format!("{note} · {label}"),
+                if refreshing { palette.muted } else { palette.warning },
+                !refreshing,
+            )
         } else {
-            palette.muted
+            let summary = match inst.state {
+                InstanceState::UnsupportedVersion => "Update needed",
+                InstanceState::SignedIn => "Signed in",
+                _ => &label,
+            };
+            (summary.to_string(), label, state_tone(inst.state, palette), false)
+        };
+        let version = inst
+            .version
+            .as_ref()
+            .map_or_else(String::new, |v| format!(", version {v}"));
+        let accessible = format!("{}, {id}, {full}{version}", inst.config.name);
+        Self {
+            accessible,
+            models_need_attention,
+            summary,
+            full,
+            tone,
         }
-    } else {
-        state_tone(status.state, palette)
-    };
-    div()
-        .flex_1()
-        .min_w_0()
-        .flex()
-        .items_center()
-        .gap(px(6.0))
-        .child(div().flex_none().size(px(6.)).rounded_full().bg(rgb(tone)))
-        .child(
-            div()
-                .min_w_0()
-                .truncate()
-                .text_size(px(TEXT_SUPPORTING))
-                .text_color(rgb(palette.muted))
-                .child(label),
-        )
+    }
+
+    pub(super) fn line(&self, compact: bool, palette: UiPalette) -> Div {
+        let ink = if self.tone == palette.success {
+            palette.muted
+        } else {
+            self.tone
+        };
+        div()
+            .min_w_0()
+            .flex()
+            .items_center()
+            .gap(px(5.))
+            .child(div().flex_none().size(px(8.)).rounded_full().bg(rgb(self.tone)))
+            .child(
+                div()
+                    .min_w_0()
+                    .truncate()
+                    .text_size(px(TEXT_SUPPORTING))
+                    .text_color(rgb(ink))
+                    .child(if compact {
+                        self.summary.clone()
+                    } else {
+                        self.full.clone()
+                    }),
+            )
+    }
 }
 
 pub(super) const PAGE_WIDTH: f32 = 872.;

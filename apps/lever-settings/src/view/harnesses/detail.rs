@@ -4,8 +4,8 @@ use super::{ColorStripSpec, Detail, render_inline_color_strip};
 use crate::state::{LeverSettingsState, SensitiveVarState, sensitive_var_state};
 use crate::view::icons::Icon;
 use crate::view::widgets::{
-    WidgetCtx, accent_u32, attach_activation_custom_border, ghost_action, ghost_icon_action, harness_icon, has_twin,
-    settings_row, status_line, subtle_button, switch,
+    HarnessStatus, WidgetCtx, accent_u32, attach_activation_custom_border, ghost_action, ghost_icon_action,
+    harness_icon, has_twin, settings_row, subtle_button, switch,
 };
 use crate::view::{Editor, LeverSettingsView};
 use crowbar_protocol::lever::{HarnessInstanceStatus, InstanceState, SecretValue};
@@ -40,6 +40,7 @@ pub(super) fn render_instance_detail(
 
     let id_sign_in = id.clone();
 
+    let status = HarnessStatus::new(state, inst, palette);
     let title = div()
         .flex_none()
         .w_full()
@@ -58,10 +59,9 @@ pub(super) fn render_instance_detail(
         .child(
             div()
                 .id("instance-heading")
-                .tooltip(crate::view::widgets::tip(
-                    format!("{} · {id}\n{}", inst.config.name, state.instance_label(&id)),
-                    palette,
-                ))
+                .role(Role::Status)
+                .aria_label(status.accessible.clone())
+                .tooltip(crate::view::widgets::tip(status.accessible.clone(), palette))
                 .flex_1()
                 .min_w_0()
                 .flex()
@@ -78,7 +78,8 @@ pub(super) fn render_instance_detail(
                         .child(inst.config.name.clone()),
                 )
                 .child(
-                    status_line(state, inst, state.instance_label(&id), palette)
+                    status
+                        .line(false, palette)
                         .gap(px(4.))
                         .when_some(inst.version.as_ref(), |d, v| {
                             d.child(
@@ -180,6 +181,10 @@ pub(super) fn render_instance_detail(
             .cursor_pointer()
             .when(active, |d| d.bg(gpui::rgba(palette.selection_bg())))
             .when(!active, |d| d.hover(move |s| s.bg(rgb(palette.surface))))
+            .when(detail == Detail::Models && status.models_need_attention, |d| {
+                d.gap(px(6.))
+                    .child(div().flex_none().size(px(6.)).rounded_full().bg(rgb(palette.warning)))
+            })
             .child(label);
         tabs = tabs.child(crate::view::widgets::attach_activation(
             button,

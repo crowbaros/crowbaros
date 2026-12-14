@@ -738,12 +738,20 @@ fn cancelling_an_entry_cannot_carry_its_text_to_another_harness(cx: &mut TestApp
 fn sign_in_and_the_list_of_available_models_are_independent(cx: &mut TestAppContext) {
     let (view, window) = open("sensitive-set", cx);
     let work = |window: &mut VisualTestContext| {
-        assert_window_tree(window)
+        let tree = assert_window_tree(window);
+        let label = &tree
             .controls
-            .into_iter()
+            .iter()
             .find(|c| c.role == Role::ListItem && c.name.starts_with("Work,"))
             .unwrap()
-            .name
+            .name;
+        let status = tree
+            .find(Role::Status, label)
+            .expect("detail repeats the selected account status");
+        assert!(
+            !status.hidden && status.bounds.unwrap().y1 <= tree.find(Role::Tab, "Setup").unwrap().bounds.unwrap().y0
+        );
+        label.clone()
     };
     let label = work(window);
     assert!(label.contains("Signed in") && label.contains("Check Models"), "{label}");
