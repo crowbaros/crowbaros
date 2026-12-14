@@ -345,7 +345,7 @@ fn sync_with(model: &Entity<Model>, redraw: bool, cx: &mut App) {
     let display = display_size(window, cx);
     let have = model.read(cx).notify_window.map(|(_, place)| place);
     if !redraw
-        && have.is_some_and(|place| place.right == layout::right(agent))
+        && have.is_some_and(|place| (place.right - layout::right(agent)).abs() < 0.5)
         && window.is_some_and(|w| w.read(cx).is_ok_and(|v| v.layout.display == display))
     {
         return;
