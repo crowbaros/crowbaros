@@ -461,3 +461,6 @@ pub(crate) fn toggle(model: Entity<Model>, kind: Kind, cx: &mut App) {
         Err(error) => log::error!("Opening picker: {error}"),
     }
 }
+
+#[cfg(test)]
+mod tests;

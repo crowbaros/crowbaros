@@ -1,0 +1,183 @@
+// SPDX-License-Identifier: MIT
+
+use super::{Kind, Picker, toggle};
+use crate::{
+    compositor::{CompositorClient, test_support::scripted},
+    events::Event,
+    launcher_client::LauncherClient,
+    model::Model,
+    tests::test_model,
+};
+use gpui::{Entity, Role, TestAppContext, VisualTestContext, WindowHandle, point, px, size};
+use std::sync::Arc;
+
+const READ: &str = r#"{"op":"clipboard_history"}"#;
+const HISTORY: &[&str] = &[r#"{"reply":"clipboard_history","items":["first","second\nline","third"]}"#];
+
+struct Panel {
+    model: Entity<Model>,
+    handle: WindowHandle<Picker>,
+    win: VisualTestContext,
+}
+
+fn open(model: Entity<Model>, kind: Kind, cx: &mut TestAppContext) -> Panel {
+    cx.update(|cx| {
+        crate::ui::bind_keys(cx);
+        crowbar_ui::bind_text_input_keys(cx);
+        toggle(model.clone(), kind, cx);
+    });
+    cx.run_until_parked();
+    let handle = model.read_with(cx, |m, _| m.popover::<Picker>().unwrap());
+    let win = VisualTestContext::from_window(*handle, cx);
+    win.simulate_resize(size(px(800.), px(600.)));
+    win.run_until_parked();
+    Panel { model, handle, win }
+}
+
+fn characters(cx: &mut TestAppContext) -> Panel {
+    open(test_model(LauncherClient::default(), cx), Kind::Characters, cx)
+}
+
+fn history(
+    cx: &mut TestAppContext,
+    script: Vec<(&'static str, &'static [&'static str])>,
+) -> (Panel, std::thread::JoinHandle<()>) {
+    let model = test_model(LauncherClient::default(), cx);
+    let (adapter, peer) = scripted(script);
+    model.update(cx, |m, _| {
+        m.compositor = CompositorClient::from_adapter(Arc::new(adapter))
+    });
+    (open(model, Kind::History, cx), peer)
+}
+
+fn copied(cx: &mut TestAppContext) -> Option<String> {
+    cx.read_from_clipboard().and_then(|item| item.text())
+}
+
+#[gpui::test]
+fn two_wheel_steps_before_redraw_select_the_third_character(cx: &mut TestAppContext) {
+    use gpui::{PlatformInput, ScrollDelta, ScrollEvent};
+    let mut panel = characters(cx);
+    let position = point(px(415.), px(191.));
+    panel.win.simulate_mouse_move(position, None, Default::default());
+    panel.win.update(|w, cx| {
+        for _ in 0..2 {
+            w.dispatch_event(
+                PlatformInput::Scroll(ScrollEvent {
+                    position,
+                    delta: ScrollDelta::Lines(point(0., -1.)),
+                    ..Default::default()
+                }),
+                cx,
+            );
+        }
+    });
+    panel.win.simulate_keystrokes("enter");
+    assert_eq!(copied(cx).as_deref(), Some("·"));
+}
+
+#[gpui::test]
+fn page_keys_and_resize_keep_the_choice_in_view(cx: &mut TestAppContext) {
+    let mut panel = characters(cx);
+    panel.win.simulate_keystrokes("pagedown down");
+    panel.win.simulate_resize(size(px(320.), px(196.)));
+    panel.win.run_until_parked();
+    let tree = crowbar_ui::assert_window_tree(&mut panel.win);
+    let chosen = tree.find(Role::ListBoxOption, "Right single quote").unwrap();
+    assert_eq!(chosen.selected, Some(true));
+    let rect = chosen.bounds.unwrap();
+    let scale = f64::from(panel.win.update(|w, _| w.scale_factor()));
+    assert!(rect.y0 >= 0. && rect.y1 / scale <= 196.);
+    panel.win.simulate_keystrokes("pageup enter");
+    assert_eq!(copied(cx).as_deref(), Some("‘"));
+}
+
+#[gpui::test]
+fn refreshed_history_tracks_the_chosen_text_and_preserves_newlines(cx: &mut TestAppContext) {
+    let (mut panel, peer) = history(
+        cx,
+        vec![
+            (READ, HISTORY),
+            (
+                READ,
+                &[r#"{"reply":"clipboard_history","items":["new","first","second\nline","third"]}"#],
+            ),
+        ],
+    );
+    panel.win.simulate_keystrokes("down");
+    cx.update(|cx| {
+        crate::handle_events(&panel.model, vec![Event::ClipboardChanged], cx);
+    });
+    panel.win.run_until_parked();
+    peer.join().unwrap();
+    panel.win.simulate_keystrokes("enter");
+    assert_eq!(copied(cx).as_deref(), Some("second\nline"));
+}
+
+#[gpui::test]
+fn a_miss_can_be_reset_without_clearing_history(cx: &mut TestAppContext) {
+    let (mut panel, peer) = history(cx, vec![(READ, HISTORY)]);
+    peer.join().unwrap();
+    panel.win.simulate_input("zzz");
+    panel.win.simulate_keystrokes("enter");
+    assert!(copied(cx).is_none());
+    let tree = crowbar_ui::assert_window_tree(&mut panel.win);
+    assert!(tree.find(Role::Status, "No matches").is_some());
+    let scale = panel.win.update(|w, _| w.scale_factor());
+    let at = tree
+        .find(Role::Button, "Reset search")
+        .unwrap()
+        .center_logical(scale)
+        .unwrap();
+    panel.win.simulate_mouse_move(at, None, Default::default());
+    panel.win.simulate_click(at, Default::default());
+    panel.win.run_until_parked();
+    panel.win.simulate_keystrokes("enter");
+    assert_eq!(copied(cx).as_deref(), Some("first"));
+}
+
+#[gpui::test]
+fn clear_history_has_distinct_focus_and_returns_to_the_search_after_clearing(cx: &mut TestAppContext) {
+    let (mut panel, peer) = history(
+        cx,
+        vec![
+            (READ, HISTORY),
+            (r#"{"op":"clipboard_clear"}"#, &[r#"{"reply":"ok"}"#]),
+            (READ, &[r#"{"reply":"clipboard_history","items":[]}"#]),
+        ],
+    );
+    panel.win.simulate_keystrokes("tab");
+    let tree = crowbar_ui::capture_window_tree(&mut panel.win).unwrap();
+    let report = crowbar_ui::audit_tree(Some(&tree)).unwrap();
+    assert_eq!(tree.focus, report.find(Role::Button, "Clear history").unwrap().id);
+    assert!(!report.controls.iter().any(|c| c.selected == Some(true)));
+    panel.win.simulate_keystrokes("space");
+    panel.win.run_until_parked();
+    peer.join().unwrap();
+    let tree = crowbar_ui::capture_window_tree(&mut panel.win).unwrap();
+    let report = crowbar_ui::audit_tree(Some(&tree)).unwrap();
+    assert!(report.find(Role::Status, "Nothing copied yet").is_some());
+    assert!(report.find(Role::Button, "Clear history").is_none());
+    assert_eq!(
+        tree.focus,
+        report.find(Role::TextInput, "Search copied text").unwrap().id
+    );
+    assert!(copied(cx).is_none());
+}
+
+#[gpui::test]
+fn composing_text_cannot_move_or_copy_a_choice(cx: &mut TestAppContext) {
+    use gpui::EntityInputHandler;
+    let mut panel = characters(cx);
+    panel
+        .handle
+        .update(cx, |picker, w, cx| {
+            picker.input.update(cx, |input, cx| {
+                input.replace_and_mark_text_in_range(None, "emoji", Some(0..5), w, cx)
+            });
+        })
+        .unwrap();
+    panel.win.simulate_keystrokes("pagedown down enter");
+    assert!(copied(cx).is_none());
+    assert!(panel.model.read_with(cx, |m, _| m.popover::<Picker>().is_some()));
+}
