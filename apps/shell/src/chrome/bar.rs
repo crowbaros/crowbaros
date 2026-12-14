@@ -481,3 +481,6 @@ impl Render for Bar {
             )
     }
 }
+
+#[cfg(test)]
+mod tests;
