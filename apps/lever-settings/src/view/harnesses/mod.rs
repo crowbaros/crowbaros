@@ -27,6 +27,23 @@ pub(crate) fn render_harnesses(
     cx: &mut Context<LeverSettingsView>,
 ) -> impl IntoElement {
     let connected = state.connected;
+    if let Some(wizard) = state.add_wizard.as_ref() {
+        return div()
+            .size_full()
+            .flex()
+            .flex_col()
+            .gap(px(12.))
+            .when(!connected, |d| {
+                d.child(disconnected_notice(
+                    state
+                        .connection_error
+                        .as_deref()
+                        .unwrap_or("Lever is not running. Changes are disabled until Lever starts."),
+                    palette,
+                ))
+            })
+            .child(render_add_wizard(view, wizard, connected, palette, window, cx));
+    }
     let add_top_focus = view.focus_for("harnesses-add-top", cx);
     let add_top_focused = add_top_focus.is_focused(window);
     let check_focus = view.focus_for("harnesses-check-again", cx);
@@ -114,9 +131,7 @@ pub(crate) fn render_harnesses(
                         .min_w_0()
                         .h_full()
                         .overflow_y_scroll()
-                        .child(if let Some(wizard) = state.add_wizard.as_ref() {
-                            render_add_wizard(view, wizard, connected, palette, window, cx)
-                        } else if let Some(inst) = state.selected_instance() {
+                        .child(if let Some(inst) = state.selected_instance() {
                             render_instance_detail(view, state, inst, palette, window, cx)
                         } else {
                             div()

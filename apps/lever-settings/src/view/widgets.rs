@@ -60,7 +60,7 @@ pub(crate) fn attach_activation_custom_border(
     if stop_prop {
         el = el.on_click(|_, _, cx| cx.stop_propagation());
     }
-    crowbar_ui::bind_activate(el, enabled, on_activate).when(enabled, |d| d.track_focus(focus))
+    crowbar_ui::bind_activate(el.aria_disabled(!enabled), enabled, on_activate).when(enabled, |d| d.track_focus(focus))
 }
 
 #[cfg(test)]

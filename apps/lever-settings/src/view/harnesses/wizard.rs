@@ -21,18 +21,31 @@ pub(super) fn render_add_wizard(
     window: &Window,
     cx: &mut Context<LeverSettingsView>,
 ) -> Div {
+    let (page, instruction) = match wizard.step {
+        AddStep::Kind => (
+            "kind",
+            "Choose a harness. Each instance has its own settings.".to_string(),
+        ),
+        AddStep::Identity => (
+            "identity",
+            format!(
+                "Give this {} instance a name you’ll recognise in the Model picker.",
+                wizard.kind.label()
+            ),
+        ),
+        AddStep::Settings => ("settings", format!("Check how Lever starts {}.", wizard.name)),
+    };
     let steps = [
-        (AddStep::Kind, "1", "Kind"),
-        (AddStep::Identity, "2", "Identity"),
-        (AddStep::Settings, "3", "Settings"),
+        (AddStep::Kind, "1", "Harness"),
+        (AddStep::Identity, "2", "Name and colour"),
+        (AddStep::Settings, "3", "Runtime"),
     ];
     let mut stepper = div()
         .w_full()
-        .p(px(3.0))
+        .flex_none()
+        .p(px(4.))
         .rounded(px(RADIUS_CONTROL))
-        .bg(rgb(palette.canvas))
-        .border_1()
-        .border_color(rgb(palette.line))
+        .bg(rgb(palette.surface))
         .flex()
         .items_center()
         .gap(px(4.0));
@@ -41,10 +54,10 @@ pub(super) fn render_add_wizard(
         stepper = stepper.child(
             div()
                 .flex_1()
-                .h(px(30.0))
+                .h(px(32.0))
                 .px(px(10.0))
                 .rounded(px(7.0))
-                .when(active, |d| d.bg(rgb(palette.surface_elevated)))
+                .when(active, |d| d.bg(gpui::rgba(palette.selection_bg())))
                 .flex()
                 .items_center()
                 .gap(px(8.0))
@@ -55,12 +68,13 @@ pub(super) fn render_add_wizard(
                         .rounded_full()
                         .border_1()
                         .border_color(rgb(if active { palette.accent } else { palette.line }))
+                        .when(active, |d| d.bg(rgb(palette.accent)))
                         .flex()
                         .items_center()
                         .justify_center()
                         .text_size(px(10.0))
                         .font_weight(FontWeight::SEMIBOLD)
-                        .text_color(rgb(if active { palette.accent } else { palette.muted }))
+                        .text_color(rgb(if active { palette.on_accent } else { palette.muted }))
                         .child(num),
                 )
                 .child(
@@ -77,26 +91,31 @@ pub(super) fn render_add_wizard(
         );
     }
 
-    let mut body = div()
+    let mut panel = div()
+        .flex_1()
+        .min_h_0()
         .w_full()
-        .p(px(20.0))
+        .max_w(px(800.))
         .flex()
         .flex_col()
-        .gap(px(16.0))
+        .gap(px(12.0))
         .child(
             div()
                 .flex()
                 .items_start()
+                .flex_none()
                 .justify_between()
                 .gap(px(12.0))
                 .child(
                     div()
+                        .flex_1()
+                        .min_w_0()
                         .flex()
                         .flex_col()
-                        .gap(px(2.0))
+                        .gap(px(4.0))
                         .child(
                             div()
-                                .text_size(px(16.0))
+                                .text_size(px(20.0))
                                 .font_weight(FontWeight::SEMIBOLD)
                                 .text_color(rgb(palette.text))
                                 .child("Add harness"),
@@ -105,7 +124,7 @@ pub(super) fn render_add_wizard(
                             div()
                                 .text_size(px(TEXT_SUPPORTING))
                                 .text_color(rgb(palette.muted))
-                                .child("Add another harness instance or an Agent Client Protocol command."),
+                                .child(instruction),
                         ),
                 )
                 .child({
@@ -119,27 +138,25 @@ pub(super) fn render_add_wizard(
                         true,
                         WidgetCtx::new(&close_focus, close_focused, palette),
                         view.action_cb(cx, |this, _, cx| {
-                            this.state.cancel_add_wizard();
-                            cx.notify();
+                            this.cancel_wizard(cx);
                         }),
                     )
                 }),
         )
         .child(stepper);
 
+    let mut body = div().w_full().flex().flex_col();
     match wizard.step {
         AddStep::Kind => {
             let mut list = div().flex().flex_col().gap(px(8.0));
             for kind in HarnessKind::ALL {
                 let title = kind.label();
                 let desc = match kind {
-                    HarnessKind::OpenCode => "Another OpenCode instance with its own config folder and sign-in.",
-                    HarnessKind::Codex => "Another Codex instance with its own settings, sign-in and sessions.",
-                    HarnessKind::ClaudeCode => "Another Claude Code instance with its own config folder and sign-in.",
-                    HarnessKind::Antigravity => {
-                        "Use the Antigravity CLI with its own settings folder. Sign in from a terminal."
-                    }
-                    HarnessKind::Acp => "Any program that speaks the Agent Client Protocol by its command line.",
+                    HarnessKind::OpenCode => "Use a separate config folder and sign-in for OpenCode.",
+                    HarnessKind::Codex => "Keep Codex settings, sign-in and sessions separate.",
+                    HarnessKind::ClaudeCode => "Use a separate config folder and sign-in for Claude Code.",
+                    HarnessKind::Antigravity => "Use a separate settings folder. Sign in from a terminal.",
+                    HarnessKind::Acp => "Connect a command that speaks the Agent Client Protocol.",
                 };
                 let active = wizard.kind == kind;
                 let kind_id = format!("add-kind-{}", kind.as_str());
@@ -152,19 +169,18 @@ pub(super) fn render_add_wizard(
                     .aria_selected(active)
                     .w_full()
                     .px(px(14.0))
-                    .py(px(12.0))
+                    .py(px(10.0))
                     .rounded(px(RADIUS_CONTROL))
-                    .bg(rgb(palette.canvas))
+                    .bg(rgb(palette.surface))
+                    .when(active, |d| d.bg(gpui::rgba(palette.selection_bg())))
                     .border_1()
-                    .border_color(rgb(if kind_focused {
-                        palette.focus
-                    } else if active {
-                        palette.accent
+                    .border_color(if kind_focused {
+                        rgb(palette.focus)
                     } else {
-                        palette.line
-                    }))
+                        gpui::transparent_black().into()
+                    })
                     .cursor_pointer()
-                    .hover(|s| s.opacity(0.92))
+                    .when(!active, |d| d.hover(move |s| s.bg(rgb(palette.surface_elevated))))
                     .flex()
                     .items_center()
                     .gap(px(12.0))
@@ -505,8 +521,17 @@ pub(super) fn render_add_wizard(
         }
     }
 
+    panel = panel.child(
+        div()
+            .id(format!("harness-setup-{page}"))
+            .flex_1()
+            .min_h_0()
+            .w_full()
+            .overflow_y_scroll()
+            .child(body),
+    );
     if let Some(err) = wizard.error.as_deref() {
-        body = body.child(
+        panel = panel.child(
             div()
                 .text_size(px(TEXT_SUPPORTING))
                 .text_color(rgb(palette.danger))
@@ -518,7 +543,8 @@ pub(super) fn render_add_wizard(
     let wiz_cancel_focused = wiz_cancel_focus.is_focused(window);
     let footer = div()
         .w_full()
-        .pt(px(8.0))
+        .flex_none()
+        .pt(px(4.0))
         .flex()
         .items_center()
         .justify_end()
@@ -530,10 +556,7 @@ pub(super) fn render_add_wizard(
             true,
             WidgetCtx::new(&wiz_cancel_focus, wiz_cancel_focused, palette),
             view.action_cb(cx, |this, _, cx| {
-                this.state.cancel_add_wizard();
-                this.wiz_new_env_sensitive = false;
-                this.clear_secret_inputs(cx);
-                cx.notify();
+                this.cancel_wizard(cx);
             }),
         ))
         .when(wizard.step != AddStep::Kind, |d| {
@@ -597,5 +620,5 @@ pub(super) fn render_add_wizard(
             )
         });
 
-    body.child(hairline(palette)).child(footer)
+    panel.child(footer)
 }

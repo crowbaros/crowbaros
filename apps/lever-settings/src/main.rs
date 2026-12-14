@@ -9,6 +9,9 @@ mod gallery;
 mod state;
 mod view;
 
+#[cfg(all(test, feature = "gallery"))]
+mod tree_tests;
+
 use backend::{LeverBackend, LiveLeverBackend};
 use crowbar_ui::{bind_text_input_keys, bootstrap_app};
 use gpui::{App, Bounds, KeyBinding, TitlebarOptions, WindowBounds, WindowOptions, prelude::*, px, size};

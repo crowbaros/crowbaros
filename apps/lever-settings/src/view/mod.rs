@@ -343,6 +343,13 @@ impl LeverSettingsView {
         }
     }
 
+    fn cancel_wizard(&mut self, cx: &mut Context<Self>) {
+        self.state.cancel_add_wizard();
+        self.wiz_new_env_sensitive = false;
+        self.clear_secret_inputs(cx);
+        cx.notify();
+    }
+
     pub(crate) fn focus_for(&self, key: &str, cx: &mut Context<Self>) -> FocusHandle {
         self.focus_pool.borrow_mut().handle(key.to_string(), cx)
     }
