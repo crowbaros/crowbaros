@@ -20,6 +20,16 @@ pub(crate) enum Prompt {
     Find,
     Page,
 }
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum ImageScale {
+    ShrinkToFit,
+    Fit,
+    Manual,
+}
+
+pub(crate) const INSPECTOR_WIDTH: f32 = 240.;
+pub(crate) const FOOTER_HEIGHT: f32 = 32.;
+
 pub(crate) struct Viewer {
     pub(crate) focus: FocusHandle,
     pub(crate) window_controls_focus: crowbar_ui::WindowControlFocus,
@@ -38,6 +48,7 @@ pub(crate) struct Viewer {
     pub(crate) thumbnail_scroll: UniformListScrollHandle,
     pub(crate) thumbnail_top: usize,
     pub(crate) view: ViewState,
+    pub(crate) scale: ImageScale,
     pub(crate) page: usize,
     pub(crate) thumbnails: bool,
     pub(crate) inspector: bool,
@@ -86,6 +97,7 @@ impl Viewer {
             thumbnail_scroll: UniformListScrollHandle::new(),
             thumbnail_top: 0,
             view: ViewState::default(),
+            scale: ImageScale::ShrinkToFit,
             page: 0,
             thumbnails: true,
             inspector: false,
@@ -96,13 +108,14 @@ impl Viewer {
             matches: Vec::new(),
             match_index: 0,
             prompt: None,
-            status: "Open an image or PDF to begin.".into(),
+            status: String::new(),
             busy: false,
             generation: 0,
             pdf_busy: false,
             viewport: w.viewport_size(),
             _bounds: cx.observe_window_bounds(w, |s, w, cx| {
                 s.viewport = w.viewport_size();
+                s.fit_image();
                 s.refresh_pdf_layout(cx);
                 cx.notify();
             }),
@@ -163,6 +176,7 @@ impl Viewer {
                             s.raster = Some(raster);
                         }
                         s.document = Some(doc);
+                        s.fit_image();
                         s.page_text = text;
                         s.text_page = Some(s.page);
                         s.update_text_field(cx);
@@ -205,6 +219,7 @@ impl Viewer {
         self.page = 0;
         self.page_text = String::new();
         self.view = ViewState::default();
+        self.scale = ImageScale::ShrinkToFit;
     }
 
     pub(crate) fn choose(&mut self, w: &mut Window, cx: &mut Context<Self>) {
@@ -519,6 +534,23 @@ impl Viewer {
             cx.notify();
         }
     }
+    pub(crate) fn position(&self) -> Option<(usize, usize)> {
+        match &self.document {
+            Some(Document::Pdf(doc)) => Some((self.page, doc.page_count())),
+            Some(Document::Image(_, siblings)) => {
+                let path = self.path.as_ref()?;
+                let index = siblings
+                    .binary_search_by(|p| p.file_name().cmp(&path.file_name()))
+                    .ok()?;
+                if siblings[index] != *path {
+                    return None;
+                }
+                Some((index, siblings.len()))
+            }
+            None => None,
+        }
+    }
+
     pub(crate) fn step(&mut self, forward: bool, cx: &mut Context<Self>) {
         match &self.document {
             Some(Document::Pdf(_)) => self.select_page(
@@ -530,11 +562,11 @@ impl Viewer {
                 cx,
             ),
             Some(Document::Image(_, siblings)) => {
-                if let Some(i) = siblings.iter().position(|p| Some(p) == self.path.as_ref()) {
-                    let next = if forward { i + 1 } else { i.saturating_sub(1) };
-                    if let Some(path) = siblings.get(next) {
-                        self.open(path.clone(), cx);
-                    }
+                if let Some((i, _)) = self.position()
+                    && let Some(next) = if forward { i.checked_add(1) } else { i.checked_sub(1) }
+                    && let Some(path) = siblings.get(next)
+                {
+                    self.open(path.clone(), cx);
                 }
             }
             None => {}
@@ -562,6 +594,7 @@ impl Viewer {
                     && let Some(old) = s.raster.replace(raster)
                 {
                     cx.drop_image(old.image, None);
+                    s.fit_image();
                 }
                 s.busy = false;
                 cx.notify();
@@ -625,28 +658,26 @@ impl Viewer {
         }
     }
     pub(crate) fn zoom(&mut self, factor: f32, cx: &mut Context<Self>) {
+        self.scale = ImageScale::Manual;
         self.view.zoom_by(factor);
         self.refresh_pdf_layout(cx);
         cx.notify();
     }
-    pub(crate) fn fit(&mut self, w: &Window, cx: &mut Context<Self>) {
-        let bounds = w.viewport_size();
-        let (width, height) = self
-            .document
-            .as_ref()
-            .and_then(|d| match d {
-                Document::Image(r, _) => Some((r.width, r.height)),
-                Document::Pdf(_) => None,
-            })
-            .unwrap_or((1000, 1400));
-        self.view.fit(
-            (width, height),
-            (
-                f32::from(bounds.width) - if self.inspector { 300. } else { 48. },
-                f32::from(bounds.height) - 160.,
-            ),
-        );
-        cx.notify();
+    pub(crate) fn fit_image(&mut self) {
+        let Some(Document::Image(image, _)) = &self.document else {
+            return;
+        };
+        if self.scale == ImageScale::Manual {
+            return;
+        }
+        let inspector = if self.inspector { INSPECTOR_WIDTH } else { 0. };
+        let width = f32::from(self.viewport.width) - inspector - 32.;
+        let height = f32::from(self.viewport.height) - crowbar_ui::TITLEBAR_HEIGHT - FOOTER_HEIGHT - 32.;
+        self.view.fit((image.width, image.height), (width, height));
+        if self.scale == ImageScale::ShrinkToFit {
+            self.view.zoom = self.view.zoom.min(1.);
+        }
+        self.image_scroll.set_offset(Point::default());
     }
     pub(crate) fn wallpaper(&mut self, restore: bool, cx: &mut Context<Self>) {
         let (Some(shown), Some(Document::Image(image, _))) = (self.wallpaper_source, &self.document) else {
@@ -696,7 +727,7 @@ impl Viewer {
         action: impl Action,
         enabled: bool,
         w: &Window,
-    ) -> impl IntoElement {
+    ) -> gpui::Stateful<gpui::Div> {
         crowbar_ui::button(
             id,
             None,
@@ -707,7 +738,9 @@ impl Viewer {
             enabled,
         )
         .h(px(32.))
+        .rounded(px(7.))
         .px_2()
+        .whitespace_nowrap()
         .when(enabled, |b| {
             b.on_click(move |_, w, cx| w.dispatch_action(action.boxed_clone(), cx))
         })

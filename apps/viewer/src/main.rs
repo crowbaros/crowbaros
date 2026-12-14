@@ -149,6 +149,32 @@ mod tests {
     use super::app::{readable_pdf_text, rotated_pixels};
     use super::*;
     #[gpui::test]
+    fn a_large_image_opens_in_view_and_manual_zoom_survives_rotation(cx: &mut gpui::TestAppContext) {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("Panorama.png");
+        image::RgbaImage::new(4096, 64).save(&path).unwrap();
+        cx.update(init);
+        let (view, cx) = cx.add_window_view(|w, cx| Viewer::new(None, w, cx));
+        cx.simulate_keystrokes("ctrl-o");
+        cx.simulate_path_prompt_response(|_| Some(vec![path]));
+        cx.run_until_parked();
+        cx.update(|w, cx| {
+            let s = view.read(cx);
+            assert!(s.raster.is_some());
+            assert!(s.view.zoom > 0. && s.view.zoom * 4096. <= f32::from(w.viewport_size().width));
+        });
+        cx.simulate_keystrokes("ctrl-r");
+        cx.run_until_parked();
+        cx.update(|w, cx| {
+            let s = view.read(cx);
+            assert!(s.view.zoom * 4096. <= f32::from(w.viewport_size().height));
+        });
+        cx.simulate_keystrokes("ctrl-1 ctrl-r");
+        cx.run_until_parked();
+        cx.update(|_, cx| assert!((view.read(cx).view.zoom - 1.).abs() < f32::EPSILON));
+    }
+
+    #[gpui::test]
     fn opening_from_files_keeps_the_picture_until_another_is_ready(cx: &mut gpui::TestAppContext) {
         let dir = tempfile::tempdir().unwrap();
         let first = dir.path().join("Early frost.png");
@@ -161,6 +187,9 @@ mod tests {
         cx.simulate_keystrokes("ctrl-r");
         cx.run_until_parked();
         let original = cx.update(|_, cx| view.read(cx).raster.as_ref().unwrap().image.clone());
+        cx.simulate_keystrokes("left");
+        cx.run_until_parked();
+        cx.update(|_, cx| assert_eq!(view.read(cx).view.quarter_turns, 1));
         for answer in [
             None,
             Some(vec![dir.path().join("missing.png")]),
@@ -192,6 +221,7 @@ mod tests {
             assert_eq!(s.path.as_ref(), Some(&second));
             let image = s.raster.as_ref().unwrap();
             assert_eq!((image.width, image.height), (8, 6));
+            assert!((s.view.zoom - 1.).abs() < f32::EPSILON);
             assert!(s.status.is_empty() && !s.busy);
         });
     }

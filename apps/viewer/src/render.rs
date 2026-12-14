@@ -1,6 +1,64 @@
 // SPDX-License-Identifier: MIT
-use super::app::{Document, Prompt, Viewer};
+use super::app::{Document, FOOTER_HEIGHT, INSPECTOR_WIDTH, ImageScale, Prompt, Viewer};
 use super::*;
+
+impl Viewer {
+    fn symbol(
+        &self,
+        id: &'static str,
+        symbol: &'static str,
+        label: &'static str,
+        action: impl Action,
+        enabled: bool,
+        w: &Window,
+    ) -> impl IntoElement {
+        self.button(id, symbol, action, enabled, w)
+            .aria_label(label)
+            .tooltip(move |w, cx| gpui_component::tooltip::Tooltip::new(label).build(w, cx))
+            .w(px(32.))
+            .px_0()
+            .text_size(px(18.))
+    }
+
+    fn toolbar(&self, pdf: bool, w: &Window) -> impl IntoElement {
+        let (index, count) = self.position().unwrap_or_default();
+        let ready = !self.busy && self.prompt.is_none();
+        div()
+            .flex()
+            .items_center()
+            .gap_1()
+            .when(count > 1, |d| {
+                d.child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .mr_2()
+                        .child(self.symbol("prev", "←", "Previous", Previous, ready && index > 0, w))
+                        .child(self.symbol("next", "→", "Next", Next, ready && index + 1 < count, w)),
+                )
+            })
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .mr_2()
+                    .child(self.symbol("minus", "−", "Zoom out", ZoomOut, true, w))
+                    .child(self.button("fit", "Fit", Fit, true, w))
+                    .child(self.symbol("plus", "+", "Zoom in", ZoomIn, true, w)),
+            )
+            .when(pdf, |d| {
+                d.child(self.button("thumbs", "Pages", Thumbnails, true, w))
+                    .child(self.button("find", "Find", Find, ready, w))
+                    .child(self.button("text", "Select text", Text, true, w))
+            })
+            .when(!pdf, |d| {
+                d.child(self.button("rotate", "Rotate", Rotate, ready, w)).child(
+                    self.button("info", "Image tools", Inspector, true, w)
+                        .when(self.inspector, |button| button.bg(rgb(self.palette.surface_elevated))),
+                )
+            })
+    }
+}
 
 impl Render for Viewer {
     fn render(&mut self, w: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
@@ -326,7 +384,7 @@ impl Render for Viewer {
             body = body.child(
                 div()
                     .id("metadata")
-                    .w(px(240.))
+                    .w(px(INSPECTOR_WIDTH))
                     .flex_shrink_0()
                     .h_full()
                     .overflow_y_scroll()
@@ -335,7 +393,42 @@ impl Render for Viewer {
                     .flex()
                     .flex_col()
                     .gap_3()
-                    .child("Image information")
+                    .child(div().font_weight(gpui::FontWeight::SEMIBOLD).child("Image tools"))
+                    .child(
+                        div()
+                            .flex()
+                            .flex_col()
+                            .items_start()
+                            .gap_1()
+                            .child(self.button("actual", "Actual size", Actual, true, w))
+                            .child(self.button("copy", "Copy image", CopyImage, !self.busy, w))
+                            .child(self.button(
+                                "wallpaper",
+                                "Pin as wallpaper",
+                                SetWallpaper,
+                                !self.busy && self.wallpaper_source.is_some(),
+                                w,
+                            ))
+                            .when(
+                                self.wallpaper_source
+                                    .is_some_and(crowbar_theme::wallpaper::Status::pinned),
+                                |d| {
+                                    d.child(self.button(
+                                        "follow-theme-wallpaper",
+                                        "Follow theme wallpaper",
+                                        FollowThemeWallpaper,
+                                        !self.busy,
+                                        w,
+                                    ))
+                                },
+                            ),
+                    )
+                    .child(
+                        div()
+                            .pt_2()
+                            .font_weight(gpui::FontWeight::SEMIBOLD)
+                            .child("Information"),
+                    )
                     .children(image.metadata.iter().map(|(key, value)| {
                         div()
                             .flex()
@@ -360,16 +453,15 @@ impl Render for Viewer {
             .on_action(cx.listener(|_, _: &Quit, _, cx| cx.quit()))
             .on_action(cx.listener(|s, _: &ZoomIn, _, cx| s.zoom(1.2, cx)))
             .on_action(cx.listener(|s, _: &ZoomOut, _, cx| s.zoom(1. / 1.2, cx)))
-            .on_action(cx.listener(|s, _: &Fit, w, cx| {
-                if matches!(s.document, Some(Document::Pdf(_))) {
-                    s.view.actual_size();
-                    s.refresh_pdf_layout(cx);
-                    cx.notify();
-                } else {
-                    s.fit(w, cx);
-                }
+            .on_action(cx.listener(|s, _: &Fit, _, cx| {
+                s.scale = ImageScale::Fit;
+                s.view.actual_size();
+                s.fit_image();
+                s.refresh_pdf_layout(cx);
+                cx.notify();
             }))
             .on_action(cx.listener(|s, _: &Actual, _, cx| {
+                s.scale = ImageScale::Manual;
                 s.view.actual_size();
                 s.refresh_pdf_layout(cx);
                 cx.notify();
@@ -377,6 +469,7 @@ impl Render for Viewer {
             .on_action(cx.listener(|s, _: &Rotate, _, cx| s.rotate(cx)))
             .on_action(cx.listener(|s, _: &Inspector, _, cx| {
                 s.inspector = !s.inspector;
+                s.fit_image();
                 cx.notify();
             }))
             .on_action(cx.listener(|s, _: &Thumbnails, _, cx| {
@@ -425,50 +518,9 @@ impl Render for Viewer {
                 )
                 .when(has, |bar| {
                     bar.leading(self.button("open", "Open…", Open, !self.busy && self.prompt.is_none(), w))
-                        .trailing(
-                            div()
-                                .flex()
-                                .items_center()
-                                .gap_1()
-                                .child(self.button("prev", "Previous", Previous, has && !self.busy, w))
-                                .child(self.button("next", "Next", Next, has && !self.busy, w))
-                                .child(self.button("minus", "Zoom out", ZoomOut, has, w))
-                                .child(self.button("fit", "Fit", Fit, has, w))
-                                .child(self.button("plus", "Zoom in", ZoomIn, has, w)),
-                        )
+                        .trailing(self.toolbar(pdf, w))
                 }),
-            )
-            .when(has, |root| {
-                root.child(
-                    div()
-                        .flex()
-                        .items_center()
-                        .gap_1()
-                        .h(px(40.))
-                        .flex_shrink_0()
-                        .px_3()
-                        .bg(rgb(p.surface))
-                        .when(pdf, |d| {
-                            d.child(self.button("thumbs", "Thumbnails", Thumbnails, true, w))
-                                .child(self.button("jump", "Go to page", GoTo, true, w))
-                                .child(self.button("find", "Find", Find, !self.busy, w))
-                                .child(self.button("text", "Select text", Text, true, w))
-                        })
-                        .when(!pdf, |d| {
-                            d.child(self.button("actual", "Actual size", Actual, has, w))
-                                .child(self.button("rotate", "Rotate", Rotate, has && !self.busy, w))
-                                .child(self.button("info", "Information", Inspector, has, w))
-                                .child(self.button("copy", "Copy image", CopyImage, has && !self.busy, w))
-                                .child(self.button(
-                                    "wallpaper",
-                                    "Pin as wallpaper",
-                                    SetWallpaper,
-                                    has && !self.busy && self.prompt.is_none() && self.wallpaper_source.is_some(),
-                                    w,
-                                ))
-                        }),
-                )
-            });
+            );
         if let Some(hit) = self.matches.get(self.match_index) {
             root = root.child(
                 div()
@@ -520,7 +572,7 @@ impl Render for Viewer {
         root.child(body).when(has || !self.status.is_empty(), |root| {
             root.child(
                 div()
-                    .h(px(32.))
+                    .h(px(FOOTER_HEIGHT))
                     .flex_shrink_0()
                     .px_4()
                     .flex()
@@ -531,44 +583,21 @@ impl Render for Viewer {
                     .text_size(px(12.))
                     .child(div().flex_1().min_w_0().overflow_hidden().child(self.status.clone()))
                     .when(has && !pdf, |footer| {
+                        footer.child(div().mr_3().child(crowbar_ui::wallpaper_label(self.wallpaper_source)))
+                    })
+                    .when(pdf, |footer| {
+                        let (_, count) = self.position().unwrap_or_default();
+                        footer
+                            .child(self.button("jump", "Go to page", GoTo, !self.busy, w).mr_1())
+                            .child(div().mr_3().child(format!("{} / {}", self.page + 1, count)))
+                    })
+                    .when(has, |footer| {
                         footer.child(
                             div()
-                                .flex()
-                                .items_center()
-                                .gap_2()
-                                .mr_3()
-                                .child(crowbar_ui::wallpaper_label(self.wallpaper_source))
-                                .when(
-                                    self.wallpaper_source
-                                        .is_some_and(crowbar_theme::wallpaper::Status::pinned),
-                                    |bar| {
-                                        bar.child(self.button(
-                                            "follow-theme-wallpaper",
-                                            "Follow theme wallpaper",
-                                            FollowThemeWallpaper,
-                                            !self.busy && self.prompt.is_none(),
-                                            w,
-                                        ))
-                                    },
-                                ),
+                                .font_family(FONT_MONO)
+                                .child(format!("{:.0}%", self.view.zoom * 100.)),
                         )
-                    })
-                    .child(
-                        div()
-                            .font_family(FONT_MONO)
-                            .child(if let Some(Document::Pdf(doc)) = &self.document {
-                                format!(
-                                    "Page {} / {} · {:.0}%",
-                                    self.page + 1,
-                                    doc.page_count(),
-                                    self.view.zoom * 100.
-                                )
-                            } else if has {
-                                format!("{:.0}%", self.view.zoom * 100.)
-                            } else {
-                                String::new()
-                            }),
-                    ),
+                    }),
             )
         })
     }
