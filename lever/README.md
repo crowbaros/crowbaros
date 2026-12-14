@@ -1792,12 +1792,14 @@ Only `read_file` is available. There is no Swarm, command tool or MCP
 server. Reads can include files in the system temporary directory.
 Keep sensitive material out of the review.
 
-Before each brief or follow-up Lever sends a fixed check with no review
-text. It matches a fresh marker to the [running session's local record](../docs/development/lever-antigravity-session-2026-12-13.md)
-and verifies the folder, Model, effort, agent, loaded tools and effective
-permissions. A different CLI version or missing evidence leaves the
-message unsent. Follow-ups queue and resume the same session. Deleting
-the child removes its private home.
+Before each brief or follow-up Lever checks the folder and opens the
+session with a private agent that ignores project hooks and rules. It
+sends a check with a fresh marker and no review text. Once the CLI saves
+the marker, Lever cancels the check and verifies the [session record](../docs/development/lever-council-isolation-2026-12-14.md).
+The folder, Model, effort, agent, tools and permissions must all match.
+The check may reach the provider. A different CLI version or missing
+evidence leaves the review message unsent. Follow-ups queue and resume
+the same session. Deleting the child removes its private home.
 
 If Codex cannot verify the requested access or needs more
 than one page to list its tool servers, Lever withholds the message.
@@ -1945,8 +1947,8 @@ for a review. See the checks for
 [Codex](../docs/development/lever-codex-review-2026-12-13.md),
 [OpenCode](../docs/development/lever-opencode-review-2026-12-13.md),
 [Claude Code](../docs/development/lever-claude-review-2026-12-13.md) and
-[Antigravity](../docs/development/lever-antigravity-session-2026-12-13.md).
-The [live council](../docs/development/lever-live-council-2026-12-13.md)
+[Antigravity](../docs/development/lever-council-isolation-2026-12-14.md).
+The [live council](../docs/development/lever-council-isolation-2026-12-14.md#two-live-councils)
 used a Codex parent with Opus, Neon and Astra. A Full access parent cannot
 lift an [unverified status](../docs/development/lever-review-harnesses-2026-12-12.md).
 A catalog entry alone cannot start a review. Lever verifies the session

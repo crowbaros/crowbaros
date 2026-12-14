@@ -8,7 +8,7 @@ a change, try each one on the desktop and keep the parts they like.
 **The first local council is on main.** All 16 pieces of the
 [first delivery plan](lever-delegation.md#first-pieces) have merged.
 The [scripted council](lever-council-2026-12-13.md) and
-[live three-provider council](lever-live-council-2026-12-13.md) both
+[live three-provider council](lever-council-isolation-2026-12-14.md#two-live-councils) both
 returned a complete group and a group with one reviewer stopped.
 A walkthrough on a running desktop remains open.
 
@@ -29,7 +29,7 @@ child cannot replace that result. Related assignments form a task group.
 | Codex | Yes | Yes, with [verified limits](lever-codex-review-2026-12-13.md) |
 | OpenCode | Yes | Only [2.4.5 with verified free Models and read-only permissions](lever-opencode-review-2026-12-13.md). [Base bundles this version](../../base/config.json). |
 | Claude Code | Yes, with [proof of each main session call](lever-claude-caller-2026-12-13.md) | Yes, with [verified tools and settings](lever-claude-review-2026-12-13.md) |
-| Antigravity | No. [Worker calls remain unverified](lever-antigravity-caller-2026-12-13.md) | Only [1.5.30 with Gemini Neon at high effort and a verified read-only agent](lever-antigravity-session-2026-12-13.md) |
+| Antigravity | No. [Worker calls remain unverified](lever-antigravity-caller-2026-12-13.md) | Only [1.5.30 with Gemini Neon at high effort and a verified read-only agent](lever-council-isolation-2026-12-14.md) |
 | Generic ACP | Requires evidence for the particular server | Requires evidence for the particular server |
 
 The [caller check](../../lever/README.md#reviews-through-the-crowbar-bridge)
@@ -203,7 +203,7 @@ Keep these numbers stable when updating status.
 | **Q39** | Show progress as work happens. Fold completed work unless the person expanded it or something still needs attention. | **In use** · Questions, failures and interrupted work stay visible. A stopped group can be folded by hand. [C4] |
 | **Q40** | Use Back when narrow, parent and child side by side when wide, and add the thread list when space permits. Keep focus, drafts and reading position. | **In use** · The shell remembers reading position and composer focus for the last 16 threads. Tests cover navigation and reconnect without drawing a real desktop. [C5] [L11] |
 | **Q41** | Use the mark to communicate progress without opening the drawer. Offer a brief summary on hover or by keyboard and go straight to the chosen request. | **Partial** · The mark and parent row show activity. Direct navigation from a summary still needs work. [C4] [L23] |
-| **Q42** | Keep one answer in the parent. Identify agreement, dissent, missing evidence, decisions and next steps. Keep each source accessible. | **In use** · The skill asks for citations to the assigned turns. The [live council](lever-live-council-2026-12-13.md) cited three turns and identified a stopped reviewer in a second trial. [C1] [C6] [L06] |
+| **Q42** | Keep one answer in the parent. Identify agreement, dissent, missing evidence, decisions and next steps. Keep each source accessible. | **In use** · The skill asks for citations to the assigned turns. The [live council](lever-council-isolation-2026-12-14.md#two-live-councils) cited three turns and identified a stopped reviewer in a second trial. [C1] [C6] [L06] |
 | **Q43** | Offer meaningful drawer operations through ordinary language, with the same permissions and protected asks. | **Partial** · The bridge supports review operations. Apply the same rule to each new control, including teams, group Stop and workspace visits. [C2] [L13] [L20] [L29] |
 | **Q44** | Use progressive disclosure throughout. Start with a conversation. Keep the details and control close to the task, with no separate advanced mode or required setup. | **Rule** · Test new controls both when someone asks for help for the first time and when they choose every team member explicitly. [C4] [C5] [L11] [L22] |
 
