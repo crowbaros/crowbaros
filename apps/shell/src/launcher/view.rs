@@ -162,6 +162,9 @@ impl Launcher {
         {
             return div().h(px(layout.header)).px(px(12.)).flex().items_center().child(
                 div()
+                    .id("launcher-menu-target")
+                    .role(Role::Heading)
+                    .aria_label(menu.name.clone())
                     .debug_selector(|| "Dock action target".into())
                     .min_w_0()
                     .text_ellipsis()
@@ -302,6 +305,10 @@ impl Launcher {
             })
     }
 
+    fn selected_top(&self) -> f32 {
+        (self.selected - self.offset()) as f32 * self.layout.stride()
+    }
+
     fn render_menu(&self, menu: &DockMenu, p: Palette, cx: &mut Context<Self>) -> Stateful<Div> {
         let action = self.menu_action(menu, cx);
         let name = &menu.name;
@@ -333,7 +340,7 @@ impl Launcher {
             })
             .when(!enabled, |d| d.text_color(rgb(p.muted)));
         let view = cx.weak_entity();
-        let top = layout.header + (self.selected - self.offset()) as f32 * layout.stride();
+        let top = layout.header + if layout.menu_heading() { 0. } else { self.selected_top() };
         div()
             .id("launcher-menu")
             .absolute()
@@ -562,7 +569,11 @@ impl Render for Launcher {
             .flex()
             .flex_col()
             .gap(px(ROW_GAP));
-        if let Some(result) = calculation {
+        let mut top = layout.top;
+        if self.menu.is_some() && layout.menu_heading() {
+            top += self.selected_top();
+            body = body.h(px(layout.row));
+        } else if let Some(result) = calculation {
             body = body.child(self.math(result, wrap_error, page, p, cx));
         } else if self.matches.is_empty() {
             body = body.child(
@@ -615,7 +626,7 @@ impl Render for Launcher {
             .flex()
             .items_start()
             .justify_center()
-            .pt(px(layout.top))
+            .pt(px(top))
             .bg(rgba(0x080d1270))
             .font_family("Manrope")
             .text_color(rgb(p.text))
