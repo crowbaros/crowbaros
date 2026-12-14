@@ -1109,6 +1109,16 @@ impl Harness for AcpHarness {
         attachments: crate::harness::PromptAttachments<'_>,
         text: &str,
     ) {
+        if self
+            .session_modes
+            .review
+            .as_ref()
+            .is_some_and(|review| review.probes_session())
+            && (self.transport.eof || !self.transport.inbox.is_empty() || !self.transport.process.output_drained())
+        {
+            self.session_modes.failures.push(review::failed(thread_id, turn));
+            return;
+        }
         self.transport_failures.remove(thread_id);
         let id = self.prompt_request(session_id, context, attachments, text);
         self.pending.insert(

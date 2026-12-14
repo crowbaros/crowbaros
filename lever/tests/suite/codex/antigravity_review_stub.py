@@ -180,6 +180,8 @@ for line in sys.stdin:
                 update("agent_message_chunk", content={"type": "text", "text": "other"})
             continue
         else:
+            if case == "partial-probe":
+                print(flush=True)
             assert not text.lstrip().startswith("/")
             read = {"kind": "read", "name": "read_file", "toolCallId": "call_1"}
             if case == "worker":
@@ -207,11 +209,12 @@ for line in sys.stdin:
             assert params["sessionId"] == sid
             note("check cancelled")
             checking = False
-            if case == "late-probe":
+            if case in ("late-probe", "partial-probe"):
                 reply = {"jsonrpc": "2.0", "id": prompt, "result": {"stopReason": "cancelled"}}
                 chunk = {"sessionUpdate": "agent_message_chunk", "content": {"type": "text", "text": "Late probe text"}}
                 event = {"jsonrpc": "2.0", "method": "session/update", "params": {"sessionId": sid, "update": chunk}}
-                print(json.dumps(reply) + "\n" + json.dumps(event), flush=True)
+                ending = "" if case == "partial-probe" else "\n"
+                print(json.dumps(reply) + "\n" + json.dumps(event), end=ending, flush=True)
                 continue
             if case == "late-hook":
                 (Path.cwd() / ".agents").mkdir()
