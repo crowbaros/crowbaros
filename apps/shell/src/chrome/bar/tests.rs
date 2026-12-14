@@ -302,3 +302,39 @@ fn the_duration_menu_tracks_the_shield_when_the_date_collapses(cx: &mut TestAppC
         );
     }
 }
+
+#[gpui::test]
+fn a_small_menu_shows_all_nine_workspaces_and_their_state_together(cx: &mut TestAppContext) {
+    let (model, mut bar) = bar(cx);
+    model.update(cx, |m, _| {
+        m.snapshot.clients.extend((5..9).map(|id| Client {
+            workspace: Workspace { id },
+            ..Default::default()
+        }))
+    });
+    let mut menu = open_menu(&model, &mut bar, cx, 213.);
+    menu.simulate_resize(size(px(213.), px(133.)));
+    menu.run_until_parked();
+    let scale = menu.update(|w, _| w.scale_factor());
+    let report = assert_window_tree(&mut menu);
+    let items: Vec<_> = report
+        .controls
+        .iter()
+        .filter(|c| c.role == Role::MenuItem && c.name.starts_with("Workspace "))
+        .collect();
+    assert_eq!(items.len(), 9);
+    for item in items {
+        assert!(
+            !item.hidden && item.bounds.unwrap().height() / f64::from(scale) >= 26.,
+            "{item:?}"
+        );
+    }
+    menu.simulate_keystrokes("end");
+    focused(&mut menu, "Workspace 9, all minimized");
+    menu.simulate_keystrokes("left");
+    focused(&mut menu, "Workspace 8, occupied");
+    menu.simulate_keystrokes("right");
+    focused(&mut menu, "Workspace 9, all minimized");
+    menu.simulate_keystrokes("enter");
+    assert!(model.read_with(cx, |m, _| m.active_popover.is_none()));
+}
