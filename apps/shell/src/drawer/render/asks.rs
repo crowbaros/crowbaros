@@ -642,6 +642,7 @@ impl AgentSurface {
 
         div()
             .id("docked-ask-header")
+            .flex_none()
             .w_full()
             .px(px(12.))
             .py(px(7.))
@@ -747,19 +748,11 @@ impl AgentSurface {
         &self,
         controller: &AgentRenderSnapshot,
         ask: &agent::PendingAskSnapshot,
-        room: Pixels,
         p: Palette,
         cx: &mut Context<Self>,
     ) -> Div {
         match &ask.kind {
-            agent::PendingAskKind::Question(pq) => {
-                let alert = controller.state.error().is_some()
-                    || controller.state.missing_model().is_some()
-                    || !controller.state.connected();
-                let reserved = if alert { 362. } else { 304. };
-                let limit = (room - px(reserved)).clamp(px(72.), px(280.));
-                self.pending_question_panel(pq, ask.pending_count, limit, p, cx)
-            }
+            agent::PendingAskKind::Question(pq) => self.pending_question_panel(pq, ask.pending_count, p, cx),
             agent::PendingAskKind::Request {
                 request,
                 subagent_title,
@@ -1051,7 +1044,6 @@ impl AgentSurface {
         &self,
         pq: &agent::PendingQuestionSnapshot,
         pending_count: usize,
-        limit: Pixels,
         p: Palette,
         cx: &mut Context<Self>,
     ) -> Div {
@@ -1120,7 +1112,7 @@ impl AgentSurface {
         let mut body = div()
             .id("pending-question-scroll")
             .w_full()
-            .max_h(limit)
+            .max_h(px(280.))
             .overflow_y_scroll()
             .px(px(12.))
             .pb(px(10.))

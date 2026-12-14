@@ -709,7 +709,7 @@ impl Composer {
         }
     }
 
-    pub(crate) fn text_height(&self, window: &Window) -> Pixels {
+    fn text_height(&self, window: &Window) -> Pixels {
         px(self.rows.clamp(1, self.line_limit(window)) as f32 * LINE_HEIGHT)
     }
 

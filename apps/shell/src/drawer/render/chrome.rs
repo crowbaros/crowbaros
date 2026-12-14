@@ -1834,13 +1834,17 @@ impl AgentSurface {
                         .flex()
                         .flex_col()
                         .gap(px(if question.is_some() { 0. } else { 8. }))
-                        .when_some(ask, |d, ask| {
-                            let room = window.viewport_size().height - self.input.read(cx).text_height(window);
-                            d.child(self.pending_ask_panel(controller, ask, room, p, cx))
+                        .when(question.is_some(), |d| {
+                            let alert =
+                                state.error().is_some() || state.missing_model().is_some() || !state.connected();
+                            let reserved = if alert { 210. } else { 152. };
+                            d.max_h((window.viewport_size().height - px(reserved)).max(px(270.)))
                         })
+                        .when_some(ask, |d, ask| d.child(self.pending_ask_panel(controller, ask, p, cx)))
                         .child(
                             div()
                                 .w_full()
+                                .flex_none()
                                 .rounded_b(px(style::RADIUS_L))
                                 .when(question.is_none(), |d| d.rounded_t(px(style::RADIUS_L)))
                                 .bg(rgb(if state.instance_unusable().is_some() {
