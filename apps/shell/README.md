@@ -103,7 +103,8 @@ historical behavior evidence, not a current Fedora workflow.
 
 - The bar and dock reserve 24 and 48 pixels through Wayland layer surfaces.
   Only the shell is offered layer shell, so no app can draw the bar, the dock,
-  the launcher, the Quick Settings popover (`crowbaros-quick-settings`), the
+  the launcher, the workspace menu (`crowbaros-workspaces`), the
+  Quick Settings popover (`crowbaros-quick-settings`), the
   bar clock calendar (`crowbaros-calendar`), YOLO mode's popover
   (`crowbaros-yolo`), the transient volume/brightness OSD
   pill (`crowbaros-osd`), an app's notifications (`crowbaros-notifications`),
@@ -172,14 +173,16 @@ historical behavior evidence, not a current Fedora workflow.
   dismisses itself without taking focus.
   [Volume in One Light](docs/assets/quick-volume.webp) ·
   [Power in One Dark](docs/assets/quick-power.webp)
-- Click the center clock to open the calendar. Left and Right browse months.
+- Click the clock to open the calendar. Left and Right browse months.
   Choose Today or press Home to return to this month. Escape or a click
   outside closes the calendar and returns focus.
 - Quick Timer offers 1, 5, 10 and 25 minutes. Tab to the duration and use the
   arrow keys to choose one. Tab again to Start. Enter or Space activates the
   focused button. Pause holds the time, Resume continues and Reset returns to
   the duration choices. The timer keeps running with the calendar closed.
-  Click the countdown or completion message beside the clock to reopen it.
+  Click the countdown or completion message to reopen it. The bar makes
+  room by dropping the window title or showing just the time.
+  On the narrowest busy desktops the countdown sits below the time.
   [Calendar in One Light](docs/assets/calendar.webp) ·
   [Quick Timer in One Dark](docs/assets/quick-timer.webp) ·
   [Completion beside the clock](docs/assets/timer-complete.webp)
@@ -216,13 +219,23 @@ historical behavior evidence, not a current Fedora workflow.
   stays as it was last read.
 - Workspace and window focus requests go over the compositor's control
   channel, and the compositor tells the shell of each change to the windows
-  and workspaces as it happens, so the bar shows it at once. A numbered
-  workspace chip whose windows are all minimized shows a 3 px hollow ring and
-  muted number instead of a filled occupied dot, while keeping the accent
-  attention underline when any window on it wants attention.
+  and workspaces as it happens, so the bar shows it at once. The bar always
+  offers workspaces 1 to 4. Higher numbers appear while in use or selected.
+  A filled chip marks the current workspace. A dot under another number
+  means it has a visible window. A hollow ring means all its windows are
+  minimized. An underline calls attention to a window.
+- When space runs short, click the current workspace in the bar to see all
+  the numbers together. Tab, Shift+Tab and the arrow keys move focus. Home
+  and End reach the first and last choices. Click or press Enter or Space to
+  choose. Escape or a press outside dismisses the menu. Super+1 to 9 still
+  switches directly. The menu also holds any shortcuts that no longer fit
+  beside the clock. The shield, activity, Stop and root access indicators
+  keep their places in the bar when present.
+  [Workspaces in One Light](docs/assets/workspaces.webp) ·
+  [Shortcuts with a paused timer in One Dark](docs/assets/workspaces-compact.webp)
 - A window a thread's program opens is that thread's, and opens in the
   thread's Agent's workspace, not on the person's. After the numbered
-  workspaces and a thin divider, the bar shows a chip for each thread that
+  workspaces, the bar shows a chip for each thread that
   has a window anywhere, with the Agent's sign, in the order of the threads'
   IDs. Resting the pointer on a chip shows the thread's title, and a dot on
   it says the Agent's pointer is at work in one of that thread's windows.
@@ -231,9 +244,10 @@ historical behavior evidence, not a current Fedora workflow.
   is there, its chip fills with the accent and no numbered chip does, and a
   numbered chip, or Super+1 to 9, brings them back. A thread with a window
   has a button in its header in the Agent's surface that goes there too.
-- Right-clicking a thread's chip opens a menu of its windows, wherever they
-  are (`crowbaros-agent-window-menu`). Each row shows its workspace when on
-  one of the person's workspaces and whether it is minimized, offers
+- Right-clicking a thread's chip or its row in the workspace menu opens a
+  menu of its windows, wherever they are (`crowbaros-agent-window-menu`).
+  Each row shows its workspace when on one of the person's workspaces and
+  whether it is minimized, offers
   **Minimize** (`minimize_window`) or **Restore** (`focus_window`), and
   offers **Bring here** (for a window in the Agent's workspace, via
   `move_window`, also showing the person's workspace if they are visiting the
