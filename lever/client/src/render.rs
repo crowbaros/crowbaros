@@ -580,6 +580,7 @@ pub(crate) fn write_answer(answer: &mut Answer, turn: &TurnWire) -> Result<()> {
 /// harness began itself, as when a subagent reported, a mark saying so.
 pub(crate) fn message_line(origin: Option<&TurnOrigin>, text: &str) -> String {
     match origin {
+        Some(TurnOrigin::Harness) if text == "/compact" => "[background compaction]".into(),
         Some(TurnOrigin::Harness) => "[the Agent went on after a subagent reported]".to_string(),
         Some(TurnOrigin::TaskResult) => format!("[{}]", crowbar_protocol::lever::task_result_heading(text)),
         _ => format!("> {}", plain(text)),
@@ -590,6 +591,15 @@ pub(crate) fn message_line(origin: Option<&TurnOrigin>, text: &str) -> String {
 mod tests {
     use super::{after_way, format_move_line, format_pending_move_line, refusal_message};
     use crowbar_protocol::lever::{ErrorCode, HarnessKind, PendingMoveWire, ThreadMoveWire};
+
+    #[test]
+    fn background_compaction_is_distinct_from_a_persons_command() {
+        assert_eq!(
+            super::message_line(Some(&super::TurnOrigin::Harness), "/compact"),
+            "[background compaction]"
+        );
+        assert_eq!(super::message_line(None, "/compact"), "> /compact");
+    }
 
     fn sample_move() -> ThreadMoveWire {
         ThreadMoveWire {

@@ -144,6 +144,44 @@ impl Store {
         })
     }
 
+    pub(crate) fn begin_idle_compaction(
+        &self,
+        thread_id: &str,
+        session: &str,
+        message: &str,
+        now: i64,
+    ) -> Result<Option<u64>, String> {
+        self.all_or_none("begin idle compaction", || {
+            let inserted = self
+                .conn
+                .execute(
+                    "INSERT INTO idle_compactions (thread_id, session_store, session_id)
+                 SELECT id, COALESCE(session_continuation_key, session_instance), harness_session_id
+                 FROM threads WHERE id = ?1 AND harness_session_id = ?2
+                 ON CONFLICT DO NOTHING",
+                    params![thread_id, session],
+                )
+                .map_err(|e| format!("could not record idle compaction: {e}"))?;
+            if inserted == 0 {
+                return Ok(None);
+            }
+            self.create_turn(thread_id, message, None, Some(TurnOrigin::Harness), now)
+                .map(Some)
+        })
+    }
+
+    pub(crate) fn rearm_idle_compaction(&self, thread_id: &str, session: &str) -> Result<(), String> {
+        self.conn
+            .execute(
+                "DELETE FROM idle_compactions WHERE thread_id = ?1 AND session_id = ?2
+             AND session_store = (SELECT COALESCE(session_continuation_key, session_instance)
+             FROM threads WHERE id = ?1 AND harness_session_id = ?2)",
+                params![thread_id, session],
+            )
+            .map(|_| ())
+            .map_err(|e| format!("could not rearm idle compaction: {e}"))
+    }
+
     /// Makes a turn the harness began, and Lever ended as done when the
     /// harness went quiet, work again, when it is the thread's newest. Says
     /// whether it did.
@@ -158,7 +196,7 @@ impl Store {
             .conn
             .execute(
                 "UPDATE turns SET state = 'working', ended_at = NULL \
-                 WHERE thread_id = ?1 AND turn_number = ?2 AND origin = 'harness' AND state = 'done' \
+                 WHERE thread_id = ?1 AND turn_number = ?2 AND origin = 'harness' AND message = '' AND state = 'done' \
                  AND turn_number = (SELECT MAX(turn_number) FROM turns WHERE thread_id = ?1)",
                 params![thread_id, turn_number as i64],
             )

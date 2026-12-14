@@ -73,6 +73,7 @@ pub(crate) fn builtin_instance() -> HarnessInstanceConfig {
         env: BTreeMap::new(),
         sensitive_env: Vec::new(),
         free_hosted_models: false,
+        background_compaction: None,
         prompt_suggestions: true,
         models: InstanceModelsConfig::default(),
         watch_paths: Vec::new(),
@@ -162,6 +163,9 @@ pub(crate) fn discoverer(
 }
 
 enum PendingControl {
+    Context {
+        session_id: String,
+    },
     InitializeProbe,
     InitializeThread {
         thread_id: String,
@@ -757,6 +761,7 @@ impl Harness for ClaudeHarness {
     ) {
         self.stop_requested = false;
         self.main_stream_saw_text = false;
+        self.forget_context_request();
         self.suggestion_source = None;
         self.active_turn = Some((turn, thread_id.to_string()));
         let msg_uuid = new_uuid_v4();
@@ -1029,6 +1034,7 @@ impl Harness for ClaudeHarness {
     }
 
     fn set_session_model(&mut self, thread_id: &str, turn: Option<u64>, session_id: &str, model: &str) {
+        self.forget_context_request();
         let Some(transport) = self.transport.as_mut() else {
             self.pending_events.push_back(HarnessEvent::ModelSetFailed {
                 thread_id: thread_id.to_string(),

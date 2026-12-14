@@ -14,6 +14,22 @@ use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
 #[test]
+fn background_compaction_changes_only_the_requested_setting() {
+    let existing = r#"{"compaction":{"background":false,"auto":false,"reserved":4096,},"model":"custom/m",}"#;
+    for enabled in [None, Some(true), Some(false)] {
+        let config: Value =
+            serde_json::from_str(&opencode_config_content_with_mcp(Some(existing), &[], None, enabled)).unwrap();
+        assert_eq!(
+            config["compaction"],
+            json!({"background":enabled.unwrap_or(false),"auto":false,"reserved":4096})
+        );
+        assert_eq!(config["model"], "custom/m");
+    }
+    let default: Value = serde_json::from_str(&opencode_config_content(None, &[])).unwrap();
+    assert!(default.get("compaction").is_none());
+}
+
+#[test]
 fn settings_with_comments_and_trailing_commas_are_read() {
     let text = r#"{
             // the person's own
@@ -932,8 +948,13 @@ fn opencode_config_injects_crowbar_mcp_with_codemode_disabled_and_preserves_othe
         "",
     );
     let existing = r#"{"mcp":{"other":{"type":"local","command":["foo"]}}}"#;
-    let out: Value =
-        serde_json::from_str(&opencode_config_content_with_mcp(Some(existing), &[], Some(&spec))).expect("valid JSON");
+    let out: Value = serde_json::from_str(&opencode_config_content_with_mcp(
+        Some(existing),
+        &[],
+        Some(&spec),
+        None,
+    ))
+    .expect("valid JSON");
     assert_eq!(out["mcp"]["other"]["command"], json!(["foo"]));
     let crowbar = &out["mcp"]["crowbar"];
     assert_eq!(crowbar["type"], "local");
@@ -985,7 +1006,7 @@ fn opencode_ask_first_allows_readonly_and_root_os_actions_and_asks_for_non_root_
             needs_root: true,
         },
     ]);
-    let first_pass = opencode_config_content_with_mcp(None, &[], Some(&spec));
+    let first_pass = opencode_config_content_with_mcp(None, &[], Some(&spec), None);
     let out: Value = serde_json::from_str(&first_pass).expect("valid JSON");
     let perm = &out["agent"][ASK_FIRST_AGENT]["permission"];
     assert_eq!(perm["crowbar_appearance_get"], json!({ "*": "allow" }));
@@ -1011,7 +1032,7 @@ fn opencode_ask_first_allows_readonly_and_root_os_actions_and_asks_for_non_root_
     assert_eq!(sub_perm["crowbar_snapshots_list"], json!({ "*": "allow" }));
     assert_eq!(sub_perm["crowbar_software_install"], json!({ "*": "allow" }));
 
-    let second_pass = opencode_config_content_with_mcp(Some(&first_pass), &[], Some(&spec));
+    let second_pass = opencode_config_content_with_mcp(Some(&first_pass), &[], Some(&spec), None);
     let out_second: Value = serde_json::from_str(&second_pass).expect("valid JSON");
     assert_eq!(out_second["agent"][ASK_FIRST_AGENT]["permission"], *perm);
 
@@ -1024,7 +1045,7 @@ fn opencode_ask_first_allows_readonly_and_root_os_actions_and_asks_for_non_root_
         }
     })];
     let out_override: Value =
-        serde_json::from_str(&opencode_config_content_with_mcp(None, &person, Some(&spec))).expect("valid JSON");
+        serde_json::from_str(&opencode_config_content_with_mcp(None, &person, Some(&spec), None)).expect("valid JSON");
     let p_override = &out_override["agent"][ASK_FIRST_AGENT]["permission"];
     assert_eq!(p_override["crowbar_appearance_get"], json!({ "*": "deny" }));
     assert_eq!(p_override["crowbar_appearance_set"], json!({ "*": "ask" }));
@@ -1041,8 +1062,13 @@ fn opencode_ask_first_allows_readonly_and_root_os_actions_and_asks_for_non_root_
             }
         }
     })];
-    let out_wild: Value = serde_json::from_str(&opencode_config_content_with_mcp(None, &person_wildcard, Some(&spec)))
-        .expect("valid JSON");
+    let out_wild: Value = serde_json::from_str(&opencode_config_content_with_mcp(
+        None,
+        &person_wildcard,
+        Some(&spec),
+        None,
+    ))
+    .expect("valid JSON");
     assert_eq!(
         out_wild["agent"][ASK_FIRST_AGENT]["permission"]["crowbar_snapshots_list"],
         json!({ "*": "deny" })

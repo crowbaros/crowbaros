@@ -82,6 +82,42 @@ fn codex_suggestions_default_on_and_never_hold_a_new_turn() {
 }
 
 #[test]
+fn background_compaction_follows_the_instance_on_start_and_resume() {
+    let dir = TempDir::new();
+    std::fs::write(dir.0.join("record-compaction"), "").unwrap();
+    let lever = start(&dir.0);
+    let mut peer = handshake(&lever.person);
+    let probe = call(&mut peer, json!({"op":"check-instances","id":"fixture"}));
+    assert!(probe.to_string().contains("0.177.1"), "{probe}");
+    let mut thread = None;
+    for enabled in [None, Some(true), Some(false), None] {
+        if thread.is_some() {
+            let mut instance = codex_instance("fixture", "Fixture", &dir.0);
+            instance["background_compaction"] = json!(enabled);
+            let reply = call(&mut peer, json!({"op":"update-instance","instance":instance}));
+            assert_eq!(reply["reply"], "instance", "{reply}");
+        }
+        let (id, n) = send(&mut peer, thread.as_deref(), "hello");
+        assert_eq!(text_of(&turn_events(&mut peer, &id, n)), "answered");
+        thread = Some(id);
+    }
+    let contents = std::fs::read_to_string(dir.0.join("compaction")).unwrap();
+    let opened: Vec<Value> = contents
+        .lines()
+        .map(|line| serde_json::from_str(line).unwrap())
+        .collect();
+    assert_eq!(
+        opened,
+        [
+            json!(["thread/start", null]),
+            json!(["thread/resume", true]),
+            json!(["thread/resume", false]),
+            json!(["thread/resume", null]),
+        ]
+    );
+}
+
+#[test]
 fn native_turns_stream_once_and_approvals_expire() {
     let dir = TempDir::new();
     let lever = start(&dir.0);
@@ -187,6 +223,22 @@ fn resume_busy_and_missing_sessions_never_silently_fork() {
 }
 
 #[test]
+fn late_usage_is_accepted_only_for_the_latest_bound_turn() {
+    let dir = TempDir::new();
+    let lever = start(&dir.0);
+    let mut peer = handshake(&lever.person);
+    let (tid, turn) = send(&mut peer, None, "late usage");
+    assert_eq!(text_of(&turn_events(&mut peer, &tid, turn)), "reported");
+    crate::common::wait_until("last update after turn completion", || {
+        call(&mut peer, json!({"op":"commands","thread":tid}))
+            .to_string()
+            .contains("35% used")
+    });
+    let list = call(&mut peer, json!({"op":"commands","thread":tid}));
+    assert!(list.to_string().contains("222 of 1000"), "{list}");
+}
+
+#[test]
 fn thread_controls_use_native_settings_and_compaction_keeps_the_record() {
     let dir = TempDir::new();
     let lever = start(&dir.0);
@@ -211,6 +263,15 @@ fn thread_controls_use_native_settings_and_compaction_keeps_the_record() {
     let events = turn_events(&mut peer, &tid, turn);
     assert_eq!(events.last().unwrap()["event"], "done", "{events:?}");
     assert!(text_of(&events).is_empty());
+    let list = call(&mut peer, json!({"op":"commands","thread":tid}));
+    assert!(
+        !list["commands"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|cmd| cmd["kind"] == "context"),
+        "{list}"
+    );
     assert_eq!(resume(&mut peer, &tid)["turns"][2]["answer"], "checked");
 }
 
@@ -1978,4 +2039,42 @@ fn deleting_a_codex_review_leaves_opencode_files_alone() {
     let reply = call(&mut peer, json!({"op":"delete","thread":child}));
     assert_eq!(reply["reply"], "deleted", "{reply}");
     assert!(other.exists());
+}
+
+#[test]
+fn codex_surface_compact_on_resume_leaves_the_snapshot_for_the_next_prompt() {
+    let dir = TempDir::new();
+    let tid = {
+        let lever = start(&dir.0);
+        let mut peer = handshake(&lever.person);
+        let (tid, turn) = send(&mut peer, None, "hello");
+        assert_eq!(text_of(&turn_events(&mut peer, &tid, turn)), "answered");
+        tid
+    };
+    let fulcrum = crate::common::fake_fulcrum::FakeFulcrum::start(&dir.0, Vec::new());
+    let lever = RunningLever::start_raw(
+        &dir.0,
+        my_uid(),
+        my_uid(),
+        &[
+            "--settings".into(),
+            dir.0.join("settings.json").display().to_string(),
+            "--fulcrum-wayland-socket".into(),
+            fulcrum.socket.display().to_string(),
+        ],
+        &[],
+    );
+    let mut peer = handshake(&lever.surface);
+    fulcrum.wait_manager_told();
+    for (text, context) in [("/compact", false), ("hello", true)] {
+        let sent = call(&mut peer, json!({"op":"send","thread":tid,"text":text}));
+        assert_eq!(sent["reply"], "sent", "{sent}");
+        let events = turn_events(&mut peer, &tid, sent["turn"].as_u64().unwrap());
+        assert_eq!(events.last().unwrap()["event"], "done", "{events:?}");
+        assert_eq!(
+            events.iter().any(|event| event["event"] == "turn-context"),
+            context,
+            "{text}"
+        );
+    }
 }

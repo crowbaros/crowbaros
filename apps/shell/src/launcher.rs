@@ -47,7 +47,7 @@ pub(crate) struct Launcher {
     input: Entity<TextInput>,
     apps: Vec<AppEntry>,
     matches: Vec<usize>,
-    page_size: usize,
+    layout: view::Layout,
     query: String,
     selected: usize,
     scroll_rows: f32,
@@ -137,24 +137,24 @@ impl Launcher {
 
     fn reveal(&mut self) {
         self.selected = self.selected.min(self.matches.len().saturating_sub(1));
-        let first = self.selected.saturating_sub(self.page_size - 1);
-        let last = self.selected.min(self.matches.len().saturating_sub(self.page_size));
+        let first = self.selected.saturating_sub(self.layout.rows - 1);
+        let last = self.selected.min(self.matches.len().saturating_sub(self.layout.rows));
         self.scroll_rows = self.offset().clamp(first, last) as f32;
     }
 
     fn scroll(&mut self, event: &ScrollEvent, cx: &mut Context<Self>) {
         let total = self.matches.len();
-        if !self.can_choose(cx) || event.modifiers.modified() || total <= self.page_size {
+        if !self.can_choose(cx) || event.modifiers.modified() || total <= self.layout.rows {
             self.scroll_rows = self.offset() as f32;
             return;
         }
-        let stride = px(ROW_HEIGHT + ROW_GAP);
+        let stride = px(self.layout.stride());
         let delta = event.delta.pixel_delta(stride).y / stride;
         let previous = self.offset();
-        self.scroll_rows = (self.scroll_rows - delta).clamp(0., (total - self.page_size) as f32);
+        self.scroll_rows = (self.scroll_rows - delta).clamp(0., (total - self.layout.rows) as f32);
         let offset = self.offset();
         if offset != previous {
-            self.selected = offset + self.selected.saturating_sub(previous).min(self.page_size - 1);
+            self.selected = offset + self.selected.saturating_sub(previous).min(self.layout.rows - 1);
             cx.notify();
         }
     }
@@ -165,9 +165,9 @@ impl Launcher {
         }
         let move_by_page = |i: usize| {
             if forward {
-                i + self.page_size
+                i + self.layout.rows
             } else {
-                i.saturating_sub(self.page_size)
+                i.saturating_sub(self.layout.rows)
             }
         };
         self.selected = move_by_page(self.selected);
@@ -321,8 +321,10 @@ fn open_kept_window(model: Entity<Model>, mapped: bool, cx: &mut App) -> anyhow:
             KeyboardInteractivity::Exclusive,
         ),
         move |w, cx| {
+            let layout = view::Layout::fit(w.viewport_size());
             let input = cx.new(|cx| {
-                TextInput::new("Search applications…", 1024, cx)
+                TextInput::new(layout.placeholder(), 1024, cx)
+                    .with_aria_label("Search applications")
                     .with_style(TextInputStyle::Bare)
                     .with_text_size(15.)
                     .with_line_height(22.)
@@ -349,7 +351,7 @@ fn open_kept_window(model: Entity<Model>, mapped: bool, cx: &mut App) -> anyhow:
                 });
                 let mut launcher = Launcher {
                     matches: Vec::new(),
-                    page_size: PAGE_SIZE,
+                    layout,
                     menu_focus: cx.focus_handle(),
                     model: model_for_view,
                     input,

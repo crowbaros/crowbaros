@@ -558,6 +558,7 @@ fn harness_instance_requests_replies_and_events_roundtrip() {
         env: BTreeMap::from([("FOO".into(), "bar".into())]),
         sensitive_env: vec!["OPENAI_API_KEY".into()],
         free_hosted_models: false,
+        background_compaction: None,
         prompt_suggestions: true,
         models: InstanceModelsConfig {
             hidden: vec!["old/model".into()],
@@ -661,6 +662,7 @@ fn instance_for_env(kind: HarnessKind, config_dir: Option<&str>, env: &[(&str, &
         env: env.iter().map(|(k, v)| ((*k).to_string(), (*v).to_string())).collect(),
         sensitive_env: vec!["OPENAI_API_KEY".into()],
         free_hosted_models: false,
+        background_compaction: None,
         prompt_suggestions: true,
         models: InstanceModelsConfig::default(),
         watch_paths: Vec::new(),

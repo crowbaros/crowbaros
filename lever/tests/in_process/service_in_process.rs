@@ -16804,6 +16804,8 @@ fn attached_work_waits_to_retry_an_unreadable_queue_without_spinning() {
     svc.shutdown(&mut log).unwrap();
 }
 
+mod compaction;
+
 #[test]
 fn suggestions_require_a_person_for_direct_and_queued_messages() {
     for queued in [false, true] {

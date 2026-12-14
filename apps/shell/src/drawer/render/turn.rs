@@ -353,6 +353,14 @@ pub(super) struct TurnView<'a> {
     pub(super) sel: &'a SelectionRenderCtx<'a>,
 }
 
+pub(super) fn harness_heading(message: &str) -> &'static str {
+    if message == "/compact" {
+        "Background compaction"
+    } else {
+        "The Agent went on after a subagent reported"
+    }
+}
+
 pub(super) fn result_heading(message: &str, p: Palette) -> Div {
     let label = crowbar_protocol::lever::task_result_heading(message);
     let (title, turn) = label
@@ -907,7 +915,7 @@ impl AgentSurface {
                     .w_full()
                     .text_size(px(style::SMALL))
                     .text_color(rgb(p.muted))
-                    .child("The Agent went on after a subagent reported"),
+                    .child(harness_heading(&turn.message)),
             );
         } else if turn.from_wait {
             // Wait-triggered turns are Lever system prompts, not user messages, so omit the user bubble.

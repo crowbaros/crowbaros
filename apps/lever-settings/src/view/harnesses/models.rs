@@ -74,6 +74,16 @@ pub(super) fn render_models_section(
         )
         .pb(px(12.)),
     );
+    if inst.config.kind.native_background_compaction() || inst.config.kind.idle_compaction() {
+        section = section.child(compaction_row(
+            view,
+            inst,
+            connected && state.snapshot().settings_error.is_none(),
+            palette,
+            window,
+            cx,
+        ));
+    }
     section = section.child(
         div()
             .px(px(16.))
@@ -430,4 +440,51 @@ pub(super) fn render_models_section(
     }
 
     section
+}
+
+fn compaction_row(
+    view: &LeverSettingsView,
+    inst: &HarnessInstanceStatus,
+    enabled: bool,
+    palette: UiPalette,
+    window: &Window,
+    cx: &mut Context<LeverSettingsView>,
+) -> Div {
+    let config = &inst.config;
+    let idle = config.kind.idle_compaction();
+    let mut choices = div().flex().flex_none().gap(px(4.));
+    for (label, value) in [("Default", None), ("On", Some(true)), ("Off", Some(false))] {
+        if idle && value.is_none() {
+            continue;
+        }
+        let selected = config.background_compaction.or(idle.then_some(false)) == value;
+        let id = config.id.clone();
+        let key = format!("harness-compaction-{id}-{label}");
+        let focus = view.focus_for(&key, cx);
+        choices = choices.child(
+            subtle_button(
+                key,
+                label,
+                selected,
+                false,
+                enabled,
+                WidgetCtx::new(&focus, focus.is_focused(window), palette),
+                view.action_cb(cx, move |this, _, cx| {
+                    this.state.set_compaction(&id, value, this.backend.as_ref());
+                    cx.notify();
+                }),
+            )
+            .aria_label(format!("Background compaction {label}"))
+            .aria_selected(selected)
+            .px(px(8.)),
+        );
+    }
+    settings_row(
+        "Background compaction",
+        config.kind.background_compaction_hint(),
+        choices,
+        palette,
+    )
+    .pt(px(4.))
+    .pb(px(12.))
 }

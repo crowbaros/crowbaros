@@ -227,7 +227,7 @@ pub(crate) fn build_harness_env(
     person: &[Value],
     free_hosted_models: bool,
 ) -> (Vec<(String, String)>, Vec<&'static str>) {
-    build_harness_env_with_mcp(extra, existing_config_content, person, free_hosted_models, None)
+    build_harness_env_with_mcp(extra, existing_config_content, person, free_hosted_models, None, None)
 }
 
 /// Like `build_harness_env`, also registering Lever's `crowbar` MCP server
@@ -239,6 +239,7 @@ pub(crate) fn build_harness_env_with_mcp(
     existing_config_content: Option<&str>,
     person: &[Value],
     free_hosted_models: bool,
+    background_compaction: Option<bool>,
     mcp_server: Option<&McpServerSpec>,
 ) -> (Vec<(String, String)>, Vec<&'static str>) {
     let mut env_set: Vec<(String, String)> = extra
@@ -252,7 +253,7 @@ pub(crate) fn build_harness_env_with_mcp(
         .collect();
     env_set.push((
         "OPENCODE_CONFIG_CONTENT".to_string(),
-        opencode_config_content_with_mcp(existing_config_content, person, mcp_server),
+        opencode_config_content_with_mcp(existing_config_content, person, mcp_server, background_compaction),
     ));
     let mut env_remove = Vec::new();
     if free_hosted_models {
@@ -355,7 +356,7 @@ fn deny_ask_first_subagents(agents: &mut Map<String, Value>, name: &str) {
 /// the person's home.
 #[cfg(test)]
 pub(crate) fn opencode_config_content(existing: Option<&str>, person: &[Value]) -> String {
-    opencode_config_content_with_mcp(existing, person, None)
+    opencode_config_content_with_mcp(existing, person, None, None)
 }
 
 /// Like [`opencode_config_content`], also configuring `mcp_server` (when
@@ -365,6 +366,7 @@ pub(crate) fn opencode_config_content_with_mcp(
     existing: Option<&str>,
     person: &[Value],
     mcp_server: Option<&McpServerSpec>,
+    background_compaction: Option<bool>,
 ) -> String {
     let existing_doc = existing.and_then(parse_jsonc);
     let mut map = existing_doc
@@ -379,6 +381,11 @@ pub(crate) fn opencode_config_content_with_mcp(
         }
         _ => person,
     };
+    if let Some(enabled) = background_compaction
+        && let Some(compaction) = map.entry("compaction").or_insert_with(|| json!({})).as_object_mut()
+    {
+        compaction.insert("background".into(), json!(enabled));
+    }
     map.insert("update".to_string(), json!("disable"));
     map.insert("default_agent".to_string(), json!(ASK_FIRST_AGENT));
     let action_permissions = mcp_server.map_or_default(|s| s.action_permissions.as_slice());

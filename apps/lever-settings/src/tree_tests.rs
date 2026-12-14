@@ -405,6 +405,8 @@ fn instance_switches_stay_centred_beside_short_and_long_names(cx: &mut TestAppCo
 #[gpui::test]
 fn models_can_be_reordered_and_shown_without_changing_the_chosen_harness(cx: &mut TestAppContext) {
     let (view, window) = open("harnesses", cx);
+    window.simulate_resize(size(px(800.), px(760.)));
+    window.run_until_parked();
     click(window, Role::Tab, "Models");
     let tree = assert_window_tree(window);
     let first_up = tree
@@ -1945,4 +1947,22 @@ fn suggestions_start_on_and_can_be_switched_off(cx: &mut TestAppContext) {
         );
         click(window, Role::Switch, label);
     }
+}
+
+#[gpui::test]
+fn background_compaction_uses_the_harness_default_until_changed(cx: &mut TestAppContext) {
+    let (_, window) = open("harnesses", cx);
+    click(window, Role::Tab, "Models");
+    let selected = |window: &mut VisualTestContext, name: &str| {
+        let tree = assert_window_tree(window);
+        tree.find(Role::Button, &format!("Background compaction {name}"))
+            .unwrap()
+            .selected
+    };
+    assert_eq!(selected(window, "Default"), Some(true));
+    click(window, Role::Button, "Background compaction On");
+    assert_eq!(selected(window, "On"), Some(true));
+    assert_eq!(selected(window, "Default"), Some(false));
+    click(window, Role::Button, "Background compaction Off");
+    assert_eq!(selected(window, "Off"), Some(true));
 }

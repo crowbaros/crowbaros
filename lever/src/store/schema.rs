@@ -5,7 +5,7 @@ use std::path::Path;
 
 /// The version of the schema this Lever writes. A database whose stored
 /// version is newer was written by a newer Lever and is not opened.
-pub(super) const SCHEMA_VERSION: u32 = 21;
+pub(super) const SCHEMA_VERSION: u32 = 22;
 
 fn stored_text(conn: &Connection) -> Option<String> {
     conn.query_row("SELECT value FROM meta WHERE key = 'schema_version'", [], |r| {
@@ -137,6 +137,12 @@ pub(super) fn initialize(conn: &Connection, path: &Path, now: i64) -> Result<(),
                  harness_session_id TEXT NOT NULL,\n\
                  stamp TEXT NOT NULL,\n\
                  PRIMARY KEY (harness_instance, harness_session_id)\n\
+             );\n\
+             CREATE TABLE IF NOT EXISTS idle_compactions (\n\
+                 thread_id TEXT NOT NULL REFERENCES threads(id) ON DELETE CASCADE,\n\
+                 session_store TEXT NOT NULL,\n\
+                 session_id TEXT NOT NULL,\n\
+                 PRIMARY KEY (thread_id, session_store, session_id)\n\
              );\n\
              CREATE TABLE IF NOT EXISTS turns (\n\
                  id INTEGER PRIMARY KEY AUTOINCREMENT,\n\

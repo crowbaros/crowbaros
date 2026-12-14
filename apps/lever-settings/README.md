@@ -71,6 +71,12 @@ directly to Lever over the person socket (`$XDG_RUNTIME_DIR/crowbar-lever/person
   harness. When supported, the harness predicts a follow-up for the empty
   message box. This can use extra tokens even if you ignore the prediction.
   The switch saves immediately and lets a running turn finish.
+- **Background compaction** on the **Models** tab saves immediately for
+  the chosen instance. Codex and OpenCode 2.3.1 or later can prepare a
+  summary while working. **Default** follows the harness settings. Claude
+  Code and Antigravity can run `/compact` in an idle thread near its limit.
+  This is off by default and can delay a follow-up. Both approaches can use
+  extra tokens. See [Lever’s settings](../../lever/README.md#harness-instances-and-settings-file).
 - **Environment** lists plain values and the state of each sensitive
   variable. Turn on **Store in keyring** before entering a secret. The masked
   field exposes a password input to AccessKit. Lever stores the value in

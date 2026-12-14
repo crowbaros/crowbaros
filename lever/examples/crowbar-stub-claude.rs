@@ -152,6 +152,8 @@ fn default_exit_code() -> i32 {
 #[derive(Debug, Default, Deserialize)]
 struct Script {
     #[serde(default)]
+    context_usage: Option<Value>,
+    #[serde(default)]
     version: Option<String>,
     #[serde(default)]
     ignore_interrupt: bool,
@@ -1310,6 +1312,14 @@ fn main() -> ExitCode {
                             }
                         });
                         emit(&out, &resp);
+                    }
+                    "get_context_usage" => {
+                        assert!(!review);
+                        assert_eq!(req["detail"], "summary");
+                        emit(
+                            &out,
+                            &json!({"type":"control_response","response":{"subtype":"success","request_id":req_id,"response":guard.script.context_usage}}),
+                        );
                     }
                     "list_permission_rules" | "get_hooks_listing" | "mcp_status" | "get_settings" if review => {
                         if subtype == "get_settings"

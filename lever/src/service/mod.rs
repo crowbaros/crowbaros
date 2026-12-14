@@ -5,6 +5,7 @@
 mod action_worker;
 mod captures;
 mod catalog;
+mod compaction;
 mod coords;
 mod decode;
 mod delegation;

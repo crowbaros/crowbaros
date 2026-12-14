@@ -35,6 +35,7 @@ fn missing_builtin(kind: HarnessKind, id: &str) -> HarnessInstanceStatus {
             env: BTreeMap::new(),
             sensitive_env: vec![],
             free_hosted_models: false,
+            background_compaction: None,
             prompt_suggestions: true,
             models: InstanceModelsConfig::default(),
             watch_paths: vec![],
@@ -165,6 +166,7 @@ impl FakeBackend {
                                 env: BTreeMap::new(),
                                 sensitive_env: vec![],
                                 free_hosted_models: false,
+                                background_compaction: None,
                                 prompt_suggestions: true,
                                 models: InstanceModelsConfig::default(),
                                 watch_paths: vec![],
@@ -1680,6 +1682,23 @@ fn an_empty_model_list_only_suggests_choices_this_harness_offers() {
             .text,
         "Choose Install or enter the program path in Setup, then check again."
     );
+}
+
+#[test]
+fn compaction_saves_independently_of_launch_edits() {
+    let backend = FakeBackend::with_defaults();
+    let mut state = LeverSettingsState::new(PageId::Harnesses);
+    state.load_initial(&backend);
+    let id = "opencode";
+    state.draft.as_mut().unwrap().name = "Draft".into();
+    assert!(state.set_compaction(id, Some(true), &backend));
+    assert!(state.draft_is_dirty());
+    assert_eq!(state.instance(id).unwrap().config.name, "OpenCode");
+    assert!(state.save_draft(&backend));
+    assert_eq!(state.instance(id).unwrap().config.name, "Draft");
+    assert_eq!(state.instance(id).unwrap().config.background_compaction, Some(true));
+    assert!(state.set_compaction(id, None, &backend));
+    assert_eq!(state.instance(id).unwrap().config.background_compaction, None);
 }
 
 #[test]

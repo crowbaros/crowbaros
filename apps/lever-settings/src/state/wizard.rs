@@ -183,6 +183,7 @@ impl AddHarnessWizard {
                 env: env_map,
                 sensitive_env: sensitive_names,
                 free_hosted_models: false,
+                background_compaction: None,
                 prompt_suggestions: true,
                 models: InstanceModelsConfig::default(),
                 watch_paths: Vec::new(),

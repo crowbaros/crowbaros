@@ -69,6 +69,7 @@ impl Service {
             departure,
             self.next_held_start_wait(),
             self.next_project_check(),
+            self.next_compaction_wait(),
         ]
         .into_iter()
         .flatten()
@@ -223,6 +224,9 @@ impl Service {
         effects.broadcasts.extend(self.finish_tasks(log));
         effects.broadcasts.extend(self.drain_queues(log));
         effects.broadcasts.extend(self.run_machine_turns(log));
+        effects
+            .broadcasts
+            .extend(self.compact_idle_threads(std::time::Instant::now(), log));
         self.finish_tool_lists(&mut effects.replies);
         self.take_fulcrum_input_on_wake();
         effects.extend(self.process_waits());

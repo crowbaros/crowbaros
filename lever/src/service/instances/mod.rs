@@ -479,7 +479,11 @@ impl Service {
                             if was_locked && !res.keyring_locked {
                                 unlocked_ids.push(id.clone());
                             }
-                            self.instances.probed.insert(id, res);
+                            let previous = self.background_compaction_for(&id);
+                            self.instances.probed.insert(id.clone(), res);
+                            if previous != self.background_compaction_for(&id) {
+                                self.mark_instance_slots_stale(&id, log);
+                            }
                         }
                     }
                 }
@@ -633,6 +637,9 @@ impl Service {
                             let _ = self.instances.keyring.remove(&old.id, removed_key);
                         }
                     }
+                    if old.background_compaction != new_inst.background_compaction && old.kind.idle_compaction() {
+                        self.cancel_idle_compactions(Some(&old.id));
+                    }
                     if !new_inst.enabled {
                         self.catalog.refuse_probe_waiters(
                             &old.id,
@@ -650,7 +657,10 @@ impl Service {
                     if !new_inst.enabled || !settings::launch_settings_equal(old, new_inst) {
                         stale_ids.push(old.id.clone());
                         self.catalog.clear_instance_catalog(&old.id);
-                    } else if old.prompt_suggestions != new_inst.prompt_suggestions {
+                    } else if old.prompt_suggestions != new_inst.prompt_suggestions
+                        || (old.background_compaction != new_inst.background_compaction
+                            && old.kind.native_background_compaction())
+                    {
                         stale_ids.push(old.id.clone());
                     }
                 }
