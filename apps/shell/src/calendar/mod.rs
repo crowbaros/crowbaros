@@ -3,6 +3,9 @@
 
 pub(crate) mod view;
 
+#[cfg(test)]
+mod interaction_tests;
+
 pub(crate) use view::{CalendarPopover, toggle};
 
 use chrono::{Datelike, Local, NaiveDate};
