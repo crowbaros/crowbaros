@@ -1,4 +1,7 @@
 // SPDX-License-Identifier: MIT
+#[cfg(test)]
+mod tests;
+
 use gpui::layer_shell::{Anchor, KeyboardInteractivity, Layer};
 use gpui::{prelude::*, *};
 
