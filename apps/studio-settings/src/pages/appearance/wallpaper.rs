@@ -84,6 +84,25 @@ impl Controls {
                         enabled,
                         |this, window, cx| this.pages.appearance.change_picture(false, window, cx),
                     )
+                    .w(px(if state.photo_lock() { 106. } else { 116. }))
+                    .px_0()
+                    .when(state.has_unsaved_edits(), |button| {
+                        button
+                            .opacity(1.)
+                            .flex_col()
+                            .line_height(px(14.))
+                            .text_size(px(12.))
+                            .text_color(gpui::rgb(p.muted))
+                            .child(
+                                div()
+                                    .id("wallpaper-prerequisite")
+                                    .role(Role::Status)
+                                    .aria_label("Save or undo first")
+                                    .font_weight(FontWeight::NORMAL)
+                                    .text_size(px(11.))
+                                    .child("Save or undo first"),
+                            )
+                    })
                     .aria_label(if state.photo_lock() {
                         "Replace pinned picture…"
                     } else {
