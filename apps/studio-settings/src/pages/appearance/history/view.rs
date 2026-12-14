@@ -2,7 +2,7 @@
 
 use super::{
     Browser, Command, Settings,
-    records::{Card, Change, Step},
+    records::{Card, Change, Comparison, Step},
 };
 use crate::{
     pages::common::{PageAction, page_action_button},
@@ -65,9 +65,13 @@ fn status(id: &'static str, text: impl Into<String>, color: u32) -> Stateful<Div
         .child(text)
 }
 
-fn card(card: &Card, current: bool, p: Palette) -> Div {
+fn card(card: &Card, current: bool, p: Palette, accent_index: usize) -> Div {
     let side = if current { "Current" } else { "Selected" };
     let entry = &card.entry;
+    let other = card
+        .other_accents()
+        .nth(accent_index)
+        .or_else(|| card.other_accents().last());
     let name = format!("{side} · {} · {}", entry.revision, card.scene.name);
     let desktop = Palette::from_colors(&card.scene.colors, card.scene.dark);
     let switches = format!(
@@ -131,6 +135,14 @@ fn card(card: &Card, current: bool, p: Palette) -> Div {
             let id = if current { "current-local" } else { "selected-local" };
             d.child(status(id, local, p.muted))
         })
+        .when_some(other, |d, edit| {
+            let id = if current {
+                "current-other-accent"
+            } else {
+                "selected-other-accent"
+            };
+            d.child(status(id, edit.to_string(), p.muted))
+        })
         .child(status(switch_id, switches, p.muted).truncate())
         .when(!card.scene.in_catalog, |d| {
             d.child(status(asset_id, "Design unavailable · saved colors", p.focus))
@@ -175,6 +187,7 @@ impl Browser {
             .whitespace_nowrap()
         };
         let row = || div().flex().items_center().gap_2().flex_shrink_0();
+        let accents = self.comparison.as_ref().map_or(0, Comparison::accent_count);
         let header = row()
             .child(
                 div()
@@ -183,6 +196,24 @@ impl Browser {
                     .child("Appearance history"),
             )
             .child(div().flex_1())
+            .when(accents > 1 && self.prompt.is_none(), |row| {
+                row.child(status(
+                    "history-accent-position",
+                    format!("{} of {accents}", self.accent_index + 1),
+                    p.muted,
+                ))
+                .child(
+                    button(
+                        "history-next-accent",
+                        "Next accent",
+                        &controls.next_accent,
+                        Command::NextAccent,
+                        self.loading.is_none(),
+                        false,
+                    )
+                    .aria_description("Press A to cycle through changes to other themes."),
+                )
+            })
             .child(button(
                 "history-back",
                 "Back to Appearance",
@@ -198,7 +229,8 @@ impl Browser {
             .aria_label("Compare appearances")
             .aria_description(
                 "Arrow keys browse. Home and End jump within a page. Page Up and Page Down change pages. \
-                Enter reviews a restore. P pins or unpins. Delete removes an entry. U reviews Undo restore.",
+                A cycles through other accents. Enter reviews a restore. P pins or unpins. \
+                Delete removes an entry. U reviews Undo restore.",
             )
             .flex()
             .gap_2()
@@ -234,8 +266,8 @@ impl Browser {
         if let Some(page) = &self.comparison {
             panel = panel.child(
                 compare
-                    .child(card(&page.current, true, p))
-                    .child(card(&page.selected, false, p)),
+                    .child(card(&page.current, true, p, self.accent_index))
+                    .child(card(&page.selected, false, p, self.accent_index)),
             );
             if let Some(prompt) = self.prompt {
                 let label = match prompt.change {

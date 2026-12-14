@@ -2827,6 +2827,44 @@ fn a_reviewed_undo_preserves_later_choices_and_does_not_apply_anything_while_wai
 }
 
 #[test]
+fn history_pages_bound_large_accent_edits_and_keep_every_design_reachable() {
+    let fx = Fixture::new("many-accents");
+    let store = fx.paths.theme_store();
+    let mut writer = store.lock_appearance().unwrap();
+    let mut design = Theme::Dark.builtin();
+    for turn in 0..9 {
+        let base = writer.current().clone();
+        let mut draft = base.personalization().draft();
+        let color = if turn % 2 == 0 { "#ff8c42" } else { "#46c992" };
+        for index in 0..128 {
+            design.id = format!("design-{index:057}");
+            draft.values.set_accent(&design, Some(color.parse().unwrap()));
+        }
+        writer.stage_personalization(&base, &draft).unwrap();
+        writer
+            .commit(&base.preferences(), None, crowbar_theme::store::WallpaperEdit::Keep)
+            .unwrap();
+    }
+    drop(writer);
+    let mut query = AppearanceHistoryArgs::default();
+    let mut revisions = Vec::new();
+    loop {
+        let page = history(&fx.paths, &query).unwrap();
+        assert!(serde_json::to_vec_pretty(&page).unwrap().len() < 256 * 1024);
+        assert!(!page.entries.is_empty());
+        for entry in page.entries {
+            assert_eq!(entry.accent_changes.len(), 128);
+            revisions.push(entry.revision);
+        }
+        let Some(cursor) = page.next_before else { break };
+        assert_eq!(revisions.last(), Some(&cursor));
+        assert!(revisions.len() < 9);
+        query.before = Some(cursor);
+    }
+    assert_eq!(revisions, (1..=9).rev().collect::<Vec<_>>());
+}
+
+#[test]
 fn local_history_pages_cover_pins_beyond_the_recent_window_without_repeating_entries() {
     let fx = Fixture::new("history-pages");
     let paths = &fx.paths;

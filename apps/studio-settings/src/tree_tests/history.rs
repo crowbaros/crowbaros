@@ -549,6 +549,34 @@ fn history_explains_the_same_accent_as_the_inspector_and_restores_its_source(cx:
 }
 
 #[gpui::test]
+fn history_cycles_through_inactive_accents_with_the_keyboard_and_pointer(cx: &mut TestAppContext) {
+    let root = tempfile::tempdir().unwrap();
+    let (paths, backends) = fake_backends(&root);
+    let (base, _) = appearance::load_for_edit(&paths).unwrap();
+    let mut draft = base.choice().personalization().draft();
+    let mut design = appearance::Theme::Light.builtin();
+    draft.values.set_accent(&design, Some("#587dfb".parse().unwrap()));
+    design.builtin = false;
+    draft.values.set_accent(&design, Some("#46c992".parse().unwrap()));
+    let edits = appearance::AppearanceEdits {
+        personalization: Some(draft),
+        ..Default::default()
+    };
+    appearance::save_checked(&paths, base.preferences(), &base, edits, &appearance::NoAnimations).unwrap();
+    let cx = open(paths.clone(), backends, cx);
+    let installed = "Accent for installed nullkeel-light · inherited → #587dfb";
+    let personal = "Accent for personal nullkeel-light · inherited → #46c992";
+    status(cx, installed);
+    keypress(cx, "a");
+    status(cx, personal);
+    click_control(cx, Role::Button, "Next accent");
+    status(cx, installed);
+    keypress(cx, "escape");
+    assert!(assert_window_tree(cx).find(Role::Button, "History").is_some());
+    assert_eq!(appearance::get(&paths).unwrap().revision, base.choice().revision() + 1);
+}
+
+#[gpui::test]
 fn history_compares_masked_accent_edits_and_restores_them_with_the_lock_intact(cx: &mut TestAppContext) {
     let root = tempfile::tempdir().unwrap();
     let (paths, backends) = fake_backends(&root);

@@ -19,7 +19,7 @@ mod tests;
 
 pub use crowbar_protocol::launcher::{TRIAL_INVITATION_ENV, TrialCanceled, TrialInfo};
 pub use crowbar_theme::preferences::{AppearanceIdentity, WallpaperSource};
-pub use crowbar_theme::store::{ChangeSource, HistoryEntry, HistoryValues};
+pub use crowbar_theme::store::{AccentChange, ChangeSource, HistoryEntry, HistoryValues};
 pub use crowbar_theme::wallpaper::Origin as WallpaperOrigin;
 pub use favorites::{FavoriteResult, ThemeFavoriteArgs, ThemeHints, favorite_theme};
 pub(crate) use history::HISTORY_PAGE_SIZE;

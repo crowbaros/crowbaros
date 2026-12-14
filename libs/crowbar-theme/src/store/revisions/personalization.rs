@@ -7,7 +7,7 @@ use crate::{
     validate_slug,
 };
 use serde::{Deserialize, Serialize};
-use std::{collections::BTreeMap, io};
+use std::{collections::BTreeMap, fmt, io};
 
 const LIMIT: usize = 128;
 
@@ -139,6 +139,45 @@ struct Lock {
     accent: Option<Accent>,
 }
 
+/// The local adjustment or cross-theme lock affected by a history operation.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "scope", rename_all = "lowercase")]
+pub enum AccentChange {
+    Lock {
+        before: Option<Accent>,
+        after: Option<Accent>,
+    },
+    Theme {
+        theme_id: String,
+        personal_theme: bool,
+        before: Option<Accent>,
+        after: Option<Accent>,
+    },
+}
+
+impl fmt::Display for AccentChange {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let (from, to, absent) = match self {
+            Self::Lock { before, after } => {
+                f.write_str("Accent lock")?;
+                (before, after, "unlocked")
+            }
+            Self::Theme {
+                theme_id,
+                personal_theme,
+                before,
+                after,
+            } => {
+                let origin = if *personal_theme { "personal" } else { "installed" };
+                write!(f, "Accent for {origin} {theme_id}")?;
+                (before, after, "inherited")
+            }
+        };
+        let color = |value: &Option<Accent>| value.map_or_else(|| absent.to_owned(), |c| c.to_string());
+        write!(f, " · {} → {}", color(from), color(to))
+    }
+}
+
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(super) struct AccentChanges {
@@ -147,6 +186,23 @@ pub(super) struct AccentChanges {
 }
 
 impl AccentChanges {
+    pub(super) fn describe(&self, from: &Personalization) -> Vec<AccentChange> {
+        let lock = self.lock.iter().map(|change| AccentChange::Lock {
+            before: from.locked_accent,
+            after: change.accent,
+        });
+        let themes = self.themes.iter().filter_map(|(key, after)| {
+            let (origin, id) = key.split_once(':')?;
+            Some(AccentChange::Theme {
+                theme_id: id.to_owned(),
+                personal_theme: origin == "personal",
+                before: from.accents.get(key).copied(),
+                after: *after,
+            })
+        });
+        lock.chain(themes).collect()
+    }
+
     pub(super) fn is_empty(&self) -> bool {
         self.lock.is_none() && self.themes.is_empty()
     }

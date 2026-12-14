@@ -361,7 +361,9 @@ use the latest revision under the lock. No retry publishes a revision.
 of changed fields in each private record. [History and Undo](../../libs/crowbar-actions/README.md#history-and-undo)
 read the last 30 committed choices plus pins. Restore the full choice or
 reverse a named change as a new revision. If any field no longer matches,
-show the overlaps before writing. Bind the decision to the reviewed
+show the overlaps before writing. Identify each accent edit by design
+ID and origin, even for an inactive design. Report the cross-theme
+lock separately. Bind the decision to the reviewed
 revision. A later unrelated edit survives either decision. Restoring or
 undoing a theme or Studio Mode change updates the same managed files.
 `applications` reports the result for each app and `warnings` lists

@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: MIT
 
-use super::personalization::AccentChanges;
+use super::personalization::{AccentChange, AccentChanges};
 use super::{
     AppearanceLock, Artwork, CatalogBackground, Design, Head, SavedAppearance, ThemeStore, Wallpaper, committed,
     retention, wallpaper,
@@ -90,6 +90,8 @@ pub struct HistoryEntry {
     pub source: ChangeSource,
     pub from_agent: bool,
     pub fields: Vec<AppearanceField>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub accent_changes: Vec<AccentChange>,
     pub before: HistoryValues,
     pub after: HistoryValues,
 }
@@ -111,6 +113,7 @@ pub struct HistoryPlan {
     next: SavedAppearance,
     fields: Vec<AppearanceField>,
     conflicts: Vec<AppearanceField>,
+    accent_conflicts: Vec<AccentChange>,
 }
 
 impl HistoryPlan {
@@ -120,6 +123,14 @@ impl HistoryPlan {
 
     pub fn conflicts(&self) -> &[AppearanceField] {
         &self.conflicts
+    }
+
+    pub fn accent_changes(&self, current: &SavedAppearance) -> Vec<AccentChange> {
+        self.next.accent_changes_from(current)
+    }
+
+    pub fn accent_conflicts(&self) -> &[AccentChange] {
+        &self.accent_conflicts
     }
 
     /// Installed pictures needed to apply a choice and, for a restore, undo it.
@@ -246,6 +257,10 @@ impl Before {
 }
 
 impl SavedAppearance {
+    fn accent_changes_from(&self, prior: &Self) -> Vec<AccentChange> {
+        AccentChanges::between(&prior.personalization, &self.personalization).describe(&prior.personalization)
+    }
+
     fn retain_other_adjustments(&mut self, current: &Self) {
         let selected = self.accents();
         let mut next = current.personalization.clone();
@@ -264,6 +279,7 @@ impl SavedAppearance {
             source: self.source,
             from_agent: self.from_agent,
             fields: self.before.fields(),
+            accent_changes: self.accent_changes_from(&prior),
             before: HistoryValues::from(&prior),
             after: HistoryValues::from(self),
         }
@@ -409,6 +425,7 @@ impl AppearanceLock {
             source: ChangeSource::Restore,
             fields: Before::between(&self.current, &next).fields(),
             conflicts: Vec::new(),
+            accent_conflicts: Vec::new(),
             next,
         })
     }
@@ -433,6 +450,8 @@ impl AppearanceLock {
             Some(_) => Vec::new(),
             None => undo.exclude_overlaps(&saved, &self.current),
         };
+        let mut withheld = saved.before.accents.clone();
+        withheld.exclude_overlaps(&undo.accents);
         let combine = match (undo.design.is_some(), undo.artwork.is_some()) {
             (true, false) => saved.artwork != self.current.artwork,
             (false, true) if saved.design != self.current.design => {
@@ -456,6 +475,7 @@ impl AppearanceLock {
             source: ChangeSource::Undo,
             fields: Before::between(&self.current, &next).fields(),
             conflicts,
+            accent_conflicts: withheld.describe(&self.current.personalization),
             next,
         })
     }

@@ -1012,7 +1012,8 @@ a yes or no for the thread hint. It never saves a thread ID or relies
 on the hint for authorization. History labels both `wallpaper set` and
 `wallpaper next` as wallpaper edits. It shows the catalog filename when
 the saved picture matches that selection. Personal pictures have no
-source path in history. In JSON, pass `next_before` as `before` to read
+source path in history. Large sets of accent edits can shorten a page.
+In JSON, pass `next_before` as `before` to read
 the next page, stopping when the cursor is null.
 
 ```sh
@@ -1062,11 +1063,21 @@ an earlier wallpaper change on its own. When Undo combines a built-in
 theme and wallpaper from different edits, `wallpaper next` advances from
 the picture on display.
 
-History includes both `accent` and `theme_accent` before and after each
-edit. A local edit beneath a lock is visible even when the displayed
-color stays the same. Undo checks each edited design and the lock
-separately. Restore brings back the recorded design's local accent and
-the saved lock while keeping the adjustments for other designs.
+History includes the active design's `accent` and `theme_accent` before
+and after each edit. When a save changes an accent, `accent_changes`
+lists every adjustment, including edits to inactive designs. Each item
+gives the `before` and `after` colors. A `theme` scope names the design
+by `theme_id` and `personal_theme`. A `lock` scope applies across themes.
+A null color means inherited for a design or unlocked for the lock.
+
+Undo checks each edited design and the lock separately. In a
+`needs-decision` result, `accent_changes` lists what can be undone
+without disturbing later edits. Each entry in `accent_conflicts` shows
+the current color in `before` and what replacing it would restore in
+`after`. Choosing `keep` skips those changes. Choosing `replace` includes
+them in the applied changes. Empty lists are omitted. Restore brings
+back the recorded design's local accent and the saved lock while
+keeping the adjustments for other designs.
 
 To restore a retained appearance, use a command such as
 `crowbar appearance restore 28 --expected-revision 36` while 28 is

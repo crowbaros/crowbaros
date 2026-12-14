@@ -129,6 +129,8 @@ undoing your draft. The left card shows the current revision. The right
 card starts on the preceding one when available. Each shows local time,
 the theme, the source of the change, its pin and any Agent attribution.
 Each card explains its accent and shows any local choice beneath a lock.
+If a save also changed other themes, the card names the affected theme,
+its origin and both colors. Choose **Next accent** to see each edit.
 Restore brings back the selected design's adjustment and the saved lock.
 Other designs keep their adjustments. The samples never show your windows,
 documents or personal pictures.
@@ -138,6 +140,7 @@ documents or personal pictures.
 | Right / Down, Left / Up | Browse older or newer choices |
 | Home / End | First or last entry on this page |
 | Page Down / Page Up | Older or newer page |
+| A | Cycle through changes to other themes' accents |
 | P | Pin the selection or ask to unpin it |
 | Delete | Ask to remove a prior unpinned entry |
 | Enter on the comparison | Review a restore |

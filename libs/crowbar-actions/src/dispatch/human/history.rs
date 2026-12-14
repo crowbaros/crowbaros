@@ -2,8 +2,8 @@
 
 use super::printable;
 use crate::appearance::{
-    AppearanceField, ChangeSource, HistoryEntry, HistoryPage, HistoryResult, HistoryStatus, HistoryValues,
-    WallpaperKind, WallpaperOrigin,
+    AccentChange, AppearanceField, ChangeSource, HistoryEntry, HistoryPage, HistoryResult, HistoryStatus,
+    HistoryValues, WallpaperKind, WallpaperOrigin,
 };
 use crate::describe::ActionId;
 
@@ -23,8 +23,14 @@ fn timestamp(seconds: u64) -> String {
     format!("{year:04}-{month:02}-{day:02} {hour:02}:{minute:02}:{second:02} UTC")
 }
 
-fn fields(changes: &[AppearanceField]) -> String {
-    changes.iter().map(|field| field.label()).collect::<Vec<_>>().join(", ")
+fn fields(changes: &[AppearanceField], accents: &[AccentChange]) -> String {
+    changes
+        .iter()
+        .filter(|field| **field != AppearanceField::Accent || accents.is_empty())
+        .map(|field| field.label().to_owned())
+        .chain(accents.iter().map(|edit| printable(&edit.to_string())))
+        .collect::<Vec<_>>()
+        .join(", ")
 }
 
 fn choice(values: &HistoryValues, field: AppearanceField) -> String {
@@ -65,6 +71,13 @@ fn changes(entry: &HistoryEntry) -> String {
         items.push(printable(&entry.after.theme_id));
     }
     for &field in &entry.fields {
+        if field == AppearanceField::Accent && !entry.accent_changes.is_empty() {
+            items.extend(entry.accent_changes.iter().map(|edit| printable(&edit.to_string())));
+            if entry.before.accent != entry.after.accent || entry.before.theme_accent != entry.after.theme_accent {
+                items.push(format!("displayed {}", choice(&entry.after, field)));
+            }
+            continue;
+        }
         let before = choice(&entry.before, field);
         let after = choice(&entry.after, field);
         let label = field.label();
@@ -110,8 +123,8 @@ pub(super) fn outcome(id: ActionId, result: &HistoryResult) -> String {
     let source = result.source_revision;
     let active = &result.appearance;
     let revision = active.revision;
-    let changed = fields(&result.fields);
-    let overlaps = fields(&result.conflicts);
+    let changed = fields(&result.fields, &result.accent_changes);
+    let overlaps = fields(&result.conflicts, &result.accent_conflicts);
     let mut lines = Vec::new();
     match result.status {
         HistoryStatus::NeedsDecision => {
@@ -143,7 +156,7 @@ pub(super) fn outcome(id: ActionId, result: &HistoryResult) -> String {
         HistoryStatus::Unchanged => lines.push(format!("No changes. Revision {revision} remains active.")),
     }
     if result.status != HistoryStatus::NeedsDecision && !overlaps.is_empty() {
-        lines.push(format!("Kept later edits to {overlaps}."));
+        lines.push(format!("Kept later edits. Skipped {overlaps}."));
     }
     let wallpaper = active
         .selected_background

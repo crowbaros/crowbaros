@@ -15,6 +15,27 @@ fn fields() -> Value {
     })
 }
 
+fn accent_changes() -> Value {
+    let value = json!({"type":["string","null"],"pattern":"^#[0-9a-f]{6}$"});
+    json!({
+        "type":"array",
+        "description":"Each changed lock or theme adjustment, from its prior value to its target. Null means unlocked or inherited.",
+        "items":{"oneOf":[
+            {
+                "type":"object", "additionalProperties":false, "required":["scope","before","after"],
+                "properties":{"scope":{"const":"lock"},"before":value,"after":value}
+            },
+            {
+                "type":"object", "additionalProperties":false, "required":["scope","theme_id","personal_theme","before","after"],
+                "properties":{
+                    "scope":{"const":"theme"},"theme_id":settings::theme_id_schema(),
+                    "personal_theme":{"type":"boolean"},"before":value,"after":value
+                }
+            }
+        ]}
+    })
+}
+
 fn choices() -> Value {
     json!({
         "type": "object",
@@ -60,6 +81,7 @@ fn entry() -> Value {
             "source": { "type": "string", "enum": ["appearance", "theme", "wallpaper", "restore", "undo", "reset"] },
             "from_agent": { "type": "boolean", "description": "Whether the change was marked as coming from an Agent thread." },
             "fields": fields(),
+            "accent_changes": accent_changes(),
             "before": choices(),
             "after": choices()
         }
@@ -126,6 +148,11 @@ fn outcome(statuses: &[&str]) -> Value {
     props["revision"] = revision();
     props["fields"] = fields();
     props["conflicts"] = fields();
+    props["accent_changes"] = accent_changes();
+    props["accent_conflicts"] = accent_changes();
+    props["accent_conflicts"]["description"] = json!(
+        "Later edits kept by default. Each before is the current value, each after the value that replacement would restore."
+    );
     props["warnings"]["description"] =
         json!("Application settings that need attention or a restart after the change was saved.");
     if let Some(required) = schema["required"].as_array_mut() {

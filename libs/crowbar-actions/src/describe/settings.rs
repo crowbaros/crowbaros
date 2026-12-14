@@ -243,7 +243,7 @@ pub(super) fn describe(id: ActionId, action: Action) -> ActionDescriptor {
             thing: id.thing().into(),
             act: id.act().into(),
             summary: "Restore a readable desktop and pause appearance rules.".into(),
-            description: "Restore embedded Nullkeel Dark and Signal Feather, turn off Studio Mode and pause appearance rules. Keep reduced motion, personal themes, pins and history. Works without a running desktop. Reports application settings separately.".into(),
+            description: "Restore embedded Nullkeel Dark and Signal Feather, turn off Studio Mode and pause appearance rules. Clear all local accents and the accent lock. Keep reduced motion, personal themes, pins and history. Works without a running desktop. Reports application settings separately.".into(),
             mutates: true,
             needs_root: false,
             input_schema: super::empty_input_schema(),

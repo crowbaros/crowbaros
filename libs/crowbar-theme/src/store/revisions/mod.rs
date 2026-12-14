@@ -18,7 +18,7 @@ pub use favorites::ThemeFavorite;
 use files::invalid;
 use history::Before;
 pub use history::{AppearanceField, ChangeSource, HistoryEntry, HistoryPlan, HistoryValues};
-pub use personalization::{Personalization, PersonalizationDraft};
+pub use personalization::{AccentChange, Personalization, PersonalizationDraft};
 use rustix::fs::{CWD, RenameFlags, renameat_with};
 use serde::{Deserialize, Serialize};
 use std::{

@@ -3,8 +3,8 @@
 use crowbar_actions::{
     ActionError,
     appearance::{
-        self, AppearanceHistoryArgs, AppearancePaths, AppearancePinArgs, ChangeSource, HistoryEntry, HistoryResult,
-        HistoryScene, HistoryStatus, HistoryTargetArgs, ThemeUndoArgs,
+        self, AccentChange, AppearanceHistoryArgs, AppearancePaths, AppearancePinArgs, ChangeSource, HistoryEntry,
+        HistoryResult, HistoryScene, HistoryStatus, HistoryTargetArgs, ThemeUndoArgs,
     },
 };
 
@@ -40,6 +40,14 @@ pub(super) struct Card {
 }
 
 impl Card {
+    pub(super) fn other_accents(&self) -> impl Iterator<Item = &AccentChange> {
+        let shown = &self.entry.after;
+        self.entry.accent_changes.iter().filter(|change| {
+            matches!(change, AccentChange::Theme { theme_id, personal_theme, .. }
+                if theme_id != &shown.theme_id || *personal_theme != shown.personal_theme)
+        })
+    }
+
     fn read(paths: &AppearancePaths, entry: HistoryEntry) -> Result<Self, ActionError> {
         let scene = appearance::history_scene(paths, entry.revision)?;
         Ok(Self { entry, scene })
@@ -55,6 +63,13 @@ pub(super) struct Comparison {
 }
 
 impl Comparison {
+    pub(super) fn accent_count(&self) -> usize {
+        self.current
+            .other_accents()
+            .count()
+            .max(self.selected.other_accents().count())
+    }
+
     pub(super) fn read(
         paths: &AppearancePaths,
         mut position: Position,

@@ -367,6 +367,11 @@ fn history_actions_describe_local_choices_and_guarded_decisions() {
 fn recovery_is_a_personal_write_with_no_optional_choices() {
     let reset = descriptor_for(ActionId::AppearanceReset);
     assert!(reset.mutates);
+    assert!(
+        reset
+            .description
+            .contains("Clear all local accents and the accent lock")
+    );
     assert!(!reset.needs_root);
     assert_eq!(reset.input_schema, empty_input_schema());
     assert_eq!(
@@ -407,6 +412,18 @@ fn action_discovery_explains_both_the_displayed_accent_and_its_saved_choice() {
     let entry = &history.output_schema["properties"]["entries"]["items"]["properties"];
     assert_eq!(entry["before"]["properties"]["accent"], *result);
     assert_eq!(entry["after"]["properties"]["accent"], *result);
+    let changes = &entry["accent_changes"];
+    assert_eq!(changes["items"]["oneOf"][0]["properties"]["scope"]["const"], "lock");
+    assert_eq!(changes["items"]["oneOf"][1]["properties"]["scope"]["const"], "theme");
+    assert_eq!(
+        changes["items"]["oneOf"][1]["properties"]["personal_theme"]["type"],
+        "boolean"
+    );
+    for action in [ActionId::ThemeUndo, ActionId::AppearanceRestore] {
+        let schema = descriptor_for(action).output_schema;
+        assert_eq!(schema["properties"]["accent_changes"], *changes);
+        assert_eq!(schema["properties"]["accent_conflicts"]["items"], changes["items"]);
+    }
     assert!(
         entry["fields"]["items"]["enum"]
             .as_array()

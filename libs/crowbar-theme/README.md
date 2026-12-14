@@ -138,8 +138,11 @@ adjustment or the author's color. `SavedAppearance::colors` keeps the
 author's palette for catalog matching. `accent` explains which color
 wins. `effective_colors` produces the palette for display and app files.
 For a personal accent, the contrast target is 4.5 to 1 against the
-canvas and both surfaces and for the label against its fill. Only the
-displayed colors change to improve readability.
+canvas and both surfaces and for the label against its fill. If adjusting
+the requested color for individual surfaces falls short, the resolver
+tries the author's accent and shades of gray. If none reach the target,
+it uses the candidate with the strongest contrast on its weakest surface.
+The requested color stays saved.
 
 The [store](src/store/revisions/personalization.rs) keeps adjustments for
 up to 128 designs, keyed by ID and installed or personal origin. Entries

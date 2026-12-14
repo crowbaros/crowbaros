@@ -108,6 +108,16 @@ fn an_inherited_accent_clears_one_design_and_preserves_the_other(cx: &mut TestAp
         saved.personalization().accents(&light).adjustment.unwrap().rgb(),
         0x587dfb
     );
+    keypress(cx, "ctrl-h");
+    let report = assert_window_tree(cx);
+    assert!(
+        report
+            .find(
+                Role::Status,
+                "Accent for installed nullkeel-light · inherited → #587dfb"
+            )
+            .is_some()
+    );
 }
 
 #[gpui::test]

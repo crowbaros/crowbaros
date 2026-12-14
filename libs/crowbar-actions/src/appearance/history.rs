@@ -1,12 +1,13 @@
 // SPDX-License-Identifier: MIT
 
-use super::{AppReport, Appearance, AppearanceField, AppearancePaths, NoAnimations, revision, store};
+use super::{AccentChange, AppReport, Appearance, AppearanceField, AppearancePaths, NoAnimations, revision, store};
 use crate::ActionError;
 use crowbar_theme::store::{AppearanceLock, HistoryEntry, HistoryPlan, shell_asset_path};
 use serde::{Deserialize, Serialize};
 use std::io;
 
 pub(crate) const HISTORY_PAGE_SIZE: usize = 30;
+const HISTORY_PAGE_BYTES: usize = 192 * 1024;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -113,6 +114,10 @@ pub struct HistoryResult {
     pub applications: Option<AppReport>,
     pub fields: Vec<AppearanceField>,
     pub conflicts: Vec<AppearanceField>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub accent_changes: Vec<AccentChange>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub accent_conflicts: Vec<AccentChange>,
     pub warnings: Vec<String>,
 }
 
@@ -136,10 +141,21 @@ pub fn history(paths: &AppearancePaths, args: &AppearanceHistoryArgs) -> Result<
     if let Some(before) = args.before {
         valid_revision(before)?;
     }
-    let (entries, next_before) = paths
+    let (mut entries, mut next_before) = paths
         .theme_store()
         .appearance_history_page(args.before, HISTORY_PAGE_SIZE)
         .map_err(error)?;
+    let mut bytes = 0;
+    for (index, entry) in entries.iter().enumerate() {
+        bytes += serde_json::to_vec_pretty(entry)
+            .map_err(|e| ActionError::internal(e.to_string()))?
+            .len();
+        if bytes > HISTORY_PAGE_BYTES && index > 0 {
+            entries.truncate(index);
+            next_before = entries.last().map(|entry| entry.revision);
+            break;
+        }
+    }
     Ok(HistoryPage { entries, next_before })
 }
 
@@ -252,6 +268,8 @@ fn apply(
     let before = lock.current().effective_colors();
     let fields = plan.fields().to_vec();
     let conflicts = plan.conflicts().to_vec();
+    let accent_changes = plan.accent_changes(lock.current());
+    let accent_conflicts = plan.accent_conflicts().to_vec();
     let status = if needs_decision {
         HistoryStatus::NeedsDecision
     } else if fields.is_empty() {
@@ -292,6 +310,8 @@ fn apply(
         applications,
         fields,
         conflicts,
+        accent_changes,
+        accent_conflicts,
         warnings,
     })
 }
