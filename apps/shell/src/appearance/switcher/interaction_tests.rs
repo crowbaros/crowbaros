@@ -552,6 +552,8 @@ fn theme_cards_show_the_adjusted_lock_and_compare_author_colors_without_a_trial(
                 .unwrap()
                 .name
         };
+        assert!(card("· nord ·").contains("Favorite"));
+        assert!(!card("nullkeel-dark").contains("Favorite"));
         assert_eq!(
             card("nullkeel-dark").contains("Accent: #ff8c42 · Locked across themes"),
             personal

@@ -251,13 +251,11 @@ impl ThemeSwitcher {
         } else {
             source
         };
-        let star = if hint.is_some_and(|h| h.favorite == Some(true)) {
-            "★ "
-        } else {
-            ""
-        };
-        let title = format!("{star}{name}");
-        let mut desc = format!("Theme: {title} · {source} · {id} · {status}");
+        let favorite = hint.is_some_and(|h| h.favorite == Some(true));
+        let mut desc = format!("Theme: {name} · {source} · {id} · {status}");
+        if favorite {
+            desc.push_str(" · Favorite");
+        }
         if let Some(accents) = accents {
             let accent = accents.resolve(&theme.colors, studio);
             desc.push_str(" · Accent: ");
@@ -266,7 +264,8 @@ impl ThemeSwitcher {
         let candidate = !selected && self.browser.index() == Some(index);
         let hover = m.palette().surface;
         let muted = m.palette().muted;
-        let palette_text = signal(m.palette().ui);
+        let ui = m.palette().ui;
+        let palette_text = signal(ui);
         self.tile(Control::Theme(id), desc, selected, w, cx)
             .when(candidate, |el| el.bg(rgb(hover)))
             .child(desktop_scene(image, palette, 196.))
@@ -275,7 +274,15 @@ impl ThemeSwitcher {
                     .w_full()
                     .h(px(21.))
                     .justify_between()
-                    .child(label(title).font_weight(FontWeight::SEMIBOLD))
+                    .child(
+                        row()
+                            .min_w_0()
+                            .gap(px(6.))
+                            .when(favorite, |caption| {
+                                caption.child(crowbar_ui::compact::favorite_star(ui))
+                            })
+                            .child(label(name).font_weight(FontWeight::SEMIBOLD)),
+                    )
                     .when(selected || candidate || status != "Installed", |row| {
                         row.child(
                             label(if selected {

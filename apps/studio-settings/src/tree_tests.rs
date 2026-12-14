@@ -729,6 +729,44 @@ pub(crate) mod tests {
     }
 
     #[gpui::test]
+    fn favorites_follow_the_catalog_choice_on_open_and_return_without_losing_a_draft(cx: &mut TestAppContext) {
+        let dir = tempfile::tempdir().unwrap();
+        let (paths, backends) = fake_backends(&dir);
+        let harbor = super::add_harbor(&paths);
+        let store = paths.theme_store();
+        let initial = store.display_appearance().unwrap();
+        store.set_theme_favorite(&harbor, true).unwrap();
+        cx.update(crate::bind_settings_keys);
+        cx.update(bind_text_input_keys);
+        let (_, cx) = cx.add_window_view(|window, cx| Settings::new(paths, backends, window, cx));
+        cx.simulate_resize(size(px(800.), px(640.)));
+        cx.update(|window, _| window.activate_window());
+        cx.run_until_parked();
+        cx.simulate_keystrokes("ctrl-f");
+        cx.simulate_input("Harbor");
+        keypress(cx, "enter");
+        let starred = |cx: &mut VisualTestContext| {
+            let report = assert_window_tree(cx);
+            let card = report.find(Role::RadioButton, "Theme: Harbor").unwrap();
+            assert_eq!(card.toggled, Some(Toggled::True));
+            assert!(report.find(Role::Button, "Save changes").is_some());
+            let tree = capture_window_tree(cx).unwrap();
+            let (_, node) = tree.nodes.iter().find(|(id, _)| *id == card.id).unwrap();
+            node.description().unwrap().contains("Favorite")
+        };
+        assert!(starred(cx));
+        for marked in [false, true] {
+            cx.deactivate_window();
+            store.set_theme_favorite(&harbor, marked).unwrap();
+            cx.update(|window, _| window.activate_window());
+            cx.run_until_parked();
+            assert_eq!(starred(cx), marked);
+            focused_radio(cx, "Theme: Harbor");
+        }
+        assert_eq!(store.display_appearance().unwrap(), initial);
+    }
+
+    #[gpui::test]
     fn search_filters_without_editing_and_escape_keeps_the_selected_second_picture(cx: &mut TestAppContext) {
         let dir = tempfile::tempdir().unwrap();
         let (paths, backends) = fake_backends(&dir);

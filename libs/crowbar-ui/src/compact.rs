@@ -49,6 +49,15 @@ fn ink(p: UiPalette, opacity: u8) -> gpui::Rgba {
     rgba((p.text << 8) | u32::from(opacity))
 }
 
+/// Mark a favorite design in the desktop switcher or Settings.
+pub fn favorite_star(p: UiPalette) -> Div {
+    div()
+        .flex_shrink_0()
+        .text_size(px(16.))
+        .text_color(rgb(signal(p)))
+        .child("★")
+}
+
 /// A compact shortcut key for inline help.
 pub fn keycap(key: &'static str, p: UiPalette) -> Div {
     div()

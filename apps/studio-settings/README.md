@@ -50,7 +50,9 @@ to the latest saved choice. Closing the editor releases its preview.
 
 Nullkeel Dark, Nullkeel Light and Warm Paper come first. The gallery
 also shows the rest of the [offline collection](../../docs/appearance/collection.md#offline-installation)
-and designs you make in Theme Studio. Search by name, catalog ID, variant,
+and designs you make in Theme Studio. A star marks favorites from Quick
+Themes. Settings reads them when the window opens and when you return
+to it. Search by name, catalog ID, variant,
 tone or source. For example, try `personal dark` or `mocha`. Enter tries
 the first match. **Clear search** reveals your choice again, even after
 a search with no results. Filtering leaves your draft alone.
@@ -73,8 +75,8 @@ Save or undo any draft before changing a pin. While pinned, you can
 browse wallpaper cards without changing the photo. Missing pictures,
 unreadable files and a newer selection leave the saved choice alone.
 
-**Accent & details** shows the variant, source and ID, the wallpaper choice and
-whether you edited either global switch. From a switch or a wallpaper,
+**Accent & details** shows the variant, source and ID, the wallpaper choice
+and the personal accent. From a switch or a wallpaper,
 **Ctrl+I** moves focus to **Hide details** so the next keypress reaches
 a visible control. **Reset theme** clears the selected design's local
 accent and tries its first wallpaper. It keeps a locked accent, a pinned
@@ -96,7 +98,7 @@ Undo and the theme kept across a reboot.
 Opening Settings and choosing **Reload saved** read the saved appearance
 and catalog in the background. You can leave the page or close the window
 as the controls load. A single worker decodes the desktop picture and
-up to three visible thumbnails at up to 384 × 216 pixels each. Saved
+up to six theme and three wallpaper thumbnails at up to 384 × 216 pixels each. Saved
 artwork comes from its committed pixels, even if the catalog file changes.
 A missing preview leaves the name available. If a
 catalog file changes after its thumbnail loads, choose the picture again

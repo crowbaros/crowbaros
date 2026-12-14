@@ -349,6 +349,10 @@ impl AppearancePage {
         let state = &self.state;
         let active = state.saved_name();
         let ready = state.read == ReadState::Ready;
+        let favorite = ready
+            && state
+                .chosen_design()
+                .is_some_and(|design| self.gallery.favorite(design));
         let title = if ready {
             state
                 .chosen_design()
@@ -414,7 +418,8 @@ impl AppearancePage {
                 div()
                     .flex()
                     .items_center()
-                    .gap_1()
+                    .gap(px(6.))
+                    .when(favorite, |row| row.child(crowbar_ui::compact::favorite_star(p)))
                     .child(
                         div()
                             .min_w_0()

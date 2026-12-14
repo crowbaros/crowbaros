@@ -774,8 +774,8 @@ impl AppearancePage {
     ) -> Self {
         let state = AppearanceState::new(paths, theme::LiveTheme::initial(), ReadState::Loading);
         Self {
+            gallery: gallery::Gallery::new(&state.paths, window, cx),
             state,
-            gallery: gallery::Gallery::new(window, cx),
             history: None,
             inspector: inspector::Inspector::new(start_app, cx),
             pictures: pictures::Pictures::default(),

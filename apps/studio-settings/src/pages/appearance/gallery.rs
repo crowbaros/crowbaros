@@ -3,6 +3,7 @@
 use super::Tools;
 use super::catalog::{origin, picture_label};
 use super::{AppearancePage, AppearanceState, Palette, Settings, choice_hover, tab_focus, toggled};
+use crowbar_actions::appearance::AppearancePaths;
 use crowbar_ui::{
     TextInput, TextInputEvent,
     compact::{choice_frame, focus_ring, search_field, signal},
@@ -145,12 +146,42 @@ pub(super) struct Gallery {
     clear: FocusHandle,
     last_focus: Option<FocusHandle>,
     _subscription: gpui::Subscription,
+    _activation: gpui::Subscription,
+    read_favorites: gpui::Task<()>,
+    favorites: Vec<crowbar_theme::store::ThemeFavorite>,
     themes: Strip,
     wallpapers: Strip,
 }
 
 impl Gallery {
-    pub(super) fn new(window: &mut Window, cx: &mut Context<Settings>) -> Self {
+    fn load_favorites(paths: &AppearancePaths, cx: &mut Context<Settings>) -> gpui::Task<()> {
+        let paths = paths.clone();
+        let load = cx
+            .background_executor()
+            .spawn(async move { paths.theme_store().theme_favorites().unwrap_or_default() });
+        cx.spawn(async move |this, cx| {
+            let favorites = load.await;
+            let _ = this.update(cx, |this, cx| {
+                let gallery = &mut this.pages.appearance.gallery;
+                if gallery.favorites != favorites {
+                    gallery.favorites = favorites;
+                    cx.notify();
+                }
+            });
+        })
+    }
+
+    pub(super) fn favorite(&self, theme: &crowbar_theme::Theme) -> bool {
+        self.favorites.iter().any(|mark| mark.matches(theme))
+    }
+
+    pub(super) fn new(paths: &AppearancePaths, window: &mut Window, cx: &mut Context<Settings>) -> Self {
+        let activation = cx.observe_window_activation(window, |this, window, cx| {
+            if window.is_window_active() {
+                let page = &mut this.pages.appearance;
+                page.gallery.read_favorites = Self::load_favorites(&page.state.paths, cx);
+            }
+        });
         let search = cx.new(|cx| {
             TextInput::new("Search themes", 128, cx)
                 .with_style(crowbar_ui::TextInputStyle::Bare)
@@ -181,6 +212,9 @@ impl Gallery {
             clear: tab_focus(cx),
             last_focus: None,
             _subscription: subscription,
+            _activation: activation,
+            read_favorites: Self::load_favorites(paths, cx),
+            favorites: Vec::new(),
             themes: Strip::new(Row::Theme, cx),
             wallpapers: Strip::new(Row::Wallpaper, cx),
         }
@@ -606,6 +640,8 @@ impl AppearancePage {
         let theme = &self.state.catalog[self.state.results()[index]];
         let selected = self.gallery.themes.selected == Some(index);
         let origin = origin(theme);
+        let favorite = self.gallery.favorite(theme);
+        let mark = if favorite { "Favorite · " } else { "" };
         let colors = self.state.swatch_palette(theme);
         let name = self.state.design_name(theme);
         let slot = index - self.gallery.themes.first;
@@ -624,7 +660,7 @@ impl AppearancePage {
         self.radio(Row::Theme, index, p, window, cx)
             .aria_label(format!("Theme: {name}"))
             .aria_description(format!(
-                "{origin} · {} · {} · {} wallpapers",
+                "{mark}{origin} · {} · {} · {} wallpapers",
                 theme.variant_label(),
                 theme.id,
                 theme.backgrounds.len()
@@ -633,10 +669,11 @@ impl AppearancePage {
             .child(
                 div()
                     .flex()
-                    .gap_1()
+                    .gap(px(6.))
                     .items_center()
                     .min_w_0()
                     .h(px(21.))
+                    .when(favorite, |row| row.child(crowbar_ui::compact::favorite_star(p)))
                     .child(
                         div()
                             .flex_1()
