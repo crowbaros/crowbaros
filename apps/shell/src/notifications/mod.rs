@@ -159,13 +159,12 @@ impl Cards {
         self.shown.len() != before
     }
 
-    /// Removes the card if this showing of it is still up: its time ran out.
-    pub(crate) fn expire(&mut self, id: u32, seq: u64) -> bool {
+    /// Removes only the showing that was clicked or expired.
+    pub(crate) fn remove_showing(&mut self, id: u32, seq: u64) -> bool {
         self.remove(id, Some(seq))
     }
 
-    /// Removes the card, whichever showing it is: the person clicked it, or
-    /// the app closed it.
+    /// The app closed the card by ID.
     pub(crate) fn close(&mut self, id: u32) -> bool {
         self.remove(id, None)
     }
@@ -250,8 +249,8 @@ mod tests {
         assert_eq!(again.timeout, Some(Duration::from_secs(12)));
         assert_eq!(ids(&cards), [2, 1]);
         assert_eq!(cards.shown()[1].summary, "new");
-        assert!(!cards.expire(1, first.seq));
-        assert!(cards.expire(1, again.seq));
+        assert!(!cards.remove_showing(1, first.seq));
+        assert!(cards.remove_showing(1, again.seq));
         assert_eq!(ids(&cards), [2]);
     }
 

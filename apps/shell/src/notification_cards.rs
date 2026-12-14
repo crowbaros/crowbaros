@@ -111,10 +111,10 @@ impl Render for CardsView {
             .font_family("Manrope")
             .children(cards.into_iter().map(|card| {
                 let (summary_lines, body_lines) = card_lines(&card);
-                let id = card.id;
+                let (id, seq) = (card.id, card.seq);
                 let model = self.model.clone();
                 div()
-                    .id(("notification", id as usize))
+                    .id(("notification", seq))
                     .w_full()
                     .h(px(card_height(&card)))
                     .flex_none()
@@ -128,9 +128,11 @@ impl Render for CardsView {
                     .flex()
                     .flex_col()
                     .gap(px(ROW_GAP))
-                    .on_click(move |_, _, cx| {
-                        let model = model.clone();
-                        cx.defer(move |cx| dismiss(&model, id, cx));
+                    .on_click(move |event, _, cx| {
+                        if !event.is_keyboard() && event.click_count() == 1 {
+                            let model = model.clone();
+                            cx.defer(move |cx| dismiss(&model, id, seq, cx));
+                        }
                     })
                     .child(
                         div()
@@ -244,7 +246,7 @@ pub(crate) fn receive(model: &Entity<Model>, number: u64, message: ToShell, cx: 
                 cx.spawn(async move |cx| {
                     cx.background_executor().timer(timeout).await;
                     cx.update(|cx| {
-                        if expire.update(cx, |m, _| m.notifications.expire(id, seq)) {
+                        if expire.update(cx, |m, _| m.notifications.remove_showing(id, seq)) {
                             hidden(&expire, id, Hide::Expired, cx);
                             sync(&expire, cx);
                         }
@@ -272,8 +274,8 @@ fn word_for_lever(app: &str) -> Option<crate::agent::types::AgentCommand> {
 }
 
 /// The person clicked a card.
-pub(crate) fn dismiss(model: &Entity<Model>, id: u32, cx: &mut App) {
-    if model.update(cx, |m, _| m.notifications.close(id)) {
+fn dismiss(model: &Entity<Model>, id: u32, seq: u64, cx: &mut App) {
+    if model.update(cx, |m, _| m.notifications.remove_showing(id, seq)) {
         hidden(model, id, Hide::Dismissed, cx);
         sync(model, cx);
     }
