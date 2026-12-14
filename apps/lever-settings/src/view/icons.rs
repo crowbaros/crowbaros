@@ -19,10 +19,6 @@ pub(super) enum Icon {
 
 impl Icon {
     pub(super) fn draw(self, size: f32, color: u32) -> Svg {
-        self.glyph(size).text_color(rgb(color))
-    }
-
-    pub(super) fn glyph(self, size: f32) -> Svg {
         let path = match self {
             Self::Harnesses => "M3 7 12 3 21 7 12 11Z M3 12 12 16 21 12 M3 17 12 21 21 17",
             Self::Threads => "M8 18 3 21V6Q3 3 6 3H18Q21 3 21 6V15Q21 18 18 18Z M8 8H16 M8 13H13",
@@ -48,6 +44,10 @@ impl Icon {
         let data = format!(
             r#"<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24"><path d="{path}" fill="{fill}" stroke="black" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"/></svg>"#
         );
-        svg().data(data.as_bytes()).size(px(size)).flex_none()
+        svg()
+            .data(data.as_bytes())
+            .size(px(size))
+            .flex_none()
+            .text_color(rgb(color))
     }
 }

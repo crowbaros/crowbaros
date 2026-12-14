@@ -303,7 +303,11 @@ pub(super) fn render_models_section(
                             d.child(
                                 ghost_icon_action(
                                     rm_id,
-                                    Icon::Close.glyph(16.),
+                                    Icon::Close
+                                        .draw(16., if rm_focused { palette.danger } else { palette.muted })
+                                        .when(connected, |icon| {
+                                            icon.group_hover("remove-model", |s| s.text_color(rgb(palette.danger)))
+                                        }),
                                     format!("Remove added Model {mid}"),
                                     true,
                                     connected,
@@ -318,11 +322,7 @@ pub(super) fn render_models_section(
                                 .size(px(28.))
                                 .px_0()
                                 .mr(px(2.))
-                                .text_color(rgb(if rm_focused {
-                                    palette.danger
-                                } else {
-                                    palette.muted
-                                })),
+                                .group("remove-model"),
                             )
                         })
                         .child(
@@ -334,7 +334,11 @@ pub(super) fn render_models_section(
                                 .child(
                                     ghost_icon_action(
                                         up_id,
-                                        Icon::Earlier.glyph(15.),
+                                        Icon::Earlier
+                                            .draw(15., if up_focused { palette.text } else { palette.muted })
+                                            .when(connected && idx > 0, |icon| {
+                                                icon.group_hover("earlier", |s| s.text_color(rgb(palette.text)))
+                                            }),
                                         format!("Move Model {mid} up"),
                                         false,
                                         connected && idx > 0,
@@ -349,12 +353,17 @@ pub(super) fn render_models_section(
                                         }),
                                     )
                                     .size(px(28.))
-                                    .px_0(),
+                                    .px_0()
+                                    .group("earlier"),
                                 )
                                 .child(
                                     ghost_icon_action(
                                         down_id,
-                                        Icon::Later.glyph(15.),
+                                        Icon::Later
+                                            .draw(15., if down_focused { palette.text } else { palette.muted })
+                                            .when(connected && idx + 1 < total, |icon| {
+                                                icon.group_hover("later", |s| s.text_color(rgb(palette.text)))
+                                            }),
                                         format!("Move Model {mid} down"),
                                         false,
                                         connected && idx + 1 < total,
@@ -369,7 +378,8 @@ pub(super) fn render_models_section(
                                         }),
                                     )
                                     .size(px(28.))
-                                    .px_0(),
+                                    .px_0()
+                                    .group("later"),
                                 ),
                         )
                         .child(switch(
