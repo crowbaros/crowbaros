@@ -1179,14 +1179,27 @@ quick capture saves and copies the original immediately. Edit first opens
 the selection in the editor without writing a file or changing the clipboard.
 Only the flattened PNG leaves the editor when you copy or save.
 
-- `Tab` and `Shift+Tab` cycle through free, square, 3:4, and 16:9, even during
-  a drag. The dimensions at the pointer count native image pixels.
+The controls start at the bottom edge. Press **Space** to move them to
+the other edge. They hide while you drag. Click the current mode or press
+`M` to see all four modes. Use the arrows or Tab to move, then
+Enter or Space to choose. Escape returns to the same selection.
+
+- Click the ratio or press `Tab` or `Shift+Tab` to cycle through free, square,
+  3:4 and 16:9. The keys also work during a drag. The dimensions count
+  native image pixels.
 - **Region** waits for a click inside the selection, **Capture**, or Enter.
   `R` recalls the most recent region on the same display at the same size.
 - `W` chooses a window. Point at it or use the arrow keys, then press Enter.
   `D` selects the display. `Ctrl+A` captures it immediately.
-- `?` shows shortcuts. Escape cancels a drag or dismisses the picker. Press
-  Print again to close the picker. It leaves an open editor alone.
+- `?` shows shortcuts in the picker or editor. Scroll with the wheel,
+  arrows or Page Up and Page Down. Home and End reach the first and last
+  entries. Escape or a click outside closes the card.
+- Escape cancels a drag or dismisses the picker. Press Print again to
+  close the picker. It leaves an open editor alone.
+
+![Region ready to edit](docs/assets/screenshot-region.webp)
+
+![Choosing a capture mode on a small desktop](docs/assets/screenshot-modes.webp)
 
 ### Editing a screenshot
 

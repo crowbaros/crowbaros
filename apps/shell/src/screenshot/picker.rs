@@ -30,6 +30,23 @@ pub(super) enum Mode {
     Display,
 }
 
+impl Mode {
+    pub(super) const ALL: [Self; 4] = [Self::Smart, Self::Region, Self::Window, Self::Display];
+
+    pub(super) fn name(self) -> &'static str {
+        match self {
+            Self::Smart => "Smart",
+            Self::Region => "Region",
+            Self::Window => "Window",
+            Self::Display => "Display",
+        }
+    }
+
+    pub(super) fn step(self, offset: usize) -> Self {
+        Self::ALL[(self as usize + offset) % Self::ALL.len()]
+    }
+}
+
 #[derive(Clone, Copy, Default)]
 pub(super) enum Aspect {
     #[default]
@@ -74,12 +91,14 @@ impl Aspect {
 struct Press {
     start: Position,
     dragged: bool,
+    drag_only: bool,
 }
 
 pub(super) struct Picker {
     pub target: Target,
     pub mode: Mode,
     pub annotate: bool,
+    pub tools_at_top: bool,
     pub aspect: Aspect,
     pub pointer: Position,
     keyboard_window: Option<usize>,
@@ -93,6 +112,7 @@ impl Picker {
             target,
             mode: Mode::Smart,
             annotate: false,
+            tools_at_top: false,
             aspect: Aspect::Free,
             pointer,
             keyboard_window: None,
@@ -144,7 +164,19 @@ impl Picker {
         self.pressed = Some(Press {
             start: position,
             dragged: false,
+            drag_only: false,
         });
+    }
+
+    pub(super) fn press_guide(&mut self, position: Position) {
+        if matches!(self.mode, Mode::Smart | Mode::Region) {
+            self.move_to(position);
+            self.pressed = Some(Press {
+                start: position,
+                dragged: false,
+                drag_only: true,
+            });
+        }
     }
 
     pub(super) fn dragging(&self) -> bool {
@@ -175,7 +207,10 @@ impl Picker {
                 .map(|p| region(p.start))
                 .or(self.region),
             Mode::Smart => {
-                if let Some(Press { start, dragged: true }) = self.pressed {
+                if let Some(Press {
+                    start, dragged: true, ..
+                }) = self.pressed
+                {
                     return Some(region(start));
                 }
                 Some(window().unwrap_or(Selection::Display))
@@ -186,6 +221,10 @@ impl Picker {
     pub(super) fn release(&mut self, position: Position) -> Option<Selection> {
         self.pressed?;
         self.move_to(position);
+        if self.pressed?.drag_only && !self.pressed?.dragged {
+            self.pressed = None;
+            return None;
+        }
         if self.mode == Mode::Region
             && let Some(region @ Selection::Region { start: a, end: b }) = self.region
             && !self.pressed?.dragged

@@ -138,13 +138,22 @@ enum Screen {
     Edit(Box<Editor>),
 }
 
+const SHORTCUT_HEIGHT: f32 = 26.;
+
+enum Sheet {
+    Shortcuts(ScrollHandle),
+    Modes(picker::Mode),
+}
+
 pub(crate) struct Overlay {
     model: Entity<Model>,
     screen: Screen,
     previous: Option<Box<Saved>>,
     preview: Arc<RenderImage>,
     focus: FocusHandle,
-    help: bool,
+    sheet: Option<Sheet>,
+    repeat_key: Option<Keystroke>,
+    pressed_on_sheet: bool,
     busy: bool,
     error: Option<&'static str>,
     rendering: bool,
@@ -180,7 +189,9 @@ fn open(model: &Entity<Model>, frame: Frame, cx: &mut App) -> Result<()> {
                 previous,
                 preview: frame.preview,
                 focus,
-                help: false,
+                sheet: None,
+                repeat_key: None,
+                pressed_on_sheet: false,
                 busy: false,
                 error: None,
                 rendering: false,

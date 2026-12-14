@@ -9,7 +9,7 @@ use crate::theme;
 
 actions!(
     shell,
-    [Next, Previous, Open, Close, Unlock, SendMessage, PrevMonth, NextMonth]
+    [Next, Previous, Close, Unlock, SendMessage, PrevMonth, NextMonth]
 );
 
 pub(crate) const BAR_HEIGHT: f32 = 24.;
@@ -203,8 +203,6 @@ pub(crate) fn bind_keys(cx: &mut App) {
 
 fn key_bindings() -> Vec<KeyBinding> {
     vec![
-        KeyBinding::new("escape", Close, Some("Screenshot")),
-        KeyBinding::new("enter", Open, Some("Screenshot")),
         KeyBinding::new("down", Next, Some("ClipboardPicker")),
         KeyBinding::new("up", Previous, Some("ClipboardPicker")),
         KeyBinding::new("escape", Close, Some("ClipboardPicker")),
@@ -236,10 +234,9 @@ mod key_tests {
     use gpui::{KeyContext, Keystroke};
 
     #[test]
-    fn escape_closes_each_popover_that_takes_the_keyboard() {
+    fn escape_binds_close_for_popovers_with_action_bindings() {
         let escape = [Keystroke::parse("escape").unwrap()];
         for context in [
-            "Screenshot",
             "ClipboardPicker",
             "GlobalQuote",
             "Launcher",

@@ -1,0 +1,237 @@
+// SPDX-License-Identifier: MIT
+
+use super::{Overlay, Palette, Picker, Pt, Screen, Sheet, button, card, hint, icon, strip};
+use crate::{
+    capture::PixelRect,
+    screenshot::{coords, picker::Mode},
+    ui::palette_keycap,
+};
+use gpui::{prelude::*, *};
+
+fn fresh(event: &ClickEvent) -> bool {
+    !event.is_keyboard() && event.click_count() == 1
+}
+
+pub(super) fn help_button(p: Palette, cx: &mut Context<Overlay>) -> Stateful<Div> {
+    button("screenshot-help", "Shortcuts", p, false)
+        .aria_keyshortcuts("?")
+        .child("?")
+        .on_click(cx.listener(|s, event, _, cx| {
+            if fresh(event) {
+                s.shortcuts(cx);
+            }
+        }))
+}
+
+fn controls(p: Palette, small: bool) -> Div {
+    card(p)
+        .p(px(if small { 3. } else { 5. }))
+        .gap(px(if small { 2. } else { 5. }))
+        .rounded(px(if small { 9. } else { 11. }))
+        .text_size(px(if small { 12. } else { 13. }))
+}
+
+impl Overlay {
+    pub(super) fn selection_tools(
+        &self,
+        picker: &Picker,
+        size: Pt,
+        pixels: Option<PixelRect>,
+        p: Palette,
+        cx: &mut Context<Self>,
+    ) -> Div {
+        let small = size.x < 380. || size.y < 260.;
+        let height = px(if small { 24. } else { 28. });
+        let mode = button("capture-mode", "Capture mode", p, false)
+            .aria_description(picker.mode.name())
+            .aria_keyshortcuts("M")
+            .w(px(88.))
+            .px(px(if small { 2. } else { 8. }))
+            .when(small, |el| el.w(px(70.)).whitespace_nowrap())
+            .gap(px(4.))
+            .h(height)
+            .child(picker.mode.name())
+            .child(icon("chevron-down", p.muted, 12.))
+            .on_click(cx.listener(|s, event, _, cx| {
+                if fresh(event)
+                    && !s.busy
+                    && let Screen::Pick(picker, _) = &s.screen
+                    && !picker.dragging()
+                {
+                    s.sheet = Some(Sheet::Modes(picker.mode));
+                    cx.notify();
+                }
+            }));
+        let edit = button("annotate", "Edit before saving", p, false)
+            .role(Role::CheckBox)
+            .aria_toggled(picker.annotate.into())
+            .aria_keyshortcuts("E")
+            .w(px(102.))
+            .h(height)
+            .gap(px(4.))
+            .px(px(if small { 2. } else { 8. }))
+            .when(small, |el| el.w(px(70.)).whitespace_nowrap())
+            .child(
+                div()
+                    .size(px(if small { 13. } else { 15. }))
+                    .flex_none()
+                    .rounded(px(4.))
+                    .border_1()
+                    .border_color(rgb(if picker.annotate { p.accent } else { p.muted }))
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .when(picker.annotate, |el| {
+                        el.bg(rgb(p.accent)).child(icon("check", p.on_accent, 12.))
+                    }),
+            )
+            .child("Edit first")
+            .on_click(cx.listener(|s, event, _, cx| {
+                if fresh(event)
+                    && !s.busy
+                    && let Screen::Pick(picker, _) = &mut s.screen
+                {
+                    picker.annotate = !picker.annotate;
+                    cx.notify();
+                }
+            }));
+        let cancel = button("capture-cancel", "Cancel", p, false)
+            .aria_keyshortcuts("Escape")
+            .h(height)
+            .when(small, |el| el.w(height).px_0().child(icon("close", p.text, 14.)))
+            .when(!small, |el| el.child("Cancel"))
+            .on_click(cx.listener(|s, event, w, cx| {
+                if fresh(event) {
+                    s.discard(w, cx);
+                }
+            }));
+        let main = div()
+            .flex()
+            .w_full()
+            .items_center()
+            .justify_between()
+            .gap(px(if small { 2. } else { 5. }))
+            .cursor_default()
+            .on_any_mouse_down(|_, _, cx| cx.stop_propagation())
+            .child(mode)
+            .child(hint(edit, "Edit first · E".into(), p))
+            .child(hint(help_button(p, cx).size(height).px_0(), "Shortcuts".into(), p))
+            .child(cancel);
+        let inset = px(4.);
+        strip(picker.tools_at_top)
+            .when(picker.tools_at_top, |el| el.top(inset))
+            .when(!picker.tools_at_top, |el| el.bottom(inset))
+            .child(
+                controls(p, small)
+                    .id("capture-controls")
+                    .role(Role::Group)
+                    .aria_label("Screenshot controls")
+                    .w(px((size.x - 10.).clamp(1., if small { 240. } else { 346. })))
+                    .flex_col()
+                    .on_mouse_move(|_, _, cx| cx.stop_propagation())
+                    .on_any_mouse_down(cx.listener(|s, event: &MouseDownEvent, w, cx| {
+                        cx.stop_propagation();
+                        if event.button == MouseButton::Left
+                            && event.click_count == 1
+                            && !s.busy
+                            && s.sheet.is_none()
+                            && let Screen::Pick(picker, _) = &mut s.screen
+                        {
+                            picker.press_guide(coords(&picker.target, event.position, w));
+                            cx.notify();
+                        }
+                    }))
+                    .child(main)
+                    .child(self.selection_guide(picker, pixels, small, p, cx)),
+            )
+    }
+
+    fn selection_guide(
+        &self,
+        picker: &Picker,
+        pixels: Option<PixelRect>,
+        small: bool,
+        p: Palette,
+        cx: &mut Context<Self>,
+    ) -> Div {
+        let height = px(if small { 24. } else { 28. });
+        let edit = picker.annotate;
+        let selection = picker.selection();
+        let prompt = match picker.mode {
+            Mode::Smart if small && !edit => "Drag or click · Save + copy".into(),
+            Mode::Smart if picker.annotate => "Drag or click to edit".into(),
+            Mode::Smart => "Drag or click to save and copy".into(),
+            Mode::Region if pixels.is_none() => "Drag a region".into(),
+            Mode::Window if picker.target.windows.is_empty() => "No windows here".into(),
+            Mode::Window if pixels.is_none() => "Point at a window".into(),
+            Mode::Window if !small => "Use ← or → to choose".into(),
+            Mode::Region if small => String::new(),
+            _ => pixels.map_or_default(|b| format!("{} × {}", b.width, b.height)),
+        };
+        div()
+            .flex()
+            .w_full()
+            .h(height)
+            .items_center()
+            .justify_between()
+            .gap(px(4.))
+            .when(!prompt.is_empty(), |el| {
+                el.child(
+                    div()
+                        .px(px(if small { 3. } else { 6. }))
+                        .text_color(rgb(p.muted))
+                        .min_w_0()
+                        .truncate()
+                        .child(prompt),
+                )
+            })
+            .when(matches!(picker.mode, Mode::Smart | Mode::Region), |el| {
+                let aspect = button("aspect", "Region aspect ratio", p, false)
+                    .on_any_mouse_down(|_, _, cx| cx.stop_propagation())
+                    .on_mouse_move(|_, _, cx| cx.stop_propagation())
+                    .aria_description(picker.aspect.label())
+                    .aria_keyshortcuts("Tab")
+                    .px(px(6.))
+                    .h(height)
+                    .bg(rgb(p.surface))
+                    .when(!small, |el| el.child(palette_keycap("Tab", p)))
+                    .child(picker.aspect.label())
+                    .on_click(cx.listener(|s, event: &ClickEvent, _, cx| {
+                        if !event.is_keyboard()
+                            && s.sheet.is_none()
+                            && !s.busy
+                            && let Screen::Pick(picker, _) = &mut s.screen
+                        {
+                            picker.aspect.cycle(false);
+                            cx.notify();
+                        }
+                    }));
+                el.child(hint(aspect, "Region aspect ratio · Tab".into(), p))
+            })
+            .when(picker.mode != Mode::Smart && pixels.is_some(), |el| {
+                el.child(
+                    button(
+                        (if edit { "capture-edit" } else { "capture-save" }, picker.mode as usize),
+                        "Capture",
+                        p,
+                        true,
+                    )
+                    .aria_description(if edit { "Open in the editor" } else { "Save and copy" })
+                    .h(height)
+                    .on_any_mouse_down(|_, _, cx| cx.stop_propagation())
+                    .on_mouse_move(|_, _, cx| cx.stop_propagation())
+                    .aria_keyshortcuts("Enter")
+                    .child(if edit { "Capture to edit" } else { "Capture" })
+                    .on_click(cx.listener(move |s, event, w, cx| {
+                        if fresh(event)
+                            && let Screen::Pick(picker, _) = &s.screen
+                            && picker.annotate == edit
+                            && picker.selection() == selection
+                        {
+                            s.enter(w, cx);
+                        }
+                    })),
+                )
+            })
+    }
+}

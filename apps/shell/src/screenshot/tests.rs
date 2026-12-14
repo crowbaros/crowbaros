@@ -1,4 +1,7 @@
 // SPDX-License-Identifier: MIT
+mod cards;
+mod selection;
+
 use std::{
     io::{BufRead, BufReader, Read, Write},
     os::unix::net::UnixListener,
