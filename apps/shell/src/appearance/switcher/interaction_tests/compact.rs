@@ -379,7 +379,11 @@ fn down_on_an_untried_result_keeps_the_search_field_visible(cx: &mut TestAppCont
     ui.keys("n o r d down down");
     focus(&mut ui, "Nord");
     visible(&mut ui, Role::TextInput, "Search themes", 56., 16.);
-    assert!(assert_window_tree(&mut ui.window).find(Role::Button, "Themes").is_none());
+    assert!(
+        assert_window_tree(&mut ui.window)
+            .find(Role::Button, "Themes")
+            .is_none()
+    );
     ui.keys("escape");
     assert!(ui.trials().is_empty());
 }

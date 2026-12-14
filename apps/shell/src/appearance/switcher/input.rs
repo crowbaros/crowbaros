@@ -297,7 +297,7 @@ impl ThemeSwitcher {
                 "tab" => w.focus_next(cx),
                 "up" | "down" if !mods.shift => {
                     self.browser.wallpapers =
-                        k.key == "down" && !typing && (self.browser.pin.is_none() || self.can_follow());
+                        k.key == "down" && !typing && (!self.backgrounds().is_empty() || self.can_follow());
                     self.focus_cursor(w, cx);
                     cx.notify();
                 }

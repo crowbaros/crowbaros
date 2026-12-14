@@ -25,18 +25,26 @@ impl ThemeSwitcher {
         let p = self.model.read(cx).palette();
         let heading = row().h(px(28.)).flex_none().gap(px(5.));
         let heading = if self.browser.wallpapers
+            && (layout.wallpapers || self.can_follow())
             && let Some(index) = self.browser.index()
         {
+            let name = if self.can_follow() {
+                self.browser.saved_name.as_deref().unwrap_or("Saved theme")
+            } else {
+                &self.browser.themes[index].name
+            };
+            let title = label(name.to_owned())
+                .id("wallpaper-theme")
+                .role(Role::Heading)
+                .aria_label(format!("Wallpapers for {name}"))
+                .flex_1()
+                .text_size(px(12.));
             heading
                 .child(
                     self.small_action(Control::Themes, "‹ Themes", true, w, cx)
                         .aria_label("Themes"),
                 )
-                .child(
-                    label(self.browser.themes[index].name.clone())
-                        .flex_1()
-                        .text_size(px(12.)),
-                )
+                .child(title)
         } else {
             let clear = (!self.browser.query.is_empty() || self.browser.filter != Filter::All).then(|| {
                 self.small_action(Control::Clear, "×", true, w, cx)
