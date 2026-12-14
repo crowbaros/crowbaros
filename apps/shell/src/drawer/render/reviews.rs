@@ -182,6 +182,71 @@ pub(super) enum ReviewLink<'a> {
 }
 
 impl AgentSurface {
+    pub(super) fn review_identity(&self, state: &agent::AgentState, column: f32, p: Palette) -> Div {
+        let instance = state
+            .active_instance()
+            .and_then(|id| state.instances().iter().find(|i| i.config.id == id));
+        let mark = instance.map_or_else(
+            || {
+                rows::removed_mark(
+                    state
+                        .thread_harness_name()
+                        .or(state.active_instance())
+                        .unwrap_or("Harness"),
+                )
+            },
+            |instance| rows::instance_mark(instance, state.instances()),
+        );
+        let model = state.shown_model();
+        let mut identity = model
+            .as_ref()
+            .map_or_else(|| mark.name.clone(), |m| state.model_label(m));
+        let full = format!("{} · {identity}", mark.name);
+        identity = picker::short_model_name(&identity).to_string();
+        if let Some(effort) = state.shown_effort().filter(|e| e != "default") {
+            identity.push_str(" · ");
+            identity.push_str(&state.effort_label(model.as_deref(), &effort));
+        }
+        div()
+            .flex_none()
+            .w(px(column))
+            .mx_auto()
+            .px(px(style::GUTTER))
+            .pt(px(10.))
+            .flex()
+            .items_center()
+            .gap(px(7.))
+            .text_size(px(style::SMALL))
+            .text_color(rgb(p.muted))
+            .child(thread_list::harness_icon(&mark, 15., p.canvas, p))
+            .child(
+                div()
+                    .id("review-model")
+                    .flex_1()
+                    .min_w_0()
+                    .text_ellipsis()
+                    .child(identity)
+                    .tooltip(move |_, cx| cx.new(|_| style::Tip::new(full.clone(), p)).into()),
+            )
+            .when_some(state.shown_mode(), |line, mode| {
+                line.child(
+                    div()
+                        .id("review-access")
+                        .flex_none()
+                        .flex()
+                        .items_center()
+                        .gap(px(5.))
+                        .rounded(px(style::RADIUS_S))
+                        .px(px(7.))
+                        .h(px(22.))
+                        .bg(rgb(style::block_fill(p)))
+                        .child(icon("shield", p.muted, 13.))
+                        .child(agent::mode_name(&mode, state.modes()))
+                        .tooltip(move |_, cx| cx.new(|_| style::Tip::new("Access to this folder", p)).into()),
+                )
+            })
+    }
+
     pub(super) fn waiting_reviews(
         &self,
         state: &agent::AgentState,

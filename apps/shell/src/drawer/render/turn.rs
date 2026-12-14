@@ -369,6 +369,10 @@ impl AgentSurface {
         let open = controller.expanded_acts.contains(&act.id);
         let id = format!("act:{}", act.id);
         let toggle = ThreadAction::Act(act.id.clone());
+        let review = controller.state.task_parent().is_some();
+        let running = review
+            && display.label == agent::types::ActState::Working.label()
+            && !self.act_outcomes.contains_key(&act.id);
         let display_title = act.display_title();
         let mut row = div().w_full().flex().flex_col().gap(px(3.)).child(
             div()
@@ -398,12 +402,12 @@ impl AgentSurface {
                 )
                 .child(
                     div()
-                        .flex_1()
+                        .when(!running, gpui::Styled::flex_1)
                         .min_w_0()
                         .when(!(act.is_desktop_context() || act.is_share_read()), |d| {
                             d.font_family("IBM Plex Mono")
                         })
-                        .text_size(px(style::SMALL))
+                        .text_size(px(if review { style::UI } else { style::SMALL }))
                         .text_color(rgb(p.text))
                         .text_ellipsis()
                         .child(
@@ -863,8 +867,14 @@ impl AgentSurface {
             turn_col = turn_col.child(
                 div()
                     .w_full()
-                    .text_size(px(style::SMALL))
-                    .text_color(rgb(p.muted))
+                    .when(turn.from_task, |line| {
+                        line.text_size(px(style::BODY))
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .text_color(rgb(p.text))
+                    })
+                    .when(!turn.from_task, |line| {
+                        line.text_size(px(style::SMALL)).text_color(rgb(p.muted))
+                    })
                     .child(label.to_owned()),
             );
         } else if turn.from_wait {
@@ -1133,13 +1143,14 @@ impl AgentSurface {
             }
             for (part_ix, part) in work_shown(&parts.work, folded) {
                 list = list.child(match part {
-                    agent::WorkPart::Said(text) => said_blocks(
-                        &format!("said-{}-{part_ix}", turn.turn),
-                        text,
-                        p,
-                        &self.code_view(cx),
-                        sel,
-                    ),
+                    agent::WorkPart::Said(text) => {
+                        let id = format!("said-{}-{part_ix}", turn.turn);
+                        if controller.state.task_parent().is_some() {
+                            answer_blocks(&id, text, p, &self.code_view(cx), sel).py(px(4.))
+                        } else {
+                            said_blocks(&id, text, p, &self.code_view(cx), sel)
+                        }
+                    }
                     agent::WorkPart::Act(act) => self.act_row(controller, &turn.state, act, p, sel, cx),
                     agent::WorkPart::Steered(steer) => self.steered_message_block(
                         controller.state.thread(),

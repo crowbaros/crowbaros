@@ -526,7 +526,12 @@ impl AgentSurface {
                 div()
                     .id(SharedString::from(dismiss_id))
                     .flex_none()
-                    .size(px(22.))
+                    .h(px(24.))
+                    .px(px(6.))
+                    .text_color(rgb(p.muted))
+                    .text_size(px(style::SMALL))
+                    .role(Role::Button)
+                    .aria_label("Dismiss question")
                     .rounded(px(style::RADIUS_S))
                     .flex()
                     .items_center()
@@ -536,8 +541,7 @@ impl AgentSurface {
                             .hover(move |s| s.bg(rgb(style::mix(style::block_fill(p), p.text, 0.08))))
                     })
                     .when(!interactive, |d| d.opacity(0.45))
-                    .tooltip(move |_, cx| cx.new(|_| style::Tip::new("Dismiss", p)).into())
-                    .child(icon("close", p.muted, 12.))
+                    .child("Dismiss")
                     .on_click(cx.listener(move |this, _, w, cx| {
                         cx.stop_propagation();
                         if !this.reachable || !interactive {
@@ -956,10 +960,12 @@ impl AgentSurface {
 
         let mut panel = div()
             .w_full()
-            .rounded(px(style::RADIUS_L))
+            .rounded_t(px(style::RADIUS_L))
             .bg(rgb(style::block_fill(p)))
-            .border_1()
-            .border_color(rgb(p.line))
+            .border_l_1()
+            .border_r_1()
+            .border_t_1()
+            .border_color(rgb(style::mix(p.canvas, p.line, 0.6)))
             .overflow_hidden()
             .flex()
             .flex_col()
@@ -994,9 +1000,9 @@ impl AgentSurface {
             .child(
                 div()
                     .w_full()
-                    .text_size(px(style::UI))
-                    .line_height(px(20.))
-                    .font_weight(FontWeight::MEDIUM)
+                    .text_size(px(style::BODY))
+                    .line_height(px(style::BODY_LINE))
+                    .font_weight(FontWeight::SEMIBOLD)
                     .text_color(rgb(p.text))
                     .child(q.prompt.clone()),
             );
@@ -1050,7 +1056,8 @@ impl AgentSurface {
                 let mut text_col = div().flex_1().min_w_0().flex().flex_col().gap(px(2.)).child(
                     div()
                         .w_full()
-                        .text_size(px(style::SMALL))
+                        .text_size(px(style::UI))
+                        .line_height(px(18.))
                         .font_weight(FontWeight::MEDIUM)
                         .text_color(rgb(p.text))
                         .child(opt.label.clone()),
@@ -1064,8 +1071,8 @@ impl AgentSurface {
                     text_col = text_col.child(
                         div()
                             .w_full()
-                            .text_size(px(style::META))
-                            .line_height(px(16.))
+                            .text_size(px(style::SMALL))
+                            .line_height(px(17.))
                             .text_color(rgb(p.muted))
                             .child(desc.to_string()),
                     );

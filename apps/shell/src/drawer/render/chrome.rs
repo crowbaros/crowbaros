@@ -1401,6 +1401,7 @@ impl AgentSurface {
         cx: &mut Context<Self>,
     ) -> Div {
         let state = &controller.state;
+        let review = state.task_parent().is_some();
         let show_stop = state.can_stop();
         // Enter takes a row of an open list, so the send control is quiet then.
         let can_send = state.can_send()
@@ -1409,12 +1410,21 @@ impl AgentSurface {
                 || !controller.staged_images.is_empty()
                 || !controller.staged_documents.is_empty())
             && controller.menu.is_none();
-        let stop_control = show_stop.then(|| {
+        let mut stop_control = show_stop.then(|| {
             div()
                 .id("stop-agent-turn")
                 .relative()
                 .flex_none()
-                .size(px(style::CONTROL))
+                .role(Role::Button)
+                .aria_label(if review { "Stop this review" } else { "Stop" })
+                .h(px(style::CONTROL))
+                .when(!review, |b| b.w(px(style::CONTROL)))
+                .when(review, |b| {
+                    b.px(px(9.))
+                        .gap(px(6.))
+                        .text_size(px(style::SMALL))
+                        .font_weight(FontWeight::MEDIUM)
+                })
                 .rounded_full()
                 .bg(rgb(p.elevated()))
                 .border_1()
@@ -1424,7 +1434,13 @@ impl AgentSurface {
                 .justify_center()
                 .cursor_pointer()
                 .hover(move |s| s.border_color(rgb(p.text)))
-                .child(div().size(px(10.)).rounded(px(2.)).bg(rgb(p.text)))
+                .child(
+                    div()
+                        .size(px(9.))
+                        .rounded(px(2.))
+                        .bg(rgb(if review { p.danger() } else { p.text })),
+                )
+                .when(review, |b| b.child("Stop"))
                 .tooltip(move |_, cx| cx.new(|_| style::Tip::new("Stop", p)).into())
                 .child(tracked(&self.frame, "stop".into(), false))
                 .on_click(cx.listener(|this, _, w, cx| {
@@ -1432,13 +1448,18 @@ impl AgentSurface {
                     w.focus(&this.input.focus_handle(cx), cx);
                 }))
         });
+        let question_stop = if review && controller.pending_question.is_some() {
+            stop_control.take()
+        } else {
+            None
+        };
         let send = if let Some(ref pq) = controller.pending_question {
             let compact = column < 520.;
             let primary_label = if pq.sending {
                 "Submitting…"
             } else if !pq.is_last_question {
                 if compact { "Next" } else { "Next question" }
-            } else if compact {
+            } else if compact && (!review || pq.question_count > 1) {
                 "Submit"
             } else if pq.question_count > 1 {
                 "Submit answers"
@@ -1496,6 +1517,11 @@ impl AgentSurface {
             actions = actions.child(
                 div()
                     .id("pending-question-advance")
+                    .role(Role::Button)
+                    .aria_label(primary_label)
+                    .aria_disabled(!ready)
+                    .relative()
+                    .child(tracked(&self.frame, "submit-answer".into(), false))
                     .h(px(28.))
                     .px(px(12.))
                     .rounded_full()
@@ -1589,19 +1615,23 @@ impl AgentSurface {
             }
         };
         let compact = column < 520.;
-        let stacked = if state.task_parent().is_some() {
-            column < 440. && controller.pending_question.is_some()
-        } else {
-            compact || controller.pending_question.is_some()
-        };
-        let settings = self.settings(state, compact, p, cx);
+        let stacked = compact || controller.pending_question.is_some();
+        let settings = (!review).then(|| self.settings(state, compact, p, cx));
         let buttons = self.composer_action_buttons(controller, p, cx);
         let mut toolbar = div().w_full().pl(px(12.)).pr(px(8.)).pb(px(8.)).flex();
-        toolbar = if stacked {
+        toolbar = if let Some(stop) = question_stop {
+            toolbar.items_center().justify_between().child(stop).child(send)
+        } else if review {
+            toolbar
+                .items_center()
+                .justify_between()
+                .child(buttons.unwrap_or_else(div))
+                .child(send)
+        } else if stacked {
             toolbar
                 .flex_col()
                 .gap(px(6.))
-                .child(div().flex().child(settings))
+                .child(div().flex().children(settings))
                 .child(
                     div()
                         .flex()
@@ -1614,7 +1644,7 @@ impl AgentSurface {
             toolbar
                 .items_center()
                 .gap(px(4.))
-                .child(settings)
+                .children(settings)
                 .when_some(buttons, |row, btns| {
                     row.child(btns).child(
                         div()
@@ -1627,6 +1657,14 @@ impl AgentSurface {
                 })
                 .child(send)
         };
+        let ask = controller
+            .pending_ask
+            .as_ref()
+            .filter(|_| docked_ask_visible(self.picker_open, controller.share_menu.is_some()));
+        let question = ask.and_then(|ask| match &ask.kind {
+            agent::PendingAskKind::Question(pq) => Some(pq),
+            _ => None,
+        });
         div().flex_none().w_full().pt(px(4.)).pb(px(12.)).child(
             div()
                 .w(px(column - 2. * style::GUTTER))
@@ -1659,58 +1697,88 @@ impl AgentSurface {
                     |d| d.child(self.visual_share_menu_panel(controller, true, p, cx)),
                 )
                 .when_some(self.waits_strip(controller, p, cx), gpui::ParentElement::child)
-                .when_some(
-                    controller
-                        .pending_ask
-                        .as_ref()
-                        .filter(|_| docked_ask_visible(self.picker_open, controller.share_menu.is_some())),
-                    |d, ask| d.child(self.pending_ask_panel(controller, ask, p, cx)),
-                )
                 .child(
                     div()
                         .w_full()
-                        .rounded(px(style::RADIUS_L))
-                        .bg(rgb(if state.instance_unusable().is_some() {
-                            style::mix(field_fill(p), p.canvas, 0.6)
-                        } else {
-                            field_fill(p)
-                        }))
-                        .border_1()
-                        .when(state.instance_unusable().is_some(), gpui::Styled::border_dashed)
-                        .border_color(rgb(
-                            if focused
-                                && self.reachable
-                                && !state.waiting()
-                                && !self.picker_open
-                                && controller.share_menu.is_none()
-                            {
-                                style::mix(p.line, p.text, if p.is_dark() { 0.24 } else { 0.22 })
-                            } else {
-                                p.line
-                            },
-                        ))
                         .flex()
                         .flex_col()
-                        .when_some(self.active_shares_strip(controller, p, cx), |box_div, strip| {
-                            box_div.child(strip)
-                        })
-                        .when_some(
-                            self.staged_quotes_strip(controller, column - 2. * style::GUTTER - 2., p, window, cx),
-                            gpui::ParentElement::child,
-                        )
-                        .when_some(self.staged_attachments_strip(controller, p, cx), |box_div, strip| {
-                            box_div.child(strip)
-                        })
+                        .gap(px(if question.is_some() { 0. } else { 8. }))
+                        .when_some(ask, |d, ask| d.child(self.pending_ask_panel(controller, ask, p, cx)))
                         .child(
                             div()
                                 .w_full()
-                                .px(px(12.))
-                                .pt(px(10.))
-                                .pb(px(6.))
-                                .min_h(px(40.))
-                                .child(self.input.clone()),
-                        )
-                        .child(toolbar),
+                                .rounded_b(px(style::RADIUS_L))
+                                .when(question.is_none(), |d| d.rounded_t(px(style::RADIUS_L)))
+                                .bg(rgb(if state.instance_unusable().is_some() {
+                                    style::mix(field_fill(p), p.canvas, 0.6)
+                                } else {
+                                    field_fill(p)
+                                }))
+                                .border_1()
+                                .when(state.instance_unusable().is_some(), gpui::Styled::border_dashed)
+                                .border_color(rgb(
+                                    if focused
+                                        && self.reachable
+                                        && !state.waiting()
+                                        && !self.picker_open
+                                        && controller.share_menu.is_none()
+                                    {
+                                        style::mix(p.line, p.text, if p.is_dark() { 0.24 } else { 0.22 })
+                                    } else {
+                                        style::mix(p.canvas, p.line, 0.6)
+                                    },
+                                ))
+                                .flex()
+                                .flex_col()
+                                .when_some(self.active_shares_strip(controller, p, cx), |box_div, strip| {
+                                    box_div.child(strip)
+                                })
+                                .when_some(
+                                    self.staged_quotes_strip(
+                                        controller,
+                                        column - 2. * style::GUTTER - 2.,
+                                        p,
+                                        window,
+                                        cx,
+                                    ),
+                                    gpui::ParentElement::child,
+                                )
+                                .when_some(self.staged_attachments_strip(controller, p, cx), |box_div, strip| {
+                                    box_div.child(strip)
+                                })
+                                .when_some(question, |d, q| {
+                                    let entered = !q.custom_answer.trim().is_empty();
+                                    d.child(
+                                        div()
+                                            .px(px(12.))
+                                            .pt(px(9.))
+                                            .flex()
+                                            .items_center()
+                                            .gap(px(6.))
+                                            .text_size(px(style::SMALL))
+                                            .font_weight(FontWeight::SEMIBOLD)
+                                            .text_color(rgb(if entered { style::accent_ink(p) } else { p.muted }))
+                                            .when(entered, |label| {
+                                                label.child(icon("check", style::accent_ink(p), 14.))
+                                            })
+                                            .child(if entered || q.active_question.options.is_empty() {
+                                                "Your answer"
+                                            } else {
+                                                "Or write your own answer"
+                                            }),
+                                    )
+                                })
+                                .child(
+                                    div()
+                                        .w_full()
+                                        .px(px(12.))
+                                        .pt(px(if question.is_some() { 4. } else { 10. }))
+                                        .pb(px(6.))
+                                        .min_h(px(40.))
+                                        .child(self.input.clone()),
+                                )
+                                .child(toolbar),
+                        ),
                 ),
         )
     }

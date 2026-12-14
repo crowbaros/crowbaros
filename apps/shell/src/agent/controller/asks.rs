@@ -208,6 +208,9 @@ impl Asks {
         if let Some(unusable) = state.instance_unusable() {
             return unusable.placeholder(state.has_other_enabled_instance());
         }
+        if state.task_parent().is_some() && !has_quotes {
+            return "Message this reviewer".to_owned();
+        }
         if has_quotes {
             QUOTES_COMPOSER_PLACEHOLDER.to_string()
         } else {
