@@ -340,6 +340,7 @@ fn saving_a_swatch_keeps_the_notice_and_an_unsaved_name_until_the_next_edit(cx: 
     let status = "Saved accent colour.";
     let tree = assert_window_tree(window);
     assert!(tree.find(Role::Status, status).is_some());
+    assert!(tree.find(Role::Button, "Reset OpenCode to defaults").is_some());
     assert!(tree.find(Role::Status, "Unsaved fields").is_some());
     window.update(|_, cx| {
         view.update(cx, |v, cx| {

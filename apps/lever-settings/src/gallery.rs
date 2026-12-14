@@ -99,9 +99,13 @@ impl LeverBackend for GalleryBackend {
         instance: HarnessInstanceConfig,
         _revision: Option<String>,
     ) -> Result<HarnessInstanceStatus, BackendError> {
+        let builtin = sample_snapshot()
+            .instances
+            .iter()
+            .any(|i| i.builtin && i.config.id == instance.id);
         Ok(HarnessInstanceStatus {
             config: instance,
-            builtin: false,
+            builtin,
             installed: true,
             state: InstanceState::SignedIn,
             version: Some("2.1.4".into()),
