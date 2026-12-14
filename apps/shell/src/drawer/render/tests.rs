@@ -2158,6 +2158,41 @@ fn review_group_controls_expand_collapse_and_open_the_selected_child(cx: &mut gp
 }
 
 #[gpui::test]
+fn send_again_belongs_to_a_persons_follow_up_and_never_to_a_review_brief(cx: &mut gpui::TestAppContext) {
+    use crate::agent::{AgentIntent, ThreadAction, wire::parse_agent_event};
+    use serde_json::json;
+    let model = review_drawer(cx);
+    model.update(cx, |m, _| {
+        m.agent
+            .handle_intent(AgentIntent::Action(ThreadAction::Open("child".into())));
+    });
+    let surface = model.clone();
+    let (view, win) =
+        cx.add_window_view(|_, cx| super::AgentSurface::new(surface, "Virtual-1".into(), 0., 440., false, cx));
+    let mut turns = Vec::new();
+    for (turn, message) in [(1, "Review the tests"), (2, "Look at the failure case")] {
+        turns.push(json!({"turn":turn,"message":message,"state":"failed","error":"Session ended"}));
+        model.update(win, |m, _| {
+            m.agent.handle_event(
+                parse_agent_event(&json!({
+                    "reply":"resumed","thread":"child",
+                    "parent":{"thread":"parent","turn":1,"group":"check","task":"test"},
+                    "turns":turns
+                }))
+                .unwrap(),
+            );
+        });
+        win.update(|w, _| w.refresh());
+        win.run_until_parked();
+        view.read_with(win, |v, _| {
+            let frame = v.frame.borrow();
+            assert!(!frame.controls.iter().any(|(id, _, _)| id == "send-again:1"));
+            assert_eq!(frame.controls.iter().any(|(id, _, _)| id == "send-again:2"), turn == 2);
+        });
+    }
+}
+
+#[gpui::test]
 fn a_partial_review_opens_its_only_available_result(cx: &mut gpui::TestAppContext) {
     use crate::agent::wire::parse_agent_event;
     use gpui::{px, size};

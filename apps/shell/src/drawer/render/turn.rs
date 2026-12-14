@@ -888,6 +888,7 @@ impl AgentSurface {
             sel,
         } = *view;
         let working = matches!(turn.state, agent::TurnState::Working);
+        let assignment = controller.state.task_parent().filter(|_| turn.turn == 1);
         let mut turn_col = div().w_full().flex().flex_col().gap(px(12.));
         if turn.from_task {
             turn_col = turn_col.child(result_heading(&turn.message, p));
@@ -912,9 +913,7 @@ impl AgentSurface {
                     .child(div().flex_none().child(icon("clock", p.muted, 13.)))
                     .child(div().min_w_0().text_ellipsis().child(wait_came_line(&turn.message))),
             );
-        } else if turn.turn == 1
-            && let Some(parent) = controller.state.task_parent()
-        {
+        } else if let Some(parent) = assignment {
             turn_col = turn_col.child(
                 div()
                     .w_full()
@@ -1302,12 +1301,13 @@ impl AgentSurface {
                 .turns()
                 .last()
                 .is_some_and(|last| last.turn == turn.turn);
-            let again = offers_send_again(
-                turn,
-                newest,
-                can_offer_send_again(self.reachable, controller),
-                &controller.draft,
-            );
+            let again = assignment.is_none()
+                && offers_send_again(
+                    turn,
+                    newest,
+                    can_offer_send_again(self.reachable, controller),
+                    &controller.draft,
+                );
             let action = again.then(|| {
                 let message = turn.message.clone();
                 let id = format!("send-again:{}", turn.turn);
