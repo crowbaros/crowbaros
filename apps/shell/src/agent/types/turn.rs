@@ -491,6 +491,14 @@ impl Turn {
         (offset < bytes).then_some(offset)
     }
 
+    fn display_offset(&self, from: usize, at: usize) -> usize {
+        if self.next_answer_offset().is_some_and(|loaded| at as u64 >= loaded) {
+            self.answer.len()
+        } else {
+            crowbar_protocol::lever::steer_offset(&self.answer, from, at)
+        }
+    }
+
     pub(crate) fn append_answer(&mut self, part: crowbar_protocol::lever::TextSliceWire) -> bool {
         if self.cut_answer != Some(part.bytes)
             || self.next_answer_offset() != Some(part.offset)
@@ -555,14 +563,13 @@ impl Turn {
             };
         }
         let whole = self.answer.as_str();
-        let place = |from: usize, at: usize| crowbar_protocol::lever::steer_offset(whole, from, at);
         let mut work = Vec::new();
         let mut steers = self.steered.iter().peekable();
         let mut from = 0;
         for act in &self.acts {
-            let at = act.at.map_or(from, |at| place(from, at));
-            while let Some(steer) = steers.next_if(|steer| place(from, steer.at) < at) {
-                let taken = place(from, steer.at);
+            let at = act.at.map_or(from, |at| self.display_offset(from, at));
+            while let Some(steer) = steers.next_if(|steer| self.display_offset(from, steer.at) < at) {
+                let taken = self.display_offset(from, steer.at);
                 work.extend(words(&whole[from..taken]).map(WorkPart::Said));
                 work.push(WorkPart::Steered(steer));
                 from = taken;
@@ -573,7 +580,7 @@ impl Turn {
         }
         let mut answer = Vec::new();
         for steer in steers {
-            let taken = place(from, steer.at);
+            let taken = self.display_offset(from, steer.at);
             answer.extend(words(&whole[from..taken]).map(AnswerPart::Text));
             answer.push(AnswerPart::Steered(steer));
             from = taken;
@@ -598,7 +605,7 @@ impl Turn {
         let mut parts = Vec::new();
         let mut from = 0;
         for steer in &self.steered {
-            let at = crowbar_protocol::lever::steer_offset(&self.answer, from, steer.at);
+            let at = self.display_offset(from, steer.at);
             if at > from {
                 parts.push(AnswerPart::Text(&self.answer[from..at]));
             }

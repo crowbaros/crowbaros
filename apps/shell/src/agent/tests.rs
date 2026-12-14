@@ -5447,6 +5447,37 @@ fn ending_a_wait_that_already_ended_disturbs_nothing() {
 }
 
 #[test]
+fn review_evidence_keeps_the_cut_marker_out_of_recorded_offsets() {
+    let text = "Checking café…";
+    for gap in 0..=3 {
+        let at = text.len() + gap;
+        let mut turn = parse_turn(&serde_json::json!({
+            "turn":1,"message":"Check retries","state":"done","answer":text,
+            "acts":[{"act":"read","kind":"read","title":"worker","state":"done","at":at}],
+            "cut":[{"text":"answer","bytes":at + 40}]
+        }))
+        .unwrap();
+        let parts = turn.parts();
+        assert!(parts.answer.is_empty(), "gap {gap}: {:?}", parts.answer);
+        assert_eq!(turn.next_answer_offset(), Some(text.len() as u64));
+        turn.acts.clear();
+        turn.steered.push(Steer {
+            text: "Check the count".into(),
+            at,
+            context: None,
+            shares: Vec::new(),
+            images: Vec::new(),
+            documents: Vec::new(),
+        });
+        assert_eq!(
+            turn.answer_parts(),
+            vec![AnswerPart::Text(&turn.answer), AnswerPart::Steered(&turn.steered[0])],
+            "gap {gap}"
+        );
+    }
+}
+
+#[test]
 fn review_evidence_waits_for_the_answer_after_an_act_beyond_the_first_page() {
     let progress = "I will look for the saved count. ";
     let rest = "Opening the worker.";
