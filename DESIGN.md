@@ -254,6 +254,12 @@ The 24px bar stays quiet and carries no window taskbar; the dock is the primary 
 - **The minimized shelf** starts a small gap after the apps. Show the first five minimized windows on person workspaces in minimize order, including each window of a multi-window app. Use the generic window icon for an unknown app and the Agent mark for thread windows. Dim the icon to 65% and keep a hollow dot below it. Keep the title above the hovered icon and the workspace visible even when the title is long. Click to restore, right-click for Restore and Close, or open `+N` for the remaining windows.
 - **Dock menus** keep the windows together above the app commands. Use the running dot, minimized ring and current-window dash when listing several windows from one app. Show shared details once. Keep the commands in reach while a long list scrolls by whole rows. Give keyboard focus a tinted background and keep each secondary action beside its window.
 
+### Screenshot controls
+
+Keep capture mode, **Edit first**, shortcuts and Cancel in a fixed order along one edge of the frozen display. Give **Edit first** its own checkbox. Show the effect of a quick capture and reserve the filled button for confirming a selection. Hide the controls during a drag and put the dimensions outside the region when space permits. Space moves the controls to the opposite edge.
+
+Show the four modes together. Distinguish the mode in use from the one with keyboard focus. On a short desktop keep the Shortcuts heading and close control visible while the rows scroll.
+
 ### Theme choices
 
 The Quick Theme Switcher sits at the bottom edge of the desktop. The **Themes** and **Wallpapers** tabs share a strip of up to five previews. Only show arrows when more choices are available. Keep search beside the options menu, which holds filters, favorites, defaults and Theme Studio. The footer names the saved design or the trial and its artwork. Offer **Keep** once the trial appears on the desktop. **Close** reads **Cancel** during the trial and stays in place. Show the theme name in place of search on the **Wallpapers** tab.
