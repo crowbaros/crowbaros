@@ -656,6 +656,46 @@ pub(crate) mod tests {
     }
 
     #[gpui::test]
+    fn a_filtered_pair_keeps_equal_tiles_smaller_than_the_preview_and_clear_of_switches(cx: &mut TestAppContext) {
+        let dir = tempfile::tempdir().unwrap();
+        let (paths, backends) = fake_backends(&dir);
+        cx.update(crate::bind_settings_keys);
+        let (view, cx) = cx.add_window_view(|window, cx| Settings::new(paths, backends, window, cx));
+        cx.simulate_resize(size(px(1020.), px(662.)));
+        cx.run_until_parked();
+        keypress(cx, "ctrl-f");
+        cx.simulate_input("paper");
+        keypress(cx, "enter");
+        keypress(cx, "right");
+        for (width, height) in [(1020., 662.), (980., 720.), (800., 640.)] {
+            cx.simulate_resize(size(px(width), px(height)));
+            cx.run_until_parked();
+            let report = assert_window_tree(cx);
+            assert_eq!(
+                report
+                    .controls
+                    .iter()
+                    .filter(|c| c.name.starts_with("Theme: ") && c.role == Role::RadioButton)
+                    .count(),
+                2
+            );
+            let scale = cx.update(|w, _| f64::from(w.scale_factor()));
+            let bounds = |name| report.find(Role::RadioButton, name).unwrap().bounds.unwrap();
+            let paper = bounds("Theme: Nullkeel Paper");
+            let warm = bounds("Theme: Warm Paper");
+            let toggle = report.find(Role::Switch, "Studio Mode").unwrap().bounds.unwrap();
+            assert_eq!(paper.y0, warm.y0);
+            assert_eq!(paper.y1, warm.y1);
+            assert!((paper.width() - warm.width()).abs() <= scale);
+            assert!(warm.width() <= 254. * scale, "{width} {warm:?}");
+            assert!(warm.y1 + 16. * scale <= toggle.y0, "{width} {warm:?} {toggle:?}");
+            assert!(toggle.height() >= 60. * scale, "{width} {toggle:?}");
+            let scroll = cx.read(|cx| view.read(cx).pages.appearance.scroll.clone());
+            assert_eq!(scroll.max_offset().y, px(0.), "{width}");
+        }
+    }
+
+    #[gpui::test]
     fn maximized_appearance_keeps_the_desktop_and_theme_grid_in_proportion(cx: &mut TestAppContext) {
         let dir = tempfile::tempdir().unwrap();
         let (paths, backends) = fake_backends(&dir);

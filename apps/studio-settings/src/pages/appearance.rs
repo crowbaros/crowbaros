@@ -1055,6 +1055,13 @@ impl AppearancePage {
             || !self.state.status.is_empty()
     }
 
+    fn show_switch_descriptions(&self, window: &Window) -> bool {
+        !short_window(window)
+            || window.viewport_size().height >= px(620.)
+                && !self.inspector.expanded
+                && self.state.results.as_ref().is_some_and(|indices| indices.len() <= 3)
+    }
+
     fn toggle_row(
         &self,
         spec: ToggleRowSpec<'_>,
@@ -1079,7 +1086,7 @@ impl AppearancePage {
             .role(Role::Switch)
             .aria_label(spec.title)
             .aria_description(spec.description)
-            .when(short_window(window), |d| {
+            .when(!self.show_switch_descriptions(window), |d| {
                 d.tooltip(move |_, cx| cx.new(|_| Hint(spec.description, p)).into())
             })
             .aria_disabled(self.state.in_flight())
@@ -1110,7 +1117,7 @@ impl AppearancePage {
                     .flex_col()
                     .gap_1()
                     .child(div().text_size(px(14.)).font_weight(FontWeight::SEMIBOLD).child(name))
-                    .when(!short_window(window), |d| {
+                    .when(self.show_switch_descriptions(window), |d| {
                         d.child(
                             div()
                                 .text_size(px(12.))
@@ -1320,7 +1327,9 @@ impl SettingsPage for AppearancePage {
                 div()
                     .flex()
                     .flex_shrink_0()
-                    .when(!short_window(window), gpui::Styled::pt_2)
+                    .when(self.show_switch_descriptions(window), |row| {
+                        row.pt(px(if short_window(window) { 12. } else { 8. }))
+                    })
                     .gap_4()
                     .child(self.toggle_row(
                         ToggleRowSpec {

@@ -102,7 +102,7 @@ Undo and the theme kept across a reboot.
 Opening Settings and choosing **Reload saved** read the saved appearance
 and catalog in the background. You can leave the page or close the window
 as the controls load. A single worker decodes the desktop picture and
-up to six theme and three wallpaper thumbnails at up to 384 × 216 pixels each. Saved
+up to fifteen theme and three wallpaper thumbnails at up to 384 × 216 pixels each. Saved
 artwork comes from its committed pixels, even if the catalog file changes.
 A missing preview leaves the name available. If a
 catalog file changes after its thumbnail loads, choose the picture again

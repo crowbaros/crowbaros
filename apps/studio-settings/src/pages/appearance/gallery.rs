@@ -21,8 +21,8 @@ const SCROLL_WIDTH: f32 = 18.;
 
 fn theme_grid(window: &Window, expanded: bool, count: usize) -> (usize, usize) {
     let width = super::content_width(window);
-    let columns = if count <= 2 && !expanded && window.viewport_size().height >= px(620.) {
-        2
+    let columns = if count <= 3 && !expanded && width <= 778. && window.viewport_size().height >= px(620.) {
+        3
     } else if width >= 932. {
         MAX_COLUMNS
     } else if width >= 688. {
