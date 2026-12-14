@@ -1,5 +1,7 @@
 // SPDX-License-Identifier: MIT
 
+mod compact;
+
 use super::{LauncherClient, ThemeSwitcher, toggle};
 use crate::{model::Model, tests::test_model, theme_catalog};
 use crowbar_actions::appearance::{self, catalog_fingerprint};
