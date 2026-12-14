@@ -949,11 +949,20 @@ impl AgentSurface {
                                     .child(format!("{} brief", parent.kind.label())),
                             )
                             .when(
-                                controller
-                                    .review_evidence
-                                    .as_deref()
-                                    .is_some_and(|record| record.assigned.source.is_some()),
-                                |row| row.child(div().child("Can’t be recalled once sent")),
+                                controller.opened_turns.contains(&turn.turn)
+                                    && controller
+                                        .review_evidence
+                                        .as_deref()
+                                        .is_some_and(|record| record.assigned.source.is_some()),
+                                |row| {
+                                    row.child(
+                                        div()
+                                            .id("brief-effect")
+                                            .role(Role::Label)
+                                            .aria_label("Messages and files sent to a Model can’t be recalled.")
+                                            .child("Can’t be recalled once sent"),
+                                    )
+                                },
                             ),
                     )
                     .child(sel.selectable_plain("assignment", turn.message.clone(), "")),

@@ -69,7 +69,7 @@ impl AgentSurface {
             .w(column)
             .mx_auto()
             .px(px(style::GUTTER))
-            .pt(px(16.))
+            .pt(px(4.))
             .pb(px(24.))
             .flex()
             .flex_col()
@@ -248,10 +248,9 @@ impl AgentSurface {
                             .size_full()
                             .overflow_y_scroll()
                             .track_scroll(&reading.handle)
-                            .on_scroll(cx.listener(|_, _, _, cx| cx.notify()))
                             .child(body),
                     )
-                    .when(reading.handle.offset().y < px(-1.), |area| area.child(top_fade(p, 14.))),
+                    .mt(px(12.)),
             )
             .child(
                 div()

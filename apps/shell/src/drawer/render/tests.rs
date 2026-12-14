@@ -2502,6 +2502,9 @@ fn review_navigation_keeps_the_child_while_the_drawer_gains_room_for_the_parent_
         });
         assert_eq!(count, usize::from(beside));
         if beside {
+            let hide = control(win, "review-hide").unwrap();
+            let pop = control(win, "pop-out").unwrap();
+            assert!(hide.right() + px(12.) < pop.left() && hide.top() > pop.top());
             let sibling = control(win, "task:other").unwrap();
             let reply = control(win, "review-back").unwrap();
             assert!(reply.top() > sibling.bottom());
