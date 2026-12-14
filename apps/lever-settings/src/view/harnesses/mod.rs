@@ -12,7 +12,7 @@ use crate::view::LeverSettingsView;
 use crate::view::widgets::{
     WidgetCtx, attach_activation_custom_border, disconnected_notice, ghost_action, subtle_button,
 };
-use crowbar_ui::{RADIUS_CARD, TEXT_BODY, TEXT_SUPPORTING, UiPalette};
+use crowbar_ui::{RADIUS_CARD, TEXT_BODY, UiPalette};
 use detail::render_instance_detail;
 use gpui::{Context, Div, FontWeight, IntoElement, Role, Window, div, prelude::*, px, rgb};
 use rail::render_left_rail;
@@ -159,7 +159,7 @@ pub(super) fn render_inline_color_strip(
     cx: &mut Context<LeverSettingsView>,
     on_pick: impl Fn(&mut LeverSettingsView, &'static str, &mut Window, &mut Context<LeverSettingsView>) + Copy + 'static,
 ) -> Div {
-    let mut swatches = div().flex().items_center().gap(px(8.0));
+    let mut swatches = div().flex().items_center().gap(px(6.));
     for (name, hex) in ACCENT_SWATCHES {
         let color_u32 = parse_hex_color(hex).unwrap_or(0x49d7e8);
         let active = strip.current_hex.eq_ignore_ascii_case(hex);
@@ -172,18 +172,21 @@ pub(super) fn render_inline_color_strip(
             .role(Role::RadioButton)
             .aria_label(format!("Accent colour {name}"))
             .aria_selected(active)
-            .w(px(20.0))
-            .h(px(20.0))
+            .size(px(26.))
             .rounded_full()
-            .bg(rgb(color_u32))
+            .flex()
+            .items_center()
+            .justify_center()
+            .child(div().size(px(18.)).rounded_full().bg(rgb(color_u32)))
             .border_2()
             .border_color(rgb(if sw_focused && strip.enabled {
                 palette.focus
             } else if active {
                 palette.text
             } else {
-                palette.canvas
+                palette.surface
             }))
+            .when(sw_focused && strip.enabled, |d| d.border_dashed())
             .when(strip.enabled, |d| d.cursor_pointer().hover(|s| s.opacity(0.85)));
         swatches = swatches.child(attach_activation_custom_border(
             dot,
@@ -200,13 +203,11 @@ pub(super) fn render_inline_color_strip(
         .px(px(16.0))
         .py(px(8.0))
         .flex()
-        .flex_wrap()
-        .items_center()
-        .justify_between()
-        .gap(px(8.))
+        .flex_col()
+        .gap(px(4.))
         .child(
             div()
-                .text_size(px(TEXT_SUPPORTING))
+                .text_size(px(TEXT_BODY))
                 .font_weight(FontWeight::SEMIBOLD)
                 .text_color(rgb(palette.text))
                 .child("Accent colour"),
@@ -216,7 +217,7 @@ pub(super) fn render_inline_color_strip(
                 .flex()
                 .items_center()
                 .gap(px(12.0))
-                .flex_none()
+                .flex_wrap()
                 .child(swatches)
                 .child(crate::view::widgets::input_field(strip.input).w(px(96.0))),
         )

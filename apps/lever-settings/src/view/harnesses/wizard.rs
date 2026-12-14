@@ -255,14 +255,12 @@ pub(super) fn render_add_wizard(
                     .flex()
                     .flex_col()
                     .child(flat_input_row(
-                        false,
                         "Name",
                         "Use a name that distinguishes this account.",
                         view.wiz_name_input.clone(),
                         palette,
                     ))
                     .child(flat_input_row(
-                        false,
                         "ID",
                         "Permanent identifier in lever.json.",
                         view.wiz_id_input.clone(),

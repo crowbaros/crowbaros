@@ -329,7 +329,7 @@ fn render_setup(
         .as_ref()
         .map_or(inst.config.accent.as_str(), |d| d.accent.as_str());
     let accent_color = accent_u32(accent, inst.config.kind);
-    let mut pane = div().w_full().flex().flex_col();
+    let mut pane = div().w_full().flex().flex_col().line_height(px(18.));
     let accent_trig_focus = view.focus_for("detail-accent-trigger", cx);
     let accent_trig_focused = accent_trig_focus.is_focused(window);
     let accent_trigger = attach_activation_custom_border(
@@ -337,10 +337,24 @@ fn render_setup(
             .id("detail-accent-trigger")
             .role(Role::Button)
             .aria_label("Choose accent colour")
-            .w(px(20.0))
-            .h(px(20.0))
-            .rounded_full()
-            .bg(rgb(accent_color))
+            .tooltip(crate::view::widgets::tip("Choose accent colour", palette))
+            .flex_none()
+            .h(px(38.))
+            .px(px(9.))
+            .flex()
+            .items_center()
+            .gap(px(6.))
+            .rounded(px(8.))
+            .bg(rgb(palette.canvas))
+            .child(
+                div()
+                    .size(px(18.))
+                    .rounded_full()
+                    .bg(rgb(accent_color))
+                    .border_1()
+                    .border_color(rgb(palette.line)),
+            )
+            .child(Icon::Expand(view.editor() == Some(&Editor::Accent)).draw(14., palette.muted))
             .border_1()
             .border_color(rgb(
                 if view.editor() == Some(&Editor::Accent) || (accent_trig_focused && connected) {
@@ -364,22 +378,25 @@ fn render_setup(
             div()
                 .w_full()
                 .px(px(16.0))
-                .py(px(4.0))
+                .pt(px(4.))
+                .pb(px(2.))
                 .flex()
-                .items_center()
-                .justify_between()
-                .gap(px(8.))
+                .flex_col()
+                .gap(px(2.))
                 .child(
                     div()
-                        .flex_1()
-                        .min_w_0()
                         .text_size(px(TEXT_BODY))
                         .font_weight(FontWeight::SEMIBOLD)
                         .text_color(rgb(palette.text))
-                        .child("Display name"),
+                        .child("Display name and colour"),
                 )
-                .child(accent_trigger)
-                .child(field_column(view.name_input.clone())),
+                .child(
+                    div().flex().items_center().gap(px(8.)).child(accent_trigger).child(
+                        crate::view::widgets::input_field(view.name_input.clone())
+                            .flex_1()
+                            .min_w_0(),
+                    ),
+                ),
         )
         .when(view.editor() == Some(&Editor::Accent), |d| {
             d.child(render_inline_color_strip(
@@ -505,21 +522,18 @@ pub(super) fn runtime_fields(
         .flex_col()
         .w_full()
         .child(flat_input_row(
-            true,
             "Program path",
             "Path or command.",
             program.clone(),
             palette,
         ))
         .child(flat_input_row(
-            true,
             "Config folder",
             crate::state::config_folder_hint(kind),
             config.clone(),
             palette,
         ))
         .child(flat_input_row(
-            true,
             "Launch arguments",
             "Space-separated.",
             args.clone(),
@@ -815,7 +829,6 @@ fn render_environment(
 }
 
 pub(super) fn flat_input_row(
-    stacked: bool,
     title: &str,
     description: &str,
     input: gpui::Entity<crowbar_ui::TextInput>,
@@ -824,16 +837,17 @@ pub(super) fn flat_input_row(
     div()
         .w_full()
         .px(px(16.0))
-        .pt(px(if stacked { 8. } else { 4. }))
+        .pt(px(8.))
         .flex()
-        .when(stacked, |d| d.flex_col().gap(px(2.)))
-        .when(!stacked, |d| d.pb(px(4.)).items_center().justify_between().gap(px(12.)))
+        .flex_col()
+        .gap(px(2.))
         .child(
             div()
                 .min_w_0()
                 .flex()
-                .when(stacked, |d| d.flex_wrap().items_baseline().gap(px(8.)))
-                .when(!stacked, |d| d.flex_1().flex_col().gap(px(2.)))
+                .flex_wrap()
+                .items_baseline()
+                .gap(px(8.))
                 .child(
                     div()
                         .text_size(px(TEXT_BODY))
@@ -848,17 +862,5 @@ pub(super) fn flat_input_row(
                         .child(description.to_string()),
                 ),
         )
-        .child(if stacked {
-            crate::view::widgets::input_field(input).w_full()
-        } else {
-            field_column(input)
-        })
-}
-
-fn field_column(input: gpui::Entity<crowbar_ui::TextInput>) -> Div {
-    crate::view::widgets::input_field(input)
-        .w(gpui::relative(0.56))
-        .min_w(px(204.))
-        .max_w(px(440.))
-        .flex_none()
+        .child(crate::view::widgets::input_field(input).w_full())
 }

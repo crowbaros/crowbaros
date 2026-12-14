@@ -228,6 +228,8 @@ fn the_colour_picker_stays_on_the_name_row_and_fits_the_editor(cx: &mut TestAppC
     let name = tree.find(Role::TextInput, "Display name").unwrap().bounds.unwrap();
     let accent = tree.find(Role::Button, "Choose accent colour").unwrap().bounds.unwrap();
     assert!(accent.y0 >= name.y0 && accent.y1 <= name.y1 && accent.x1 < name.x0);
+    let scale = f64::from(window.update(|w, _| w.scale_factor()));
+    assert!(accent.width() >= 44. * scale && name.width() >= 300. * scale);
     click(window, Role::Button, "Choose accent colour");
     let tree = assert_window_tree(window);
     let hex = tree.find(Role::TextInput, "Accent colour").unwrap().bounds.unwrap();
