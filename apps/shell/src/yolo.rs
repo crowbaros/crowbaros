@@ -100,6 +100,7 @@ pub(crate) struct YoloPopover {
     model: Entity<Model>,
     focus: FocusHandle,
     choices: FocusPool<&'static str>,
+    scroll: ScrollHandle,
     offset: Pixels,
 }
 
@@ -174,14 +175,21 @@ impl Render for YoloPopover {
         let left = ((viewport.width - width) / 2. + self.offset)
             .min(viewport.width - width - px(8.))
             .max(px(8.));
-        let choices = YoloDuration::ALL;
-        let rows = viewport.height - px(BAR_HEIGHT + 4. + 14. + 40. + 8. + 8.);
-        let row_height = (rows / choices.len() as f32).clamp(px(21.), px(30.));
+        let top = px(BAR_HEIGHT + 4.);
         let mut panel = div()
             .id("yolo-menu")
             .role(Role::Menu)
             .aria_label("YOLO mode duration")
             .w(width)
+            .max_h((viewport.height - top - px(8.)).max(px(40.)))
+            .overflow_y_scroll()
+            .track_scroll(&self.scroll)
+            .on_scroll(cx.listener(|this, _: &ScrollEvent, w, cx| {
+                if this.scroll.max_offset().y > px(0.) {
+                    w.focus(&this.focus, cx);
+                    cx.notify();
+                }
+            }))
             .p(px(6.))
             .flex()
             .flex_col()
@@ -196,6 +204,7 @@ impl Render for YoloPopover {
             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
             .child(
                 div()
+                    .flex_none()
                     .px(px(9.))
                     .py(px(3.))
                     .flex()
@@ -217,9 +226,12 @@ impl Render for YoloPopover {
                             .child("You’ll be asked to confirm."),
                     ),
             );
-        for duration in choices {
+        for (index, duration) in YoloDuration::ALL.into_iter().enumerate() {
             let handle = self.choices.handle(duration.as_str(), cx);
             let focused = handle.is_focused(window);
+            if focused {
+                self.scroll.scroll_to_item(index + 1);
+            }
             let label = duration_label(duration);
             panel = panel.child(
                 div()
@@ -230,7 +242,9 @@ impl Render for YoloPopover {
                     .flex()
                     .items_center()
                     .px(px(8.))
-                    .h(row_height)
+                    .h(px(30.))
+                    .min_h(px(22.))
+                    .whitespace_nowrap()
                     .rounded(px(7.))
                     .border_1()
                     .border_color(transparent_black())
@@ -243,6 +257,7 @@ impl Render for YoloPopover {
                     })
                     .when(!focused, |d| d.hover(move |s| s.bg(rgb(p.surface))))
                     .child(label)
+                    .on_mouse_down(MouseButton::Left, |_, w, _| w.prevent_default())
                     .on_key_down(cx.listener(move |this, event: &KeyDownEvent, w, cx| {
                         if is_activate_key(event) {
                             cx.stop_propagation();
@@ -261,11 +276,11 @@ impl Render for YoloPopover {
             .key_context("Yolo")
             .track_focus(&self.focus)
             .size_full()
-            .pt(px(BAR_HEIGHT + 4.))
+            .pt(top)
             .pl(left)
             .flex()
             .items_start()
-            .font_family("Manrope")
+            .font_family(crowbar_ui::FONT_UI)
             .on_key_down(cx.listener(Self::key))
             .on_action(cx.listener(|this, _: &Close, w, cx| this.take(MenuInput::Escape, w, cx)))
             .on_mouse_down(
@@ -309,6 +324,7 @@ fn toggle(model: Entity<Model>, offset: Pixels, cx: &mut App) {
                 model: model2,
                 focus,
                 choices: FocusPool::new(),
+                scroll: ScrollHandle::new(),
                 offset,
             })
         },
