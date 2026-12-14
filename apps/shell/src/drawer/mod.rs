@@ -1933,7 +1933,7 @@ impl AgentSurface {
             }
             columns::Grab::Column { start, divider, width } => {
                 let next = divider.moved((x - *start).into());
-                if *width != next {
+                if (*width - next).abs() >= 0.5 {
                     *width = next;
                     cx.notify();
                 }
@@ -1946,7 +1946,7 @@ impl AgentSurface {
         match self.resize_grab.take() {
             Some(columns::Grab::Drawer { .. }) => self.keep_width(cx),
             Some(columns::Grab::Column { divider, width, .. }) => {
-                if width != divider.width {
+                if (width - divider.width).abs() >= 0.5 {
                     self.keep_column(divider.column, Some(width), cx);
                 }
             }

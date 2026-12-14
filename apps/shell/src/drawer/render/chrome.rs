@@ -507,7 +507,8 @@ impl AgentSurface {
         if in_thread && state.thread_has_root_allowance() {
             bar = bar.child(self.root_allowance_control(state, p, cx));
         }
-        if in_thread && split {
+        let show_actions = split && width >= 520.;
+        if in_thread && show_actions {
             let can_root = state.connected();
             let why_not = header_action_off(state.connected());
             let labelled = move |id: &'static str, glyph: &'static str, label: &'static str, enabled: bool| {
@@ -561,7 +562,7 @@ impl AgentSurface {
                     })),
             );
         }
-        if in_thread && !split {
+        if in_thread && !show_actions {
             bar = bar.child(
                 style::icon_button("agent-thread-more", "more", "More for this thread", true, p)
                     .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
@@ -2261,7 +2262,7 @@ impl AgentSurface {
                 };
                 cx.stop_propagation();
                 let width = edge.moved(right);
-                if width != edge.width {
+                if (width - edge.width).abs() >= 0.5 {
                     this.keep_column(edge.column, Some(width), cx);
                 }
             }))

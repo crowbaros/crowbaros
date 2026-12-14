@@ -139,7 +139,7 @@ mod tests {
                 assert_eq!(d.moved(10000.), d.max);
                 assert_eq!(d.width + frame.parent_width + frame.main_width, viewport);
             }
-            if viewport == 1640. {
+            if viewport > 1600. {
                 assert_eq!(frame.threads.unwrap().width, 334.);
                 assert_eq!(frame.main_width, 592.);
             }

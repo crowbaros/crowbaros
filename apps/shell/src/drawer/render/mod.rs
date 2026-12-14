@@ -382,7 +382,7 @@ impl Render for AgentSurface {
             };
             let sel_ctx = self.selection_render_ctx(sel_bg, cx);
             let turn_view = TurnView {
-                compact: layout == Layout::Single,
+                compact: layout == Layout::Single || column < 520.,
                 now,
                 palette: p,
                 sel: &sel_ctx,

@@ -3131,7 +3131,7 @@ fn keyboard_and_double_click_resize_only_the_chosen_column(cx: &mut gpui::TestAp
     win.dispatch_action(super::SendMessage);
     win.run_until_parked();
     assert_eq!(position(win, "resize-review"), start);
-    win.update(|w, cx| w.focus_prev(cx));
+    win.update(gpui::Window::focus_prev);
     win.run_until_parked();
     win.simulate_keystrokes("home");
     win.run_until_parked();
@@ -3177,7 +3177,30 @@ fn a_column_drag_released_before_the_next_frame_finishes_at_the_pointer(cx: &mut
     win.run_until_parked();
     assert!(view.read_with(win, |v, _| v.resize_grab.is_none()));
     assert_eq!(
-        model.read_with(win, |m, _| m.drawer_columns.threads.map(|n| n.get())),
+        model.read_with(win, |m, _| m.drawer_columns.threads.map(std::num::NonZeroU16::get)),
         Some(323)
     );
+}
+
+#[gpui::test]
+fn a_narrow_parent_column_keeps_its_title_and_groups_the_actions(cx: &mut gpui::TestAppContext) {
+    use gpui::{px, size};
+    let model = review_drawer(cx);
+    let surface = model.clone();
+    let (view, win) =
+        cx.add_window_view(|_, cx| super::AgentSurface::new(surface, "Virtual-1".into(), 0., 1280., false, cx));
+    win.simulate_resize(size(px(1160.), px(720.)));
+    for (width, compact) in [(288, false), (800, true), (224, false)] {
+        model.update(win, |m, _| m.drawer_columns.threads = std::num::NonZeroU16::new(width));
+        win.update(|w, _| w.refresh());
+        win.run_until_parked();
+        view.read_with(win, |v, _| {
+            let frame = v.frame.borrow();
+            let shown = |id: &str| frame.controls.iter().any(|(name, _, _)| name == id);
+            assert!(shown("resize-threads"));
+            assert_eq!(shown("thread-more"), compact, "list width {width}");
+            assert_eq!(shown("make-project"), !compact);
+            assert_eq!(shown("root-allowance"), !compact);
+        });
+    }
 }

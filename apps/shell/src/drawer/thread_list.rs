@@ -393,20 +393,17 @@ impl AgentSurface {
                         .w_full()
                         .flex()
                         .flex_wrap()
-                        .gap_x(px(6.))
-                        .text_color(rgb(p.muted))
+                        .gap_x(px(12.))
                         .text_size(px(style::SMALL))
                         .line_height(px(18.))
-                        .children(row.reviews.into_iter().enumerate().map(|(i, (stand, note))| {
-                            div().flex().gap(px(6.)).when(i != 0, |d| d.child("·")).child(
-                                div()
-                                    .text_color(rgb(match stand {
-                                        Stand::Waiting => p.warning(),
-                                        Stand::Failed => p.danger(),
-                                        _ => p.muted,
-                                    }))
-                                    .child(note),
-                            )
+                        .children(row.reviews.into_iter().map(|(stand, note)| {
+                            div()
+                                .text_color(rgb(match stand {
+                                    Stand::Waiting => p.warning(),
+                                    Stand::Failed => p.danger(),
+                                    _ => p.muted,
+                                }))
+                                .child(note)
                         })),
                 )
             })
