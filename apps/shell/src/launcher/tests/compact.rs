@@ -79,7 +79,9 @@ fn a_small_calculator_and_an_empty_search_keep_their_actions_in_view(cx: &mut Te
     let clear = control_center(&mut view, Role::Button, "Clear search");
     view.simulate_click(clear, Default::default());
     view.simulate_input("7+");
-    fits(&mut view, 320., 200.);
+    for (w, h) in [(320., 200.), (384., 224.), (384., 244.), (384., 256.)] {
+        fits(&mut view, w, h);
+    }
     view.simulate_keystrokes("enter");
     assert!(cx.read_from_clipboard().is_none());
     view.simulate_input("17");
