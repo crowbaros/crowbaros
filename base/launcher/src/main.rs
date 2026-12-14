@@ -2181,6 +2181,33 @@ mod tests {
     }
 
     #[test]
+    fn a_drawer_save_replaces_unreadable_preferences_without_changing_another_link() {
+        let home = Home::new();
+        let alex = person(home.path());
+        let file = home.folder().join("drawer.json");
+        let read = || ask(b"{\"op\":\"drawer_place\"}\n", SHELL_UID, &alex).0;
+        std::fs::write(&file, vec![b' '; 65537]).unwrap();
+        assert_eq!(read()["ok"], false);
+        let place = json!({"op":"save_drawer_place","fraction":0.5,"popped":true});
+        assert_eq!(ask_as_person(&place, alex.uid, &alex)["ok"], true);
+        let saved = json!({"fraction":0.5,"popped":true});
+        assert_eq!(read()["place"], saved);
+        let link = home.folder().join("other.json");
+        std::fs::hard_link(&file, &link).unwrap();
+        assert_eq!(read()["ok"], false);
+        let resize = json!({"op":"save_drawer_columns","columns":{"threads":240}});
+        assert_eq!(ask(format!("{resize}\n").as_bytes(), SHELL_UID, &alex).0["ok"], true);
+        assert_eq!(
+            read()["place"],
+            json!({"fraction":null,"popped":false,"columns":{"threads":240}})
+        );
+        assert_eq!(
+            serde_json::from_slice::<Value>(&std::fs::read(link).unwrap()).unwrap(),
+            saved
+        );
+    }
+
+    #[test]
     fn column_choices_and_the_drawers_place_survive_each_other_on_both_sockets() {
         let home = Home::new();
         let alex = person(home.path());

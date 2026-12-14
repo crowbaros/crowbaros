@@ -60,12 +60,6 @@ pub(super) fn appearance(home: &Path, uid: u32, trial: Option<Overlay>) -> Resul
 }
 
 pub(super) fn preferences(home: &Path, uid: u32, filename: &str) -> Result<Option<Value>, String> {
-    preference_bytes(home, uid, filename)?
-        .map(|data| serde_json::from_slice(&data).map_err(|e| e.to_string()))
-        .transpose()
-}
-
-fn preference_bytes(home: &Path, uid: u32, filename: &str) -> Result<Option<Vec<u8>>, String> {
     let Some(file) = person_file(home, uid, filename)? else {
         return Ok(None);
     };
@@ -76,7 +70,7 @@ fn preference_bytes(home: &Path, uid: u32, filename: &str) -> Result<Option<Vec<
     if data.len() > MAX_PREFERENCES {
         return Err("Preferences exceed 64 KiB".into());
     }
-    Ok(Some(data))
+    serde_json::from_slice(&data).map(Some).map_err(|e| e.to_string())
 }
 
 /// Where the person left the Agent's surface, for the shell: the drawer's
@@ -97,20 +91,17 @@ pub(super) fn save_drawer_place(person: &Account, fraction: Option<f64>, popped:
     if place.validate().is_err() {
         return Err("The width must be a part of the display's from 0.05 to 1".into());
     }
-    let columns = DrawerColumns::from_value(&saved_drawer(person)?);
+    let columns = DrawerColumns::from_value(&saved_drawer(person));
     save(person, DrawerPlace::FILE_NAME, &place.with_columns(columns))
 }
 
 pub(super) fn save_drawer_columns(person: &Account, columns: DrawerColumns) -> Result<Value, String> {
-    let place = DrawerPlace::from_value(&saved_drawer(person)?);
+    let place = DrawerPlace::from_value(&saved_drawer(person));
     save(person, DrawerPlace::FILE_NAME, &place.with_columns(columns))
 }
 
-fn saved_drawer(person: &Account) -> Result<Value, String> {
-    let Some(bytes) = preference_bytes(&person.dir, person.uid, DrawerPlace::FILE_NAME)? else {
-        return Ok(Value::Null);
-    };
-    Ok(serde_json::from_slice(&bytes).unwrap_or_default())
+fn saved_drawer(person: &Account) -> Value {
+    drawer_place(&person.dir, person.uid).ok().flatten().unwrap_or_default()
 }
 
 /// The name the person's dock pins are saved under.
