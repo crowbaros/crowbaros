@@ -85,7 +85,7 @@ impl Workspace {
         format!("Workspace {}{state}{attention}", self.id)
     }
 
-    fn chip(self, p: Palette) -> Stateful<Div> {
+    fn chip(self, p: Palette, role: Role) -> Stateful<Div> {
         let selected = self.selected;
         let ink = if selected {
             p.on_accent
@@ -101,7 +101,7 @@ impl Workspace {
         };
         div()
             .id(("workspace", self.id as usize))
-            .role(Role::Tab)
+            .role(role)
             .aria_label(self.label())
             .aria_selected(selected)
             .flex_none()
@@ -233,7 +233,8 @@ impl Workspaces {
             .gap(px(2.))
             .children(self.numbered.into_iter().map(|ws| {
                 let compositor = compositor.clone();
-                ws.chip(p).on_click(move |_, _, _| compositor.focus_workspace(ws.id))
+                ws.chip(p, Role::Tab)
+                    .on_click(move |_, _, _| compositor.focus_workspace(ws.id))
             }))
             .when(thread_controls.len() > 0, |d| {
                 d.child(div().flex().gap(px(2.)).ml(px(space - 2.)).children(thread_controls))

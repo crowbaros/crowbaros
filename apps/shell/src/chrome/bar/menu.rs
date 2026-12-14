@@ -113,8 +113,8 @@ impl Menu {
         }
         match key.key.as_str() {
             "tab" if mods.shift => w.focus_prev(cx),
-            "tab" | "down" => w.focus_next(cx),
-            "up" => w.focus_prev(cx),
+            "tab" | "down" | "right" => w.focus_next(cx),
+            "up" | "left" => w.focus_prev(cx),
             "home" | "end" => {
                 let rows = rows(self.model.read(cx), self.group);
                 if let Some(row) = if key.key == "home" { rows.first() } else { rows.last() } {
@@ -136,6 +136,20 @@ impl Render for Menu {
         let p = m.palette();
         let accent = signal(p.ui);
         let rows = rows(m, self.group);
+        let count = rows
+            .iter()
+            .take_while(|row| matches!(row.action, Action::Workspace(_)))
+            .count();
+        let desired = if count == rows.len() {
+            count as f32 * 32. + 10.
+        } else {
+            236.
+        };
+        let width = (size.width - px(12.)).clamp(px(1.), px(desired.min(298.)));
+        let capacity = (f32::from(width - px(10.)) / 32.).floor().max(1.) as usize;
+        let groups = count.div_ceil(capacity).max(1);
+        let columns = count.div_ceil(groups).max(1);
+        let mut numbers = Vec::new();
         let mut list = div()
             .id("bar-choices")
             .flex()
@@ -162,18 +176,28 @@ impl Render for Menu {
             let handle = self.controls.handle(action.clone(), cx);
             let focused = handle.is_focused(w);
             if focused {
-                self.scroll.scroll_to_item(i);
+                self.scroll
+                    .scroll_to_item(if i < count { i / columns } else { groups + i - count });
             }
             let keyboard = action.clone();
-            let workspace = matches!(action, Action::Thread(_) | Action::Workspace(_));
             let ink = if row.selected { accent } else { p.text };
-            list = list.child(
+            let item = if let Action::Workspace(id) = &action {
+                super::Workspace::from_model(self.model.read(cx), *id)
+                    .chip(p, Role::MenuItem)
+                    .w(px(30.))
+                    .h(px(29.))
+                    .text_size(px(12.5))
+                    .when(focused, |d| {
+                        d.border_1()
+                            .border_dashed()
+                            .border_color(rgb(if row.selected { p.on_accent } else { accent }))
+                    })
+            } else {
                 div()
                     .id(format!("bar-row-{action:?}"))
                     .role(Role::MenuItem)
                     .aria_label(row.title.clone())
-                    .when(workspace, |d| d.aria_selected(row.selected))
-                    .track_focus(&handle)
+                    .when(matches!(action, Action::Thread(_)), |d| d.aria_selected(row.selected))
                     .flex()
                     .flex_none()
                     .items_center()
@@ -197,43 +221,55 @@ impl Render for Menu {
                         d.child(div().size(px(5.)).rounded_full().bg(rgb(accent)))
                     })
                     .when(row.selected, |d| d.child(icon("check", ink, 14.)))
-                    .when_some(
-                        match &action {
-                            Action::Thread(id) => Some(id.clone()),
-                            _ => None,
-                        },
-                        |d, thread| {
-                            d.on_mouse_down(
-                                MouseButton::Right,
-                                cx.listener(move |this, event: &MouseDownEvent, w, cx| {
-                                    let model = this.model.clone();
-                                    if !agent_workspaces::thread_has_windows(&model.read(cx).snapshot, &thread) {
-                                        return;
-                                    }
-                                    this.close(w, cx);
-                                    agent_workspaces::toggle_menu(
-                                        model,
-                                        thread.clone(),
-                                        f32::from(event.position.x),
-                                        cx,
-                                    );
-                                }),
-                            )
-                        },
-                    )
-                    .on_any_mouse_down(|_, w, _| w.prevent_default())
-                    .on_key_down(cx.listener(move |this, event: &KeyDownEvent, w, cx| {
-                        if is_activate_key(event) {
-                            cx.stop_propagation();
-                            this.activate(&keyboard, w, cx);
-                        }
-                    }))
-                    .on_click(cx.listener(move |this, event: &ClickEvent, w, cx| {
-                        if !event.is_keyboard() && event.click_count() == 1 {
-                            this.activate(&action, w, cx);
-                        }
-                    })),
-            );
+            };
+            let item = item
+                .track_focus(&handle)
+                .when_some(
+                    match &action {
+                        Action::Thread(id) => Some(id.clone()),
+                        _ => None,
+                    },
+                    |d, thread| {
+                        d.on_mouse_down(
+                            MouseButton::Right,
+                            cx.listener(move |this, event: &MouseDownEvent, w, cx| {
+                                let model = this.model.clone();
+                                if !agent_workspaces::thread_has_windows(&model.read(cx).snapshot, &thread) {
+                                    return;
+                                }
+                                this.close(w, cx);
+                                agent_workspaces::toggle_menu(model, thread.clone(), f32::from(event.position.x), cx);
+                            }),
+                        )
+                    },
+                )
+                .on_any_mouse_down(|_, w, _| w.prevent_default())
+                .on_key_down(cx.listener(move |this, event: &KeyDownEvent, w, cx| {
+                    if is_activate_key(event) {
+                        cx.stop_propagation();
+                        this.activate(&keyboard, w, cx);
+                    }
+                }))
+                .on_click(cx.listener(move |this, event: &ClickEvent, w, cx| {
+                    if !event.is_keyboard() && event.click_count() == 1 {
+                        this.activate(&action, w, cx);
+                    }
+                }));
+            if i < count {
+                numbers.push(item);
+                if numbers.len() == columns || i + 1 == count {
+                    list = list.child(
+                        div()
+                            .flex()
+                            .flex_none()
+                            .gap(px(2.))
+                            .justify_center()
+                            .children(std::mem::take(&mut numbers)),
+                    );
+                }
+            } else {
+                list = list.child(item);
+            }
         }
         div()
             .id("workspace-backdrop")
@@ -257,7 +293,7 @@ impl Render for Menu {
                     .aria_label("Workspaces")
                     .flex()
                     .flex_col()
-                    .w((size.width - px(12.)).clamp(px(1.), px(268.)))
+                    .w(width)
                     .max_h((size.height - top - px(6.)).max(px(42.)))
                     .rounded(px(10.))
                     .p(px(5.))
