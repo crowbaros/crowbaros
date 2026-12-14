@@ -106,14 +106,17 @@ impl ThemeSwitcher {
             return "Picture pinned".into();
         }
         let count = format!("{}/{}", layout.position + 1, layout.results);
+        let label = match self.browser.filter {
+            Filter::Favorites if !layout.wallpapers => "Favorites",
+            Filter::Recent if !layout.wallpapers => "Recent",
+            _ if ready => "Preview",
+            _ if self.browser.active.is_some() && self.browser.active == self.browser.index() => "Saved",
+            _ => return count,
+        };
         if ready && layout.width < 235. {
-            "Preview".into()
-        } else if ready {
-            format!("Preview · {count}")
-        } else if self.browser.active.is_some() && self.browser.active == self.browser.index() {
-            format!("Saved · {count}")
+            label.to_owned()
         } else {
-            count
+            format!("{label} · {count}")
         }
     }
 
