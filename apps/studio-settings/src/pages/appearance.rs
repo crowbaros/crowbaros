@@ -128,6 +128,23 @@ impl From<appearance::SaveResult> for SavedAppearance {
     }
 }
 
+struct Hint(&'static str, Palette);
+
+impl gpui::Render for Hint {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        div()
+            .px_3()
+            .py_2()
+            .rounded(px(7.))
+            .bg(gpui::rgb(self.1.surface_elevated))
+            .text_color(gpui::rgb(self.1.text))
+            .text_size(px(13.))
+            .max_w(px(276.))
+            .shadow_md()
+            .child(self.0)
+    }
+}
+
 struct Tools<'a, 'b> {
     palette: Palette,
     window: &'a Window,
@@ -1058,6 +1075,9 @@ impl AppearancePage {
             .role(Role::Switch)
             .aria_label(spec.title)
             .aria_description(spec.description)
+            .when(short_window(window), |d| {
+                d.tooltip(move |_, cx| cx.new(|_| Hint(spec.description, p)).into())
+            })
             .aria_disabled(self.state.in_flight())
             .aria_toggled(toggled(spec.value))
             .track_focus(spec.handle)
@@ -1086,12 +1106,14 @@ impl AppearancePage {
                     .flex_col()
                     .gap_1()
                     .child(div().text_size(px(14.)).font_weight(FontWeight::SEMIBOLD).child(name))
-                    .child(
-                        div()
-                            .text_size(px(12.))
-                            .text_color(rgb(p.muted))
-                            .child(spec.description),
-                    ),
+                    .when(!short_window(window), |d| {
+                        d.child(
+                            div()
+                                .text_size(px(12.))
+                                .text_color(rgb(p.muted))
+                                .child(spec.description),
+                        )
+                    }),
             )
             .child(
                 div()
@@ -1287,13 +1309,14 @@ impl SettingsPage for AppearancePage {
             .flex()
             .flex_col()
             .gap_3()
+            .when(short_window(window), gpui::Styled::gap_2)
             .child(self.inspector(p, window, cx).flex_shrink_0())
             .child(self.themes(p, window, cx).flex_shrink_0())
             .child(
                 div()
                     .flex()
                     .flex_shrink_0()
-                    .pt_2()
+                    .when(!short_window(window), gpui::Styled::pt_2)
                     .gap_4()
                     .child(self.toggle_row(
                         ToggleRowSpec {

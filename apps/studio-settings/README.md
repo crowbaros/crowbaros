@@ -60,11 +60,12 @@ tone or source. For example, try `personal dark` or `mocha`. Enter tries
 the first match. **Clear search** reveals your choice again, even after
 a search with no results. Filtering leaves your draft alone.
 
-Browse six themes or three wallpapers at a time. With **Accent & details**
-open, the gallery shows one row of three themes. Use the arrows beside
-the range or Page Up and Page Down on a tile. Scroll over the gallery
-to browse by row. In a short window the wheel scrolls the page first.
-These gestures leave the draft alone. Choose a theme to try its colors
+Scroll by row, drag the theme scrollbar, or click above or below its
+thumb. The gallery fits one to three rows to the window and keeps the
+search field in place. **Accent & details** leaves one row in view.
+Use the arrows beside the wallpapers to see more pictures. Page Up
+and Page Down work on both sets of tiles. In a short window the wheel
+scrolls the page first. These gestures leave the draft alone. Choose a theme to try its colors
 in Settings. Choose a wallpaper to remember it for that
 design when you save. Studio Mode covers the colors and pictures with
 a neutral preview. The names and selection marks stay visible. Turn it
@@ -230,7 +231,7 @@ Older shared-home images can display storage usage but cannot stage a restore.
 | Left / Right | Try the previous or next design or wallpaper, wrapping at either end |
 | Home / End | Try the first or last choice in the focused group |
 | Down / Up | Move from a theme to its wallpapers or back to the theme |
-| Page Down / Page Up | Browse another page of themes or wallpapers without selecting one |
+| Page Down / Page Up | Browse more themes or wallpapers without changing the selection |
 | Ctrl+S | Save or apply draft changes on the active page (Appearance or Displays) |
 | Ctrl+Z | Undo draft changes on the active page (Appearance or Displays) |
 | Ctrl+Q | Close with unsaved-change protection |

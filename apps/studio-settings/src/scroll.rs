@@ -6,40 +6,70 @@ use gpui::{
     ScrollHandle, Window, canvas, fill, point, prelude::*, px, rgba, size,
 };
 
-pub(crate) fn bar(handle: &ScrollHandle, p: Palette, window: &mut Window, cx: &mut App) -> impl IntoElement {
-    let dragging = window.use_state(cx, |_, _| None::<Pixels>);
-    let scroll = handle.clone();
+pub(crate) fn bar(handle: &ScrollHandle, p: Palette) -> impl IntoElement {
+    let read = handle.clone();
+    let write = handle.clone();
+    track(
+        "appearance-scroll",
+        p,
+        move || (read.bounds().size.height, read.max_offset().y, -read.offset().y),
+        move |offset, _, _| write.set_offset(point(write.offset().x, -offset)),
+    )
+}
+
+pub(crate) fn rows(
+    p: Palette,
+    visible: usize,
+    hidden: usize,
+    first: usize,
+    scroll_to: impl Fn(usize, &mut Window, &mut App) + Clone + 'static,
+) -> impl IntoElement {
+    track(
+        "gallery-scroll",
+        p,
+        move || (px(visible as f32), px(hidden as f32), px(first as f32)),
+        move |offset, window, cx| scroll_to(f32::from(offset).round() as usize, window, cx),
+    )
+}
+
+fn track(
+    id: &'static str,
+    p: Palette,
+    metrics: impl Fn() -> (Pixels, Pixels, Pixels) + 'static,
+    scroll_to: impl Fn(Pixels, &mut Window, &mut App) + Clone + 'static,
+) -> impl IntoElement {
     canvas(
-        |bounds, window, _| window.insert_hitbox(bounds, HitboxBehavior::Normal),
-        move |track, hit, window, cx| {
-            let hidden = scroll.max_offset().y;
-            let visible = scroll.bounds().size.height;
+        move |bounds, window, cx| {
+            let hit = window.insert_hitbox(bounds, HitboxBehavior::Normal);
+            let dragging = window.use_keyed_state(id, cx, |_, _| None::<Pixels>);
+            (hit, dragging)
+        },
+        move |track, (hit, dragging), window, cx| {
+            let (visible, hidden, offset) = metrics();
             let length = track.size.height;
             if hidden <= px(0.) || length <= px(24.) {
                 return;
             }
             let thumb = (length * (visible / (visible + hidden))).max(px(24.));
             let travel = length - thumb;
-            let top = track.top() + travel * (-scroll.offset().y / hidden).clamp(0., 1.);
+            let top = track.top() + travel * (offset / hidden).clamp(0., 1.);
             let hover = hit.is_hovered(window) || dragging.read(cx).is_some();
             let width = px(if hover { 7. } else { 5. });
             let bounds = Bounds::new(point(track.center().x - width * 0.5, top), size(width, thumb));
             let color = rgba((p.text << 8) | if hover { 0x90 } else { 0x55 });
             window.paint_quad(fill(bounds, color).corner_radii(width * 0.5));
             let grab = dragging.clone();
-            let handle = scroll.clone();
+            let jump = scroll_to.clone();
             window.on_mouse_event(move |event: &MouseDownEvent, phase, window, cx| {
                 if phase != DispatchPhase::Bubble || event.button != MouseButton::Left || !hit.is_hovered(window) {
                     return;
                 }
-                let offset = event.position.y - top;
-                if (px(0.)..=thumb).contains(&offset) {
-                    grab.update(cx, |value, _| *value = Some(offset));
+                let distance = event.position.y - top;
+                if (px(0.)..=thumb).contains(&distance) {
+                    grab.update(cx, |value, _| *value = Some(distance));
                 } else {
-                    let step = if offset < px(0.) { visible } else { -visible };
-                    let mut pos = handle.offset();
-                    pos.y = (pos.y + step).clamp(-hidden, px(0.));
-                    handle.set_offset(pos);
+                    let step = if distance < px(0.) { -visible } else { visible };
+                    jump((offset + step).clamp(px(0.), hidden), window, cx);
                 }
                 cx.stop_propagation();
                 window.refresh();
@@ -55,7 +85,7 @@ pub(crate) fn bar(handle: &ScrollHandle, p: Palette, window: &mut Window, cx: &m
                     return;
                 }
                 let fraction = ((event.position.y - track.top() - offset) / travel).clamp(0., 1.);
-                scroll.set_offset(point(scroll.offset().x, -hidden * fraction));
+                scroll_to(hidden * fraction, window, cx);
                 window.refresh();
                 cx.stop_propagation();
             });

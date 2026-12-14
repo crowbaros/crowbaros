@@ -215,7 +215,7 @@ impl AppearancePage {
         if self.inspector.expanded {
             self.inspector.from_gallery = self.gallery.themes_focused(window);
             window.focus(&self.inspector.details, cx);
-            self.scroll.scroll_to_item(0);
+            self.scroll.set_offset(gpui::Point::default());
         } else if self.inspector.from_gallery && self.inspector.details.is_focused(window) {
             self.focus_choice(window, cx);
         } else if self.inspector.focused(window) {

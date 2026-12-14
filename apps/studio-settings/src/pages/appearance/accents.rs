@@ -47,8 +47,11 @@ impl Controls {
         let controls = &page.inspector.accents;
         match edit {
             Edit::Choose(index) => {
+                let Some((_, value)) = swatches().nth(index) else {
+                    return;
+                };
                 window.focus(&controls.choices[index], cx);
-                state.set_theme_accent(swatches().nth(index).unwrap().1);
+                state.set_theme_accent(value);
             }
             Edit::ToggleLock => {
                 window.focus(&controls.lock, cx);
@@ -87,7 +90,7 @@ impl Controls {
             .role(Role::RadioGroup)
             .aria_label("Accent for this theme")
             .flex()
-            .gap_1();
+            .when(!super::narrow_window(window), gpui::Styled::gap_1);
         let choice = swatches().position(|(_, color)| color == accents.adjustment);
         let default = state
             .chosen_design()
@@ -116,6 +119,7 @@ impl Controls {
                 .justify_center()
                 .flex_col()
                 .gap_1()
+                .whitespace_nowrap()
                 .h(px(54.))
                 .text_size(px(12.))
                 .border_2()

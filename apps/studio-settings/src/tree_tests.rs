@@ -502,6 +502,36 @@ pub(crate) mod tests {
     }
 
     #[gpui::test]
+    fn the_gallery_and_both_switches_fit_above_save_on_a_short_display(cx: &mut TestAppContext) {
+        let dir = tempfile::tempdir().unwrap();
+        let (paths, backends) = fake_backends(&dir);
+        cx.update(crate::bind_settings_keys);
+        let (view, cx) = cx.add_window_view(|window, cx| Settings::new(paths, backends, window, cx));
+        cx.run_until_parked();
+        keypress(cx, "right");
+        for (width, height) in [(796., 534.), (1020., 662.), (980., 720.)] {
+            cx.simulate_resize(size(px(width), px(height)));
+            cx.run_until_parked();
+            let report = assert_window_tree(cx);
+            let footer = report.find(Role::Button, "Save changes").unwrap().bounds.unwrap();
+            for name in ["Studio Mode", "Reduced motion preference"] {
+                let bounds = report.find(Role::Switch, name).unwrap().bounds.unwrap();
+                assert!(bounds.y1 < footer.y0, "{width} {name} {bounds:?} {footer:?}");
+            }
+            let scroll = cx.read(|cx| view.read(cx).pages.appearance.scroll.clone());
+            assert_eq!(scroll.max_offset().y, px(0.), "{width}");
+        }
+        cx.simulate_resize(size(px(796.), px(534.)));
+        keypress(cx, "ctrl-i");
+        let report = assert_window_tree(cx);
+        let scale = cx.update(|w, _| f64::from(w.scale_factor()));
+        for name in ["Accent: Orange", "Accent: Default"] {
+            let bounds = report.find(Role::RadioButton, name).unwrap().bounds.unwrap();
+            assert!(bounds.width() >= 44. * scale, "{name} {bounds:?}");
+        }
+    }
+
+    #[gpui::test]
     fn dragging_the_short_page_reaches_both_switches_without_editing_the_selection(cx: &mut TestAppContext) {
         use gpui::{MouseButton, point};
         let dir = tempfile::tempdir().unwrap();
@@ -535,6 +565,41 @@ pub(crate) mod tests {
         cx.simulate_click(point(press.x, scroll.bounds().top() + px(8.)), Modifiers::none());
         cx.run_until_parked();
         assert_eq!(scroll.offset().y, px(0.));
+    }
+
+    #[gpui::test]
+    fn dragging_the_theme_scrollbar_browses_aligned_rows_without_trying_a_theme(cx: &mut TestAppContext) {
+        use gpui::{MouseButton, point};
+        let dir = tempfile::tempdir().unwrap();
+        let (paths, backends) = fake_backends(&dir);
+        super::add_harbor(&paths);
+        let store = paths.theme_store();
+        let before = store.display_appearance().unwrap();
+        cx.update(crate::bind_settings_keys);
+        let (_, cx) = cx.add_window_view(|window, cx| Settings::new(paths, backends, window, cx));
+        cx.simulate_resize(size(px(980.), px(720.)));
+        cx.run_until_parked();
+        let report = assert_window_tree(cx);
+        assert!(report.find(Role::Button, "Next themes").is_none());
+        let rail = report.find(Role::ScrollBar, "Browse themes").unwrap().bounds.unwrap();
+        let scale = cx.update(|w, _| f64::from(w.scale_factor()));
+        let press = point(
+            px((f64::midpoint(rail.x0, rail.x1) / scale) as f32),
+            px((rail.y0 / scale) as f32 + 9.),
+        );
+        let end = point(press.x - px(20.), px((rail.y1 / scale) as f32));
+        cx.simulate_mouse_move(press, None, Modifiers::none());
+        cx.simulate_mouse_down(press, MouseButton::Left, Modifiers::none());
+        cx.simulate_mouse_move(end, MouseButton::Left, Modifiers::none());
+        cx.simulate_mouse_up(end, MouseButton::Left, Modifiers::none());
+        cx.run_until_parked();
+        let report = assert_window_tree(cx);
+        assert!(report.find(Role::RadioButton, "Theme: Nullkeel Dark").is_none());
+        assert!(report.find(Role::RadioButton, "Theme: Harbor").is_some());
+        assert!(report.find(Role::Button, "Save changes").is_none());
+        keypress(cx, "pageup");
+        focused_radio(cx, "Theme: Nullkeel Dark");
+        assert_eq!(store.display_appearance().unwrap(), before);
     }
 
     #[gpui::test]
@@ -674,14 +739,23 @@ pub(crate) mod tests {
             .iter()
             .filter(|c| c.role == Role::RadioButton && c.name.starts_with("Theme: "))
             .collect::<Vec<_>>();
-        assert_eq!(tiles.len(), 3);
+        assert_eq!(tiles.len(), 4);
         let save = report.find(Role::Button, "Save changes").unwrap().bounds.unwrap();
         assert!(
             tiles
                 .iter()
                 .all(|tile| tile.bounds.is_some_and(|bounds| bounds.y1 < save.y0))
         );
-        click_control(cx, Role::Button, "Next themes");
+        let scrollbar = report.find(Role::ScrollBar, "Browse themes").unwrap().bounds.unwrap();
+        let scale = cx.update(|window, _| f64::from(window.scale_factor()));
+        cx.simulate_click(
+            gpui::point(
+                px((f64::midpoint(scrollbar.x0, scrollbar.x1) / scale) as f32),
+                px((scrollbar.y1 / scale) as f32 - 6.),
+            ),
+            Modifiers::none(),
+        );
+        cx.run_until_parked();
         assert!(
             assert_window_tree(cx)
                 .find(Role::RadioButton, "Theme: Nullkeel Light")
@@ -695,7 +769,7 @@ pub(crate) mod tests {
                 .iter()
                 .filter(|c| c.role == Role::RadioButton && c.name.starts_with("Theme: "))
                 .count(),
-            6
+            8
         );
         assert_eq!(
             report.find(Role::RadioButton, "Theme: Nullkeel Light").unwrap().toggled,
@@ -819,7 +893,7 @@ pub(crate) mod tests {
         assert_eq!(store.display_appearance().unwrap(), initial);
         keypress(cx, "escape");
         focused_radio(cx, "Theme: Harbor");
-        assert!(assert_window_tree(cx).find(Role::Button, "Previous themes").is_some());
+        assert!(assert_window_tree(cx).find(Role::ScrollBar, "Browse themes").is_some());
         cx.simulate_keystrokes("ctrl-s");
         cx.run_until_parked();
         let saved = store.display_appearance().unwrap();
@@ -1865,12 +1939,12 @@ pub(crate) mod tests {
             report.find(Role::Switch, "Studio Mode").unwrap().toggled,
             Some(Toggled::True)
         );
-        click_control(cx, Role::Button, "Previous themes");
+        keypress(cx, "pageup");
         let report = assert_window_tree(cx);
         assert!(report.find(Role::RadioButton, "Theme: Nullkeel Dark").is_some());
         assert!(report.find(Role::Button, "Save changes").is_none());
         assert!(report.find(Role::Status, "Active theme: Harbor").is_some());
-        click_control(cx, Role::Button, "Next themes");
+        keypress(cx, "pagedown");
         click_control(cx, Role::RadioButton, "Wallpaper: harbor-east.png");
         focused_radio(cx, "Wallpaper: harbor-east.png");
         assert_eq!(store.display_appearance().unwrap(), initial);
@@ -2123,7 +2197,7 @@ pub(crate) mod tests {
         let (view, cx) = cx.add_window_view(|window, cx| Settings::new(paths.clone(), backends, window, cx));
         cx.simulate_resize(size(px(800.), px(640.)));
         cx.run_until_parked();
-        click_control(cx, Role::Button, "Next themes");
+        keypress(cx, "pagedown");
         let focused_name = |cx: &mut VisualTestContext| {
             let tree = capture_window_tree(cx).unwrap();
             let report = crowbar_ui::audit_tree(Some(&tree)).unwrap();

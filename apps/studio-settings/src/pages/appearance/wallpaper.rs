@@ -6,23 +6,6 @@ use crowbar_actions::appearance;
 use crowbar_theme::wallpaper::Status;
 use gpui::{Context, Div, FocusHandle, FontWeight, PathPromptOptions, Role, Window, div, prelude::*, px};
 
-struct PictureHint(&'static str, Palette);
-
-impl gpui::Render for PictureHint {
-    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
-        div()
-            .px_3()
-            .py_2()
-            .rounded(px(7.))
-            .bg(gpui::rgb(self.1.surface_elevated))
-            .text_color(gpui::rgb(self.1.text))
-            .text_size(px(13.))
-            .max_w(px(276.))
-            .shadow_md()
-            .child(self.0)
-    }
-}
-
 enum Choice {
     Pin(std::path::PathBuf),
     Follow,
@@ -107,7 +90,7 @@ impl Controls {
                         "Choose image…"
                     })
                     .aria_description(hint)
-                    .tooltip(move |_, cx| cx.new(|_| PictureHint(hint, p)).into()),
+                    .tooltip(move |_, cx| cx.new(|_| super::Hint(hint, p)).into()),
             )
             .when(state.photo_lock(), |d| {
                 d.child(

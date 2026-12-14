@@ -360,11 +360,12 @@ impl Render for Settings {
                     .min_h_0()
                     .overflow_y_scroll()
                     .py(px(vertical_inset))
+                    .when(vertical_inset < 16., gpui::Styled::pb_2)
                     .px(px(inset))
                     .when(framed, |d| d.pt(px(vertical_inset - 8.)).pr(px(inset - 8.))),
             )
             .when(self.page == PageId::Appearance, |d| {
-                d.child(scroll::bar(&self.pages.appearance.scroll, content_palette, window, cx))
+                d.child(scroll::bar(&self.pages.appearance.scroll, content_palette))
             });
 
         let mut nav = sidebar(SIDEBAR_WIDTH, p)

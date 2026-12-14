@@ -14,9 +14,31 @@ use gpui::{
     prelude::*, px, rgb,
 };
 
-const THEMES: usize = 6;
+const MAX_COLUMNS: usize = 5;
+const MAX_ROWS: usize = 3;
 const PICTURES: usize = 3;
-const COLUMNS: usize = 3;
+const SCROLL_WIDTH: f32 = 18.;
+
+fn theme_grid(window: &Window, expanded: bool, count: usize) -> (usize, usize) {
+    let width = super::content_width(window);
+    let columns = if count <= 2 && !expanded && window.viewport_size().height >= px(620.) {
+        2
+    } else if width >= 932. {
+        MAX_COLUMNS
+    } else if width >= 688. {
+        4
+    } else {
+        3
+    };
+    let rows = if expanded || window.viewport_size().height < px(652.) {
+        1
+    } else if window.viewport_size().height >= px(960.) {
+        MAX_ROWS
+    } else {
+        2
+    };
+    (columns, columns * rows)
+}
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Row {
@@ -34,7 +56,7 @@ impl Row {
 
     fn size(self) -> usize {
         match self {
-            Self::Theme => THEMES,
+            Self::Theme => MAX_COLUMNS * MAX_ROWS,
             Self::Wallpaper => PICTURES,
         }
     }
@@ -68,6 +90,7 @@ enum Advance {
 }
 
 struct Strip {
+    columns: usize,
     capacity: usize,
     first: usize,
     selected: Option<usize>,
@@ -80,6 +103,7 @@ struct Strip {
 impl Strip {
     fn new(row: Row, cx: &mut Context<Settings>) -> Self {
         Self {
+            columns: row.size(),
             capacity: row.size(),
             first: 0,
             selected: None,
@@ -97,10 +121,17 @@ impl Strip {
     }
 
     fn reveal(&mut self, index: usize) -> &FocusHandle {
-        if index < self.first || index >= self.first + self.capacity {
-            self.first = index / self.capacity * self.capacity;
+        let start = index / self.columns * self.columns;
+        if index < self.first {
+            self.first = start;
+        } else if index >= self.first + self.capacity {
+            self.first = start + self.columns - self.capacity;
         }
         &self.choices[index - self.first]
+    }
+
+    fn last_start(&self, count: usize) -> usize {
+        (count.div_ceil(self.columns) * self.columns).saturating_sub(self.capacity)
     }
 
     fn focused(&self, window: &Window) -> bool {
@@ -114,7 +145,7 @@ impl Strip {
     fn follow(
         &mut self,
         row: Row,
-        capacity: usize,
+        (columns, capacity): (usize, usize),
         state: &AppearanceState,
         window: &mut Window,
         cx: &mut Context<Settings>,
@@ -123,12 +154,14 @@ impl Strip {
         let selected = row.selected(state);
         let focused = self.choices.iter().position(|f| f.is_focused(window));
         let lost_pager = count <= capacity && self.pager_focused(window);
-        let resized = self.capacity != capacity;
+        let resized = self.capacity != capacity || self.columns != columns;
         if resized {
             self.capacity = capacity;
-            self.first = selected.unwrap_or(0) / capacity * capacity;
+            self.columns = columns;
+            self.first = 0;
             self.wheel = 0.;
         }
+        self.first = self.first.min(self.last_start(count));
         if self.selected != selected || self.first >= count || lost_pager || resized {
             self.selected = selected;
             let handle = self.reveal(selected.unwrap_or(0));
@@ -343,8 +376,8 @@ impl AppearancePage {
         {
             window.focus(&gallery.search.focus_handle(cx), cx);
         }
-        let capacity = if self.inspector.expanded { COLUMNS } else { THEMES };
-        gallery.themes.follow(Row::Theme, capacity, &self.state, window, cx);
+        let grid = theme_grid(window, self.inspector.expanded, self.state.results().len());
+        gallery.themes.follow(Row::Theme, grid, &self.state, window, cx);
         let design = self.state.chosen_design();
         let switched = self.pictures.design.as_ref() != design;
         if switched {
@@ -361,14 +394,14 @@ impl AppearancePage {
         }
         gallery
             .wallpapers
-            .follow(Row::Wallpaper, PICTURES, &self.state, window, cx);
+            .follow(Row::Wallpaper, (PICTURES, PICTURES), &self.state, window, cx);
         let first = gallery.wallpapers.first;
         let designs = self
             .state
             .results()
             .iter()
             .skip(gallery.themes.first)
-            .take(capacity)
+            .take(gallery.themes.capacity)
             .copied()
             .collect::<Vec<_>>();
         self.pictures
@@ -448,10 +481,10 @@ impl AppearancePage {
         }
         let step = match advance {
             Advance::Page => strip.capacity,
-            Advance::Wheel => COLUMNS,
+            Advance::Wheel => strip.columns,
         };
         strip.first = if forward {
-            strip.first + step
+            (strip.first + step).min(strip.last_start(count))
         } else {
             strip.first.saturating_sub(step)
         };
@@ -479,8 +512,7 @@ impl AppearancePage {
         }
         if !horizontal && self.scroll.max_offset().y > px(0.) {
             let offset = self.scroll.offset().y;
-            if self.inspector.expanded || forward && offset > -self.scroll.max_offset().y || !forward && offset < px(0.)
-            {
+            if forward && offset > -self.scroll.max_offset().y || !forward && offset < px(0.) {
                 return;
             }
         }
@@ -537,6 +569,51 @@ impl AppearancePage {
             }))
     }
 
+    fn theme_scrollbar(&self, p: Palette, cx: &Context<Settings>) -> Stateful<Div> {
+        let strip = &self.gallery.themes;
+        let hidden = strip.last_start(self.state.results().len()) / strip.columns;
+        let first = strip.first / strip.columns;
+        let visible = strip.capacity / strip.columns;
+        let view = cx.weak_entity();
+        div()
+            .id("theme-scrollbar")
+            .role(Role::ScrollBar)
+            .aria_label("Browse themes")
+            .aria_numeric_value(first as f64)
+            .aria_min_numeric_value(0.)
+            .aria_max_numeric_value(hidden as f64)
+            .aria_numeric_value_step(1.)
+            .absolute()
+            .right_0()
+            .top_0()
+            .bottom_0()
+            .w(px(16.))
+            .child(crate::scroll::rows(
+                p,
+                visible,
+                hidden,
+                first,
+                move |row, window, cx| {
+                    let _ = view.update(cx, |this, cx| {
+                        let page = &mut this.pages.appearance;
+                        if page.state.in_flight() {
+                            return;
+                        }
+                        let strip = &mut page.gallery.themes;
+                        let next = (row * strip.columns).min(strip.last_start(page.state.results().len()));
+                        if strip.first != next {
+                            strip.first = next;
+                            strip.wheel = 0.;
+                            if strip.focused(window) {
+                                window.focus(&strip.choices[0], cx);
+                            }
+                            cx.notify();
+                        }
+                    });
+                },
+            ))
+    }
+
     fn heading(&self, row: Row, p: Palette, window: &Window, cx: &Context<Settings>) -> Div {
         let count = row.count(&self.state);
         let first = self.gallery.strip(row).first;
@@ -577,7 +654,14 @@ impl AppearancePage {
             .when(!themes, |d| {
                 d.child(self.wallpaper.render(&self.state, p, window, cx).flex_1().min_w_0())
             })
-            .when(count > self.gallery.strip(row).capacity, |d| {
+            .when(themes, |d| {
+                let label = match count {
+                    1 => "1 theme".to_owned(),
+                    _ => format!("{count} themes"),
+                };
+                d.child(div().text_size(px(13.)).text_color(rgb(p.muted)).child(label))
+            })
+            .when(!themes && count > self.gallery.strip(row).capacity, |d| {
                 d.child(
                     div()
                         .flex_shrink_0()
@@ -649,17 +733,16 @@ impl AppearancePage {
         let name = self.state.design_name(theme);
         let slot = index - self.gallery.themes.first;
         let image = self.pictures.theme(slot).map(|tile| tile.image.clone());
-        let width = (super::content_width(window) - 16.) / COLUMNS as f32 - 12.;
-        let height = if !self.inspector.expanded && self.state.results().len() <= COLUMNS {
-            width * 9. / 16.
+        let strip = &self.gallery.themes;
+        let columns = strip.columns as f32;
+        let gutter = if self.state.results().len() > strip.capacity {
+            SCROLL_WIDTH
         } else {
-            (94. + (f32::from(window.viewport_size().height) - 720.) * 0.27)
-                .clamp(74., 176.)
-                .min(width * 9. / 16.)
+            0.
         };
-        let sample = desktop_scene(image, colors, width.min(height * 16. / 9.))
-            .w_full()
-            .h(px(height));
+        let width = (super::content_width(window) - gutter - 8. * (columns - 1.)) / columns - 12.;
+        let height = width * 9. / 16.;
+        let sample = desktop_scene(image, colors, width).w_full().h(px(height));
         self.radio(Row::Theme, index, p, window, cx)
             .aria_label(format!("Theme: {name}"))
             .aria_description(format!(
@@ -781,6 +864,8 @@ impl AppearancePage {
                 },
             ));
         }
+        let strip = self.gallery.strip(row);
+        let scrollable = row == Row::Theme && count > strip.capacity;
         let mut choices = div()
             .id(row.label())
             .role(Role::RadioGroup)
@@ -790,10 +875,14 @@ impl AppearancePage {
             }))
             .flex()
             .flex_col()
-            .gap_2();
-        for start in (first..end).step_by(COLUMNS) {
+            .gap_4()
+            .relative()
+            .when(scrollable, |d| {
+                d.pr(px(SCROLL_WIDTH)).child(self.theme_scrollbar(p, cx))
+            });
+        for start in (first..end).step_by(strip.columns) {
             let mut line = div().flex().gap_2();
-            for index in start..start + COLUMNS {
+            for index in start..start + strip.columns {
                 if index >= end {
                     line = line.child(div().flex_1().min_w_0());
                 } else {
