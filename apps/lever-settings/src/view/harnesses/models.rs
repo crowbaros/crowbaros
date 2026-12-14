@@ -108,7 +108,7 @@ pub(super) fn render_models_section(
                     "Add",
                     true,
                     false,
-                    connected,
+                    connected && !view.new_model_id_input.read(cx).text().trim().is_empty(),
                     WidgetCtx::new(&submit_focus, submit_focused, palette),
                     view.action_cb(cx, move |this, window, cx| {
                         let mid = this.new_model_id_input.read(cx).text().to_string();

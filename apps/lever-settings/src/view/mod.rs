@@ -230,6 +230,22 @@ impl LeverSettingsView {
             }));
         }
 
+        for input in [
+            &new_env_key_input,
+            &new_env_secret_input,
+            &edit_secret_input,
+            &project_folder_input,
+            &new_model_id_input,
+            &wiz_new_env_key_input,
+            &wiz_new_env_secret_input,
+        ] {
+            subs.push(cx.subscribe(input, |_, _, ev: &TextInputEvent, cx| {
+                if matches!(ev, TextInputEvent::Changed) {
+                    cx.notify();
+                }
+            }));
+        }
+
         if let Some(rx) = live_rx {
             cx.spawn(async move |this, cx| {
                 while let Ok(event) = rx.recv().await {

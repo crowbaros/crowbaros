@@ -214,7 +214,7 @@ fn project_limits(
                         },
                         true,
                         false,
-                        enabled,
+                        enabled && !view.project_folder_input.read(cx).text().trim().is_empty(),
                         WidgetCtx::new(&add, add.is_focused(window), palette),
                         view.action_cb(cx, |this, _, cx| this.spawn_project_limit(cx)),
                     )),

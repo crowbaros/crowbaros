@@ -177,7 +177,9 @@ pub(super) fn entry(
                     "Add variable",
                     false,
                     false,
-                    view.state.connected,
+                    view.state.connected
+                        && !key.read(cx).text().trim().is_empty()
+                        && (!sensitive || !secret.read(cx).is_empty()),
                     WidgetCtx::new(&add, add.is_focused(window), palette),
                     view.action_cb(cx, move |this, w, cx| {
                         match target {

@@ -829,7 +829,7 @@ fn render_environment(
                         "Save secret",
                         true,
                         false,
-                        connected,
+                        connected && !view.edit_secret_input.read(cx).is_empty(),
                         WidgetCtx::new(&save_sec_focus, save_sec_focused, palette),
                         view.action_cb(cx, move |this, window, cx| {
                             let val = SecretValue::new(this.edit_secret_input.read(cx).text().to_string());

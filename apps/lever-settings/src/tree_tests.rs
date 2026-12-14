@@ -689,6 +689,48 @@ fn cancelling_an_entry_cannot_carry_its_text_to_another_harness(cx: &mut TestApp
 }
 
 #[gpui::test]
+fn required_fields_control_their_buttons_as_text_changes(cx: &mut TestAppContext) {
+    for (scene, tab, start, submit) in [
+        ("harnesses", "Models", "+ Add Model", "Add"),
+        ("sensitive-set", "Environment", "Replace", "Save secret"),
+        ("harnesses", "Environment", "+ Add variable", "Add variable"),
+        ("project-limits", "", "Manage", "Add limit"),
+        ("add-step-3", "", "", "Add variable"),
+    ] {
+        let (view, window) = open(scene, cx);
+        if !tab.is_empty() {
+            click(window, Role::Tab, tab);
+        }
+        if !start.is_empty() {
+            click(window, Role::Button, start);
+        }
+        let field = view.read_with(window, |v, _| match start {
+            "+ Add Model" => v.new_model_id_input.clone(),
+            "Replace" => v.edit_secret_input.clone(),
+            "+ Add variable" => v.new_env_key_input.clone(),
+            "Manage" => v.project_folder_input.clone(),
+            _ => v.wiz_new_env_key_input.clone(),
+        });
+        for text in ["", "EXAMPLE", ""] {
+            window.update(|_, cx| field.update(cx, |i, cx| i.set_text(text, cx)));
+            window.run_until_parked();
+            let tree = assert_window_tree(window);
+            let button = tree.find(Role::Button, submit).unwrap();
+            assert_eq!(button.disabled, text.is_empty(), "{scene} {submit}");
+        }
+        if scene == "add-step-3" {
+            click(window, Role::Switch, "Mark new wizard variable sensitive");
+            window.update(|_, cx| field.update(cx, |i, cx| i.set_text("EXAMPLE_NAME", cx)));
+            window.run_until_parked();
+            assert!(assert_window_tree(window).find(Role::Button, submit).unwrap().disabled);
+            click(window, Role::Button, "Add harness");
+            assert_eq!(focus_name(window), "Secret value");
+        }
+        window.update(|w, _| w.remove_window());
+    }
+}
+
+#[gpui::test]
 fn variable_storage_and_actions_stay_with_their_value(cx: &mut TestAppContext) {
     let (_, window) = open("add-step-3", cx);
     let tree = assert_window_tree(window);
@@ -734,7 +776,7 @@ fn replacing_a_secret_is_cancelled_on_keyring_lock_or_disconnect(cx: &mut TestAp
         click(window, Role::Tab, "Environment");
         click(window, Role::Button, "Replace");
         assert!(
-            !assert_window_tree(window)
+            assert_window_tree(window)
                 .find(Role::Button, "Save secret")
                 .unwrap()
                 .disabled
