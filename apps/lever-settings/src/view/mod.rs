@@ -45,6 +45,7 @@ pub(crate) struct LeverSettingsView {
     pub(crate) backend: Arc<dyn LeverBackend>,
     pub(crate) palette: UiPalette,
     pub(crate) open_dropdown: Option<Dropdown>,
+    pub(crate) detail: harnesses::Detail,
     pub(crate) color_picker_open: bool,
     pub(crate) adding_env: bool,
     pub(crate) new_env_sensitive: bool,
@@ -102,33 +103,34 @@ impl LeverSettingsView {
             cx.focus_handle().tab_stop(true),
         ];
 
-        let name_input = make_input("Harness name", 80, false, palette, cx);
-        let accent_input = make_input("#49D7E8", 16, true, palette, cx);
-        let program_input = make_input(DEFAULT_OPENCODE_PROGRAM, 512, true, palette, cx);
-        let config_dir_input = make_input("Default folder", 512, true, palette, cx);
-        let args_input = make_input("e.g. acp", 512, true, palette, cx);
-        let new_env_key_input = make_input("VARIABLE_NAME", 128, true, palette, cx);
-        let new_env_val_input = make_input("Value", 512, true, palette, cx);
+        let name_input = make_input("Display name", "Harness name", 80, false, palette, cx);
+        let accent_input = make_input("Accent colour", "#49D7E8", 16, true, palette, cx);
+        let program_input = make_input("Program path", DEFAULT_OPENCODE_PROGRAM, 512, true, palette, cx);
+        let config_dir_input = make_input("Config folder", "Default folder", 512, true, palette, cx);
+        let args_input = make_input("Launch arguments", "e.g. acp", 512, true, palette, cx);
+        let new_env_key_input = make_input("Variable name", "VARIABLE_NAME", 128, true, palette, cx);
+        let new_env_val_input = make_input("Variable value", "Value", 512, true, palette, cx);
         let new_env_secret_input = make_masked_input("Secret value", 512, palette, cx);
         let edit_secret_input = make_masked_input("New secret value", 512, palette, cx);
-        let project_folder_input = make_input("Absolute project folder", 4096, true, palette, cx);
-        let new_model_id_input = make_input("provider/model-id", 160, true, palette, cx);
-        let new_model_name_input = make_input("Display name", 120, false, palette, cx);
+        let project_folder_input = make_input("Project folder", "Absolute project folder", 4096, true, palette, cx);
+        let new_model_id_input = make_input("Model ID", "provider/model-id", 160, true, palette, cx);
+        let new_model_name_input = make_input("Model name", "Display name", 120, false, palette, cx);
 
-        let wiz_name_input = make_input("e.g. Claude Work", 80, false, palette, cx);
-        let wiz_id_input = make_input("e.g. claude-work", 64, true, palette, cx);
-        let wiz_accent_input = make_input("#49D7E8", 16, true, palette, cx);
-        let wiz_program_input = make_input(DEFAULT_OPENCODE_PROGRAM, 512, true, palette, cx);
+        let wiz_name_input = make_input("Name", "e.g. Claude Work", 80, false, palette, cx);
+        let wiz_id_input = make_input("ID", "e.g. claude-work", 64, true, palette, cx);
+        let wiz_accent_input = make_input("Accent colour", "#49D7E8", 16, true, palette, cx);
+        let wiz_program_input = make_input("Program path", DEFAULT_OPENCODE_PROGRAM, 512, true, palette, cx);
         let wiz_config_dir_input = make_input(
+            "Config folder",
             &format!("~/{}/harnesses/work", crowbar_fs::PERSON_CONFIG_DIR),
             512,
             true,
             palette,
             cx,
         );
-        let wiz_args_input = make_input("e.g. acp", 512, true, palette, cx);
-        let wiz_new_env_key_input = make_input("VARIABLE_NAME", 128, true, palette, cx);
-        let wiz_new_env_val_input = make_input("Value", 512, true, palette, cx);
+        let wiz_args_input = make_input("Launch arguments", "e.g. acp", 512, true, palette, cx);
+        let wiz_new_env_key_input = make_input("Variable name", "VARIABLE_NAME", 128, true, palette, cx);
+        let wiz_new_env_val_input = make_input("Variable value", "Value", 512, true, palette, cx);
         let wiz_new_env_secret_input = make_masked_input("Secret value", 512, palette, cx);
 
         let mut subs = Vec::new();
@@ -280,6 +282,7 @@ impl LeverSettingsView {
             backend,
             palette,
             open_dropdown: None,
+            detail: harnesses::Detail::Setup,
             color_picker_open: false,
             adding_env: false,
             new_env_sensitive: false,
@@ -424,13 +427,12 @@ impl LeverSettingsView {
 
     fn render_sidebar(&self, palette: UiPalette, window: &Window, cx: &mut Context<Self>) -> impl IntoElement {
         let mut nav = div()
-            .w(px(SIDEBAR_WIDTH))
+            .w((window.viewport_size().width * 0.17).clamp(px(136.), px(SIDEBAR_WIDTH)))
             .flex_none()
             .h_full()
             .bg(rgb(palette.surface))
-            .border_r_1()
-            .border_color(rgb(palette.line))
-            .p(px(12.0))
+            .px(px(12.0))
+            .py(px(20.0))
             .flex()
             .flex_col()
             .gap(px(2.0));
@@ -446,7 +448,7 @@ impl LeverSettingsView {
                 .aria_label(label)
                 .aria_selected(active)
                 .w_full()
-                .h(px(34.0))
+                .h(px(36.0))
                 .px(px(10.0))
                 .rounded(px(8.0))
                 .border_1()
@@ -455,14 +457,18 @@ impl LeverSettingsView {
                 } else {
                     gpui::transparent_black().into()
                 })
-                .when(active, |d| d.bg(rgb(palette.surface_elevated)))
+                .when(active, |d| d.bg(gpui::rgba(palette.selection_bg())))
                 .when(!active, |d| {
-                    d.hover(move |s| s.bg(rgb(palette.surface_elevated)).opacity(0.7))
+                    d.hover(move |s| s.bg(rgb(palette.surface_elevated)).text_color(rgb(palette.text)))
                 })
                 .flex()
                 .items_center()
                 .text_size(px(TEXT_BODY))
-                .font_weight(if active { FontWeight::MEDIUM } else { FontWeight::NORMAL })
+                .font_weight(if active {
+                    FontWeight::SEMIBOLD
+                } else {
+                    FontWeight::NORMAL
+                })
                 .text_color(rgb(if active { palette.text } else { palette.muted }))
                 .cursor_pointer()
                 .child(label);

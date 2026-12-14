@@ -84,3 +84,87 @@ fn cancelling_setup_with_the_keyboard_discards_the_masked_field(cx: &mut TestApp
         window.update(|w, _| w.remove_window());
     }
 }
+
+fn click(window: &mut VisualTestContext, role: Role, label: &str) {
+    let tree = assert_window_tree(window);
+    let control = tree.find(role, label).unwrap_or_else(|| panic!("missing {label}"));
+    assert!(!control.hidden && !control.disabled, "{label}");
+    let scale = window.update(|w, _| w.scale_factor());
+    window.simulate_click(control.center_logical(scale).unwrap(), gpui::Modifiers::none());
+    window.run_until_parked();
+}
+
+#[gpui::test]
+fn editing_an_instance_keeps_save_visible_and_asks_before_switching(cx: &mut TestAppContext) {
+    let (view, window) = open("harnesses", cx);
+    let tree = assert_window_tree(window);
+    let width = 800. * f64::from(window.update(|w, _| w.scale_factor()));
+    for field in ["Display name", "Program path", "Config folder", "Launch arguments"] {
+        let input = tree.find(Role::TextInput, field).unwrap();
+        let b = input.bounds.unwrap_or_else(|| panic!("{field} {input:?}"));
+        assert!(b.x1 <= width && b.x0 >= 0., "{field} {b:?}");
+    }
+    window.update(|_, cx| {
+        view.update(cx, |v, cx| {
+            v.name_input.update(cx, |i, cx| i.set_text("Draft name", cx))
+        })
+    });
+    window.run_until_parked();
+    click(window, Role::Tab, "Models");
+    let tree = assert_window_tree(window);
+    assert_eq!(tree.find(Role::Tab, "Models").unwrap().selected, Some(true));
+    assert!(!tree.find(Role::Button, "Save").unwrap().hidden);
+    assert!(tree.find(Role::Switch, "Show Model openai/gpt-5").is_some());
+    let next = tree
+        .controls
+        .iter()
+        .find(|c| c.role == Role::ListItem && c.name.starts_with("Work,"))
+        .unwrap()
+        .name
+        .clone();
+    click(window, Role::ListItem, &next);
+    click(window, Role::Button, "Keep editing");
+    view.read_with(window, |v, cx| {
+        assert_eq!(v.state.selected_id.as_deref(), Some("opencode"));
+        assert_eq!(v.name_input.read(cx).text(), "Draft name");
+    });
+    click(window, Role::ListItem, &next);
+    click(window, Role::Button, "Discard & switch");
+    view.read_with(window, |v, cx| {
+        assert_eq!(v.state.selected_id.as_deref(), Some("opencode-work"));
+        assert_eq!(v.name_input.read(cx).text(), "Work");
+    });
+}
+
+#[gpui::test]
+fn the_locked_keyring_keeps_variable_names_and_disables_removal(cx: &mut TestAppContext) {
+    let (_, window) = open("sensitive-locked", cx);
+    click(window, Role::Tab, "Environment");
+    let tree = assert_window_tree(window);
+    let remove = tree
+        .find(Role::Button, "Remove sensitive variable OPENAI_API_KEY")
+        .unwrap();
+    assert!(remove.disabled && !remove.hidden);
+    assert!(tree.find(Role::Button, "Replace").is_none());
+    assert!(tree.find(Role::PasswordInput, "New secret value").is_none());
+}
+
+#[gpui::test]
+fn the_colour_picker_stays_on_the_name_row_and_fits_the_editor(cx: &mut TestAppContext) {
+    let (_, window) = open("harnesses", cx);
+    let tree = assert_window_tree(window);
+    let name = tree.find(Role::TextInput, "Display name").unwrap().bounds.unwrap();
+    let accent = tree.find(Role::Button, "Choose accent colour").unwrap().bounds.unwrap();
+    assert!(accent.y0 >= name.y0 && accent.y1 <= name.y1 && accent.x1 < name.x0);
+    click(window, Role::Button, "Choose accent colour");
+    let tree = assert_window_tree(window);
+    let hex = tree.find(Role::TextInput, "Accent colour").unwrap().bounds.unwrap();
+    assert!(hex.x1 <= name.x1 + 2. && hex.x1 - hex.x0 >= 88. * f64::from(window.update(|w, _| w.scale_factor())));
+    assert_eq!(
+        tree.controls
+            .iter()
+            .filter(|c| c.role == Role::RadioButton && !c.hidden)
+            .count(),
+        crate::state::ACCENT_SWATCHES.len()
+    );
+}

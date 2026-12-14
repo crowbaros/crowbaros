@@ -4,8 +4,7 @@ use super::{ColorStripSpec, render_inline_color_strip};
 use crate::state::{AddHarnessWizard, AddStep};
 use crate::view::LeverSettingsView;
 use crate::view::widgets::{
-    WidgetCtx, attach_activation_custom_border, ghost_action, ghost_icon_action, hairline, harness_icon, subtle_button,
-    switch,
+    WidgetCtx, attach_activation_custom_border, ghost_action, ghost_icon_action, harness_icon, subtle_button, switch,
 };
 use crowbar_protocol::lever::{HarnessKind, SecretValue};
 use crowbar_ui::{
@@ -254,18 +253,16 @@ pub(super) fn render_add_wizard(
                     .flex_col()
                     .child(flat_input_row(
                         "Name",
-                        "Shown in Lever Settings and the Model picker.",
+                        "Use a name that distinguishes this account.",
                         view.wiz_name_input.clone(),
                         palette,
                     ))
-                    .child(hairline(palette))
                     .child(flat_input_row(
                         "ID",
-                        "Fixed identifier saved in lever.json.",
+                        "Permanent identifier in lever.json.",
                         view.wiz_id_input.clone(),
                         palette,
                     ))
-                    .child(hairline(palette))
                     .child(render_inline_color_strip(
                         view,
                         ColorStripSpec {
@@ -296,7 +293,7 @@ pub(super) fn render_add_wizard(
                 env_list = env_list.child(
                     div()
                         .w_full()
-                        .px(px(20.0))
+                        .px(px(16.0))
                         .py(px(4.0))
                         .flex()
                         .items_center()
@@ -306,6 +303,8 @@ pub(super) fn render_add_wizard(
                                 .font_family(FONT_MONO)
                                 .text_size(px(TEXT_TECHNICAL))
                                 .text_color(rgb(palette.text))
+                                .min_w_0()
+                                .truncate()
                                 .child(format!("{k}={v}")),
                         )
                         .child(ghost_icon_action(
@@ -334,7 +333,7 @@ pub(super) fn render_add_wizard(
                 env_list = env_list.child(
                     div()
                         .w_full()
-                        .px(px(20.0))
+                        .px(px(16.0))
                         .py(px(4.0))
                         .flex()
                         .items_center()
@@ -349,6 +348,8 @@ pub(super) fn render_add_wizard(
                                         .font_family(FONT_MONO)
                                         .text_size(px(TEXT_TECHNICAL))
                                         .text_color(rgb(palette.text))
+                                        .min_w_0()
+                                        .truncate()
                                         .child(k.clone()),
                                 )
                                 .child(
@@ -393,25 +394,22 @@ pub(super) fn render_add_wizard(
                         view.wiz_program_input.clone(),
                         palette,
                     ))
-                    .child(hairline(palette))
                     .child(flat_input_row(
                         "Config folder",
                         crate::state::config_folder_hint(wizard.kind),
                         view.wiz_config_dir_input.clone(),
                         palette,
                     ))
-                    .child(hairline(palette))
                     .child(flat_input_row(
                         "Launch arguments",
-                        "Space-separated arguments passed at start.",
+                        "Use spaces between arguments.",
                         view.wiz_args_input.clone(),
                         palette,
                     ))
-                    .child(hairline(palette))
                     .child(
                         div()
                             .w_full()
-                            .px(px(20.0))
+                            .px(px(16.0))
                             .pt(px(10.0))
                             .pb(px(4.0))
                             .text_size(px(TEXT_BODY))
@@ -425,7 +423,7 @@ pub(super) fn render_add_wizard(
                     .child(
                         div()
                             .w_full()
-                            .px(px(20.0))
+                            .px(px(16.0))
                             .py(px(6.0))
                             .flex()
                             .flex_col()
@@ -496,7 +494,7 @@ pub(super) fn render_add_wizard(
                                         div()
                                             .text_size(px(TEXT_SUPPORTING))
                                             .text_color(rgb(palette.muted))
-                                            .child("Sensitive — keep value in the keyring"),
+                                            .child("Sensitive · Keep this value in the keyring"),
                                     )
                                     .child(switch(
                                         "wiz-add-env-sensitive",
@@ -593,6 +591,7 @@ pub(super) fn render_add_wizard(
                     if this.state.finish_add_wizard(this.backend.as_ref()) {
                         this.wiz_new_env_sensitive = false;
                         this.clear_secret_inputs(cx);
+                        this.detail = super::Detail::Setup;
                         this.sync_detail_inputs(cx);
                         this.spawn_preload_selected_models(cx);
                     }

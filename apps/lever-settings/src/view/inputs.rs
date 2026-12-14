@@ -3,6 +3,7 @@ use super::*;
 use crate::state::{format_shell_args, parse_shell_args};
 
 pub(super) fn make_input(
+    label: &'static str,
     placeholder: &str,
     max_len: usize,
     mono: bool,
@@ -11,9 +12,14 @@ pub(super) fn make_input(
 ) -> Entity<TextInput> {
     cx.new(|cx| {
         let mut input = TextInput::new(placeholder, max_len, cx)
+            .with_aria_label(label)
+            .with_text_size(if mono {
+                crowbar_ui::TEXT_SUPPORTING
+            } else {
+                crowbar_ui::TEXT_BODY
+            })
             .with_submit_cancel_keys(false)
-            .with_inner_height(30.0)
-            .with_inner_padding(8.0);
+            .with_inner_height(20.0);
         input.set_monospace(mono);
         input.set_palette(palette);
         input
@@ -29,8 +35,7 @@ pub(super) fn make_masked_input(
     cx.new(|cx| {
         let mut input = TextInput::new_masked(placeholder, max_len, cx)
             .with_submit_cancel_keys(false)
-            .with_inner_height(30.0)
-            .with_inner_padding(8.0);
+            .with_inner_height(20.0);
         input.set_palette(palette);
         input
     })

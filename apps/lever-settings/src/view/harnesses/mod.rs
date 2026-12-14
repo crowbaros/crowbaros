@@ -11,13 +11,20 @@ mod wizard;
 use crate::state::{ACCENT_SWATCHES, LeverSettingsState, parse_hex_color};
 use crate::view::LeverSettingsView;
 use crate::view::widgets::{
-    WidgetCtx, attach_activation_custom_border, disconnected_notice, ghost_action, ghost_icon_action,
+    WidgetCtx, attach_activation_custom_border, disconnected_notice, ghost_action, subtle_button,
 };
 use crowbar_ui::{RADIUS_CARD, TEXT_BODY, TEXT_SUPPORTING, UiPalette};
 use detail::render_instance_detail;
 use gpui::{Context, Div, FontWeight, IntoElement, Role, Window, div, prelude::*, px, rgb};
 use rail::render_left_rail;
 use wizard::render_add_wizard;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Detail {
+    Setup,
+    Models,
+    Environment,
+}
 
 pub(crate) fn render_harnesses(
     view: &LeverSettingsView,
@@ -49,103 +56,85 @@ pub(crate) fn render_harnesses(
     let check_focus = view.focus_for("harnesses-check-again", cx);
     let check_focused = check_focus.is_focused(window);
 
-    div()
-        .w_full()
-        .h_full()
-        .flex()
-        .flex_col()
-        .gap(px(12.0))
-        .child(
-            div()
-                .w_full()
-                .flex()
-                .items_center()
-                .justify_between()
-                .gap(px(12.0))
-                .child(
-                    div()
-                        .flex()
-                        .items_center()
-                        .gap(px(6.0))
-                        .child(
-                            div()
-                                .text_size(px(16.0))
-                                .font_weight(FontWeight::SEMIBOLD)
-                                .text_color(rgb(palette.text))
-                                .child("Harnesses"),
-                        )
-                        .child(ghost_icon_action(
-                            "harnesses-add-top",
-                            "+",
-                            "Add harness",
-                            false,
-                            connected,
-                            WidgetCtx::new(&add_top_focus, add_top_focused, palette),
-                            view.action_cb(cx, |this, _, cx| {
-                                this.open_add_wizard(cx);
-                                cx.notify();
-                            }),
-                        )),
-                )
-                .child(ghost_action(
-                    "harnesses-check-again",
-                    if state.checking {
-                        "Checking…"
-                    } else {
-                        "↻ Check again"
-                    },
-                    false,
-                    connected && !state.checking,
-                    WidgetCtx::new(&check_focus, check_focused, palette),
-                    view.action_cb(cx, |this, _, cx| {
-                        this.spawn_check_again(false, cx);
-                    }),
-                )),
-        )
-        .when(!connected, |d| {
-            d.child(disconnected_notice(
-                state
-                    .connection_error
-                    .as_deref()
-                    .unwrap_or("Lever is not running. Changes are disabled until Lever starts."),
-                palette,
+    let mut content = div().size_full().max_w(px(1160.)).flex().flex_col().gap(px(16.)).child(
+        div()
+            .flex_none()
+            .w_full()
+            .flex()
+            .items_center()
+            .gap(px(8.))
+            .child(
+                div()
+                    .flex_1()
+                    .text_size(px(20.))
+                    .font_weight(FontWeight::BOLD)
+                    .text_color(rgb(palette.text))
+                    .child("Harnesses"),
+            )
+            .child(ghost_action(
+                "harnesses-check-again",
+                if state.checking { "Checking…" } else { "Check again" },
+                false,
+                connected && !state.checking,
+                WidgetCtx::new(&check_focus, check_focused, palette),
+                view.action_cb(cx, |this, _, cx| this.spawn_check_again(false, cx)),
             ))
-        })
-        .child(
-            div()
-                .flex_1()
-                .min_h_0()
-                .w_full()
-                .rounded(px(RADIUS_CARD))
-                .bg(rgb(palette.surface))
-                .border_1()
-                .border_color(rgb(palette.line))
-                .overflow_hidden()
-                .flex()
-                .child(render_left_rail(view, state, palette, window, cx))
-                .child(div().w(px(1.0)).h_full().bg(rgb(palette.line)).opacity(0.45))
-                .child(
-                    div()
-                        .id("harnesses-detail-scroll")
-                        .flex_1()
-                        .min_w_0()
-                        .h_full()
-                        .overflow_y_scroll()
-                        .child(if let Some(inst) = state.selected_instance() {
-                            render_instance_detail(view, state, inst, palette, window, cx)
-                        } else {
-                            div()
-                                .p(px(24.0))
-                                .text_size(px(TEXT_BODY))
-                                .text_color(rgb(palette.muted))
-                                .child(if connected {
-                                    "Select a harness on the left or add a new one."
-                                } else {
-                                    "Harnesses are unavailable while Lever is stopped."
-                                })
-                        }),
-                ),
-        )
+            .child(subtle_button(
+                "harnesses-add-top",
+                "Add harness",
+                true,
+                false,
+                connected,
+                WidgetCtx::new(&add_top_focus, add_top_focused, palette),
+                view.action_cb(cx, |this, _, cx| {
+                    this.open_add_wizard(cx);
+                    cx.notify();
+                }),
+            )),
+    );
+    if !connected {
+        content = content.child(disconnected_notice(
+            state
+                .connection_error
+                .as_deref()
+                .unwrap_or("Changes are disabled until Lever starts."),
+            palette,
+        ));
+    }
+    if state.snapshot().instances.is_empty() {
+        return content.when(connected, |d| {
+            d.child(
+                div()
+                    .p(px(20.))
+                    .rounded(px(RADIUS_CARD))
+                    .bg(rgb(palette.surface))
+                    .text_size(px(TEXT_BODY))
+                    .text_color(rgb(palette.text))
+                    .child("Choose Add harness to set up your first instance."),
+            )
+        });
+    }
+    content.child(
+        div()
+            .flex_1()
+            .min_h_0()
+            .w_full()
+            .flex()
+            .gap(px(16.))
+            .child(render_left_rail(view, state, palette, window, cx))
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .h_full()
+                    .rounded(px(RADIUS_CARD))
+                    .bg(rgb(palette.surface))
+                    .overflow_hidden()
+                    .when_some(state.selected_instance(), |d, inst| {
+                        d.child(render_instance_detail(view, state, inst, palette, window, cx))
+                    }),
+            ),
+    )
 }
 
 pub(super) struct ColorStripSpec<'a> {
@@ -200,12 +189,13 @@ pub(super) fn render_inline_color_strip(
 
     div()
         .w_full()
-        .px(px(20.0))
-        .py(px(10.0))
+        .px(px(16.0))
+        .py(px(8.0))
         .flex()
+        .flex_wrap()
         .items_center()
         .justify_between()
-        .gap(px(12.0))
+        .gap(px(8.))
         .child(
             div()
                 .text_size(px(TEXT_SUPPORTING))
@@ -216,7 +206,8 @@ pub(super) fn render_inline_color_strip(
             div()
                 .flex()
                 .items_center()
-                .gap(px(10.0))
+                .gap(px(12.0))
+                .flex_none()
                 .child(swatches)
                 .child(div().w(px(96.0)).child(strip.input)),
         )
