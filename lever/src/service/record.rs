@@ -18,8 +18,8 @@ use crate::store::{
     SubagentRecord, ThreadMeta, ThreadMoveRecord, ThreadRecord, ThreadSummary, TitleBy, WaitRecord,
 };
 use crowbar_protocol::lever::{
-    Event as WireEvent, NoteWire, QueuedState, RequestState, ReviewReceipt, SubagentState, TaskChild, TaskHistory,
-    TaskSummary, TurnOrigin, TurnState,
+    Event as WireEvent, NoteWire, ParentActivity, QueuedState, RequestState, ReviewReceipt, SubagentState, TaskChild,
+    TaskHistory, TaskKind, TaskSummary, TurnOrigin, TurnState,
 };
 use std::collections::HashMap;
 use std::time::{Duration, Instant};
@@ -389,11 +389,14 @@ impl<'a> Recorded<'a> {
         if page
             .tasks
             .iter()
-            .any(|task| task.kind == crowbar_protocol::lever::TaskKind::Research && task.state.is_active())
+            .any(|task| task.kind == TaskKind::Research && task.state.is_active())
             && !self.stop_stands(thread)
             && !self.stop_pending(Some(thread))
         {
-            page.parent_working = Some(self.turns.has_live_session_work(thread));
+            page.parent_activity = Some(ParentActivity::during_research(
+                self.turns.has_live_session_work(thread),
+                self.turns.has_waiting_request(thread),
+            ));
         }
         Ok(Some(page))
     }

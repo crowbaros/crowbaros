@@ -7,7 +7,8 @@ use super::serde_helpers::{
     default_subagent_title, default_turn_done, deserialize_lenient_context, deserialize_lenient_vec, is_false,
 };
 use super::words::{
-    ActState, QueuedState, RequestState, SubagentState, TaskKind, TaskState, ThreadState, TurnOrigin, TurnState,
+    ActState, ParentActivity, QueuedState, RequestState, SubagentState, TaskKind, TaskState, ThreadState, TurnOrigin,
+    TurnState,
 };
 use serde::{Deserialize, Serialize};
 
@@ -96,7 +97,7 @@ pub struct TaskHistory {
     pub parent: Option<TaskParent>,
     pub tasks: Vec<TaskSummary>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub parent_working: Option<bool>,
+    pub parent_activity: Option<ParentActivity>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub before: Option<u64>,
 }

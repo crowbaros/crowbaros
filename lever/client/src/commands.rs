@@ -382,15 +382,8 @@ pub(crate) fn tasks(lever: &mut Connection, thread: &str) -> Result<Ended> {
                 println!("No tasks for this thread.");
             }
         }
-        if let Some(working) = page.parent_working {
-            println!(
-                "{}",
-                if working {
-                    "Parent working"
-                } else {
-                    "Parent waiting for research"
-                }
-            );
+        if let Some(activity) = page.parent_activity {
+            println!("{}", activity.label());
         }
         let mut group = None;
         for task in &page.tasks {

@@ -308,7 +308,7 @@ impl Store {
             thread: thread.into(),
             parent,
             tasks: vec![],
-            parent_working: None,
+            parent_activity: None,
             before: None,
         };
         let mut groups = 0;

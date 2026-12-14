@@ -346,7 +346,7 @@ pub(super) fn validate_review(review: &crate::store::ReviewGroup) -> Result<(), 
         {
             return Err(error_outcome(
                 ErrorCode::InvalidRequest,
-                &format!("Use a single line of up to {max} characters for the review purpose."),
+                &format!("Use a single line of up to {max} characters for the task purpose."),
             ));
         }
     }
@@ -365,7 +365,7 @@ pub(super) fn validate_review(review: &crate::store::ReviewGroup) -> Result<(), 
     {
         return Err(error_outcome(
             ErrorCode::InvalidRequest,
-            "Choose a turn, key and one to three reviews with a harness, Model, effort and brief of up to 64 KiB.",
+            "Choose a turn, key and one to three assignments with a harness, Model, effort and brief of up to 64 KiB.",
         ));
     }
     Ok(())

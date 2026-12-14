@@ -12,19 +12,10 @@ fn research_in_a_plain_folder_returns_once_and_shares_only_the_selected_text() {
     let dir = TempDir::new();
     let folder = dir.0.join("plain");
     std::fs::create_dir(&folder).unwrap();
-    std::fs::write(dir.0.join("workspace"), "example").unwrap();
-    std::fs::write(dir.0.join("full"), "").unwrap();
     std::fs::write(dir.0.join("finding"), "Twelve pears").unwrap();
-    let mut lever = start(&dir.0);
-    let mut peer = handshake(&lever.person);
-    let sent = call(
-        &mut peer,
-        json!({"op":"send","cwd":folder,"instance":"fixture","text":"Private question"}),
-    );
-    let parent = sent["thread"].as_str().unwrap();
-    assert_eq!(text_of(&turn_events(&mut peer, parent, 1)), "answered");
+    let (mut lever, mut peer, parent) = review_parent_in(&dir.0, Vec::new(), &folder);
+    let parent = parent.as_str();
     let pick = call(&mut peer, json!({"op":"instances"}))["last_pick"].clone();
-    call(&mut peer, json!({"op":"models","instance":"fixture","cwd":folder}));
     let mut drawer = handshake(&lever.surface);
     resume(&mut drawer, parent);
     let request = research(parent, "fruit");
@@ -53,7 +44,7 @@ fn research_in_a_plain_folder_returns_once_and_shares_only_the_selected_text() {
     assert_eq!(record["mode"], "read-only+never");
     assert_eq!(record["cwd"], json!(folder));
     assert_eq!(record["turns"][0]["answer"], "Twelve pears");
-    assert!(!record.to_string().contains("Private question"));
+    assert!(!record.to_string().contains("Private parent question"));
     let brief = record["turns"][0]["message"].as_str().unwrap();
     assert!(brief.contains("What was counted?") && brief.contains("The sample contains twelve pears."));
     assert_eq!(
@@ -162,7 +153,9 @@ fn research_through_the_bridge_needs_a_main_session_and_one_assignment() {
 #[test]
 fn terminal_research_shows_the_parent_and_returns_behind_queued_input() {
     let dir = TempDir::new();
-    let (lever, mut peer, parent) = review_parent(&dir.0);
+    let folder = dir.0.join("plain");
+    std::fs::create_dir(&folder).unwrap();
+    let (lever, mut peer, parent) = review_parent_in(&dir.0, Vec::new(), &folder);
     let mut watcher = handshake(&lever.person);
     resume(&mut watcher, &parent);
     let socket_dir = dir.0.join("crowbar-lever");
@@ -208,8 +201,20 @@ fn terminal_research_shows_the_parent_and_returns_behind_queued_input() {
         tasks.contains("Parent waiting for research") && tasks.contains("Research · ") && tasks.contains(child),
         "{tasks}"
     );
+    let question = call(&mut peer, json!({"op":"send","thread":parent,"text":"run"}));
+    assert_eq!(question["turn"], 2);
+    let request = read_until(&mut peer, |v| v["event"] == "request" || v["event"] == "failed");
+    assert_eq!(request["state"], "waiting", "{request}");
+    let tasks = terminal(&["tasks", &parent]);
+    assert!(tasks.contains("Parent waiting for you"), "{tasks}");
+    let answer = call(
+        &mut peer,
+        json!({"op":"answer","thread":parent,"request":request["request"],"answer":"no"}),
+    );
+    assert_eq!(answer["reply"], "ok");
+    assert_eq!(text_of(&turn_events(&mut peer, &parent, 2)), "decline");
     let next = call(&mut peer, json!({"op":"send","thread":parent,"text":"wait"}));
-    assert_eq!(next["turn"], 2, "{next}");
+    assert_eq!(next["turn"], 3, "{next}");
     read_until(&mut peer, |f| f["event"] == "text" && f["text"] == "waiting");
     assert!(terminal(&["tasks", &parent]).contains("Parent working"));
     std::fs::write(dir.0.join("release-1"), "").unwrap();
@@ -222,13 +227,13 @@ fn terminal_research_shows_the_parent_and_returns_behind_queued_input() {
     assert!(!terminal(&["tasks", &parent]).contains("Parent waiting"));
     let queued = call(&mut peer, json!({"op":"send","thread":parent,"text":"refuse"}));
     assert_eq!(queued["reply"], "queued", "{queued}");
-    assert_eq!(text_of(&turn_events(&mut watcher, &parent, 4)), "answered");
+    assert_eq!(text_of(&turn_events(&mut watcher, &parent, 5)), "answered");
     let record = resume(&mut peer, &parent);
     let turns = record["turns"].as_array().unwrap();
-    assert_eq!(turns.len(), 4);
-    assert_eq!(turns[2]["message"], "refuse");
-    assert_eq!(turns[3]["origin"], "task-result");
-    assert!(turns[3]["message"].as_str().unwrap().contains("Finding 1"));
+    assert_eq!(turns.len(), 5);
+    assert_eq!(turns[3]["message"], "refuse");
+    assert_eq!(turns[4]["origin"], "task-result");
+    assert!(turns[4]["message"].as_str().unwrap().contains("Finding 1"));
 }
 
 #[test]

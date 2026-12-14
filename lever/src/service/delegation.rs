@@ -40,13 +40,13 @@ pub(super) fn check_review_change(
     if record.task_for_child(thread).map_err(storage)?.is_some() {
         return Err((
             ErrorCode::Refused,
-            "A review keeps its original folder, harness, Model, effort and read-only access.".into(),
+            "A read-only child keeps its original folder, harness, Model, effort and access.".into(),
         ));
     }
     if changes_scope && record.review_count(thread, None).map_err(storage)? != 0 {
         return Err((
             ErrorCode::Refused,
-            "Finish the active review before changing this thread’s folder or access.".into(),
+            "Finish the active task before changing this thread’s folder or access.".into(),
         ));
     }
     Ok(())
@@ -108,7 +108,7 @@ impl Service {
             ));
         }
         if record.review_count(&request.thread, None).map_err(storage)? >= MAX_ACTIVE_REVIEWS {
-            return Err(refused("This parent already has three active reviews."));
+            return Err(refused("This parent already has three active tasks."));
         }
         Ok(parent)
     }
@@ -126,19 +126,19 @@ impl Service {
             return Err(refused("The parent is being deleted or stopped."));
         }
         if parent.cwd != cwd {
-            return Err(refused("The parent is no longer in the review’s folder."));
+            return Err(refused("The parent is no longer in the task’s folder."));
         }
         if !self.review_settings_current(folders.revision)
             || cwd != folders.cwd
             || self.project_delegation() != folders.rules
         {
             return Err(refused(
-                "The project or delegation settings changed. Check the review again.",
+                "The project or delegation settings changed. Check the task again.",
             ));
         }
         let matches = resolved
             .filter(|items| items.len() == folders.rules.len())
-            .ok_or_else(|| refused("Check the review folders. The parent needs a real folder without links."))?;
+            .ok_or_else(|| refused("Check the task folders. The parent needs a real folder without links."))?;
         if !self.review_access_fits(thread, parent).map_err(storage)? {
             return Err(refused(ReviewStatus::IncompatibleAccess.label()));
         }
@@ -222,7 +222,7 @@ impl Service {
         }
         if self.recorded().review_count(&request.thread, None).map_err(storage)? + count > MAX_ACTIVE_REVIEWS {
             return Err(refused(
-                "A parent can have at most three active reviews. Wait for a review or a follow-up to finish.",
+                "A parent can have at most three active tasks. Wait for a task or a follow-up to finish.",
             ));
         }
         Ok(plans)

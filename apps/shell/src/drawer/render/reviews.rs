@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: MIT
 use super::*;
-use crowbar_protocol::lever::{TaskKind, TaskState, TaskSummary, ThreadState, ThreadSummary};
+use crowbar_protocol::lever::{ParentActivity, TaskKind, TaskState, TaskSummary, ThreadState, ThreadSummary};
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Activity {
@@ -71,13 +71,9 @@ pub(super) struct ReviewGroup {
 impl ReviewGroup {
     pub(super) fn describe_parent(&mut self, task: &TaskSummary, parent: &agent::AgentState) {
         if task.kind == TaskKind::Research && task.state.is_active() && parent.connected() {
-            self.progress.push_str(if parent.waiting() {
-                " · Parent waiting for you"
-            } else if parent.working() {
-                " · Parent working"
-            } else {
-                " · Parent waiting for research"
-            });
+            let activity = ParentActivity::during_research(parent.working(), parent.waiting());
+            self.progress.push_str(" · ");
+            self.progress.push_str(activity.label());
         }
     }
 

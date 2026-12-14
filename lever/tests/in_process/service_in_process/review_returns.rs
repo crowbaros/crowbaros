@@ -194,7 +194,7 @@ fn a_research_return_leaves_the_parents_queued_clipboard_share_with_its_message(
         desktop.set_clipboard(json!({
             "reply":"clipboard","empty":false,"mime":"text/plain;charset=utf-8",
             "text":text,"bytes":text.len(),"truncated":false
-        }))
+        }));
     };
     clipboard("Selected by the person");
     desktop.grant("parent", "once");
