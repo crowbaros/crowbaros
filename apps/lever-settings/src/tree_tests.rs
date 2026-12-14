@@ -37,14 +37,15 @@ fn settings_headings_name_the_page_before_its_sections(cx: &mut TestAppContext) 
 
 #[gpui::test]
 fn setup_actions_are_available_at_the_minimum_size(cx: &mut TestAppContext) {
-    for (scene, action) in [
-        ("add-step-1", "Continue"),
-        ("add-step-2", "Continue"),
-        ("add-step-3", "Add harness"),
+    for (scene, action, step) in [
+        ("add-step-1", "Continue", "Step 1 of 3 · Harness"),
+        ("add-step-2", "Continue", "Step 2 of 3 · Name and colour"),
+        ("add-step-3", "Add harness", "Step 3 of 3 · Runtime"),
     ] {
         let (_view, window) = open(scene, cx);
         let tree = assert_window_tree(window);
         let scale = f64::from(window.update(|window, _| window.scale_factor()));
+        assert!(!tree.find(Role::Status, step).unwrap().hidden);
         let height = tree.find(Role::Button, action).unwrap().bounds.unwrap().height();
         for name in ["Cancel", action] {
             let button = tree.find(Role::Button, name).unwrap();

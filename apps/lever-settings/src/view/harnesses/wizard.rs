@@ -39,35 +39,41 @@ pub(super) fn render_add_wizard(
         (AddStep::Settings, "3", "Runtime"),
     ];
     let mut stepper = div()
+        .id("add-harness-steps")
+        .role(Role::Status)
         .w_full()
         .flex_none()
-        .p(px(4.))
-        .rounded(px(RADIUS_CONTROL))
-        .bg(rgb(palette.surface))
+        .h(px(40.))
+        .px(px(16.))
         .flex()
         .items_center()
-        .gap(px(4.0));
+        .gap(px(12.));
     let mut complete = true;
     for (step, num, label) in steps {
         let active = wizard.step == step;
+        if active {
+            stepper = stepper.aria_label(format!("Step {num} of 3 · {label}"));
+        }
+        if step != AddStep::Kind {
+            stepper = stepper.child(div().flex_1().h(px(1.)).bg(gpui::rgba((palette.line << 8) | 0x78)));
+        }
         complete &= !active;
         stepper = stepper.child(
             div()
-                .flex_1()
-                .h(px(32.0))
-                .px(px(10.0))
-                .rounded(px(7.0))
-                .when(active, |d| d.bg(gpui::rgba(palette.selection_bg())))
+                .flex_none()
                 .flex()
                 .items_center()
                 .gap(px(8.0))
                 .child(
                     div()
-                        .w(px(18.0))
-                        .h(px(18.0))
+                        .size(px(20.0))
                         .rounded_full()
                         .border_1()
-                        .border_color(rgb(if active { palette.accent } else { palette.line }))
+                        .border_color(rgb(if active || complete {
+                            palette.accent
+                        } else {
+                            palette.line
+                        }))
                         .when(active, |d| d.bg(rgb(palette.accent)))
                         .flex()
                         .items_center()
