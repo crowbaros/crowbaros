@@ -518,7 +518,11 @@ impl Service {
     pub(super) fn harness_would_start(&self, key: &HarnessKey, instance_id: &str) -> bool {
         !self.harnesses.holds(key)
             || self.harnesses.instance_of(key) != Some(instance_id)
-            || (self.harnesses.is_env_stale(key) && !self.slot_has_active_work(key))
+            || (self.slot_is_stale(key) && !self.slot_has_active_work(key))
+    }
+
+    pub(super) fn slot_is_stale(&self, key: &HarnessKey) -> bool {
+        self.harnesses.is_env_stale(key)
     }
 
     pub(super) fn any_free_models_stale_for(&self, instance_id: &str) -> bool {
@@ -722,7 +726,7 @@ impl Service {
         due.into_iter()
             .filter_map(|key| {
                 let candidate = self.harnesses.context_mut(&key)?.take_candidate()?;
-                (self.idle_compaction_enabled(&key) && !self.harnesses.is_env_stale(&key)).then_some((key, candidate))
+                (self.idle_compaction_enabled(&key) && !self.slot_is_stale(&key)).then_some((key, candidate))
             })
             .collect()
     }
@@ -803,7 +807,7 @@ impl Service {
                 if let Some(tid) = key.thread_id() {
                     self.catalog.forget_thread_commands(tid);
                 }
-            } else if self.harnesses.is_env_stale(&key) && !self.slot_has_active_work(&key) {
+            } else if self.slot_is_stale(&key) && !self.slot_has_active_work(&key) {
                 self.stop_harness_slot(&key, "after harness settings changed", log);
             } else {
                 return Ok(());

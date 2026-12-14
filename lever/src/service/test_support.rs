@@ -359,7 +359,7 @@ impl Service {
     }
 
     pub fn thread_harness_stale(&self, thread: &str) -> bool {
-        self.harnesses.is_env_stale(&HarnessKey::Thread(thread.into()))
+        self.slot_is_stale(&HarnessKey::Thread(thread.into()))
     }
 
     pub fn compact_after_idle(&mut self, elapsed: Duration, log: &mut Log) -> Vec<Broadcast> {

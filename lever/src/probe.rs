@@ -229,7 +229,7 @@ fn probe_instance(instance: &HarnessInstanceConfig, keyring: &dyn Keyring, run_v
         None
     };
 
-    if run_version && let Some(reason) = unsupported_version(instance, version.as_deref()) {
+    if run_version && let Some(reason) = factory::unsupported_version(instance, version.as_deref()) {
         return ProbeResult {
             installed: true,
             state: InstanceState::UnsupportedVersion,
@@ -292,7 +292,7 @@ fn probe_instance(instance: &HarnessInstanceConfig, keyring: &dyn Keyring, run_v
         && let Some(probe) = probe_account(&program_path, &instance.args, &env, Duration::from_secs(8))
     {
         let effective_version = version.clone().or(probe.version);
-        if let Some(reason) = unsupported_version(instance, effective_version.as_deref()) {
+        if let Some(reason) = factory::unsupported_version(instance, effective_version.as_deref()) {
             return ProbeResult {
                 installed: true,
                 state: InstanceState::UnsupportedVersion,
@@ -362,38 +362,6 @@ fn probe_instance(instance: &HarnessInstanceConfig, keyring: &dyn Keyring, run_v
             keyring_probed,
         },
     }
-}
-
-pub(crate) fn unsupported_version(instance: &HarnessInstanceConfig, version: Option<&str>) -> Option<String> {
-    let spec = factory::describe(instance.kind);
-    let min = spec.min_version?;
-    let parsed = version.and_then(parse_semver);
-    if spec.require_same_minor {
-        if parsed.is_some_and(|v| v >= min && (v.0, v.1) == (min.0, min.1)) {
-            return None;
-        }
-        let remedy = if parsed.is_some_and(|v| v < min) {
-            "Update the program in Packages or select a compatible program in Lever Settings."
-        } else {
-            "Select a compatible program in Lever Settings."
-        };
-        return Some(format!(
-            "{} needs {} {}.{}.x. {remedy}",
-            instance.name,
-            instance.kind.label(),
-            min.0,
-            min.1
-        ));
-    }
-    (parsed? < min).then(|| {
-        format!(
-            "Version {} is older than Lever supports (requires {}.{}.{} or newer).",
-            version.unwrap_or_default(),
-            min.0,
-            min.1,
-            min.2
-        )
-    })
 }
 
 /// Minimum supported `(major, minor, patch)` version for known harness kinds.
