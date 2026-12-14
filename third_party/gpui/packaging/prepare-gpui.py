@@ -43,6 +43,7 @@ PATCHES = [
     "gpui-pre-0.3.15-layer-shell-map.patch",
     "gpui-pre-0.3.15-display-size.patch",
     "gpui-pre-0.3.15-layer-pixels.patch",
+    "gpui-pre-0.3.15-wayland-parent.patch",
 ]
 MARKER = ".crowbaros-generated"
 

@@ -10,6 +10,8 @@ pub struct Picker {
     pub multiple: bool,
     pub directory: bool,
     pub folder: Option<Vec<u8>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub wayland_parent: Option<String>,
 }
 
 #[derive(Debug, Deserialize, Serialize)]

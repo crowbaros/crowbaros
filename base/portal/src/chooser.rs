@@ -56,7 +56,19 @@ fn accept_label(label: &str) -> String {
     if text.trim().is_empty() { "Open".into() } else { text }
 }
 
-fn picker(title: &str, options: &Options) -> Option<Picker> {
+fn picker(parent: &str, title: &str, options: &Options) -> Option<Picker> {
+    let wayland_parent = if parent.is_empty() {
+        None
+    } else {
+        let handle = parent.strip_prefix("wayland:")?;
+        if handle.is_empty() || handle.len() > 4096 || handle.chars().any(char::is_control) {
+            return None;
+        }
+        Some(handle.to_owned())
+    };
+    if options.get("modal").is_some_and(|v| bool::try_from(v) != Ok(true)) {
+        return None;
+    }
     if ["filters", "choices", "current_filter"]
         .iter()
         .any(|k| options.contains_key(*k))
@@ -83,6 +95,7 @@ fn picker(title: &str, options: &Options) -> Option<Picker> {
         multiple: flag("multiple"),
         directory: flag("directory"),
         folder,
+        wayland_parent,
     })
 }
 
@@ -146,8 +159,8 @@ async fn choose(
     (app, parent, title): (&str, &str, &str),
     options: Options,
 ) -> fdo::Result<(u32, Options)> {
-    let spec = if method == "OpenFile" && parent.is_empty() {
-        picker(title, &options)
+    let spec = if method == "OpenFile" {
+        picker(parent, title, &options)
     } else {
         None
     };
@@ -252,15 +265,30 @@ mod tests {
                 OwnedValue::try_from(Value::from(b"/tmp/\xff\0".to_vec())).unwrap(),
             ),
         ]);
-        let spec = picker("Select folder", &options).unwrap();
+        let spec = picker("", "Select folder", &options).unwrap();
         assert!(spec.directory && !spec.multiple);
         assert_eq!(spec.folder.unwrap(), b"/tmp/\xff");
         assert_eq!(spec.accept, "Open");
         for key in ["filters", "current_filter", "choices"] {
             options.insert(key.into(), OwnedValue::from(true));
-            assert!(picker("Open", &options).is_none());
+            assert!(picker("wayland:parent", "Open", &options).is_none());
             options.remove(key);
         }
+    }
+
+    #[test]
+    fn only_supported_wayland_parents_reach_files() {
+        for parent in [
+            "x11:1",
+            "wayland:",
+            "wayland:broken\n",
+            &format!("wayland:{}", "a".repeat(4097)),
+        ] {
+            assert!(picker(parent, "Open", &Options::new()).is_none());
+        }
+        let modal = Options::from([("modal".into(), OwnedValue::from(true))]);
+        let spec = picker("wayland:token", "Open", &modal).unwrap();
+        assert_eq!(spec.wayland_parent.as_deref(), Some("token"));
     }
 
     #[test]

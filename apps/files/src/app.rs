@@ -73,7 +73,10 @@ impl FilesApp {
         let launcher = Arc::new(SystemLauncher);
 
         let (mut controller, initial_job, sidebar_job) = FilesController::new(home, saved, initial_dir, launcher);
-        controller.pane_mut().select_first_on_load = picker.is_none();
+        if picker.is_some() {
+            controller.saved.show_inspector = false;
+            controller.pane_mut().select_first_on_load = false;
+        }
 
         let focus = cx.focus_handle();
         window.focus(&focus, cx);

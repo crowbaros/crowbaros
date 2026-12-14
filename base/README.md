@@ -684,8 +684,8 @@ asks.
   portal offers that, `OpenURI`, only with a backend that chooses one.
 - Ours, `crowbar-portal` ([`portal/`](portal/README.md)), answers how the
   desktop looks and serves the file chooser. It starts Files for Open and
-  Attach, including multiple selections. It passes Save, file filters,
-  extra choices and dialogs with a parent window to GTK.
+  Attach, including multiple selections and Wayland parents. It passes Save,
+  filters, extra choices, nonmodal dialogs and other parent types to GTK.
   It reports the appearance the person saved in Studio
   Settings as the portal's colour scheme: Dark and Studio mode are dark, Light
   and Warm Paper are light, and nothing saved is the default, Nullkeel Dark.
@@ -714,8 +714,8 @@ is. GTK reads the file when it starts, so a change reaches those dialogs when
 GTK's backend next starts.
 
 To attach a dialog to the window of the app that
-asked, GTK's backend uses `xdg-foreign`, which Fulcrum offers: a dialog with a
-parent opens over it, on its workspace, and stays above it. The lab's portal
+asked, Files and GTK's backend use Fulcrum's `xdg-foreign`. A dialog opens
+over its parent on the same workspace and stays above it. The lab's portal
 scenario asks with no parent window, so it does not show the attachment.
 
 ## The person's account

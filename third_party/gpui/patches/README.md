@@ -246,3 +246,12 @@ surfaces or without fractional scaling, GPUI can set an integer buffer
 scale that requires the dimensions to be multiples of that scale. Passing
 `None` restores normal sizing. A false result tells the shell to keep the
 ordinary picture. Other windows retain their default sizing.
+
+### wayland-parent
+
+`Window::set_wayland_parent` lets a dialog import an exported toplevel
+from another process through `xdg-foreign` v2. Files uses the handle from
+the file chooser portal. Its lifetime is tied to the dialog. A destroyed
+export requests window closure, including when the handle has already
+expired. The call returns false on platforms without an importer, on
+surfaces without a toplevel and when an import is already in place.

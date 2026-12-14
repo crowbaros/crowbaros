@@ -4,7 +4,7 @@ use crate::{
     state::{Location, Pane},
 };
 use crowbar_protocol::picker::{Picker, Selection};
-use crowbar_ui::{ButtonVariant, TEXT_BODY, UiPalette, button};
+use crowbar_ui::{ButtonVariant, TEXT_BODY, UiPalette, button, compact};
 use gpui::{Context, Div, Window, div, prelude::*, px, rgb};
 use std::{
     io::{self, Write},
@@ -81,9 +81,7 @@ impl FilesApp {
             .flex_shrink_0()
             .gap(px(10.))
             .px(px(16.))
-            .py(px(12.))
-            .border_t_1()
-            .border_color(rgb(p.line))
+            .py(px(10.))
             .bg(rgb(p.surface))
             .child(
                 div()
@@ -93,12 +91,12 @@ impl FilesApp {
                     .text_size(px(TEXT_BODY))
                     .child(summary),
             )
-            .child(
-                div()
-                    .text_size(px(TEXT_BODY))
-                    .text_color(rgb(p.muted))
-                    .child("Ctrl+Enter"),
-            )
+            .when(enabled && count == 1 && !spec.directory, |d| {
+                d.child(compact::shortcut("Space", "Preview", p))
+            })
+            .when(enabled && (spec.directory || count > 1), |d| {
+                d.child(compact::keycap("Ctrl+Enter", p))
+            })
             .child(
                 button(
                     "picker-cancel",
@@ -109,6 +107,7 @@ impl FilesApp {
                     ButtonVariant::Secondary,
                     true,
                 )
+                .map(|b| compact::quiet_action(b, p))
                 .on_click(cx.listener(|this, _, _, cx| {
                     this.picker_output = None;
                     cx.quit();
@@ -124,6 +123,17 @@ impl FilesApp {
                     ButtonVariant::Primary,
                     enabled,
                 )
+                .h(px(32.))
+                .px_3()
+                .rounded(px(7.))
+                .max_w(px(240.))
+                .truncate()
+                .when(!enabled, |b| {
+                    b.bg(rgb(p.surface))
+                        .border_color(rgb(p.line))
+                        .text_color(rgb(p.muted))
+                        .opacity(1.)
+                })
                 .when(enabled, |b| {
                     b.on_click(cx.listener(|this, _, _, cx| this.accept_picker(cx)))
                 }),
@@ -170,6 +180,7 @@ mod tests {
             multiple: true,
             directory: false,
             folder: None,
+            wayland_parent: None,
         };
         let index = |name: &str| pane.entries.iter().position(|e| e.name == name).unwrap();
         let broken = index("broken");

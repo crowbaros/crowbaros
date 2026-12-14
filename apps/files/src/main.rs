@@ -15,7 +15,9 @@ pub(crate) use app::FilesApp;
 use assets::Assets;
 use crowbar_protocol::picker::{PICK, Picker};
 use crowbar_ui::{bind_text_input_keys, bootstrap_app};
-use gpui::{App, AppContext, Bounds, KeyBinding, TitlebarOptions, WindowBounds, WindowOptions, actions, px, size};
+use gpui::{
+    App, AppContext, Bounds, KeyBinding, TitlebarOptions, WindowBounds, WindowKind, WindowOptions, actions, px, size,
+};
 use state::SavedState;
 use std::{
     ffi::OsString,
@@ -196,7 +198,7 @@ fn main() -> std::process::ExitCode {
     env_logger::Builder::from_env(env_logger::Env::default().default_filter_or("info")).init();
     let home = fs_model::home_dir();
     let args: Vec<OsString> = std::env::args_os().skip(1).collect();
-    let (initial_dir, open_archive, picker) = match parse_cli(&args, &home) {
+    let (initial_dir, open_archive, mut picker) = match parse_cli(&args, &home) {
         Ok(CliAction::ExitOk) => return std::process::ExitCode::SUCCESS,
         Ok(CliAction::Launch(path)) => (path, false, None),
         Ok(CliAction::Open(path)) => (path, true, None),
@@ -224,11 +226,22 @@ fn main() -> std::process::ExitCode {
         bind_text_input_keys(cx);
         cx.bind_keys(key_bindings(picker.is_some()));
 
-        let bounds = Bounds::centered(None, size(px(1160.), px(740.)), cx);
+        let parent = picker.as_mut().and_then(|spec| spec.wayland_parent.take());
+        let dimensions = if picker.is_some() {
+            size(px(880.), px(560.))
+        } else {
+            size(px(1160.), px(740.))
+        };
+        let bounds = Bounds::centered(None, dimensions, cx);
         #[expect(clippy::expect_used, reason = "startup window creation cannot recover on failure")]
         cx.open_window(
             WindowOptions {
                 window_bounds: Some(WindowBounds::Windowed(bounds)),
+                kind: if parent.is_some() {
+                    WindowKind::Dialog
+                } else {
+                    WindowKind::Normal
+                },
                 window_min_size: Some(size(px(780.), px(520.))),
                 titlebar: Some(TitlebarOptions {
                     title: Some("Files".into()),
@@ -238,6 +251,11 @@ fn main() -> std::process::ExitCode {
                 ..Default::default()
             },
             |w, cx| {
+                if let Some(handle) = parent
+                    && !w.set_wayland_parent(&handle)
+                {
+                    cx.quit();
+                }
                 let entity = cx.new(|cx| FilesApp::new(initial_dir, open_archive, picker, saved, w, cx));
                 let weak = entity.downgrade();
                 w.on_window_should_close(cx, move |_window, cx| {

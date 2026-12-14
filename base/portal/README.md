@@ -10,9 +10,10 @@ For `org.freedesktop.impl.portal.FileChooser.OpenFile`, the backend starts
 input and reads a JSON `Selection` of local file URIs from standard output.
 Both types live in `crowbar_protocol::picker`. Closing Files without a
 selection leaves the pipe empty and returns cancellation. Closing the portal
-request stops its own Files process. Requests with a parent window, filters
-or additional choices, and both Save methods go to GTK's backend with their
-options intact.
+request stops its own Files process. For a Wayland parent the picker imports
+the caller's handle and closes when the parent goes away. Both Save methods,
+nonmodal dialogs, other parent types, filters and additional choices go to
+GTK's backend with their options intact.
 
 It serves `org.freedesktop.impl.portal.Settings` at
 `/org/freedesktop/portal/desktop`, under the name
