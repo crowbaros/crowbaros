@@ -29,17 +29,27 @@ pub(crate) fn metadata_change(source: &ReviewSource) -> Option<&'static str> {
 }
 
 pub(crate) fn recheck_target(record: &ReviewEvidence) -> &ReviewTurn {
-    std::iter::once(&record.assigned)
-        .chain(record.latest.as_ref().filter(|turn| turn.answer_bytes > 0))
-        .find(|turn| {
-            turn.source
-                .as_ref()
-                .is_some_and(|source| changed(source, record).is_some())
-        })
-        .unwrap_or(&record.assigned)
+    let assigned = &record.assigned;
+    let Some(latest) = record.latest.as_ref().filter(|turn| turn.answer_bytes > 0) else {
+        return assigned;
+    };
+    let differs = |turn: &ReviewTurn| {
+        turn.source
+            .as_ref()
+            .is_some_and(|source| changed(source, record).is_some())
+    };
+    if assigned.answer_bytes == 0 || (!differs(assigned) && differs(latest)) {
+        latest
+    } else {
+        assigned
+    }
 }
 
-pub(super) fn recheck_message(state: &AgentState, turn: u64) -> String {
+pub(super) fn recheck_message(state: &AgentState, target: &ReviewTurn) -> String {
+    let turn = target.turn;
+    if target.answer_bytes == 0 {
+        return format!("Review the assignment from turn {turn} against the current files. What did you find?");
+    }
     let finding = state
         .turns()
         .iter()

@@ -9159,6 +9159,31 @@ fn review_evidence_rechecks_the_turn_in_the_warning_and_jumps_to_its_answer() {
 }
 
 #[test]
+fn review_evidence_retries_an_unanswered_brief_without_inventing_a_finding() {
+    let mut ctrl = connected_controller();
+    ctrl.handle_intent(AgentIntent::DrawerOpened);
+    act(&mut ctrl, ThreadAction::Open("child".into()));
+    ctrl.handle_event(super::wire::parse_agent_event(&serde_json::json!({
+        "reply":"resumed","thread":"child","parent":{"thread":"parent","turn":2,"task":"retry","group":"retry-group"},
+        "turns":[{"turn":1,"message":"Check retry","state":"stopped","answer":""}]
+    })).unwrap());
+    let mut event = finding("child", "retry");
+    if let AgentEvent::ReviewEvidence {
+        evidence: Some(record), ..
+    } = &mut event
+    {
+        record.assigned.answer_bytes = 0;
+        record.outcome = crowbar_protocol::lever::TaskState::Stopped;
+    }
+    ctrl.handle_event(event);
+    act(&mut ctrl, ThreadAction::DraftRecheck("child".into()));
+    assert_eq!(
+        ctrl.current_draft(),
+        "Review the assignment from turn 1 against the current files. What did you find?"
+    );
+}
+
+#[test]
 fn review_evidence_omits_list_markers_from_the_finding() {
     let AgentEvent::Resumed(mut record) = completed_assignment("child") else {
         unreachable!()

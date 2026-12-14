@@ -580,8 +580,9 @@ historical behavior evidence, not a current Fedora workflow.
   for the assigned turn. A change to the revision, folder or Lever settings
   can make the answer stale. **Refresh** checks again without contacting a
   Model. A missing observation stays unknown. Choose the revision to copy
-  it, or a turn to inspect its work. The parent marks the open assignment
-  and its group’s return when that comparison shows a change. Switching
+  it, or a turn to inspect its work. When the assigned turn has an
+  answer and its comparison shows a change, the parent marks the open
+  assignment and its group’s return. Switching
   reviews or reopening the drawer mid-check discards the old result
   and checks the open review.
   A matching project-relative path means the reviewer reported reading
@@ -591,9 +592,11 @@ historical behavior evidence, not a current Fedora workflow.
   the next part of a long answer from Lever.
 - **Draft recheck** prepares an editable follow-up in the same thread when
   its composer is empty. It can quote a short finding from the assigned
-  answer. Only completed, fully loaded answers supply a quote. When
-  only the latest follow-up shows a change and it has an answer, the
-  warning, answer link and draft refer to it. The person can add
+  answer. Only completed, fully loaded answers supply a quote. The warning,
+  answer link and draft refer to the latest follow-up when it has an
+  answer and either the assignment has none or only the follow-up shows a
+  change. If neither turn has an answer, the draft asks the reviewer to
+  check the assignment. The person can add
   text quotes and choose what to send. **Clear** removes an unedited
   suggestion, even after reading more of the answer. If another message
   reaches the reviewer first, the draft stays ready to retry. An accepted

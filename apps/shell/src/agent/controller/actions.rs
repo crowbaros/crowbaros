@@ -429,7 +429,7 @@ impl AgentController {
                 };
                 let draft = super::composer::RecheckDraft {
                     task: record.task.clone(),
-                    original: review::recheck_message(&self.state, review::recheck_target(record).turn),
+                    original: review::recheck_message(&self.state, review::recheck_target(record)),
                 };
                 self.set_composer_text(draft.original.clone(), effects);
                 self.composer.rechecks.insert(thread, draft);

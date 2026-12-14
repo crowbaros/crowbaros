@@ -30,11 +30,12 @@ pub(super) fn stale_note(p: Palette) -> Div {
 }
 
 pub(super) fn stale(record: &ReviewEvidence) -> bool {
-    record
-        .assigned
-        .source
-        .as_ref()
-        .is_some_and(|s| changed(s, record).is_some())
+    record.assigned.answer_bytes > 0
+        && record
+            .assigned
+            .source
+            .as_ref()
+            .is_some_and(|s| changed(s, record).is_some())
 }
 
 fn headline(evidence: &ReviewEvidence) -> (String, bool) {
@@ -43,6 +44,9 @@ fn headline(evidence: &ReviewEvidence) -> (String, bool) {
     }
     let turn = recheck_target(evidence);
     if let Some(reason) = turn.source.as_ref().and_then(|source| changed(source, evidence)) {
+        if turn.answer_bytes == 0 {
+            return (format!("{reason} since turn {}", turn.turn), true);
+        }
         let subject = if evidence.latest.is_some() {
             format!("Turn {}", turn.turn)
         } else {
@@ -732,6 +736,20 @@ mod tests {
         })).unwrap();
         let (headline, caution) = super::headline(&report);
         assert!(caution && headline.contains("Turn 2 may be stale"), "{headline}");
+    }
+
+    #[test]
+    fn review_evidence_does_not_mark_a_missing_answer_stale() {
+        let mut report: super::ReviewEvidence = serde_json::from_value(json!({
+            "task":"t","outcome":"stopped","checked":12,
+            "assigned":{"turn":1,"answer_bytes":0,"source":{"observed":1,"access":"read-only+never","folder_changed":true,"settings_changed":false}}
+        })).unwrap();
+        assert!(!super::stale(&report));
+        assert_eq!(super::headline(&report).0, "Files changed since turn 1");
+        report.latest = Some(serde_json::from_value(json!({
+            "turn":2,"answer_bytes":9,"source":{"observed":2,"access":"read-only+never","folder_changed":false,"settings_changed":false}
+        })).unwrap());
+        assert_eq!(super::headline(&report).0, "Turn 2 · No file changes observed");
     }
 
     #[test]
