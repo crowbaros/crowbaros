@@ -1360,8 +1360,15 @@ mod tests {
             bounds.y1 < bottom && bounds.y1 - bounds.y0 > 85. * scale,
             "focus {bounds:?}, bottom {bottom:?}"
         );
-        cx.simulate_keystrokes("up tab tab tab tab tab tab");
-        cx.run_until_parked();
+        keypress(cx, "up");
+        for _ in 0..3 {
+            let tree = capture_window_tree(cx).unwrap();
+            let report = crowbar_ui::audit_tree(Some(&tree)).unwrap();
+            let focused = report.controls.iter().find(|c| c.id == tree.focus).unwrap();
+            assert!(focused.name.starts_with("Theme: "), "{focused:?}");
+            assert!(focused.bounds.is_some_and(|b| b.y1 <= bottom && b.y0 > 0.));
+            keypress(cx, "tab");
+        }
         let tree = capture_window_tree(cx).unwrap();
         let report = crowbar_ui::audit_tree(Some(&tree)).unwrap();
         let studio = report.find(Role::Switch, "Studio Mode").unwrap();
