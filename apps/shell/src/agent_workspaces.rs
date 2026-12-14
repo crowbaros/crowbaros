@@ -78,7 +78,7 @@ pub(crate) fn thread_has_windows(snapshot: &Snapshot, thread: &str) -> bool {
 }
 
 /// What an entry of a chip's menu does with its window.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub(crate) enum WindowAction {
     /// Brings a window from the Agent's workspace to the person's.
     BringHere,
@@ -97,7 +97,7 @@ impl WindowAction {
 }
 
 /// Whether a thread window's menu entry offers Minimize or Restore.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub(crate) enum VisibilityAction {
     Minimize,
     Restore,
@@ -125,6 +125,13 @@ pub(crate) struct MenuEntry {
 }
 
 impl MenuEntry {
+    fn commands(&self) -> [WindowCommand; 2] {
+        [
+            WindowCommand::Visibility(self.visibility_action()),
+            WindowCommand::Move(self.action),
+        ]
+    }
+
     pub(crate) fn visibility_action(&self) -> VisibilityAction {
         if self.minimized {
             VisibilityAction::Restore
@@ -236,6 +243,8 @@ impl Render for ChipTip {
 pub(crate) struct WindowMenu {
     model: Entity<Model>,
     focus: FocusHandle,
+    controls: crowbar_ui::FocusPool<(String, WindowCommand)>,
+    scroll: ScrollHandle,
     thread: String,
     /// Where the chip's left edge is, from the bar's left.
     left: f32,
@@ -249,6 +258,88 @@ impl Popover for WindowMenu {
     }
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+enum WindowCommand {
+    Visibility(VisibilityAction),
+    Move(WindowAction),
+}
+
+impl WindowCommand {
+    fn label(self) -> &'static str {
+        match self {
+            Self::Visibility(action) => action.label(),
+            Self::Move(action) => action.label(),
+        }
+    }
+}
+
+impl WindowMenu {
+    fn activate(&mut self, id: &str, command: WindowCommand, w: &mut Window, cx: &mut Context<Self>) {
+        let m = self.model.read(cx);
+        let Some(entry) = menu_entries(&m.snapshot, &self.thread)
+            .into_iter()
+            .find(|entry| entry.window == id)
+        else {
+            return;
+        };
+        let requests = match command {
+            WindowCommand::Visibility(action) if entry.visibility_action() == action => visibility_requests_for(&entry),
+            WindowCommand::Move(action) if entry.action == action => requests_for(&entry, &m.snapshot),
+            _ => return,
+        };
+        log::info!("SHELL agent window {command:?} window={id}");
+        m.compositor.agent_workspace_requests(requests);
+        self.close(w, cx);
+    }
+
+    fn button(
+        &mut self,
+        entry: &MenuEntry,
+        command: WindowCommand,
+        w: &Window,
+        cx: &mut Context<Self>,
+    ) -> Stateful<Div> {
+        let p = self.model.read(cx).palette();
+        let id = entry.window.clone();
+        let keyboard = id.clone();
+        let focus = self.controls.handle((id.clone(), command), cx);
+        let focused = focus.is_focused(w);
+        div()
+            .id(format!("thread-window-{command:?}-{id}"))
+            .track_focus(&focus)
+            .role(Role::Button)
+            .aria_label(format!("{} {}", command.label(), entry.label))
+            .flex_none()
+            .px(px(7.))
+            .py(px(3.))
+            .whitespace_nowrap()
+            .rounded(px(5.))
+            .bg(rgb(p.surface))
+            .border_1()
+            .border_color(rgb(p.line))
+            .cursor_pointer()
+            .hover(|s| s.opacity(0.85))
+            .text_size(px(11.))
+            .text_color(rgb(p.text))
+            .when(focused, |d| {
+                d.border_dashed().border_color(rgb(crowbar_ui::compact::signal(p.ui)))
+            })
+            .child(command.label())
+            .on_mouse_down(MouseButton::Left, |_, w, _| w.prevent_default())
+            .on_click(cx.listener(move |this, event: &ClickEvent, w, cx| {
+                if !event.is_keyboard() && event.click_count() == 1 {
+                    this.activate(&id, command, w, cx);
+                }
+            }))
+            .on_key_down(cx.listener(move |this, event: &KeyDownEvent, w, cx| {
+                if crowbar_ui::is_activate_key(event) {
+                    cx.stop_propagation();
+                    this.activate(&keyboard, command, w, cx);
+                }
+            }))
+    }
+}
+
 impl Render for WindowMenu {
     fn render(&mut self, w: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let size = w.viewport_size();
@@ -257,13 +348,28 @@ impl Render for WindowMenu {
         let narrow = width < px(280.);
         let m = self.model.read(cx);
         let p = m.palette();
-        let snapshot = m.snapshot.clone();
-        let entries = menu_entries(&snapshot, &self.thread);
-        let title = agent_chips(&snapshot, m.agent.state().threads(), m.agent.state().active_uses())
+        let entries = menu_entries(&m.snapshot, &self.thread);
+        let title = agent_chips(&m.snapshot, m.agent.state().threads(), m.agent.state().active_uses())
             .into_iter()
             .find(|chip| chip.thread == self.thread)
             .map_or_else(|| self.thread.clone(), |chip| chip.title);
-        let compositor = m.compositor.clone();
+        self.controls.retain(|(id, command)| {
+            entries
+                .iter()
+                .any(|e| e.window == *id && e.commands().contains(command))
+        });
+        let focused = entries.iter().position(|entry| {
+            entry.commands().into_iter().any(|command| {
+                self.controls
+                    .get(&(entry.window.clone(), command))
+                    .is_some_and(|h| h.is_focused(w))
+            })
+        });
+        if let Some(index) = focused {
+            self.scroll.scroll_to_item(index);
+        } else if !self.focus.is_focused(w) {
+            w.focus(&self.focus, cx);
+        }
         let panel = div()
             .id("agent-window-menu")
             .role(Role::Group)
@@ -298,19 +404,20 @@ impl Render for WindowMenu {
             .flex()
             .flex_col()
             .gap(px(2.))
-            .overflow_y_scroll();
+            .overflow_y_scroll()
+            .track_scroll(&self.scroll)
+            .on_scroll(cx.listener(|this, _: &ScrollEvent, w, cx| {
+                if this.scroll.max_offset().y > px(0.) {
+                    w.focus(&this.focus, cx);
+                    cx.notify();
+                }
+            }));
         if entries.is_empty() {
             list = list.child(div().px(px(6.)).py(px(4.)).text_color(rgb(p.muted)).child("No windows"));
         }
-        for (index, entry) in entries.into_iter().enumerate() {
-            let requests = requests_for(&entry, &snapshot);
-            let visibility_action = entry.visibility_action();
-            let visibility_requests = visibility_requests_for(&entry);
+        for entry in entries {
             let subtitle = entry_subtitle(&entry);
-            let vis_compositor = compositor.clone();
-            let move_compositor = compositor.clone();
-            let vis_window = entry.window.clone();
-            let move_window = entry.window.clone();
+            let buttons = entry.commands().map(|command| self.button(&entry, command, w, cx));
             list = list.child(
                 div()
                     .flex()
@@ -337,61 +444,7 @@ impl Render for WindowMenu {
                                 d.child(div().text_size(px(10.5)).text_color(rgb(p.muted)).truncate().child(sub))
                             }),
                     )
-                    .child(
-                        div()
-                            .flex_none()
-                            .flex()
-                            .items_center()
-                            .gap(px(4.))
-                            .child(
-                                div()
-                                    .id(("agent-window-visibility", index))
-                                    .role(Role::Button)
-                                    .aria_label(format!("{} {}", visibility_action.label(), entry.label))
-                                    .flex_none()
-                                    .px(px(if narrow { 6. } else { 8. }))
-                                    .py(px(3.))
-                                    .whitespace_nowrap()
-                                    .rounded(px(5.))
-                                    .bg(rgb(p.surface))
-                                    .border_1()
-                                    .border_color(rgb(p.line))
-                                    .cursor_pointer()
-                                    .hover(|s| s.opacity(0.85))
-                                    .text_size(px(11.))
-                                    .text_color(rgb(p.text))
-                                    .child(visibility_action.label())
-                                    .on_click(cx.listener(move |this, _, w, cx| {
-                                        log::info!("SHELL agent window {visibility_action:?} window={vis_window}");
-                                        vis_compositor.agent_workspace_requests(visibility_requests.clone());
-                                        this.close(w, cx);
-                                    })),
-                            )
-                            .child(
-                                div()
-                                    .id(("agent-window-action", index))
-                                    .role(Role::Button)
-                                    .aria_label(format!("{} {}", entry.action.label(), entry.label))
-                                    .flex_none()
-                                    .px(px(if narrow { 6. } else { 8. }))
-                                    .py(px(3.))
-                                    .whitespace_nowrap()
-                                    .rounded(px(5.))
-                                    .bg(rgb(p.surface))
-                                    .border_1()
-                                    .border_color(rgb(p.line))
-                                    .cursor_pointer()
-                                    .hover(|s| s.opacity(0.85))
-                                    .text_size(px(11.))
-                                    .text_color(rgb(p.text))
-                                    .child(entry.action.label())
-                                    .on_click(cx.listener(move |this, _, w, cx| {
-                                        log::info!("SHELL agent window {:?} window={move_window}", entry.action);
-                                        move_compositor.agent_workspace_requests(requests.clone());
-                                        this.close(w, cx);
-                                    })),
-                            ),
-                    ),
+                    .child(div().flex_none().flex().items_center().gap(px(4.)).children(buttons)),
             );
         }
         div()
@@ -403,7 +456,20 @@ impl Render for WindowMenu {
             .pl(left)
             .flex()
             .items_start()
-            .font_family("Manrope")
+            .font_family(crowbar_ui::FONT_UI)
+            .on_key_down(cx.listener(|_, event: &KeyDownEvent, w, cx| {
+                let key = &event.keystroke;
+                let mods = key.modifiers;
+                if key.key == "tab" && !mods.control && !mods.alt && !mods.platform && !mods.function {
+                    if mods.shift {
+                        w.focus_prev(cx);
+                    } else {
+                        w.focus_next(cx);
+                    }
+                    cx.stop_propagation();
+                    cx.notify();
+                }
+            }))
             .on_action(cx.listener(|this, _: &Close, w, cx| this.close(w, cx)))
             .on_mouse_down(MouseButton::Left, cx.listener(|this, _, w, cx| this.close(w, cx)))
             .on_mouse_down(MouseButton::Right, cx.listener(|this, _, w, cx| this.close(w, cx)))
@@ -436,6 +502,8 @@ pub(crate) fn toggle_menu(model: Entity<Model>, thread: String, left: f32, cx: &
             cx.new(|_| WindowMenu {
                 model: model2,
                 focus,
+                controls: crowbar_ui::FocusPool::new(),
+                scroll: ScrollHandle::new(),
                 thread,
                 left,
             })
