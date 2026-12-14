@@ -1519,12 +1519,12 @@ impl AgentSurface {
             .on_mouse_down(MouseButton::Left, |_, w, _| w.prevent_default())
             .on_click(cx.listener(move |this, _, w, cx| {
                 this.dispatch_intent(click.clone(), w, cx);
-                w.focus(&this.input.focus_handle(cx), cx);
+                this.focus_composer(w, cx);
             }))
             .on_action(cx.listener(move |this, _: &SendMessage, w, cx| {
                 cx.stop_propagation();
                 this.dispatch_intent(intent.clone(), w, cx);
-                w.focus(&this.input.focus_handle(cx), cx);
+                this.focus_composer(w, cx);
             }))
     }
 
@@ -1553,9 +1553,9 @@ impl AgentSurface {
         };
         let activate = move |this: &mut Self, w: &mut Window, cx: &mut Context<Self>| {
             if ready && this.answering_thread(&thread, cx) {
-                this.question_advance_task = None;
+                this.cancel_question_auto_advance();
                 this.dispatch_intent(intent.clone(), w, cx);
-                w.focus(&this.input.focus_handle(cx), cx);
+                this.focus_composer(w, cx);
             }
         };
         let click = activate.clone();
@@ -1695,7 +1695,7 @@ impl AgentSurface {
                         this.confirm_quote_popover(w, cx);
                     }
                     this.dispatch_intent(AgentIntent::Enter, w, cx);
-                    w.focus(&this.input.focus_handle(cx), cx);
+                    this.focus_composer(w, cx);
                 }));
             if let Some(stop_btn) = stop_control {
                 div()
@@ -1826,7 +1826,8 @@ impl AgentSurface {
                         .flex_col()
                         .gap(px(if question.is_some() { 0. } else { 8. }))
                         .when_some(ask, |d, ask| {
-                            d.child(self.pending_ask_panel(controller, ask, window, p, cx))
+                            let room = window.viewport_size().height - self.input.read(cx).text_height(window);
+                            d.child(self.pending_ask_panel(controller, ask, room, p, cx))
                         })
                         .child(
                             div()
@@ -1876,7 +1877,7 @@ impl AgentSurface {
                                     })
                                 })
                                 .child(if let Some(q) = question {
-                                    self.answer_field(q, focused && self.reachable, p, cx)
+                                    Self::answer_field(self.input.clone(), q, focused && self.reachable, p, cx)
                                 } else {
                                     div()
                                         .w_full()

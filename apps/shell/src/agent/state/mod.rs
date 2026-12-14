@@ -1147,10 +1147,6 @@ impl AgentState {
         self.no_harness
     }
 
-    pub(crate) fn thread_options_available(&self) -> bool {
-        !self.loading && !self.thread_instance.awaiting_history && self.task_parent().is_none()
-    }
-
     pub(crate) fn accepts_attachments(&self, thread: &str) -> bool {
         if self.thread() == Some(thread) {
             self.thread_options_available()

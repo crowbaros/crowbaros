@@ -714,7 +714,7 @@ impl Render for AgentSurface {
                                         .child(tracked(&self.frame, "newest".into(), false))
                                         .on_click(cx.listener(|this, _, w, cx| {
                                             this.scroll_to_bottom = true;
-                                            w.focus(&this.input.focus_handle(cx), cx);
+                                            this.focus_composer(w, cx);
                                             cx.notify();
                                         })),
                                 ),
@@ -1055,7 +1055,7 @@ impl Render for AgentSurface {
                                 let q_id = pq.active_question.id.clone();
                                 let opt_label = opt.label.clone();
                                 if multi {
-                                    this.question_advance_task = None;
+                                    this.cancel_question_auto_advance();
                                 }
                                 this.dispatch_intent(
                                     AgentIntent::QuestionToggleOption {
@@ -1100,7 +1100,12 @@ impl Render for AgentSurface {
                 root.child(self.sidebar(&controller, mark(), p, window, cx))
             })
             .when_some(parent, |root, parent| {
-                root.child(self.beside(&controller, parent, split, p, now, cx))
+                let pane = beside::ParentPane {
+                    parent,
+                    reading: &self.scroll.beside,
+                    sidebar: split,
+                };
+                root.child(self.beside(&controller, pane, p, now, cx))
             })
             .child(main)
             .children(self.selection_pill(p, window, cx))

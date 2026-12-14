@@ -279,6 +279,10 @@ impl AgentState {
         }
     }
 
+    pub(crate) fn thread_options_available(&self) -> bool {
+        !self.loading && !self.thread_instance.awaiting_history && self.thread_instance.parent.is_none()
+    }
+
     /// The thread's mode, Model, and effort cannot change now.
     pub(crate) fn mode_locked(&self) -> bool {
         let turn_works = match self.turns.last() {

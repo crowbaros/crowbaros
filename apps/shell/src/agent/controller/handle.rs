@@ -244,6 +244,10 @@ impl AgentController {
             notify_drawer = true;
         }
 
+        if !self.state.thread_options_available() {
+            self.unfolded.header_menu = false;
+            self.shares.close_share_menu();
+        }
         self.sync_pending_question(&mut effects);
         self.in_hand
             .mark_thread_in_front_seen(&self.state, self.drawer_up, &mut effects);

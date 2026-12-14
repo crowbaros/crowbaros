@@ -513,12 +513,12 @@ impl AgentSurface {
             .hover(move |s| s.bg(rgb(style::mix(style::block_fill(p), p.text, 0.06))))
             .tooltip(move |_, cx| cx.new(|_| style::Tip::new(toggle, p)).into())
             .on_click(cx.listener(|this, _, w, cx| {
-                this.question_advance_task = None;
+                this.cancel_question_auto_advance();
                 this.dispatch_intent(AgentIntent::AskToggleCollapsed, w, cx);
             }))
             .on_action(cx.listener(|this, _: &SendMessage, w, cx| {
                 cx.stop_propagation();
-                this.question_advance_task = None;
+                this.cancel_question_auto_advance();
                 this.dispatch_intent(AgentIntent::AskToggleCollapsed, w, cx);
             }))
             .min_h(px(26.))
@@ -577,7 +577,7 @@ impl AgentSurface {
             let id = format!("pending-question-dismiss:{request}");
             let decline = move |this: &mut Self, w: &mut Window, cx: &mut Context<Self>| {
                 if interactive && this.reachable && this.answering_thread(&thread, cx) {
-                    this.question_advance_task = None;
+                    this.cancel_question_auto_advance();
                     this.dispatch_intent(
                         AgentIntent::QuestionDismiss {
                             request: request.clone(),
@@ -585,7 +585,7 @@ impl AgentSurface {
                         w,
                         cx,
                     );
-                    w.focus(&this.input.focus_handle(cx), cx);
+                    this.focus_composer(w, cx);
                 }
             };
             let click = decline.clone();
@@ -712,18 +712,18 @@ impl AgentSurface {
                 if !this.reachable || !waiting {
                     return;
                 }
-                this.question_advance_task = None;
+                this.cancel_question_auto_advance();
                 this.dispatch_intent(target_click.to_intent(), w, cx);
-                w.focus(&this.input.focus_handle(cx), cx);
+                this.focus_composer(w, cx);
             }))
             .on_action(cx.listener(move |this, _: &SendMessage, w, cx| {
                 cx.stop_propagation();
                 if !this.reachable || !waiting {
                     return;
                 }
-                this.question_advance_task = None;
+                this.cancel_question_auto_advance();
                 this.dispatch_intent(target_enter.to_intent(), w, cx);
-                w.focus(&this.input.focus_handle(cx), cx);
+                this.focus_composer(w, cx);
             }))
     }
 
@@ -731,13 +731,12 @@ impl AgentSurface {
         &self,
         controller: &AgentRenderSnapshot,
         ask: &agent::PendingAskSnapshot,
-        window: &Window,
+        room: Pixels,
         p: Palette,
         cx: &mut Context<Self>,
     ) -> Div {
         match &ask.kind {
             agent::PendingAskKind::Question(pq) => {
-                let room = window.viewport_size().height - self.input.read(cx).text_height(window);
                 let alert = controller.state.error().is_some()
                     || controller.state.missing_model().is_some()
                     || !controller.state.connected();
@@ -964,7 +963,7 @@ impl AgentSurface {
     }
 
     pub(super) fn answer_field(
-        &self,
+        input: Entity<composer::Composer>,
         q: &agent::PendingQuestionSnapshot,
         focused: bool,
         p: Palette,
@@ -977,8 +976,8 @@ impl AgentSurface {
             "Or write your own answer"
         };
         let focus_answer = |this: &mut Self, w: &mut Window, cx: &mut Context<Self>| {
-            this.question_advance_task = None;
-            w.focus(&this.input.focus_handle(cx), cx);
+            this.cancel_question_auto_advance();
+            this.focus_composer(w, cx);
         };
         let tone = if entered { style::accent_ink(p) } else { p.muted };
         div()
@@ -1028,7 +1027,7 @@ impl AgentSurface {
                     .px(px(10.))
                     .py(px(6.))
                     .min_h(px(36.))
-                    .child(self.input.clone()),
+                    .child(input),
             )
     }
 
@@ -1220,7 +1219,7 @@ impl AgentSurface {
                         return;
                     }
                     if multi {
-                        this.question_advance_task = None;
+                        this.cancel_question_auto_advance();
                     }
                     this.dispatch_intent(
                         AgentIntent::QuestionToggleOption {
@@ -1234,7 +1233,7 @@ impl AgentSurface {
                     if !multi {
                         this.schedule_question_auto_advance(req_id.clone(), q_id.clone(), cx);
                     }
-                    w.focus(&this.input.focus_handle(cx), cx);
+                    this.focus_composer(w, cx);
                 };
                 let click = select.clone();
                 let row_btn = row_btn

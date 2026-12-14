@@ -44,17 +44,26 @@ fn answer(text: &str, p: Palette) -> Div {
     body
 }
 
+pub(super) struct ParentPane<'a> {
+    pub(super) parent: &'a agent::AgentState,
+    pub(super) reading: &'a super::super::reading::Reading,
+    pub(super) sidebar: bool,
+}
+
 impl AgentSurface {
     pub(super) fn beside(
         &self,
         controller: &AgentRenderSnapshot,
-        parent: &agent::AgentState,
-        sidebar: bool,
+        pane: ParentPane<'_>,
         p: Palette,
         now: i64,
         cx: &mut Context<Self>,
     ) -> Div {
-        let reading = &self.scroll.beside;
+        let ParentPane {
+            parent,
+            reading,
+            sidebar,
+        } = pane;
         let column = reading.width().min(px(style::COLUMN_MAX));
         let mut body = div()
             .w(column)
@@ -160,7 +169,7 @@ impl AgentSurface {
         let reply = move |this: &mut Self, w: &mut Window, cx: &mut Context<Self>| {
             if enabled {
                 this.action(ThreadAction::Open(target.clone()), w, cx);
-                w.focus(&this.input.focus_handle(cx), cx);
+                this.focus_composer(w, cx);
             }
         };
         let click = reply.clone();

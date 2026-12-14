@@ -530,6 +530,14 @@ impl AgentSurface {
         state.connected() && !state.list_view() && state.thread() == Some(thread)
     }
 
+    fn cancel_question_auto_advance(&mut self) {
+        self.question_advance_task = None;
+    }
+
+    fn focus_composer(&self, window: &mut Window, cx: &mut Context<Self>) {
+        window.focus(&self.input.focus_handle(cx), cx);
+    }
+
     pub(crate) fn schedule_question_auto_advance(
         &mut self,
         request_id: String,

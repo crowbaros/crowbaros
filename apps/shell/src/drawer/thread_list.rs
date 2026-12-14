@@ -136,7 +136,7 @@ pub(crate) fn harness_icon(mark: &HarnessMark, size: f32, ground: u32, p: Palett
     };
     art.icon(size, p.is_dark(), mark.badge(), ground)
         .when(
-            mark.kind == Some(crowbar_protocol::lever::HarnessKind::OpenCode) && mark.dimmed.is_none(),
+            art == crowbar_ui::harness_marks::OPENCODE && mark.dimmed.is_none(),
             |icon| icon.opacity(0.78),
         )
         .when(mark.dimmed.is_some(), |icon| icon.opacity(0.38))
