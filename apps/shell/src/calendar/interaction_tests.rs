@@ -462,3 +462,65 @@ fn the_shortest_panel_separates_the_timer_from_the_last_week(cx: &mut TestAppCon
         7
     );
 }
+
+#[gpui::test]
+fn the_month_controls_leave_the_whole_keyboard_outline_inside_the_scroll_area(cx: &mut TestAppContext) {
+    let (_, mut win) = calendar(cx);
+    win.simulate_keystrokes("right");
+    for (width, height) in [(213., 133.), (320., 200.), (640., 400.), (800., 600.)] {
+        win.simulate_resize(size(px(width), px(height)));
+        win.run_until_parked();
+        let outline = 4. * f64::from(win.update(|w, _| w.scale_factor()));
+        let report = crowbar_ui::assert_window_tree(&mut win);
+        let area = report
+            .find(Role::Group, "Calendar and Quick Timer")
+            .unwrap()
+            .bounds
+            .unwrap();
+        for name in ["Today", "Previous month", "Next month"] {
+            let button = report.find(Role::Button, name).unwrap().bounds.unwrap();
+            assert!(
+                button.y0 - outline >= area.y0 && button.x1 + outline <= area.x1,
+                "{width} {name} {button:?} in {area:?}"
+            );
+        }
+    }
+}
+
+#[gpui::test]
+fn a_short_desktop_fits_the_month_and_duration_choices_together(cx: &mut TestAppContext) {
+    let (_, mut win) = calendar(cx);
+    win.simulate_resize(size(px(640.), px(400.)));
+    win.run_until_parked();
+    fully_visible(&mut win, Role::Heading, &CalendarMonth::current().title(), 130., 16.);
+    fully_visible(&mut win, Role::RadioButton, "25 minutes", 36., 26.);
+    let report = crowbar_ui::assert_window_tree(&mut win);
+    assert_eq!(
+        report
+            .controls
+            .iter()
+            .filter(|c| c.role == Role::Cell && !c.hidden)
+            .count(),
+        42
+    );
+}
+
+#[gpui::test]
+fn the_calendar_at_double_scale_shows_complete_weeks_at_each_end_of_a_scroll(cx: &mut TestAppContext) {
+    let (_, mut win) = calendar(cx);
+    win.simulate_resize(size(px(320.), px(200.)));
+    for (key, expected) in [("home", 21), ("shift-tab", 7)] {
+        win.simulate_keystrokes(key);
+        let scale = f64::from(win.update(|w, _| w.scale_factor()));
+        let report = crowbar_ui::assert_window_tree(&mut win);
+        let cells: Vec<_> = report
+            .controls
+            .iter()
+            .filter(|c| c.role == Role::Cell && !c.hidden)
+            .collect();
+        assert_eq!(cells.len(), expected);
+        for cell in cells {
+            assert!(cell.bounds.unwrap().height() >= 24. * scale, "{cell:?}");
+        }
+    }
+}

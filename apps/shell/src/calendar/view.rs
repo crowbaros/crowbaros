@@ -463,6 +463,8 @@ impl Render for CalendarPopover {
             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation());
         let content = div()
             .id("calendar-content")
+            .role(Role::Group)
+            .aria_label("Calendar and Quick Timer")
             .flex()
             .flex_col()
             .gap(px(10.))
