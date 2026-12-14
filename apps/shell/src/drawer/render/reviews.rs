@@ -258,7 +258,7 @@ impl AgentSurface {
                         .tooltip(move |_, cx| cx.new(|_| style::Tip::new("Access to this folder", p)).into()),
                 )
             })
-            .when(state.can_stop(), |line| line.child(self.stop_control(true, p, cx)))
+            .when(state.can_stop(), |line| line.child(self.stop_control(state, p, cx)))
     }
 
     pub(super) fn waiting_reviews(
@@ -693,7 +693,11 @@ impl AgentSurface {
                                     .pt(px(3.))
                                     .font_weight(FontWeight::SEMIBOLD)
                                     .text_color(rgb(style::accent_ink(p)))
-                                    .child("Open review to follow up"),
+                                    .child(if task.kind.is_review() {
+                                        "Open review to follow up"
+                                    } else {
+                                        "Open task to follow up"
+                                    }),
                             )
                         },
                     ),

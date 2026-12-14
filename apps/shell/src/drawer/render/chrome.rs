@@ -378,7 +378,11 @@ impl AgentSurface {
                     .iter()
                     .find(|t| t.thread == parent.thread)
                     .map_or_else(|| "Parent thread".into(), |t| rows::row_title_or_untitled(&t.title));
-                format!("From {name} · Turn {}", parent.turn)
+                if width < 400. {
+                    format!("From {name}")
+                } else {
+                    format!("From {name} · Turn {}", parent.turn)
+                }
             });
             bar = bar.child(
                 div()
@@ -1389,13 +1393,20 @@ impl AgentSurface {
         )
     }
 
-    pub(super) fn stop_control(&self, review: bool, p: Palette, cx: &mut Context<Self>) -> Stateful<Div> {
+    pub(super) fn stop_control(&self, state: &agent::AgentState, p: Palette, cx: &mut Context<Self>) -> Stateful<Div> {
+        let review = state.task_parent().is_some();
+        let label = match state.task_parent().map(|task| &task.kind) {
+            Some(crowbar_protocol::lever::TaskKind::Review) => "Stop review",
+            Some(crowbar_protocol::lever::TaskKind::Research) => "Stop research",
+            Some(_) => "Stop task",
+            None => "Stop",
+        };
         div()
             .id("stop-agent-turn")
             .relative()
             .flex_none()
             .role(Role::Button)
-            .aria_label(if review { "Stop this review" } else { "Stop" })
+            .aria_label(label)
             .h(px(style::CONTROL))
             .when(!review, |b| b.w(px(style::CONTROL)))
             .when(review, |b| {
@@ -1414,11 +1425,8 @@ impl AgentSurface {
             .cursor_pointer()
             .hover(move |s| s.border_color(rgb(p.text)))
             .child(div().size(px(9.)).rounded(px(2.)).bg(rgb(p.danger())))
-            .when(review, |b| b.child("Stop review"))
-            .tooltip(move |_, cx| {
-                cx.new(|_| style::Tip::new(if review { "Stop this review" } else { "Stop" }, p))
-                    .into()
-            })
+            .when(review, |b| b.child(label))
+            .tooltip(move |_, cx| cx.new(|_| style::Tip::new(label, p)).into())
             .child(tracked(&self.frame, "stop".into(), false))
             .on_click(cx.listener(|this, _, w, cx| {
                 this.dispatch_intent(AgentIntent::StopTurn, w, cx);
@@ -1446,7 +1454,7 @@ impl AgentSurface {
                 || !controller.staged_images.is_empty()
                 || !controller.staged_documents.is_empty())
             && controller.menu.is_none();
-        let stop_control = (state.can_stop() && !review).then(|| self.stop_control(false, p, cx));
+        let stop_control = (state.can_stop() && !review).then(|| self.stop_control(state, p, cx));
         let send = if let Some(ref pq) = controller.pending_question {
             let compact = column < 520.;
             let primary_label = if pq.sending {
@@ -1628,7 +1636,13 @@ impl AgentSurface {
                                 && !q.active_question.options.is_empty()
                                 && q.question_count == 1
                                 && !q.collapsed,
-                            |note| note.child("Pick an option to submit"),
+                            |note| {
+                                note.child(if q.custom_answer.trim().is_empty() {
+                                    "Options submit immediately"
+                                } else {
+                                    "Enter to submit"
+                                })
+                            },
                         ),
                 )
                 .child(send)
