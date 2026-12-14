@@ -8,6 +8,7 @@ use super::{
     document::{Mark, Shape},
     editor::{COLORS, Label, TOOLS, Tool, times},
     lettering,
+    menu::EditMenu,
     picker::Mode,
 };
 use crate::{
@@ -66,8 +67,8 @@ impl Overlay {
         if self.busy {
             return;
         }
-        if self.sheet.take().is_some() {
-            cx.notify();
+        if self.sheet.is_some() {
+            self.close_sheet(w, cx);
             return;
         }
         match &mut self.screen {
@@ -162,13 +163,14 @@ impl Overlay {
         }
     }
 
-    fn sheet_key(&mut self, event: &KeyDownEvent, cx: &mut Context<Self>) {
+    fn sheet_key(&mut self, event: &KeyDownEvent, w: &mut Window, cx: &mut Context<Self>) {
         let key = event.keystroke.key.as_str();
         let mods = event.keystroke.modifiers;
         if mods.control || mods.alt || mods.function || mods.platform {
             return;
         }
         match &mut self.sheet {
+            Some(Sheet::Edit(..)) => return self.edit_menu_key(event, w, cx),
             Some(Sheet::Shortcuts(scroll)) => {
                 let max = scroll.max_offset().y;
                 let step = px(SHORTCUT_HEIGHT);
@@ -234,7 +236,7 @@ impl Overlay {
             return;
         }
         if self.sheet.is_some() {
-            self.sheet_key(event, cx);
+            self.sheet_key(event, w, cx);
             cx.stop_propagation();
             return;
         }
@@ -268,6 +270,18 @@ impl Overlay {
             Screen::Edit(editor) => {
                 if editor.label.is_some() || editor.dragging() {
                     return;
+                }
+                if !event.is_held && !modifiers.modified() {
+                    let menu = match key {
+                        "m" => Some(EditMenu::Tools),
+                        "p" => Some(EditMenu::Style),
+                        "o" => Some(EditMenu::Finish),
+                        _ => None,
+                    };
+                    if let Some(menu) = menu {
+                        self.edit_menu(menu, w, cx);
+                        return;
+                    }
                 }
                 let step = if modifiers.shift { 10. } else { 1. };
                 let action = match key {
@@ -303,9 +317,10 @@ impl Overlay {
     }
 
     pub(super) fn action(&mut self, action: Action, w: &mut Window, cx: &mut Context<Self>) {
+        let styling = matches!(action, Action::Color(_) | Action::Size(_));
         if self.busy
-            || self.sheet.is_some()
-            || (!matches!(action, Action::Color(_) | Action::Size(_)) && !self.finish_text(w, cx))
+            || (self.sheet.is_some() && !(styling && matches!(self.sheet, Some(Sheet::Edit(EditMenu::Style, _)))))
+            || (!styling && !self.finish_text(w, cx))
         {
             return;
         }
@@ -336,7 +351,9 @@ impl Overlay {
             Action::Zoom(scale) => editor.zoom_at(window_size(w), times(window_size(w), 0.5), scale),
             Action::Fit => editor.fit(),
         }
-        if let Some(label) = &editor.label {
+        if self.sheet.is_none()
+            && let Some(label) = &editor.label
+        {
             w.focus(&label.input.focus_handle(cx), cx);
         }
         if matches!(
@@ -395,7 +412,18 @@ impl Overlay {
         cx.notify();
     }
 
-    fn finish_text(&mut self, w: &mut Window, cx: &mut Context<Self>) -> bool {
+    pub(super) fn cancel_text(&mut self, w: &mut Window, cx: &mut Context<Self>) {
+        if let Screen::Edit(editor) = &mut self.screen
+            && editor.label.take().is_some()
+        {
+            editor.choose(Tool::Select);
+            w.focus(&self.focus, cx);
+            self.error = None;
+            cx.notify();
+        }
+    }
+
+    pub(super) fn finish_text(&mut self, w: &mut Window, cx: &mut Context<Self>) -> bool {
         let Screen::Edit(editor) = &mut self.screen else {
             return true;
         };
@@ -479,12 +507,7 @@ impl Overlay {
                 MouseButton::Left => {
                     self.finish_text(w, cx);
                 }
-                MouseButton::Right => {
-                    editor.label = None;
-                    editor.choose(Tool::Select);
-                    w.focus(&self.focus, cx);
-                    cx.notify();
-                }
+                MouseButton::Right => self.cancel_text(w, cx),
                 _ => {}
             }
             return;

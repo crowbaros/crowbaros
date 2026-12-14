@@ -59,6 +59,55 @@ pub(super) struct Label {
 }
 
 #[derive(Clone, Copy)]
+pub(super) struct EditorLayout {
+    pub single: bool,
+    pub row: f32,
+    pub inset: f32,
+    pub padding: f32,
+}
+
+impl EditorLayout {
+    pub(super) fn new(window: Point) -> Self {
+        if window.x < 360. || window.y < 250. {
+            Self {
+                single: true,
+                row: 24.,
+                inset: 4.,
+                padding: 3.,
+            }
+        } else if window.x < 760. || window.y < 500. {
+            Self {
+                single: false,
+                row: 28.,
+                inset: 6.,
+                padding: 4.,
+            }
+        } else {
+            Self {
+                single: false,
+                row: 30.,
+                inset: 12.,
+                padding: 5.,
+            }
+        }
+    }
+
+    pub(super) fn strip_height(self) -> f32 {
+        self.inset + self.row + 2. * (self.padding + 1.)
+    }
+
+    fn center(self, window: Point) -> Point {
+        let offset = if self.single { self.strip_height() } else { 0. };
+        times(window - Point::from_xy(0., offset), 0.5)
+    }
+
+    fn area(self, window: Point) -> Point {
+        let controls = self.strip_height() * if self.single { 1. } else { 2. };
+        Point::from_xy((window.x - 32.).max(1.), (window.y - controls - 28.).max(1.))
+    }
+}
+
+#[derive(Clone, Copy)]
 pub(super) struct Viewport {
     pub origin: Point,
     pub scale: f32,
@@ -193,14 +242,8 @@ impl Editor {
     pub(super) fn viewport(&self, window: Point) -> Viewport {
         let crop = self.document.picture.crop;
         let size = Point::from_xy(crop.width as f32, crop.height as f32);
-        let controls = if window.x < 380. {
-            320.
-        } else if window.x < 760. {
-            248.
-        } else {
-            176.
-        };
-        let area = Point::from_xy((window.x - 48.).max(1.), (window.y - controls).max(1.));
+        let layout = EditorLayout::new(window);
+        let area = layout.area(window);
         let scale = (area.x / size.x).min(area.y / size.y).min(2.) * self.zoom;
         let drawn = times(size, scale);
         let limit = times(drawn + area, 0.5) - Point::from_xy(32., 32.);
@@ -208,13 +251,13 @@ impl Editor {
             self.pan.x.clamp(-limit.x.max(0.), limit.x.max(0.)),
             self.pan.y.clamp(-limit.y.max(0.), limit.y.max(0.)),
         );
-        let origin = times(window - drawn, 0.5) + pan;
+        let origin = layout.center(window) - times(drawn, 0.5) + pan;
         Viewport { origin, scale, crop }
     }
 
     pub(super) fn clamp_pan(&mut self, window: Point) {
         let viewport = self.viewport(window);
-        self.pan = viewport.origin - times(window - viewport.size(), 0.5);
+        self.pan = viewport.origin + times(viewport.size(), 0.5) - EditorLayout::new(window).center(window);
     }
 
     pub(super) fn pan_by(&mut self, window: Point, delta: Point) {

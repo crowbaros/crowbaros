@@ -403,9 +403,9 @@ fn the_mouse_can_edit_undo_and_copy_from_a_compact_display(cx: &mut TestAppConte
     win.simulate_resize(size(px(480.), px(400.)));
     win.run_until_parked();
     for label in [
-        "Select",
-        "Text",
-        "Arrow",
+        "Drawing tools",
+        "Color and size",
+        "Fit to screen",
         "Undo",
         "Redo",
         "Cancel",
@@ -422,12 +422,12 @@ fn the_mouse_can_edit_undo_and_copy_from_a_compact_display(cx: &mut TestAppConte
             "{label}: {bounds:?}"
         );
     }
-    let top = ["Select", "Redo", "Shortcuts"]
+    let top = ["Drawing tools", "Redo", "Shortcuts"]
         .into_iter()
         .map(|id| win.debug_bounds(id).unwrap().bottom())
         .max()
         .unwrap();
-    let bottom = ["Color 1", "Copy", "Copy and save"]
+    let bottom = ["Cancel", "Copy", "Copy and save"]
         .into_iter()
         .map(|id| win.debug_bounds(id).unwrap().top())
         .min()
@@ -445,10 +445,21 @@ fn the_mouse_can_edit_undo_and_copy_from_a_compact_display(cx: &mut TestAppConte
             );
         }
     });
+    click(&mut win, "Drawing tools");
+    for tool in ["Select", "Text", "Arrow", "Redact"] {
+        let bounds = win.debug_bounds(tool).unwrap();
+        assert!(
+            bounds.left() >= px(0.)
+                && bounds.right() <= px(480.)
+                && bounds.top() >= px(0.)
+                && bounds.bottom() <= px(400.)
+        );
+    }
     click(&mut win, "Redact");
     drag(&mut win, (210., 160.), (270., 240.));
     click(&mut win, "Undo");
     click(&mut win, "Redo");
+    click(&mut win, "Drawing tools");
     click(&mut win, "Sample");
     win.simulate_click(point(px(240.), px(200.)), Default::default());
     win.run_until_parked();
@@ -900,8 +911,10 @@ fn a_label_keeps_focus_for_styling_and_a_click_away_only_finishes_the_label(cx: 
     win.simulate_click(point(px(280.), px(240.)), Default::default());
     win.run_until_parked();
     win.simulate_input("Note");
+    click(&mut win, "Color and size");
     click(&mut win, "Color 5");
     click(&mut win, "Increase size");
+    click(&mut win, "Close style");
     win.update(|w, cx| {
         let Screen::Edit(e) = &view.read(cx).screen else {
             panic!("not editing")
@@ -1004,9 +1017,11 @@ fn a_sampled_color_can_style_an_existing_layer_and_be_used_again(cx: &mut TestAp
         });
     };
     check_color(0x64aad2);
+    click(&mut win, "Color and size");
     click(&mut win, "Color 4");
     check_color(super::editor::COLORS[3]);
     click(&mut win, "Sampled color");
+    click(&mut win, "Close style");
     check_color(0x64aad2);
     win.simulate_keystrokes("ctrl-z");
     view.read_with(cx, |v, _| {

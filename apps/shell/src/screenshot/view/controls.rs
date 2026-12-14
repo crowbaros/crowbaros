@@ -8,7 +8,7 @@ use crate::{
 };
 use gpui::{prelude::*, *};
 
-fn fresh(event: &ClickEvent) -> bool {
+pub(super) fn fresh(event: &ClickEvent) -> bool {
     !event.is_keyboard() && event.click_count() == 1
 }
 

@@ -1,15 +1,17 @@
 // SPDX-License-Identifier: MIT
 mod controls;
+mod edit;
+mod menus;
 mod sheets;
 
 use gpui::{prelude::*, *};
 use tiny_skia::Point as Pt;
 
 use super::{
-    Output, Overlay, Screen, Sheet,
-    document::{Arrow, Shape, Spotlight},
-    editor::{COLORS, Editor, TOOLS, Tool, Viewport},
-    input::{Action, window_size},
+    Overlay, Screen, Sheet,
+    document::Shape,
+    editor::{Editor, Tool, Viewport},
+    input::window_size,
     picker::Picker,
 };
 use crate::{
@@ -51,10 +53,6 @@ fn panel(p: Palette) -> Div {
     card(p).on_any_mouse_down(|_, _, cx| cx.stop_propagation())
 }
 
-fn separator(p: Palette) -> Div {
-    div().mx(px(4.)).w(px(1.)).h(px(20.)).bg(rgb(p.line))
-}
-
 fn button(id: impl Into<ElementId>, label: impl Into<SharedString>, p: Palette, selected: bool) -> Stateful<Div> {
     let label = label.into();
     div()
@@ -94,9 +92,10 @@ impl Render for Overlay {
             .font_family(crowbar_ui::FONT_UI)
             .text_size(px(13.))
             .text_color(rgb(p.text))
-            .when(!matches!(self.sheet, Some(Sheet::Modes(_))), |el| {
-                el.track_focus(&self.focus)
-            })
+            .when(
+                !matches!(self.sheet, Some(Sheet::Modes(_) | Sheet::Edit(_, Some(_)))),
+                |el| el.track_focus(&self.focus),
+            )
             .key_context("Screenshot")
             .on_key_down(cx.listener(Self::key))
             .capture_any_mouse_down(cx.listener(move |s, event: &MouseDownEvent, _, cx| {
@@ -261,206 +260,7 @@ impl Overlay {
                     .child(img(self.preview.clone()).size_full().object_fit(ObjectFit::Fill)),
             )
             .children(outlines(editor, viewport, p))
-            .when(self.sheet.is_none(), |el| {
-                el.child(strip(true).child(self.tools(editor, p, size, cx)))
-                    .child(strip(false).child(self.outputs(editor, p, size, cx)))
-            })
-            .when_some(editor.label.as_ref(), |d, label| {
-                let at = viewport.screen(label.point);
-                let width = 360f32.min(size.x - 24.).max(1.);
-                d.child(
-                    rect(
-                        at.x.clamp(12., (size.x - width - 12.).max(12.)),
-                        at.y.clamp(12., (size.y - 64.).max(12.)),
-                        width,
-                        42.,
-                    )
-                    .on_any_mouse_down(|_, _, cx| cx.stop_propagation())
-                    .child(label.input.clone()),
-                )
-            })
-    }
-
-    fn tools(&self, editor: &Editor, p: Palette, size: Pt, cx: &mut Context<Self>) -> Div {
-        let compact = size.x < 760.;
-        let controls = panel(p)
-            .flex_wrap()
-            .max_w(px((size.x - 16.).max(1.)))
-            .children(TOOLS.into_iter().map(|(tool, label, shortcut)| {
-                let name = match tool {
-                    Tool::Select => "pointer",
-                    Tool::Arrow => "arrow",
-                    Tool::Line => "line",
-                    Tool::Pen => "pencil",
-                    Tool::Highlighter => "highlight",
-                    Tool::Number => "number",
-                    Tool::Rectangle => "rectangle",
-                    Tool::Ellipse => "ellipse",
-                    Tool::Spotlight => "spotlight",
-                    Tool::Redact => "redact",
-                    Tool::Text => "text",
-                    Tool::Crop => "crop",
-                    Tool::Cut if editor.insert => "plus",
-                    Tool::Cut => "cut",
-                    Tool::Sample => "sample",
-                };
-                let selected = editor.tool == tool;
-                let d = button(label, label, p, selected)
-                    .px_0()
-                    .w(px(if compact { 28. } else { 34. }))
-                    .aria_keyshortcuts(shortcut)
-                    .child(icon(name, if selected { p.on_accent } else { p.text }, 18.))
-                    .on_click(cx.listener(move |s, _, w, cx| s.action(Action::Choose(tool), w, cx)));
-                hint(d, format!("{label}  ·  {}", shortcut.to_uppercase()), p)
-            }))
-            .child(separator(p))
-            .children(
-                [
-                    ("undo", "Undo", "Ctrl+Z", editor.document.can_undo(), Action::Undo),
-                    ("redo", "Redo", "Ctrl+Shift+Z", editor.document.can_redo(), Action::Redo),
-                ]
-                .into_iter()
-                .map(|(name, label, key, enabled, action)| {
-                    let d = button(name, label, p, false)
-                        .px_0()
-                        .w(px(32.))
-                        .aria_disabled(!enabled)
-                        .child(icon(name, p.text, 18.))
-                        .when(!enabled, |d| d.opacity(0.4))
-                        .when(enabled, |d| {
-                            d.on_click(cx.listener(move |s, _, w, cx| s.action(action, w, cx)))
-                        });
-                    hint(d, format!("{label}  ·  {key}"), p)
-                }),
-            )
-            .child(controls::help_button(p, cx));
-        let crop = editor.picture().crop;
-        controls.when(!compact, |d| {
-            d.child(separator(p)).child(
-                button("screenshot-fit", "Fit to screen", p, false)
-                    .font_family(crowbar_ui::FONT_MONO)
-                    .text_color(rgb(p.muted))
-                    .text_size(px(12.))
-                    .child(format!("{} × {}", crop.width, crop.height))
-                    .on_click(cx.listener(|s, _, w, cx| s.action(Action::Fit, w, cx))),
-            )
-        })
-    }
-
-    fn outputs(&self, editor: &Editor, p: Palette, size: Pt, cx: &mut Context<Self>) -> Div {
-        let label = if let Some(label) = &editor.label {
-            if label.pill { "Text · Pill" } else { "Text" }
-        } else if editor.selected.is_some() {
-            "Selected"
-        } else {
-            match editor.tool {
-                Tool::Arrow => match editor.arrow {
-                    Arrow::Standard => "Arrow",
-                    Arrow::Pointed => "Pointed",
-                    Arrow::Curved => "Curved",
-                    Arrow::Double => "Double",
-                },
-                Tool::Ellipse | Tool::Rectangle if editor.filled => "Filled",
-                Tool::Text if editor.pill => "Text · Pill",
-                Tool::Cut if editor.insert => "Insert",
-                Tool::Redact if editor.mosaic => "Mosaic",
-                Tool::Spotlight => match editor.spotlight {
-                    Spotlight::Ellipse => "Oval",
-                    Spotlight::Rectangle => "Box",
-                    Spotlight::Rounded => "Rounded",
-                },
-                tool => TOOLS
-                    .iter()
-                    .find(|(t, _, _)| *t == tool)
-                    .map_or("", |(_, name, _)| name),
-            }
-        };
-        panel(p)
-            .flex_wrap()
-            .max_w(px((size.x - 16.).max(1.)))
-            .when(size.x > 800., |d| d.child(div().w(px(80.)).pl(px(6.)).child(label)))
-            .children(
-                COLORS
-                    .into_iter()
-                    .chain(editor.custom_color())
-                    .enumerate()
-                    .map(|(index, color)| {
-                        let selected = editor.current_color() == color;
-                        let name = if index == COLORS.len() {
-                            "Sampled color".into()
-                        } else {
-                            format!("Color {}", index + 1)
-                        };
-                        button(("ink", index), name, p, false)
-                            .aria_selected(selected)
-                            .w(px(26.))
-                            .px_0()
-                            .child(
-                                div()
-                                    .size(px(22.))
-                                    .rounded_full()
-                                    .border_2()
-                                    .border_color(rgb(if selected { p.accent } else { p.line }))
-                                    .flex()
-                                    .items_center()
-                                    .justify_center()
-                                    .bg(rgb(color))
-                                    .when(selected, |d| {
-                                        d.child(icon(
-                                            "check",
-                                            if crowbar_theme::contrast_ratio(color, 0) > 4.5 {
-                                                0
-                                            } else {
-                                                0xffffff
-                                            },
-                                            14.,
-                                        ))
-                                    }),
-                            )
-                            .on_click(cx.listener(move |s, _, w, cx| s.action(Action::Color(color), w, cx)))
-                    }),
-            )
-            .child(separator(p))
-            .child(
-                button("smaller", "Decrease size", p, false)
-                    .child("−")
-                    .on_click(cx.listener(|s, _, w, cx| s.action(Action::Size(false), w, cx))),
-            )
-            .child(
-                div()
-                    .text_color(rgb(p.muted))
-                    .text_size(px(12.))
-                    .child(if editor.selected.is_some() {
-                        "Size".into()
-                    } else {
-                        let width = editor.label.as_ref().map_or(editor.width, |label| label.width);
-                        format!("{width:.1} px")
-                    }),
-            )
-            .child(
-                button("larger", "Increase size", p, false)
-                    .child("+")
-                    .on_click(cx.listener(|s, _, w, cx| s.action(Action::Size(true), w, cx))),
-            )
-            .child(separator(p))
-            .child(
-                button("discard", "Cancel", p, false)
-                    .child("Cancel")
-                    .on_click(cx.listener(|s, _, w, cx| s.discard(w, cx))),
-            )
-            .children(
-                [
-                    ("Copy", Output::Copy),
-                    ("Save", Output::Save),
-                    ("Copy and save", Output::Both),
-                ]
-                .into_iter()
-                .map(|(label, output)| {
-                    button(label, label, p, output == Output::Both)
-                        .child(label)
-                        .on_click(cx.listener(move |s, _, w, cx| s.action(Action::Export(output), w, cx)))
-                }),
-            )
+            .when(self.sheet.is_none(), |el| self.editor_controls(el, editor, size, p, cx))
     }
 }
 

@@ -14,6 +14,7 @@ impl Overlay {
         let (name, close, width) = match sheet {
             Sheet::Shortcuts(_) => ("Shortcuts", "Hide shortcuts", 360.),
             Sheet::Modes(_) => ("Capture mode", "Close modes", 252.),
+            Sheet::Edit(menu, _) => menu.heading(),
         };
         let padding = if compact { 5. } else { 9. };
         let button_size = if compact { 24. } else { 30. };
@@ -25,6 +26,7 @@ impl Overlay {
                 (shortcuts(rows, scroll, count, narrow, p), count < rows.len())
             }
             Sheet::Modes(highlighted) => (self.modes(*highlighted, compact, p, cx), false),
+            Sheet::Edit(menu, cursor) => (self.menu_choices(*menu, *cursor, size, p, cx), false),
         };
         let header = div()
             .w_full()
@@ -43,9 +45,10 @@ impl Overlay {
                     .px_0()
                     .aria_keyshortcuts("Escape")
                     .child(icon("close", p.muted, 14.))
-                    .on_click(cx.listener(|s, _, _, cx| {
-                        s.sheet = None;
-                        cx.notify();
+                    .on_click(cx.listener(|s, event, w, cx| {
+                        if super::controls::fresh(event) {
+                            s.close_sheet(w, cx);
+                        }
                     })),
             );
         let body = panel(p)
@@ -68,10 +71,10 @@ impl Overlay {
             .items_center()
             .justify_center()
             .bg(rgba(0x080d1266))
-            .on_any_mouse_down(cx.listener(|s, _, _, cx| {
+            .on_any_mouse_down(cx.listener(|s, _, w, cx| {
                 cx.stop_propagation();
-                s.sheet = None;
-                cx.notify();
+                w.prevent_default();
+                s.close_sheet(w, cx);
             }))
             .child(body)
     }
@@ -118,6 +121,8 @@ type Shortcut = (&'static str, &'static str);
 fn shortcut_rows(edit: bool, narrow: bool) -> &'static [Shortcut] {
     if edit {
         &[
+            ("M · P", "Tools and style"),
+            ("O", "Finish"),
             ("V", "Select and move"),
             ("A · L", "Arrow and line"),
             ("F · H", "Pen and highlight"),

@@ -4,6 +4,7 @@ mod document;
 mod editor;
 mod input;
 mod lettering;
+mod menu;
 mod notice;
 mod picker;
 mod raster;
@@ -143,6 +144,7 @@ const SHORTCUT_HEIGHT: f32 = 26.;
 enum Sheet {
     Shortcuts(ScrollHandle),
     Modes(picker::Mode),
+    Edit(menu::EditMenu, Option<menu::Choice>),
 }
 
 pub(crate) struct Overlay {
