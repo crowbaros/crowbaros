@@ -6,6 +6,7 @@ use super::{
     retention, wallpaper,
 };
 use crate::personalization::{Accent, Resolved, Source};
+use crate::style::{StyleEdits, StyleField, StyleSettings};
 use serde::{Deserialize, Serialize};
 use std::io;
 
@@ -17,6 +18,8 @@ pub enum AppearanceField {
     Wallpaper,
     Studio,
     ReducedMotion,
+    #[serde(untagged)]
+    Visual(StyleField),
 }
 
 impl AppearanceField {
@@ -27,6 +30,7 @@ impl AppearanceField {
             Self::Wallpaper => "wallpaper",
             Self::Studio => "Studio Mode",
             Self::ReducedMotion => "reduced motion",
+            Self::Visual(field) => field.label(),
         }
     }
 }
@@ -46,6 +50,8 @@ pub enum ChangeSource {
 /// Local choices without source paths or picture data.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct HistoryValues {
+    #[serde(default)]
+    pub visuals: StyleSettings,
     pub theme_id: String,
     pub personal_theme: bool,
     pub accent: Resolved<Accent>,
@@ -67,6 +73,7 @@ impl HistoryValues {
 impl From<&SavedAppearance> for HistoryValues {
     fn from(saved: &SavedAppearance) -> Self {
         Self {
+            visuals: saved.personalization.visuals,
             theme_id: saved.design.theme_id.clone(),
             personal_theme: saved.design.personal_theme,
             accent: saved.accent(),
@@ -158,6 +165,8 @@ fn stale() -> io::Error {
 #[serde(deny_unknown_fields)]
 pub(super) struct Before {
     design: Option<Design>,
+    #[serde(default, skip_serializing_if = "StyleEdits::is_empty")]
+    visuals: StyleEdits,
     #[serde(default, skip_serializing_if = "AccentChanges::is_empty")]
     accents: AccentChanges,
     background: Option<CatalogBackground>,
@@ -187,6 +196,7 @@ impl Before {
         let wallpaper = old.artwork != new.artwork || (!theme && background);
         Self {
             design: theme.then(|| old.design.clone()),
+            visuals: StyleEdits::between(new.personalization.visuals, old.personalization.visuals),
             accents: AccentChanges::between(&new.personalization, &old.personalization),
             background: (theme || background).then(|| old.background.clone()),
             artwork: wallpaper.then(|| old.artwork.clone()),
@@ -205,11 +215,13 @@ impl Before {
         ]
         .into_iter()
         .flatten()
+        .chain(self.visuals.fields().map(AppearanceField::Visual))
         .collect()
     }
 
     fn apply(&self, choice: &mut SavedAppearance) {
         self.accents.apply(&mut choice.personalization);
+        self.visuals.apply(&mut choice.personalization.visuals);
         if let Some(design) = &self.design {
             choice.design.clone_from(design);
         }
@@ -252,6 +264,12 @@ impl Before {
         if later.reduced_motion.is_some() && self.reduced_motion.take().is_some() {
             conflicts.push(AppearanceField::ReducedMotion);
         }
+        conflicts.extend(
+            self.visuals
+                .exclude_overlaps(later.visuals)
+                .into_iter()
+                .map(AppearanceField::Visual),
+        );
         conflicts
     }
 }
@@ -264,6 +282,7 @@ impl SavedAppearance {
     fn retain_other_adjustments(&mut self, current: &Self) {
         let selected = self.accents();
         let mut next = current.personalization.clone();
+        next.visuals = self.personalization.visuals;
         next.locked_accent = selected.locked;
         next.set_saved_accent(self, selected.adjustment);
         self.personalization = next;

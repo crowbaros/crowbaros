@@ -1,6 +1,9 @@
 // SPDX-License-Identifier: MIT
 
+mod edits;
+
 use crate::personalization::{Field, Resolved};
+pub use edits::{StyleEdits, StyleField};
 use serde::{Deserialize, Serialize};
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -113,6 +116,10 @@ pub struct SurfaceStyle {
 }
 
 impl StyleSettings {
+    pub fn is_default(&self) -> bool {
+        *self == Self::default()
+    }
+
     pub fn resolve(self, translucent: bool) -> SurfaceStyle {
         let (frame_border, corners, shadow, opacity) = match self.style {
             Style::Crowbar => (1, 8, 0, 100),

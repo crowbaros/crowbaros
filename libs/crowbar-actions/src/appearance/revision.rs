@@ -131,6 +131,8 @@ impl AppearanceRevision {
             .filter(|field| match field {
                 AppearanceField::Theme => !self.choice.same_design(&current.choice),
                 AppearanceField::Accent => self.choice.accents() != current.choice.accents(),
+                AppearanceField::Visual(field) => field.value(self.choice.personalization().visuals)
+                    != field.value(current.choice.personalization().visuals),
                 AppearanceField::Wallpaper => {
                     self.choice.wallpaper_info() != current.choice.wallpaper_info()
                         || self.preferences.wallpaper != current.preferences.wallpaper

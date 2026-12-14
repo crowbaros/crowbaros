@@ -241,6 +241,7 @@ impl SavedAppearance {
             background_path: None,
             background_revision: self.background.revision.clone(),
             colors: self.effective_colors(),
+            visuals: self.personalization.visuals,
             generation: self.generation,
         }
     }

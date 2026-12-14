@@ -4,6 +4,7 @@ use super::{AppearanceLock, SavedAppearance, invalid};
 use crate::{
     Theme,
     personalization::{Accent, Accents},
+    style::{StyleEdits, StyleField, StyleSettings},
     validate_slug,
 };
 use serde::{Deserialize, Serialize};
@@ -24,6 +25,8 @@ fn valid(key: &str) -> bool {
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Personalization {
+    #[serde(default, skip_serializing_if = "StyleSettings::is_default")]
+    pub visuals: StyleSettings,
     pub locked_accent: Option<Accent>,
     accents: BTreeMap<String, Accent>,
 }
@@ -33,6 +36,7 @@ pub struct Personalization {
 pub struct PersonalizationDraft {
     reviewed: Personalization,
     retained: AccentChanges,
+    retained_style: StyleEdits,
     pub values: Personalization,
 }
 
@@ -52,7 +56,16 @@ impl PersonalizationDraft {
     }
 
     pub fn changed(&self) -> bool {
-        self.reviewed != self.values || !self.retained.is_empty()
+        self.reviewed != self.values || !self.retained.is_empty() || !self.retained_style.is_empty()
+    }
+
+    fn visual_edits(&self) -> StyleEdits {
+        StyleEdits::between(self.reviewed.visuals, self.values.visuals).with_defaults(self.retained_style)
+    }
+
+    pub fn visual_conflicts(&self, latest: &Personalization) -> Vec<StyleField> {
+        self.visual_edits()
+            .exclude_overlaps(StyleEdits::between(self.reviewed.visuals, latest.visuals))
     }
 
     fn edits(&self) -> AccentChanges {
@@ -75,7 +88,18 @@ impl PersonalizationDraft {
             let color = |value: Option<Accent>| value.map_or_else(|| empty.to_owned(), |v| v.to_string());
             format!("{name} · Saved {} · Draft {}", color(saved), color(draft))
         };
-        let mut labels = Vec::new();
+        let mut labels = self
+            .visual_conflicts(latest.personalization())
+            .into_iter()
+            .map(|field| {
+                format!(
+                    "{} · Saved {} · Draft {}",
+                    field.label(),
+                    field.value(latest.personalization().visuals),
+                    field.value(self.values.visuals)
+                )
+            })
+            .collect::<Vec<_>>();
         if let Some((edited, saved)) = edits.lock.zip(updates.lock) {
             labels.push(describe("Accent lock", saved.accent, edited.accent, "unlocked"));
         }
@@ -110,6 +134,11 @@ impl PersonalizationDraft {
     }
 
     pub fn follow(&mut self, latest: &Personalization) {
+        let mut visuals = StyleEdits::between(self.reviewed.visuals, latest.visuals);
+        visuals.exclude_overlaps(self.visual_edits());
+        visuals.apply(&mut self.reviewed.visuals);
+        visuals.apply(&mut self.values.visuals);
+        self.retained_style = StyleEdits::between(latest.visuals, self.reviewed.visuals);
         let mut updates = AccentChanges::between(&self.reviewed, latest);
         updates.exclude_overlaps(&self.edits());
         updates.apply(&mut self.reviewed);
@@ -123,12 +152,13 @@ impl Personalization {
         PersonalizationDraft {
             reviewed: self.clone(),
             retained: AccentChanges::default(),
+            retained_style: StyleEdits::default(),
             values: self.clone(),
         }
     }
 
     pub(super) fn is_empty(&self) -> bool {
-        self.locked_accent.is_none() && self.accents.is_empty()
+        self.visuals.is_default() && self.locked_accent.is_none() && self.accents.is_empty()
     }
 
     pub(super) fn check_capacity(&self) -> io::Result<()> {
@@ -306,6 +336,13 @@ impl AppearanceLock {
         }
         let mut next = self.current.personalization.clone();
         edits.apply(&mut next);
+        if !draft.visual_conflicts(self.current.personalization()).is_empty() {
+            return Err(io::Error::new(
+                io::ErrorKind::WouldBlock,
+                "The style changed. Review it before saving.",
+            ));
+        }
+        draft.visual_edits().apply(&mut next.visuals);
         next.check_capacity()?;
         next.validate()?;
         self.staged = Some(next);

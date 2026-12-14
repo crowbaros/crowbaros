@@ -103,6 +103,7 @@ impl ThemeStore {
             background_path,
             background_revision,
             colors,
+            visuals: prev_active.visuals,
             generation,
         };
 

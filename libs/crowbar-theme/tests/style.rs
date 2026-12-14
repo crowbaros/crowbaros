@@ -92,3 +92,140 @@ fn individual_controls_override_the_starting_style_and_stay_within_the_bar_and_d
         invalid = original;
     }
 }
+
+#[test]
+fn switching_palettes_preserves_the_style_and_recovery_clears_it_without_erasing_history() {
+    use crowbar_theme::{ThemeStore, builtin, store::WallpaperEdit, style::Size};
+    let root = tempfile::tempdir().unwrap();
+    let open = || ThemeStore::new(root.path().join("config"), root.path().join("themes"));
+    let store = open();
+    let base = store.display_appearance().unwrap();
+    assert_eq!(base.personalization().visuals, StyleSettings::default());
+    assert!(!store.config_dir().exists());
+    let chosen = StyleSettings {
+        style: Style::Glass,
+        density: Density::Compact,
+        dock_icons: Size::Large,
+        ..Default::default()
+    };
+    let mut draft = base.personalization().draft();
+    draft.values.visuals = chosen;
+    let mut writer = store.lock_appearance().unwrap();
+    writer.stage_personalization(&base, &draft).unwrap();
+    writer.commit(&base.preferences(), None, WallpaperEdit::Keep).unwrap();
+    drop(writer);
+    assert_eq!(open().load_active().visuals, chosen);
+    store.apply_theme("nord", None, None).unwrap();
+    let active = open().load_active();
+    assert_eq!(active.colors, builtin::nord().colors);
+    assert_eq!(active.visuals, chosen);
+    let wire = serde_json::to_vec(&active).unwrap();
+    assert_eq!(
+        serde_json::from_slice::<crowbar_theme::ActiveTheme>(&wire).unwrap(),
+        active
+    );
+    drop(store.reset_appearance(false).unwrap());
+    assert_eq!(open().load_active().visuals, StyleSettings::default());
+    assert_eq!(store.history_choice(1).unwrap().personalization().visuals, chosen);
+}
+
+#[test]
+fn drafts_merge_different_style_controls_and_keep_a_contested_inherited_value() {
+    use crowbar_theme::{ThemeStore, store::WallpaperEdit, style::Size};
+    let root = tempfile::tempdir().unwrap();
+    let store = ThemeStore::new(root.path().join("config"), root.path().join("themes"));
+    let mut writer = store.lock_appearance().unwrap();
+    let base = writer.current().clone();
+    let mut draft = base.personalization().draft();
+    draft.values.visuals.style = Style::Minimal;
+    draft.values.visuals.dock_icons = Size::Small;
+    let mut other = base.personalization().draft();
+    other.values.visuals.density = Density::Spacious;
+    writer.stage_personalization(&base, &other).unwrap();
+    writer.commit(&base.preferences(), None, WallpaperEdit::Keep).unwrap();
+    draft.follow(writer.current().personalization());
+    assert_eq!(draft.values.visuals.density, Density::Spacious);
+    let current = writer.current().clone();
+    let mut competing = current.personalization().draft();
+    competing.values.visuals.dock_icons = Size::Large;
+    writer.stage_personalization(&current, &competing).unwrap();
+    writer.commit(&base.preferences(), None, WallpaperEdit::Keep).unwrap();
+    draft.follow(writer.current().personalization());
+    draft.values.visuals.dock_icons = Size::Inherit;
+    draft.follow(writer.current().personalization());
+    assert_eq!(
+        draft.conflicts(writer.current(), None),
+        ["Dock icons · Saved Large · Draft Inherit"]
+    );
+    assert_eq!(
+        writer.stage_personalization(&base, &draft).unwrap_err().kind(),
+        std::io::ErrorKind::WouldBlock
+    );
+    assert_eq!(writer.current().personalization().visuals.style, Style::Crowbar);
+    let undo = writer.prepare_undo(2).unwrap();
+    writer.apply_history(undo).unwrap();
+    draft.follow(writer.current().personalization());
+    assert!(draft.conflicts(writer.current(), None).is_empty());
+    writer.stage_personalization(&base, &draft).unwrap();
+    writer.commit(&base.preferences(), None, WallpaperEdit::Keep).unwrap();
+    let saved = writer.current().personalization().visuals;
+    assert_eq!(
+        (saved.style, saved.density, saved.dock_icons),
+        (Style::Minimal, Density::Spacious, Size::Inherit)
+    );
+}
+
+#[test]
+fn history_undoes_only_uncontested_style_fields_and_restores_the_whole_style() {
+    use crowbar_theme::{
+        ThemeStore,
+        store::{AppearanceField::Visual, WallpaperEdit},
+        style::{Size, StyleField},
+    };
+    let root = tempfile::tempdir().unwrap();
+    let store = ThemeStore::new(root.path().join("config"), root.path().join("themes"));
+    let mut writer = store.lock_appearance().unwrap();
+    let first = StyleSettings {
+        style: Style::Glass,
+        density: Density::Spacious,
+        ..Default::default()
+    };
+    let later = StyleSettings {
+        density: Density::Compact,
+        bar_height: Size::Medium,
+        ..first
+    };
+    for settings in [first, later] {
+        let base = writer.current().clone();
+        let mut draft = base.personalization().draft();
+        draft.values.visuals = settings;
+        writer.stage_personalization(&base, &draft).unwrap();
+        writer.commit(&base.preferences(), None, WallpaperEdit::Keep).unwrap();
+    }
+    let entries = store.appearance_history().unwrap();
+    assert_eq!(entries[0].before.visuals, first);
+    assert_eq!(entries[0].after.visuals, later);
+    assert_eq!(
+        serde_json::to_value(&entries[0].fields).unwrap(),
+        serde_json::json!(["density", "bar-height"])
+    );
+    assert_eq!(
+        serde_json::from_value::<crowbar_theme::store::HistoryEntry>(serde_json::to_value(&entries[0]).unwrap())
+            .unwrap(),
+        entries[0]
+    );
+    let undo = writer.prepare_undo(1).unwrap();
+    assert_eq!(undo.conflicts(), [Visual(StyleField::Density)]);
+    assert_eq!(undo.fields(), [Visual(StyleField::Style)]);
+    writer.apply_history(undo).unwrap();
+    assert_eq!(
+        writer.current().personalization().visuals,
+        StyleSettings {
+            style: Style::Crowbar,
+            ..later
+        }
+    );
+    let restore = writer.prepare_restore(1).unwrap();
+    writer.apply_history(restore).unwrap();
+    assert_eq!(writer.current().personalization().visuals, first);
+}

@@ -37,6 +37,7 @@ fn choice(values: &HistoryValues, field: AppearanceField) -> String {
     let toggle = |enabled| if enabled { "on" } else { "off" };
     let value = match field {
         AppearanceField::Theme => &values.theme_id,
+        AppearanceField::Visual(field) => field.value(values.visuals),
         AppearanceField::Accent => {
             let mut explanation = values.accent.explanation();
             if let Some(local) = values.masked_accent() {

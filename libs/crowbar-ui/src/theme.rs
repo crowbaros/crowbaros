@@ -349,6 +349,7 @@ mod tests {
             background_path: None,
             background_revision: None,
             colors: theme.colors,
+            visuals: Default::default(),
             generation: 1,
         }
     }
