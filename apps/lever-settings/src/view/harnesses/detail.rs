@@ -275,16 +275,6 @@ pub(super) fn render_instance_detail(
                     .when(view.detail == Detail::Setup, |footer| {
                         footer.child(setup_action(view, inst, palette, window, cx))
                     })
-                    .when(!dirty && connected, |footer| {
-                        footer.child(
-                            div()
-                                .flex_1()
-                                .text_right()
-                                .text_size(px(TEXT_SUPPORTING))
-                                .text_color(rgb(palette.muted))
-                                .child("Switches save immediately."),
-                        )
-                    })
                     .when(dirty && connected, |footer| {
                         let discard_focus = view.focus_for("detail-discard", cx);
                         let save_focus = view.focus_for("detail-save", cx);
@@ -304,9 +294,12 @@ pub(super) fn render_instance_detail(
                                         .flex()
                                         .items_center()
                                         .justify_end()
+                                        .id("unsaved-fields")
+                                        .role(Role::Status)
+                                        .aria_label("Unsaved fields")
                                         .gap(px(6.))
                                         .child(div().flex_none().size(px(6.)).rounded_full().bg(rgb(palette.warning)))
-                                        .child("Unsaved setup"),
+                                        .child("Unsaved fields"),
                                 )
                                 .child(ghost_action(
                                     "detail-discard",
@@ -486,7 +479,23 @@ fn render_setup(
     };
     pane = pane.child(
         settings_row(
-            "Allow delegation",
+            div()
+                .flex()
+                .items_baseline()
+                .flex_wrap()
+                .justify_between()
+                .gap(px(8.))
+                .child("Allow delegation")
+                .when(connected, |d| {
+                    d.child(
+                        crate::view::widgets::message(
+                            "switch-saving",
+                            "Switches save immediately.".into(),
+                            palette.muted,
+                        )
+                        .font_weight(FontWeight::NORMAL),
+                    )
+                }),
             Some(requirement.unwrap_or("Let other threads assign tasks here.")),
             switch(
                 delegation_id,

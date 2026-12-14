@@ -1028,8 +1028,21 @@ fn setup_actions_keep_their_position_when_typing_and_discarding(cx: &mut TestApp
         window.simulate_resize(size(px(width), px(height)));
         window.run_until_parked();
         let position = |w: &mut VisualTestContext| {
-            assert_window_tree(w)
-                .find(Role::Button, "Reset OpenCode to defaults")
+            let tree = assert_window_tree(w);
+            let hint = tree
+                .find(Role::Status, "Switches save immediately.")
+                .unwrap()
+                .bounds
+                .unwrap();
+            let switches = tree
+                .find(Role::Switch, "OpenCode free hosted Models")
+                .unwrap()
+                .bounds
+                .unwrap();
+            assert!(hint.y1 <= switches.y0);
+            let dirty = tree.find(Role::Button, "Save").is_some();
+            assert_eq!(tree.find(Role::Status, "Unsaved fields").is_some(), dirty);
+            tree.find(Role::Button, "Reset OpenCode to defaults")
                 .unwrap()
                 .bounds
                 .unwrap()

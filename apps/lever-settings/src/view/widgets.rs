@@ -438,7 +438,7 @@ pub(crate) fn settings_group(palette: UiPalette) -> Div {
 
 /// Horizontal settings row: title + optional description on the left, control on the right.
 pub(crate) fn settings_row(
-    title: impl Into<SharedString>,
+    title: impl IntoElement,
     description: Option<&str>,
     control: impl IntoElement,
     palette: UiPalette,
@@ -463,7 +463,7 @@ pub(crate) fn settings_row(
                         .text_size(px(TEXT_BODY))
                         .font_weight(FontWeight::SEMIBOLD)
                         .text_color(rgb(palette.text))
-                        .child(title.into()),
+                        .child(title),
                 )
                 .when_some(description, |d, desc| {
                     d.child(
