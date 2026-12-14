@@ -69,6 +69,10 @@ impl Layout {
         }
     }
 
+    pub(super) fn answer_size(self, _characters: usize) -> f32 {
+        if self.compact { 16. } else { 23. }
+    }
+
     fn menu_heading(self) -> bool {
         self.width < 340.
     }
@@ -407,11 +411,12 @@ impl Launcher {
             .bg(rgb(p.surface))
             .child(
                 div()
+                    .debug_selector(|| "Calculation content".into())
                     .flex_1()
                     .min_w_0()
                     .when(valid, |d| {
                         d.font_family(crowbar_ui::FONT_MONO)
-                            .text_size(px(if self.layout.compact { 16. } else { 23. }))
+                            .text_size(px(self.layout.answer_size(text.len())))
                     })
                     .text_ellipsis()
                     .child(text),

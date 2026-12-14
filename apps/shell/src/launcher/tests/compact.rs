@@ -154,3 +154,69 @@ fn a_pinned_app_has_room_for_its_name_and_menu_on_a_narrow_display() {
             .unwrap()
     );
 }
+
+#[gpui::test]
+fn a_single_row_counts_choices_one_at_a_time(cx: &mut TestAppContext) {
+    let (_, _, mut view) = opened(cx);
+    resize(&mut view, 213., 133.);
+    view.simulate_keystrokes("pagedown");
+    let tree = crowbar_ui::assert_window_tree(&mut view);
+    assert!(tree.find(Role::Status, "2 of 13").is_some());
+    resize(&mut view, 320., 200.);
+    let tree = crowbar_ui::assert_window_tree(&mut view);
+    assert!(tree.find(Role::Status, "2–3 of 13").is_some());
+}
+
+#[test]
+fn a_narrow_calculator_leaves_room_for_the_whole_error() {
+    let platform = gpui_platform::current_platform(true);
+    let mut cx = TestAppContext::build_with_text_system(TestDispatcher::new(0), None, platform.text_system());
+    cx.update(crowbar_ui::load_fonts);
+    let (_, _, mut view) = opened(&mut cx);
+    resize(&mut view, 213., 133.);
+    view.simulate_input("7+");
+    let text = view.debug_bounds("Calculation content").unwrap();
+    let panel = view.debug_bounds("Applications panel").unwrap();
+    assert!(
+        text.size.height >= px(30.) && text.bottom() <= panel.bottom() - px(4.),
+        "{text:?}"
+    );
+    let error = crowbar_calc::Error::Syntax.to_string();
+    let tree = crowbar_ui::assert_window_tree(&mut view);
+    assert!(tree.find(Role::Status, &error).is_some());
+    view.simulate_input("17");
+    assert_eq!(panel, view.debug_bounds("Applications panel").unwrap());
+    view.simulate_keystrokes("enter");
+    assert_eq!(cx.read_from_clipboard().unwrap().text().as_deref(), Some("24"));
+}
+
+#[test]
+fn a_recurring_fraction_fits_beside_its_copy_icon() {
+    let platform = gpui_platform::current_platform(true);
+    let mut cx = TestAppContext::build_with_text_system(TestDispatcher::new(0), None, platform.text_system());
+    cx.update(crowbar_ui::load_fonts);
+    let (_, handle, mut view) = opened(&mut cx);
+    resize(&mut view, 213., 133.);
+    view.simulate_input("1/3");
+    let answer = crowbar_calc::launcher_result("1/3").unwrap().unwrap().to_string();
+    let font_size = handle
+        .read_with(&cx, |v, _| v.layout.answer_size(answer.len()))
+        .unwrap();
+    let frame = view.debug_bounds("Calculation content").unwrap();
+    let required = view.update(|w, _| {
+        let run = TextRun {
+            font: font(crowbar_ui::FONT_MONO),
+            len: answer.len(),
+            ..Default::default()
+        };
+        w.text_system()
+            .shape_line(answer.clone().into(), px(font_size), &[run], None)
+            .width()
+    });
+    assert!(
+        font_size >= 12. && required <= frame.size.width,
+        "{required:?} in {frame:?}"
+    );
+    view.simulate_keystrokes("enter");
+    assert_eq!(cx.read_from_clipboard().unwrap().text(), Some(answer));
+}
