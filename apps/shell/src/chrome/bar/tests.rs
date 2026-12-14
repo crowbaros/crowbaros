@@ -495,16 +495,16 @@ fn an_open_menu_picks_up_displaced_shortcuts_and_releases_them_on_resize(cx: &mu
     let mut menu = open_menu(&model, &mut bar, cx, 320.);
     assert!(assert_window_tree(&mut menu).find(Role::MenuItem, "Lock").is_none());
     menu.simulate_keystrokes("home");
-    for width in [213., 320., 213.] {
+    for (width, folded) in [(213., true), (320., false), (213., true)] {
         let strip = resized(&mut bar, width);
         menu.simulate_resize(size(px(width), px(133.)));
         menu.run_until_parked();
         let report = assert_window_tree(&mut menu);
         for name in ["Quick Themes", "Lock"] {
-            assert_eq!(strip.find(Role::Button, name).is_some(), width == 320.);
+            assert_eq!(strip.find(Role::Button, name).is_some(), !folded);
             assert_eq!(
                 report.find(Role::MenuItem, name).is_some_and(|item| !item.hidden),
-                width == 213.,
+                folded,
                 "{name} at {width}"
             );
         }
