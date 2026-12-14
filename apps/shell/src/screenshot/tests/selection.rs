@@ -434,6 +434,7 @@ fn the_dimensions_leave_a_short_drag_visible_in_both_directions(cx: &mut TestApp
         );
         win.simulate_keystrokes("escape");
         win.simulate_mouse_up(end, MouseButton::Left, Default::default());
+        win.simulate_keystrokes("space");
         win.run_until_parked();
         picking(&mut win, Mode::Region, true);
     }

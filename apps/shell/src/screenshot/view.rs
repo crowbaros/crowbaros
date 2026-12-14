@@ -161,10 +161,21 @@ impl Overlay {
             },
         );
         let label_x = (picker.pointer.0 as f32 * sx + 16.).min(width - 202.).max(8.);
-        let label_y = if picker.pointer.1 as f32 * sy > height - 60. {
-            picker.pointer.1 as f32 * sy - 44.
+        let pointer_y = picker.pointer.1 as f32 * sy;
+        let label_y = if picker.dragging() && matches!(selected, Some(Selection::Region { .. })) {
+            if b + 44. <= height && (pointer_y >= t.midpoint(b) || t < 44.) {
+                b + 8.
+            } else if t >= 44. {
+                t - 40.
+            } else if pointer_y < height * 0.5 {
+                (height - 36.).max(4.)
+            } else {
+                4.
+            }
+        } else if pointer_y > height - 60. {
+            pointer_y - 44.
         } else {
-            picker.pointer.1 as f32 * sy + 18.
+            pointer_y + 18.
         };
         div()
             .size_full()
