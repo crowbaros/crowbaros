@@ -391,94 +391,93 @@ impl Render for Dock {
             .on_drop(cx.listener(|this, drag: &DockDrag, _, cx| move_app(&this.model, &drag.id, 0, cx)))
             .on_click(cx.listener(|this, _, _, cx| launcher::toggle(this.model.clone(), cx)));
 
-        let app_slots =
-            slots.into_iter().enumerate().filter_map(|(index, id)| {
-                let app = apps.iter().find(|a| a.id == id)?.clone();
-                let windows = crate::dock::windows_of(&pins, &apps, &id, &snapshot);
-                let state = dock_pin_state(&windows, &snapshot.active);
-                let pulse = pulses.get(&id).copied().and_then(launch_pulse_opacity);
-                let is_focused = matches!(state, DockPinState::Focused { .. });
-                let offset = slot_offset_with_shelf(slot_count, shelf_slots, index + 1, fit);
-                let indicator = div()
-                    .h(px(4.))
+        let app_slots = slots.into_iter().enumerate().filter_map(|(index, id)| {
+            let app = apps.iter().find(|a| a.id == id)?.clone();
+            let windows = crate::dock::windows_of(&pins, &apps, &id, &snapshot);
+            let state = dock_pin_state(&windows, &snapshot.active);
+            let pulse = pulses.get(&id).copied().and_then(launch_pulse_opacity);
+            let is_focused = matches!(state, DockPinState::Focused { .. });
+            let offset = slot_offset_with_shelf(slot_count, shelf_slots, index + 1, fit);
+            let indicator = div()
+                .h(px(4.))
+                .flex()
+                .items_center()
+                .justify_center()
+                .map(|slot| match state {
+                    DockPinState::Focused { attention } => {
+                        slot.child(div().w(px(12.)).h(px(2.)).rounded(px(1.)).bg(rgb(if attention {
+                            p.accent
+                        } else {
+                            p.focus
+                        })))
+                    }
+                    DockPinState::Running { attention: true } => {
+                        slot.child(div().w(px(12.)).h(px(2.)).rounded(px(1.)).bg(rgb(p.accent)))
+                    }
+                    DockPinState::Running { attention: false } => {
+                        slot.child(div().size(px(4.)).rounded_full().bg(rgb(p.muted)))
+                    }
+                    DockPinState::Minimized { attention } => slot.child(
+                        div()
+                            .size(px(4.))
+                            .rounded_full()
+                            .border_1()
+                            .border_color(rgb(if attention { p.accent } else { p.muted })),
+                    ),
+                    DockPinState::Idle => slot,
+                });
+            let glyph = div()
+                .size(px(fit.icon()))
+                .flex()
+                .items_center()
+                .justify_center()
+                .child(app_icon(&app, &icons, p.text, fit.icon()));
+            let glyph = glyph.when_some(pulse, Styled::opacity);
+            let drag = DockDrag {
+                id: id.clone(),
+                icon: app.clone(),
+                icons: icons.clone(),
+                palette: p,
+            };
+            let (click_id, aux_id) = (id.clone(), id.clone());
+            let target = Target::App(id.clone());
+            Some(
+                div()
+                    .id(SharedString::from(format!("dock-{id}")))
+                    .w(px(fit.slot))
+                    .h(px(32.))
                     .flex()
+                    .flex_col()
                     .items_center()
                     .justify_center()
-                    .map(|slot| match state {
-                        DockPinState::Focused { attention } => {
-                            slot.child(div().w(px(12.)).h(px(2.)).rounded(px(1.)).bg(rgb(if attention {
-                                p.accent
-                            } else {
-                                p.focus
-                            })))
+                    .gap(px(2.))
+                    .rounded(px(7.))
+                    .cursor_pointer()
+                    .when(is_focused || menu_for.as_deref() == Some(id.as_str()), |d| {
+                        d.bg(rgb(p.surface))
+                    })
+                    .hover(move |s| s.bg(rgb(p.surface)))
+                    .child(glyph)
+                    .child(indicator)
+                    .on_hover(cx.listener(move |this, entered: &bool, _, cx| {
+                        this.hover(target.clone(), offset, *entered, cx);
+                    }))
+                    .on_drag(drag, |drag, _, _, cx| cx.new(|_| drag.clone()))
+                    .drag_over::<DockDrag>(move |s, _, _, _| s.border_1().border_color(rgb(p.focus)))
+                    .on_drop(
+                        cx.listener(move |this, drag: &DockDrag, _, cx| move_app(&this.model, &drag.id, index, cx)),
+                    )
+                    .on_click(cx.listener(move |this, _, _, cx| activate_app(&this.model, &click_id, cx)))
+                    .on_aux_click(cx.listener(move |this, event: &ClickEvent, _, cx| {
+                        if event.is_middle_click() {
+                            launch_app(&this.model, &aux_id, cx);
+                        } else if event.is_right_click() {
+                            this.hovered = None;
+                            toggle_dock_menu(this.model.clone(), aux_id.clone(), offset, cx);
                         }
-                        DockPinState::Running { attention: true } => {
-                            slot.child(div().w(px(12.)).h(px(2.)).rounded(px(1.)).bg(rgb(p.accent)))
-                        }
-                        DockPinState::Running { attention: false } => {
-                            slot.child(div().size(px(4.)).rounded_full().bg(rgb(p.muted)))
-                        }
-                        DockPinState::Minimized { attention } => slot.child(
-                            div()
-                                .size(px(4.))
-                                .rounded_full()
-                                .border_1()
-                                .border_color(rgb(if attention { p.accent } else { p.muted })),
-                        ),
-                        DockPinState::Idle => slot,
-                    });
-                let glyph = div()
-                    .size(px(fit.icon()))
-                    .flex()
-                    .items_center()
-                    .justify_center()
-                    .child(app_icon(&app, &icons, p.text, fit.icon()));
-                let glyph = glyph.when_some(pulse, Styled::opacity);
-                let drag = DockDrag {
-                    id: id.clone(),
-                    icon: app.clone(),
-                    icons: icons.clone(),
-                    palette: p,
-                };
-                let (click_id, aux_id) = (id.clone(), id.clone());
-                let target = Target::App(id.clone());
-                Some(
-                    div()
-                        .id(SharedString::from(format!("dock-{id}")))
-                        .w(px(fit.slot))
-                        .h(px(32.))
-                        .flex()
-                        .flex_col()
-                        .items_center()
-                        .justify_center()
-                        .gap(px(2.))
-                        .rounded(px(7.))
-                        .cursor_pointer()
-                        .when(is_focused || menu_for.as_deref() == Some(id.as_str()), |d| {
-                            d.bg(rgb(p.surface))
-                        })
-                        .hover(move |s| s.bg(rgb(p.surface)))
-                        .child(glyph)
-                        .child(indicator)
-                        .on_hover(cx.listener(move |this, entered: &bool, _, cx| {
-                            this.hover(target.clone(), offset, *entered, cx)
-                        }))
-                        .on_drag(drag, |drag, _, _, cx| cx.new(|_| drag.clone()))
-                        .drag_over::<DockDrag>(move |s, _, _, _| s.border_1().border_color(rgb(p.focus)))
-                        .on_drop(
-                            cx.listener(move |this, drag: &DockDrag, _, cx| move_app(&this.model, &drag.id, index, cx)),
-                        )
-                        .on_click(cx.listener(move |this, _, _, cx| activate_app(&this.model, &click_id, cx)))
-                        .on_aux_click(cx.listener(move |this, event: &ClickEvent, _, cx| {
-                            if event.is_middle_click() {
-                                launch_app(&this.model, &aux_id, cx);
-                            } else if event.is_right_click() {
-                                this.hovered = None;
-                                toggle_dock_menu(this.model.clone(), aux_id.clone(), offset, cx);
-                            }
-                        })),
-                )
-            });
+                    })),
+            )
+        });
 
         let shelf_elements: Vec<AnyElement> = if shelf_slots == 0 {
             Vec::new()
@@ -522,7 +521,7 @@ impl Render for Dock {
                         )
                         .child(indicator)
                         .on_hover(cx.listener(move |this, entered: &bool, _, cx| {
-                            this.hover(target.clone(), offset, *entered, cx)
+                            this.hover(target.clone(), offset, *entered, cx);
                         }))
                         .on_click(cx.listener(move |this, _, _, cx| {
                             this.hovered = None;

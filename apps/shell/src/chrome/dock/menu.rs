@@ -50,8 +50,13 @@ impl Row {
     }
 }
 
+const ROW_HEIGHT: f32 = 32.;
+const DETAIL_HEIGHT: f32 = 46.;
+const GAP: f32 = 2.;
+
 struct Menu {
     title: Option<String>,
+    context: Option<String>,
     rows: Vec<Row>,
     width: f32,
 }
@@ -73,7 +78,8 @@ impl Menu {
         if let Target::Window(address) = target {
             let entry = visible.iter().find(|entry| entry.address == *address)?;
             return Some(Self {
-                title: Some(entry.tooltip.clone()),
+                title: Some(entry.title.clone()),
+                context: Some(entry.place.clone()),
                 rows: vec![
                     Row::action("Restore", Command::Focus(address.clone())),
                     Row::action("Close", Command::Close(address.clone())),
@@ -86,6 +92,7 @@ impl Menu {
         }
         Some(Self {
             title: Some(format!("{} more minimized", overflow.len())),
+            context: None,
             rows: overflow
                 .iter()
                 .map(|entry| Row {
@@ -110,7 +117,10 @@ impl Menu {
         }
         let mut rows = Vec::new();
         let listed = dock_menu_windows(&windows, &model.snapshot, &app.name);
-        let title = (running && (listed.len() > 1 || listed[0].title != app.name)).then(|| app.name.clone());
+        let title = listed
+            .first()
+            .filter(|win| listed.len() > 1 || win.title != app.name)
+            .map(|_| app.name.clone());
         if !running {
             let mut open = Row::action(format!("Open {}", app.name), Command::Open);
             open.glyph = Some(ShelfIcon::App(app.id.clone()));
@@ -121,7 +131,7 @@ impl Menu {
             rows.push(Row {
                 label: win.title,
                 detail,
-                glyph: Some(ShelfIcon::App(app.id.clone())),
+                glyph: (windows.len() == 1).then(|| ShelfIcon::App(app.id.clone())),
                 secondary: (!win.minimized).then(|| Command::Minimize(win.address.clone())),
                 primary: Command::Focus(win.address),
             });
@@ -133,6 +143,7 @@ impl Menu {
         );
         Some(Self {
             title,
+            context: None,
             rows,
             width: if running { 256. } else { 204. },
         })
@@ -140,6 +151,19 @@ impl Menu {
 
     fn commands(&self) -> impl Iterator<Item = &Command> {
         self.rows.iter().flat_map(Row::commands)
+    }
+
+    fn actions_start(&self) -> usize {
+        self.rows
+            .iter()
+            .position(|row| matches!(row.primary, Command::App(_)))
+            .unwrap_or(self.rows.len())
+    }
+
+    fn shared_detail(&self) -> Option<&str> {
+        let windows = &self.rows[..self.actions_start()];
+        let detail = windows.first()?.detail.as_deref()?;
+        (windows.len() > 1 && windows.iter().all(|row| row.detail.as_deref() == Some(detail))).then_some(detail)
     }
 
     fn row_index(&self, command: &Command) -> Option<usize> {
@@ -181,6 +205,7 @@ pub(super) struct DockMenu {
     focus: FocusHandle,
     controls: FocusPool<Command>,
     scroll: ScrollHandle,
+    focused_row: Option<(usize, Pixels)>,
 }
 
 impl Popover for DockMenu {
@@ -209,11 +234,8 @@ impl DockMenu {
             return;
         };
         let current = self.focused(&menu, w);
-        if let Some(command) = menu.step(current, &key.key, mods.shift)
-            && let Some(row) = menu.row_index(command)
-        {
+        if let Some(command) = menu.step(current, &key.key, mods.shift) {
             w.focus(&self.controls.handle(command.clone(), cx), cx);
-            self.scroll.scroll_to_item(row);
             cx.stop_propagation();
             cx.notify();
         }
@@ -283,7 +305,10 @@ impl DockMenu {
 }
 
 impl DockMenu {
-    fn row(&mut self, row: Row, p: Palette, w: &Window, cx: &mut Context<Self>) -> Div {
+    fn row(&mut self, row: Row, height: f32, p: Palette, w: &Window, cx: &mut Context<Self>) -> Div {
+        let current = row
+            .commands()
+            .any(|key| self.controls.get(key).is_some_and(|handle| handle.is_focused(w)));
         let label = row.label.replace(['\r', '\n'], " ");
         let name = row
             .detail
@@ -297,7 +322,7 @@ impl DockMenu {
         let primary = self
             .control(row.primary, name, p, w, cx)
             .flex_1()
-            .h(px(if row.detail.is_some() { 46. } else { 31. }))
+            .h(px(height))
             .px(px(9.))
             .gap(px(8.))
             .when_some(glyph, |d, glyph| d.child(div().flex_none().size(px(17.)).child(glyph)))
@@ -308,7 +333,7 @@ impl DockMenu {
                     .flex()
                     .flex_col()
                     .child(div().truncate().child(label))
-                    .when_some(row.detail, |d, detail| {
+                    .when_some(row.detail.filter(|_| height > ROW_HEIGHT), |d, detail| {
                         d.child(
                             div()
                                 .text_size(px(11.5))
@@ -319,10 +344,11 @@ impl DockMenu {
                     }),
             );
         div()
+            .group("dock-window-row")
             .flex_none()
             .flex()
             .items_center()
-            .gap(px(2.))
+            .gap(px(GAP))
             .child(primary)
             .when_some(row.secondary, |d, command| {
                 let (label, glyph) = if matches!(command, Command::Minimize(_)) {
@@ -338,8 +364,12 @@ impl DockMenu {
                 } else {
                     ("Close", icon("close", p.text, 12.).into_any_element())
                 };
+                let context_action = matches!(command, Command::Close(_)) && !current;
                 d.child(
                     self.control(command, label.into(), p, w, cx)
+                        .when(context_action, |d| {
+                            d.opacity(0.).group_hover("dock-window-row", |s| s.opacity(1.))
+                        })
                         .flex_none()
                         .size(px(28.))
                         .justify_center()
@@ -353,19 +383,51 @@ impl Render for DockMenu {
     fn render(&mut self, w: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let model = self.model.read(cx);
         let p = model.palette();
-        let Some(menu) = Menu::for_target(&self.target, model) else {
+        let Some(mut menu) = Menu::for_target(&self.target, model) else {
             cx.defer_in(w, Self::close);
             return div().size_full().into_any_element();
         };
         let viewport = w.viewport_size();
         let width = menu.width.min((f32::from(viewport.width) - 16.).max(1.));
-        let height = (f32::from(viewport.height) - DOCK_HEIGHT - 64.).clamp(64., 368.);
+        let split = menu.actions_start();
+        let action_count = menu.rows.len() - split;
+        let shared = menu.shared_detail().map(str::to_owned);
+        let row_height = if shared.is_none() && menu.rows[..split].iter().any(|row| row.detail.is_some()) {
+            DETAIL_HEIGHT
+        } else {
+            ROW_HEIGHT
+        };
+        if let Some(detail) = shared {
+            menu.context = Some(if detail == "Minimized" {
+                format!("{split} minimized")
+            } else {
+                detail
+            });
+        }
+        let stride = row_height + GAP;
+        let fixed = DOCK_HEIGHT + 64. + action_count as f32 * (ROW_HEIGHT + GAP);
+        let room = (f32::from(viewport.height) - fixed).clamp(stride, 360.);
+        let height = (room / stride).floor() * stride - GAP;
         let left = (f32::from(viewport.width) / 2. + self.offset - width / 2.)
             .clamp(8., (f32::from(viewport.width) - width - 8.).max(8.));
-        if self.focused(&menu, w).is_none() && !self.focus.is_focused(w) {
+        let focused = self
+            .focused(&menu, w)
+            .and_then(|command| menu.row_index(command))
+            .map(|row| (row, px(height)));
+        if let Some((row, _)) = focused {
+            if row < split {
+                if self.focused_row != focused {
+                    self.scroll.scroll_to_item(row);
+                } else if row < self.scroll.top_item() || row > self.scroll.bottom_item() {
+                    w.focus(&self.focus, cx);
+                }
+            }
+        } else if !self.focus.is_focused(w) {
             w.focus(&self.focus, cx);
         }
+        self.focused_row = focused;
         self.controls.retain(|command| menu.row_index(command).is_some());
+        let actions = menu.rows.split_off(split);
         let mut list = div()
             .id("dock-menu-rows")
             .track_scroll(&self.scroll)
@@ -373,11 +435,11 @@ impl Render for DockMenu {
             .overflow_y_scroll()
             .flex()
             .flex_col()
-            .gap(px(2.));
+            .gap(px(GAP));
         for row in menu.rows {
-            list = list.child(self.row(row, p, w, cx));
+            list = list.child(self.row(row, row_height, p, w, cx));
         }
-        let panel = div()
+        let mut panel = div()
             .id("dock-menu")
             .absolute()
             .left(px(left))
@@ -400,14 +462,32 @@ impl Render for DockMenu {
                     div()
                         .px(px(9.))
                         .py(px(4.))
+                        .flex()
+                        .gap(px(8.))
+                        .items_center()
                         .text_size(px(12.))
-                        .font_weight(FontWeight::SEMIBOLD)
                         .text_color(rgb(p.muted))
-                        .truncate()
-                        .child(title.replace(['\r', '\n'], " ")),
+                        .child(
+                            div()
+                                .flex_1()
+                                .min_w_0()
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .truncate()
+                                .child(title.replace(['\r', '\n'], " ")),
+                        )
+                        .when_some(menu.context, |d, detail| {
+                            d.child(div().flex_none().text_size(px(11.5)).child(detail))
+                        }),
                 )
             })
             .child(list);
+        if !actions.is_empty() {
+            let mut group = div().flex_none().flex().flex_col().gap(px(GAP));
+            for row in actions {
+                group = group.child(self.row(row, ROW_HEIGHT, p, w, cx));
+            }
+            panel = panel.child(group);
+        }
         div()
             .id("dock-menu-backdrop")
             .key_context("DockMenu")
@@ -462,6 +542,7 @@ fn toggle(model: Entity<Model>, target: Target, offset: f32, cx: &mut App) {
                 focus: cx.focus_handle(),
                 controls,
                 scroll: ScrollHandle::new(),
+                focused_row: None,
                 target,
                 offset,
             })

@@ -96,12 +96,17 @@ fn shelf_menu(cx: &mut TestAppContext) -> (gpui::Entity<crate::model::Model>, gp
         crate::ui::bind_keys(cx);
         super::toggle_shelf_menu(model.clone(), entry.address, 0., cx);
     });
+    let win = open_menu_window(&model, cx);
+    (model, win)
+}
+
+fn open_menu_window(model: &gpui::Entity<crate::model::Model>, cx: &mut TestAppContext) -> gpui::VisualTestContext {
     cx.run_until_parked();
     let handle = model.read_with(cx, |m, _| m.popover::<super::menu::DockMenu>().unwrap());
     let win = gpui::VisualTestContext::from_window(*handle, cx);
     win.simulate_resize(gpui::size(px(800.), px(640.)));
     win.run_until_parked();
-    (model, win)
+    win
 }
 
 fn assert_focused(win: &mut gpui::VisualTestContext, label: &str) {
@@ -141,4 +146,161 @@ fn a_shelf_menu_closes_when_its_window_is_restored_elsewhere(cx: &mut TestAppCon
     });
     win.run_until_parked();
     model.read_with(cx, |m, _| assert!(m.active_popover.is_none()));
+}
+
+fn open_app_menu(
+    visible: bool,
+    cx: &mut TestAppContext,
+) -> (gpui::Entity<crate::model::Model>, gpui::VisualTestContext) {
+    let model = test_model(LauncherClient::default(), cx);
+    model.update(cx, |m, _| {
+        m.apps = vec![crate::catalog::AppEntry {
+            id: "foot.desktop".into(),
+            name: "Terminal".into(),
+            description: String::new(),
+            path: Default::default(),
+            wm_class: String::new(),
+            keywords: String::new(),
+            icon_name: String::new(),
+        }];
+        m.dock = crate::dock::Dock::with_pins(vec!["foot.desktop".into()]);
+        m.snapshot.workspace = 1;
+        if visible {
+            let mut client = minimized("one");
+            client.class = "foot".into();
+            client.title = "Terminal".into();
+            client.minimized = false;
+            m.snapshot.clients.push(client.clone());
+            m.snapshot.active = client;
+        }
+        crate::model::reconcile_dock(m);
+    });
+    cx.update(|cx| {
+        crate::ui::bind_keys(cx);
+        super::toggle_dock_menu(model.clone(), "foot.desktop".into(), 0., cx);
+    });
+    let win = open_menu_window(&model, cx);
+    (model, win)
+}
+
+#[gpui::test]
+fn arrows_reach_window_actions_and_a_lost_action_cannot_take_over_enter(cx: &mut TestAppContext) {
+    let (model, mut win) = open_app_menu(true, cx);
+    assert_focused(&mut win, "Terminal · Current window");
+    win.simulate_keystrokes("right");
+    assert_focused(&mut win, "Minimize");
+    win.simulate_keystrokes("left down");
+    assert_focused(&mut win, "New Window");
+    win.simulate_keystrokes("end");
+    assert_focused(&mut win, "Quit");
+    win.simulate_keystrokes("home tab");
+    assert_focused(&mut win, "Minimize");
+    win.update(|_, cx| {
+        model.update(cx, |m, _| {
+            m.snapshot.clients[0].minimized = true;
+            m.snapshot.active = compositor::Client::default();
+        });
+        cx.refresh_windows();
+    });
+    win.run_until_parked();
+    win.simulate_keystrokes("enter");
+    assert!(model.read_with(cx, |m, _| m.active_popover.is_some()));
+    win.simulate_keystrokes("down");
+    assert_focused(&mut win, "Terminal · Minimized");
+    win.simulate_keystrokes("enter");
+    model.read_with(cx, |m, _| {
+        assert!(m.active_popover.is_none());
+        assert!(m.dock_menu_for.is_none());
+    });
+}
+
+#[gpui::test]
+fn a_pinned_idle_app_defaults_to_open_and_clicking_outside_preserves_the_pin(cx: &mut TestAppContext) {
+    let (model, mut win) = open_app_menu(false, cx);
+    assert_focused(&mut win, "Open Terminal");
+    win.simulate_keystrokes("down");
+    assert_focused(&mut win, "Remove from Dock");
+    win.simulate_mouse_down(point(px(20.), px(20.)), gpui::MouseButton::Left, Default::default());
+    model.read_with(cx, |m, _| {
+        assert!(m.active_popover.is_none());
+        assert!(m.dock.is_pinned("foot.desktop"));
+    });
+}
+
+#[gpui::test]
+fn overflow_scrolls_to_the_focused_window_and_survives_reordering(cx: &mut TestAppContext) {
+    let model = test_model(LauncherClient::default(), cx);
+    model.update(cx, |m, _| {
+        m.snapshot.clients = (0..22)
+            .map(|i| {
+                let mut window = minimized(&i.to_string());
+                window.title = format!("Document {i}");
+                window
+            })
+            .collect();
+    });
+    cx.update(|cx| {
+        crate::ui::bind_keys(cx);
+        super::toggle_minimized_overflow(model.clone(), 0., cx);
+    });
+    let mut win = open_menu_window(&model, cx);
+    win.simulate_resize(gpui::size(px(620.), px(360.)));
+    win.run_until_parked();
+    assert_focused(&mut win, "Document 5 · Workspace 1");
+    win.simulate_keystrokes("end");
+    assert_focused(&mut win, "Document 21 · Workspace 1");
+    win.simulate_keystrokes("right left");
+    assert_focused(&mut win, "Document 21 · Workspace 1");
+    win.update(|_, cx| {
+        model.update(cx, |m, _| m.snapshot.clients.swap(5, 21));
+        cx.refresh_windows();
+    });
+    win.run_until_parked();
+    assert_focused(&mut win, "Document 21 · Workspace 1");
+    win.simulate_keystrokes("down");
+    assert_focused(&mut win, "Document 6 · Workspace 1");
+    win.simulate_keystrokes("escape");
+    model.read_with(cx, |m, _| assert!(m.active_popover.is_none()));
+}
+
+#[gpui::test]
+fn a_long_app_menu_keeps_its_actions_in_reach_and_shows_complete_windows(cx: &mut TestAppContext) {
+    let (model, mut win) = open_app_menu(true, cx);
+    win.simulate_resize(gpui::size(px(620.), px(360.)));
+    win.update(|_, cx| {
+        model.update(cx, |m, _| {
+            m.snapshot.active = compositor::Client::default();
+            m.snapshot.clients = (0..20)
+                .map(|i| {
+                    let mut client = minimized(&format!("win-{i}"));
+                    client.title = format!("Log {i}");
+                    client.class = "foot".into();
+                    client
+                })
+                .collect();
+        });
+        cx.refresh_windows();
+    });
+    win.run_until_parked();
+    let report = crowbar_ui::assert_window_tree(&mut win);
+    let first = report.find(gpui::Role::Button, "Log 0 · Minimized").unwrap();
+    let row_height = first.bounds.unwrap().y1 - first.bounds.unwrap().y0;
+    for action in ["New Window", "Remove from Dock", "Quit"] {
+        let item = report.find(gpui::Role::Button, action).unwrap();
+        assert!(!item.hidden && item.bounds.is_some(), "{action}");
+    }
+    let visible: Vec<_> = report
+        .controls
+        .iter()
+        .filter(|item| !item.hidden && item.name.starts_with("Log "))
+        .collect();
+    assert!(visible.len() >= 3 && visible.len() < 20);
+    for item in visible {
+        let bounds = item.bounds.unwrap();
+        assert!((bounds.y1 - bounds.y0 - row_height).abs() < 1.);
+    }
+    win.simulate_keystrokes("end");
+    assert_focused(&mut win, "Quit");
+    win.simulate_keystrokes("up up up");
+    assert_focused(&mut win, "Log 19 · Minimized");
 }
