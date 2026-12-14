@@ -479,6 +479,12 @@ pub(super) fn words(text: &str) -> Option<&str> {
 }
 
 impl Turn {
+    pub(crate) fn answer_bytes(&self) -> usize {
+        self.cut_answer
+            .and_then(|size| usize::try_from(size).ok())
+            .unwrap_or(self.answer.len())
+    }
+
     pub(crate) fn next_answer_offset(&self) -> Option<u64> {
         let bytes = self.cut_answer?;
         let offset = self.answer.strip_suffix('…')?.len() as u64;
@@ -509,6 +515,10 @@ impl Turn {
             _ => None,
         })?;
         let line = answer.lines().next()?.trim();
+        let line = line
+            .split_once(". ")
+            .filter(|(prefix, _)| !prefix.is_empty() && prefix.bytes().all(|b| b.is_ascii_digit()))
+            .map_or(line, |(_, text)| text.trim_start());
         let lead = line
             .strip_prefix("**")
             .and_then(|text| text.split_once("**").map(|(s, _)| s))

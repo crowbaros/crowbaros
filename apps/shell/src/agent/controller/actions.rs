@@ -424,19 +424,27 @@ impl AgentController {
                 {
                     return false;
                 }
-                let Some(turn) = self.in_hand.review.evidence.as_ref().map(|e| e.assigned.turn) else {
+                let Some(record) = self.in_hand.review.evidence.as_ref() else {
                     return false;
                 };
-                self.set_composer_text(review::recheck_message(&self.state, turn), effects);
+                let draft = super::composer::RecheckDraft {
+                    task: record.task.clone(),
+                    original: review::recheck_message(&self.state, record.assigned.turn),
+                };
+                self.set_composer_text(draft.original.clone(), effects);
+                self.composer.rechecks.insert(thread, draft);
                 effects.push(AgentEffect::ScrollToBottom);
                 effects.push(AgentEffect::Focus(FocusTarget::Composer));
             }
             ThreadAction::ClearRecheck(thread) => {
-                if !self.open_assignment(&thread)
+                if self.state.sending()
+                    || !self.open_assignment(&thread)
                     || !active_ask_queue(&self.state).is_empty()
-                    || !self.in_hand.review.evidence.as_ref().is_some_and(|e| {
-                        self.composer.current_draft == review::recheck_message(&self.state, e.assigned.turn)
-                    })
+                    || !self
+                        .composer
+                        .rechecks
+                        .get(&thread)
+                        .is_some_and(|draft| draft.original == self.composer.current_draft)
                 {
                     return false;
                 }

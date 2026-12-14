@@ -1778,6 +1778,7 @@ fn reviews(name: &str) -> Scene {
             thread: "restart".into(),
             evidence: Some(Box::new(ReviewEvidence {
                 task: "restart".into(),
+                return_turn: Some(3),
                 outcome: TaskState::Done,
                 checked: Some(now),
                 revision: revision.clone(),
@@ -1797,12 +1798,13 @@ fn reviews(name: &str) -> Scene {
             })),
         };
         let mut then = vec![Then::Event(Box::new(report.clone()))];
-        if name == "review-proof" {
+        if matches!(name, "review-proof" | "review-recheck") {
             then.push(Then::Intent(AgentIntent::Action(ThreadAction::ReviewDetails(
                 "restart".into(),
             ))));
             then.push(Then::Event(Box::new(report)));
-        } else if name == "review-recheck" {
+        }
+        if name == "review-recheck" {
             then.push(Then::Intent(AgentIntent::Action(ThreadAction::DraftRecheck(
                 "restart".into(),
             ))));

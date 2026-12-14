@@ -25,6 +25,7 @@ pub(super) struct Review {
     pub(super) evidence: Option<Arc<ReviewEvidence>>,
     pub(super) details: bool,
     pub(super) checking: bool,
+    in_flight: Option<String>,
     again: bool,
 }
 
@@ -38,7 +39,10 @@ impl Review {
     }
 
     pub(super) fn clear(&mut self) {
-        *self = Self::default();
+        *self = Self {
+            in_flight: self.in_flight.take(),
+            ..Self::default()
+        };
     }
 
     pub(super) fn check(&mut self, state: &AgentState, effects: &mut Vec<AgentEffect>) {
@@ -52,11 +56,12 @@ impl Review {
     }
 
     fn request(&mut self, thread: &str, effects: &mut Vec<AgentEffect>) {
-        if self.checking {
+        self.checking = true;
+        if self.in_flight.is_some() {
             self.again = true;
             return;
         }
-        self.checking = true;
+        self.in_flight = Some(thread.to_owned());
         effects.push(AgentEffect::SendLeverCommand(AgentCommand::ReviewEvidence {
             thread: thread.to_owned(),
         }));
@@ -104,6 +109,13 @@ impl Review {
         {
             Arc::make_mut(evidence).outcome = task.state.clone();
         }
+        if changed
+            && matches!(event, AgentEvent::Message {thread, origin:Some(crowbar_protocol::lever::TurnOrigin::TaskResult), ..} if state.task_parent().is_some_and(|link| &link.thread == thread))
+            && self.evidence.as_ref().is_none_or(|e| e.return_turn.is_none())
+            && !state.working()
+        {
+            self.check(state, effects);
+        }
         changed
     }
 
@@ -111,29 +123,38 @@ impl Review {
         match event {
             AgentEvent::Connected {
                 resumed: Some(record), ..
-            } => self.open(record, effects),
+            } => {
+                *self = Self::default();
+                self.open(record, effects);
+            }
             AgentEvent::Resumed(r) | AgentEvent::Recovered(r) if state.thread() == Some(&r.thread) => {
                 self.open(r, effects);
             }
             AgentEvent::ReviewEvidence { thread, evidence } => {
-                if !self.checking
-                    || state.thread() != Some(thread)
+                if self.in_flight.as_deref() != Some(thread) {
+                    return false;
+                }
+                self.in_flight = None;
+                if !std::mem::take(&mut self.checking) {
+                    return false;
+                }
+                if std::mem::take(&mut self.again) {
+                    self.check(state, effects);
+                    return true;
+                }
+                if state.thread() != Some(thread)
                     || state
                         .task_parent()
                         .is_none_or(|link| evidence.as_ref().is_some_and(|e| e.task != link.task))
                 {
-                    return false;
+                    return true;
                 }
-                self.checking = false;
                 self.evidence = evidence.clone().map(Arc::from);
                 effects.push(AgentEffect::ScrollToBottomIfNearBottom);
-                if std::mem::take(&mut self.again) {
-                    self.check(state, effects);
-                }
                 return true;
             }
             AgentEvent::ReviewParent { thread, parent } => return self.receive(state, thread, parent.as_deref()),
-            AgentEvent::Connected { resumed: None, .. } | AgentEvent::Disconnected => self.clear(),
+            AgentEvent::Connected { resumed: None, .. } | AgentEvent::Disconnected => *self = Self::default(),
             AgentEvent::Lifecycle { thread, .. }
                 if state.thread() == Some(thread) || state.task_parent().is_some_and(|p| &p.thread == thread) =>
             {

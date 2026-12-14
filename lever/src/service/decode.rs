@@ -53,6 +53,7 @@ pub(super) struct ReviewCaller {
 #[derive(Clone)]
 pub(super) struct SendRequest {
     pub(super) thread: Option<String>,
+    pub(super) recheck: Option<String>,
     pub(super) text: String,
     pub(super) cwd: Option<String>,
     pub(super) instance: Option<String>,
@@ -98,6 +99,7 @@ impl SendRequest {
             ));
         }
         Ok(Self {
+            recheck: None,
             thread: Some(thread.to_string()),
             text: text.to_string(),
             cwd: None,
@@ -154,6 +156,7 @@ pub(super) fn writes_settings(request: &ClientRequest) -> bool {
         | ClientRequest::Resume { .. }
         | ClientRequest::ReviewParent { .. }
         | ClientRequest::ReviewEvidence { .. }
+        | ClientRequest::Recheck { .. }
         | ClientRequest::Tasks { .. }
         | ClientRequest::ReadTurns { .. }
         | ClientRequest::ReadText { .. }
@@ -402,6 +405,23 @@ fn decode(op: &str, value: &Value) -> Decoded<ClientRequest> {
         "resume" => ClientRequest::Resume { thread: thread(value)? },
         "review-parent" => ClientRequest::ReviewParent { thread: thread(value)? },
         "review-evidence" => ClientRequest::ReviewEvidence { thread: thread(value)? },
+        "recheck" => {
+            let (Some(task), Some(text)) = (filled(value, "task"), filled(value, "text")) else {
+                return refused("A recheck needs a task and a message.");
+            };
+            if value.as_object().is_none_or(|fields| {
+                fields
+                    .keys()
+                    .any(|name| !matches!(name.as_str(), "op" | "thread" | "task" | "text"))
+            }) {
+                return refused("Send text only for a recheck.");
+            }
+            ClientRequest::Recheck {
+                thread: thread(value)?,
+                task: task.into(),
+                text: text.into(),
+            }
+        }
         "tasks" => ClientRequest::Tasks {
             thread: thread(value)?,
             before: match value.get("before") {
@@ -873,6 +893,7 @@ fn send(value: &Value) -> Decoded<SendRequest> {
     let effort = optional_filled(value, "effort", "Expected effort to be a non-empty string or null.")?;
     let shares = send_shares(value)?;
     Ok(SendRequest {
+        recheck: None,
         thread,
         text: text.to_string(),
         cwd,
@@ -1010,6 +1031,11 @@ mod tests {
             ClientRequest::Resume { thread: thread() },
             ClientRequest::ReviewParent { thread: thread() },
             ClientRequest::ReviewEvidence { thread: thread() },
+            ClientRequest::Recheck {
+                thread: thread(),
+                task: "task".into(),
+                text: "Check the fix".into(),
+            },
             ClientRequest::Tasks {
                 thread: thread(),
                 before: None,

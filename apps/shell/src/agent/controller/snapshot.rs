@@ -16,6 +16,8 @@ pub(crate) struct AgentRenderSnapshot {
     pub(crate) review_evidence: Option<std::sync::Arc<crowbar_protocol::lever::ReviewEvidence>>,
     pub(crate) review_details: bool,
     pub(crate) checking_review: bool,
+    pub(crate) recheck: bool,
+    pub(crate) unedited_recheck: bool,
     pub(crate) draft: String,
     pub(crate) staged_quotes: Vec<StagedQuote>,
     /// How many staged quotes the person just removed and can put back.
@@ -73,16 +75,6 @@ pub(crate) struct AgentRenderSnapshot {
     pub(crate) pending_ask: Option<PendingAskSnapshot>,
 }
 
-impl AgentRenderSnapshot {
-    pub(crate) fn prepared_recheck(&self) -> bool {
-        !self.draft.is_empty()
-            && self
-                .review_evidence
-                .as_ref()
-                .is_some_and(|e| self.draft == review::recheck_message(&self.state, e.assigned.turn))
-    }
-}
-
 impl AgentController {
     /// Builds a narrow read-only snapshot for a single `AgentSurface::render`
     /// frame without cloning saved drafts, submission tracking, or fetch guards.
@@ -92,6 +84,7 @@ impl AgentController {
         let pending_question = self.asks.pending_question_snapshot(&self.state);
         let pending_ask = self.asks.pending_ask_snapshot(&self.state, pending_question.as_ref());
         let review_parent = self.in_hand.review.parent(&self.state);
+        let recheck = self.state.thread().and_then(|id| self.composer.rechecks.get(id));
         AgentRenderSnapshot {
             state: self.state.clone(),
             place: self.in_hand.place(&self.state),
@@ -99,6 +92,8 @@ impl AgentController {
             review_parent,
             review_evidence: self.in_hand.review.evidence.clone(),
             review_details: self.in_hand.review.details,
+            recheck: recheck.is_some(),
+            unedited_recheck: recheck.is_some_and(|draft| draft.original == self.composer.current_draft),
             checking_review: self.in_hand.review.checking,
             draft: self.composer.current_draft.clone(),
             staged_quotes: self.composer.current_quotes(&self.state),

@@ -11,9 +11,19 @@ fn when(at: i64) -> String {
 }
 
 fn changed(source: &ReviewSource, evidence: &ReviewEvidence) -> Option<&'static str> {
-    if source.revision.is_some() && evidence.revision.is_some() && source.revision != evidence.revision {
+    if revision_changed(source, evidence) {
         Some("Revision changed")
-    } else if source.folder_changed == Some(true) && source.settings_changed == Some(true) {
+    } else {
+        metadata_change(source)
+    }
+}
+
+fn revision_changed(source: &ReviewSource, evidence: &ReviewEvidence) -> bool {
+    source.revision.is_some() && evidence.revision.is_some() && source.revision != evidence.revision
+}
+
+fn metadata_change(source: &ReviewSource) -> Option<&'static str> {
+    if source.folder_changed == Some(true) && source.settings_changed == Some(true) {
         Some("Files and settings changed")
     } else if source.folder_changed == Some(true) {
         Some("Files changed")
@@ -51,27 +61,38 @@ pub(super) fn stale(record: &ReviewEvidence) -> bool {
 }
 
 fn headline(evidence: &ReviewEvidence) -> (String, bool) {
-    let Some(source) = evidence.assigned.source.as_ref() else {
-        return ("No observation for this turn".into(), false);
-    };
-    if let Some(reason) = changed(source, evidence) {
-        let subject = if evidence.latest.is_some() {
-            format!("Turn {}", evidence.assigned.turn)
-        } else {
-            "This answer".into()
-        };
-        return (format!("{reason} · {subject} may be stale"), true);
+    if evidence.checked.is_none() && evidence.assigned.source.is_some() {
+        return ("Check unavailable · Try Refresh".into(), false);
     }
+    for turn in std::iter::once(&evidence.assigned).chain(evidence.latest.as_ref()) {
+        if let Some(reason) = turn.source.as_ref().and_then(|source| changed(source, evidence)) {
+            let subject = if evidence.latest.is_some() {
+                format!("Turn {}", turn.turn)
+            } else {
+                "This answer".into()
+            };
+            return (format!("{reason} · {subject} may be stale"), true);
+        }
+    }
+    let turn = &evidence.assigned;
+    let prefix = if evidence.latest.is_some() {
+        format!("Turn {} · ", turn.turn)
+    } else {
+        String::new()
+    };
+    let Some(source) = turn.source.as_ref() else {
+        return (format!("{prefix}No observation for this turn"), false);
+    };
     if source.revision != evidence.revision || source.folder_changed.is_none() {
-        return ("Couldn’t verify the folder".into(), true);
+        return (format!("{prefix}Couldn’t verify the folder"), true);
     }
     if source.settings_changed.is_none() {
-        return ("Couldn’t check Lever settings".into(), true);
+        return (format!("{prefix}Couldn’t check Lever settings"), true);
     }
     (
         source.revision.as_deref().map_or_else(
-            || "No file changes observed".into(),
-            |id| format!("Revision {} · No change detected", short(id)),
+            || format!("{prefix}No file changes observed"),
+            |id| format!("{prefix}Revision {} · No change detected", short(id)),
         ),
         false,
     )
@@ -81,7 +102,7 @@ fn short(id: &str) -> &str {
     &id[..id.floor_char_boundary(8)]
 }
 
-pub(super) fn shared_path(controller: &AgentRenderSnapshot) -> Option<&str> {
+fn shared_path(controller: &AgentRenderSnapshot) -> Option<&str> {
     let record = controller.review_evidence.as_ref()?;
     let link = controller.state.task_parent().filter(|link| record.task == link.task)?;
     let review = controller
@@ -123,11 +144,20 @@ fn shared_edit<'a>(assigned: &'a agent::Turn, parent: &agent::Turn) -> Option<&'
         })
 }
 
+fn delivered_capture(audit: &crowbar_protocol::lever::ShareAudit) -> bool {
+    crowbar_protocol::lever::share_kind_is_capture(&audit.kind) && audit.bytes > 0 && audit.mime.starts_with("image/")
+}
+
 fn work_summary(turn: &agent::Turn) -> String {
     let mut edits = 0;
     let mut commands = 0;
     let mut tests = 0;
-    let mut captures = 0;
+    let mut captures = turn
+        .shares
+        .iter()
+        .chain(turn.steered.iter().flat_map(|s| &s.shares))
+        .filter(|audit| delivered_capture(audit))
+        .count();
     let mut reads = 0;
     let mut failed_tests = 0;
     let mut failures = 0;
@@ -143,7 +173,15 @@ fn work_summary(turn: &agent::Turn) -> String {
             continue;
         }
         if act.is_capture() {
-            captures += 1;
+            if act
+                .detail
+                .as_deref()
+                .and_then(|detail| serde_json::from_str(detail).ok())
+                .as_ref()
+                .is_some_and(delivered_capture)
+            {
+                captures += 1;
+            }
         } else if !act.is_share_read() && !act.is_desktop_context() {
             match act.kind.as_str() {
                 "edit" | "delete" | "move" => edits += 1,
@@ -194,7 +232,7 @@ fn line(text: impl Into<SharedString>, p: Palette) -> Div {
 }
 
 fn field(name: &'static str, p: Palette) -> Div {
-    row().child(line(name, p).flex_none().w(px(68.)))
+    row().child(line(name, p).flex_none().w(px(82.)))
 }
 
 impl AgentSurface {
@@ -260,28 +298,6 @@ impl AgentSurface {
         let source = record.assigned.source.as_ref()?;
         let access = access_label(&source.access).unwrap_or("Access unknown");
         let mut block = div().w_full().flex().flex_col();
-        if let Some(path) = shared_path(controller) {
-            let path = path.to_owned();
-            block = block.child(
-                row()
-                    .mb(px(6.))
-                    .child(
-                        line(path.clone(), p)
-                            .text_size(px(style::UI))
-                            .font_family("IBM Plex Mono")
-                            .text_color(rgb(p.text))
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .text_ellipsis()
-                            .id("evidence-path")
-                            .tooltip(move |_, cx| cx.new(|_| style::Tip::new(path.clone(), p)).into()),
-                    )
-                    .child(
-                        line("·  Read here, edited in parent", p)
-                            .text_color(rgb(p.text))
-                            .flex_none(),
-                    ),
-            );
-        }
         let mut revision = field("At review", p);
         if let Some(id) = &source.revision {
             let full = id.clone();
@@ -322,6 +338,9 @@ impl AgentSurface {
             folder = field("Access", p).child(line(access.to_string(), p));
         }
         block = block.child(folder);
+        if record.checked.is_none() {
+            return Some(block);
+        }
         if record.revision != source.revision {
             let current = record
                 .revision
@@ -336,8 +355,10 @@ impl AgentSurface {
         if source.settings_changed.is_none() {
             block = block.child(line("Lever settings unavailable", p));
         }
-        if source.settings_changed == Some(true) && source.revision != record.revision {
-            block = block.child(line("Lever settings changed", p));
+        if revision_changed(source, record)
+            && let Some(reason) = metadata_change(source)
+        {
+            block = block.child(line(reason, p));
         }
         Some(block)
     }
@@ -408,7 +429,7 @@ impl AgentSurface {
             .rounded(px(style::RADIUS_S))
             .bg(rgb(style::mix(style::block_fill(p), p.canvas, 0.78)));
         for (is_parent, label, source) in [
-            (false, format!("Turn {turn} · {result}"), assigned),
+            (false, format!("Review turn {turn} · {result}"), assigned),
             (true, format!("Parent turn {}", link.turn), parent),
         ] {
             let available = enabled && (!is_parent || controller.review_parent.is_some());
@@ -445,6 +466,28 @@ impl AgentSurface {
                 .child(div().flex_none().child(icon("chevron-right", tone, 13.))),
             );
         }
+        if let Some(path) = shared_path(controller) {
+            let note = format!(
+                "The reviewer reported reading {path}. Parent turn {} reported an edit to it. Lever’s comparison cannot identify which file changed.",
+                link.turn
+            );
+            links = links.child(
+                row()
+                    .px(px(8.))
+                    .pb(px(5.))
+                    .child(line("Reported read and edit", p).flex_none())
+                    .child(
+                        line(path.to_owned(), p)
+                            .font_family("IBM Plex Mono")
+                            .text_color(rgb(p.text))
+                            .text_ellipsis()
+                            .id("evidence-path")
+                            .role(Role::Label)
+                            .aria_label(note.clone())
+                            .tooltip(move |_, cx| cx.new(|_| style::Tip::new(note.clone(), p)).into()),
+                    ),
+            );
+        }
         if record.assigned.answer_bytes > REVIEW_EXCERPT_BYTES as u64 && record.outcome == TaskState::Done {
             detail = detail.child(line("Only an excerpt of this answer fits in the parent.", p));
         }
@@ -464,9 +507,8 @@ impl AgentSurface {
         Some(
             detail
                 .child(
-                    field("Lever check", p)
+                    field("Last checked", p)
                         .child(line(text, p).text_color(rgb(p.text)))
-                        .child(div().flex_1())
                         .child(
                             self.evidence_action(
                                 ThreadAction::CheckReview(child.into()),
@@ -502,7 +544,9 @@ impl AgentSurface {
         } else {
             evidence.map_or_else(|| ("Evidence unavailable".into(), false), headline)
         };
-        let observed = evidence.and_then(|e| e.assigned.source.as_ref());
+        let observed = evidence
+            .filter(|e| e.checked.is_some())
+            .and_then(|e| e.assigned.source.as_ref());
         let (symbol, color) = if !state.connected() {
             ("clock", p.muted)
         } else if caution {
@@ -666,6 +710,8 @@ mod tests {
             }))
             .unwrap(),
         );
+        assert_eq!(super::headline(&report).0, "Check unavailable · Try Refresh");
+        report.checked = Some(3);
         assert_eq!(super::headline(&report).0, "No file changes observed");
         report.revision = Some("12".repeat(20));
         assert_eq!(super::headline(&report).0, "Couldn’t verify the folder");
@@ -683,10 +729,55 @@ mod tests {
             source: None,
         });
         assert_eq!(super::headline(&report).0, "Revision changed · Turn 1 may be stale");
+        let source = report.assigned.source.as_mut().unwrap();
+        source.settings_changed = Some(true);
+        source.folder_changed = Some(true);
+        assert_eq!(super::metadata_change(source), Some("Files and settings changed"));
+        report.revision = None;
+        assert!(!super::revision_changed(
+            report.assigned.source.as_ref().unwrap(),
+            &report
+        ));
+        assert_eq!(
+            super::headline(&report).0,
+            "Files and settings changed · Turn 1 may be stale"
+        );
     }
 
     #[test]
-    fn review_work_surfaces_only_a_project_path_recorded_in_both_turns_and_counts_completed_captures() {
+    fn review_evidence_identifies_the_compared_turn_after_another_answer() {
+        let report:super::ReviewEvidence=serde_json::from_value(json!({
+            "task":"t","outcome":"done","checked":12,"revision":"ab".repeat(20),
+            "assigned":{"turn":1,"answer_bytes":9,"source":{"observed":1,"access":"read-only+never","revision":"ab".repeat(20),"folder_changed":false,"settings_changed":false}},
+            "latest":{"turn":2,"answer_bytes":12,"source":{"observed":2,"access":"read-only+never","revision":"cd".repeat(20),"folder_changed":true,"settings_changed":false}}
+        })).unwrap();
+        let (headline, caution) = super::headline(&report);
+        assert!(caution && headline.contains("Turn 2 may be stale"), "{headline}");
+    }
+
+    #[test]
+    fn review_work_counts_only_delivered_capture_audits() {
+        let delivered = json!({"kind":"window","bytes":190,"mime":"image/png"});
+        let unchanged = json!({"kind":"display","bytes":0,"mime":"unchanged"});
+        let Some(agent::AgentEvent::Resumed(history)) = parse_agent_event(&json!({
+            "reply":"resumed","thread":"parent","turns":[
+                {"turn":1,"message":"Inspect","acts":[
+                    {"act":"a","kind":"other","title":"capture_window","state":"done"},
+                    {"act":"b","kind":"other","title":"capture_display","state":"done","detail":unchanged.to_string()},
+                    {"act":"c","kind":"other","title":"capture_window","state":"failed","detail":delivered.to_string()},
+                    {"act":"d","kind":"other","title":"capture_window","state":"done","detail":"unavailable"}]},
+                {"turn":2,"message":"Inspect again","shares":[delivered,unchanged,{"kind":"clipboard","mime":"text/plain","bytes":42}],
+                 "steered":[{"text":"Include the display","at":0,"shares":[{"kind":"display","bytes":120,"mime":"image/jpeg"}]}],
+                 "acts":[{"act":"e","kind":"other","title":"capture_window","state":"done","detail":delivered.to_string()}]}]
+        })) else {
+            panic!()
+        };
+        assert!(work_summary(&history.turns[0]).is_empty());
+        assert_eq!(work_summary(&history.turns[1]), "3 captures");
+    }
+
+    #[test]
+    fn review_work_surfaces_only_a_project_path_recorded_in_both_turns() {
         let Some(agent::AgentEvent::Resumed(mut history)) = parse_agent_event(&json!({
             "reply":"resumed","thread":"child","turns":[
                 {"turn":1,"message":"Review","acts":[
@@ -703,10 +794,7 @@ mod tests {
         let (review, parent) = history.turns.split_at_mut(1);
         let review = &mut review[0];
         let parent = &mut parent[0];
-        assert_eq!(
-            work_summary(review),
-            "1 test command · 1 capture · 1 read · 1 failed test command"
-        );
+        assert_eq!(work_summary(review), "1 test command · 1 read · 1 failed test command");
         assert_eq!(shared_edit(review, parent), Some("lib/retry.rs"));
         parent.acts[0].state = ActState::Failed;
         assert!(shared_edit(review, parent).is_none());

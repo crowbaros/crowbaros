@@ -164,7 +164,7 @@ pub(super) fn start_with_stream_clone(
                 AgentCommand::Transcript { .. } => "transcript",
                 AgentCommand::MakeProject { .. } => "make-project",
                 AgentCommand::ListDirs { .. } => "list-dirs",
-                AgentCommand::Send { .. } => "send",
+                AgentCommand::Send { .. } | AgentCommand::Recheck { .. } => "send",
                 AgentCommand::ReadAttachment { .. } => "read-attachment",
                 AgentCommand::SetModel { .. } => "set-model",
                 AgentCommand::SetEffort { .. } => "set-effort",
@@ -188,6 +188,7 @@ pub(super) fn start_with_stream_clone(
             let request = match cmd {
                 AgentCommand::EarlierTurns { thread, before } => ClientRequest::ReadTurns { thread, before },
                 AgentCommand::ReviewParent { thread } => ClientRequest::ReviewParent { thread },
+                AgentCommand::Recheck { thread, task, text } => ClientRequest::Recheck { thread, task, text },
                 AgentCommand::ReviewEvidence { thread } => ClientRequest::ReviewEvidence { thread },
                 AgentCommand::ReadAnswer { thread, turn, offset } => ClientRequest::ReadText {
                     thread,

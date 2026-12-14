@@ -1889,7 +1889,7 @@ impl AgentSurface {
                                         box_div.child(strip)
                                     })
                                 })
-                                .when(ask.is_none() && controller.prepared_recheck(), |b| {
+                                .when(ask.is_none() && controller.recheck, |b| {
                                     let Some(child) = state.thread() else {
                                         return b;
                                     };
@@ -1907,31 +1907,32 @@ impl AgentSurface {
                                                     .text_size(px(style::SMALL))
                                                     .text_color(rgb(evidence::link_ink(p)))
                                                     .font_weight(FontWeight::SEMIBOLD)
-                                                    .child("Recheck draft"),
+                                                    .min_w_0()
+                                                    .text_ellipsis()
+                                                    .child(state.shown_model().map_or_else(
+                                                        || "Recheck draft".into(),
+                                                        |model| {
+                                                            format!(
+                                                                "Recheck draft · {}",
+                                                                super::picker::short_model_name(
+                                                                    &state.model_label(&model)
+                                                                )
+                                                            )
+                                                        },
+                                                    )),
                                             )
-                                            .when_some(evidence::shared_path(controller), |row, path| {
+                                            .when(controller.unedited_recheck && !state.sending(), |row| {
                                                 row.child(
-                                                    div()
-                                                        .flex_1()
-                                                        .min_w_0()
-                                                        .px(px(10.))
-                                                        .font_family("IBM Plex Mono")
-                                                        .text_size(px(style::META))
-                                                        .text_color(rgb(p.muted))
-                                                        .text_ellipsis()
-                                                        .child(path.to_owned()),
+                                                    self.evidence_action(
+                                                        ThreadAction::ClearRecheck(child.into()),
+                                                        "Clear".into(),
+                                                        true,
+                                                        p,
+                                                        cx,
+                                                    )
+                                                    .aria_label("Clear the prepared recheck draft"),
                                                 )
-                                            })
-                                            .child(
-                                                self.evidence_action(
-                                                    ThreadAction::ClearRecheck(child.into()),
-                                                    "Clear".into(),
-                                                    true,
-                                                    p,
-                                                    cx,
-                                                )
-                                                .aria_label("Clear the prepared recheck draft"),
-                                            ),
+                                            }),
                                     )
                                 })
                                 .child(if let Some(q) = question {

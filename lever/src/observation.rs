@@ -21,6 +21,12 @@ pub(crate) struct Observation {
     settings: Option<String>,
 }
 
+fn project_root<'a>(cwd: &'a Path, home: Option<&Path>) -> Option<&'a Path> {
+    cwd.strip_prefix("/")
+        .ok()
+        .filter(|p| !p.as_os_str().is_empty() && Some(cwd) != home)
+}
+
 impl Observation {
     pub(crate) fn take(cwd: &Path, settings: Option<&Path>, at: i64) -> Self {
         let mut observation = Self {
@@ -29,8 +35,7 @@ impl Observation {
             folder: None,
             settings: settings.and_then(settings_stamp),
         };
-        if let Some(path) = cwd.strip_prefix("/").ok().filter(|p| !p.as_os_str().is_empty())
-            && std::env::var_os("HOME").as_deref() != Some(cwd.as_os_str())
+        if let Some(path) = project_root(cwd, std::env::var_os("HOME").as_deref().map(Path::new))
             && let Ok(dir) = open_dir_beneath_nofollow(Path::new("/"), path)
             && let Ok(meta) = dir.metadata()
             && meta.uid() == crate::sys::current_uid()
@@ -194,6 +199,18 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("lever-observe-{}", crate::sys::random_hex(8)));
         fs::create_dir(&dir).unwrap();
         dir.canonicalize().unwrap()
+    }
+
+    #[test]
+    fn review_evidence_excludes_home_with_or_without_a_trailing_separator() {
+        let home = Path::new("/home/crowbar/");
+        assert!(project_root(Path::new("/home/crowbar"), Some(home)).is_none());
+        assert!(project_root(home, Some(Path::new("/home/crowbar"))).is_none());
+        assert!(project_root(Path::new("/"), Some(home)).is_none());
+        assert_eq!(
+            project_root(Path::new("/home/crowbar/work"), Some(home)),
+            Some(Path::new("home/crowbar/work"))
+        );
     }
 
     #[test]

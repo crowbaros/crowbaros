@@ -11,7 +11,14 @@ use crate::agent::types::{MAX_SEND_DOCUMENTS, MAX_SEND_IMAGES, SendDocument, Sen
 const UNSENT_DRAFT_PREFIX: &str = "draft:";
 
 #[derive(Debug)]
+pub(super) struct RecheckDraft {
+    pub(super) task: String,
+    pub(super) original: String,
+}
+
+#[derive(Debug)]
 pub(super) struct Composer {
+    pub(super) rechecks: HashMap<String, RecheckDraft>,
     pub(super) drafts: HashMap<String, String>,
     pub(super) quotes: HashMap<String, Vec<StagedQuote>>,
     pub(super) attached_images: HashMap<String, Vec<StagedImage>>,
@@ -41,6 +48,7 @@ impl Composer {
     pub(super) fn new() -> Self {
         Self {
             drafts: HashMap::new(),
+            rechecks: HashMap::new(),
             quotes: HashMap::new(),
             attached_images: HashMap::new(),
             attached_documents: HashMap::new(),
@@ -606,6 +614,7 @@ impl Composer {
         let meaningful = has_meaningful_draft_text(text);
         if let Some(thread) = state.thread() {
             if text.trim().is_empty() {
+                self.rechecks.remove(thread);
                 self.drafts.remove(thread);
             } else {
                 self.drafts.insert(thread.to_string(), text.to_string());

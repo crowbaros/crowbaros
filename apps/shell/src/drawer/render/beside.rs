@@ -96,12 +96,9 @@ impl AgentSurface {
                     .child({
                         let mut heading = super::turn::result_heading(&turn.message, p);
                         if let Some(link) = controller.state.visible_parent()
-                            && controller
-                                .review_evidence
-                                .as_deref()
-                                .is_some_and(|e| e.task == link.task && evidence::stale(e))
-                            && crowbar_protocol::lever::task_result_heading(&turn.message)
-                                == format!("{} results for turn {}", link.kind.label(), link.turn)
+                            && controller.review_evidence.as_deref().is_some_and(|e| {
+                                e.task == link.task && e.return_turn == Some(turn.turn) && evidence::stale(e)
+                            })
                         {
                             heading = heading.flex_wrap().child(evidence::stale_note(p));
                         }
@@ -248,8 +245,10 @@ impl AgentSurface {
                             .size_full()
                             .overflow_y_scroll()
                             .track_scroll(&reading.handle)
+                            .on_scroll(cx.listener(|_, _, _, cx| cx.notify()))
                             .child(body),
                     )
+                    .when(reading.handle.offset().y < px(-1.), |area| area.child(top_fade(p)))
                     .mt(px(12.)),
             )
             .child(

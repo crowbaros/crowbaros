@@ -949,11 +949,7 @@ impl AgentSurface {
                                     .child(format!("{} brief", parent.kind.label())),
                             )
                             .when(
-                                controller.opened_turns.contains(&turn.turn)
-                                    && controller
-                                        .review_evidence
-                                        .as_deref()
-                                        .is_some_and(|record| record.assigned.source.is_some()),
+                                controller.opened_turns.contains(&turn.turn) || turn.acts.is_empty(),
                                 |row| {
                                     row.child(
                                         div()

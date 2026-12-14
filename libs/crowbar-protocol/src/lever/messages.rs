@@ -107,6 +107,11 @@ pub enum ClientRequest {
     ReviewEvidence {
         thread: String,
     },
+    Recheck {
+        thread: String,
+        task: String,
+        text: String,
+    },
     Tasks {
         thread: String,
         #[serde(default, skip_serializing_if = "Option::is_none")]

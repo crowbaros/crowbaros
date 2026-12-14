@@ -1702,8 +1702,10 @@ person has left must not select a thread or replace the new view.
 
 On the surface socket, send `{"op":"review-evidence","thread":"t-abcdef012345"}`
 with the child ID. The reply names that thread. Its optional `evidence`
-gives the task ID, outcome and `assigned` turn. A later turn appears in
-`latest`. Opening a review or comparing it again starts no harness and
+gives the task ID, outcome and `assigned` turn. When a group returns,
+`return_turn` identifies its own result in the parent, even when the parent
+assigned several groups in a single turn. A later answer in the child
+appears in `latest`. Comparing a review starts no harness and
 sends nothing to a Model. Only the surface socket accepts this request.
 
 Each turn has its number and `answer_bytes`, the length in UTF-8 bytes.
@@ -1730,12 +1732,22 @@ read or whether the conclusion still holds.
   world-writable roots. It skips Git internals, never follows symbolic
   links and reads no project file contents. A different device, a read
   failure or a scan past 16,384 entries, 32 levels or 250 milliseconds
-  leaves the comparison unknown. The scan runs with the background
-  project checks.
+  leaves the comparison unknown. Each prompt to a reviewer waits for
+  the background project check, including the Git reads and the bounded
+  scan. Up to three of the eight project workers can compare reviews for
+  the drawer. If the check cannot run, the reply has no `checked` time.
 - Lever compares file metadata for its own settings separately. Neither
   the settings values nor file names, command output, answers or images
   are part of the observation. It grants no new Share. Open the recorded
   turn to inspect what its harness reported.
+
+#### `recheck`
+
+The surface socket accepts `{"op":"recheck","thread":"t-abcdef012345","task":"task-id","text":"Does the retry limit survive a restart?"}`.
+Lever verifies the child, task and parent before it accepts the message.
+The request takes text only. If the reviewer is busy, Lever refuses it so
+the person can retry. An accepted recheck starts its own turn with a new
+observation. The assigned answer and the group’s return stay intact.
 
 #### `research`
 

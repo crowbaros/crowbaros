@@ -564,7 +564,9 @@ fn turn_from_wire(mut t: TurnWire) -> Turn {
             text.push('…');
         }
     }
-    let answer_len = t.answer.len();
+    let answer_len = cut_answer
+        .and_then(|size| usize::try_from(size).ok())
+        .unwrap_or(t.answer.len());
     let state = match t.state {
         WireTurnState::Working => TurnState::Working,
         WireTurnState::Stopped => TurnState::Stopped,

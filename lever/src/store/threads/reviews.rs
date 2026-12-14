@@ -175,8 +175,18 @@ impl Store {
         else {
             return Ok(None);
         };
+        let return_turn = self
+            .conn
+            .query_row(
+                "SELECT return_turn FROM task_groups WHERE id=?1",
+                [&task.group],
+                |row| row.get::<_, Option<i64>>(0),
+            )
+            .map_err(failed)?
+            .and_then(|turn| turn.try_into().ok());
         Ok(Some(ReviewEvidence {
             task: task.id.clone(),
+            return_turn,
             outcome: task.state.clone(),
             assigned,
             latest: turns.next().transpose().map_err(failed)?,

@@ -197,6 +197,7 @@ impl AgentController {
             let submitted_images = self.composer.submitted_images.take();
             let submitted_documents = self.composer.submitted_documents.take();
             if let Some((key, submitted_text)) = self.composer.submitted.take() {
+                self.composer.rechecks.remove(&key);
                 let sent_quote_ids = submitted_quotes
                     .as_ref()
                     .filter(|(q_key, _)| q_key == &key)
@@ -835,6 +836,7 @@ impl AgentController {
         self.in_hand.forget_place(thread);
         self.asks.forget_thread(thread);
         self.composer.drafts.remove(thread);
+        self.composer.rechecks.remove(thread);
         self.composer.quotes.remove(thread);
         self.composer.attached_images.remove(thread);
         self.composer.attached_documents.remove(thread);

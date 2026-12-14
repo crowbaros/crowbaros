@@ -580,16 +580,21 @@ historical behavior evidence, not a current Fedora workflow.
   for the assigned turn. A change to the revision, folder or Lever settings
   can make the answer stale. **Refresh** checks again without contacting a
   Model. A missing observation stays unknown. Choose the revision to copy
-  it, or a turn to inspect its work. The work comes from the harness.
-  A matching path means the reviewer reported reading it and the parent
-  reported editing it. The comparison alone cannot identify the changed
-  file or tell when an edit happened. **Read more** retrieves the next
-  part of a long answer from Lever.
+  it, or a turn to inspect its work. The parent marks the open assignment
+  and its group’s return when that comparison shows a change. Switching
+  reviews mid-check discards the old result and checks the open review.
+  A matching project-relative path means the reviewer reported reading
+  it and the assigning turn reported an edit. The comparison cannot
+  identify the changed file or tell when an edit happened. Capture counts
+  include only Share records of delivered images. **Read more** retrieves
+  the next part of a long answer from Lever.
 - **Draft recheck** prepares an editable follow-up in the same thread when
   its composer is empty. It can quote a short finding from the assigned
   answer. The person chooses what to send. **Clear** removes an unedited
-  suggestion. A recheck gets its own turn and leaves both the original
-  answer and the return to the parent intact. A message sent to a Model
+  suggestion, even after reading more of the answer. If another message
+  reaches the reviewer first, the draft stays ready to retry. An accepted
+  [recheck](../../lever/README.md#recheck) gets its own turn and leaves
+  both the original answer and the return to the parent intact. A message sent to a Model
   cannot be recalled.
 - Changing width keeps the selected thread. Switching threads, closing the
   drawer or popping it out keeps each draft and unfinished question with

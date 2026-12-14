@@ -149,6 +149,7 @@ pub(in super::super) struct ProjectResult {
 }
 
 pub(super) struct PendingProject {
+    evidence: bool,
     request: Option<(Option<u64>, ProjectCheck)>,
     deadline: Instant,
     wake: UnixStream,
@@ -156,6 +157,14 @@ pub(super) struct PendingProject {
 }
 
 impl PendingProject {
+    fn has_room(pending: &[Self], peer: Option<u64>, evidence: bool) -> bool {
+        pending.len() < 8
+            && (!evidence || pending.iter().filter(|job| job.evidence).count() < 3)
+            && !pending.iter().any(|job| {
+                peer.is_some() && job.evidence == evidence && job.request.as_ref().is_some_and(|(id, _)| *id == peer)
+            })
+    }
+
     pub(super) fn forget(&mut self, peer: u64) {
         if self.request.as_ref().is_some_and(|(id, _)| *id == Some(peer)) {
             self.request = None;
@@ -208,14 +217,7 @@ impl Service {
         };
         let evidence = matches!(check, ProjectCheck::Evidence { .. });
         let pending = &mut self.instances.projects;
-        if pending.len() >= if evidence { 3 } else { 8 }
-            || peer.is_some()
-                && pending.iter().any(|p| {
-                    p.request.as_ref().is_some_and(|(id, other)| {
-                        *id == peer && (evidence || !matches!(other, ProjectCheck::Evidence { .. }))
-                    })
-                })
-        {
+        if !PendingProject::has_room(pending, peer, evidence) {
             return error_outcome(
                 ErrorCode::Refused,
                 "Project folders are being checked. Try again shortly.",
@@ -252,6 +254,7 @@ impl Service {
             return failed();
         }
         pending.push(PendingProject {
+            evidence,
             request: Some((peer, check)),
             deadline: Instant::now() + Duration::from_secs(5),
             wake,
@@ -296,5 +299,51 @@ impl Service {
             pending
         });
         ready
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn review_evidence_checks_have_a_separate_share_of_the_worker_limit() {
+        let job = |peer, evidence| PendingProject {
+            evidence,
+            request: Some((
+                Some(peer),
+                if evidence {
+                    ProjectCheck::Evidence {
+                        child: "child".into(),
+                        task: "task".into(),
+                        cwd: "/work".into(),
+                    }
+                } else {
+                    ProjectCheck::Save {
+                        revision: 0,
+                        expected: vec![],
+                        projects: vec![],
+                    }
+                },
+            )),
+            deadline: Instant::now(),
+            wake: UnixStream::pair().unwrap().0,
+            result: mpsc::channel().1,
+        };
+        let mut pending = vec![job(1, false), job(2, false), job(3, false)];
+        assert!(PendingProject::has_room(&pending, Some(1), true));
+        assert!(!PendingProject::has_room(&pending, Some(1), false));
+        pending.push(job(1, true));
+        assert!(!PendingProject::has_room(&pending, Some(1), true));
+        pending.push(job(2, true));
+        pending.push(job(3, true));
+        pending[5].forget(3);
+        assert!(!PendingProject::has_room(&pending, Some(4), true));
+        assert!(PendingProject::has_room(&pending, Some(4), false));
+        pending[5] = job(4, false);
+        pending.push(job(5, false));
+        pending.push(job(6, false));
+        assert!(!PendingProject::has_room(&pending, Some(7), true));
+        assert!(!PendingProject::has_room(&pending, None, false));
     }
 }

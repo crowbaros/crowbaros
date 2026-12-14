@@ -303,6 +303,11 @@ pub(crate) const DISCONNECTED: &str = "disconnected";
 /// Commands sent from the shell's UI/controller to the surface-socket adapter.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) enum AgentCommand {
+    Recheck {
+        thread: String,
+        task: String,
+        text: String,
+    },
     ReviewEvidence {
         thread: String,
     },

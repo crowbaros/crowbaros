@@ -435,7 +435,7 @@ impl AgentState {
                     return false;
                 }
                 if let Some(existing) = self.turns.iter_mut().find(|t| t.turn == turn) {
-                    steer.at = existing.answer.len();
+                    steer.at = existing.answer_bytes();
                     existing.steered.push(steer);
                     return true;
                 }
@@ -446,7 +446,13 @@ impl AgentState {
                     return false;
                 }
                 if let Some(existing) = self.turns.iter_mut().find(|t| t.turn == turn) {
-                    existing.answer.push_str(&text);
+                    if self.thread_instance.parent.is_some()
+                        && let Some(bytes) = &mut existing.cut_answer
+                    {
+                        *bytes = bytes.saturating_add(text.len() as u64);
+                    } else {
+                        existing.answer.push_str(&text);
+                    }
                     return true;
                 }
                 false
@@ -461,7 +467,7 @@ impl AgentState {
                         act.at = act.at.or(existing_act.at);
                         *existing_act = act;
                     } else {
-                        act.at = act.at.or(Some(existing_turn.answer.len()));
+                        act.at = act.at.or(Some(existing_turn.answer_bytes()));
                         existing_turn.acts.push(act);
                     }
                     return true;

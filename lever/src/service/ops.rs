@@ -767,6 +767,22 @@ impl Service {
                 Ok(assignment) => assignment,
                 Err(err) => return error_outcome(ErrorCode::StorageError, &err),
             };
+            if let Some(expected) = &request.recheck {
+                if assignment.as_ref().is_none_or(|(parent, task)| {
+                    &task.id != expected
+                        || self.recorded().archived(parent) != Ok(false)
+                        || self.recorded().being_deleted(parent)
+                        || self.recorded().archived(thread) != Ok(false)
+                }) {
+                    return error_outcome(ErrorCode::Refused, "This assignment is no longer available.");
+                }
+                if self.thread_busy(thread) || self.recorded().holds_work(thread) {
+                    return error_outcome(
+                        ErrorCode::Working,
+                        "Wait for this reviewer to finish, then send the recheck again.",
+                    );
+                }
+            }
             if let Some((parent, task)) = &assignment {
                 if client.caller == SendCaller::Thread {
                     return error_outcome(

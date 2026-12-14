@@ -3364,6 +3364,7 @@ fn review_evidence_keeps_the_actions_in_reach_and_the_recheck_in_the_composer(cx
     win.update(|w, cx| assert!(view.read(cx).input.focus_handle(cx).is_focused(w)));
     model.read_with(win, |m, _| {
         assert!(m.agent.current_draft().contains("turn 1"));
+        assert!(m.agent.render_snapshot().review_details);
         assert_eq!(m.agent.state().turns().len(), 1);
         assert_eq!(m.agent.draft_for("parent"), Some("Note in the parent"));
     });
@@ -3406,6 +3407,23 @@ fn review_evidence_keeps_the_actions_in_reach_and_the_recheck_in_the_composer(cx
 }
 
 #[gpui::test]
+fn a_review_brief_keeps_the_send_warning_without_a_saved_observation(cx: &mut gpui::TestAppContext) {
+    use crate::agent::{AgentIntent, ThreadAction};
+    let model = review_with_answer(cx, "Check the limits.");
+    model.update(cx, |m, _| {
+        m.agent.handle_intent(AgentIntent::Action(ThreadAction::Acts(1)));
+    });
+    let (_, win) = cx.add_window_view(|_, cx| super::AgentSurface::new(model, "Virtual-1".into(), 0., 1280., true, cx));
+    win.run_until_parked();
+    let tree = win.activate_a11y().unwrap();
+    assert!(
+        tree.nodes
+            .iter()
+            .any(|(_, n)| n.label() == Some("Messages and files sent to a Model can’t be recalled."))
+    );
+}
+
+#[gpui::test]
 fn the_review_confirmation_and_its_history_explain_what_cannot_be_recalled(cx: &mut gpui::TestAppContext) {
     use crate::agent::wire::parse_agent_event;
     use gpui::{px, size};
@@ -3415,13 +3433,16 @@ fn the_review_confirmation_and_its_history_explain_what_cannot_be_recalled(cx: &
     let (view, win) =
         cx.add_window_view(|_, cx| super::AgentSurface::new(panel, "Virtual-1".into(), 0., 1280., true, cx));
     win.simulate_resize(size(px(420.), px(480.)));
-    for waiting in [true, false] {
+    for (title, waiting) in ["delegate", "crowbar_delegate", "mcp__crowbar__delegate"]
+        .into_iter()
+        .flat_map(|t| [(t, true), (t, false)])
+    {
         model.update(win, |m, _| {
             m.agent.handle_event(
                 parse_agent_event(&json!({
                     "reply":"resumed","thread":"parent","title":"Review the work","working":waiting,
                     "turns":[{"turn":1,"state":if waiting {"working"} else {"done"},"message":"Check the limit",
-                    "requests":[{"request":"assign","title":"delegate","kind":"other","detail":"Review the retry limit",
+                    "requests":[{"request":"assign","title":title,"kind":"other","detail":"Review the retry limit",
                         "state":if waiting {"waiting"} else {"answered"},"answer":if waiting {None} else {Some("once")},
                         "answers":[{"answer":"once","name":"Allow once"},{"answer":"no","name":"Decline"}]}]}]
                 }))

@@ -28,6 +28,8 @@ pub struct TaskParent {
 pub struct ReviewEvidence {
     pub task: String,
     pub outcome: TaskState,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub return_turn: Option<u64>,
     pub assigned: ReviewTurn,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub latest: Option<ReviewTurn>,

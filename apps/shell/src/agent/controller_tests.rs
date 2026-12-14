@@ -8756,6 +8756,11 @@ fn review_evidence_stays_with_its_assignment_and_a_recheck_begins_as_an_editable
     ctrl.handle_event(finding("other", "retry"));
     ctrl.handle_event(finding("child", "wrong"));
     assert!(ctrl.render_snapshot().review_evidence.is_none());
+    assert!(!ctrl.render_snapshot().checking_review);
+    assert!(has_command(
+        &act(&mut ctrl, ThreadAction::CheckReview("child".into())),
+        |cmd| matches!(cmd, AgentCommand::ReviewEvidence { .. })
+    ));
     ctrl.handle_event(finding("child", "retry"));
     assert!(!ctrl.render_snapshot().checking_review);
     assert!(act(&mut ctrl, ThreadAction::CopyRevision("child".into())).contains(&AgentEffect::Copy("ab".repeat(20))));
@@ -8771,31 +8776,123 @@ fn review_evidence_stays_with_its_assignment_and_a_recheck_begins_as_an_editable
     assert!(ctrl.current_draft().contains("turn 1"));
     assert!(!ctrl.current_draft().contains("café"));
     assert_eq!(ctrl.state().turns().len(), 1);
-    assert!(ctrl.render_snapshot().prepared_recheck());
+    assert!(ctrl.render_snapshot().unedited_recheck);
     act(&mut ctrl, ThreadAction::ClearRecheck("other".into()));
-    assert!(ctrl.render_snapshot().prepared_recheck());
+    assert!(ctrl.render_snapshot().unedited_recheck);
     act(&mut ctrl, ThreadAction::ClearRecheck("child".into()));
     assert_eq!(ctrl.current_draft(), "");
     act(&mut ctrl, ThreadAction::DraftRecheck("child".into()));
     let focus = "Recheck only the updated retry count.";
     ctrl.handle_intent(AgentIntent::DraftChanged(focus.into()));
-    assert!(!ctrl.render_snapshot().prepared_recheck());
+    assert!(!ctrl.render_snapshot().unedited_recheck);
     act(&mut ctrl, ThreadAction::ClearRecheck("child".into()));
     assert_eq!(ctrl.current_draft(), focus);
-    let send = ctrl.handle_intent(AgentIntent::Enter);
-    assert!(
-        send.iter().any(|e| matches!(e,
-            AgentEffect::SendLeverCommand(AgentCommand::Send {thread:Some(t),text,shares,images,documents,..}) |
-            AgentEffect::ResumeAndSend{command:AgentCommand::Send {thread:Some(t),text,shares,images,documents,..},..} |
-            AgentEffect::SendWithShare{command:AgentCommand::Send {thread:Some(t),text,shares,images,documents,..},..}
-            if t=="child" && text==focus && shares.is_empty() && images.is_empty() && documents.is_empty()
-        )),
-        "{send:?}"
-    );
+    assert!(ctrl.render_snapshot().recheck);
+    ctrl.handle_intent(AgentIntent::DrawerClosed);
+    ctrl.handle_intent(AgentIntent::DrawerOpened);
+    assert_eq!(ctrl.current_draft(), focus);
+    for _ in 0..2 {
+        let send = ctrl.handle_intent(AgentIntent::Enter);
+        assert!(
+            send.iter().any(|e| matches!(e,
+                AgentEffect::SendLeverCommand(AgentCommand::Recheck {thread:t,task,text}) |
+                AgentEffect::ResumeAndSend{command:AgentCommand::Recheck {thread:t,task,text},..}
+                if t=="child" && task=="retry" && text==focus
+            )),
+            "{send:?}"
+        );
+        ctrl.handle_event(
+            super::wire::parse_agent_event(
+                &serde_json::json!({"reply":"error","code":"working","message":"Still working"}),
+            )
+            .unwrap(),
+        );
+        assert_eq!(ctrl.current_draft(), focus);
+        assert!(ctrl.render_snapshot().recheck);
+    }
     ctrl.handle_event(AgentEvent::Disconnected);
     assert!(ctrl.render_snapshot().review_evidence.is_none());
     ctrl.handle_event(finding("child", "retry"));
     assert!(ctrl.render_snapshot().review_evidence.is_none());
+}
+
+#[test]
+fn review_evidence_drops_a_pre_edit_check_when_switching_between_children_or_reopening_one() {
+    for back in [true, false] {
+        let mut ctrl = connected_controller();
+        ctrl.handle_intent(AgentIntent::DrawerOpened);
+        act(&mut ctrl, ThreadAction::Open("first".into()));
+        let evidence = |effects: &[AgentEffect], id: &str| {
+            has_command(
+                effects,
+                |cmd| matches!(cmd,AgentCommand::ReviewEvidence {thread} if thread==id),
+            )
+        };
+        assert!(evidence(&ctrl.handle_event(completed_assignment("first")), "first"));
+        act(&mut ctrl, ThreadAction::Open("second".into()));
+        assert!(!evidence(&ctrl.handle_event(completed_assignment("second")), "second"));
+        if back {
+            act(&mut ctrl, ThreadAction::Open("first".into()));
+            assert!(!evidence(&ctrl.handle_event(completed_assignment("first")), "first"));
+        }
+        let current = if back { "first" } else { "second" };
+        let mut early = finding("first", "retry");
+        if let AgentEvent::ReviewEvidence {
+            evidence: Some(record), ..
+        } = &mut early
+        {
+            record.assigned.source.as_mut().unwrap().folder_changed = Some(false);
+        }
+        assert!(evidence(&ctrl.handle_event(early), current));
+        let pending = ctrl.render_snapshot();
+        assert!(pending.checking_review && pending.review_evidence.is_none());
+        ctrl.handle_event(finding(current, "retry"));
+        let shown = ctrl.render_snapshot();
+        assert!(!shown.checking_review);
+        assert_eq!(
+            shown
+                .review_evidence
+                .as_ref()
+                .unwrap()
+                .assigned
+                .source
+                .as_ref()
+                .unwrap()
+                .folder_changed,
+            Some(true)
+        );
+    }
+}
+
+#[test]
+fn review_evidence_after_reconnect_pages_the_gap_before_live_text() {
+    let mut ctrl = connected_controller();
+    ctrl.handle_intent(AgentIntent::DrawerOpened);
+    act(&mut ctrl, ThreadAction::Open("child".into()));
+    let mut record = completed_assignment("child");
+    if let AgentEvent::Resumed(history) = &mut record {
+        history.working = true;
+        history.turns[0].state = super::TurnState::Working;
+    }
+    ctrl.handle_event(record);
+    ctrl.handle_event(AgentEvent::Text {
+        thread: "child".into(),
+        turn: 1,
+        text: " on ice".into(),
+    });
+    let turn = &ctrl.state().turns()[0];
+    assert_eq!(turn.answer, "café…");
+    assert_eq!(turn.next_answer_offset(), Some(5));
+    assert_eq!(turn.cut_answer, Some(15));
+    ctrl.handle_event(
+        super::wire::parse_agent_event(&serde_json::json!({
+            "reply":"text","thread":"child","turn":1,"text":"answer","offset":5,"bytes":15,"slice":" #1 on ice"
+        }))
+        .unwrap(),
+    );
+    let turn = &ctrl.state().turns()[0];
+    assert_eq!(turn.answer, "café #1 on ice");
+    assert!(turn.cut_answer.is_none());
 }
 
 #[test]
@@ -8837,6 +8934,25 @@ fn review_evidence_keeps_the_final_task_outcome_when_the_report_and_the_parent_u
             ctrl.handle_event(report);
         }
         assert_eq!(outcome(&ctrl), TaskState::Done);
+        let returned = ctrl.handle_event(AgentEvent::Message {
+            thread: "parent".into(),
+            turn: 3,
+            text: "Review results".into(),
+            context: None,
+            origin: Some(crowbar_protocol::lever::TurnOrigin::TaskResult),
+            images: Vec::new(),
+            documents: Vec::new(),
+        });
+        assert!(has_command(
+            &returned,
+            |cmd| matches!(cmd,AgentCommand::ReviewEvidence {thread} if thread=="child")
+        ));
+        let mut result = finding("child", "retry");
+        if let AgentEvent::ReviewEvidence { evidence: Some(e), .. } = &mut result {
+            e.return_turn = Some(3);
+        }
+        ctrl.handle_event(result);
+        assert_eq!(ctrl.render_snapshot().review_evidence.unwrap().return_turn, Some(3));
     }
 }
 
@@ -8846,7 +8962,7 @@ fn review_evidence_quotes_only_the_assigned_answer_in_an_editable_recheck() {
     ctrl.handle_intent(AgentIntent::DrawerOpened);
     act(&mut ctrl, ThreadAction::Open("child".into()));
     let work = "Checking files.";
-    let answer = "**The retry count resets.** Persist the count.";
+    let answer = "1. **The retry count resets.** Persist the count.";
     ctrl.handle_event(super::wire::parse_agent_event(&serde_json::json!({
         "reply":"resumed","thread":"child","parent":{"thread":"parent","turn":2,"task":"retry","group":"retry-group"},
         "turns":[{"turn":1,"message":"Check retry","state":"done","answer":format!("{work}{answer}"),
@@ -8860,7 +8976,7 @@ fn review_evidence_quotes_only_the_assigned_answer_in_an_editable_recheck() {
         ctrl.current_draft(),
         "In turn 1 you wrote “The retry count resets.” Recheck this against the current files. What changed and what still holds?"
     );
-    assert!(ctrl.render_snapshot().prepared_recheck());
+    assert!(ctrl.render_snapshot().unedited_recheck);
     assert_eq!(ctrl.state().turns()[0].answer, format!("{work}{answer}"));
 }
 
@@ -8910,6 +9026,9 @@ fn review_evidence_reads_a_cut_answer_in_order_and_ignores_stale_and_duplicate_s
     ctrl.handle_intent(AgentIntent::DrawerOpened);
     act(&mut ctrl, ThreadAction::Open("child".into()));
     ctrl.handle_event(completed_assignment("child"));
+    ctrl.handle_event(finding("child", "retry"));
+    act(&mut ctrl, ThreadAction::DraftRecheck("child".into()));
+    let prepared = ctrl.current_draft().to_owned();
     let read = || ThreadAction::ReadAnswer {
         thread: "child".into(),
         turn: 1,
@@ -8935,6 +9054,10 @@ fn review_evidence_reads_a_cut_answer_in_order_and_ignores_stale_and_duplicate_s
     ctrl.handle_event(slice("child", 1, 7, "!"));
     assert_eq!(ctrl.state().turns()[0].answer, "café 1!");
     assert!(ctrl.state().turns()[0].cut_answer.is_none());
+    assert_eq!(ctrl.current_draft(), prepared);
+    assert!(ctrl.render_snapshot().unedited_recheck);
+    act(&mut ctrl, ThreadAction::ClearRecheck("child".into()));
+    assert!(ctrl.current_draft().is_empty());
     assert!(!has_command(&act(&mut ctrl, read()), |cmd| matches!(
         cmd,
         AgentCommand::ReadAnswer { .. }

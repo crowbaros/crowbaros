@@ -556,8 +556,11 @@ mod tests {
                 "review-finding" | "review-stale" | "review-proof" | "review-recheck" | "review-unknown" => {
                     let display = controller.render_snapshot();
                     assert_eq!(display.review_evidence.as_deref().unwrap().task, "restart");
-                    assert_eq!(display.review_details, name == "review-proof");
-                    assert_eq!(display.prepared_recheck(), name == "review-recheck");
+                    assert_eq!(
+                        display.review_details,
+                        matches!(name, "review-proof" | "review-recheck")
+                    );
+                    assert_eq!(display.unedited_recheck, name == "review-recheck");
                     if name == "review-recheck" {
                         assert_eq!(display.state.thread(), Some("restart"));
                         assert!(display.draft.contains("A restart resets the retry count."));

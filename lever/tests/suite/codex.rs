@@ -1066,6 +1066,75 @@ fn review_evidence_compares_the_assigned_turn_and_a_focused_follow_up_without_co
 }
 
 #[test]
+fn review_evidence_identifies_its_own_result_among_groups_on_one_parent_turn() {
+    let dir = TempDir::new();
+    let project = dir.0.join("project");
+    std::fs::create_dir(&project).unwrap();
+    let (lever, mut peer, parent) = review_parent_in(&dir.0, Vec::new(), &project);
+    let mut surface = handshake(&lever.surface);
+    let mut reports = Vec::new();
+    for (key, returned) in [("before", 2), ("after", 3)] {
+        let receipt = call(&mut peer, review(&parent, key, "Check the worker"));
+        assert_eq!(review_ended(&mut peer, &receipt)["state"], "done");
+        assert_eq!(
+            turn_events(&mut peer, &parent, returned).last().unwrap()["event"],
+            "done"
+        );
+        reports.push(json!({"op":"review-evidence","thread":receipt["child"]}));
+        if returned == 2 {
+            std::fs::write(project.join("worker"), "patched").unwrap();
+        }
+    }
+    let first = call(&mut surface, reports[0].clone());
+    let second = call(&mut surface, reports[1].clone());
+    assert_eq!(first["evidence"]["assigned"]["source"]["folder_changed"], true);
+    assert_eq!(second["evidence"]["assigned"]["source"]["folder_changed"], false);
+    assert_eq!(first["evidence"]["return_turn"], 2);
+    assert_eq!(second["evidence"]["return_turn"], 3);
+}
+
+#[test]
+fn review_evidence_recheck_refuses_to_steer_an_intervening_turn() {
+    let dir = TempDir::new();
+    let (lever, mut peer, parent) = review_parent(&dir.0);
+    let mut surface = handshake(&lever.surface);
+    let first = call(&mut peer, review(&parent, "first", "Check this change"));
+    let child = first["child"].as_str().unwrap();
+    assert_eq!(review_ended(&mut peer, &first)["state"], "done");
+    turn_events(&mut peer, &parent, 2);
+    let recheck = json!({"op":"recheck","thread":child,"task":first["task"],"text":"Check this again"});
+    let follow = call(&mut peer, json!({"op":"send","thread":child,"text":"wait"}));
+    assert_eq!(follow["turn"], 2, "{follow}");
+    read_until(&mut peer, |v| v["event"] == "text" && v["text"] == "waiting");
+    let refused = call(&mut surface, recheck.clone());
+    assert_eq!(refused["code"], "working", "{refused}");
+    assert!(!dir.0.join("review-steer").exists());
+    assert_eq!(call(&mut peer, json!({"op":"stop","thread":child}))["reply"], "ok");
+    read_until(&mut peer, |v| v["event"] == "stopped");
+    assert_eq!(call(&mut peer, recheck.clone())["code"], "unsupported");
+    for (key, value) in [
+        ("text", json!("  ")),
+        ("task", json!("")),
+        ("shares", json!([])),
+        ("model", json!("example")),
+    ] {
+        let mut invalid = recheck.clone();
+        invalid[key] = value;
+        assert_eq!(call(&mut surface, invalid)["code"], "invalid-request");
+    }
+    let mut wrong = recheck.clone();
+    wrong["task"] = json!("other");
+    assert_eq!(call(&mut surface, wrong)["code"], "refused");
+    let sent = call(&mut surface, recheck);
+    assert_eq!(sent["reply"], "sent", "{sent}");
+    assert_eq!(sent["turn"], 3);
+    assert_eq!(turn_events(&mut surface, child, 3).last().unwrap()["event"], "done");
+    let report = call(&mut surface, json!({"op":"review-evidence","thread":child}));
+    assert_eq!(report["evidence"]["latest"]["turn"], 3);
+    assert!(report["evidence"]["latest"]["source"].is_object());
+}
+
+#[test]
 fn review_commit_failure_creates_neither_a_group_nor_a_child_and_launches_nothing() {
     let dir = TempDir::new();
     let (lever, mut peer, parent) = review_parent(&dir.0);

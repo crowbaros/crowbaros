@@ -258,7 +258,9 @@ impl AgentSurface {
     }
 
     fn append_request_meta_and_body<E: ParentElement>(&self, mut container: E, req: &agent::Request, p: Palette) -> E {
-        if req.title == crowbar_protocol::lever::TOOL_DELEGATE {
+        use crowbar_protocol::lever::{TOOL_DELEGATE, names_tool};
+        let title = req.title.trim().to_ascii_lowercase();
+        if title == TOOL_DELEGATE || names_tool(&title, TOOL_DELEGATE) {
             container = container.child(
                 div()
                     .id(SharedString::from(format!("delegation-effect-{}", req.id)))
