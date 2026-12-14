@@ -454,6 +454,17 @@ impl HarnessSlots {
 }
 
 impl Service {
+    fn remove_harness_slot(&mut self, key: &HarnessKey) -> Option<ManagedHarness> {
+        let mut slot = self.harnesses.slots.remove(key)?;
+        if let Some(thread) = key.thread_id()
+            && let Some(suggestion) = &mut slot.suggestion
+            && let Some(withdrawal) = suggestion.cancel(thread)
+        {
+            self.defer_broadcast(withdrawal);
+        }
+        Some(slot)
+    }
+
     pub(super) fn cancel_suggestions(&mut self, thread: Option<&str>) -> Vec<super::wire::Broadcast> {
         self.harnesses
             .slots
@@ -947,7 +958,7 @@ impl Service {
         self.forget_hold(key);
         let keep = self.active_harness_pids(Some(key));
         let mut stopped_instance = None;
-        if let Some(slot) = self.harnesses.slots.remove(key) {
+        if let Some(slot) = self.remove_harness_slot(key) {
             let pid = slot.harness.pid();
             let inst_id = slot.instance_id;
             let departing = slot.harness.stop();
@@ -1093,7 +1104,7 @@ impl Service {
         self.kill_departures_of(key, log);
         let keep = self.active_harness_pids(Some(key));
         let mut stopped_instance = None;
-        if let Some(slot) = self.harnesses.slots.remove(key) {
+        if let Some(slot) = self.remove_harness_slot(key) {
             let pid = slot.harness.pid();
             let inst_id = slot.instance_id;
             slot.harness.kill_tree(&keep);
@@ -1120,7 +1131,7 @@ impl Service {
         self.kill_departures_of(&key, log);
         let keep = self.active_harness_pids(Some(&key));
         let mut stopped_instance = None;
-        if let Some(slot) = self.harnesses.slots.remove(&key) {
+        if let Some(slot) = self.remove_harness_slot(&key) {
             let pid = slot.harness.pid();
             let inst_id = slot.instance_id;
             slot.harness.kill_tree(&keep);
@@ -1152,7 +1163,7 @@ impl Service {
         let keep = self.active_harness_pids(Some(key));
         let mut stopped_instance = None;
         let mut off_protocol = None;
-        if let Some(slot) = self.harnesses.slots.remove(key) {
+        if let Some(slot) = self.remove_harness_slot(key) {
             let pid = slot.harness.pid();
             let fault = slot.harness.fault();
             let tail = slot.harness.off_protocol();
