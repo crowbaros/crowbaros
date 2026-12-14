@@ -2,7 +2,7 @@
 
 use super::{
     Output,
-    editor::{COLORS, Editor, TOOLS, Tool},
+    editor::{COLORS, Editor, TOOLS, Tool, color_for_key},
 };
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -48,6 +48,19 @@ impl EditMenu {
                 vec![Choice::Export(Output::Copy), Choice::Export(Output::Save)],
                 vec![Choice::Discard, Choice::Export(Output::Both)],
             ],
+        }
+    }
+
+    pub(super) fn shortcut(self, key: &str) -> Option<Choice> {
+        match self {
+            Self::Tools if key == "0" => Some(Choice::Fit),
+            Self::Tools => Tool::for_key(key).map(Choice::Tool),
+            Self::Style => match key {
+                "+" | "=" => Some(Choice::Size(true)),
+                "-" => Some(Choice::Size(false)),
+                _ => color_for_key(key).map(Choice::Color),
+            },
+            Self::Finish => None,
         }
     }
 

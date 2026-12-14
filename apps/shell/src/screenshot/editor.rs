@@ -48,7 +48,16 @@ pub(super) const TOOLS: [Tool; 14] = [
     Tool::Sample,
 ];
 
+pub(super) fn color_for_key(key: &str) -> Option<u32> {
+    let n = key.parse::<usize>().ok()?;
+    COLORS.get(n.checked_sub(1)?).copied()
+}
+
 impl Tool {
+    pub(super) fn for_key(key: &str) -> Option<Self> {
+        TOOLS.into_iter().find(|tool| key == tool.details().1)
+    }
+
     pub(super) fn details(self) -> (&'static str, &'static str) {
         match self {
             Self::Select => ("Select", "v"),

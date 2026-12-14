@@ -6,7 +6,7 @@ use tiny_skia::Point as Pt;
 use super::{
     Output, Overlay, SHORTCUT_HEIGHT, Screen, Sheet, coords,
     document::{Mark, Shape},
-    editor::{COLORS, Label, TOOLS, Tool, times},
+    editor::{Label, Tool, color_for_key, times},
     lettering,
     menu::{Choice, EditMenu, navigate},
     picker::Mode,
@@ -204,6 +204,12 @@ impl Overlay {
             }
             return;
         }
+        if !event.is_held
+            && let Some(choice) = menu.shortcut(&event.keystroke.key)
+        {
+            self.use_choice(choice, w, cx);
+            return;
+        }
         if let Some(next) = navigate(
             &menu.rows(editor),
             *cursor,
@@ -379,10 +385,10 @@ impl Overlay {
                     "down" => Action::Nudge(Pt::from_xy(0., step), event.is_held),
                     _ if event.is_held => return,
                     _ => {
-                        if let Some(tool) = TOOLS.into_iter().find(|tool| key == tool.details().1) {
+                        if let Some(tool) = Tool::for_key(key) {
                             Action::Choose(tool)
-                        } else if let Ok(n @ 1..=8) = key.parse::<usize>() {
-                            Action::Color(COLORS[n - 1])
+                        } else if let Some(color) = color_for_key(key) {
+                            Action::Color(color)
                         } else {
                             return;
                         }

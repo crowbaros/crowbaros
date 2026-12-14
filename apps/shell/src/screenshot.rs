@@ -272,6 +272,7 @@ impl Overlay {
         clear_active_popover_if(&self.model, ActivePopover::is::<Self>, cx);
         self.model
             .update(cx, |m, _| m.screenshot_editor = Some(w.window_handle()));
+        self.repeat_key = None;
         self.screen = Screen::Edit(Box::new(Editor::new(document)));
         self.replace_preview(image, w, cx);
         log::info!("SHELL screenshot edit=true");
