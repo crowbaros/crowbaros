@@ -224,3 +224,44 @@ fn a_recurring_fraction_fits_beside_its_copy_icon() {
     view.simulate_keystrokes("enter");
     assert_eq!(cx.read_from_clipboard().unwrap().text(), Some(answer));
 }
+
+#[gpui::test]
+fn a_narrow_dock_menu_keeps_the_name_directly_above_the_action_on_later_rows(cx: &mut TestAppContext) {
+    let (model, handle, mut view) = opened(cx);
+    view.simulate_input("App");
+    resize(&mut view, 320., 200.);
+    view.simulate_keystrokes("down");
+    for (w, h) in [(320., 200.), (213., 133.), (320., 400.), (360., 350.)] {
+        resize(&mut view, w, h);
+        let more = control_center(&mut view, Role::Button, "Dock actions for App 01");
+        view.simulate_keystrokes("shift-f10");
+        fits(&mut view, w, h);
+        let report = crowbar_ui::assert_window_tree(&mut view);
+        let back = control_center(&mut view, Role::Button, "Back to search");
+        assert_eq!(more, back);
+        let scale = f64::from(view.update(|w, _| w.scale_factor()));
+        let action = report
+            .find(Role::MenuItem, "Keep App 01 in Dock")
+            .unwrap()
+            .bounds
+            .unwrap();
+        let target = view.debug_bounds("Dock action target").unwrap();
+        let gap = action.y0 / scale - f64::from(f32::from(target.bottom()));
+        assert!((0.0..=24.0).contains(&gap), "Name to action gap {gap} at {w}×{h}");
+        assert!(!report.controls.iter().any(|c| c.role == Role::ListBoxOption));
+        assert!(report.find(Role::Heading, "App 01").is_some());
+        view.simulate_click(back, Default::default());
+        view.run_until_parked();
+        assert!(
+            handle
+                .read_with(cx, |v, _| v.selected == 1
+                    && v.query == "App"
+                    && v.menu.is_none()
+                    && !v.busy)
+                .unwrap()
+        );
+    }
+    view.simulate_keystrokes("shift-f10 enter");
+    assert!(model.read_with(cx, |m, _| m.dock.is_pinned("1.desktop")));
+    assert!(!model.read_with(cx, |m, _| m.dock.is_pinned("0.desktop")));
+}
