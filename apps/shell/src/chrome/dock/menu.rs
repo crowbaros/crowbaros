@@ -405,7 +405,7 @@ impl DockMenu {
             _ => None,
         };
         let secondary_target =
-            (self.target == Target::Overflow || matches!(row.glyph, Some(Glyph::Window { .. }))).then(|| label.clone());
+            (self.target == Target::Overflow || matches!(row.glyph, Some(Glyph::Window { .. }))).then(|| name.clone());
         let glyph = row.glyph.map(|kind| match kind {
             Glyph::Window { minimized: true, .. } => div()
                 .size(px(6.))

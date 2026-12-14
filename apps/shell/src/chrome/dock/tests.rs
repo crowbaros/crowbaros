@@ -258,7 +258,7 @@ fn overflow_scrolls_to_the_focused_window_and_survives_reordering(cx: &mut TestA
     win.simulate_keystrokes("end");
     assert_focused(&mut win, "Document 21 · Workspace 1");
     win.simulate_keystrokes("right");
-    assert_focused(&mut win, "Close Document 21");
+    assert_focused(&mut win, "Close Document 21 · Workspace 1");
     win.simulate_keystrokes("left");
     assert_focused(&mut win, "Document 21 · Workspace 1");
     win.update(|_, cx| {
@@ -417,7 +417,17 @@ fn mixed_workspaces_keep_window_rows_compact_and_name_each_secondary_action(cx: 
     };
     assert_eq!(height("Plans · Workspace 2 · Minimized"), height("New Window"));
     win.simulate_keystrokes("right");
-    assert_focused(&mut win, "Minimize Terminal");
+    assert_focused(&mut win, "Minimize Terminal · Current window");
     win.simulate_keystrokes("down");
     assert_focused(&mut win, "Plans · Workspace 2 · Minimized");
+    win.update(|_, cx| {
+        model.update(cx, |m, _| {
+            m.snapshot.clients[1].minimized = false;
+            m.snapshot.clients[1].title = "Terminal".into();
+        });
+        cx.refresh_windows();
+    });
+    win.run_until_parked();
+    win.simulate_keystrokes("right");
+    assert_focused(&mut win, "Minimize Terminal · Workspace 2");
 }
