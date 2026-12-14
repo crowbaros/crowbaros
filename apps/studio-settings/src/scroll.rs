@@ -32,6 +32,14 @@ pub(crate) fn rows(
     )
 }
 
+fn thumb_height(length: Pixels, visible: Pixels, hidden: Pixels) -> Option<Pixels> {
+    if hidden <= px(0.) || length <= px(24.) {
+        return None;
+    }
+    let thumb = (length * (visible / (visible + hidden))).max(px(24.));
+    (thumb < length).then_some(thumb)
+}
+
 fn track(
     id: &'static str,
     p: Palette,
@@ -47,10 +55,9 @@ fn track(
         move |track, (hit, dragging), window, cx| {
             let (visible, hidden, offset) = metrics();
             let length = track.size.height;
-            if hidden <= px(0.) || length <= px(24.) {
+            let Some(thumb) = thumb_height(length, visible, hidden) else {
                 return;
-            }
-            let thumb = (length * (visible / (visible + hidden))).max(px(24.));
+            };
             let travel = length - thumb;
             let top = track.top() + travel * (offset / hidden).clamp(0., 1.);
             let hover = hit.is_hovered(window) || dragging.read(cx).is_some();
@@ -103,4 +110,16 @@ fn track(
     .top(px(4.))
     .bottom(px(4.))
     .w(px(16.))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_scroll_thumb_always_has_room_to_move() {
+        assert_eq!(thumb_height(px(500.), px(508.), px(f32::EPSILON)), None);
+        assert_eq!(thumb_height(px(500.), px(508.), px(508.)), Some(px(250.)));
+        assert_eq!(thumb_height(px(100.), px(1.), px(20.)), Some(px(24.)));
+    }
 }
