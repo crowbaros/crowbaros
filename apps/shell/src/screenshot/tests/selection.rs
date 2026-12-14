@@ -272,3 +272,44 @@ fn a_mode_change_does_not_move_edit_first_or_cancel(cx: &mut TestAppContext) {
         }
     }
 }
+
+#[gpui::test]
+fn three_complete_shortcuts_fit_under_the_heading_at_high_scale(cx: &mut TestAppContext) {
+    let model = test_model(LauncherClient::default(), cx);
+    let mut win = show(&model, cx);
+    resize(&mut win, 213., 133.);
+    win.simulate_keystrokes("shift-/");
+    win.run_until_parked();
+    let close = inside(&mut win, "Hide shortcuts");
+    let first = win.debug_bounds("Drag").unwrap();
+    let third = win.debug_bounds("M").unwrap();
+    let list = win.debug_bounds("Shortcut rows").unwrap();
+    assert!(first.top() >= close.bottom());
+    assert_eq!(third.bottom(), list.bottom());
+    assert_eq!(first.size.height, third.size.height);
+    win.simulate_keystrokes("down");
+    win.run_until_parked();
+    assert_eq!(win.debug_bounds("Space").unwrap().top(), first.top());
+    assert_eq!(win.debug_bounds("Click").unwrap().bottom(), list.bottom());
+    win.simulate_keystrokes("end");
+    win.run_until_parked();
+    assert_eq!(win.debug_bounds("Esc").unwrap().bottom(), list.bottom());
+}
+
+#[gpui::test]
+fn edit_first_reports_its_state_separately_from_the_capture_action(cx: &mut TestAppContext) {
+    use crowbar_ui::assert_window_tree;
+    use gpui::{Role, Toggled};
+    let model = test_model(LauncherClient::default(), cx);
+    let mut win = show(&model, cx);
+    resize(&mut win, 213., 133.);
+    win.simulate_keystrokes("d");
+    for state in [Toggled::False, Toggled::True] {
+        let tree = assert_window_tree(&mut win);
+        let edit = tree.find(Role::CheckBox, "Edit before saving").unwrap();
+        assert_eq!(edit.toggled, Some(state));
+        assert!(tree.find(Role::Button, "Capture").is_some());
+        click(&mut win, "Edit before saving");
+    }
+    picking(&mut win, Mode::Display, false);
+}

@@ -125,6 +125,7 @@ fn shortcuts(edit: bool, scroll: &ScrollHandle, narrow: bool, p: Palette) -> Sta
     };
     div()
         .id("shortcut-list")
+        .debug_selector(|| "Shortcut rows".to_owned())
         .w_full()
         .min_h_0()
         .overflow_y_scroll()
