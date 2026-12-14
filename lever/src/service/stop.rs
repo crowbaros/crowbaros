@@ -194,7 +194,7 @@ impl Service {
                 ..
             } => {
                 updates.extend(
-                    self.turns
+                    self.recorded()
                         .active_task_parents(thread.as_deref(), *returns_from)
                         .into_iter()
                         .map(|parent| thread_updated(parent, ThreadChange::default())),

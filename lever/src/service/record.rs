@@ -21,7 +21,7 @@ use crowbar_protocol::lever::{
     Event as WireEvent, NoteWire, ParentActivity, QueuedState, RequestState, ReviewReceipt, SubagentState, TaskChild,
     TaskHistory, TaskSummary, TurnOrigin, TurnState,
 };
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::time::{Duration, Instant};
 
 /// A thread's record as it is to be read: what the store holds, with the
@@ -49,6 +49,10 @@ fn task_event(thread: String, task: TaskSummary) -> Broadcast {
 impl<'a> Recorded<'a> {
     pub(super) fn attached_children(&self, thread: &str, turn: Option<u64>) -> Result<Vec<String>, String> {
         self.store.attached_children(thread, turn)
+    }
+
+    pub(super) fn active_task_parents(&self, thread: Option<&str>, turn: Option<u64>) -> HashSet<&str> {
+        self.turns.active_task_parents(thread, turn)
     }
 
     pub(super) fn known_children(&self, thread: &str, turn: Option<u64>) -> Vec<String> {
