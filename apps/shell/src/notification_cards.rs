@@ -14,60 +14,11 @@ use crate::{
 };
 use crowbar_protocol::notifications::{CloseReason, MAX_APP_NAME, ToShell, clean_text};
 
-/// The cards' width, and the gaps around and between them.
-pub(crate) const WIDTH: f32 = 320.;
-const EDGE: f32 = 12.;
-const GAP: f32 = 8.;
+mod layout;
 
-/// A card's padding and border, and each line's height.
-const PAD_X: f32 = 14.;
-const PAD_Y: f32 = 12.;
-const BORDER: f32 = 1.;
-const APP_LINE: f32 = 15.;
-const SUMMARY_LINE: f32 = 18.;
-const BODY_LINE: f32 = 17.;
-const ROW_GAP: f32 = 4.;
-/// The most lines of a summary and of a body a card shows.
-const SUMMARY_LINES: usize = 2;
-const BODY_LINES: usize = 4;
-/// About how many characters fit on a line of the summary and of the body.
-/// A line that does not fit ends in an ellipsis.
-const SUMMARY_CHARS: usize = 40;
-const BODY_CHARS: usize = 46;
-
-/// How many lines `text` takes at about `per_line` characters a line, at
-/// most `max`: none for no text.
-pub(crate) fn lines(text: &str, per_line: usize, max: usize) -> usize {
-    if text.is_empty() {
-        return 0;
-    }
-    let wrapped: usize = text
-        .split('\n')
-        .map(|line| line.chars().count().div_ceil(per_line).max(1))
-        .sum();
-    wrapped.min(max)
-}
-
-/// The lines of a card's summary and body.
-fn card_lines(card: &Card) -> (usize, usize) {
-    (
-        lines(&card.summary, SUMMARY_CHARS, SUMMARY_LINES),
-        lines(&card.body, BODY_CHARS, BODY_LINES),
-    )
-}
-
-/// A card's height.
-pub(crate) fn card_height(card: &Card) -> f32 {
-    let (summary, body) = card_lines(card);
-    let mut height = 2. * (PAD_Y + BORDER) + APP_LINE;
-    if summary > 0 {
-        height += ROW_GAP + summary as f32 * SUMMARY_LINE;
-    }
-    if body > 0 {
-        height += ROW_GAP + body as f32 * BODY_LINE;
-    }
-    height
-}
+use crate::theme::Palette;
+use crowbar_ui::compact::signal;
+use layout::{APP_LINE, BODY_LINE, BODY_SIZE, EDGE, Layout, Lines, PAD_X, SUMMARY_LINE, SUMMARY_SIZE, WIDTH};
 
 /// How wide the drawer is and how wide its display, while the drawer is up.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -76,96 +27,160 @@ pub(crate) struct Beside {
     pub(crate) display: f32,
 }
 
-/// Where cards sit, or `None` with none: under the bar, and left of the
-/// drawer while it is up. A drawer dragged so wide that a card would not
-/// fit beside it has the cards over it, at the display's edge, so a card is
-/// never off the display.
-pub(crate) fn place(cards: &[Card], agent: Option<Beside>) -> Option<Place> {
-    if cards.is_empty() {
-        return None;
-    }
-    let height = cards.iter().map(card_height).sum::<f32>() + GAP * (cards.len() - 1) as f32;
-    let beside = agent
-        .filter(|at| at.display - at.drawer >= WIDTH + 2. * EDGE)
-        .map_or(0., |at| at.drawer);
-    Some(Place {
-        height,
-        right: EDGE + beside,
-    })
-}
-
 pub(crate) struct CardsView {
     model: Entity<Model>,
+    layout: Layout,
+}
+
+fn source(card: &Card, inline: bool, p: Palette) -> Div {
+    let name = if card.app.trim().is_empty() {
+        "Notification"
+    } else {
+        card.app.as_str()
+    };
+    let message = if !inline {
+        None
+    } else if card.summary.is_empty() {
+        card.body.lines().next()
+    } else {
+        Some(card.summary.as_str())
+    };
+    let label = div()
+        .debug_selector(|| format!("notification-source-{}", card.id))
+        .min_w_0()
+        .truncate()
+        .text_size(px(12.))
+        .font_weight(FontWeight::SEMIBOLD)
+        .text_color(rgb(signal(p.ui)))
+        .child(name.to_owned());
+    let source = if let Some(message) = message {
+        div()
+            .flex_1()
+            .min_w_0()
+            .flex()
+            .items_center()
+            .gap(px(6.))
+            .child(label.flex_none().max_w(relative(0.4)))
+            .child(
+                div()
+                    .debug_selector(|| format!("notification-text-{}", card.id))
+                    .flex_1()
+                    .min_w_0()
+                    .truncate()
+                    .text_size(px(12.))
+                    .text_color(rgb(p.text))
+                    .child(message.to_owned()),
+            )
+    } else {
+        label.flex_1()
+    };
+    div()
+        .h(px(APP_LINE))
+        .flex_none()
+        .flex()
+        .items_center()
+        .gap(px(8.))
+        .line_height(px(APP_LINE))
+        .child(source)
+        .when(card.timeout.is_none(), |d| {
+            d.child(
+                div()
+                    .flex_none()
+                    .text_size(px(11.5))
+                    .text_color(rgb(p.muted))
+                    .child("Click to dismiss"),
+            )
+        })
+}
+
+fn body_text(body: &str, lines: usize) -> String {
+    if lines == 1
+        && let Some((first, rest)) = body.split_once('\n')
+    {
+        if !rest.trim().is_empty() {
+            return format!("{}…", first.trim_end());
+        }
+        return first.to_owned();
+    }
+    body.to_owned()
+}
+
+impl CardsView {
+    fn card(&self, card: &Card, lines: Lines, p: Palette, hovered: bool) -> Stateful<Div> {
+        let (id, seq) = (card.id, card.seq);
+        let model = self.model.clone();
+        let spacing = self.layout.spacing;
+        div()
+            .id(("notification", seq))
+            .w_full()
+            .h(px(lines.height(spacing)))
+            .flex_none()
+            .overflow_hidden()
+            .px(px(PAD_X))
+            .py(px(spacing.pad))
+            .rounded(px(10.))
+            .bg(rgb(p.canvas))
+            .border_1()
+            .border_color(rgb(p.line))
+            .flex()
+            .flex_col()
+            .gap(px(spacing.row_gap))
+            .cursor_pointer()
+            .when(hovered, |d| d.hover(move |s| s.bg(rgb(p.surface))))
+            .on_click(move |event, _, cx| {
+                if !event.is_keyboard() && event.click_count() == 1 {
+                    let model = model.clone();
+                    cx.defer(move |cx| dismiss(&model, id, seq, cx));
+                }
+            })
+            .child(source(card, self.layout.inline, p))
+            .when(lines.summary > 0, |d| {
+                d.child(
+                    div()
+                        .h(px(lines.summary as f32 * SUMMARY_LINE))
+                        .flex_none()
+                        .text_size(px(SUMMARY_SIZE))
+                        .line_height(px(SUMMARY_LINE))
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .text_color(rgb(p.text))
+                        .when(lines.more_summary, Styled::text_ellipsis)
+                        .line_clamp(lines.summary)
+                        .child(card.summary.clone()),
+                )
+            })
+            .when(lines.body > 0, |d| {
+                d.child(
+                    div()
+                        .h(px(lines.body as f32 * BODY_LINE))
+                        .flex_none()
+                        .text_size(px(BODY_SIZE))
+                        .line_height(px(BODY_LINE))
+                        .text_color(rgb(p.muted))
+                        .when(lines.more_body, Styled::text_ellipsis)
+                        .line_clamp(lines.body)
+                        .child(body_text(&card.body, lines.body)),
+                )
+            })
+    }
 }
 
 impl Render for CardsView {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let m = self.model.read(cx);
         let p = m.palette();
-        let cards = m.notifications.shown().to_vec();
         div()
             .size_full()
             .flex()
             .flex_col()
-            .gap(px(GAP))
-            .font_family("Manrope")
-            .children(cards.into_iter().map(|card| {
-                let (summary_lines, body_lines) = card_lines(&card);
-                let id = card.id;
-                let model = self.model.clone();
-                div()
-                    .id(("notification", id as usize))
-                    .w_full()
-                    .h(px(card_height(&card)))
-                    .flex_none()
-                    .overflow_hidden()
-                    .px(px(PAD_X))
-                    .py(px(PAD_Y))
-                    .rounded(px(10.))
-                    .bg(rgb(p.canvas))
-                    .border_1()
-                    .border_color(rgb(p.line))
-                    .flex()
-                    .flex_col()
-                    .gap(px(ROW_GAP))
-                    .on_click(move |_, _, cx| {
-                        let model = model.clone();
-                        cx.defer(move |cx| dismiss(&model, id, cx));
-                    })
-                    .child(
-                        div()
-                            .h(px(APP_LINE))
-                            .font_family("IBM Plex Mono")
-                            .text_size(px(11.))
-                            .line_height(px(APP_LINE))
-                            .text_color(rgb(p.muted))
-                            .truncate()
-                            .child(card.app),
-                    )
-                    .when(summary_lines > 0, |d| {
-                        d.child(
-                            div()
-                                .h(px(summary_lines as f32 * SUMMARY_LINE))
-                                .text_size(px(13.))
-                                .line_height(px(SUMMARY_LINE))
-                                .font_weight(FontWeight::SEMIBOLD)
-                                .text_color(rgb(p.text))
-                                .line_clamp(summary_lines)
-                                .child(card.summary),
-                        )
-                    })
-                    .when(body_lines > 0, |d| {
-                        d.child(
-                            div()
-                                .h(px(body_lines as f32 * BODY_LINE))
-                                .text_size(px(12.))
-                                .line_height(px(BODY_LINE))
-                                .text_color(rgb(p.muted))
-                                .line_clamp(body_lines)
-                                .child(card.body),
-                        )
-                    })
-            }))
+            .gap(px(self.layout.spacing.gap))
+            .font_family(crowbar_ui::FONT_UI)
+            .children(
+                m.notifications
+                    .shown()
+                    .iter()
+                    .zip(&self.layout.rows)
+                    .map(|(card, &lines)| self.card(card, lines, p, window.is_window_hovered())),
+            )
     }
 }
 
@@ -244,7 +259,7 @@ pub(crate) fn receive(model: &Entity<Model>, number: u64, message: ToShell, cx: 
                 cx.spawn(async move |cx| {
                     cx.background_executor().timer(timeout).await;
                     cx.update(|cx| {
-                        if expire.update(cx, |m, _| m.notifications.expire(id, seq)) {
+                        if expire.update(cx, |m, _| m.notifications.remove_showing(id, seq)) {
                             hidden(&expire, id, Hide::Expired, cx);
                             sync(&expire, cx);
                         }
@@ -272,8 +287,8 @@ fn word_for_lever(app: &str) -> Option<crate::agent::types::AgentCommand> {
 }
 
 /// The person clicked a card.
-pub(crate) fn dismiss(model: &Entity<Model>, id: u32, cx: &mut App) {
-    if model.update(cx, |m, _| m.notifications.close(id)) {
+fn dismiss(model: &Entity<Model>, id: u32, seq: u64, cx: &mut App) {
+    if model.update(cx, |m, _| m.notifications.remove_showing(id, seq)) {
         hidden(model, id, Hide::Dismissed, cx);
         sync(model, cx);
     }
@@ -334,14 +349,33 @@ fn cards_window(model: &Model) -> Option<WindowHandle<CardsView>> {
     model.notify_window.and_then(|(window, _)| window.downcast())
 }
 
+fn display_size(window: Option<WindowHandle<CardsView>>, cx: &mut App) -> Size<Pixels> {
+    let display = window.and_then(|handle| handle.update(cx, |_, w, cx| w.display(cx)).ok().flatten());
+    display
+        .or_else(|| cx.displays().into_iter().next())
+        .map_or(size(px(WIDTH + 2. * EDGE), px(480.)), |display| display.bounds().size)
+}
+
 fn sync_with(model: &Entity<Model>, redraw: bool, cx: &mut App) {
     let agent = agent_width(model, cx);
-    let want = place(model.read(cx).notifications.shown(), agent);
+    let window = cards_window(model.read(cx));
+    let display = display_size(window, cx);
     let have = model.read(cx).notify_window.map(|(_, place)| place);
-    if want == have {
-        if redraw && let Some(w) = cards_window(model.read(cx)) {
-            let _ = w.update(cx, |_, _, cx| cx.notify());
-        }
+    if !redraw
+        && have.is_some_and(|place| (place.right - layout::right(agent)).abs() < 0.5)
+        && window.is_some_and(|w| w.read(cx).is_ok_and(|v| v.layout.display == display))
+    {
+        return;
+    }
+    let layout = Layout::fit(model.read(cx).notifications.shown(), display, cx);
+    let want = layout.place(agent);
+    if want == have
+        && let Some(w) = window
+    {
+        let _ = w.update(cx, |v, _, cx| {
+            v.layout = layout;
+            cx.notify();
+        });
         return;
     }
     if let Some((w, _)) = model.update(cx, |m, _| m.notify_window.take()) {
@@ -357,14 +391,19 @@ fn sync_with(model: &Entity<Model>, redraw: bool, cx: &mut App) {
                 "notifications",
                 Layer::Overlay,
                 Anchor::TOP | Anchor::RIGHT,
-                WIDTH,
+                place.width,
                 place.height,
                 Some(-1.),
                 KeyboardInteractivity::None,
             ),
             (px(BAR_HEIGHT + EDGE), px(place.right), px(0.), px(0.)),
         ),
-        move |_, cx| cx.new(|_| CardsView { model: view_model }),
+        move |_, cx| {
+            cx.new(|_| CardsView {
+                model: view_model,
+                layout,
+            })
+        },
     ) {
         Ok(w) => model.update(cx, |m, _| m.notify_window = Some((w.into(), place))),
         Err(e) => log::error!("Opening the notifications layer: {e}"),
@@ -372,69 +411,4 @@ fn sync_with(model: &Entity<Model>, redraw: bool, cx: &mut App) {
 }
 
 #[cfg(test)]
-mod tests {
-    // Not `super::*`: GPUI's prelude brings its own `test` attribute.
-    use super::{Beside, Card, EDGE, GAP, WIDTH, card_height, lines, place, word_for_lever};
-    use crate::agent::types::AgentCommand;
-    use crowbar_protocol::notifications::Urgency;
-
-    fn card(summary: &str, body: &str) -> Card {
-        Card {
-            id: 1,
-            app: "app".into(),
-            summary: summary.into(),
-            body: body.into(),
-            urgency: Urgency::Normal,
-            timeout: None,
-            seq: 1,
-        }
-    }
-
-    #[test]
-    fn text_takes_lines_up_to_its_bound() {
-        assert_eq!(lines("", 40, 4), 0);
-        assert_eq!(lines("short", 40, 4), 1);
-        assert_eq!(lines(&"x".repeat(41), 40, 4), 2);
-        assert_eq!(lines("a\nb\n\nc", 40, 4), 4);
-        assert_eq!(lines(&"x".repeat(10_000), 40, 4), 4);
-    }
-
-    #[test]
-    fn a_card_is_as_tall_as_its_text_and_no_taller_than_its_bound() {
-        let only_app = card_height(&card("", ""));
-        let summary = card_height(&card("Build done", ""));
-        let both = card_height(&card("Build done", "All tests passed"));
-        let longest = card_height(&card(&"s".repeat(500), &"b".repeat(5000)));
-        assert!(only_app < summary && summary < both && both < longest);
-        assert_eq!(longest, card_height(&card(&"s".repeat(90), &"b\n".repeat(50))));
-        assert!(longest < 160.);
-    }
-
-    #[test]
-    fn cards_sit_under_the_bar_and_left_of_the_agents_surface() {
-        assert_eq!(place(&[], None), None);
-        let cards = [card("a", ""), card("b", "c")];
-        let alone = place(&cards, None).unwrap();
-        assert_eq!(alone.right, EDGE);
-        assert_eq!(alone.height, card_height(&cards[0]) + card_height(&cards[1]) + GAP);
-        let beside = |drawer: f32| place(&cards, Some(Beside { drawer, display: 1280. })).unwrap().right;
-        assert_eq!(beside(400.), EDGE + 400.);
-        assert_eq!(beside(1280. - WIDTH - 2. * EDGE), EDGE + 1280. - WIDTH - 2. * EDGE);
-        assert_eq!(beside(1280. - WIDTH - 2. * EDGE + 1.), EDGE);
-        assert_eq!(beside(1160.), EDGE);
-    }
-
-    #[test]
-    fn lever_hears_which_app_sent_a_notification_and_nothing_more() {
-        assert_eq!(
-            word_for_lever("  Firefox\u{202e} "),
-            Some(AgentCommand::Notified { app: "Firefox".into() })
-        );
-        let long = "a".repeat(200);
-        match word_for_lever(&long) {
-            Some(AgentCommand::Notified { app }) => assert!(app.chars().count() <= 64, "{app}"),
-            other => panic!("{other:?}"),
-        }
-        assert_eq!(word_for_lever(" \u{7} "), None);
-    }
-}
+mod tests;
