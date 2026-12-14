@@ -293,57 +293,51 @@ impl FilesApp {
             })
             .when(saving.is_none() && enabled && (spec.directory || count > 1), |d| {
                 d.child(compact::keycap("Ctrl+Enter", p))
+            });
+        if let Some(review) = saving.and_then(|form| form.review_bar(pane, window, p, cx)) {
+            return div().flex().flex_col().flex_shrink_0().child(review).child(row);
+        }
+        row.child(
+            button(
+                "picker-cancel",
+                None,
+                "Cancel",
+                p,
+                window,
+                ButtonVariant::Secondary,
+                true,
+            )
+            .map(|b| compact::quiet_action(b, p))
+            .on_click(cx.listener(|this, _, _, cx| {
+                this.picker_output = None;
+                cx.quit();
+            })),
+        )
+        .child(
+            button(
+                "picker-accept",
+                None,
+                spec.accept.clone(),
+                p,
+                window,
+                ButtonVariant::Primary,
+                enabled,
+            )
+            .h(px(32.))
+            .px_3()
+            .rounded(px(7.))
+            .max_w(px(240.))
+            .truncate()
+            .when(!enabled, |b| {
+                b.bg(rgb(p.surface))
+                    .border_color(rgb(p.line))
+                    .text_color(rgb(p.muted))
+                    .opacity(1.)
             })
-            .child(
-                button(
-                    "picker-cancel",
-                    None,
-                    "Cancel",
-                    p,
-                    window,
-                    ButtonVariant::Secondary,
-                    true,
-                )
-                .map(|b| compact::quiet_action(b, p))
-                .on_click(cx.listener(|this, _, _, cx| {
-                    this.picker_output = None;
-                    cx.quit();
-                })),
-            )
-            .child(
-                button(
-                    "picker-accept",
-                    None,
-                    spec.accept.clone(),
-                    p,
-                    window,
-                    ButtonVariant::Primary,
-                    enabled,
-                )
-                .h(px(32.))
-                .px_3()
-                .rounded(px(7.))
-                .max_w(px(240.))
-                .truncate()
-                .when(!enabled, |b| {
-                    b.bg(rgb(p.surface))
-                        .border_color(rgb(p.line))
-                        .text_color(rgb(p.muted))
-                        .opacity(1.)
-                })
-                .when(enabled, |b| {
-                    b.on_click(cx.listener(|this, _, _, cx| this.accept_picker(cx)))
-                }),
-            );
-        div()
-            .flex()
-            .flex_col()
-            .flex_shrink_0()
-            .when_some(
-                saving.and_then(|form| form.review_bar(pane, window, p, cx)),
-                gpui::ParentElement::child,
-            )
-            .child(row)
+            .when(enabled, |b| {
+                b.on_click(cx.listener(|this, _, _, cx| this.accept_picker(cx)))
+            }),
+        )
     }
 }
 
@@ -419,7 +413,20 @@ mod tests {
             });
         });
         cx.run_until_parked();
-        cx.update(|_, cx| app.update(cx, FilesApp::accept_picker));
+        let tree = crowbar_ui::assert_window_tree(cx);
+        let scale = cx.update(|w, _| w.scale_factor());
+        let save = tree.find(Role::Button, "Save").unwrap();
+        let center = save.center_logical(scale).unwrap();
+        cx.simulate_click(center, gpui::Modifiers::none());
+        cx.run_until_parked();
+        let review = crowbar_ui::assert_window_tree(cx);
+        let replace = review.find(Role::Button, "Replace").unwrap();
+        assert!(review.find(Role::Button, "Go back").is_some());
+        assert!(replace.bounds.unwrap().y1 <= save.bounds.unwrap().y0);
+        for action in ["Save", "Cancel"] {
+            assert!(review.find(Role::Button, action).is_none(), "{action}");
+        }
+        cx.simulate_click(center, gpui::Modifiers::none());
         cx.run_until_parked();
         cx.update(|_, cx| {
             let app = app.read(cx);
