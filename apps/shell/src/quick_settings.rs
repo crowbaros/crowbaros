@@ -2,6 +2,9 @@
 //! Quick Settings popover, transient volume/brightness OSD pill, and media key
 //! handler.
 
+#[cfg(test)]
+mod tests;
+
 use crowbar_actions::power::PowerAct;
 use crowbar_protocol::launcher::power_word;
 use gpui::{layer_shell::Anchor, layer_shell::*, prelude::*, *};
