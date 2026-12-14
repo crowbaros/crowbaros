@@ -295,56 +295,83 @@ pub(super) fn render_models_section(
                         .flex_none()
                         .flex()
                         .items_center()
-                        .gap(px(4.0))
+                        .gap(px(10.))
                         .when(row.added, |d| {
                             let rm_id = format!("model-rm-{mid}");
                             let rm_focus = view.focus_for(&rm_id, cx);
                             let rm_focused = rm_focus.is_focused(window);
-                            d.child(ghost_icon_action(
-                                rm_id,
-                                Icon::Close.draw(16., palette.muted),
-                                format!("Remove added Model {mid}"),
-                                true,
-                                connected,
-                                WidgetCtx::new(&rm_focus, rm_focused, palette),
-                                view.action_cb(cx, move |this, window, cx| {
-                                    if this.state.remove_custom_model(&inst_rm, &mid_rm, this.backend.as_ref()) {
-                                        window.focus(&this.focus_for("models-toggle-add", cx), cx);
-                                    }
-                                    cx.notify();
-                                }),
-                            ))
+                            d.child(
+                                ghost_icon_action(
+                                    rm_id,
+                                    Icon::Close.glyph(16.),
+                                    format!("Remove added Model {mid}"),
+                                    true,
+                                    connected,
+                                    WidgetCtx::new(&rm_focus, rm_focused, palette),
+                                    view.action_cb(cx, move |this, window, cx| {
+                                        if this.state.remove_custom_model(&inst_rm, &mid_rm, this.backend.as_ref()) {
+                                            window.focus(&this.focus_for("models-toggle-add", cx), cx);
+                                        }
+                                        cx.notify();
+                                    }),
+                                )
+                                .size(px(28.))
+                                .px_0()
+                                .mr(px(2.))
+                                .text_color(rgb(if rm_focused {
+                                    palette.danger
+                                } else {
+                                    palette.muted
+                                })),
+                            )
                         })
-                        .child(ghost_icon_action(
-                            up_id,
-                            Icon::Earlier.draw(15., palette.text),
-                            format!("Move Model {mid} up"),
-                            false,
-                            connected && idx > 0,
-                            WidgetCtx::new(&up_focus, up_focused, palette),
-                            view.action_cb(cx, move |this, window, cx| {
-                                if this.state.move_model(&inst_up, &mid_up, -1, this.backend.as_ref()) && idx == 1 {
-                                    window.focus(&this.focus_for(&format!("model-down-{mid_up}"), cx), cx);
-                                }
-                                cx.notify();
-                            }),
-                        ))
-                        .child(ghost_icon_action(
-                            down_id,
-                            Icon::Later.draw(15., palette.text),
-                            format!("Move Model {mid} down"),
-                            false,
-                            connected && idx + 1 < total,
-                            WidgetCtx::new(&down_focus, down_focused, palette),
-                            view.action_cb(cx, move |this, window, cx| {
-                                if this.state.move_model(&inst_down, &mid_down, 1, this.backend.as_ref())
-                                    && idx + 2 == total
-                                {
-                                    window.focus(&this.focus_for(&format!("model-up-{mid_down}"), cx), cx);
-                                }
-                                cx.notify();
-                            }),
-                        ))
+                        .child(
+                            div()
+                                .flex()
+                                .gap(px(2.))
+                                .bg(rgb(palette.canvas).opacity(0.55))
+                                .rounded(px(7.))
+                                .child(
+                                    ghost_icon_action(
+                                        up_id,
+                                        Icon::Earlier.glyph(15.),
+                                        format!("Move Model {mid} up"),
+                                        false,
+                                        connected && idx > 0,
+                                        WidgetCtx::new(&up_focus, up_focused, palette),
+                                        view.action_cb(cx, move |this, window, cx| {
+                                            if this.state.move_model(&inst_up, &mid_up, -1, this.backend.as_ref())
+                                                && idx == 1
+                                            {
+                                                window.focus(&this.focus_for(&format!("model-down-{mid_up}"), cx), cx);
+                                            }
+                                            cx.notify();
+                                        }),
+                                    )
+                                    .size(px(28.))
+                                    .px_0(),
+                                )
+                                .child(
+                                    ghost_icon_action(
+                                        down_id,
+                                        Icon::Later.glyph(15.),
+                                        format!("Move Model {mid} down"),
+                                        false,
+                                        connected && idx + 1 < total,
+                                        WidgetCtx::new(&down_focus, down_focused, palette),
+                                        view.action_cb(cx, move |this, window, cx| {
+                                            if this.state.move_model(&inst_down, &mid_down, 1, this.backend.as_ref())
+                                                && idx + 2 == total
+                                            {
+                                                window.focus(&this.focus_for(&format!("model-up-{mid_down}"), cx), cx);
+                                            }
+                                            cx.notify();
+                                        }),
+                                    )
+                                    .size(px(28.))
+                                    .px_0(),
+                                ),
+                        )
                         .child(switch(
                             vis_id,
                             format!("Show Model {mid_hide}"),

@@ -336,6 +336,28 @@ fn models_can_be_reordered_and_shown_without_changing_the_chosen_harness(cx: &mu
             .unwrap()
             .x0
     );
+    let scale = f64::from(window.update(|w, _| w.scale_factor()));
+    let remove = tree
+        .find(Role::Button, "Remove added Model local/qwen-coder")
+        .unwrap()
+        .bounds
+        .unwrap();
+    let up = tree
+        .find(Role::Button, "Move Model local/qwen-coder up")
+        .unwrap()
+        .bounds
+        .unwrap();
+    let down = tree
+        .find(Role::Button, "Move Model local/qwen-coder down")
+        .unwrap()
+        .bounds
+        .unwrap();
+    assert!(up.x0 - remove.x1 >= 12. * scale && down.x0 - up.x1 <= 4. * scale);
+    assert!(
+        [remove, up, down]
+            .iter()
+            .all(|b| b.width() >= 24. * scale && b.height() >= 24. * scale)
+    );
     click(window, Role::Button, "Move Model openai/gpt-5 up");
     assert_eq!(focus_name(window), "Move Model openai/gpt-5 down");
     click(window, Role::Button, "Move Model openai/gpt-4o-mini down");
