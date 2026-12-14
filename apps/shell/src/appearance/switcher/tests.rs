@@ -40,6 +40,29 @@ fn open_switcher(
 }
 
 #[gpui::test]
+fn quick_themes_replaces_the_dock_until_dismissal(cx: &mut TestAppContext) {
+    let model = test_model(LauncherClient::default(), cx);
+    let (dock, window) = cx.add_window_view(|_, _| crate::chrome::Dock {
+        model: model.clone(),
+        hovered: Some("Applications".into()),
+        width: crate::ui::DOCK_WIDTH,
+        drawn: false,
+        pulse_redraw: None,
+    });
+    window.run_until_parked();
+    window.update(|w, _| assert!(!w.painted_quads().is_empty()));
+    window.update(|_, cx| toggle(model.clone(), cx));
+    window.run_until_parked();
+    window.update(|w, cx| {
+        assert!(w.painted_quads().is_empty());
+        assert!(dock.read(cx).hovered.is_none());
+    });
+    window.update(|_, cx| toggle(model, cx));
+    window.run_until_parked();
+    window.update(|w, _| assert!(!w.painted_quads().is_empty()));
+}
+
+#[gpui::test]
 fn background_shortcut_focuses_the_saved_picture_or_the_pinned_choice(cx: &mut TestAppContext) {
     use crowbar_theme::wallpaper::Origin;
 

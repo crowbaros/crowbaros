@@ -645,6 +645,7 @@ fn show(model: Entity<Model>, wallpapers: bool, cx: &mut App) {
     ) {
         Ok(w) => {
             model.update(cx, |m, _| m.active_popover = Some(ActivePopover::new(w)));
+            cx.refresh_windows();
             log::info!("SHELL theme-switcher open=true");
         }
         Err(e) => log::error!("Opening theme switcher: {e}"),

@@ -250,6 +250,10 @@ impl Render for DockDrag {
 impl Render for Dock {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let m = self.model.read(cx);
+        if m.popover::<crate::appearance::switcher::ThemeSwitcher>().is_some() {
+            self.hovered = None;
+            return div().size_full();
+        }
         let p = m.palette();
         let apps = m.apps.clone();
         let icons = m.icons.clone();
