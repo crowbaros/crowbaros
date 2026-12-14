@@ -278,6 +278,7 @@ pub(crate) struct Redraws {
     /// Outputs whose draw is queued for the end of this turn.
     due: Vec<u64>,
     frames_drawn: u64,
+    icon_serial: u64,
     draw_passes: u64,
     nothing_timers: HashMap<u64, TimerId>,
     nothing_due: HashSet<u64>,
@@ -295,6 +296,11 @@ pub(crate) struct Redraws {
 }
 
 impl Redraws {
+    pub(crate) fn next_icon_serial(&mut self) -> u64 {
+        self.icon_serial = self.icon_serial.wrapping_add(1);
+        self.icon_serial
+    }
+
     /// Queues an output's draw for the end of this turn.
     pub(crate) fn queue(&mut self, output: u64) {
         self.due.push(output);

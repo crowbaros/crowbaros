@@ -431,6 +431,50 @@ fn a_new_window_takes_the_keyboard() {
 }
 
 #[test]
+fn titlebars_follow_the_desktop_without_recolouring_the_launchers_icon() {
+    let compositor = Compositor::start();
+    let mut control = Control::connect(&compositor);
+    let _app = window(&compositor, "com.crowbaros.StudioSettings");
+    let id = ids(&control.ask(r#"{"op":"snapshot"}"#))[0].clone();
+    let light = r##"{"op":"set_theme","focused":"#0055bb","unfocused":"#778899","background":"#fafafa"}"##;
+    let dark = r##"{"op":"set_theme","focused":"#78baff","unfocused":"#445566","background":"#212635"}"##;
+    let icon = |rgba: &str| format!(r#"{{"op":"window_icon","id":"{id}","rgba":"{rgba}"}}"#);
+    let ok = r#"{"reply":"ok"}"#;
+    assert_eq!(control.ask(light), ok);
+    compositor.wait_until_still();
+    let screen = compositor.screen(0);
+    let bar = screen.pixel(120, 18).unwrap();
+    let ink = screen.pixel(144, 33).unwrap();
+    assert!(bar & 255 > 220, "{bar:#x}");
+    assert!(ink & 255 < 70, "{ink:#x}");
+    assert!((25..41).any(|y| (58..74).any(|x| screen.pixel(x, y) == Some(ink))));
+    assert_eq!(screen.pixel(120, 47), Some(bar));
+    assert_eq!(screen.pixel(120, 48), Some(0xffc0_2020));
+    assert_eq!(screen.pixel(47, 47), Some(0xff00_55bb));
+    compositor.pointer(144, 33);
+    let hovered = compositor.screen(0);
+    assert_ne!(hovered.pixel(136, 25), Some(bar));
+    assert_eq!(hovered.pixel(144, 33), Some(ink));
+    compositor.pointer(228, 33);
+    let close = compositor.screen(0);
+    assert_eq!(close.pixel(220, 25), Some(0xffbf_3844));
+    assert_eq!(close.pixel(228, 33), Some(0xffff_ffff));
+    compositor.pointer(144, 33);
+    assert_eq!(control.ask(&icon(&"f34113ff".repeat(256))), ok);
+    assert_eq!(control.ask(dark), ok);
+    compositor.wait_until_still();
+    let screen = compositor.screen(0);
+    assert!(screen.pixel(120, 18).unwrap() & 255 < 90);
+    assert!(screen.pixel(144, 33).unwrap() & 255 > 200);
+    assert_eq!(screen.pixel(64, 30), Some(0xfff3_4113));
+    assert_eq!(control.ask(&icon("")), ok);
+    assert_eq!(control.ask(light), ok);
+    compositor.wait_until_still();
+    let screen = compositor.screen(0);
+    assert!((25..41).any(|y| (58..74).any(|x| screen.pixel(x, y) == Some(ink))));
+}
+
+#[test]
 fn shell_theme_updates_frames_and_background_atomically() {
     let compositor = Compositor::start();
     let mut control = Control::connect(&compositor);
@@ -542,6 +586,7 @@ fn recovery_restores_the_default_frames_before_the_shell_replies() {
     compositor.wait_until_still();
     let screen = compositor.screen(0);
     assert_eq!(screen.pixel(0, 0), Some(crowbar_compositor::BACKGROUND));
+    assert_eq!(screen.pixel(x + 40, y - 29), Some(0xff18_1d22));
     assert_eq!(screen.pixel(x - 1, y), Some(crowbar_compositor::FRAME_UNFOCUSED));
     assert_eq!(screen.pixel(x + 31, y + 32), Some(crowbar_compositor::FRAME_FOCUSED));
     assert_eq!(control.message(), r#"{"event":"reset_appearance"}"#);

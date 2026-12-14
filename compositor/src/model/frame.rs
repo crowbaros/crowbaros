@@ -1,5 +1,6 @@
 use crate::{
     geometry::Rect,
+    image::Image,
     model::{modes::Mode, scene::FRAME_WIDTH},
 };
 use fulcrum_wire::protocol::{
@@ -115,7 +116,71 @@ pub(crate) fn cursor(edges: u32) -> u32 {
     }
 }
 
-pub(crate) fn icon(app_id: &str) -> crate::image::Image {
+#[derive(Clone, Copy)]
+pub(crate) struct Palette {
+    pub(crate) surface: u32,
+    pub(crate) ink: u32,
+    pub(crate) hover: u32,
+}
+
+impl Palette {
+    pub(crate) fn from_canvas(canvas: u32) -> Self {
+        let [_, r, g, b] = canvas.to_be_bytes();
+        let light = 299 * u32::from(r) + 587 * u32::from(g) + 114 * u32::from(b) >= 128_000;
+        let surface = [r, g, b].map(|c| {
+            if light {
+                c.saturating_sub(10).max(196)
+            } else {
+                c.saturating_add(16).min(64)
+            }
+        });
+        let opaque = |[r, g, b]: [u8; 3]| u32::from_be_bytes([255, r, g, b]);
+        Self {
+            surface: opaque(surface),
+            ink: if light { 0xff22_2222 } else { 0xffe5_e5e5 },
+            hover: opaque(surface.map(|c| if light { c - 28 } else { c + 28 })),
+        }
+    }
+
+    pub(crate) fn control(self, part: Part, hovered: bool) -> (u32, u32) {
+        match (part, hovered) {
+            (_, false) => (self.surface, self.ink),
+            (Part::Close, true) => (0xffbf_3844, 0xffff_ffff),
+            (_, true) => (self.hover, self.ink),
+        }
+    }
+}
+
+#[derive(PartialEq, Eq)]
+pub(crate) enum Icon {
+    Symbol(Image),
+    Launcher(Image),
+}
+
+impl Icon {
+    pub(crate) fn image(&self) -> &Image {
+        match self {
+            Self::Symbol(image) | Self::Launcher(image) => image,
+        }
+    }
+
+    pub(crate) fn recolour(&mut self, ink: u32) -> bool {
+        let Self::Symbol(image) = self else {
+            return false;
+        };
+        for pixel in &mut image.pixels {
+            *pixel = premultiply(ink, *pixel >> 24);
+        }
+        true
+    }
+}
+
+fn premultiply(rgb: u32, alpha: u32) -> u32 {
+    let channel = |shift: u32| (((rgb >> shift) & 255) * alpha + 127) / 255;
+    alpha << 24 | channel(16) << 16 | channel(8) << 8 | channel(0)
+}
+
+pub(crate) fn icon(app_id: &str, ink: u32) -> Icon {
     let mask = match app_id {
         "com.crowbaros.StudioSettings" | "com.crowbaros.LeverSettings" => include_bytes!("../../assets/settings.alpha"),
         "com.crowbaros.Files" => include_bytes!("../../assets/files.alpha"),
@@ -129,23 +194,63 @@ pub(crate) fn icon(app_id: &str) -> crate::image::Image {
         "chromium" | "chromium-browser" => include_bytes!("../../assets/browser.alpha"),
         _ => include_bytes!("../../assets/application.alpha"),
     };
-    crate::image::Image {
+    Icon::Symbol(Image {
         width: 16,
         height: 16,
-        pixels: mask.iter().map(|a| u32::from(*a) * 0x0101_0101).collect(),
-    }
+        pixels: mask.iter().map(|a| premultiply(ink, u32::from(*a))).collect(),
+    })
 }
 
-pub(crate) fn decode_icon(text: &str) -> Option<crate::image::Image> {
+pub(crate) fn decode_icon(text: &str) -> Option<Icon> {
     if text.len() != 2048 || !text.bytes().all(|byte| byte.is_ascii_hexdigit()) {
         return None;
     }
-    let mut icon = crate::image::Image::new(16, 16);
+    let mut icon = Image::new(16, 16);
     for (i, pixel) in icon.pixels.iter_mut().enumerate() {
         let rgba = u32::from_str_radix(&text[8 * i..8 * i + 8], 16).ok()?;
-        let a = rgba & 255;
-        let channel = |shift: u32| (((rgba >> shift) & 255) * a + 127) / 255;
-        *pixel = a << 24 | channel(24) << 16 | channel(16) << 8 | channel(8);
+        *pixel = premultiply(rgba >> 8, rgba & 255);
     }
-    Some(icon)
+    Some(Icon::Launcher(icon))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::image::contrast;
+
+    #[test]
+    fn controls_stay_legible_on_neutral_and_coloured_canvases() {
+        for r in (0..=255).step_by(17) {
+            for g in (0..=255).step_by(17) {
+                for b in (0..=255).step_by(17) {
+                    let canvas = u32::from_be_bytes([255, r, g, b]);
+                    let palette = Palette::from_canvas(canvas);
+                    assert!(contrast(palette.surface, palette.ink) >= 7.0, "{canvas:#x}");
+                    for part in [Part::Minimize, Part::Maximize, Part::Tile, Part::Restore, Part::Close] {
+                        let (fill, ink) = palette.control(part, true);
+                        assert_ne!(fill, palette.surface);
+                        assert!(contrast(fill, ink) >= 4.5, "{part:?} on {canvas:#x}");
+                    }
+                }
+            }
+        }
+        let studio = Palette::from_canvas(0xff11_1111);
+        assert_eq!(studio.surface, 0xff21_2121);
+        assert_eq!(studio.ink, 0xffe5_e5e5);
+        assert_eq!(studio.hover, 0xff3d_3d3d);
+    }
+
+    #[test]
+    fn only_built_in_icons_change_ink_even_when_the_launcher_sends_the_same_pixels() {
+        let mut symbol = icon("com.crowbaros.Files", 0xff22_2222);
+        let mut supplied = Icon::Launcher(symbol.image().clone());
+        assert!(symbol != supplied);
+        let original = symbol.image().clone();
+        assert!(symbol.recolour(0xffe5_e5e5));
+        assert!(!supplied.recolour(0xffe5_e5e5));
+        assert_eq!(supplied.image(), &original);
+        assert_ne!(symbol.image(), &original);
+        assert!(symbol.recolour(0xff22_2222));
+        assert_eq!(symbol.image(), &original);
+    }
 }

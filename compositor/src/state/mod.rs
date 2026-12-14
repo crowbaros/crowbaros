@@ -374,6 +374,10 @@ impl State {
         self.serial_counter
     }
 
+    pub(crate) fn next_icon_serial(&mut self) -> u64 {
+        self.redraws.next_icon_serial()
+    }
+
     /// Something that this output shows has changed: schedules a render-late
     /// draw before the next vertical blank on a paced output, or queues it for
     /// the end of this turn when the deadline has passed or no paced blank is

@@ -123,6 +123,41 @@ fn both_kept(compositor: &Compositor) -> Option<(Image, Image)> {
 }
 
 #[test]
+fn a_remapped_titlebar_uses_the_new_ink_even_if_the_gpu_never_saw_it_unmap() {
+    let compositor = Compositor::start();
+    let mut control = common::control::Control::connect(&compositor);
+    let mut app = compositor.app();
+    let window = app
+        .open_toplevel("window", "com.crowbaros.Files", (200, 100), 0xff80_0000)
+        .unwrap();
+    app.roundtrip().unwrap();
+    let Some((cpu, gpu)) = both_kept(&compositor) else {
+        return;
+    };
+    assert!(differences(&cpu, &gpu).is_empty());
+    app.show(window.surface, None).unwrap();
+    app.roundtrip().unwrap();
+    let light = r##"{"op":"set_theme","focused":"#0055bb","unfocused":"#778899","background":"#fafafa"}"##;
+    assert_eq!(control.ask(light), r#"{"reply":"ok"}"#);
+    app.request(
+        window.surface,
+        fulcrum_wire::protocol::wayland::wl_surface::Request::Commit,
+    )
+    .unwrap();
+    app.roundtrip().unwrap();
+    app.redraw(&window, (200, 100), 0xff80_0000).unwrap();
+    app.roundtrip().unwrap();
+    let (cpu, gpu) = both_kept(&compositor).unwrap();
+    let found = differences(&cpu, &gpu);
+    assert!(
+        found.is_empty(),
+        "{} different pixels, first at {:?}",
+        found.len(),
+        found.first()
+    );
+}
+
+#[test]
 fn a_texture_is_uploaded_again_when_its_surface_changes() {
     let compositor = Compositor::start();
     let mut client = compositor.app();

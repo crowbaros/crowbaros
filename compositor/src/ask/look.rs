@@ -253,25 +253,7 @@ pub(crate) fn waiting(count: usize) -> Option<String> {
 mod tests {
     use super::*;
 
-    /// WCAG's contrast ratio of two opaque colours.
-    fn contrast(a: u32, b: u32) -> f64 {
-        let luminance = |argb: u32| {
-            let channel = |shift: u32| {
-                let c = f64::from((argb >> shift) & 0xff) / 255.0;
-                if c <= 0.039_28 {
-                    c / 12.92
-                } else {
-                    ((c + 0.055) / 1.055).powf(2.4)
-                }
-            };
-            0.2126 * channel(16) + 0.7152 * channel(8) + 0.0722 * channel(0)
-        };
-        let (light, dark) = {
-            let (x, y) = (luminance(a), luminance(b));
-            if x > y { (x, y) } else { (y, x) }
-        };
-        (light + 0.05) / (dark + 0.05)
-    }
+    use crate::image::contrast;
 
     #[test]
     fn every_text_meets_4_5_to_1_and_the_title_and_values_7_to_1_on_their_grounds() {

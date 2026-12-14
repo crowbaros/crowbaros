@@ -1247,5 +1247,8 @@ for ideas, and none of it is copied.
 
 The shell control channel also accepts `set_theme` with `focused`, `unfocused`,
 and `background` colors, each an opaque `#rrggbb` string. All three validate
-before repainting. Ordinary apps and the unlock authority cannot use it; the
-locked background and frame geometry stay unchanged.
+before repainting. The background determines the titlebar surface, control
+ink and hover fill. Built-in app symbols use the same ink. An icon from
+`window_icon` keeps its own colors until the shell clears it or the app ID
+changes. Ordinary apps and the unlock authority cannot use `set_theme`.
+The locked background and frame geometry stay unchanged.

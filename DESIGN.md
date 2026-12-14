@@ -126,12 +126,12 @@ components:
     typography: "{typography.supporting}"
     padding: "12px 24px"
   window-titlebar:
-    backgroundColor: "#2B2C30"
-    textColor: "#D6D7DA"
+    backgroundColor: "#181D22"
+    textColor: "#E5E5E5"
     padding: "0 10px"
     height: "30px"
   window-control:
-    textColor: "#D6D7DA"
+    textColor: "#E5E5E5"
     rounded: "0px"
     width: "20px"
     height: "20px"
@@ -234,6 +234,10 @@ Appearance and About reuse these controls in the sidebar; the active destination
 ### Window titlebar and controls
 
 Fulcrum draws the same 30px titlebar over floating, snapped and maximized windows, including the popped-out Agent’s surface. Fullscreen hides the bar. A 16px app icon sits at the left. The right end holds Minimize, Maximize, Tile and Close. Tile becomes Restore when the window is snapped or maximized. The controls are 20px squares, spaced 8px apart, with 10px at each end of the bar. The icons have no button fill until hover. Close hovers red. On exceptionally narrow windows the rightmost controls take priority.
+
+The titlebar follows the desktop canvas, including a live theme trial. Its built-in symbols and controls switch between light and dark ink. Studio Mode uses a neutral surface. The 2px frame carries the theme’s focus color. The titlebar colors in the token list describe the default desktop.
+
+![Studio Settings titlebars in One Light, Ember and Studio Mode, from top to bottom](compositor/docs/assets/titlebars.png)
 
 Drag the bar to move the window or double-click to toggle maximize. The resize cursor follows the edges and corners of a floating window and the divider between snapped windows. A drag on that divider adjusts both tiles. If the visible apps’ size limits conflict, the divider keeps enough space for both titlebars where possible. A tile moved to another workspace joins the split there. The dock restores minimized windows.
 
