@@ -2,7 +2,7 @@
 use crate::state::{InstallFailure, PendingConfirm};
 use crate::view::LeverSettingsView;
 use crate::view::widgets::{WidgetCtx, message, subtle_button};
-use crowbar_ui::{RADIUS_CONTROL, TEXT_BODY, UiPalette};
+use crowbar_ui::{FONT_MONO, RADIUS_CONTROL, TEXT_BODY, TEXT_TECHNICAL, UiPalette};
 use gpui::{Context, Div, FontWeight, Window, div, prelude::*, px, rgb};
 
 pub(super) fn confirmation(
@@ -37,56 +37,68 @@ pub(super) fn confirmation(
             .mx(px(16.))
             .mt(px(8.))
             .px(px(12.))
-            .py(px(8.))
+            .py(px(6.))
             .rounded(px(RADIUS_CONTROL))
             .bg(rgb(palette.canvas))
             .flex()
             .flex_col()
             .gap(px(4.))
             .child(
-                div()
-                    .text_size(px(TEXT_BODY))
-                    .text_color(rgb(palette.text))
-                    .font_weight(FontWeight::SEMIBOLD)
-                    .line_clamp(2)
-                    .child(question),
+                message("install-source", source, palette.text)
+                    .font_family(FONT_MONO)
+                    .text_size(px(TEXT_TECHNICAL))
+                    .line_height(px(16.)),
             )
-            .child(message("install-source", source, palette.text))
             .child(
                 div()
                     .flex()
                     .items_center()
-                    .justify_end()
                     .gap(px(8.))
-                    .pt(px(4.))
-                    .child(subtle_button(
-                        "confirm-cancel",
-                        "Cancel",
-                        false,
-                        false,
-                        true,
-                        WidgetCtx::new(&cancel, cancel.is_focused(window), palette),
-                        view.action_cb(cx, |this, _, cx| {
-                            this.state.cancel_confirm();
-                            cx.notify();
-                        }),
-                    ))
-                    .child(subtle_button(
-                        "confirm-accept",
-                        "Install",
-                        true,
-                        false,
-                        view.state.connected,
-                        WidgetCtx::new(&install, install.is_focused(window), palette),
-                        view.action_cb(cx, |this, w, cx| {
-                            if this.state.execute_confirm(this.backend.as_ref()) {
-                                this.discard_editor(cx);
-                                this.focus_harness(w, cx);
-                                this.spawn_install(cx);
-                            }
-                            cx.notify();
-                        }),
-                    )),
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .text_size(px(TEXT_BODY))
+                            .text_color(rgb(palette.text))
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .line_height(px(16.))
+                            .line_clamp(3)
+                            .child(question),
+                    )
+                    .child(
+                        subtle_button(
+                            "confirm-cancel",
+                            "Cancel",
+                            false,
+                            false,
+                            true,
+                            WidgetCtx::new(&cancel, cancel.is_focused(window), palette),
+                            view.action_cb(cx, |this, _, cx| {
+                                this.state.cancel_confirm();
+                                cx.notify();
+                            }),
+                        )
+                        .px(px(8.)),
+                    )
+                    .child(
+                        subtle_button(
+                            "confirm-accept",
+                            "Install",
+                            true,
+                            false,
+                            view.state.connected,
+                            WidgetCtx::new(&install, install.is_focused(window), palette),
+                            view.action_cb(cx, |this, w, cx| {
+                                if this.state.execute_confirm(this.backend.as_ref()) {
+                                    this.discard_editor(cx);
+                                    this.focus_harness(w, cx);
+                                    this.spawn_install(cx);
+                                }
+                                cx.notify();
+                            }),
+                        )
+                        .px(px(8.)),
+                    ),
             ),
     )
 }

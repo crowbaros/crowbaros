@@ -123,7 +123,7 @@ impl LeverSettingsView {
         let accent_input = make_input("Accent colour", "#49D7E8", 16, true, palette, cx);
         let program_input = make_input("Program path", DEFAULT_OPENCODE_PROGRAM, 512, true, palette, cx);
         let config_dir_input = make_input("Config folder", "Default folder", 512, true, palette, cx);
-        let args_input = make_input("Launch arguments", "e.g. acp", 512, true, palette, cx);
+        let args_input = make_input("Launch arguments", "No arguments", 512, true, palette, cx);
         let new_env_key_input = make_input("Variable name", "VARIABLE_NAME", 128, true, palette, cx);
         let new_env_val_input = make_input("Variable value", "Value", 512, true, palette, cx);
         let new_env_secret_input = make_masked_input("Secret value", 512, palette, cx);
@@ -144,7 +144,7 @@ impl LeverSettingsView {
             palette,
             cx,
         );
-        let wiz_args_input = make_input("Launch arguments", "e.g. acp", 512, true, palette, cx);
+        let wiz_args_input = make_input("Launch arguments", "No arguments", 512, true, palette, cx);
         let wiz_new_env_key_input = make_input("Variable name", "VARIABLE_NAME", 128, true, palette, cx);
         let wiz_new_env_val_input = make_input("Variable value", "Value", 512, true, palette, cx);
         let wiz_new_env_secret_input = make_masked_input("Secret value", 512, palette, cx);

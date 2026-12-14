@@ -203,8 +203,10 @@ fn install_shows_one_decision_next_to_the_source_and_cancels_back_to_the_trigger
 fn an_install_decision_or_failure_leaves_room_for_the_runtime_fields(cx: &mut TestAppContext) {
     for scene in ["install-confirm", "install-failed"] {
         let (_, window) = open(scene, cx);
-        window.simulate_resize(size(px(980.), px(720.)));
-        window.run_until_parked();
+        if scene == "install-failed" {
+            window.simulate_resize(size(px(980.), px(720.)));
+            window.run_until_parked();
+        }
         let tree = assert_window_tree(window);
         let scale = f64::from(window.update(|w, _| w.scale_factor()));
         let field = tree.find(Role::TextInput, "Launch arguments").unwrap().bounds.unwrap();

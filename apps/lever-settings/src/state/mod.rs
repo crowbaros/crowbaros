@@ -865,7 +865,7 @@ pub(crate) fn config_folder_hint(kind: HarnessKind) -> &'static str {
     if kind.can_share_signin_across_folders() {
         "Separate folders can still share a sign-in."
     } else {
-        "Leave blank for this instance's default folder."
+        "Blank uses the default folder."
     }
 }
 
