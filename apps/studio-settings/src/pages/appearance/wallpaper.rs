@@ -109,7 +109,7 @@ impl Controls {
                         "Choose image…"
                     })
                     .aria_description(hint)
-                    .tooltip(move |_, cx| cx.new(|_| super::Hint(hint, p)).into()),
+                    .tooltip(move |_, cx| cx.new(|_| super::Hint(hint.into(), p)).into()),
             )
             .when(state.photo_lock(), |d| {
                 d.child(

@@ -665,8 +665,10 @@ pub(crate) mod tests {
         cx.run_until_parked();
         keypress(cx, "ctrl-f");
         cx.simulate_input("paper");
-        keypress(cx, "enter");
+        cx.run_until_parked();
+        click_control(cx, Role::RadioButton, "Theme: Nullkeel Paper");
         keypress(cx, "right");
+        focused_radio(cx, "Theme: Warm Paper");
         for (width, height) in [(1020., 662.), (980., 720.), (800., 640.)] {
             cx.simulate_resize(size(px(width), px(height)));
             cx.run_until_parked();
@@ -1222,6 +1224,19 @@ pub(crate) mod tests {
         let tree = assert_window_tree(cx);
         assert!(tree.find(Role::Status, "Personal picture · Pinned").is_some());
         assert!(tree.find(Role::Button, "Unpin and follow theme wallpaper").is_some());
+        cx.simulate_resize(size(px(796.), px(534.)));
+        keypress(cx, "ctrl-f");
+        cx.simulate_input("nullkeel light");
+        cx.run_until_parked();
+        click_control(cx, Role::RadioButton, "Theme: Nullkeel Light");
+        let report = assert_window_tree(cx);
+        let active = report.find(Role::Status, "Active theme: Harbor").unwrap();
+        let tree = capture_window_tree(cx).unwrap();
+        let (_, node) = tree.nodes.iter().find(|(id, _)| *id == active.id).unwrap();
+        let detail = node.description().unwrap();
+        assert!(detail.starts_with("Saved: Harbor · "), "{detail}");
+        assert!(detail.ends_with("Personal picture across themes"), "{detail}");
+        keypress(cx, "ctrl-z");
         fs::remove_file(&picture).unwrap();
         click_control(cx, Role::RadioButton, "Wallpaper: harbor-east.png");
         cx.simulate_keystrokes("ctrl-s");

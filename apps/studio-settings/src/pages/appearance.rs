@@ -128,7 +128,7 @@ impl From<appearance::SaveResult> for SavedAppearance {
     }
 }
 
-struct Hint(&'static str, Palette);
+struct Hint(gpui::SharedString, Palette);
 
 impl gpui::Render for Hint {
     fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
@@ -141,7 +141,7 @@ impl gpui::Render for Hint {
             .text_size(px(13.))
             .max_w(px(276.))
             .shadow_md()
-            .child(self.0)
+            .child(self.0.clone())
     }
 }
 
@@ -1087,7 +1087,7 @@ impl AppearancePage {
             .aria_label(spec.title)
             .aria_description(spec.description)
             .when(!self.show_switch_descriptions(window), |d| {
-                d.tooltip(move |_, cx| cx.new(|_| Hint(spec.description, p)).into())
+                d.tooltip(move |_, cx| cx.new(|_| Hint(spec.description.into(), p)).into())
             })
             .aria_disabled(self.state.in_flight())
             .aria_toggled(toggled(spec.value))

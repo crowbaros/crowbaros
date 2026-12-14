@@ -406,7 +406,7 @@ impl AppearancePage {
         let detail = if !ready || state.load_error {
             saved.clone()
         } else if changed {
-            format!("{context} · Saved: {active}")
+            format!("Saved: {active} · {context}")
         } else {
             format!("{context} · Active")
         };
@@ -469,9 +469,11 @@ impl AppearancePage {
                         )
                     })
                     .child(
-                        status("active-design", detail, p.muted)
+                        status("active-design", detail.clone(), p.muted)
                             .text_size(px(13.))
-                            .aria_label(saved),
+                            .aria_label(saved)
+                            .aria_description(detail.clone())
+                            .tooltip(move |_, cx| cx.new(|_| super::Hint(detail.clone().into(), p)).into()),
                     ),
             )
             .when(stack, |d| d.child(self.inspection_controls(p, window, cx).mt_1()))
