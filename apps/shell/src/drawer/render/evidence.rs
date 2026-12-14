@@ -129,11 +129,16 @@ fn work_summary(turn: &agent::Turn) -> String {
     let mut tests = 0;
     let mut captures = 0;
     let mut reads = 0;
+    let mut failed_tests = 0;
     let mut failures = 0;
     for act in &turn.acts {
         if act.state != agent::types::ActState::Done {
             if act.state == agent::types::ActState::Failed && !act.is_share_read() && !act.is_desktop_context() {
-                failures += 1;
+                if matches!(act.kind.as_str(), "command" | "execute") && is_test_command(&act.title) {
+                    failed_tests += 1;
+                } else {
+                    failures += 1;
+                }
             }
             continue;
         }
@@ -155,6 +160,7 @@ fn work_summary(turn: &agent::Turn) -> String {
         (commands, "command"),
         (captures, "capture"),
         (reads, "read"),
+        (failed_tests, "failed test command"),
         (failures, "failed act"),
     ]
     .into_iter()
@@ -185,6 +191,10 @@ fn line(text: impl Into<SharedString>, p: Palette) -> Div {
         .line_height(px(18.))
         .text_color(rgb(p.muted))
         .child(text.into())
+}
+
+fn field(name: &'static str, p: Palette) -> Div {
+    row().child(line(name, p).flex_none().w(px(68.)))
 }
 
 impl AgentSurface {
@@ -253,7 +263,7 @@ impl AgentSurface {
             let path = path.to_owned();
             block = block.child(
                 row()
-                    .mb(px(7.))
+                    .mb(px(6.))
                     .child(
                         line(path.clone(), p)
                             .text_size(px(style::UI))
@@ -271,7 +281,7 @@ impl AgentSurface {
                     ),
             );
         }
-        let mut revision = row().child(line("Lever observed", p).flex_none());
+        let mut revision = field("At review", p);
         if let Some(id) = &source.revision {
             let full = id.clone();
             revision = revision.child(
@@ -282,38 +292,41 @@ impl AgentSurface {
                     p,
                     cx,
                 )
-                .ml(px(-4.))
+                .mx(px(-4.))
                 .flex_none()
                 .text_color(rgb(p.text))
                 .font_family("IBM Plex Mono")
                 .font_weight(FontWeight::NORMAL)
                 .child(icon("copy", p.muted, 13.))
-                .aria_label(format!("Copy the observed revision {id}"))
+                .aria_label(format!("Copy the revision Lever observed at review time, {id}"))
                 .tooltip(move |_, cx| cx.new(|_| style::Tip::new(format!("Copy {full}"), p)).into()),
             );
         } else {
-            revision = row().child(line("Revision unavailable", p));
+            revision = revision.child(line("No revision", p));
         }
         block = block.child(revision.child(line(format!("·  {}", when(source.observed)), p)));
-        let mut folder = row().child(line(format!("{access}  ·"), p).flex_none());
+        let mut folder = field("Folder", p);
         if let Some(path) = state.cwd() {
             let path = display_folder_path(path, controller.project.browse_home.as_deref());
             folder = folder.child(
                 line(path.clone(), p)
-                    .flex_1()
                     .font_family("IBM Plex Mono")
+                    .text_color(rgb(p.text))
                     .text_ellipsis()
                     .id("evidence-folder")
                     .tooltip(move |_, cx| cx.new(|_| style::Tip::new(path.clone(), p)).into()),
             );
+            folder = folder.child(line(format!("·  {access}"), p).flex_none());
+        } else {
+            folder = field("Access", p).child(line(access.to_string(), p));
         }
         block = block.child(folder);
         if record.revision != source.revision {
-            let current = record.revision.as_deref().map_or_else(
-                || "Current revision unknown".into(),
-                |now| format!("Current revision {}", short(now)),
-            );
-            block = block.child(line(current, p));
+            let current = record
+                .revision
+                .as_deref()
+                .map_or_else(|| "Revision unknown".to_string(), |now| short(now).to_string());
+            block = block.child(field("Current", p).child(line(current, p).text_color(rgb(p.text))));
         }
 
         if source.folder_changed.is_none() {
@@ -387,8 +400,8 @@ impl AgentSurface {
         let assigned = state.turns().iter().find(|t| t.turn == turn);
         let mut links = div()
             .w_full()
-            .mt(px(8.))
-            .mb(px(4.))
+            .mt(px(5.))
+            .mb(px(5.))
             .flex()
             .flex_col()
             .rounded(px(style::RADIUS_S))
@@ -427,16 +440,16 @@ impl AgentSurface {
                 .when(!summary.is_empty(), |d| {
                     d.child(line(format!("·  {summary}"), p).font_weight(FontWeight::NORMAL))
                 })
-                .child(div().flex_none().ml(px(3.)).child(icon("chevron-right", tone, 13.))),
+                .child(div().flex_1().min_w(px(4.)))
+                .child(div().flex_none().child(icon("chevron-right", tone, 13.))),
             );
         }
-        detail = detail.child(links);
         if record.assigned.answer_bytes > REVIEW_EXCERPT_BYTES as u64 && record.outcome == TaskState::Done {
             detail = detail.child(line("Only an excerpt of this answer fits in the parent.", p));
         }
         let text = match record.checked {
-            Some(at) => format!("Last checked {}", when(at)),
-            None => "Comparison unavailable".into(),
+            Some(at) => when(at),
+            None => "Unavailable".into(),
         };
         let caption = if controller.checking_review {
             "Refreshing…"
@@ -448,19 +461,24 @@ impl AgentSurface {
             None => "Check the revision, file metadata and Lever settings".into(),
         };
         Some(
-            detail.child(
-                row().justify_between().child(line(text, p)).child(
-                    self.evidence_action(
-                        ThreadAction::CheckReview(child.into()),
-                        caption.into(),
-                        enabled && !controller.checking_review,
-                        p,
-                        cx,
-                    )
-                    .aria_description(scope.clone())
-                    .tooltip(move |_, cx| cx.new(|_| style::Tip::new(scope.clone(), p)).into()),
-                ),
-            ),
+            detail
+                .child(
+                    field("Lever check", p)
+                        .child(line(text, p).text_color(rgb(p.text)))
+                        .child(div().flex_1())
+                        .child(
+                            self.evidence_action(
+                                ThreadAction::CheckReview(child.into()),
+                                caption.into(),
+                                enabled && !controller.checking_review,
+                                p,
+                                cx,
+                            )
+                            .aria_description(scope.clone())
+                            .tooltip(move |_, cx| cx.new(|_| style::Tip::new(scope.clone(), p)).into()),
+                        ),
+                )
+                .child(links),
         )
     }
 
@@ -509,15 +527,19 @@ impl AgentSurface {
             .flex_col()
             .gap(px(3.))
             .when_some(lead, |d, (turn, lead)| {
-                let label = if link.kind.is_review() {
-                    "Review excerpt"
-                } else {
-                    "Excerpt"
-                };
                 d.child(
                     row()
                         .justify_between()
-                        .child(line(format!("{label} · Turn {turn}"), p))
+                        .mb(px(5.))
+                        .child(
+                            line(format!("“{lead}”"), p)
+                                .text_color(rgb(p.text))
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .text_ellipsis()
+                                .id("review-quote")
+                                .role(Role::Label)
+                                .aria_label(format!("Answer excerpt from turn {turn}. {lead}")),
+                        )
                         .child(
                             self.evidence_action(
                                 ThreadAction::ReviewSource {
@@ -529,15 +551,9 @@ impl AgentSurface {
                                 p,
                                 cx,
                             )
+                            .flex_none()
                             .child(icon("arrow-up", link_ink(p), 12.)),
                         ),
-                )
-                .child(
-                    line(format!("“{lead}”"), p)
-                        .mb(px(3.))
-                        .text_color(rgb(p.text))
-                        .font_weight(FontWeight::SEMIBOLD)
-                        .text_ellipsis(),
                 )
             })
             .child(
@@ -654,7 +670,7 @@ mod tests {
         let parent = &mut parent[0];
         assert_eq!(
             work_summary(review),
-            "1 test command · 1 capture · 1 read · 1 failed act"
+            "1 test command · 1 capture · 1 read · 1 failed test command"
         );
         assert_eq!(shared_edit(review, parent), Some("lib/retry.rs"));
         parent.acts[0].state = ActState::Failed;
