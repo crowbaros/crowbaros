@@ -58,13 +58,20 @@ struct Drag {
     value: u32,
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum DeviceRead {
+    Checking,
+    Ready,
+    Failed,
+}
+
 pub(crate) struct QuickSettingsPopover {
     model: Entity<Model>,
     focus: FocusHandle,
     controls: FocusPool<Control>,
     power: bool,
     drag: Option<Drag>,
-    loading: bool,
+    devices: DeviceRead,
     error: Option<Change>,
     scroll: ScrollHandle,
     reveal: Option<Control>,
@@ -86,7 +93,7 @@ impl QuickSettingsPopover {
         if self.power {
             return vec![Control::Back, Control::Suspend, Control::Reboot, Control::Off];
         }
-        if self.loading {
+        if self.devices != DeviceRead::Ready {
             return vec![Control::Settings, Control::Lock, Control::Power];
         }
         let mut order = Vec::new();
@@ -165,7 +172,7 @@ pub(crate) fn toggle(model: Entity<Model>, cx: &mut App) {
                 power: false,
                 controls: FocusPool::new(),
                 drag: None,
-                loading: true,
+                devices: DeviceRead::Checking,
                 error: None,
                 scroll: ScrollHandle::new(),
                 reveal: None,

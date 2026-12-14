@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT
-use super::{Change, Control, Drag, Level, QuickSettingsPopover};
+use super::{Change, Control, DeviceRead, Drag, Level, QuickSettingsPopover};
 use crate::{
     model::Popover,
     quick_status::QuickStatus,
@@ -419,19 +419,26 @@ impl QuickSettingsPopover {
                     continue;
                 }
                 Control::Settings => {
-                    if self.loading {
-                        let message = "Checking devices…";
-                        rows.push(
-                            div().px(px(7.)).text_size(px(12.)).text_color(rgb(p.muted)).child(
+                    match self.devices {
+                        DeviceRead::Ready => rows.extend(Self::unavailable(status, p)),
+                        checking => {
+                            let (role, message, ink) = if checking == DeviceRead::Failed {
+                                (
+                                    Role::Alert,
+                                    "Couldn’t check devices. Reopen Quick Settings to try again.",
+                                    p.danger(),
+                                )
+                            } else {
+                                (Role::Status, "Checking devices…", p.muted)
+                            };
+                            rows.push(
                                 div()
-                                    .id("quick-loading")
-                                    .role(Role::Status)
-                                    .aria_label(message)
-                                    .child(message),
-                            ),
-                        );
-                    } else {
-                        rows.extend(Self::unavailable(status, p));
+                                    .px(px(7.))
+                                    .text_size(px(12.))
+                                    .text_color(rgb(ink))
+                                    .child(div().id("quick-reading").role(role).aria_label(message).child(message)),
+                            );
+                        }
                     }
                     self.action(id, w, cx)
                         .bg(rgb(p.surface))

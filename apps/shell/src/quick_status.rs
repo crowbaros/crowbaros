@@ -57,11 +57,15 @@ impl DeviceRequests {
         self.0.front().copied()
     }
 
+    pub(crate) fn reading(&self) -> bool {
+        self.0.contains(&DeviceRequest::Read)
+    }
+
     pub(crate) fn pending(&self) -> Option<Change> {
-        match self.0.back()? {
+        self.0.iter().rev().find_map(|request| match request {
             DeviceRequest::Set(change) => Some(*change),
             _ => None,
-        }
+        })
     }
 }
 

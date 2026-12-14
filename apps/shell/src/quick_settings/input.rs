@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT
-use super::{Change, Control, DeviceRequest, Level, QuickSettingsPopover};
+use super::{Change, Control, DeviceRead, DeviceRequest, Level, QuickSettingsPopover};
 use crate::{
     events::Event,
     launcher_client::LauncherClient,
@@ -21,7 +21,7 @@ enum Update {
 impl DeviceRequest {
     fn apply(self, launcher: &LauncherClient) -> Result<Update, String> {
         match self {
-            Self::Read => Ok(Update::All(launcher.quick_status())),
+            Self::Read => launcher.quick_status().map(Update::All),
             Self::Set(change) => change.apply(launcher),
             Self::Step(Level::Volume, delta) => launcher
                 .step_volume(delta)
@@ -129,8 +129,9 @@ pub(super) fn dispatch(model: &Entity<Model>, mut request: DeviceRequest, cx: &m
                 });
                 if let Some(handle) = model.read(cx).popover::<QuickSettingsPopover>() {
                     let _ = handle.update(cx, |panel, window, cx| {
-                        if request == DeviceRequest::Read {
-                            panel.loading = false;
+                        if request == DeviceRequest::Read && !model.read(cx).quick_requests.reading() {
+                            panel.devices = if failed { DeviceRead::Failed } else { DeviceRead::Ready };
+                            panel.error = None;
                         }
                         if failed
                             && let DeviceRequest::Set(change) = request
@@ -160,7 +161,7 @@ pub(super) fn dispatch(model: &Entity<Model>, mut request: DeviceRequest, cx: &m
 
 impl QuickSettingsPopover {
     pub(super) fn change(&mut self, request: Change, cx: &mut Context<Self>) {
-        if self.loading || self.disabled(request.control(), cx) {
+        if self.devices != DeviceRead::Ready || self.disabled(request.control(), cx) {
             return;
         }
         self.error = None;

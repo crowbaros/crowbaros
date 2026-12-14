@@ -43,6 +43,9 @@ fn open(status: QuickStatus, cx: &mut TestAppContext) -> (Entity<Model>, VisualT
     cx.run_until_parked();
     model.update(cx, |model, _| model.quick_status = status);
     let handle = model.read_with(cx, |m, _| m.popover::<QuickSettingsPopover>().unwrap());
+    handle
+        .update(cx, |panel, _, _| panel.devices = super::DeviceRead::Ready)
+        .unwrap();
     let win = VisualTestContext::from_window(*handle, cx);
     win.simulate_resize(size(px(800.), px(640.)));
     win.run_until_parked();
@@ -400,4 +403,52 @@ fn reopening_and_media_keys_follow_the_last_slider_set(cx: &mut TestAppContext) 
         ]
     );
     assert_eq!(shown, Some(55.));
+}
+
+#[gpui::test]
+fn a_failed_read_hides_stale_controls_and_names_the_recovery(cx: &mut TestAppContext) {
+    let (model, mut first) = open(devices(), cx);
+    assert_eq!(level(&mut first, "Volume"), 65.);
+    first.simulate_keystrokes("escape");
+    cx.update(|cx| toggle(model.clone(), cx));
+    cx.run_until_parked();
+    let handle = model.read_with(cx, |m, _| m.popover::<QuickSettingsPopover>().unwrap());
+    let mut win = VisualTestContext::from_window(*handle, cx);
+    win.simulate_resize(size(px(800.), px(600.)));
+    let report = crowbar_ui::assert_window_tree(&mut win);
+    assert!(report.find(Role::Slider, "Volume").is_none());
+    assert!(
+        report
+            .find(
+                Role::Alert,
+                "Couldn’t check devices. Reopen Quick Settings to try again."
+            )
+            .is_some()
+    );
+    win.simulate_keystrokes("tab");
+    focused(&mut win, Role::Button, "Studio Settings");
+    win.simulate_keystrokes("shift-tab enter escape");
+    focused(&mut win, Role::Button, "Power");
+}
+
+#[gpui::test]
+fn a_disappearing_device_cancels_its_drag_and_clears_focus(cx: &mut TestAppContext) {
+    let requests = with_devices(cx, |win| {
+        let middle = center(win, Role::Slider, "Volume");
+        win.simulate_mouse_move(middle, None, Default::default());
+        win.simulate_mouse_down(middle, gpui::MouseButton::Left, Default::default());
+        win.update(|window, cx| {
+            let panel = window.root::<QuickSettingsPopover>().unwrap().unwrap();
+            panel.update(cx, |this, cx| {
+                this.model
+                    .update(cx, |model, _| model.quick_status.audio = AudioQuickState::default());
+                cx.notify();
+            });
+        });
+        win.run_until_parked();
+        win.simulate_mouse_up(middle, gpui::MouseButton::Left, Default::default());
+        win.simulate_keystrokes("enter tab");
+        focused(win, Role::Slider, "Brightness");
+    });
+    assert!(requests.is_empty());
 }
