@@ -30,7 +30,7 @@ pub(crate) fn metadata_change(source: &ReviewSource) -> Option<&'static str> {
 
 pub(crate) fn recheck_target(record: &ReviewEvidence) -> &ReviewTurn {
     std::iter::once(&record.assigned)
-        .chain(record.latest.as_ref())
+        .chain(record.latest.as_ref().filter(|turn| turn.answer_bytes > 0))
         .find(|turn| {
             turn.source
                 .as_ref()
@@ -44,7 +44,6 @@ pub(super) fn recheck_message(state: &AgentState, turn: u64) -> String {
         .turns()
         .iter()
         .find(|t| t.turn == turn)
-        .filter(|t| t.cut_answer.is_none() && matches!(t.state, crate::agent::TurnState::Done))
         .and_then(crate::agent::Turn::finding_excerpt);
     let focus = finding.map_or_else(
         || format!("Recheck the finding from turn {turn} against the current files."),

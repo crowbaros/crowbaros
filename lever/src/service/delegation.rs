@@ -571,40 +571,62 @@ mod tests {
 
     #[test]
     fn review_evidence_and_rechecks_require_both_threads_to_remain_available() {
-        use crate::service::{
-            HarnessKey,
-            journal::WriteBehindJournal,
-            record::Recorded,
-            turns::{PendingDelete, TurnTracker},
+        use crate::factory::ProductionHarnessFactory;
+        use crate::log::Log;
+        use crate::service::{HarnessKey, Service, turns::PendingDelete};
+        use crate::store::{NewThread, ReviewPlan, Store};
+        use crowbar_protocol::lever::{ReviewRequest, TurnState};
+        use serde_json::json;
+        use std::time::Duration;
+
+        let dir = std::env::temp_dir().join(format!("crowbar-review-{}", crate::sys::random_hex(8)));
+        std::fs::create_dir(&dir).unwrap();
+        let mut log = Log::open(dir.join("lever.log")).unwrap();
+        let store = Store::open(&dir.join("lever.sqlite"), 1).unwrap();
+        let parent = NewThread {
+            title: "Review",
+            cwd: "/project",
+            harness_instance: None,
+            harness_name: None,
+            mode: "ask-first",
         };
-        use crate::store::{NewThread, Store, TurnAttachments};
-        let path = std::env::temp_dir().join(format!("crowbar-review-{}.sqlite", crate::sys::random_hex(8)));
-        let store = Store::open(&path, 1).unwrap();
-        for id in ["parent", "child"] {
-            store
-                .begin_turn_with_attachments(
-                    id,
-                    Some(NewThread {
-                        title: id,
-                        cwd: "/project",
-                        harness_instance: None,
-                        harness_name: None,
-                        mode: "ask-first",
-                    }),
-                    "Check the project",
-                    None,
-                    TurnAttachments::default(),
-                    2,
-                )
-                .unwrap();
-        }
-        let journal = WriteBehindJournal::default();
-        let mut turns = TurnTracker::default();
-        let available =
-            |turns: &TurnTracker| Recorded::new(&store, &journal, turns).review_available("parent", "child");
-        assert!(available(&turns));
-        let during_delete = ["parent", "child"].map(|thread| {
-            turns.push_pending_delete(PendingDelete {
+        let turn = store
+            .begin_turn("parent", Some(parent), "Review the worker", None, None, 2)
+            .unwrap();
+        store.finish_turn("parent", turn, &TurnState::Done, None, 3).unwrap();
+        let request = ReviewRequest {
+            thread: "parent".into(),
+            turn,
+            key: "worker".into(),
+            instance: "example".into(),
+            model: "selected".into(),
+            effort: "high".into(),
+            brief: "Check retries".into(),
+        };
+        let launch = ReviewPlan::Launch {
+            child: "child".into(),
+            name: "Reviewer".into(),
+            continuation_key: None,
+        };
+        let (_, tasks) = store.begin_review(&request.into(), "/project", &[launch], 4).unwrap();
+        store.finish_turn("child", 1, &TurnState::Done, None, 5).unwrap();
+        store.finish_task("child", 1, 5).unwrap();
+        let mut service = Service::new(
+            store,
+            None,
+            Box::new(ProductionHarnessFactory),
+            None,
+            None,
+            dir.join("tools"),
+            Duration::ZERO,
+            Duration::ZERO,
+            Duration::ZERO,
+            Duration::ZERO,
+        );
+        let recheck = json!({"op":"recheck","thread":"child","task":tasks[0].id,"text":"Check again"});
+        assert!(service.recorded().review_available("parent", "child"));
+        let responses = ["parent", "child"].map(|thread| {
+            service.turns.push_pending_delete(PendingDelete {
                 peer_id: 1,
                 thread: thread.into(),
                 harness_key: HarnessKey::Thread(thread.into()),
@@ -612,14 +634,28 @@ mod tests {
                 in_flight: None,
                 warning: None,
             });
-            let during_delete = available(&turns);
-            turns.remove_pending_delete(0);
-            assert!(available(&turns));
-            during_delete
+            let check = service.handle_request(
+                2,
+                false,
+                false,
+                &json!({"op":"review-evidence","thread":"child"}),
+                &mut log,
+            );
+            let send = service.handle_request(2, false, false, &recheck, &mut log);
+            service.turns.remove_pending_delete(0);
+            (check.reply, send.reply)
         });
-        store.close().unwrap();
-        std::fs::remove_file(path).unwrap();
-        assert_eq!(during_delete, [false, false]);
+        drop(service);
+        drop(log);
+        std::fs::remove_dir_all(&dir).unwrap();
+        for (check, send) in responses {
+            let check = check.unwrap();
+            assert_eq!(check["reply"], "review-evidence", "{check}");
+            assert!(check["evidence"].is_null());
+            let send = send.unwrap();
+            assert_eq!(send["code"], "refused", "{send}");
+            assert_eq!(send["message"], "This assignment is no longer available.");
+        }
     }
 
     #[test]

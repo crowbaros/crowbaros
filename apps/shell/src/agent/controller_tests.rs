@@ -9104,18 +9104,20 @@ fn review_evidence_rechecks_on_reopening_the_drawer_during_a_check() {
 
 #[test]
 fn review_evidence_rechecks_the_turn_in_the_warning_and_jumps_to_its_answer() {
-    for (original, follow_up, target, quote) in [
-        (false, true, 2, "The count survives."),
-        (true, true, 1, "The count resets."),
-        (false, false, 1, "The count resets."),
+    for (original, follow_up, stopped, target, quote) in [
+        (false, true, false, 2, "The count survives."),
+        (true, true, false, 1, "The count resets."),
+        (false, false, false, 1, "The count resets."),
+        (false, true, true, 1, "The count resets."),
     ] {
         let mut ctrl = connected_controller();
         ctrl.handle_intent(AgentIntent::DrawerOpened);
         act(&mut ctrl, ThreadAction::Open("child".into()));
+        let answer = if stopped { "" } else { "The count survives." };
         ctrl.handle_event(super::wire::parse_agent_event(&serde_json::json!({
             "reply":"resumed","thread":"child","parent":{"thread":"parent","turn":2,"task":"retry","group":"retry-group"},
             "turns":[{"turn":1,"message":"Check retry","state":"done","answer":"The count resets."},
-                     {"turn":2,"message":"Check again","state":"done","answer":"The count survives."}]
+                     {"turn":2,"message":"Check again","state":if stopped {"stopped"} else {"done"},"answer":answer}]
         })).unwrap());
         let mut event = finding("child", "retry");
         if let AgentEvent::ReviewEvidence {
@@ -9125,6 +9127,7 @@ fn review_evidence_rechecks_the_turn_in_the_warning_and_jumps_to_its_answer() {
             record.assigned.source.as_mut().unwrap().folder_changed = Some(original);
             let mut latest = record.assigned.clone();
             latest.turn = 2;
+            latest.answer_bytes = answer.len() as u64;
             latest.source.as_mut().unwrap().folder_changed = Some(follow_up);
             record.latest = Some(latest);
         }

@@ -510,6 +510,9 @@ impl Turn {
     }
 
     pub(crate) fn finding_excerpt(&self) -> Option<&str> {
+        if self.cut_answer.is_some() || !matches!(self.state, TurnState::Done) {
+            return None;
+        }
         let answer = self.parts().answer.into_iter().find_map(|part| match part {
             AnswerPart::Text(text) if !text.trim().is_empty() => Some(text.trim_start()),
             _ => None,
@@ -578,6 +581,7 @@ impl Turn {
         answer.extend(words(&whole[from..]).map(AnswerPart::Text));
         let said_after = answer.iter().any(|part| matches!(part, AnswerPart::Text(_)));
         if !said_after
+            && self.cut_answer.is_none()
             && !matches!(self.state, TurnState::Working)
             && let Some(last) = work.iter().rposition(|part| matches!(part, WorkPart::Said(_)))
             && let WorkPart::Said(text) = work.remove(last)

@@ -5447,6 +5447,34 @@ fn ending_a_wait_that_already_ended_disturbs_nothing() {
 }
 
 #[test]
+fn review_evidence_waits_for_the_answer_after_an_act_beyond_the_first_page() {
+    let progress = "I will look for the saved count. ";
+    let rest = "Opening the worker.";
+    let finding = "The count resets after a restart.";
+    let before = progress.len() + rest.len();
+    let bytes = before + finding.len();
+    let mut turn = parse_turn(&serde_json::json!({
+        "turn":1,"message":"Check retries","state":"done","answer":progress,
+        "acts":[{"act":"read","kind":"read","title":"worker","state":"done","at":before}],
+        "cut":[{"text":"answer","bytes":bytes}]
+    }))
+    .unwrap();
+    assert!(turn.parts().answer.is_empty());
+    assert_eq!(turn.finding_excerpt(), None);
+    let append = |offset: usize, slice: &str| {
+        serde_json::from_value(serde_json::json!({
+            "thread":"child","turn":1,"text":"answer","offset":offset,"bytes":bytes,"slice":slice
+        }))
+        .unwrap()
+    };
+    assert!(turn.append_answer(append(progress.len(), rest)));
+    assert_eq!(turn.finding_excerpt(), None);
+    assert!(turn.append_answer(append(before, finding)));
+    assert_eq!(turn.parts().answer, vec![AnswerPart::Text(finding)]);
+    assert_eq!(turn.finding_excerpt(), Some(finding));
+}
+
+#[test]
 fn what_the_agent_says_before_an_act_is_work_and_after_its_last_act_the_answer() {
     let said = [
         "Chrome is open. I'll go to Wikipedia.",

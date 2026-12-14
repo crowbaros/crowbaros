@@ -591,8 +591,9 @@ historical behavior evidence, not a current Fedora workflow.
   the next part of a long answer from Lever.
 - **Draft recheck** prepares an editable follow-up in the same thread when
   its composer is empty. It can quote a short finding from the assigned
-  answer. When only the latest follow-up shows a change, the warning,
-  answer link and draft refer to that follow-up. The person can add
+  answer. Only completed, fully loaded answers supply a quote. When
+  only the latest follow-up shows a change and it has an answer, the
+  warning, answer link and draft refer to it. The person can add
   text quotes and choose what to send. **Clear** removes an unedited
   suggestion, even after reading more of the answer. If another message
   reaches the reviewer first, the draft stays ready to retry. An accepted
