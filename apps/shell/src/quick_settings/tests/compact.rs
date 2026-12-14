@@ -225,6 +225,9 @@ fn opening_on_a_short_screen_does_not_show_half_an_unavailable_line(cx: &mut Tes
     );
     win.simulate_keystrokes("tab tab tab");
     focused(&mut win, Role::Button, "Studio Settings");
+    let status = row(&mut win, Role::Status, "Microphone, Wi-Fi and Bluetooth unavailable");
+    assert_eq!(status.size.height, px(16.));
+    assert!(status.bottom() < row(&mut win, Role::Button, "Studio Settings").top());
 }
 
 #[gpui::test]
@@ -286,4 +289,49 @@ fn a_muted_level_stays_legible_during_a_request_and_after_a_failure(cx: &mut Tes
     );
     assert_eq!(row(&mut win, Role::Slider, "Volume"), slider);
     assert_eq!(level(&mut win, "Volume"), 100.);
+}
+
+#[test]
+fn each_unavailable_message_and_the_settings_shortcut_fit_together() {
+    let platform = gpui_platform::current_platform(true);
+    let mut cx = TestAppContext::build_with_text_system(TestDispatcher::new(0), None, platform.text_system());
+    cx.update(crowbar_ui::load_fonts);
+    let (model, mut win) = open(devices(), &mut cx);
+    resize(&mut win, 213., 133.);
+    let panel = win.update(|w, _| w.root::<super::QuickSettingsPopover>().unwrap().unwrap());
+    for missing in 1..16 {
+        model.update(&mut cx, |m, _| {
+            let status = &mut m.quick_status;
+            status.audio.available = missing & 1 == 0;
+            status.audio.mic_available = missing & 2 == 0;
+            status.wifi.available = missing & 4 == 0;
+            status.bluetooth.available = missing & 8 == 0;
+        });
+        panel.update(&mut cx, |_, cx| cx.notify());
+        win.run_until_parked();
+        win.simulate_keystrokes("end shift-tab shift-tab");
+        focused(&mut win, Role::Button, "Studio Settings");
+        let report = crowbar_ui::assert_window_tree(&mut win);
+        let note = report
+            .controls
+            .iter()
+            .find(|c| c.role == Role::Status && c.name.contains("unavailable"))
+            .unwrap();
+        let alert = row(&mut win, Role::Status, &note.name);
+        assert_eq!(alert.size.height, px(16.), "{}", note.name);
+        assert!(alert.bottom() < row(&mut win, Role::Button, "Studio Settings").top());
+    }
+    panel.update(&mut cx, |panel, cx| {
+        panel.devices = crate::quick_settings::DeviceRead::Failed;
+        panel.reveal = true;
+        cx.notify();
+    });
+    win.run_until_parked();
+    let alert = row(
+        &mut win,
+        Role::Alert,
+        "Couldn’t check devices. Reopen Quick Settings to try again.",
+    );
+    assert_eq!(alert.size.height, px(16.));
+    row(&mut win, Role::Button, "Studio Settings");
 }
