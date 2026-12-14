@@ -318,6 +318,7 @@ struct AcpCapabilities {
 
 #[derive(Default)]
 struct SessionModes {
+    suggestions_enabled: bool,
     suggestion_source: Option<(u64, String)>,
     review: Option<Box<AcpReview>>,
     confirmed: HashMap<String, String>,
@@ -462,7 +463,8 @@ impl AcpHarness {
     ) -> Result<Self, HarnessSpawnError> {
         let transport = AcpTransport::new(HarnessProcess::launch(&config.name, cmd, cgroup_dir)?);
         let mut capabilities = ClientCapabilities::new().subagents(SubagentCapabilities::new());
-        if suggestions && review.is_none() {
+        let suggestions_enabled = suggestions && review.is_none();
+        if suggestions_enabled {
             use agent_client_protocol_schema::v1::{ClientSessionCapabilities, PromptSuggestionsCapabilities};
             capabilities = capabilities
                 .session(ClientSessionCapabilities::new().prompt_suggestions(PromptSuggestionsCapabilities::new()));
@@ -494,6 +496,7 @@ impl AcpHarness {
             permissions: HashMap::new(),
             next_permission: 1,
             session_modes: SessionModes {
+                suggestions_enabled,
                 review,
                 ..Default::default()
             },
@@ -1133,7 +1136,10 @@ impl Harness for AcpHarness {
             return;
         }
         self.transport_failures.remove(thread_id);
-        self.session_modes.suggestion_source = Some((turn, session_id.into()));
+        self.session_modes.suggestion_source = self
+            .session_modes
+            .suggestions_enabled
+            .then(|| (turn, session_id.into()));
         let id = self.prompt_request(session_id, context, attachments, text);
         if let Some(review) = &mut self.session_modes.review {
             review.prompt_sent();

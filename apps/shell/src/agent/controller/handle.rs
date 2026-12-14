@@ -20,6 +20,7 @@ impl AgentController {
             || self.state.list_view()
             || self.menu().is_some()
             || self.share_menu_open()
+            || self.fetches.picker_open()
             || self.pending_ask().is_some()
             || self.asks.pending_question.is_some()
             || self.confirm_delete()

@@ -1384,4 +1384,8 @@ fn claude_suggestions_follow_success_in_the_same_session() {
     assert!(
         matches!(events.as_slice(),[HarnessEvent::PromptSuggestion { turn:7,text:Some(text),..}] if text=="Run tests")
     );
+    events.clear();
+    h.reset_thread_ephemeral();
+    h.handle_message(hint("session"), &mut events);
+    assert!(events.is_empty());
 }

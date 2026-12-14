@@ -1232,6 +1232,7 @@ impl ClaudeHarness {
     }
 
     pub(super) fn reset_thread_ephemeral(&mut self) {
+        self.suggestion_source = None;
         self.caller.close();
         self.active_turn = None;
         self.deferred_turn_finish = None;

@@ -45,6 +45,10 @@ impl CatalogFetches {
         self.picker_open = false;
     }
 
+    pub(super) fn picker_open(&self) -> bool {
+        self.picker_open
+    }
+
     pub(super) fn picker_opened(&mut self) {
         self.picker_open = true;
     }

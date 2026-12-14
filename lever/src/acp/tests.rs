@@ -1051,4 +1051,18 @@ fn acp_suggestions_replace_the_list_and_only_offer_plain_text_from_a_live_prompt
     h.handle_message(hint("main", json!([])), &mut events);
     assert!(events.is_empty());
     Box::new(h).kill_tree(&[]);
+    let options = HarnessLaunchOptions {
+        thread_id: Some("t".into()),
+        prompt_suggestions: false,
+        ..Default::default()
+    };
+    let mut h = AcpHarness::spawn_with_dialect(&config, options, Box::new(GenericAcpDialect)).unwrap();
+    assert!(h.bind_session("t", "main"));
+    h.send_prompt("t", 7, "main", None, Default::default(), "Start");
+    h.handle_message(
+        hint("main", json!([{"prompt":[{"type":"text","text":"Ignored"}]}])),
+        &mut events,
+    );
+    assert!(events.is_empty());
+    Box::new(h).kill_tree(&[]);
 }

@@ -9343,6 +9343,10 @@ fn prompt_suggestions_never_send_or_overwrite_a_draft_and_dismissal_survives_res
     };
     ctrl.handle_event(resume());
     assert_eq!(ctrl.suggestion(), Some("Add tests"));
+    ctrl.handle_intent(AgentIntent::PickerOpened);
+    assert!(ctrl.suggestion().is_none());
+    ctrl.handle_intent(AgentIntent::PickerClosed);
+    assert_eq!(ctrl.suggestion(), Some("Add tests"));
     let effects = ctrl.handle_intent(AgentIntent::Enter);
     assert!(!has_command(&effects, |cmd| matches!(cmd, AgentCommand::Send { .. })));
     ctrl.handle_intent(AgentIntent::DraftChanged("Mine".into()));

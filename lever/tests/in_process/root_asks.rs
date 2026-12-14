@@ -139,6 +139,7 @@ fn queued_message(svc: &mut Service, log: &mut Log, dir: &Path, thread: &str) ->
         svc.on_wake(log);
         let store = Store::open(&dir.join("lever.db"), unix_now()).unwrap();
         if let Some((_, queued)) = store.queued_of(thread, false).unwrap().into_iter().next() {
+            assert!(!queued.from_person);
             return queued.text;
         }
         assert!(Instant::now() < deadline, "no message waits for the thread");
