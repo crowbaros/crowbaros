@@ -137,16 +137,24 @@ fn a_full_row_of_masked_characters_leaves_the_caret_and_submit_button_in_view() 
     let (lock, mut view) = screen(true, &mut cx);
     view.simulate_input(&"a".repeat(MAX_VISIBLE_DOTS + 5));
     assert_eq!(lock.read_with(&cx, |v, _| v.password.len()), MAX_VISIBLE_DOTS + 5);
-    for (width, height) in SIZES {
-        fits(&mut view, width, height, true);
-        let caret = bounds(&mut view, "Password caret");
-        let tree = crowbar_ui::assert_window_tree(&mut view);
-        let field = tree.find(Role::PasswordInput, "Password").unwrap();
-        let text = field.bounds.unwrap();
-        assert!(field.value.is_none());
-        assert!(text.x0 <= f64::from(f32::from(caret.left())) && f64::from(f32::from(caret.right())) <= text.x1);
-        assert!(caret.size.width >= px(1.));
-        assert!(!tree.find(Role::Button, "Unlock").unwrap().disabled);
+    for factor in [1., 1.25, 1.5, 1.75, 2., 2.25, 2.5, 2.75, 3.] {
+        view.simulate_scale_factor_change(factor);
+        for (width, height) in SIZES {
+            fits(&mut view, width, height, true);
+            let caret = bounds(&mut view, "Password caret");
+            let tree = crowbar_ui::assert_window_tree(&mut view);
+            let field = tree.find(Role::PasswordInput, "Password").unwrap();
+            let text = field.bounds.unwrap();
+            let scale = f64::from(view.update(|w, _| w.scale_factor()));
+            assert!(field.value.is_none());
+            assert!(
+                text.x0 / scale <= f64::from(f32::from(caret.left()))
+                    && f64::from(f32::from(caret.right())) <= text.x1 / scale,
+                "{caret:?} outside {text:?} at {width}×{height} and {scale}× scale"
+            );
+            assert!(caret.size.width >= px(1.));
+            assert!(!tree.find(Role::Button, "Unlock").unwrap().disabled);
+        }
     }
     view.simulate_keystrokes("backspace");
     assert_eq!(lock.read_with(&cx, |v, _| v.password.len()), MAX_VISIBLE_DOTS + 4);
