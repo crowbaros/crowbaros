@@ -448,6 +448,20 @@ fn manage_keeps_folder_rules_in_view_and_requires_confirmation_to_remove_one(cx:
     assert!(!allow.hidden && !allow.disabled);
     assert_eq!(allow.toggled, Some(gpui::Toggled::True));
     click(window, Role::Switch, rule);
+    let saved = |window: &mut VisualTestContext| {
+        assert_window_tree(window)
+            .find(Role::Status, "Saved project delegation limits.")
+            .is_some()
+    };
+    assert!(saved(window));
+    window.update(|_, cx| {
+        view.update(cx, |v, cx| {
+            v.project_folder_input
+                .update(cx, |i, cx| i.set_text("/home/crowbar/another", cx));
+        });
+    });
+    window.run_until_parked();
+    assert!(!saved(window));
     view.read_with(window, |v, _| {
         let limits = &v.state.snapshot().project_delegation;
         assert!(!limits[0].allowed.contains("opencode-work"));
@@ -1105,6 +1119,36 @@ fn a_wizard_variable_is_neither_dropped_nor_saved_until_added(cx: &mut TestAppCo
 }
 
 #[gpui::test]
+fn saving_a_switch_does_not_label_later_edits_or_another_page_as_saved(cx: &mut TestAppContext) {
+    let (view, window) = open("harnesses", cx);
+    let saved = |window: &mut VisualTestContext| {
+        assert_window_tree(window)
+            .find(Role::Status, "Saved delegation settings.")
+            .is_some()
+    };
+    click(window, Role::Switch, "Allow delegation to OpenCode");
+    assert!(saved(window));
+    window.update(|_, cx| {
+        view.update(cx, |v, cx| {
+            v.name_input.update(cx, |i, cx| i.set_text("Draft", cx));
+        });
+    });
+    window.run_until_parked();
+    assert!(!saved(window));
+    click(window, Role::Switch, "Allow delegation to OpenCode");
+    assert!(saved(window));
+    click(window, Role::Tab, "Threads");
+    assert!(!saved(window));
+    click(window, Role::Tab, "Harnesses");
+    assert!(!saved(window));
+    assert!(
+        assert_window_tree(window)
+            .find(Role::Status, "Unsaved fields")
+            .is_some()
+    );
+}
+
+#[gpui::test]
 fn setup_actions_keep_their_position_when_typing_and_discarding(cx: &mut TestAppContext) {
     for (width, height) in [(800., 640.), (980., 720.), (1320., 864.)] {
         let (view, window) = open("harnesses", cx);
@@ -1514,4 +1558,15 @@ fn model_refresh_only_marks_the_requested_instance_busy(cx: &mut TestAppContext)
         assert!(!v.state.refreshing_models.contains("opencode-work"));
         assert_eq!(v.state.notice.as_deref(), Some("Refreshed Models for Work."));
     });
+    window.update(|_, cx| {
+        view.update(cx, |v, cx| {
+            v.state.apply_disconnected("Lever stopped.".into());
+            cx.notify();
+        });
+    });
+    assert!(
+        assert_window_tree(window)
+            .find(Role::Status, "Refreshed Models for Work.")
+            .is_none()
+    );
 }

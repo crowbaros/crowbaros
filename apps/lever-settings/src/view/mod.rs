@@ -159,6 +159,9 @@ impl LeverSettingsView {
             subs.push(cx.subscribe(&entity, |this, _, ev: &TextInputEvent, cx| {
                 if matches!(ev, TextInputEvent::Changed) {
                     this.pull_detail_inputs(cx);
+                    if this.state.draft_is_dirty() {
+                        this.state.notice = None;
+                    }
                     cx.notify();
                 }
             }));
@@ -238,8 +241,11 @@ impl LeverSettingsView {
             &wiz_new_env_key_input,
             &wiz_new_env_secret_input,
         ] {
-            subs.push(cx.subscribe(input, |_, _, ev: &TextInputEvent, cx| {
+            subs.push(cx.subscribe(input, |this, input, ev: &TextInputEvent, cx| {
                 if matches!(ev, TextInputEvent::Changed) {
+                    if !input.read(cx).is_empty() {
+                        this.state.notice = None;
+                    }
                     cx.notify();
                 }
             }));
@@ -428,7 +434,12 @@ impl LeverSettingsView {
     {
         let entity = cx.entity().downgrade();
         move |w, cx| {
-            let _ = entity.update(cx, |this, cx| f(this, w, cx));
+            let _ = entity.update(cx, |this, cx| {
+                if this.state.notice.take().is_some() {
+                    cx.notify();
+                }
+                f(this, w, cx);
+            });
         }
     }
 
@@ -474,6 +485,7 @@ impl LeverSettingsView {
             return;
         }
         if self.state.page == PageId::Threads && std::mem::take(&mut self.project_limits_open) {
+            self.state.notice = None;
             window.focus(&self.focus_for("project-limits", cx), cx);
             cx.notify();
             return;

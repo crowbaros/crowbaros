@@ -226,6 +226,7 @@ impl LeverSettingsState {
     pub(crate) fn apply_disconnected(&mut self, message: String) {
         self.connected = false;
         self.connection_error = Some(message);
+        self.notice = None;
         self.checking = false;
         self.queued_look = false;
         self.snapshot_seq = self.snapshot_seq.wrapping_add(1);
