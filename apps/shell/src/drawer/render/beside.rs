@@ -170,8 +170,7 @@ impl AgentSurface {
             .border_color(rgb(style::mix(p.canvas, p.line, 0.28)))
             .child(
                 div()
-                    .w(column)
-                    .mx_auto()
+                    .w_full()
                     .flex_none()
                     .h(px(AGENT_HEADER_HEIGHT))
                     .pl(px(if sidebar { style::GUTTER } else { 8. }))
@@ -207,11 +206,7 @@ impl AgentSurface {
                     )
                     .when(!sidebar, |bar| bar.child(self.new_thread_button(enabled, p, cx))),
             )
-            .children(
-                self.waiting_reviews(&controller.state, parent.thread(), p, cx)
-                    .into_iter()
-                    .map(|row| row.w(column).mx_auto()),
-            )
+            .children(self.waiting_reviews(&controller.state, parent.thread(), p, cx))
             .child(
                 div()
                     .id("review-parent")
@@ -233,7 +228,9 @@ impl AgentSurface {
                     .gap(px(8.))
                     .rounded(px(style::RADIUS_L))
                     .bg(rgb(super::turn::field_fill(p)))
-                    .pr(px(8.))
+                    .border_1()
+                    .border_color(rgb(style::mix(p.canvas, p.line, 0.2)))
+                    .pr(px(7.))
                     .child(
                         div()
                             .id("review-parent-reply")
@@ -244,7 +241,7 @@ impl AgentSurface {
                             .aria_label(format!("{label} · {title}"))
                             .aria_disabled(!enabled)
                             .tab_index(0)
-                            .h(px(42.))
+                            .h(px(40.))
                             .rounded(px(style::RADIUS_L))
                             .px(px(12.))
                             .flex()

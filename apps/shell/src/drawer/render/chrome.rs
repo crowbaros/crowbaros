@@ -311,7 +311,11 @@ impl AgentSurface {
             .map(|link| link.thread.clone());
         let split = layout == Layout::Split && back_to.is_none();
         let titled = matches!(view, View::Thread | View::Form);
-        let title_inset = ((width - style::COLUMN_MAX) / 2.).max(0.) + style::GUTTER;
+        let title_inset = if split {
+            ((width - style::COLUMN_MAX) / 2.).max(0.)
+        } else {
+            0.
+        } + style::GUTTER;
         let popped = self.popped;
         let client_frame = matches!(window.window_decorations(), Decorations::Client { .. });
         let mut bar = div()
@@ -324,7 +328,7 @@ impl AgentSurface {
             } else {
                 style::GUTTER
             }))
-            .pr(px(if beside { title_inset - 8. } else { 8. }))
+            .pr(px(8.))
             .flex()
             .items_center()
             .gap(px(4.))
@@ -443,6 +447,7 @@ impl AgentSurface {
                 div()
                     .id("hide-review")
                     .relative()
+                    .bg(rgb(style::block_fill(p)))
                     .flex_none()
                     .role(Role::Button)
                     .aria_label(label)
@@ -590,23 +595,23 @@ impl AgentSurface {
         ))
         .on_click(cx.listener(move |this, _, w, cx| this.move_to(!popped, w, cx)));
 
+        if !popped || beside {
+            bar = bar.child(
+                div()
+                    .flex_none()
+                    .mx(px(4.))
+                    .w(px(1.))
+                    .h(px(16.))
+                    .bg(rgb(style::mix(p.canvas, p.line, 0.45))),
+            );
+        }
         if !popped {
-            return bar
-                .child(
-                    div()
-                        .flex_none()
-                        .mx(px(4.))
-                        .w(px(1.))
-                        .h(px(16.))
-                        .bg(rgb(style::hairline(p))),
-                )
-                .child(dock_button)
-                .child(
-                    style::icon_button("close-agent-surface", "close", "Put away (Super+Space)", true, p)
-                        .child(tracked(&self.frame, "close".into(), false))
-                        .on_mouse_down(MouseButton::Left, |_, w, _| w.prevent_default())
-                        .on_click(cx.listener(|this, _, w, cx| this.put_away(w, cx))),
-                );
+            return bar.child(dock_button).child(
+                style::icon_button("close-agent-surface", "close", "Put away (Super+Space)", true, p)
+                    .child(tracked(&self.frame, "close".into(), false))
+                    .on_mouse_down(MouseButton::Left, |_, w, _| w.prevent_default())
+                    .on_click(cx.listener(|this, _, w, cx| this.put_away(w, cx))),
+            );
         }
 
         if !client_frame {
@@ -1485,7 +1490,11 @@ impl AgentSurface {
                     .font_weight(FontWeight::MEDIUM)
             })
             .rounded_full()
-            .bg(rgb(style::mix(p.canvas, p.text, 0.065)))
+            .bg(rgb(if review {
+                style::mix(p.canvas, p.text, 0.065)
+            } else {
+                style::mix(field_fill(p), p.danger(), 0.13)
+            }))
             .border_1()
             .border_color(transparent_black())
             .flex()
@@ -1493,7 +1502,7 @@ impl AgentSurface {
             .justify_center()
             .cursor_pointer()
             .hover(move |s| {
-                s.bg(rgb(style::mix(p.canvas, p.danger(), 0.14)))
+                s.bg(rgb(style::mix(p.canvas, p.danger(), 0.21)))
                     .text_color(rgb(p.danger()))
             })
             .child(div().size(px(9.)).rounded(px(2.)).bg(rgb(p.danger())))
