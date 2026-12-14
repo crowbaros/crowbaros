@@ -327,8 +327,9 @@ impl Render for Bar {
                     })
                     .when_some(before, |d, button| d.child(button.ml_auto()))
                     .child(yolo::switch(yolo_on, yolo_open, p).ml_auto().on_click(cx.listener(
-                        |this, event: &ClickEvent, _, cx| {
-                            yolo::press_switch(this.model.clone(), f32::from(event.position().x), cx);
+                        |this, event: &ClickEvent, w, cx| {
+                            let offset = event.position().x - w.viewport_size().width / 2.;
+                            yolo::press_switch(this.model.clone(), offset, cx);
                         },
                     ))),
             )
