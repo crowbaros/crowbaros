@@ -97,7 +97,12 @@ fn resizing_keeps_the_menu_under_the_shield(cx: &mut TestAppContext) {
             if width >= 640. {
                 assert!((center - f32::from(x) + (1280. - width) / 2.).abs() < 1., "{center}");
             }
-            assert!(panel.bounds.bottom().0 / w.scale_factor() < height);
+            assert!(
+                panel.bounds.bottom().0 / w.scale_factor() < height,
+                "{width} {height} {:?} {}",
+                panel.bounds,
+                w.scale_factor()
+            );
         });
     }
     focused(&mut win, Some(YoloDuration::UntilOff));
@@ -106,7 +111,14 @@ fn resizing_keeps_the_menu_under_the_shield(cx: &mut TestAppContext) {
 #[gpui::test]
 fn repeated_and_modified_clicks_leave_the_menu_open(cx: &mut TestAppContext) {
     let (model, mut win, x) = menu(cx);
-    let position = point(x, px(79.));
+    let scale = win.update(|w, _| w.scale_factor());
+    let item = crowbar_ui::assert_window_tree(&mut win);
+    let position = item
+        .find(Role::MenuItem, "15 minutes")
+        .unwrap()
+        .center_logical(scale)
+        .unwrap();
+    assert!((position.x - x).abs() < px(1.));
     win.simulate_mouse_move(position, None, Default::default());
     for (click_count, modifiers) in [
         (2, Modifiers::default()),
@@ -133,6 +145,16 @@ fn repeated_and_modified_clicks_leave_the_menu_open(cx: &mut TestAppContext) {
         });
         assert!(model.read_with(cx, |m, _| m.popover::<YoloPopover>().is_some()));
     }
+    win.simulate_mouse_down(
+        position,
+        MouseButton::Left,
+        Modifiers {
+            control: true,
+            ..Default::default()
+        },
+    );
+    win.simulate_mouse_up(position, MouseButton::Left, Modifiers::default());
+    assert!(model.read_with(cx, |m, _| m.popover::<YoloPopover>().is_some()));
     win.simulate_click(position, Default::default());
     assert!(model.read_with(cx, |m, _| m.active_popover.is_none()));
 }
