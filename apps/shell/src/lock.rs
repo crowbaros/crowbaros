@@ -67,7 +67,8 @@ impl LockLayout {
         let (top_pad, bottom_pad, login_gap, avatar, field_height, logo_width) = if short {
             (h * 0.055, 4., h * 0.05, if tight { 0. } else { 24. }, 32., 0.)
         } else if compact {
-            (h * 0.09, h * 0.04, h * 0.072, 32., 40., (w * 0.23).clamp(118., 158.))
+            let logo = if h >= 300. && field_width >= 166. { 160. } else { 0. };
+            (h * 0.09, h * 0.04, h * 0.072, 32., 40., logo)
         } else {
             (
                 (h * 0.145).clamp(40., 160.),
