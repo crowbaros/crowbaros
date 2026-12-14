@@ -256,21 +256,34 @@ fn project_limits(
                 settings_row(
                     label.clone(),
                     Some(detail),
-                    switch(
-                        key,
-                        format!("Allow {label} ({id}) in {folder}"),
-                        allowed,
-                        enabled && (allowed || !blocked),
-                        WidgetCtx::new(&focus, focus.is_focused(window), palette),
-                        view.action_cb(cx, move |this, _, cx| {
-                            this.state
-                                .allow_in_project(&folder, &id, !allowed, this.backend.as_ref());
-                            cx.notify();
-                        }),
-                    ),
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap(px(12.))
+                        .child(switch(
+                            key,
+                            format!("Allow {label} ({id}) in {folder}"),
+                            allowed,
+                            enabled && (allowed || !blocked),
+                            WidgetCtx::new(&focus, focus.is_focused(window), palette),
+                            view.action_cb(cx, move |this, _, cx| {
+                                this.state
+                                    .allow_in_project(&folder, &id, !allowed, this.backend.as_ref());
+                                cx.notify();
+                            }),
+                        ))
+                        .child(crate::view::widgets::harness_icon(
+                            instance.config.kind,
+                            &instance.config.accent,
+                            crate::view::widgets::has_twin(instance, &snapshot.instances),
+                            20.,
+                            palette.surface,
+                            palette,
+                        )),
                     palette,
                 )
-                .pl(px(32.0))
+                .flex_row_reverse()
+                .gap(px(12.))
                 .py(px(6.0)),
             );
         }

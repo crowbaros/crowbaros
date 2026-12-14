@@ -242,6 +242,23 @@ fn manage_keeps_folder_rules_in_view_and_requires_confirmation_to_remove_one(cx:
 }
 
 #[gpui::test]
+fn project_switches_stay_beside_the_harnesses_on_wide_windows(cx: &mut TestAppContext) {
+    let (_, window) = open("project-limits", cx);
+    window.simulate_resize(size(px(1320.), px(864.)));
+    window.run_until_parked();
+    click(window, Role::Button, "Manage");
+    let tree = assert_window_tree(window);
+    let scale = f64::from(window.update(|w, _| w.scale_factor()));
+    let field = tree.find(Role::TextInput, "Project folder").unwrap().bounds.unwrap();
+    let toggles = tree.controls.iter().filter(|c| c.role == Role::Switch);
+    assert_eq!(toggles.clone().count(), 6);
+    for toggle in toggles {
+        let bounds = toggle.bounds.unwrap();
+        assert!((bounds.x0 - field.x0).abs() < 32. * scale, "{bounds:?} {field:?}");
+    }
+}
+
+#[gpui::test]
 fn general_changes_placement_and_width_independently(cx: &mut TestAppContext) {
     let (view, window) = open("general", cx);
     click(window, Role::ComboBox, "How the Agent's surface opens");
