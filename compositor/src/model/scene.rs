@@ -34,7 +34,7 @@ pub enum Element {
     },
     /// A semi-transparent premultiplied backdrop scrim (for trusted asks).
     Scrim { rect: Rect, colour: u32 },
-    /// Fulcrum's self-rendered, unthemed ask card.
+    /// Fulcrum's self-rendered ask card.
     Ask { rect: Rect, serial: u64 },
 }
 

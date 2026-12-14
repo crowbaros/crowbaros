@@ -97,7 +97,7 @@ bound the cost of extra displays and failed draws.
 | Studio Settings, Theme Studio, Viewer and other apps | Hold local drafts, call actions, display results and errors. No competing writers |
 | Launcher service | Serve the shell on behalf of the person's account. Send bounded metadata and decoded pixels with no personal paths. Coordinate desktop trials through the same actions |
 | Shell | Draw and inspect shell surfaces, including the Agent drawer. Ask the launcher service for personal state. Forward validated frame settings to Fulcrum |
-| Fulcrum | Own frame rendering, effects support and recovery gesture. Keep asks, the confirm gesture and protected indicators outside theme control |
+| Fulcrum | Own frame rendering, effects support and recovery gesture. Choose a fixed system palette for each ask from the canvas tone. Keep the mark, input and confirm gesture outside theme control |
 | Portal and app integrations | Project committed state into supported preferences and generated files. Report reload limits |
 | Lever | Discover the action catalog through `crowbar describe` as usual. No theme library dependency or separate theme implementation |
 

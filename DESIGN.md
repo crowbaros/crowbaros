@@ -149,7 +149,7 @@ This root record combines shared brand commitments with the implemented Studio S
 
 Sources are [the canonical brand tokens](docs/branding/crowbaros-brand-kit/tokens/crowbaros.tokens.json), [native palette mapping](apps/studio-settings/src/theme.rs), [native controls](apps/studio-settings/src/main.rs), [product commitments](PRODUCT.md) and the [surface brief](.impeccable/surfaces/apps-studio-settings-src-main-rs.md). The first-build captures in [.impeccable/review/studio-settings](.impeccable/review/studio-settings/) establish the four appearance variants, compact layout, About, close protection and error placement. Current source includes the subsequent focus, native-title and error-copy corrections; those captures predate them. This document records implementation, not a final build or validation verdict. Follow the [finish review](.impeccable/review/studio-settings/finish-review.md) for that evidence.
 
-Under the [vision](docs/archive/substrate-vision/VISION.md), this system has a wider job than one settings app. The shell draws every Tool's interface from these tokens and components, so they are the parts all Tool surfaces are made from. Trusted system surfaces (asks, the confirm gesture, previews and the powerbox) are part of Base: they cannot be themed, and a Tool must not be able to imitate them. The ask card is designed, under [Trusted surfaces](#trusted-surfaces); previews and the powerbox are not yet. [PRODUCT.md](PRODUCT.md) lists the constraints.
+Under the [vision](docs/archive/substrate-vision/VISION.md), this system has a wider job than one settings app. The shell draws every Tool's interface from these tokens and components, so they are the parts all Tool surfaces are made from. Base owns trusted system surfaces (asks, the confirm gesture, previews and the powerbox). A theme cannot style them and a Tool must never imitate them. The ask card is designed, under [Trusted surfaces](#trusted-surfaces); previews and the powerbox are not yet. [PRODUCT.md](PRODUCT.md) lists the constraints.
 
 **Key Characteristics:**
 
@@ -290,7 +290,15 @@ The Rookslash vector masters, engraved crow, palette and font commitments remain
 
 Fulcrum draws the ask card itself, on the CPU, from root-owned system fonts. Its words are fixed; [#707](https://github.com/crowbaros/crowbaros/issues/707) is its spec. Every colour, type role and measure is named once, in [`compositor/src/ask/look.rs`](compositor/src/ask/look.rs), whose tests hold every text to 4.5 to 1 on its ground, the title and values to 7 to 1, and no text under 12 logical pixels. The values below are in logical pixels.
 
-**Palette.** One fixed dark palette that no theme, Studio Mode or appearance choice changes: a near-black card (#10161C) with a 1px slate edge, text from #F4F8FA (title) through #DCE5EB (sentences) to #A3B4C1 (labels and keys), and a darker well (#0A0F14) under an act's rows. Amber (#E8A838) is the system's own mark. Green (#1A7350) is Yes on a one-off act. The scrim behind the card is black at 77%.
+**Palette.** When a question first opens, Fulcrum uses the same light threshold as the titlebar. A dark canvas with equal red, green and blue channels, including Studio Mode, gets the neutral card. The question keeps that palette through a change of desktop or a return to the queue. Each palette has a 1px edge. The scrim behind the card is black at 77%.
+
+| System palette | Card | Title | Sentence | Act rows |
+| --- | --- | --- | --- | --- |
+| Light | #F7F8FB | #171D28 | #253041 | #E9EDF4 |
+| Dark | #10161C | #F4F8FA | #DCE5EB | #0A0F14 |
+| Neutral | #1C1C1C | #F6F6F6 | #E4E4E4 | #121212 |
+
+![The same protected question in One Light, One Dark and Studio Mode](compositor/docs/assets/ask-palettes.webp)
 
 **Type.** Manrope for words and IBM Plex Mono, at normal weight, for machine text alone: commands, paths, package and service names, thread IDs, and "sudo" where Fulcrum's own asks name it. Title 20/26 bold (16/22 on a narrow card); the line beneath it 14/20; a sentence 14/21; a row's label 12 semibold beside a 14 value, or 13 mono; the first sentence of an ask that turns asks off 16/24; buttons 14 semibold with their keys at 12.
 
@@ -301,7 +309,7 @@ Fulcrum draws the ask card itself, on the CPU, from root-owned system fonts. Its
 - The body: the act's sentence, then its rows in the well, with one label column for the whole card so values line up from act to act. A batch numbers its acts. A run of machine text that fits a line is kept whole; a longer one wraps at a `/`.
 - The foot: No (Esc) and Yes (Ctrl+Alt+Enter) at the right, each key inside its button; on a thread's ask, "Let this thread act as root…" as a quiet underlined link at the left.
 
-**Two weights.** A one-off act has the amber line, a slate edge and a green Yes. An ask that turns asks off (YOLO mode, a root allowance) adds a 5px amber band, a warm head (#332D20), an amber edge and an amber Yes with dark words.
+**Two weights.** A one-off act has the amber line (#E8A838), a quiet edge and a green Yes (#1A7350). An ask that turns asks off (YOLO mode, a root allowance) adds a 5px amber band, a warm head (#FFF0D2 on light, #332D20 otherwise), an amber edge and an amber Yes with dark words.
 
 **States.** Yes always reads "Yes". Through the half-second wait it is a faint wash of its own colour in a faint outline, its words still readable, with a bar along its foot that fills over a rail. A long act scrolls whatever is asked, and a yes needs no scrolling: a 24px fade at each scrolling edge, a line under the head once scrolled, and a 6px thumb in a track.
 
@@ -309,7 +317,7 @@ Fulcrum draws the ask card itself, on the CPU, from root-owned system fonts. Its
 
 **Elevation.** The ask card is the one surface with an authored shadow, a soft drop 24px around it, so it stands above the Agent's own cards.
 
-**The Trusted Rule.** Nothing on the ask card follows the theme, and nothing a Tool draws may take its amber mark, its keyhole or its layout.
+**The Trusted Rule.** Only the canvas tone guides the choice among Fulcrum’s system palettes. Themes supply no ask colors, fonts or artwork. A Tool must never use the amber mark, its keyhole or the card’s layout.
 
 ## Do's and Don'ts
 

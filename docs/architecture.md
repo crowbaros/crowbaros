@@ -472,9 +472,13 @@ in memory. It identifies the owner from the socket peer and reserves a
 sequence before staging pixels. Only that choice can be kept with its
 trial ID. A lock, loss of the shell connection, expiry or loss of a
 connected owner clears the overlay. The shell sends the current frame
-colors to Fulcrum through its existing `set_theme` request. Protected asks
-keep their own palette. The portal and generated app settings follow
-only published revisions.
+colors to Fulcrum through its existing `set_theme` request. When a
+[protected ask](../DESIGN.md#trusted-surfaces) first opens, Fulcrum
+classifies the canvas as light, neutral dark or dark. Only that choice
+reaches the card. The three palettes, authority mark, text, layout and
+input rules belong to Fulcrum. The choice stays with the question through
+a theme change or a return to the queue. The portal and generated app
+settings follow only published revisions.
 
 On an unlocked desktop without a protected ask, Fulcrum sends
 `theme_switcher`, `background_switcher` or `appearance_settings` to the
