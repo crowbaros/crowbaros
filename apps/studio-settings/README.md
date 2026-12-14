@@ -104,8 +104,9 @@ draft after a successful read.
 
 Choose **Inspect** or press **Ctrl+I**. The **Accent** line names the
 color on screen and what sets it. **This theme** shows the local choice
-even under a lock. Try Blue, Orange, Green, Violet or Rose. Use the arrow
-keys to change the color, Home or End to reach the first or last swatch,
+even under a lock. Try Blue, Orange, Green, Violet or Rose. Tab enters
+the group at the selected swatch or at Blue if none matches. Use the
+arrow keys to change the color, Home or End to reach the first or last swatch,
 or Enter or Space to select the focused swatch. A line under the name
 marks the selection. The [command line](../../libs/crowbar-actions/README.md#personal-accents)
 accepts any six-digit hex color.
@@ -120,7 +121,11 @@ removes its local adjustment and leaves any lock alone.
 Save changes to recall your choices next time. A personal copy has
 its own accent even when the installed theme has the same ID. If
 another app changes an accent in your draft, review the saved and
-draft colors in the inspector. **Reload saved** discards the draft.
+draft colors in the inspector. For multiple conflicts, select each
+theme to see its two choices. Choosing the original color, unlocking
+or returning to inheritance keeps your draft visible. If the other app
+restores the original choice, you can save normally. To discard your
+draft, choose **Undo** or **Reload saved**.
 
 ### Appearance history
 

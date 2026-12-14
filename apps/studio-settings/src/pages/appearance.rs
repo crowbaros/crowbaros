@@ -581,10 +581,14 @@ impl AppearanceState {
         }
         self.load_error = false;
         if keep_draft {
-            if let Some(draft) = &mut self.selection.personalization {
+            let resolved = self.selection.personalization.take_if(|draft| {
                 draft.follow(latest.choice().personalization());
-            }
+                !draft.changed()
+            });
             self.external = Some(latest);
+            if resolved.is_some() && !self.busy {
+                self.mark_changed();
+            }
         } else {
             self.adopt(latest);
         }
@@ -1840,6 +1844,39 @@ mod tests {
         assert_eq!(state.live_theme.name, "Harbor");
         assert_eq!(state.selected_picture(), Some("harbor-east.png"));
         assert!(!state.displayed().reduced_motion);
+    }
+
+    #[test]
+    fn an_accent_conflict_that_returns_to_the_reviewed_color_needs_no_save() {
+        let fx = TempAppearance::new("accent-returned");
+        let change = |hex: &str, state: &mut AppearanceState| {
+            let saved = appearance::set(
+                &fx.paths,
+                &AppearanceSetArgs {
+                    accent: Some(appearance::AccentEdit::Set(hex.parse().unwrap())),
+                    ..Default::default()
+                },
+            )
+            .unwrap();
+            let (revision, active) = appearance::load_for_edit(&fx.paths).unwrap();
+            state.apply_external_snapshot(Ok(revision), active);
+            saved
+        };
+        let mut state = AppearanceState::load(fx.paths.clone());
+        let original = change("#587dfb", &mut state);
+        state.set_theme_accent(Some("#ff8c42".parse().unwrap()));
+        state.mark_changed();
+        change("#46c992", &mut state);
+        state.set_theme_accent(original.theme_accent);
+        state.mark_changed();
+        assert!(state.has_unsaved_edits());
+        assert_eq!(state.accent(), Some(original.accent));
+        let restored = change("#587dfb", &mut state);
+        assert!(!state.has_unsaved_edits());
+        assert!(!state.previewing);
+        assert!(!state.can_save());
+        assert_eq!(state.revision.as_ref().unwrap().choice().revision(), restored.revision);
+        assert_eq!(appearance::get(&fx.paths).unwrap(), restored);
     }
 
     #[test]

@@ -29,7 +29,7 @@ enum Edit {
 impl Controls {
     pub(super) fn new(cx: &mut Context<Settings>) -> Self {
         Self {
-            choices: std::array::from_fn(|_| tab_focus(cx)),
+            choices: std::array::from_fn(|_| cx.focus_handle()),
             inherit: tab_focus(cx),
             lock: tab_focus(cx),
         }
@@ -86,7 +86,7 @@ impl Controls {
                 .selection
                 .personalization
                 .as_ref()?
-                .conflict(latest.choice().personalization())
+                .conflict(latest.choice(), state.chosen_design())
         });
         let mut choices = div()
             .id("theme-accents")
@@ -94,9 +94,12 @@ impl Controls {
             .aria_label("Accent for this theme")
             .flex()
             .gap_1();
+        let choice = SWATCHES
+            .iter()
+            .position(|(_, color)| Some(*color) == accents.adjustment);
         for (index, (name, color)) in SWATCHES.into_iter().enumerate() {
-            let selected = accents.adjustment == Some(color);
-            let focus = &self.choices[index];
+            let selected = choice == Some(index);
+            let focus = self.choices[index].clone().tab_stop(index == choice.unwrap_or(0));
             let focused = focus.is_focused(window);
             let button = div()
                 .id(("accent", index))
@@ -107,7 +110,7 @@ impl Controls {
                 .aria_toggled(toggled(selected))
                 .aria_position_in_set(index + 1)
                 .aria_size_of_set(SWATCHES.len())
-                .track_focus(focus)
+                .track_focus(&focus)
                 .flex_1()
                 .min_w_0()
                 .flex()

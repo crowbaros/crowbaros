@@ -150,7 +150,10 @@ survive switching themes and temporarily losing a catalog entry. A full
 list requires clearing an adjustment before adding one for another
 design. `AppearanceLock::stage_personalization` merges edits to different
 designs under the writer lock. Two edits to the same design's accent
-or to the lock require review. All the draft's changes publish together.
+or to the lock require review. A conflicting field stays in the draft
+even if the person picks its original value. All the draft's changes
+publish together. A failed commit consumes its staged adjustments, so
+the next attempt needs its own draft.
 
 Restore takes the selected design's adjustment and the saved lock,
 preserving other designs' choices. Undo checks each edited design and

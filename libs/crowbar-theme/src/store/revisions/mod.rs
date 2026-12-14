@@ -581,6 +581,12 @@ impl AppearanceLock {
         self.verify_choice(Head::load)
     }
 
+    fn next_personalization(&mut self) -> Personalization {
+        self.staged
+            .take()
+            .unwrap_or_else(|| self.current.personalization.clone())
+    }
+
     fn verify_choice(&self, load: fn(&Head, &Path) -> io::Result<SavedAppearance>) -> io::Result<Option<Head>> {
         match read_choice(&self.store.appearance_directory(), load)? {
             None if self.current.revision == 0 => Ok(None),
@@ -593,6 +599,7 @@ impl AppearanceLock {
 
     /// Select the embedded palette even if a catalog entry shares its ID.
     pub fn commit_builtin(&mut self, prefs: &AppearancePreferences, wallpaper: WallpaperEdit<'_>) -> io::Result<()> {
+        let personalization = self.next_personalization();
         let builtin = prefs.theme.builtin();
         let keep = matches!(wallpaper, WallpaperEdit::Keep);
         let same = self.current.matches_theme(&builtin);
@@ -615,13 +622,15 @@ impl AppearanceLock {
             Some(SavedAppearance::from_active(active, prefs, false)),
             wallpaper,
             ChangeSource::Appearance,
+            personalization,
         )
     }
 
     /// Select a background from the saved design without replacing that design.
     pub fn commit_background(&mut self, name: &str, pixels: &[u8]) -> io::Result<()> {
+        let personalization = self.next_personalization();
         let theme = self.current.selected_theme(&self.store);
-        self.publish_picture(self.current.clone(), theme.as_ref(), name, pixels)
+        self.publish_picture(self.current.clone(), theme.as_ref(), name, pixels, personalization)
     }
 
     /// Choose artwork from an explicit embedded preset even if a personal entry has the same ID.
@@ -631,6 +640,7 @@ impl AppearanceLock {
         name: &str,
         pixels: &[u8],
     ) -> io::Result<()> {
+        let personalization = self.next_personalization();
         if prefs.schema_version != SCHEMA_VERSION {
             return Err(invalid("Unsupported appearance selection version."));
         }
@@ -641,6 +651,7 @@ impl AppearanceLock {
             Some(&builtin),
             name,
             pixels,
+            personalization,
         )
     }
 
@@ -650,6 +661,7 @@ impl AppearanceLock {
         theme: Option<&crate::Theme>,
         name: &str,
         pixels: &[u8],
+        personalization: Personalization,
     ) -> io::Result<()> {
         let (info, _) = wallpaper::decode(pixels).map_err(invalid)?;
         if info.origin != wallpaper::Origin::Bundled
@@ -660,6 +672,7 @@ impl AppearanceLock {
                 "The selected background is no longer available.",
             ));
         }
+        next.personalization = personalization;
         next.generation = self.current.generation.saturating_add(1);
         next.background = CatalogBackground {
             filename: Some(name.to_owned()),
@@ -685,6 +698,7 @@ impl AppearanceLock {
         selection: Option<ActiveTheme>,
         wallpaper: WallpaperEdit<'_>,
     ) -> io::Result<()> {
+        let personalization = self.next_personalization();
         let choice = if let Some(mut active) = selection {
             if active.schema_version != SCHEMA_VERSION {
                 return Err(invalid("Unsupported appearance selection version."));
@@ -703,7 +717,7 @@ impl AppearanceLock {
             (None, WallpaperEdit::Keep) => ChangeSource::Appearance,
             (None, _) => ChangeSource::Wallpaper,
         };
-        self.publish(prefs, choice, wallpaper, source)
+        self.publish(prefs, choice, wallpaper, source, personalization)
     }
 
     fn publish(
@@ -712,6 +726,7 @@ impl AppearanceLock {
         selection: Option<SavedAppearance>,
         wallpaper: WallpaperEdit<'_>,
         source: ChangeSource,
+        personalization: Personalization,
     ) -> io::Result<()> {
         if prefs.schema_version != SCHEMA_VERSION {
             return Err(invalid("Unsupported appearance selection version."));
@@ -727,6 +742,10 @@ impl AppearanceLock {
             next.reduced_motion = prefs.reduced_motion;
             next
         };
+        if personalization != self.current.personalization {
+            next.generation = self.current.generation.saturating_add(1);
+        }
+        next.personalization = personalization;
         next.artwork.wallpaper = prefs.wallpaper;
         let replacement = match wallpaper {
             WallpaperEdit::Keep => {
@@ -766,18 +785,6 @@ impl AppearanceLock {
         } else {
             self.current.last_reset
         };
-        if matches!(
-            source,
-            ChangeSource::Appearance | ChangeSource::Wallpaper | ChangeSource::Theme
-        ) {
-            next.personalization = self
-                .staged
-                .take()
-                .unwrap_or_else(|| self.current.personalization.clone());
-            if next.personalization != self.current.personalization {
-                next.generation = self.current.generation.saturating_add(1);
-            }
-        }
         next.remember_backgrounds(&self.current)?;
         next.source = source;
         next.from_agent = self.from_agent;

@@ -32,43 +32,70 @@ pub struct Personalization {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct PersonalizationDraft {
     reviewed: Personalization,
+    contested: AccentChanges,
     pub values: Personalization,
 }
 
 impl PersonalizationDraft {
     pub fn changed(&self) -> bool {
-        self.reviewed != self.values
+        self.reviewed != self.values || !self.contested.is_empty()
+    }
+
+    fn edits(&self) -> AccentChanges {
+        let mut edits = self.contested.clone();
+        let choices = AccentChanges::between(&self.reviewed, &self.values);
+        edits.lock = choices.lock.or(edits.lock);
+        edits.themes.extend(choices.themes);
+        edits
     }
 
     /// Show both choices when the next save would conflict with another writer.
-    pub fn conflict(&self, latest: &Personalization) -> Option<String> {
-        let edits = AccentChanges::between(&self.reviewed, &self.values);
-        let updates = AccentChanges::between(&self.reviewed, latest);
+    pub fn conflict(&self, latest: &SavedAppearance, inspected: Option<&Theme>) -> Option<String> {
+        let edits = self.edits();
+        let updates = AccentChanges::between(&self.reviewed, latest.personalization());
+        let selected = inspected.map_or_else(
+            || key(latest.theme_id(), latest.personal_theme()),
+            |theme| key(&theme.id, !theme.builtin),
+        );
         let describe = |name: &str, saved: Option<Accent>, draft: Option<Accent>, empty: &str| {
             let color = |value: Option<Accent>| value.map_or_else(|| empty.to_owned(), |v| v.to_string());
             format!("{name} · Saved {} · Draft {}", color(saved), color(draft))
         };
-        if let (Some(edited), Some(saved)) = (edits.lock, updates.lock) {
-            return Some(describe("Accent lock", saved.accent, edited.accent, "unlocked"));
-        }
-        edits.themes.iter().find_map(|(key, edited)| {
-            let saved = updates.themes.get(key)?;
-            let (origin, id) = key.split_once(':')?;
+        let mut label = edits
+            .lock
+            .zip(updates.lock)
+            .map(|(edited, saved)| describe("Accent lock", saved.accent, edited.accent, "unlocked"));
+        let mut count = usize::from(label.is_some());
+        for (design, edited) in &edits.themes {
+            let Some(saved) = updates.themes.get(design) else {
+                continue;
+            };
+            count += 1;
+            if label.is_some() && design != &selected {
+                continue;
+            }
+            let (origin, id) = design.split_once(':')?;
             let scope = if origin == "personal" {
                 "Personal accent"
             } else {
                 "Accent"
             };
-            Some(describe(&format!("{scope} for {id}"), *saved, *edited, "inherited"))
+            label = Some(describe(&format!("{scope} for {id}"), *saved, *edited, "inherited"));
+        }
+        let label = label?;
+        Some(if count > 1 {
+            format!("{label} · {} more", count - 1)
+        } else {
+            label
         })
     }
 
     pub fn follow(&mut self, latest: &Personalization) {
-        let edits = AccentChanges::between(&self.reviewed, &self.values);
         let mut updates = AccentChanges::between(&self.reviewed, latest);
-        updates.exclude_overlaps(&edits);
+        updates.exclude_overlaps(&self.edits());
         updates.apply(&mut self.reviewed);
         updates.apply(&mut self.values);
+        self.contested = AccentChanges::between(latest, &self.reviewed);
     }
 }
 
@@ -76,6 +103,7 @@ impl Personalization {
     pub fn draft(&self) -> PersonalizationDraft {
         PersonalizationDraft {
             reviewed: self.clone(),
+            contested: AccentChanges::default(),
             values: self.clone(),
         }
     }
@@ -246,10 +274,10 @@ impl AccentChanges {
 }
 
 impl AppearanceLock {
-    /// Merge the reviewed adjustments into the next publication under the writer lock.
+    /// Merge the reviewed adjustments into the next commit attempt under the writer lock.
     pub fn stage_personalization(&mut self, base: &SavedAppearance, draft: &PersonalizationDraft) -> io::Result<()> {
         self.staged = None;
-        let mut edits = AccentChanges::between(&draft.reviewed, &draft.values);
+        let mut edits = draft.edits();
         let concurrent = AccentChanges::between(&draft.reviewed, self.current.personalization());
         if base.last_reset() != self.current.last_reset() || edits.exclude_overlaps(&concurrent) {
             return Err(io::Error::new(

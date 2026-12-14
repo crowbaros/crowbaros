@@ -249,6 +249,84 @@ fn edits_follow_the_selected_theme_across_restarts_and_locks_survive_a_local_res
 }
 
 #[test]
+fn returning_to_the_reviewed_accent_preserves_only_an_unresolved_conflict() {
+    use crowbar_theme::{ThemeStore, builtin, store::WallpaperEdit};
+    let root = tempfile::tempdir().unwrap();
+    let store = ThemeStore::new(root.path().join("config"), root.path().join("system"));
+    let mut writer = store.lock_appearance().unwrap();
+    let dark = builtin::nullkeel_dark();
+    let mut copy = dark.clone();
+    copy.builtin = false;
+    let blue = "#587dfb".parse().unwrap();
+    let green = "#46c992".parse().unwrap();
+    let orange = "#ff8c42".parse().unwrap();
+    let start = writer.current().clone();
+    let mut seed = start.personalization().draft();
+    seed.values.set_accent(&dark, Some(blue));
+    writer.stage_personalization(&start, &seed).unwrap();
+    writer.commit(&start.preferences(), None, WallpaperEdit::Keep).unwrap();
+    let base = writer.current().clone();
+    let mut draft = base.personalization().draft();
+    draft.values.set_accent(&dark, Some(orange));
+    draft.values.set_accent(&dark, Some(blue));
+    assert!(!draft.changed());
+    draft.values.set_accent(&dark, Some(orange));
+    let mut other = base.personalization().draft();
+    other.values.set_accent(&dark, Some(green));
+    writer.stage_personalization(&base, &other).unwrap();
+    writer.commit(&base.preferences(), None, WallpaperEdit::Keep).unwrap();
+    draft.follow(writer.current().personalization());
+    draft.values.set_accent(&dark, Some(blue));
+    assert!(draft.changed());
+    let next = writer.current().clone();
+    let mut unrelated = next.personalization().draft();
+    unrelated.values.set_accent(&copy, Some(orange));
+    writer.stage_personalization(&next, &unrelated).unwrap();
+    writer.commit(&base.preferences(), None, WallpaperEdit::Keep).unwrap();
+    draft.follow(writer.current().personalization());
+    assert_eq!(draft.values.accents(&dark).adjustment, Some(blue));
+    assert_eq!(draft.values.accents(&copy).adjustment, Some(orange));
+    assert_eq!(
+        draft.conflict(writer.current(), Some(&dark)).as_deref(),
+        Some("Accent for nullkeel-dark · Saved #46c992 · Draft #587dfb")
+    );
+    assert_eq!(
+        writer.stage_personalization(&base, &draft).unwrap_err().kind(),
+        std::io::ErrorKind::WouldBlock
+    );
+    let revert = writer.prepare_undo(next.revision()).unwrap();
+    writer.apply_history(revert).unwrap();
+    draft.follow(writer.current().personalization());
+    assert!(!draft.changed());
+    assert_eq!(&draft.values, writer.current().personalization());
+}
+
+#[test]
+fn a_failed_publication_cannot_apply_its_staged_accent_to_the_next_save() {
+    use crowbar_theme::{ThemeStore, builtin, store::WallpaperEdit};
+    let root = tempfile::tempdir().unwrap();
+    let store = ThemeStore::new(root.path().join("config"), root.path().join("system"));
+    let mut writer = store.lock_appearance().unwrap();
+    let base = writer.current().clone();
+    let mut draft = base.personalization().draft();
+    draft
+        .values
+        .set_accent(&builtin::nullkeel_dark(), Some("#ff8c42".parse().unwrap()));
+    let mut invalid = base.preferences();
+    invalid.schema_version = 0;
+    writer.stage_personalization(&base, &draft).unwrap();
+    assert!(writer.commit(&invalid, None, WallpaperEdit::Keep).is_err());
+    let mut prefs = base.preferences();
+    prefs.reduced_motion = !prefs.reduced_motion;
+    writer.commit(&prefs, None, WallpaperEdit::Keep).unwrap();
+    assert_eq!(writer.current().personalization(), base.personalization());
+    writer.stage_personalization(&base, &draft).unwrap();
+    assert!(writer.commit_background("missing.png", b"invalid").is_err());
+    writer.commit(&base.preferences(), None, WallpaperEdit::Keep).unwrap();
+    assert_eq!(writer.current().personalization(), base.personalization());
+}
+
+#[test]
 fn undo_merges_other_themes_and_a_new_lock_and_restore_can_be_reversed() {
     use crowbar_theme::{
         ThemeStore, builtin,

@@ -482,6 +482,7 @@ impl AppearanceLock {
 
     /// Publish only the planned changes as one new revision. An empty plan leaves the store unchanged.
     pub fn apply_history(&mut self, plan: HistoryPlan) -> io::Result<()> {
+        self.staged = None;
         let head = self.history_head()?;
         let (record, _) = self.retained_change(&head, plan.revision)?;
         if head.record != plan.base || record != plan.record {
