@@ -138,8 +138,12 @@ impl Store {
     /// person: what it says after a turn of the thread ended is kept apart
     /// from that turn.
     pub fn begin_harness_turn(&self, thread_id: &str, now: i64) -> Result<u64, String> {
+        self.begin_harness_command(thread_id, "", now)
+    }
+
+    pub(crate) fn begin_harness_command(&self, thread_id: &str, message: &str, now: i64) -> Result<u64, String> {
         self.all_or_none("begin a turn", || {
-            self.create_turn(thread_id, "", None, Some(TurnOrigin::Harness), now)
+            self.create_turn(thread_id, message, None, Some(TurnOrigin::Harness), now)
         })
     }
 
@@ -157,7 +161,7 @@ impl Store {
             .conn
             .execute(
                 "UPDATE turns SET state = 'working', ended_at = NULL \
-                 WHERE thread_id = ?1 AND turn_number = ?2 AND origin = 'harness' AND state = 'done' \
+                 WHERE thread_id = ?1 AND turn_number = ?2 AND origin = 'harness' AND message = '' AND state = 'done' \
                  AND turn_number = (SELECT MAX(turn_number) FROM turns WHERE thread_id = ?1)",
                 params![thread_id, turn_number as i64],
             )

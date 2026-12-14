@@ -459,6 +459,11 @@ impl AcpHarness {
     ) -> Result<Self, HarnessSpawnError> {
         let transport = AcpTransport::new(HarnessProcess::launch(&config.name, cmd, cgroup_dir)?);
         let mut capabilities = ClientCapabilities::new().subagents(SubagentCapabilities::new());
+        if review.is_none() {
+            use agent_client_protocol_schema::v1::{ClientSessionCapabilities, CompactionCapabilities};
+            capabilities =
+                capabilities.session(ClientSessionCapabilities::new().compaction(CompactionCapabilities::new()));
+        }
         if dialect.question_forms().is_some() {
             capabilities =
                 capabilities.elicitation(ElicitationCapabilities::new().form(ElicitationFormCapabilities::new()));

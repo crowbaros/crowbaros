@@ -1932,3 +1932,21 @@ fn model_refresh_only_marks_the_requested_instance_busy(cx: &mut TestAppContext)
             .is_none()
     );
 }
+
+#[gpui::test]
+fn background_compaction_uses_the_harness_default_until_changed(cx: &mut TestAppContext) {
+    let (_, window) = open("harnesses", cx);
+    click(window, Role::Tab, "Models");
+    let selected = |window: &mut VisualTestContext, name: &str| {
+        let tree = assert_window_tree(window);
+        tree.find(Role::Button, &format!("Background compaction {name}"))
+            .unwrap()
+            .selected
+    };
+    assert_eq!(selected(window, "Default"), Some(true));
+    click(window, Role::Button, "Background compaction On");
+    assert_eq!(selected(window, "On"), Some(true));
+    assert_eq!(selected(window, "Default"), Some(false));
+    click(window, Role::Button, "Background compaction Off");
+    assert_eq!(selected(window, "Off"), Some(true));
+}

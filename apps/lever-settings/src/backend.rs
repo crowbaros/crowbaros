@@ -782,6 +782,7 @@ mod tests {
                     env: BTreeMap::new(),
                     sensitive_env: vec![],
                     free_hosted_models: false,
+                    background_compaction: None,
                     models: InstanceModelsConfig::default(),
                     watch_paths: vec![],
                 },

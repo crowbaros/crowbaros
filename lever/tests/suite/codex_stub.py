@@ -162,6 +162,10 @@ for line in sys.stdin:
         turn += 1
         send(id=i, result={})
         emit("turn/started", turn={"id": str(turn)})
+        emit("item/completed", turnId=str(turn), item={"type": "contextCompaction", "id": "compact"})
+        emit("thread/tokenUsage/updated", turnId=str(turn - 1), tokenUsage={
+            "last": {"totalTokens": 999}, "modelContextWindow": 1000
+        })
         done("")
         continue
     elif method == "config/read":
@@ -251,6 +255,9 @@ for line in sys.stdin:
         elif owner:
             assert not cli or method == "thread/resume"
             (home / "opened").write_text(params["sandbox"])
+            if (home / "record-compaction").exists():
+                with (home / "compaction").open("a") as output:
+                    print(json.dumps([method, params["config"].get("features.async_compaction")]), file=output)
             bridge = params["config"]["mcp_servers.crowbar"]
             assert bridge["env"]["CROWBAR_MCP_SESSION"]
             assert bridge["args"] == ["mcp-bridge"]

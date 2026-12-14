@@ -1287,16 +1287,35 @@ impl AcpHarness {
                     self.invalidate_mode(session_id);
                 }
             }
+            Ok(SessionUpdate::UsageUpdate(update)) => {
+                events.push(HarnessEvent::ContextUsage {
+                    session_id: session_id.to_string(),
+                    usage: (update.size > 0).then_some(crate::harness::ContextUsage {
+                        used: update.used,
+                        window: update.size,
+                        compact_at: Some(update.size),
+                    }),
+                });
+            }
+            Ok(SessionUpdate::CompactionUpdate(update)) => {
+                if matches!(
+                    update.status,
+                    agent_client_protocol_schema::v1::CompactionStatus::Completed
+                ) {
+                    events.push(HarnessEvent::ContextCompacted {
+                        id: Some(update.compaction_id.0.to_string()),
+                        session_id: session_id.into(),
+                    });
+                }
+            }
             // Intentionally omit streaming thoughts and updates handled elsewhere or ignored.
             Ok(
                 SessionUpdate::UserMessageChunk(_)
                 | SessionUpdate::AgentThoughtChunk(_)
-                | SessionUpdate::UsageUpdate(_)
                 | SessionUpdate::Plan(_)
                 | SessionUpdate::PlanUpdate(_)
                 | SessionUpdate::PlanRemoved(_)
                 | SessionUpdate::Notice(_)
-                | SessionUpdate::CompactionUpdate(_)
                 | SessionUpdate::CompactionSummaryChunk(_)
                 | SessionUpdate::SessionMessageChunk(_),
             ) => {}

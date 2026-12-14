@@ -3,7 +3,43 @@
 use super::*;
 use crate::harness::REVIEW_ACCESS;
 
+fn context_usage(body: &Value) -> Option<crate::harness::ContextUsage> {
+    let used = body["totalTokens"].as_u64()?;
+    let window = body["maxTokens"].as_u64().filter(|n| *n > 0)?;
+    let compact_at = body["autoCompactThreshold"]
+        .as_u64()
+        .filter(|_| body["isAutoCompactEnabled"] == true);
+    Some(crate::harness::ContextUsage {
+        used,
+        window,
+        compact_at,
+    })
+}
+
 impl ClaudeHarness {
+    pub(super) fn forget_context_request(&mut self) {
+        self.pending_controls
+            .retain(|_, control| !matches!(control, PendingControl::Context { .. }));
+    }
+
+    fn read_context(&mut self, thread: &str) {
+        if self.options.unsaved || self.review.is_some() {
+            return;
+        }
+        let Some(session_id) = self.thread_to_session.get(thread).cloned() else {
+            return;
+        };
+        let Some(transport) = self.transport.as_mut() else {
+            return;
+        };
+        let id = transport.next_request_id();
+        transport.send_json(&protocol::control_request_line(
+            &id,
+            json!({"subtype":"get_context_usage","detail":"summary"}),
+        ));
+        self.pending_controls.insert(id, PendingControl::Context { session_id });
+    }
+
     pub(super) fn handle_message(&mut self, value: Value, events: &mut Vec<HarnessEvent>) {
         let Some(msg_type) = value.get("type").and_then(Value::as_str) else {
             return;
@@ -103,6 +139,12 @@ impl ClaudeHarness {
             .unwrap_or("Claude Code rejected the request.");
 
         match pending {
+            PendingControl::Context { session_id } => {
+                events.push(HarnessEvent::ContextUsage {
+                    session_id,
+                    usage: if ok { context_usage(body) } else { None },
+                });
+            }
             PendingControl::InitializeProbe => {
                 if !ok {
                     if let Some(t) = self.transport.take() {
@@ -907,6 +949,10 @@ impl ClaudeHarness {
         };
 
         match subtype {
+            "compact_boundary" if value["parent_tool_use_id"].is_null() => {
+                self.forget_context_request();
+                events.push(HarnessEvent::ContextCompacted { session_id, id: None });
+            }
             "status" => {
                 if let Some(raw_mode) = value.get("permissionMode").and_then(Value::as_str)
                     && let Some(mode) = from_claude_mode(raw_mode)
@@ -1190,6 +1236,9 @@ impl ClaudeHarness {
         } else {
             TurnOutcome::Done
         };
+        if matches!(outcome, TurnOutcome::Done) {
+            self.read_context(&thread_id);
+        }
         if !self.pending_steers.is_empty() {
             self.send_cancel_for_pending_steers();
             self.deferred_turn_finish = Some((turn, thread_id, outcome));

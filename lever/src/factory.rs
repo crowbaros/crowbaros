@@ -72,6 +72,16 @@ pub(crate) fn describe(kind: HarnessKind) -> &'static HarnessKindSpec {
     registration(kind).spec
 }
 
+pub(crate) fn background_compaction(instance: &HarnessInstanceConfig, version: Option<&str>) -> Option<bool> {
+    match instance.kind {
+        HarnessKind::Codex => instance.background_compaction,
+        HarnessKind::OpenCode if version.and_then(crate::version::parse_semver)? >= (2, 3, 1) => {
+            instance.background_compaction
+        }
+        _ => None,
+    }
+}
+
 pub(crate) fn private_review_store(key: &str) -> bool {
     key.starts_with("opencode:") || key.starts_with("antigravity:")
 }
@@ -211,6 +221,18 @@ mod tests {
     use std::path::{Path, PathBuf};
 
     #[test]
+    fn opencode_background_compaction_requires_a_supported_version() {
+        let mut instance = builtin_opencode();
+        instance.background_compaction = Some(false);
+        for version in [None, Some("unknown"), Some("2.3.0")] {
+            assert_eq!(background_compaction(&instance, version), None);
+        }
+        for version in ["2.3.1", "2.4.5"] {
+            assert_eq!(background_compaction(&instance, Some(version)), Some(false));
+        }
+    }
+
+    #[test]
     fn antigravity_reviews_require_the_checked_cli_model_effort_and_default_sign_in() {
         let mut instance = (antigravity::HARNESS_SPEC.builtin_instance.unwrap())();
         instance.enabled = true;
@@ -299,6 +321,7 @@ mod tests {
             env: BTreeMap::new(),
             sensitive_env: Vec::new(),
             free_hosted_models: false,
+            background_compaction: None,
             models: InstanceModelsConfig::default(),
             watch_paths: Vec::new(),
         }

@@ -155,7 +155,9 @@ crowbar-agent status                   # Lever's status, what works, and what wa
   from its next turn. A new thread starts at its Model's own effort: the
   client sets one only on a thread that exists.
 - **Commands and skills.** `crowbar-agent commands --resume ID` lists the
-  commands a thread offers. Read the list without sending a message. To
+  commands a thread offers. When available, `/context` or `/compact`
+  shows how many tokens the current context uses and how many remain.
+  Read the list without sending a message. To
   pick a skill, include its `$name` in the message. At a shell prompt,
   single-quote the message so the shell leaves the name intact, as in
   `crowbar-agent --resume ID 'Use $check on this change'`.
@@ -226,7 +228,8 @@ crowbar-agent status                   # Lever's status, what works, and what wa
   turn works stops that turn and then them. A turn the harness began
   itself after a subagent reported begins with `[the Agent went on after a
   subagent reported]` in place of a message: the line-at-a-time mode follows
-  it, and `--resume ID` shows it.
+  it, and `--resume ID` shows it. When Lever runs `/compact` on an idle
+  thread, the turn begins with `[background compaction]`.
   An act that ends after a later turn began is still shown. On a
   terminal, an act that comes in the middle of a line of the answer ends that
   line first. Down a pipe or into a file, nothing is put in the middle of the

@@ -40,7 +40,10 @@ impl Service {
     /// has not asked to stop, on a session Lever is changing nothing of.
     pub(super) fn steerable_turn(&self, thread_id: &str) -> Option<(u64, String)> {
         let active = self.turns.working_turn(thread_id)?;
-        if active.stop_asked.is_some() || self.session_change_pending(thread_id) {
+        if active.stop_asked.is_some()
+            || self.session_change_pending(thread_id)
+            || super::compaction::is_compact(&active.message)
+        {
             return None;
         }
         match &active.dispatch {
@@ -817,5 +820,14 @@ mod tests {
         assert!(!catalog.is_thread_control("first", "/explain"));
         assert!(!catalog.is_thread_control("first", "$check"));
         assert!(!catalog.is_thread_control("second", "/plan on"));
+        catalog.note_thread_commands(
+            "second",
+            vec![HarnessCommand {
+                name: "compact".into(),
+                ..Default::default()
+            }],
+        );
+        assert!(catalog.is_thread_control("second", "/compact keep decisions"));
+        assert!(!catalog.is_thread_control("second", "/compactly"));
     }
 }

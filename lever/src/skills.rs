@@ -440,6 +440,7 @@ mod tests {
             env: env.iter().map(|(k, v)| ((*k).to_string(), (*v).to_string())).collect(),
             sensitive_env: Vec::new(),
             free_hosted_models: false,
+            background_compaction: None,
             models: InstanceModelsConfig::default(),
             watch_paths: Vec::new(),
         }

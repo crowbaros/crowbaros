@@ -51,6 +51,40 @@ fn send(peer: &mut UnixStream, thread: Option<&str>, text: &str) -> (String, u64
 }
 
 #[test]
+fn background_compaction_follows_the_instance_on_start_and_resume() {
+    let dir = TempDir::new();
+    std::fs::write(dir.0.join("record-compaction"), "").unwrap();
+    let lever = start(&dir.0);
+    let mut peer = handshake(&lever.person);
+    let mut thread = None;
+    for enabled in [None, Some(true), Some(false), None] {
+        if thread.is_some() {
+            let mut instance = codex_instance("fixture", "Fixture", &dir.0);
+            instance["background_compaction"] = json!(enabled);
+            let reply = call(&mut peer, json!({"op":"update-instance","instance":instance}));
+            assert_eq!(reply["reply"], "instance", "{reply}");
+        }
+        let (id, n) = send(&mut peer, thread.as_deref(), "hello");
+        assert_eq!(text_of(&turn_events(&mut peer, &id, n)), "answered");
+        thread = Some(id);
+    }
+    let contents = std::fs::read_to_string(dir.0.join("compaction")).unwrap();
+    let opened: Vec<Value> = contents
+        .lines()
+        .map(|line| serde_json::from_str(line).unwrap())
+        .collect();
+    assert_eq!(
+        opened,
+        [
+            json!(["thread/start", null]),
+            json!(["thread/resume", true]),
+            json!(["thread/resume", false]),
+            json!(["thread/resume", null]),
+        ]
+    );
+}
+
+#[test]
 fn native_turns_stream_once_and_approvals_expire() {
     let dir = TempDir::new();
     let lever = start(&dir.0);
@@ -157,6 +191,15 @@ fn thread_controls_use_native_settings_and_compaction_keeps_the_record() {
     let events = turn_events(&mut peer, &tid, turn);
     assert_eq!(events.last().unwrap()["event"], "done", "{events:?}");
     assert!(text_of(&events).is_empty());
+    let list = call(&mut peer, json!({"op":"commands","thread":tid}));
+    assert!(
+        !list["commands"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|cmd| cmd["kind"] == "context"),
+        "{list}"
+    );
     assert_eq!(resume(&mut peer, &tid)["turns"][2]["answer"], "checked");
 }
 

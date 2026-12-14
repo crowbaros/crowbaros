@@ -387,6 +387,8 @@ fn redacts_internal_ids_and_builds_valid_uuid_v4_and_user_blocks() {
     assert_eq!(&uuid[14..15], "4");
     assert!(matches!(&uuid[19..20], "8" | "9" | "a" | "b"), "{uuid}");
 
+    let command = user_message_line(&uuid, "m-0", None, &[], &[], "/compact");
+    assert_eq!(command["message"]["content"], "/compact");
     let msg = user_message_line(
         &uuid,
         "m-1",
@@ -480,6 +482,7 @@ fn initialize_error_and_version_floor_clear_pending_state_without_retry() {
             mcp_server: None,
             wayland_display: None,
             free_hosted_models: false,
+            background_compaction: None,
             review: None,
             review_home: None,
             unsaved: false,
@@ -601,6 +604,7 @@ fn stream_events_require_active_turn_and_dedup_multiple_assistant_text_blocks() 
             mcp_server: None,
             wayland_display: None,
             free_hosted_models: false,
+            background_compaction: None,
             review: None,
             review_home: None,
             unsaved: false,
@@ -685,6 +689,7 @@ fn can_use_tool_omits_and_rejects_always_without_usable_rules_and_edit_invalidat
             mcp_server: None,
             wayland_display: None,
             free_hosted_models: false,
+            background_compaction: None,
             review: None,
             review_home: None,
             unsaved: false,
@@ -860,6 +865,7 @@ fn can_steer_requires_active_turn_without_deferred_finish_or_stop() {
             mcp_server: None,
             wayland_display: None,
             free_hosted_models: false,
+            background_compaction: None,
             review: None,
             review_home: None,
             unsaved: false,
@@ -924,6 +930,7 @@ fn cancel_async_message_distinguishes_confirmed_cancel_stop_and_unconfirmed() {
                 mcp_server: None,
                 wayland_display: None,
                 free_hosted_models: false,
+                background_compaction: None,
                 review: None,
                 review_home: None,
                 unsaved: false,
@@ -1036,6 +1043,7 @@ fn empty_second_text_block_does_not_duplicate_first_streamed_block() {
             mcp_server: None,
             wayland_display: None,
             free_hosted_models: false,
+            background_compaction: None,
             review: None,
             review_home: None,
             unsaved: false,
@@ -1352,4 +1360,37 @@ fn a_resumed_native_task_notification_does_not_finish_the_queued_parent_command(
         events.as_slice(),
         [HarnessEvent::PromptFinished { turn: 2, .. }]
     ));
+}
+
+#[test]
+fn compaction_uses_claudes_own_enabled_threshold_and_discards_stale_replies() {
+    use super::{ClaudeHarness, PendingControl};
+    use crate::harness::{HarnessEvent, HarnessLaunchOptions};
+    let options = HarnessLaunchOptions {
+        thread_id: Some("t".into()),
+        ..Default::default()
+    };
+    let mut harness = ClaudeHarness::spawn_with_options(&claude_thread_config(), options).unwrap();
+    for (enabled, threshold, expected) in [
+        (true, Some(900), true),
+        (false, Some(900), false),
+        (true, None, false),
+        (true, Some(0), false),
+        (true, Some(1100), false),
+    ] {
+        let mut events = Vec::new();
+        let response = json!({"type":"control_response","response":{"request_id":"usage","subtype":"success","response":{
+            "totalTokens":720,"maxTokens":1000,"isAutoCompactEnabled":enabled,"autoCompactThreshold":threshold
+        }}});
+        let request = || PendingControl::Context { session_id: "s".into() };
+        harness.pending_controls.insert("usage".into(), request());
+        harness.handle_message(response.clone(), &mut events);
+        assert!(
+            matches!(events.as_slice(),[HarnessEvent::ContextUsage{session_id, usage:Some(usage)}] if session_id=="s" && usage.near_limit()==expected)
+        );
+        harness.pending_controls.insert("usage".into(), request());
+        harness.forget_context_request();
+        harness.handle_message(response, &mut events);
+        assert_eq!(events.len(), 1);
+    }
 }

@@ -518,6 +518,10 @@ impl CatalogState {
         })
     }
 
+    pub(super) fn commands_for(&self, thread: &str) -> Option<&[HarnessCommand]> {
+        self.thread_commands.get(thread).map(Vec::as_slice)
+    }
+
     pub(super) fn is_thread_control(&self, thread: &str, text: &str) -> bool {
         use crowbar_protocol::lever::CommandKind;
 
@@ -525,9 +529,10 @@ impl CatalogState {
             return false;
         };
         self.thread_commands.get(thread).is_some_and(|commands| {
-            commands
-                .iter()
-                .any(|cmd| !matches!(cmd.kind, CommandKind::Slash | CommandKind::Skill) && cmd.name == name)
+            commands.iter().any(|cmd| {
+                (super::compaction::is_compact(text) && super::compaction::compact_command(cmd))
+                    || (!matches!(cmd.kind, CommandKind::Slash | CommandKind::Skill) && cmd.name == name)
+            })
         })
     }
 
@@ -951,7 +956,10 @@ impl Service {
         let reply = WireReply::Commands {
             thread: thread_id.map(str::to_string),
             instance: Some(instance_id.clone()),
-            commands: commands_wire(known.map_or_default(Vec::as_slice)),
+            commands: match thread_id.filter(|_| use_thread_commands) {
+                Some(thread) => self.commands_with_context(thread, known.map_or_default(Vec::as_slice)),
+                None => commands_wire(known.map_or_default(Vec::as_slice)),
+            },
             known: known.is_some(),
         }
         .into();

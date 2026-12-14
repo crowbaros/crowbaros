@@ -301,12 +301,17 @@ pub(crate) fn user_message_line(
             }));
         }
     }
-    if !text.is_empty() || content.is_empty() {
-        content.push(json!({
-            "type": "text",
-            "text": text,
-        }));
-    }
+    let content = if content.is_empty() && text.split_whitespace().next() == Some("/compact") {
+        Value::String(text.to_owned())
+    } else {
+        if !text.is_empty() || content.is_empty() {
+            content.push(json!({
+                "type": "text",
+                "text": text,
+            }));
+        }
+        Value::Array(content)
+    };
     json!({
         "type": "user",
         "session_id": session_id,

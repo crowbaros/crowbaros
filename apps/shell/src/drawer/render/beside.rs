@@ -82,7 +82,7 @@ impl AgentSurface {
         for turn in parent.turns() {
             let mut record = div().w_full().flex().flex_col().gap(px(12.));
             let origin = if turn.from_harness {
-                Some("The Agent went on after a subagent reported".into())
+                Some(super::turn::harness_heading(&turn.message).into())
             } else if turn.from_wait {
                 Some(wait_came_line(&turn.message))
             } else {

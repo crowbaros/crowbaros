@@ -597,7 +597,8 @@ historical behavior evidence, not a current Fedora workflow.
   thread, first. When the harness goes on by itself after a subagent
   reported, its turn shows a quiet line, `The Agent went on after a subagent
   reported`, in place of a message, and a message sent meanwhile takes that
-  turn over.
+  turn over. An automatic `/compact` turn shows **Background compaction**.
+  Messages sent during compaction wait for the turn to finish.
 - A [research task](../../lever/README.md#research) appears on the parent
   turn, even in a plain folder. While it runs, the heading says whether
   the parent is working, waiting for research or waiting for you. Open

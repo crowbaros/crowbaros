@@ -458,6 +458,9 @@ pub fn normalize_instance(mut inst: HarnessInstanceConfig) -> HarnessInstanceCon
     } else {
         inst.accent = inst.accent.trim().to_string();
     }
+    if !inst.kind.native_background_compaction() && !inst.kind.idle_compaction() {
+        inst.background_compaction = None;
+    }
     if !spec.supports_free_hosted_models {
         inst.free_hosted_models = false;
     }
@@ -919,6 +922,7 @@ mod tests {
             env: BTreeMap::new(),
             sensitive_env: Vec::new(),
             free_hosted_models: false,
+            background_compaction: None,
             models: InstanceModelsConfig::default(),
             watch_paths: Vec::new(),
         });

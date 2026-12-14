@@ -150,6 +150,7 @@ fn claude_probe_reports_signed_in_as_five_modes_models_efforts_commands_and_stre
     let script_path = common::write_script(
         &dir.0,
         &json!({
+            "context_usage":{"totalTokens":720,"maxTokens":1000,"autoCompactThreshold":900,"isAutoCompactEnabled":true,"categories":["private breakdown"]},
             "rules": [{
                 "contains": "hello",
                 "steps": [
@@ -219,6 +220,20 @@ fn claude_probe_reports_signed_in_as_five_modes_models_efforts_commands_and_stre
     let events = turn_events(&mut person, &thread, turn);
     assert_eq!(events.last().unwrap()["event"], "done", "{events:?}");
     assert_eq!(text_of(&events), "Hello back from Claude!");
+    let usage = read_until(&mut person, |f| f["event"] == "commands" && f["thread"] == thread);
+    assert!(
+        usage["commands"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|cmd| cmd["name"] == "compact"
+                && cmd["description"]
+                    .as_str()
+                    .unwrap()
+                    .contains("720 of 1000 tokens used · 280 left")),
+        "{usage}"
+    );
+    assert!(!usage.to_string().contains("private breakdown"));
     assert!(
         events
             .iter()

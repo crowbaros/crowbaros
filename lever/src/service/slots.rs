@@ -1,11 +1,12 @@
 //! Harness slot management, spawn/fallback, idle timeout calculation, and exit cleanup.
 
+use super::compaction::{Candidate, LiveContext, is_compact, shows_usage};
 use super::wire::PeerReply;
 use super::{HarnessKey, HarnessPollFd, Service};
 use crate::departing::Ending;
 use crate::harness::{
-    Departing, Harness, HarnessConfig, HarnessEvent, HarnessLaunchOptions, HarnessSpawnError, OffProtocol,
-    OffProtocolTail, ReviewSession,
+    Departing, Harness, HarnessCommand, HarnessConfig, HarnessEvent, HarnessLaunchOptions, HarnessSpawnError,
+    OffProtocol, OffProtocolTail, ReviewSession,
 };
 use crate::log::{Event, Log};
 use std::collections::{BTreeMap, HashSet};
@@ -24,6 +25,7 @@ struct ManagedHarness {
     harness: Box<dyn Harness>,
     generation: u64,
     idle_since: Option<Instant>,
+    context: LiveContext,
     /// True when launch settings, `free_hosted_models`, or OS action
     /// permissions changed while this harness was running, so it should be
     /// stopped once idle.
@@ -107,6 +109,20 @@ pub(super) struct HarnessSlots {
 }
 
 impl HarnessSlots {
+    pub(super) fn context_mut(&mut self, key: &HarnessKey) -> Option<&mut LiveContext> {
+        self.slots.get_mut(key).map(|slot| &mut slot.context)
+    }
+
+    pub(super) fn context(&self, key: &HarnessKey) -> Option<&LiveContext> {
+        self.slots.get(key).map(|slot| &slot.context)
+    }
+
+    pub(super) fn compaction_waits(&self, now: Instant) -> impl Iterator<Item = (&HarnessKey, Duration)> {
+        self.slots.iter().filter_map(move |(key, slot)| {
+            Some((key, slot.context.wait(now.saturating_duration_since(slot.idle_since?))?))
+        })
+    }
+
     /// Whether a slot holds a harness.
     pub(super) fn holds(&self, key: &HarnessKey) -> bool {
         self.slots.contains_key(key)
@@ -617,6 +633,85 @@ impl Service {
             })
     }
 
+    pub(super) fn commands_with_context(&self, thread: &str, commands: &[HarnessCommand]) -> Vec<HarnessCommand> {
+        let mut commands = commands.to_vec();
+        if let Some(usage) = self
+            .harnesses
+            .context(&HarnessKey::Thread(thread.into()))
+            .and_then(LiveContext::usage)
+        {
+            for command in &mut commands {
+                if shows_usage(command) {
+                    command.description = if command.description.is_empty() {
+                        usage.description()
+                    } else {
+                        format!("{} · {}", usage.description(), command.description)
+                    };
+                }
+            }
+        }
+        commands
+    }
+
+    pub(super) fn cancel_compaction(&mut self, key: &HarnessKey) {
+        if let Some(context) = self.harnesses.context_mut(key) {
+            context.take_candidate();
+        }
+    }
+
+    fn idle_compaction_enabled(&self, key: &HarnessKey) -> bool {
+        self.harnesses
+            .instance_of(key)
+            .and_then(|id| self.instance_config(id))
+            .is_some_and(|inst| inst.enabled && inst.kind.idle_compaction() && inst.background_compaction == Some(true))
+    }
+
+    pub(super) fn context_prompt(&mut self, thread: &str, session: &str, turn: u64, text: &str) {
+        let key = HarnessKey::Thread(thread.into());
+        let candidate = (self.idle_compaction_enabled(&key) && !is_compact(text) && self.review_slot(thread).is_none())
+            .then(|| Candidate {
+                session: session.to_owned(),
+                turn,
+                model: self
+                    .thread_harness(thread)
+                    .and_then(|h| h.session_current_model(session))
+                    .map(str::to_owned),
+            });
+        if let Some(context) = self.harnesses.context_mut(&key) {
+            context.prompt(session, text, candidate);
+        }
+    }
+
+    pub(super) fn cancel_idle_compactions(&mut self, instance: Option<&str>) {
+        for slot in self.harnesses.slots.values_mut() {
+            if instance.is_none_or(|id| id == slot.instance_id) {
+                slot.context.take_candidate();
+            }
+        }
+    }
+
+    pub(super) fn next_compaction_wait(&self) -> Option<Duration> {
+        self.harnesses
+            .compaction_waits(Instant::now())
+            .map(|(_, wait)| wait)
+            .min()
+    }
+
+    pub(super) fn due_compactions(&mut self, now: Instant) -> Vec<(HarnessKey, Candidate)> {
+        let due: Vec<_> = self
+            .harnesses
+            .compaction_waits(now)
+            .filter(|(_, wait)| wait.is_zero())
+            .map(|(key, _)| key.clone())
+            .collect();
+        due.into_iter()
+            .filter_map(|key| {
+                let candidate = self.harnesses.context_mut(&key)?.take_candidate()?;
+                (self.idle_compaction_enabled(&key) && !self.harnesses.is_env_stale(&key)).then_some((key, candidate))
+            })
+            .collect()
+    }
+
     pub(super) fn clear_idle_since(&mut self, key: &HarnessKey) {
         self.harnesses.note_active(key, true);
     }
@@ -771,6 +866,11 @@ impl Service {
             cfg.env.retain(|(name, _)| name != crate::sys::ENV_WAYLAND_DISPLAY);
         }
         let free_hosted_models = self.free_hosted_models_for(instance_id);
+        let background_compaction = if thread_id.is_some() && review.is_none() {
+            self.background_compaction_for(instance_id)
+        } else {
+            None
+        };
         self.refresh_actions();
         let cgroup_dir = thread_id
             .as_deref()
@@ -790,6 +890,7 @@ impl Service {
             review: review.clone(),
             session_continuation_key: session_continuation_key.clone(),
             free_hosted_models,
+            background_compaction,
             mcp_server: mcp_server.clone(),
             thread_id: thread_id.clone(),
             cgroup_dir: cgroup_dir.clone(),
@@ -809,6 +910,7 @@ impl Service {
                         review: review.clone(),
                         session_continuation_key,
                         free_hosted_models,
+                        background_compaction,
                         mcp_server,
                         thread_id: thread_id.clone(),
                         cgroup_dir: None,
@@ -855,6 +957,7 @@ impl Service {
                 harness,
                 generation,
                 idle_since: None,
+                context: Default::default(),
                 env_stale: false,
                 free_models_stale: false,
                 kill_wanted: None,

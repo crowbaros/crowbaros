@@ -1006,3 +1006,48 @@ fn review_sessions_cannot_list_or_change_ordinary_sessions_and_stop_at_a_violati
     assert!(harness.transport.inbox.is_empty());
     Box::new(harness).kill_tree(&[]);
 }
+
+#[test]
+fn compaction_and_usage_belong_to_the_live_main_session() {
+    let cfg = HarnessConfig {
+        id: "cat-test".into(),
+        name: "cat-test".into(),
+        program: "/bin/cat".into(),
+        args: Vec::new(),
+        env: Vec::new(),
+        watch_paths: Vec::new(),
+        kind: HarnessKind::Acp,
+    };
+    let mut harness =
+        AcpHarness::spawn_with_dialect(&cfg, HarnessLaunchOptions::default(), Box::new(GenericAcpDialect)).unwrap();
+    assert!(harness.bind_session("t", "main"));
+    harness.child_to_thread.insert("child".into(), "t".into());
+    let mut events = Vec::new();
+    let update = |harness: &mut AcpHarness, session: &str, value: Value, events: &mut Vec<HarnessEvent>| {
+        harness.handle_message(
+            json!({"jsonrpc":"2.0","method":"session/update","params":{"sessionId":session,"update":value}}),
+            events,
+        );
+    };
+    let usage = json!({"sessionUpdate":"usage_update","size":1000,"used":850});
+    let boundary = json!({"sessionUpdate":"compaction_update","compactionId":"one","status":"completed","summary":[{"type":"text","text":"private summary"}]});
+    update(&mut harness, "child", usage.clone(), &mut events);
+    update(&mut harness, "child", boundary.clone(), &mut events);
+    harness.loading_sessions.insert("main".into());
+    update(&mut harness, "main", usage.clone(), &mut events);
+    update(&mut harness, "main", boundary.clone(), &mut events);
+    harness.loading_sessions.clear();
+    assert!(events.is_empty(), "{events:?}");
+    update(&mut harness, "main", usage, &mut events);
+    update(&mut harness, "main", boundary, &mut events);
+    assert!(
+        matches!(
+            events.as_slice(),
+            [HarnessEvent::ContextUsage { usage: Some(u), .. },
+             HarnessEvent::ContextCompacted { session_id, id: Some(id) }]
+            if u.used == 850 && u.window == 1000 && u.near_limit() && session_id == "main" && id == "one"
+        ),
+        "{events:?}"
+    );
+    Box::new(harness).kill_tree(&[]);
+}

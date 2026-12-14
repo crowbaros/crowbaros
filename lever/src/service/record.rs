@@ -679,6 +679,10 @@ impl<'a> Recorder<'a> {
             .begin_turn_with_attachments(thread_id, new_thread, message, mode, attachments, now)
     }
 
+    pub(super) fn harness_command(&mut self, thread: &str, message: &str, now: i64) -> Result<u64, String> {
+        self.store.begin_harness_command(thread, message, now)
+    }
+
     pub(super) fn wait_turn_begun(&mut self, wait: &WaitRecord, message: &str, now: i64) -> Result<u64, String> {
         self.turns
             .remember_parent(&wait.thread_id, self.store.task_for_child(&wait.thread_id)?.as_ref());

@@ -269,6 +269,7 @@ fn sample_snapshot() -> InstancesSnapshot {
                     env: BTreeMap::new(),
                     sensitive_env: vec![],
                     free_hosted_models: false,
+                    background_compaction: None,
                     models: InstanceModelsConfig {
                         hidden: vec!["openai/gpt-4o-mini".into()],
                         starred: vec!["anthropic/claude-sonnet-4".into()],
@@ -304,6 +305,7 @@ fn sample_snapshot() -> InstancesSnapshot {
                     env: BTreeMap::new(),
                     sensitive_env: vec![],
                     free_hosted_models: false,
+                    background_compaction: None,
                     models: InstanceModelsConfig::default(),
                     watch_paths: vec![],
                 },
@@ -329,6 +331,7 @@ fn sample_snapshot() -> InstancesSnapshot {
                     env: work_env,
                     sensitive_env: vec![],
                     free_hosted_models: false,
+                    background_compaction: None,
                     models: InstanceModelsConfig::default(),
                     watch_paths: vec![],
                 },

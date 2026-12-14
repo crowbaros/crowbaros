@@ -79,6 +79,7 @@ fn spawn(config: &HarnessConfig, options: HarnessLaunchOptions) -> Result<Box<dy
         in_cgroup: options.cgroup_dir.is_some(),
         unsaved: options.unsaved,
         protocol: Protocol {
+            background_compaction: options.background_compaction,
             review: options.review.map(review::Review::new),
             instance: config.id.clone(),
             store,
@@ -97,6 +98,7 @@ struct Codex {
 
 #[derive(Default)]
 struct Protocol {
+    background_compaction: Option<bool>,
     review: Option<review::Review>,
     initialized: bool,
     instance: String,

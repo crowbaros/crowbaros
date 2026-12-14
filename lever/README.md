@@ -139,6 +139,30 @@ Harness instances are never passed on Lever's command line.
   (`describe`, `ALL_HARNESS_SPECS`), while Lever's core asks that description
   and names no kind or adapter module. Adding a kind takes an adapter module
   with its `HARNESS_SPEC` and registering it in `src/factory.rs`.
+- **Background compaction.** In Lever Settings, open **Harnesses**, choose an
+  instance and open **Models**. The optional `background_compaction` setting
+  applies to that instance. Summarizing uses tokens, sometimes even when
+  the thread never fills. Lever keeps the original thread record in SQLite.
+  The harness manages the summary and its own session history.
+  - **Codex** and **OpenCode** can prepare summaries while a turn runs.
+    **Default** omits the override. **On** and **Off** set Codex's experimental
+    `features.async_compaction` or OpenCode's `compaction.background` on
+    the next harness start or resume. Running work finishes first. Lever
+    only sets the OpenCode option for a detected version of 2.3.1 or later.
+    OpenCode's `compaction.auto: false` still disables automatic compaction.
+  - **Claude Code** and **Antigravity** can compact between turns. This is
+    off by default. When on, Lever waits for 30 seconds of idle time after
+    a successful turn from the person. The live session must offer
+    `/compact` and report at least 80% of its limit in use. Claude Code
+    supplies its enabled auto-compact threshold through `get_context_usage`.
+    Antigravity supplies its window size through ACP. A missing threshold
+    or disabled auto-compaction in Claude prevents an automatic request.
+    Lever checks for pending work and a matching thread, session, Model and
+    turn before sending `/compact` alone. It never starts a harness to do
+    this. Stop cancels a pending request or stops one in progress. A new
+    message during compaction waits for it to finish. Before scheduling
+    another compaction on that session, Lever waits for a usage report
+    below the threshold.
 - **Antigravity.** Select Antigravity in Lever Settings. If you already have
   `agy`, set the program path if needed and switch the instance on. Otherwise
   choose **Install** and confirm the download. The
@@ -595,10 +619,11 @@ ACP today:
   `session/update` and OpenCode's `opencode/session/child_update` stream, enabled
   through client capabilities) become Lever `subagent`, `subagent-text`, and
   `subagent-act` events kept with the thread in SQLite, with Lever's own `sub-...`
-  IDs and never listed as separate threads. Other ACP v1 updates that Lever does
-  not yet show as their own kinds (`agent_thought_chunk`, `current_mode_update`,
-  `usage_update`, `plan`, `notice`, and compaction) are dropped on purpose so
-  threads are not flooded with per-token or boilerplate notes. Any genuinely
+  IDs and never listed as separate threads. The main session's `usage_update`
+  refreshes its context counts. A completed `compaction_update` clears those
+  counts and the desktop and capture baselines. The next surface turn can
+  send a fresh snapshot. Lever drops summary chunks, thoughts, plans and
+  notices to keep the thread readable. Any genuinely
   unrecognized or future update is kept as JSON in the record and shown
   plainly as a `note`.
 - **A turn the harness begins.** When a subagent goes idle, OpenCode reports
@@ -2221,6 +2246,9 @@ Reply:
 
 - `commands`: each command's `name`, the harness's `description` of it, and
   the `hint` the harness gives for what to type after it, when it gives one.
+  Live thread descriptions for `/context` or `/compact` can include the last
+  reported context use and tokens remaining. Counts describe the current
+  window. Account spending and cumulative session totals are separate.
 
 Errors: `no-harness`, `no-thread`, `invalid-request`, `storage-error`.
 
@@ -2651,7 +2679,8 @@ and the messages that wait behind it, that a Stop dropped, or whose delivery
 is uncertain (`"queued":[...]`, each with Lever's `queued` ID, its `text`, the
 `context` it carried when it had one, and a `state` of `queued`, `dropped`,
 or `uncertain`). A turn the harness began itself carries
-`"origin":"harness"` and an empty `"message"`. A thread's `"working"` is `true`
+`"origin":"harness"` and an empty `"message"`. An idle compaction has the
+same origin with `"message":"/compact"`. A thread's `"working"` is `true`
 while any of its turns or subagents still works.
 
 Errors: `no-thread`, `invalid-request`.
@@ -2952,6 +2981,7 @@ which the examples below leave out:
 
   A turn the harness began itself, or one Lever ended when it went quiet and
   that works again, comes with `"text":""` and `"origin":"harness"`.
+  An idle compaction carries `"text":"/compact"` and `"origin":"harness"`.
 
 - **`turn-context`** — ambient desktop context (lean baseline or delta) attached
   at the moment a surface turn's prompt is dispatched to the harness (never

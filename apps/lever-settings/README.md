@@ -67,6 +67,12 @@ directly to Lever over the person socket (`$XDG_RUNTIME_DIR/crowbar-lever/person
   checks the selected instance. When a harness chooses its own Model,
   **Harness default** lets you clear a saved Model for new threads or titles.
   The harness can still take work.
+- **Background compaction** on the **Models** tab saves immediately for
+  the chosen instance. Codex and OpenCode 2.3.1 or later can prepare a
+  summary while working. **Default** follows the harness settings. Claude
+  Code and Antigravity can run `/compact` in an idle thread near its limit.
+  This is off by default and can delay a follow-up. Both approaches can use
+  extra tokens. See [Lever’s settings](../../lever/README.md#harness-instances-and-settings-file).
 - **Environment** lists plain values and the state of each sensitive
   variable. Turn on **Store in keyring** before entering a secret. The masked
   field exposes a password input to AccessKit. Lever stores the value in

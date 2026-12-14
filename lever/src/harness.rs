@@ -131,6 +131,7 @@ pub struct HarnessLaunchOptions {
     pub session_continuation_key: Option<String>,
     /// Whether free hosted Models (when the harness offers them) are enabled.
     pub free_hosted_models: bool,
+    pub background_compaction: Option<bool>,
     /// Shared Lever MCP server specification for harnesses (such as OpenCode)
     /// that configure MCP servers at spawn time rather than per-session ACP.
     pub mcp_server: Option<McpServerSpec>,
@@ -332,10 +333,42 @@ pub struct SessionHistory {
     pub effort: Option<String>,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ContextUsage {
+    pub used: u64,
+    pub window: u64,
+    pub compact_at: Option<u64>,
+}
+
+impl ContextUsage {
+    pub(crate) fn description(self) -> String {
+        let remaining = self.window.saturating_sub(self.used);
+        let usage = format!("{} of {} tokens used · {remaining} left", self.used, self.window);
+        match self.compact_at {
+            Some(limit) if limit > 0 && limit < self.window => format!("{usage} · auto-compact at {limit}"),
+            _ => usage,
+        }
+    }
+
+    pub(crate) fn near_limit(self) -> bool {
+        self.compact_at.is_some_and(|limit| {
+            limit > 0 && limit <= self.window && u128::from(self.used) * 5 >= u128::from(limit) * 4
+        })
+    }
+}
+
 /// Protocol-agnostic events produced by any [`Harness`] adapter for Lever's
 /// service layer.
 #[derive(Debug, Clone)]
 pub enum HarnessEvent {
+    ContextCompacted {
+        id: Option<String>,
+        session_id: String,
+    },
+    ContextUsage {
+        session_id: String,
+        usage: Option<ContextUsage>,
+    },
     TurnBound {
         thread_id: String,
         turn: u64,
