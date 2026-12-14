@@ -17,6 +17,8 @@ Theme Studio checks the source files again before saving. If one has
 changed, choose it again. Canceling the picker or choosing an unreadable
 image leaves the draft intact.
 
+![A dark draft with Rain delay selected from six wallpapers](docs/assets/create.webp)
+
 Use Up, Down, Home and End in **Installed themes** to browse. Enter or
 a click applies a theme. Ctrl+R refreshes the list. The × next to a
 personal theme opens a confirmation with Cancel focused. Deleting the

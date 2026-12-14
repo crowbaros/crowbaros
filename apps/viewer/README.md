@@ -17,6 +17,8 @@ navigation, independently rendered thumbnails, text search, and a selectable
 text panel. Search moves through individual occurrences, including several
 on the same page, and shows the current result with surrounding text.
 
+![Caldera fitted to a compact Viewer window](docs/assets/fit.webp)
+
 | Keys | Action |
 | --- | --- |
 | Ctrl+O | Choose an image or PDF in Files. Cancel or a failed open keeps the current view |

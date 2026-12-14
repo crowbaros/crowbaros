@@ -17,6 +17,9 @@ leaves saved preferences alone. Archives are selected as files.
 **Open** a file with Enter, a double-click or the action button. Ctrl+click
 and Shift+click select several when the caller allows it. Ctrl+Enter
 confirms a selection, including a folder. Ctrl+L accepts a local path.
+Press Ctrl+3 for the thumbnail grid and Ctrl+2 to return to the list.
+
+![Choosing Caldera in the Files grid on One Light](docs/assets/open.webp)
 
 **Save** in a folder with the name at the bottom of the window. Type over
 the selected part of the name to keep its extension. Tab moves between
@@ -25,6 +28,8 @@ fills in the name. Press Enter in the name field or click Save. For an
 existing file, review the name and choose Replace or press Ctrl+Enter.
 Escape backs out of that review. Files checks the destination again and
 asks for a fresh choice if it changed. The calling app writes the file.
+
+![Reviewing an existing filename with Replace and Go back](docs/assets/replace.webp)
 
 ## Features
 
