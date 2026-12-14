@@ -169,9 +169,17 @@ historical behavior evidence, not a current Fedora workflow.
   dismisses itself without taking focus.
   [Volume in One Light](docs/assets/quick-volume.webp) ·
   [Power in One Dark](docs/assets/quick-power.webp)
-- Clicking the center clock in the bar toggles a month calendar popover with
-  `Left`/`Right` month navigation, `Escape`/click-outside dismissal, and a quick
-  timer.
+- Click the center clock to open the calendar. Left and Right browse months.
+  Choose Today or press Home to return to this month. Escape or a click
+  outside closes the calendar and returns focus.
+- Quick Timer offers 1, 5, 10 and 25 minutes. Tab to the duration and use the
+  arrow keys to choose one. Tab again to Start. Enter or Space activates the
+  focused button. Pause holds the time, Resume continues and Reset returns to
+  the duration choices. The timer keeps running with the calendar closed.
+  Click the countdown or completion message beside the clock to reopen it.
+  [Calendar in One Light](docs/assets/calendar.webp) ·
+  [Quick Timer in One Dark](docs/assets/quick-timer.webp) ·
+  [Completion beside the clock](docs/assets/timer-complete.webp)
 - A shield just left of the clock is YOLO mode's switch, described below.
 - Scroll through application results with the mouse wheel or use the arrow keys to
   choose an app. Closing the launcher returns focus.
