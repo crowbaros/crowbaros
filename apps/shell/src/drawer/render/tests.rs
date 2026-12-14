@@ -1982,6 +1982,87 @@ fn review_drawer(cx: &mut gpui::TestAppContext) -> gpui::Entity<crate::model::Mo
 }
 
 #[gpui::test]
+fn research_in_a_plain_thread_shows_the_parent_and_opens_the_brief_and_answer(cx: &mut gpui::TestAppContext) {
+    use super::reviews::ReviewGroup;
+    use crate::agent::wire::parse_agent_event;
+    use crowbar_protocol::lever::TaskKind;
+    use gpui::{px, size};
+    use serde_json::json;
+
+    let model = review_drawer(cx);
+    let link = json!({"thread":"parent","turn":1,"group":"lookup","task":"count","kind":"research"});
+    let task = json!({"id":"count","group":"lookup","kind":"research","turn":1,"position":0,
+        "state":"working","instance":"work","model":"example","started":10,"child":{"thread":"child","turn":1}});
+    model.update(cx, |m, _| {
+        let ctrl = &mut m.agent;
+        ctrl.handle_event(
+            parse_agent_event(&json!({"event":"threads","threads":[
+                {"thread":"parent","title":"Check the count"},
+                {"thread":"child","title":"Count the fruit","parent":link,"working":true}
+            ]}))
+            .unwrap(),
+        );
+        for (working, state, activity) in [
+            (true, "working", "Parent working"),
+            (false, "done", "Parent waiting for research"),
+        ] {
+            ctrl.handle_event(
+                parse_agent_event(&json!({"reply":"resumed","thread":"parent","working":working,
+                "turns":[{"turn":1,"message":"Check the count","state":state,"answer":"Checking","tasks":[task]}]}))
+                .unwrap(),
+            );
+            let parent = ctrl.state();
+            let tasks = &parent.turns()[0].tasks;
+            let mut group = ReviewGroup::new(tasks, parent.threads(), true, None, 13);
+            group.describe_parent(&tasks[0], parent);
+            assert_eq!(group.purpose, "Research for turn 1");
+            assert_eq!(group.progress, format!("1 working · {activity}"));
+            assert!(group.open);
+        }
+    });
+    let surface = model.clone();
+    let (view, win) =
+        cx.add_window_view(|_, cx| super::AgentSurface::new(surface, "Virtual-1".into(), 0., 440., false, cx));
+    win.simulate_resize(size(px(440.), px(950.)));
+    win.run_until_parked();
+    let target = view.read_with(win, |v, _| {
+        v.frame
+            .borrow()
+            .controls
+            .iter()
+            .find(|(name, _, _)| name == "task:count")
+            .map(|(_, bounds, _)| bounds.center())
+            .unwrap()
+    });
+    win.simulate_click(target, Default::default());
+    win.run_until_parked();
+    model.update(win, |m, _| {
+        let ctrl = &mut m.agent;
+        assert_eq!(ctrl.state().thread(), Some("child"));
+        ctrl.handle_event(
+            parse_agent_event(&json!({"reply":"resumed","thread":"child","parent":link,
+            "turns":[{"turn":1,"message":"Count the fruit","state":"done","answer":"Twelve pears"}]}))
+            .unwrap(),
+        );
+        ctrl.handle_event(
+            parse_agent_event(&json!({"reply":"review-parent","thread":"child",
+            "parent":{"thread":"parent","turns":[{"turn":1,"message":"Check the count","state":"done",
+                "answer":"Checking","tasks":[task]}]}}))
+            .unwrap(),
+        );
+        let snapshot = ctrl.render_snapshot();
+        let turn = &snapshot.state.turns()[0];
+        assert_eq!(snapshot.state.task_parent().unwrap().kind, TaskKind::Research);
+        assert_eq!(turn.message, "Count the fruit");
+        assert_eq!(turn.answer, "Twelve pears");
+        assert_eq!(
+            snapshot.review_parent.unwrap().turns()[0].tasks[0].kind,
+            TaskKind::Research
+        );
+    });
+}
+
+#[gpui::test]
 fn review_group_controls_expand_collapse_and_open_the_selected_child(cx: &mut gpui::TestAppContext) {
     use gpui::{px, size};
     let model = review_drawer(cx);

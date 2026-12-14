@@ -313,20 +313,25 @@ const INSTANCE_OR_NULL: &str = "Expected instance to be a non-empty string or nu
 
 pub(super) fn validate_review(review: &crate::store::ReviewGroup) -> Result<(), RequestOutcome> {
     let valid = |s: &str, max: usize| !s.trim().is_empty() && s.len() <= max && !s.contains(char::is_control);
-    if let Some(research) = &review.research
-        && (review.assignments.len() != 1
-            || research.context.as_ref().is_some_and(|context| {
-                context.trim().is_empty()
-                    || context.contains('\0')
-                    || context.len() > 64 * 1024
-                    || review.assignments[0].brief.len() > 64 * 1024
-                    || review.prompt(&review.assignments[0]).len() > 64 * 1024
-            }))
-    {
-        return Err(error_outcome(
-            ErrorCode::InvalidRequest,
-            "Give one research assignment. Keep its brief and any selected text within 64 KiB including formatting.",
-        ));
+    if let Some(research) = &review.research {
+        let invalid = || {
+            error_outcome(
+                ErrorCode::InvalidRequest,
+                "Give one research assignment. Keep its brief and any selected text within 64 KiB including formatting.",
+            )
+        };
+        let [choice] = review.assignments.as_slice() else {
+            return Err(invalid());
+        };
+        if research.context.as_ref().is_some_and(|context| {
+            context.trim().is_empty()
+                || context.contains('\0')
+                || context.len() > 64 * 1024
+                || choice.brief.len() > 64 * 1024
+                || review.prompt(choice).len() > 64 * 1024
+        }) {
+            return Err(invalid());
+        }
     }
     let max = crowbar_protocol::lever::MAX_REVIEW_PURPOSE_CHARS;
     for purpose in review

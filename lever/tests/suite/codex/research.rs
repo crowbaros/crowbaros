@@ -158,3 +158,112 @@ fn research_through_the_bridge_needs_a_main_session_and_one_assignment() {
     assert_eq!(recorded.matches("Use sample violet.").count(), 1);
     assert!(!recorded.contains("Private parent"));
 }
+
+#[test]
+fn terminal_research_shows_the_parent_and_returns_behind_queued_input() {
+    let dir = TempDir::new();
+    let (lever, mut peer, parent) = review_parent(&dir.0);
+    let mut watcher = handshake(&lever.person);
+    resume(&mut watcher, &parent);
+    let socket_dir = dir.0.join("crowbar-lever");
+    std::fs::create_dir(&socket_dir).unwrap();
+    std::os::unix::fs::symlink(&lever.person, socket_dir.join("person")).unwrap();
+    let terminal = |args: &[&str]| {
+        let output = std::process::Command::new(crate::common::built_example("terminal-client"))
+            .env("XDG_RUNTIME_DIR", &dir.0)
+            .current_dir(&dir.0)
+            .args(args)
+            .output()
+            .unwrap();
+        assert!(output.status.success(), "{output:?}");
+        let stdout = String::from_utf8(output.stdout).unwrap();
+        let stderr = String::from_utf8(output.stderr).unwrap();
+        format!("{stdout}\n{stderr}")
+    };
+    let result = terminal(&[
+        "research",
+        &parent,
+        "1",
+        "--harness",
+        "fixture",
+        "--model",
+        "fixture",
+        "--effort",
+        "high",
+        "--key",
+        "count",
+        "part 1",
+    ]);
+    let mut request = review(&parent, "count", "part 1");
+    request["op"] = json!("research");
+    let receipt = call(&mut peer, request);
+    let child = receipt["child"].as_str().unwrap();
+    assert!(
+        result.contains(&format!("Open the research task with crowbar-agent --resume {child}")),
+        "{result}"
+    );
+    crate::common::wait_until("research starts", || dir.0.join("ready-1").exists());
+    let tasks = terminal(&["tasks", &parent]);
+    assert!(
+        tasks.contains("Parent waiting for research") && tasks.contains("Research · ") && tasks.contains(child),
+        "{tasks}"
+    );
+    let next = call(&mut peer, json!({"op":"send","thread":parent,"text":"wait"}));
+    assert_eq!(next["turn"], 2, "{next}");
+    read_until(&mut peer, |f| f["event"] == "text" && f["text"] == "waiting");
+    assert!(terminal(&["tasks", &parent]).contains("Parent working"));
+    std::fs::write(dir.0.join("release-1"), "").unwrap();
+    assert_eq!(review_ended(&mut watcher, &receipt)["state"], "done");
+    let shown = terminal(&["--resume", child]);
+    for expected in ["Research · ", &parent, "> part 1", "Finding 1"] {
+        assert!(shown.contains(expected), "{shown}");
+    }
+    assert!(!shown.contains("Private parent"));
+    assert!(!terminal(&["tasks", &parent]).contains("Parent waiting"));
+    let queued = call(&mut peer, json!({"op":"send","thread":parent,"text":"refuse"}));
+    assert_eq!(queued["reply"], "queued", "{queued}");
+    assert_eq!(text_of(&turn_events(&mut watcher, &parent, 4)), "answered");
+    let record = resume(&mut peer, &parent);
+    let turns = record["turns"].as_array().unwrap();
+    assert_eq!(turns.len(), 4);
+    assert_eq!(turns[2]["message"], "refuse");
+    assert_eq!(turns[3]["origin"], "task-result");
+    assert!(turns[3]["message"].as_str().unwrap().contains("Finding 1"));
+}
+
+#[test]
+fn refusing_research_at_confirmation_starts_no_child() {
+    let dir = TempDir::new();
+    let (lever, mut peer, parent) = review_parent(&dir.0);
+    let mut person = handshake(&lever.person);
+    let settings = json!({"when":"ask-before-delegating"});
+    let saved = call(
+        &mut person,
+        json!({"op":"set-delegation","expected":{},"delegation":settings}),
+    );
+    assert_eq!(saved["reply"], "ok", "{saved}");
+    let mut request = bridge_assignment("confirm", "Check the count");
+    request["arguments"]["research"] = json!({"context":"Use sample violet."});
+    let number = send_calls(&dir.0, &mut peer, &parent, json!([request]));
+    let event = read_until(&mut peer, |v| {
+        matches!(v["event"].as_str(), Some("request" | "failed" | "done"))
+    });
+    assert_eq!(event["state"], "waiting", "{event}");
+    assert!(
+        event.to_string().contains("Check the count") && event.to_string().contains("Use sample violet."),
+        "{event}"
+    );
+    let answered = call(
+        &mut person,
+        json!({"op":"answer","thread":parent,"request":event["request"],"answer":"no"}),
+    );
+    assert_eq!(answered["reply"], "ok", "{answered}");
+    let results = tool_results(&mut peer, &parent, number);
+    assert!(results["replies"][0]["error"].is_string(), "{results}");
+    assert_eq!(
+        call(&mut person, json!({"op":"tasks","thread":parent}))["tasks"],
+        json!([])
+    );
+    assert!(!dir.0.join("review-opened").exists());
+    assert!(!dir.0.join("reviews").exists());
+}
