@@ -259,6 +259,7 @@ impl Render for LockScreen {
                                     .flex_col()
                                     .child(
                                         div()
+                                            .debug_selector(|| "Lock time".into())
                                             .text_size(px(layout.clock_size))
                                             .font_weight(FontWeight::NORMAL)
                                             .line_height(relative(1.0))
@@ -268,6 +269,7 @@ impl Render for LockScreen {
                                     .child(
                                         div()
                                             .mt(px(16.))
+                                            .debug_selector(|| "Lock date".into())
                                             .text_size(px(layout.date_size))
                                             .text_color(rgb(LOCK_MUTED))
                                             .child(lock_date),
@@ -297,7 +299,13 @@ impl Render for LockScreen {
                                                     .justify_center()
                                                     .child(icon("user", LOCK_FROST, 20.)),
                                             )
-                                            .child(div().text_size(px(20.)).text_color(rgb(LOCK_FROST)).child(person)),
+                                            .child(
+                                                div()
+                                                    .debug_selector(|| "Sign-in name".into())
+                                                    .text_size(px(20.))
+                                                    .text_color(rgb(LOCK_FROST))
+                                                    .child(person),
+                                            ),
                                     )
                                     .when(with_password, |d| {
                                         let border = if error.is_some() {
@@ -311,6 +319,7 @@ impl Render for LockScreen {
                                         d.child(
                                             div()
                                                 .id("password")
+                                                .debug_selector(|| "Password field".into())
                                                 .w_full()
                                                 .h(px(52.))
                                                 .pl(px(17.))
@@ -337,6 +346,7 @@ impl Render for LockScreen {
                                                                         div()
                                                                             .w(px(2.))
                                                                             .h(px(19.))
+                                                                            .debug_selector(|| "Password caret".into())
                                                                             .mr(px(6.))
                                                                             .rounded(px(1.))
                                                                             .bg(rgb(accent)),
@@ -367,6 +377,7 @@ impl Render for LockScreen {
                                                                         div()
                                                                             .w(px(2.))
                                                                             .h(px(19.))
+                                                                            .debug_selector(|| "Password caret".into())
                                                                             .ml(px(2.))
                                                                             .rounded(px(1.))
                                                                             .bg(rgb(accent)),
@@ -377,6 +388,7 @@ impl Render for LockScreen {
                                                 .child(
                                                     div()
                                                         .id("unlock")
+                                                        .debug_selector(|| "Unlock".into())
                                                         .size(px(36.))
                                                         .rounded(px(8.))
                                                         .flex()
@@ -398,6 +410,7 @@ impl Render for LockScreen {
                                         )
                                         .child(
                                             div()
+                                                .debug_selector(|| "Sign-in status".into())
                                                 .mt(px(14.))
                                                 .min_h(px(20.))
                                                 .flex()
@@ -435,6 +448,7 @@ impl Render for LockScreen {
                                         d.child(
                                             div()
                                                 .id("unlock")
+                                                .debug_selector(|| "Unlock".into())
                                                 .w_full()
                                                 .h(px(48.))
                                                 .px(px(18.))
@@ -459,6 +473,7 @@ impl Render for LockScreen {
                                         )
                                         .child(
                                             div()
+                                                .debug_selector(|| "Sign-in status".into())
                                                 .mt(px(14.))
                                                 .text_size(px(12.))
                                                 .text_color(rgb(LOCK_MUTED))
@@ -468,7 +483,7 @@ impl Render for LockScreen {
                             ),
                     )
                     .child(
-                        div().child(
+                        div().debug_selector(|| "Lock logo".into()).child(
                             img(logo)
                                 .w(px(layout.logo_width))
                                 .h(px(layout.logo_height))
@@ -535,6 +550,9 @@ pub(crate) fn set_lock_screen(model: &Entity<Model>, locked: bool, cx: &mut App)
         Err(e) => log::error!("Opening the lock screen: {e}"),
     }
 }
+
+#[cfg(test)]
+mod layout_tests;
 
 #[cfg(test)]
 mod tests {
