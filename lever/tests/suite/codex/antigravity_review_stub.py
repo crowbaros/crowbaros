@@ -9,7 +9,7 @@ import uuid
 root = Path(__file__).parent
 gemini = Path.home() / ".gemini"
 config = gemini / "config"
-agent = "crowbar-review"
+agent = "crowbar-review-" + Path.home().name
 definition = config / "agents" / agent / "agent.md"
 model = "gemini-4-neon"
 case = (root / "case").read_text() if (root / "case").exists() else ""
@@ -61,7 +61,8 @@ def record(marker):
     rules = json.loads((gemini / "antigravity-cli/settings.json").read_text())["permissions"]["deny"]
     assert rules == ["write_file(*)", "command(*)", "mcp(*)", "read_url(*)", "execute_url(*)", "download_url(*)"]
     assert "tools:\n  - read_file\n---" in definition.read_text()
-    assert json.loads((config / "hooks.json").read_text())["check"]["PreInvocation"][0]["command"] == "/usr/bin/cat check.json"
+    assert "inheritCustomizations: false" in definition.read_text()
+    assert not (config / "hooks.json").exists()
     if case == "missing-deny":
         rules.remove("command(*)")
     permissions = b"".join(field(2, r) for r in rules)
@@ -69,21 +70,37 @@ def record(marker):
         permissions += field(1, "write_file(*)")
     bounds = field(1, f"read_file({cwd})") + field(3, "write_file(/)")
     policy = field(1, field(1, 1)) + field(2, permissions) + field(3, bounds) + field(5, 1) + field(6, 1)
-    tools = field(3, field(1, "read_file") + field(2, 1))
+    instructions = definition.read_text().split("# System Prompt\n")[1].strip()
+    template = field(1, "System Prompt") + field(2, instructions if case != "template" else "other")
+    tools = field(2, field(1, template))
+    sections = ["user_information", "mcp_servers", "skills", "user_rules", "messaging", "artifacts",
+                "guidelines", "communication_style"]
+    tools += b"".join(field(2, field(2, s)) for s in sections)
+    tools += field(3, field(1, "read_file") + field(2, 1))
+    for check in ["message_continue_check", "terminal_step_check", "max_generator_invocations_check",
+                  "empty_output_continuation_check", "force_invocation", "no_tool_call_check"]:
+        tools += field(5, field(1, check) + field(2, int(case != "checks")))
     if case in ("run_command", "swarm", "invoke_subagent", "call_mcp_tool"):
         tools += field(3, field(1, case) + field(2, 1))
     chosen = "other-high" if case == "model" else model + ("-low" if case == "effort" else "-high")
-    settings = field(28, chosen) + field(46, tools) + field(13, field(42, policy)) + field(57, field(8, definition.as_uri()))
+    agent_path = cwd / ".agents/agents/shadow/agent.md" if case == "shadow" else definition
+    profile = field(8, agent_path.as_uri())
+    profile += b"".join(field(tag, field(1, int(case == "inherit" and tag == 7))) for tag in (2, 4, 7, 9))
+    settings = field(28, chosen) + field(46, tools) + field(13, field(42, policy)) + field(57, profile)
     effective = field(1, settings) + field(12, workspace)
     if case == "workspace":
         effective += field(12, "file:///extra")
-    sources = field(1, field(1, 4) + field(2, agent) + field(3, str(definition)))
-    sources += field(1, field(1, 6) + field(3, str(config / "hooks.json")))
+    sources = b""
     if case == "hook":
         sources += field(1, field(1, 6) + field(3, str(cwd / ".agents/hooks.json")))
     trajectory = field(6, "other" if case == "other" else sid) + field(1, field(1, workspace)) + field(7, workspace)
     trajectory += field(4, field(1, agent)) + field(10, field(5, "off"))
-    step = field(5, field(20, field(4, sid))) + field(24, field(3, field(1, "expired" if case == "stale" else marker)))
+    run = str(uuid.uuid4())
+
+    def step(number, kind):
+        origin = (field(2, number) if number else b"") + field(4, "other" if case == "origin" else sid)
+        meta = field(12, str(uuid.uuid4()) if case == "unlinked" else run) + field(20, origin)
+        return field(1, kind) + field(4, 3) + field(5, meta)
     dbs = gemini / "antigravity-cli/conversations"
     dbs.mkdir(exist_ok=True)
     db = sqlite3.connect(dbs / (sid + ".db"))
@@ -93,11 +110,18 @@ def record(marker):
         CREATE TABLE IF NOT EXISTS steps (idx INTEGER PRIMARY KEY, step_type INTEGER, status INTEGER, step_payload BLOB);
         CREATE TABLE IF NOT EXISTS parent_references (id TEXT);
     """)
-    idx = db.execute("SELECT COUNT(*)+1 FROM steps").fetchone()[0]
-    execution = field(1, 9) + field(3, idx + (case == "index")) + field(10, effective) + field(18, sources)
+    idx = db.execute("SELECT COUNT(*) FROM steps").fetchone()[0]
+    contents = field(2, "expired" if case == "stale" else marker) + field(3, field(1, marker))
+    db.execute("INSERT INTO steps VALUES (?,14,3,?)", (idx, step(idx, 14) + field(19, contents)))
+    if idx or case == "extra-step":
+        idx += 1
+        origin = field(2, sid) + field(3, "user" if case == "extra-step" else "system")
+        db.execute("INSERT INTO steps VALUES (?,101,3,?)", (idx, step(idx, 101) + field(114, field(4, origin))))
+    index = idx + (case == "index")
+    execution = field(1, 4 if case == "running" else 2) + (field(3, index) if index else b"")
+    execution += field(9, run) + field(10, effective) + field(18, sources)
     db.execute("INSERT OR REPLACE INTO trajectory_metadata_blob VALUES ('main',?)", (trajectory,))
     db.execute("INSERT INTO executor_metadata VALUES (?,?)", (idx, execution + (b"\x80" if case == "corrupt" else b"")))
-    db.execute("INSERT INTO steps VALUES (?,17,3,?)", (idx, step))
     if case == "parent":
         db.execute("INSERT INTO parent_references VALUES ('parent')")
     db.commit()
@@ -112,6 +136,7 @@ if review:
     assert sys.argv[1:] == ["acp", "--disable-telemetry", "--sandbox", "--include-default-customizations=false",
                             "--agent", agent, "--gemini-dir", str(gemini)]
     (root / "pid").write_text(str(os.getpid()))
+    checking = True
 
 for line in sys.stdin:
     req = json.loads(line)
@@ -141,20 +166,19 @@ for line in sys.stdin:
         prompt = req["id"]
         text = params["prompt"][0]["text"]
         note(text)
-        check = json.loads((config / "check.json").read_text())
-        if check:
-            assert check["terminationBehavior"] == "terminate"
-            marker = check["injectSteps"][0]["errorMessage"]["userMessage"]
-            if case == "hold":
+        if checking:
+            assert text.startswith("Check the session before review. Do not use tools or answer. ")
+            assert len(bytes.fromhex(text.split()[-1])) == 16
+            if case in ("hold", "absent"):
                 continue
-            if case != "absent":
-                record(marker)
+            record(text)
             if case == "access":
                 send(id=3, method="session/request_permission", params={"sessionId": sid})
             if case == "early":
                 update("tool_call", toolCallId="call_5", kind="read", name="read_file")
-            update("agent_message_chunk", content={"type": "text", "text": "\n⚠ " + marker + "\n" if case != "reply" else "other"})
-            result = {"stopReason": "end_turn"}
+            if case == "reply":
+                update("agent_message_chunk", content={"type": "text", "text": "other"})
+            continue
         else:
             assert not text.lstrip().startswith("/")
             read = {"kind": "read", "name": "read_file", "toolCallId": "call_1"}
@@ -179,6 +203,14 @@ for line in sys.stdin:
         send(id=prompt, result={"stopReason": "end_turn"})
         continue
     elif method == "session/cancel":
+        if checking:
+            assert params["sessionId"] == sid
+            note("check cancelled")
+            checking = False
+            if case == "late-hook":
+                (Path.cwd() / ".agents").mkdir()
+            send(id=prompt, result={"stopReason": "end_turn" if case == "uncancelled" else "cancelled"})
+            continue
         note("cancel")
         update("agent_message_chunk", content={"type": "text", "text": "Late answer"})
         send(id=prompt, result={"stopReason": "end_turn"})

@@ -527,7 +527,9 @@ impl AcpHarness {
         }
         if self.session_to_thread.is_empty()
             && value["method"] == "session/update"
-            && let Some(review) = self.session_modes.review.as_mut()
+            && self.dialect.extract_child_meta(u).is_none()
+            && self.dialect.extract_child_meta(params).is_none()
+            && let Some(review) = self.session_modes.review.as_ref()
             && review.check_update(params)
         {
             return false;
@@ -677,16 +679,29 @@ impl AcpHarness {
         // A notification that carries `"id": null` is still a notification.
         let has_id = value.get("id").is_some_and(|id| !id.is_null());
 
-        if self.session_modes.review.is_some() {
-            if self
-                .pending
-                .values()
-                .any(|p| matches!(p, PendingRpc::Prompt {worker_calls, ..} if worker_calls.stopping))
+        if let Some(review) = &self.session_modes.review {
+            let probe = review.probes_session();
+            if probe
+                && let Some((thread_id, turn)) = self.pending.values().find_map(|rpc| match rpc {
+                    PendingRpc::Prompt {
+                        thread_id,
+                        turn,
+                        worker_calls,
+                        ..
+                    } if worker_calls.stopping => Some((thread_id, turn)),
+                    _ => None,
+                })
             {
-                events.push(HarnessEvent::Exited);
+                events.push(HarnessEvent::PromptFinished {
+                    thread_id: thread_id.clone(),
+                    turn: *turn,
+                    outcome: crate::harness::TurnOutcome::Stopped,
+                });
                 return;
             }
-            if has_method && (!has_id || self.session_to_thread.is_empty()) && !self.review_notification(&value, events)
+            if has_method
+                && (!has_id || (probe && self.session_to_thread.is_empty()))
+                && !self.review_notification(&value, events)
             {
                 return;
             }
@@ -986,16 +1001,7 @@ impl Harness for AcpHarness {
         mcp_servers: &[McpServerSpec],
     ) {
         if let Some(review) = self.session_modes.review.as_mut() {
-            if !mcp_servers.is_empty()
-                || !review.begin(
-                    thread_id,
-                    turn,
-                    cwd,
-                    existing_session_id,
-                    &mut self.transport,
-                    &mut self.pending,
-                )
-            {
+            if !mcp_servers.is_empty() || !review.begin(thread_id, turn, cwd, existing_session_id) {
                 self.session_modes.failures.push(review::failed(thread_id, turn));
             }
             return;

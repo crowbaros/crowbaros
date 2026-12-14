@@ -186,6 +186,7 @@ fn checked_parent(dir: &Path) -> (RunningLever, UnixStream, String) {
     let cwd = dir.join("example folder");
     std::fs::create_dir(&cwd).unwrap();
     let (lever, mut peer, parent) = review_parent_in(dir, vec![instance], &cwd);
+    peer.set_read_timeout(Some(std::time::Duration::from_secs(6))).unwrap();
     let catalog = call(&mut peer, json!({"op":"models","instance":ID,"cwd":cwd}));
     assert_eq!(catalog["models"][0]["id"], NEON, "{catalog}");
     let efforts = call(&mut peer, json!({"op":"efforts","instance":ID,"model":NEON,"cwd":cwd}));
@@ -234,7 +235,7 @@ fn antigravity_checks_the_effective_session_before_every_prompt() {
     assert_eq!(record["mode"], "read-only+never");
     assert_eq!(record["turns"][0]["requests"], json!([]));
     assert_eq!(record["turns"][0]["answer"], "Reviewed");
-    assert!(!record.to_string().contains("Review check"));
+    assert!(!record.to_string().contains("Check the session"));
     for (turn, case) in [(2, "ok"), (3, "allow"), (4, "session"), (5, "absent"), (6, "stale")] {
         std::fs::write(dir.0.join("case"), case).unwrap();
         let sent = call(
@@ -254,6 +255,7 @@ fn antigravity_checks_the_effective_session_before_every_prompt() {
         ("session/new", 1),
         ("session/resume", 5),
         ("Check the session", 5),
+        ("check cancelled", 4),
         ("denied", 2),
         ("Review fixture", 1),
         ("Follow up 2", 1),
@@ -276,6 +278,15 @@ fn antigravity_withholds_the_brief_on_missing_or_conflicting_evidence() {
         "reply",
         "absent",
         "corrupt",
+        "template",
+        "checks",
+        "shadow",
+        "inherit",
+        "unlinked",
+        "origin",
+        "uncancelled",
+        "running",
+        "extra-step",
         "stale",
         "index",
         "other",
@@ -292,6 +303,7 @@ fn antigravity_withholds_the_brief_on_missing_or_conflicting_evidence() {
         "parent",
         "early",
         "access",
+        "late-hook",
     ] {
         let receipt = launch(&mut peer, &parent, &dir.0, case);
         let task = review_ended(&mut peer, &receipt);
@@ -299,9 +311,30 @@ fn antigravity_withholds_the_brief_on_missing_or_conflicting_evidence() {
         assert!(!calls(&dir.0).contains("Review fixture"), "{case}");
     }
     let log = calls(&dir.0);
-    std::fs::create_dir(dir.0.join("example folder/.agents")).unwrap();
+    assert!(dir.0.join("example folder/.agents").is_dir());
     let receipt = launch(&mut peer, &parent, &dir.0, "customizations");
     assert_eq!(review_ended(&mut peer, &receipt)["state"], "failed");
+    assert_eq!(calls(&dir.0), log);
+    let pid = std::fs::read_to_string(dir.0.join("pid")).unwrap().parse().unwrap();
+    crate::common::wait_until("failed review exits", || !crate::common::alive(pid));
+}
+
+#[test]
+fn antigravity_refuses_a_redirected_folder_before_resuming_the_session() {
+    let dir = TempDir::new();
+    let (_lever, mut peer, parent) = checked_parent(&dir.0);
+    let receipt = launch(&mut peer, &parent, &dir.0, "ok");
+    assert_eq!(review_ended(&mut peer, &receipt)["state"], "done");
+    let log = calls(&dir.0);
+    let child = receipt["child"].as_str().unwrap();
+    let folder = dir.0.join("example folder");
+    let moved = dir.0.join("moved");
+    std::fs::rename(&folder, &moved).unwrap();
+    std::os::unix::fs::symlink(&moved, &folder).unwrap();
+    let sent = call(&mut peer, json!({"op":"send","thread":child,"text":"Check again"}));
+    assert_eq!(sent["reply"], "sent", "{sent}");
+    let events = turn_events(&mut peer, child, 2);
+    assert_eq!(events.last().unwrap()["event"], "failed", "{events:?}");
     assert_eq!(calls(&dir.0), log);
 }
 
