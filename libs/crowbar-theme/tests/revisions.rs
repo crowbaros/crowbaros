@@ -324,6 +324,48 @@ fn unpublished_objects_are_invisible_and_reusable_only_when_their_bytes_match() 
 }
 
 #[test]
+fn a_revision_from_before_background_recall_keeps_its_picture_and_history_across_a_save() {
+    use sha2::{Digest, Sha256};
+
+    let root = tempfile::tempdir().unwrap();
+    let first = store(&root);
+    let picture = Origin::Bundled.encode(1, 1, [7; 16], &[1, 2, 3, 255]).unwrap();
+    let theme = builtin::nullkeel_dark();
+    let name = "nightwatch.png";
+    let (active, prefs) = first.prepare_selection(&theme.id, Some(name), None, None).unwrap();
+    first
+        .lock_appearance()
+        .unwrap()
+        .commit(&prefs, Some(active), WallpaperEdit::Replace(&picture))
+        .unwrap();
+    let history = first.appearance_history().unwrap();
+    let encoded = fs::read(object(&first, "revision-").unwrap()).unwrap();
+    let mut record: serde_json::Value = serde_json::from_slice(&encoded).unwrap();
+    record.as_object_mut().unwrap().remove("remembered").unwrap();
+    let legacy = serde_json::to_vec(&record).unwrap();
+    let id = format!("{:x}", Sha256::digest(&legacy));
+    let path = first.appearance_directory().join(format!("revision-{id}.json"));
+    fs::write(&path, &legacy).unwrap();
+    let mut head: serde_json::Value = serde_json::from_slice(&fs::read(first.active_path()).unwrap()).unwrap();
+    head["record"] = id.into();
+    let reference = serde_json::to_vec(&head).unwrap();
+    fs::write(first.active_path(), &reference).unwrap();
+
+    let reopened = store(&root);
+    let saved = reopened.display_appearance().unwrap();
+    assert_eq!(saved.background_for(&theme), Some(name));
+    assert_eq!(saved.wallpaper_bytes(&reopened).unwrap(), Some(picture));
+    assert_eq!(reopened.appearance_history().unwrap(), history);
+    assert_eq!(fs::read(reopened.active_path()).unwrap(), reference);
+    reopened.apply_theme("nord", None, None).unwrap();
+    let next = reopened.display_appearance().unwrap();
+    assert_eq!(next.revision(), 2);
+    assert_eq!(next.background_for(&theme), Some(name));
+    assert_eq!(reopened.appearance_history().unwrap()[1..], history);
+    assert_eq!(fs::read(path).unwrap(), legacy);
+}
+
+#[test]
 fn corrupt_or_future_revisions_are_preserved_and_display_defaults() {
     use sha2::{Digest, Sha256};
 
@@ -337,6 +379,8 @@ fn corrupt_or_future_revisions_are_preserved_and_display_defaults() {
         "damaged record",
         "future record",
         "foreign field",
+        "null backgrounds",
+        "unsafe background",
         "broken history",
     ] {
         let root = tempfile::tempdir().unwrap();
@@ -366,6 +410,11 @@ fn corrupt_or_future_revisions_are_preserved_and_display_defaults() {
                 match fault {
                     "future record" => value["schema_version"] = 9.into(),
                     "foreign field" => value["future_choice"] = true.into(),
+                    "null backgrounds" => value["remembered"] = serde_json::Value::Null,
+                    "unsafe background" => {
+                        value["remembered"] =
+                            serde_json::json!([{"design": "aa".repeat(32), "filename": "../sky.png"}]);
+                    }
                     "broken history" => value["previous"] = "aa".repeat(32).into(),
                     _ => unreachable!(),
                 }
