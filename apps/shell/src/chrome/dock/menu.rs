@@ -571,6 +571,7 @@ impl Render for DockMenu {
         }
         let mut panel = div()
             .id("dock-menu")
+            .debug_selector(|| "Dock menu panel".into())
             .absolute()
             .left(px(left))
             .bottom(px(DOCK_HEIGHT + 6.))
