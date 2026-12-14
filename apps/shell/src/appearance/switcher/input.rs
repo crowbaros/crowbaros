@@ -55,6 +55,7 @@ impl ThemeSwitcher {
 
     pub(super) fn scroll_strip(&mut self, event: &ScrollEvent, w: &mut Window, cx: &mut Context<Self>) {
         if self.busy || self.menu_open || event.modifiers.modified() {
+            self.wheel_delta = 0.;
             return;
         }
         let stride = px(54.);

@@ -2292,7 +2292,7 @@ fn scrolling_the_artwork_tries_the_visible_strip_without_saving(cx: &mut TestApp
     let mut ui = Switcher::open(false, cx);
     ui.window.simulate_resize(gpui::size(gpui::px(1024.), gpui::px(768.)));
     ui.window.run_until_parked();
-    let scroll = |ui: &mut Switcher, group| {
+    let scroll = |ui: &mut Switcher, group, delta, control| {
         let report = crowbar_ui::assert_window_tree(&mut ui.window);
         let scale = ui.window.update(|w, _| w.scale_factor());
         assert!(report.find(Role::RadioGroup, group).is_some());
@@ -2305,8 +2305,11 @@ fn scrolling_the_artwork_tries_the_visible_strip_without_saving(cx: &mut TestApp
             .unwrap();
         ui.window.simulate_event(ScrollEvent {
             position,
-            delta: ScrollDelta::Lines(point(0., -1.)),
-            modifiers: Default::default(),
+            delta: ScrollDelta::Lines(point(0., delta)),
+            modifiers: gpui::Modifiers {
+                control,
+                ..Default::default()
+            },
             touch_phase: TouchPhase::Moved,
             source: ScrollSource::Pointer,
         });
@@ -2314,12 +2317,16 @@ fn scrolling_the_artwork_tries_the_visible_strip_without_saving(cx: &mut TestApp
         ui.window.executor().advance_clock(Duration::from_millis(100));
         ui.window.run_until_parked();
     };
-    scroll(&mut ui, "Themes");
+    scroll(&mut ui, "Themes", -0.5, false);
+    scroll(&mut ui, "Themes", -1., true);
+    scroll(&mut ui, "Themes", -0.5, false);
+    assert!(ui.trials().is_empty());
+    scroll(&mut ui, "Themes", -0.5, false);
     assert_eq!(ui.trials().len(), 1);
     assert_eq!(ui.trials()[0]["id"], "nullkeel-light");
     ui.observe(1);
     ui.keys("down");
-    scroll(&mut ui, "Wallpapers");
+    scroll(&mut ui, "Wallpapers", -1., false);
     assert_eq!(ui.trials().len(), 2);
     assert_eq!(ui.trials()[1]["background"], nullkeel_light().backgrounds[1]);
     ui.keys("escape");
