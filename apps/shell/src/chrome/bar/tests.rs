@@ -52,25 +52,29 @@ fn resized(win: &mut VisualTestContext, width: f32) -> TreeReport {
 
 fn no_overlaps(win: &mut VisualTestContext, report: &TreeReport, width: f32) {
     let scale = f64::from(win.update(|w, _| w.scale_factor()));
-    let mut items: Vec<_> = report
+    let items: Vec<_> = report
         .controls
         .iter()
         .filter(|item| matches!(item.role, Role::Button | Role::Status | Role::Tab))
         .collect();
-    items.sort_by(|a, b| a.bounds.unwrap().x0.total_cmp(&b.bounds.unwrap().x0));
-    let mut edge = 0.;
-    let mut last = "left edge";
-    for item in items {
+    for (index, item) in items.iter().enumerate() {
         let rect = item.bounds.unwrap();
         assert!(!item.hidden && rect.width() / scale >= 16., "{width}: {item:?}");
         assert!(
-            rect.x0 >= edge - 0.5 && rect.x1 / scale <= f64::from(width) + 0.5,
-            "{width}: {item:?}, {last} ends at {}",
-            edge / scale
+            rect.x0 >= 0. && rect.x1 / scale <= f64::from(width) + 0.5,
+            "{width}: {item:?}"
         );
         assert!(rect.y0 >= 0. && rect.y1 / scale <= 24., "{item:?}");
-        last = &item.name;
-        edge = rect.x1;
+        for other in &items[..index] {
+            let bounds = other.bounds.unwrap();
+            assert!(
+                rect.x0 >= bounds.x1 - 0.5
+                    || rect.x1 <= bounds.x0 + 0.5
+                    || rect.y0 >= bounds.y1 - 0.5
+                    || rect.y1 <= bounds.y0 + 0.5,
+                "{width}: {item:?} overlaps {other:?}"
+            );
+        }
     }
 }
 
@@ -139,7 +143,7 @@ fn crowded_bars_keep_stop_access_the_active_workspace_and_timer(cx: &mut TestApp
         cx.refresh_windows();
     });
     for width in [
-        320., 360., 400., 480., 520., 560., 600., 640., 720., 800., 940., 1280., 320.,
+        213., 240., 280., 320., 360., 400., 480., 520., 560., 600., 640., 720., 800., 940., 1280., 320.,
     ] {
         let report = resized(&mut win, width);
         let scale = win.update(|w, _| w.scale_factor());
@@ -371,6 +375,8 @@ fn a_timer_leaves_both_folded_shortcuts_in_reach_on_the_shortest_menu(cx: &mut T
     focused(&mut menu, "Workspace 6, occupied");
     menu.simulate_keystrokes("up");
     focused(&mut menu, "Workspace 1, occupied");
+    menu.simulate_keystrokes("down down");
+    focused(&mut menu, "Quick Themes");
     menu.simulate_keystrokes("end shift-tab enter");
     assert!(model.read_with(cx, |m, _| {
         m.popover::<crate::appearance::switcher::ThemeSwitcher>().is_some()
@@ -416,4 +422,51 @@ fn making_more_room_does_not_hide_the_numbered_workspaces(cx: &mut TestAppContex
         );
         no_overlaps(&mut bar, &report, width);
     }
+}
+
+#[gpui::test]
+fn a_folded_bar_announces_attention_and_the_workspace_in_view(cx: &mut TestAppContext) {
+    let (model, mut bar) = bar(cx);
+    let report = resized(&mut bar, 213.);
+    assert!(
+        report
+            .find(
+                Role::Button,
+                "Workspaces, Workspace 9, all minimized, Workspace 4 needs attention"
+            )
+            .is_some()
+    );
+    model.update(cx, |m, cx| {
+        m.snapshot.visiting = Some("Notes".into());
+        m.snapshot.clients.push(Client {
+            workspace: Workspace { id: 0 },
+            thread: Some("Notes".into()),
+            ..Default::default()
+        });
+        cx.refresh_windows();
+    });
+    let report = resized(&mut bar, 213.);
+    assert!(
+        report
+            .find(
+                Role::Button,
+                "Workspaces, Agent workspace, Notes, Workspace 4 needs attention"
+            )
+            .is_some()
+    );
+    let mut menu = open_menu(&model, &mut bar, cx, 213.);
+    let report = assert_window_tree(&mut menu);
+    let thread = report.find(Role::MenuItem, "Agent · Notes").unwrap();
+    assert_eq!(thread.selected, Some(true));
+    assert_eq!(
+        report
+            .find(Role::MenuItem, "Workspace 9, all minimized")
+            .unwrap()
+            .selected,
+        Some(false)
+    );
+    let point = thread.center_logical(menu.update(|w, _| w.scale_factor())).unwrap();
+    menu.simulate_mouse_move(point, None, Default::default());
+    menu.simulate_mouse_down(point, gpui::MouseButton::Right, Default::default());
+    assert!(model.read_with(cx, |m, _| m.popover::<crate::agent_workspaces::WindowMenu>().is_some()));
 }
