@@ -205,7 +205,7 @@ Page headings use the title role, setting names use section, and explanations an
 
 ## Layout
 
-Studio Settings opens at 980 × 720 logical pixels and has an 800 × 640 minimum. Below Fulcrum’s 30px titlebar, a 176px sidebar with 16px padding sits beside the content. Allow 24px around Appearance and center its content at up to 1056px on wide screens. Use three equal columns with 8px gaps for six themes or three wallpaper choices per page, and 12px between groups. With the accent inspector open, show a single complete row of three themes.
+Studio Settings requests a 980 × 720 window with an 800 × 640 minimum. On a compact display, open maximized to keep the controls clear of the bar and dock. Below Fulcrum’s 30px titlebar, a 176px sidebar with 16px padding sits beside the content. Allow 24px around Appearance and center its content at up to 1056px on wide screens. Reduce vertical padding to 12px in short windows. Show a slim draggable thumb at the edge when the page scrolls. Use three equal columns with 8px gaps for six themes or three wallpaper choices per page, and 12px between groups. With the accent inspector open, show a single complete row of three themes.
 
 The content scrolls vertically as space tightens. The titlebar, sidebar and footer remain outside that scrolling plane; the error band sits immediately above the footer when needed. The app retains its desktop composition at minimum size rather than shrinking the type or adopting a mobile navigation model. No web breakpoint or iOS/Android layout is implied.
 

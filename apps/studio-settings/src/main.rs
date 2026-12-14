@@ -7,6 +7,7 @@ mod displays;
 mod fulcrum;
 mod network;
 mod pages;
+mod scroll;
 mod sound;
 mod storage;
 mod system_info;
@@ -334,6 +335,24 @@ impl Render for Settings {
             div().id("settings-content").child(content)
         };
 
+        let viewport = div()
+            .flex()
+            .flex_col()
+            .relative()
+            .flex_1()
+            .min_h_0()
+            .child(
+                content
+                    .flex_1()
+                    .min_h_0()
+                    .overflow_y_scroll()
+                    .py(px(vertical_inset))
+                    .px(px(inset)),
+            )
+            .when(self.page == PageId::Appearance, |d| {
+                d.child(scroll::bar(&self.pages.appearance.scroll, p, window, cx))
+            });
+
         let mut nav = sidebar(SIDEBAR_WIDTH, p)
             .border_r_0()
             .gap_1()
@@ -582,14 +601,7 @@ impl Render for Settings {
                         .min_w(px(0.))
                         .flex()
                         .flex_col()
-                        .child(
-                            content
-                                .flex_1()
-                                .min_h(px(0.))
-                                .overflow_y_scroll()
-                                .py(px(vertical_inset))
-                                .px(px(inset)),
-                        )
+                        .child(viewport)
                         .when_some(active_error, |d, error_msg| {
                             d.child(
                                 div()
@@ -683,6 +695,23 @@ fn bind_settings_keys(cx: &mut App) {
     ]);
 }
 
+fn opening_bounds(
+    bounds: Bounds<gpui::Pixels>,
+    primary: Option<gpui::Size<gpui::Pixels>>,
+    displays: &[gpui::Size<gpui::Pixels>],
+) -> WindowBounds {
+    let screen = primary.or(match displays {
+        [only] => Some(*only),
+        _ => None,
+    });
+    match screen {
+        Some(size) if size.width < bounds.size.width + px(96.) || size.height < bounds.size.height + px(128.) => {
+            WindowBounds::Maximized(bounds)
+        }
+        _ => WindowBounds::Windowed(bounds),
+    }
+}
+
 fn main() -> std::process::ExitCode {
     env_logger::Builder::from_env(env_logger::Env::default().default_filter_or("info")).init();
     match cli() {
@@ -705,10 +734,17 @@ fn main() -> std::process::ExitCode {
         bind_text_input_keys(cx);
         bind_settings_keys(cx);
         let bounds = Bounds::centered(None, size(px(980.), px(720.)), cx);
+        let primary = cx.primary_display().map(|display| display.visible_bounds().size);
+        let displays = cx
+            .displays()
+            .iter()
+            .map(|display| display.visible_bounds().size)
+            .collect::<Vec<_>>();
+        let placement = opening_bounds(bounds, primary, &displays);
         #[expect(clippy::expect_used, reason = "startup window creation cannot recover on failure")]
         cx.open_window(
             WindowOptions {
-                window_bounds: Some(WindowBounds::Windowed(bounds)),
+                window_bounds: Some(placement),
                 window_min_size: Some(size(px(800.), px(640.))),
                 titlebar: Some(TitlebarOptions {
                     title: Some("Studio Settings".into()),

@@ -478,6 +478,65 @@ mod tests {
         assert!(report.find(Role::Status, "Unsaved changes").is_none());
     }
 
+    #[test]
+    fn settings_opens_in_the_work_area_when_its_window_would_overlap_the_dock() {
+        let bounds = gpui::Bounds::new(gpui::Point::default(), size(px(980.), px(720.)));
+        for (width, height) in [(800., 698.), (1024., 768.), (1366., 768.)] {
+            assert!(matches!(
+                crate::opening_bounds(bounds, None, &[size(px(width), px(height))]),
+                gpui::WindowBounds::Maximized(_)
+            ));
+        }
+        let compact = size(px(1024.), px(768.));
+        let wide = size(px(1440.), px(900.));
+        for screens in [&[wide][..], &[wide, compact][..], &[]] {
+            assert_eq!(
+                crate::opening_bounds(bounds, None, screens),
+                gpui::WindowBounds::Windowed(bounds)
+            );
+        }
+        assert_eq!(
+            crate::opening_bounds(bounds, Some(compact), &[wide, compact]),
+            gpui::WindowBounds::Maximized(bounds)
+        );
+    }
+
+    #[gpui::test]
+    fn dragging_the_short_page_reaches_both_switches_without_editing_the_selection(cx: &mut TestAppContext) {
+        use gpui::{MouseButton, point};
+        let dir = tempfile::tempdir().unwrap();
+        let (paths, backends) = fake_backends(&dir);
+        cx.update(crate::bind_settings_keys);
+        let (view, cx) = cx.add_window_view(|window, cx| Settings::new(paths, backends, window, cx));
+        cx.simulate_resize(size(px(800.), px(596.)));
+        cx.run_until_parked();
+        cx.simulate_keystrokes("right ctrl-i");
+        cx.run_until_parked();
+        let scroll = cx.read(|cx| view.read(cx).pages.appearance.scroll.clone());
+        assert!(scroll.max_offset().y > px(0.));
+        assert_eq!(scroll.offset().y, px(0.));
+        let press = point(scroll.bounds().right() - px(6.), scroll.bounds().center().y);
+        let end = point(press.x - px(30.), scroll.bounds().bottom());
+        cx.simulate_mouse_move(press, None, Modifiers::none());
+        cx.simulate_mouse_down(press, MouseButton::Left, Modifiers::none());
+        cx.simulate_mouse_move(end, MouseButton::Left, Modifiers::none());
+        cx.simulate_mouse_up(end, MouseButton::Left, Modifiers::none());
+        cx.run_until_parked();
+        assert_eq!(scroll.offset().y, -scroll.max_offset().y);
+        let tree = assert_window_tree(cx);
+        let save = tree.find(Role::Button, "Save changes").unwrap().bounds.unwrap();
+        for name in ["Studio Mode", "Reduced motion preference"] {
+            assert!(tree.find(Role::Switch, name).unwrap().bounds.unwrap().y1 < save.y0);
+        }
+        assert_eq!(
+            tree.find(Role::RadioButton, "Theme: Nullkeel Light").unwrap().toggled,
+            Some(Toggled::True)
+        );
+        cx.simulate_click(point(press.x, scroll.bounds().top() + px(8.)), Modifiers::none());
+        cx.run_until_parked();
+        assert_eq!(scroll.offset().y, px(0.));
+    }
+
     #[gpui::test]
     fn scrolling_the_theme_grid_browses_more_artwork_without_making_an_edit(cx: &mut TestAppContext) {
         use gpui::{ScrollDelta, ScrollEvent, ScrollSource, TouchPhase, point};
