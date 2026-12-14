@@ -1240,11 +1240,15 @@ pub(crate) mod tests {
         click_control(cx, Role::RadioButton, "Theme: Nullkeel Light");
         let report = assert_window_tree(cx);
         let active = report.find(Role::Status, "Active theme: Harbor").unwrap();
-        let tree = capture_window_tree(cx).unwrap();
-        let (_, node) = tree.nodes.iter().find(|(id, _)| *id == active.id).unwrap();
-        let detail = node.description().unwrap();
-        assert!(detail.starts_with("Saved: Harbor · "), "{detail}");
-        assert!(detail.ends_with("Personal picture across themes"), "{detail}");
+        let details = report
+            .find(Role::Status, "Light · Personal picture across themes")
+            .unwrap()
+            .bounds
+            .unwrap();
+        let saved = active.bounds.unwrap();
+        let scale = cx.update(|window, _| f64::from(window.scale_factor()));
+        assert!(details.width() > 60. * scale && details.x1 + 8. * scale <= saved.x0);
+        assert!(saved.width() >= 76. * scale, "{saved:?}");
         keypress(cx, "ctrl-z");
         fs::remove_file(&picture).unwrap();
         click_control(cx, Role::RadioButton, "Wallpaper: harbor-east.png");

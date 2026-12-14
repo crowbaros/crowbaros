@@ -406,7 +406,7 @@ impl AppearancePage {
         let detail = if !ready || state.load_error {
             saved.clone()
         } else if changed {
-            format!("Saved: {active} · {context}")
+            format!("Saved: {active}")
         } else {
             format!("{context} · Active")
         };
@@ -469,11 +469,33 @@ impl AppearancePage {
                         )
                     })
                     .child(
-                        status("active-design", detail.clone(), p.muted)
-                            .text_size(px(13.))
-                            .aria_label(saved)
-                            .aria_description(detail.clone())
-                            .tooltip(move |_, cx| cx.new(|_| super::Hint(detail.clone().into(), p)).into()),
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap_3()
+                            .min_w_0()
+                            .when(stack, |row| row.w_full())
+                            .when(!stack, |row| row.flex_1())
+                            .when(changed && ready && !state.load_error, |row| {
+                                row.child(
+                                    status("preview-context", context.clone(), p.muted)
+                                        .flex_1()
+                                        .text_size(px(13.))
+                                        .tooltip(move |_, cx| {
+                                            cx.new(|_| super::Hint(context.clone().into(), p)).into()
+                                        }),
+                                )
+                            })
+                            .child(
+                                status("active-design", detail.clone(), p.muted)
+                                    .when(changed && ready && !state.load_error, |item| {
+                                        item.flex_shrink_0().max_w(gpui::relative(0.52))
+                                    })
+                                    .text_size(px(13.))
+                                    .aria_label(saved)
+                                    .aria_description(detail.clone())
+                                    .tooltip(move |_, cx| cx.new(|_| super::Hint(detail.clone().into(), p)).into()),
+                            ),
                     ),
             )
             .when(stack, |d| d.child(self.inspection_controls(p, window, cx).mt_1()))
