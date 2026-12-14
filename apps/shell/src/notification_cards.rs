@@ -92,7 +92,7 @@ fn body_text(body: &str, lines: usize) -> String {
 }
 
 impl CardsView {
-    fn card(&self, card: &Card, lines: Lines, p: Palette) -> Stateful<Div> {
+    fn card(&self, card: &Card, lines: Lines, p: Palette, hovered: bool) -> Stateful<Div> {
         let (id, seq) = (card.id, card.seq);
         let model = self.model.clone();
         let spacing = self.layout.spacing;
@@ -112,7 +112,7 @@ impl CardsView {
             .flex_col()
             .gap(px(spacing.row_gap))
             .cursor_pointer()
-            .hover(move |s| s.bg(rgb(p.surface)))
+            .when(hovered, |d| d.hover(move |s| s.bg(rgb(p.surface))))
             .on_click(move |event, _, cx| {
                 if !event.is_keyboard() && event.click_count() == 1 {
                     let model = model.clone();
@@ -151,7 +151,7 @@ impl CardsView {
 }
 
 impl Render for CardsView {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let m = self.model.read(cx);
         let p = m.palette();
         div()
@@ -165,7 +165,7 @@ impl Render for CardsView {
                     .shown()
                     .iter()
                     .zip(&self.layout.rows)
-                    .map(|(card, &lines)| self.card(card, lines, p)),
+                    .map(|(card, &lines)| self.card(card, lines, p, window.is_window_hovered())),
             )
     }
 }
