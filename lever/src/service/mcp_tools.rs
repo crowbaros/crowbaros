@@ -955,15 +955,16 @@ impl Service {
         // Drop old-project file watch scopes so file waits follow the new project folder.
         self.forget_thread_file_scopes(thread_id);
 
+        let mut broadcasts = self.cancel_suggestions(Some(thread_id));
         self.retire_session_for_move(thread_id, meta.latest_turn, from_active_turn);
 
-        let broadcasts = vec![thread_updated(
+        broadcasts.push(thread_updated(
             thread_id,
             ThreadChange {
                 cwd: Some(target_str.clone()),
                 ..ThreadChange::default()
             },
-        )];
+        ));
         Ok((target_str, created, broadcasts))
     }
 }

@@ -74,7 +74,10 @@ impl Service {
                 Ok(Some(meta)) => current = meta.latest_turn,
                 Err(err) if requested_turn.is_none() => {
                     self.cancel_reviews(Some(thread_id), None);
-                    return error_outcome(ErrorCode::StorageError, &err);
+                    return RequestOutcome {
+                        broadcasts: self.cancel_suggestions(Some(thread_id)),
+                        ..error_outcome(ErrorCode::StorageError, &err)
+                    };
                 }
                 Err(err) => {
                     store_failed(log, &err);

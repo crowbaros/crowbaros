@@ -16860,10 +16860,10 @@ fn suggestions_require_a_person_for_direct_and_queued_messages() {
 }
 
 #[test]
-fn suggestions_can_be_withdrawn_during_a_mode_change_and_on_stop() {
-    for action in ["mode", "stop", "stop-all"] {
+fn suggestions_can_be_withdrawn_during_a_mode_change_on_stop_and_on_project_handoff() {
+    for action in ["mode", "stop", "stop-all", "stop-offline", "project"] {
         let dir = TempDir::new();
-        let (mut svc, handle, mut log, _) = build_service(&dir, full_capabilities(), None);
+        let (mut svc, handle, mut log, db_path) = build_service(&dir, full_capabilities(), None);
         let first = svc
             .handle_request(1, true, false, &json!({"op":"send","text":"hello"}), &mut log)
             .reply
@@ -16900,13 +16900,29 @@ fn suggestions_can_be_withdrawn_during_a_mode_change_and_on_stop() {
                 },
             ]);
             svc.on_harness_readable(&mut log).broadcasts
+        } else if action == "project" {
+            let request = json!({"op":"make-project","thread":thread,"path":dir.0.join("demo")});
+            let moved = svc.handle_request(2, true, false, &request, &mut log);
+            assert_eq!(moved.reply.unwrap()["reply"], "project-made");
+            moved.broadcasts
         } else {
-            let stop = if action == "stop" {
+            let offline = (action == "stop-offline").then(|| {
+                let db = rusqlite::Connection::open(db_path).unwrap();
+                db.execute_batch("ALTER TABLE threads RENAME TO offline_threads")
+                    .unwrap();
+                db
+            });
+            let stop = if action != "stop-all" {
                 json!({"op":"stop","thread":thread})
             } else {
                 json!({"op":"stop-all"})
             };
             let stopped = svc.handle_request(2, false, false, &stop, &mut log);
+            if let Some(db) = offline {
+                assert_eq!(stopped.reply.unwrap()["code"], "storage-error");
+                db.execute_batch("ALTER TABLE offline_threads RENAME TO threads")
+                    .unwrap();
+            }
             handle.push_event(hint(Some("Too late".into())));
             assert!(
                 !svc.on_harness_readable(&mut log)
