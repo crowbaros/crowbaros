@@ -99,7 +99,11 @@ impl LeverSettingsView {
         window.focus(&input.focus_handle(cx), cx);
     }
 
-    pub(super) fn reconcile_editor(&mut self, cx: &mut Context<Self>) {
+    pub(super) fn focus_detail(&self, window: &mut Window, cx: &mut Context<Self>) {
+        window.focus(&self.focus_for(&self.detail.tab_key(), cx), cx);
+    }
+
+    pub(super) fn reconcile_editor(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if !self.state.connected {
             self.clear_wizard_entry(cx);
         }
@@ -120,6 +124,20 @@ impl LeverSettingsView {
                     }
             });
         if !valid {
+            let editing_field = [
+                &self.edit_secret_input,
+                &self.new_env_key_input,
+                &self.new_env_val_input,
+                &self.new_env_secret_input,
+                &self.new_model_id_input,
+                &self.new_model_name_input,
+                &self.accent_input,
+            ]
+            .iter()
+            .any(|input| input.focus_handle(cx).is_focused(window));
+            if editing_field && self.state.selected_instance().is_some() {
+                self.focus_detail(window, cx);
+            }
             self.discard_editor(cx);
         }
     }

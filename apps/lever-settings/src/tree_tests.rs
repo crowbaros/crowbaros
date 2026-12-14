@@ -411,6 +411,12 @@ fn replacing_a_secret_is_cancelled_on_keyring_lock_or_disconnect(cx: &mut TestAp
         let (view, window) = open("sensitive-set", cx);
         click(window, Role::Tab, "Environment");
         click(window, Role::Button, "Replace");
+        assert!(
+            !assert_window_tree(window)
+                .find(Role::Button, "Save secret")
+                .unwrap()
+                .disabled
+        );
         window.update(|_, cx| {
             view.update(cx, |v, cx| {
                 v.edit_secret_input.update(cx, |i, cx| i.set_text("example text", cx));
@@ -426,6 +432,7 @@ fn replacing_a_secret_is_cancelled_on_keyring_lock_or_disconnect(cx: &mut TestAp
         window.run_until_parked();
         let tree = assert_window_tree(window);
         assert!(tree.find(Role::PasswordInput, "New secret value").is_none());
+        assert_eq!(focus_name(window), "Environment");
         view.read_with(window, |v, cx| {
             assert!(v.edit_secret_input.read(cx).text().is_empty());
         });
@@ -628,4 +635,56 @@ fn a_model_picker_distinguishes_providers_and_skips_hidden_models(cx: &mut TestA
     view.read_with(window, |v, _| {
         assert_eq!(v.state.snapshot().new_thread.model.as_deref(), Some("openai/gpt-5"));
     });
+}
+
+#[gpui::test]
+fn long_diagnostics_leave_room_for_the_current_task_and_its_actions(cx: &mut TestAppContext) {
+    for (scene, actions) in [
+        ("harnesses", &["Add harness", "Dismiss", "Cancel", "Remove"][..]),
+        ("add-step-3", &["Cancel", "Back", "Add harness"][..]),
+    ] {
+        let (view, window) = open(scene, cx);
+        window.update(|_, cx| {
+            view.update(cx, |v, cx| {
+                let detail = "A problem with the program in this folder. ".repeat(140);
+                if let Some(wizard) = v.state.add_wizard.as_mut() {
+                    wizard.error = Some(detail);
+                } else {
+                    v.state.refusal_error = Some(detail);
+                    v.state.confirm = Some(crate::state::PendingConfirm::RemoveInstance {
+                        id: "opencode-work".into(),
+                        name: "Long name with spaces ".repeat(110),
+                    });
+                }
+                cx.notify();
+            });
+        });
+        window.run_until_parked();
+        let tree = assert_window_tree(window);
+        let scale = f64::from(window.update(|w, _| w.scale_factor()));
+        if scene == "add-step-3" {
+            assert!(!tree.find(Role::TextInput, "Program path").unwrap().hidden);
+        }
+        for &action in actions {
+            let button = tree.find(Role::Button, action).unwrap();
+            let b = button.bounds.unwrap_or_else(|| panic!("{scene} {action}"));
+            assert!(
+                !button.hidden && b.y0 >= 0. && b.y1 <= 640. * scale && b.x1 <= 800. * scale,
+                "{scene} {action} {b:?}"
+            );
+        }
+        window.update(|w, _| w.remove_window());
+    }
+}
+
+#[gpui::test]
+fn saving_or_discarding_setup_returns_focus_to_the_current_tab(cx: &mut TestAppContext) {
+    cx.update(crate::bind_settings_keys);
+    for (action, tab) in [("Discard", "Setup"), ("Save", "Models")] {
+        let (_, window) = open("unsaved", cx);
+        click(window, Role::Tab, tab);
+        click(window, Role::Button, action);
+        assert_eq!(focus_name(window), tab);
+        window.update(|w, _| w.remove_window());
+    }
 }

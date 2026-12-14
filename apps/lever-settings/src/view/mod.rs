@@ -14,8 +14,8 @@ use crate::backend::{BackendError, LeverBackend, LiveEvent};
 use crate::state::{AddStep, LeverSettingsState, PageId, PendingConfirm};
 use crowbar_protocol::lever::DEFAULT_OPENCODE_PROGRAM;
 use crowbar_ui::{
-    FONT_UI, FocusPool, SIDEBAR_WIDTH, TEXT_BODY, TEXT_SUPPORTING, TextInput, TextInputEvent, UiPalette, titlebar,
-    watch_user_palette, window_controls,
+    FONT_UI, FocusPool, SIDEBAR_WIDTH, TEXT_BODY, TextInput, TextInputEvent, UiPalette, titlebar, watch_user_palette,
+    window_controls,
 };
 use gpui::{
     Context, Entity, FocusHandle, Focusable, FontWeight, IntoElement, Role, Subscription, Window, actions, div,
@@ -562,6 +562,7 @@ impl LeverSettingsView {
         Some(
             div()
                 .w_full()
+                .flex_none()
                 .px(px(20.0))
                 .py(px(8.0))
                 .bg(rgb(palette.surface))
@@ -571,14 +572,7 @@ impl LeverSettingsView {
                 .items_center()
                 .justify_between()
                 .gap(px(12.0))
-                .child(
-                    div()
-                        .flex_1()
-                        .min_w_0()
-                        .text_size(px(TEXT_SUPPORTING))
-                        .text_color(rgb(palette.text))
-                        .child(label),
-                )
+                .child(widgets::message("error-detail", label, palette.text).flex_1())
                 .when(dismissible, |d| {
                     d.child(ghost_action(
                         "error-band-dismiss",
@@ -682,6 +676,7 @@ impl LeverSettingsView {
             return Some(
                 div()
                     .w_full()
+                    .flex_none()
                     .px(px(20.0))
                     .py(px(10.0))
                     .bg(rgb(palette.surface))
@@ -691,16 +686,10 @@ impl LeverSettingsView {
                     .items_center()
                     .justify_between()
                     .gap(px(12.0))
+                    .child(widgets::message("confirm-detail", message, palette.text).flex_1())
                     .child(
                         div()
-                            .flex_1()
-                            .min_w_0()
-                            .text_size(px(TEXT_SUPPORTING))
-                            .text_color(rgb(palette.text))
-                            .child(message),
-                    )
-                    .child(
-                        div()
+                            .flex_none()
                             .flex()
                             .items_center()
                             .gap(px(8.0))
@@ -758,6 +747,7 @@ impl LeverSettingsView {
         self.state.notice.as_deref().map(|notice| {
             div()
                 .w_full()
+                .flex_none()
                 .px(px(20.0))
                 .py(px(8.0))
                 .bg(rgb(palette.canvas))
@@ -766,12 +756,7 @@ impl LeverSettingsView {
                 .flex()
                 .items_center()
                 .justify_between()
-                .child(
-                    div()
-                        .text_size(px(TEXT_SUPPORTING))
-                        .text_color(rgb(palette.muted))
-                        .child(notice.to_string()),
-                )
+                .child(widgets::message("notice-detail", notice.to_string(), palette.muted).flex_1())
         })
     }
 }
@@ -779,7 +764,7 @@ impl LeverSettingsView {
 impl Render for LeverSettingsView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let palette = self.palette;
-        self.reconcile_editor(cx);
+        self.reconcile_editor(window, cx);
         self.focus_confirmation(window, cx);
         let page_title = self.state.page.label();
         let min_focus = self.focus_for("titlebar-minimize", cx);

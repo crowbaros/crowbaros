@@ -254,10 +254,10 @@ impl LeverSettingsState {
                 true
             }
             Err(err) => {
-                if let Some(w) = self.add_wizard.as_mut() {
-                    w.error = Some(err.message().to_string());
-                }
                 self.handle_backend_error(err);
+                if let Some(w) = self.add_wizard.as_mut() {
+                    w.error = self.refusal_error.take();
+                }
                 false
             }
         }

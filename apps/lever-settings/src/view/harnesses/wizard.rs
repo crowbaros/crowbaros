@@ -434,12 +434,7 @@ pub(super) fn render_add_wizard(
             .child(body),
     );
     if let Some(err) = wizard.error.as_deref() {
-        panel = panel.child(
-            div()
-                .text_size(px(TEXT_SUPPORTING))
-                .text_color(rgb(palette.danger))
-                .child(err.to_string()),
-        );
+        panel = panel.child(crate::view::widgets::message("wizard-error", err.to_string(), palette.danger).flex_none());
     }
 
     let wiz_cancel_focus = view.focus_for("add-wizard-cancel", cx);

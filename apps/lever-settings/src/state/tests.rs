@@ -1957,6 +1957,7 @@ fn every_lever_refusal_is_surfaced_without_corrupting_state() {
             .and_then(|w| w.error.as_deref())
             .is_some_and(|e| e.contains("already exists"))
     );
+    assert!(state.refusal_error.is_none());
     state.cancel_add_wizard();
 
     state.select_instance("custom-acp", &backend);

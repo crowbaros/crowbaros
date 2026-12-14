@@ -141,13 +141,10 @@ pub(super) fn render_instance_detail(
         .gap(px(4.))
         .rounded(px(10.))
         .bg(rgb(palette.canvas));
-    for (detail, label) in [
-        (Detail::Setup, "Setup"),
-        (Detail::Models, "Models"),
-        (Detail::Environment, "Environment"),
-    ] {
+    for detail in [Detail::Setup, Detail::Models, Detail::Environment] {
+        let label = detail.label();
         let active = view.detail == detail;
-        let key = format!("instance-tab-{label}");
+        let key = detail.tab_key();
         let focus = view.focus_for(&key, cx);
         let focused = focus.is_focused(window);
         let button = div()
@@ -208,16 +205,10 @@ pub(super) fn render_instance_detail(
         .child(title)
         .when_some(note, |d, text| {
             d.child(
-                div()
-                    .id("instance-details")
+                crate::view::widgets::message("instance-details", text.to_string(), palette.muted)
                     .flex_none()
                     .mx(px(16.))
-                    .mt(px(8.))
-                    .max_h(px(72.))
-                    .overflow_y_scroll()
-                    .text_size(px(TEXT_SUPPORTING))
-                    .text_color(rgb(palette.muted))
-                    .child(text.to_string()),
+                    .mt(px(8.)),
             )
         })
         .child(tabs)
@@ -270,9 +261,10 @@ pub(super) fn render_instance_detail(
                                     false,
                                     true,
                                     WidgetCtx::new(&discard_focus, discard_focus.is_focused(window), palette),
-                                    view.action_cb(cx, |this, _, cx| {
+                                    view.action_cb(cx, |this, window, cx| {
                                         this.state.discard_draft();
                                         this.sync_detail_inputs(cx);
+                                        this.focus_detail(window, cx);
                                         cx.notify();
                                     }),
                                 ))
@@ -283,9 +275,11 @@ pub(super) fn render_instance_detail(
                                     false,
                                     true,
                                     WidgetCtx::new(&save_focus, save_focus.is_focused(window), palette),
-                                    view.action_cb(cx, |this, _, cx| {
+                                    view.action_cb(cx, |this, window, cx| {
                                         this.pull_detail_inputs(cx);
-                                        this.state.save_draft(this.backend.as_ref());
+                                        if this.state.save_draft(this.backend.as_ref()) {
+                                            this.focus_detail(window, cx);
+                                        }
                                         this.sync_detail_inputs(cx);
                                         cx.notify();
                                     }),
@@ -759,7 +753,7 @@ fn render_environment(
                     .child(crate::view::widgets::input_field(view.edit_secret_input.clone()).flex_1())
                     .child(subtle_button(
                         save_sec_id,
-                        "Save",
+                        "Save secret",
                         true,
                         false,
                         connected,

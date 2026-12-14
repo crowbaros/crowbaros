@@ -691,8 +691,21 @@ pub(crate) fn mono_value(value: impl Into<SharedString>, palette: UiPalette) -> 
         .child(value.into())
 }
 
-pub(crate) fn disconnected_notice(message: Option<&str>, palette: UiPalette) -> Div {
-    let Some(message) = message else {
+pub(super) fn message(id: &'static str, text: String, color: u32) -> Stateful<Div> {
+    div()
+        .id(id)
+        .role(Role::Status)
+        .aria_label(text.clone())
+        .min_w_0()
+        .max_h(px(80.))
+        .overflow_y_scroll()
+        .text_size(px(TEXT_SUPPORTING))
+        .text_color(rgb(color))
+        .child(text)
+}
+
+pub(crate) fn disconnected_notice(detail: Option<&str>, palette: UiPalette) -> Div {
+    let Some(detail) = detail else {
         return div()
             .text_size(px(TEXT_BODY))
             .text_color(rgb(palette.muted))
@@ -723,12 +736,7 @@ pub(crate) fn disconnected_notice(message: Option<&str>, palette: UiPalette) -> 
                         .text_color(rgb(palette.text))
                         .child("Lever is unavailable"),
                 )
-                .child(
-                    div()
-                        .text_size(px(TEXT_SUPPORTING))
-                        .text_color(rgb(palette.muted))
-                        .child(message.to_string()),
-                ),
+                .child(message("connection-detail", detail.to_string(), palette.muted)),
         )
 }
 

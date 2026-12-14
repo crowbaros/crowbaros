@@ -24,6 +24,20 @@ pub(crate) enum Detail {
     Environment,
 }
 
+impl Detail {
+    pub(super) fn label(self) -> &'static str {
+        match self {
+            Self::Setup => "Setup",
+            Self::Models => "Models",
+            Self::Environment => "Environment",
+        }
+    }
+
+    pub(super) fn tab_key(self) -> String {
+        format!("instance-tab-{}", self.label())
+    }
+}
+
 pub(crate) fn render_harnesses(
     view: &LeverSettingsView,
     state: &LeverSettingsState,
