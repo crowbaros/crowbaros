@@ -39,10 +39,10 @@ pub(super) fn stale(record: &ReviewEvidence) -> bool {
 }
 
 fn headline(evidence: &ReviewEvidence) -> (String, bool) {
-    if evidence.checked.is_none() && evidence.assigned.source.is_some() {
+    let turn = recheck_target(evidence);
+    if evidence.checked.is_none() && turn.source.is_some() {
         return ("Check unavailable · Try Refresh".into(), false);
     }
-    let turn = recheck_target(evidence);
     if let Some(reason) = turn.source.as_ref().and_then(|source| changed(source, evidence)) {
         if turn.answer_bytes == 0 {
             return (format!("{reason} since turn {}", turn.turn), true);
@@ -525,7 +525,7 @@ impl AgentSurface {
         };
         let observed = evidence
             .filter(|e| e.checked.is_some())
-            .and_then(|e| e.assigned.source.as_ref());
+            .and_then(|e| recheck_target(e).source.as_ref());
         let (symbol, color) = if !state.connected() {
             ("clock", p.muted)
         } else if caution {
@@ -750,6 +750,9 @@ mod tests {
             "turn":2,"answer_bytes":9,"source":{"observed":2,"access":"read-only+never","folder_changed":false,"settings_changed":false}
         })).unwrap());
         assert_eq!(super::headline(&report).0, "Turn 2 · No file changes observed");
+        report.assigned.source = None;
+        report.checked = None;
+        assert_eq!(super::headline(&report).0, "Check unavailable · Try Refresh");
     }
 
     #[test]

@@ -56,7 +56,7 @@ pub(super) fn recheck_message(state: &AgentState, target: &ReviewTurn) -> String
         .find(|t| t.turn == turn)
         .and_then(crate::agent::Turn::finding_excerpt);
     let focus = finding.map_or_else(
-        || format!("Recheck the finding from turn {turn} against the current files."),
+        || format!("Recheck turn {turn} against the current files."),
         |quote| format!("In turn {turn} you wrote “{quote}” Recheck this against the current files."),
     );
     format!("{focus} What changed and what still holds?")

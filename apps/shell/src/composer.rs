@@ -1217,7 +1217,7 @@ mod tests {
             let mut input = super::Composer::new("", 4096, cx);
             input.is_thread_input = true;
             input.set_text(
-                "Recheck the finding from turn 1 against the current files. What changed and what still holds?",
+                "Recheck turn 1 against the current files. What changed and what still holds?",
                 cx,
             );
             input
