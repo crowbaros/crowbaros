@@ -6,6 +6,7 @@ use gpui::{layer_shell::Anchor, layer_shell::*, prelude::*, *};
 use super::{CalendarMonth, TIMER_PRESETS_SECS, WEEKDAY_HEADERS, month_grid};
 use crate::{
     model::{ActivePopover, Model, Popover, clear_active_popover_if, close_active_popover},
+    quick_timer::{Phase, QuickTimer},
     ui::{BAR_HEIGHT, Close, NextMonth, PrevMonth, layer},
 };
 
@@ -30,7 +31,7 @@ impl Render for CalendarPopover {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let m = self.model.read(cx);
         let p = m.palette();
-        let timer = m.timer.clone();
+        let timer = m.timer;
         let today = chrono::Local::now().date_naive();
         let cells = month_grid(self.month.year, self.month.month, today);
 
@@ -160,7 +161,7 @@ impl Render for CalendarPopover {
                             .items_center()
                             .justify_between()
                             .child(div().text_size(px(12.)).font_weight(FontWeight::SEMIBOLD).child(
-                                if timer.finished {
+                                if timer.phase == Phase::Finished {
                                     "Timer complete"
                                 } else {
                                     "Quick Timer"
@@ -171,7 +172,7 @@ impl Render for CalendarPopover {
                                     .font_family("IBM Plex Mono")
                                     .text_size(px(14.))
                                     .font_weight(FontWeight::BOLD)
-                                    .text_color(rgb(if timer.running || timer.finished {
+                                    .text_color(rgb(if matches!(timer.phase, Phase::Running(_) | Phase::Finished) {
                                         p.accent
                                     } else {
                                         p.text
@@ -205,7 +206,7 @@ impl Render for CalendarPopover {
                                             .font_weight(FontWeight::SEMIBOLD)
                                             .child(format!("{}m", secs / 60))
                                             .on_click(cx.listener(move |this, _, _, cx| {
-                                                this.model.update(cx, |m, _| m.timer.select_preset(secs));
+                                                this.model.update(cx, |m, _| m.timer = QuickTimer::with_preset(secs));
                                                 cx.notify();
                                             }))
                                     })),
@@ -227,9 +228,14 @@ impl Render for CalendarPopover {
                                             .cursor_pointer()
                                             .text_size(px(11.))
                                             .font_weight(FontWeight::SEMIBOLD)
-                                            .child(if timer.running { "Pause" } else { "Start" })
+                                            .child(if matches!(timer.phase, Phase::Running(_)) {
+                                                "Pause"
+                                            } else {
+                                                "Start"
+                                            })
                                             .on_click(cx.listener(|this, _, _, cx| {
-                                                this.model.update(cx, |m, _| m.timer.toggle());
+                                                this.model
+                                                    .update(cx, |m, cx| m.timer.toggle(cx.background_executor().now()));
                                                 cx.notify();
                                             })),
                                     )
