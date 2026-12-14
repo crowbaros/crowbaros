@@ -1423,10 +1423,9 @@ mod tests {
         state.set_thread_for_test(Some("t-1".into()));
         state.set_mode_for_test(Some("ask-first".into()));
         assert_eq!(resolve("hello there", &state), Resolve::Send);
-        assert_eq!(
-            resolve("/mode plan", &state),
-            Resolve::Run(Run::PickMode("plan".into()))
-        );
+        for command in ["/mode plan", "/MoDe plan"] {
+            assert_eq!(resolve(command, &state), Resolve::Run(Run::PickMode("plan".into())));
+        }
         assert_eq!(
             resolve("/mode Full Access", &state),
             Resolve::Run(Run::PickMode("full-access".into()))

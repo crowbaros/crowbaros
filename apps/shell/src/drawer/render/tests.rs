@@ -2930,6 +2930,25 @@ fn a_long_review_question_keeps_the_answer_and_both_navigation_controls_visible(
             .1;
         assert!(submit.bottom() <= px(480.), "{submit:?}");
     });
+    win.simulate_resize(size(px(420.), px(620.)));
+    win.update(|w, cx| {
+        let model = view.read(cx).model.clone();
+        model.update(cx, |m, _| {
+            m.agent.handle_event(
+                parse_agent_event(&json!({
+                    "reply":"error", "code":"no-model", "message":"The Model is unavailable. ".repeat(15)
+                }))
+                .unwrap(),
+            );
+            assert!(m.agent.state().error().is_none());
+            assert!(m.agent.state().missing_model().is_some());
+        });
+        w.refresh();
+    });
+    win.run_until_parked();
+    view.read_with(win, |v, _| {
+        assert!(v.frame.borrow().thread_area.unwrap().size.height >= px(20.));
+    });
     win.simulate_resize(size(px(1400.), px(800.)));
     win.run_until_parked();
     let tree = win.activate_a11y().unwrap();
