@@ -62,7 +62,7 @@ impl PeerState {
         std::mem::take(&mut self.pending_replies)
     }
 
-    fn keep_broadcasts(&mut self, broadcasts: impl IntoIterator<Item = wire::Broadcast>) {
+    pub(super) fn keep_broadcasts(&mut self, broadcasts: impl IntoIterator<Item = wire::Broadcast>) {
         self.pending_broadcasts.extend(broadcasts);
     }
 

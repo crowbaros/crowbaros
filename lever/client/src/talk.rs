@@ -305,6 +305,7 @@ fn event_thread(event: &Event) -> Option<&str> {
     match event {
         Event::Archived { thread, .. }
         | Event::Deleted { thread, .. }
+        | Event::PromptSuggestion { thread, .. }
         | Event::ThreadUpdated { thread, .. }
         | Event::ThreadMoved { thread, .. }
         | Event::TitleFailed { thread, .. }

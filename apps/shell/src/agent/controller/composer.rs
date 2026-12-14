@@ -18,6 +18,7 @@ pub(super) struct RecheckDraft {
 
 #[derive(Debug)]
 pub(super) struct Composer {
+    pub(super) dismissed_suggestions: HashMap<String, u64>,
     pub(super) rechecks: HashMap<String, RecheckDraft>,
     pub(super) drafts: HashMap<String, String>,
     pub(super) quotes: HashMap<String, Vec<StagedQuote>>,
@@ -48,6 +49,7 @@ impl Composer {
     pub(super) fn new() -> Self {
         Self {
             drafts: HashMap::new(),
+            dismissed_suggestions: HashMap::new(),
             rechecks: HashMap::new(),
             quotes: HashMap::new(),
             attached_images: HashMap::new(),

@@ -787,6 +787,7 @@ fn lever_speaks_every_message_documented_in_readme() {
                 "turn-context",
                 "models",
                 "note",
+                "prompt-suggestion",
                 "queued",
                 "request",
                 "steered",
@@ -843,7 +844,11 @@ fn lever_speaks_every_message_documented_in_readme() {
                         { "kind": "subagent_end", "subagent": "ses_readme_sub", "status": "completed" },
                         { "kind": "unknown", "update": { "sessionUpdate": "extra", "summary": "Cache warm" } },
                         { "kind": "title", "title": "Inspect workspace" },
-                        { "kind": "text", "text": "Here are the files." }
+                        { "kind": "text", "text": "Here are the files." },
+                        { "kind": "unknown", "update": {
+                            "sessionUpdate": "prompt_suggestions_update",
+                            "suggestions": [{ "prompt": [{ "type": "text", "text": "Run the tests" }] }]
+                        } }
                     ]
                 },
                 { "steps": [{ "kind": "text", "text": "Wait" }], "stall": true },

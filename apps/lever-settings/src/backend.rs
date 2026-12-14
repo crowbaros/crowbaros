@@ -783,6 +783,7 @@ mod tests {
                     sensitive_env: vec![],
                     free_hosted_models: false,
                     background_compaction: None,
+                    prompt_suggestions: true,
                     models: InstanceModelsConfig::default(),
                     watch_paths: vec![],
                 },

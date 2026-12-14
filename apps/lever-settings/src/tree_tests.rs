@@ -405,6 +405,8 @@ fn instance_switches_stay_centred_beside_short_and_long_names(cx: &mut TestAppCo
 #[gpui::test]
 fn models_can_be_reordered_and_shown_without_changing_the_chosen_harness(cx: &mut TestAppContext) {
     let (view, window) = open("harnesses", cx);
+    window.simulate_resize(size(px(800.), px(760.)));
+    window.run_until_parked();
     click(window, Role::Tab, "Models");
     let tree = assert_window_tree(window);
     let first_up = tree
@@ -1931,6 +1933,20 @@ fn model_refresh_only_marks_the_requested_instance_busy(cx: &mut TestAppContext)
             .find(Role::Status, "Refreshed Models for Work.")
             .is_none()
     );
+}
+
+#[gpui::test]
+fn suggestions_start_on_and_can_be_switched_off(cx: &mut TestAppContext) {
+    let (_, window) = open("harnesses", cx);
+    click(window, Role::Tab, "Models");
+    let label = "Suggest next message";
+    for expected in [gpui::Toggled::True, gpui::Toggled::False] {
+        assert_eq!(
+            assert_window_tree(window).find(Role::Switch, label).unwrap().toggled,
+            Some(expected)
+        );
+        click(window, Role::Switch, label);
+    }
 }
 
 #[gpui::test]

@@ -37,6 +37,7 @@ mod slots;
 mod socket;
 mod stop;
 mod subagents;
+mod suggestions;
 mod terminal;
 #[cfg(any(test, feature = "test-support"))]
 mod test_support;
@@ -703,6 +704,10 @@ impl Service {
             self.waits.on_fulcrum_reconnected();
             self.harnesses.mark_thread_slots_env_stale();
         }
+    }
+
+    fn defer_broadcast(&mut self, broadcast: wire::Broadcast) {
+        self.peers.keep_broadcasts([broadcast]);
     }
 
     /// Drains any deferred peer replies queued by a request handler (such as

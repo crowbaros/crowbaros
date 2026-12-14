@@ -61,6 +61,20 @@ impl Codex {
 
     fn reply(&mut self, task: Pending, result: Value, error: Option<Value>) -> Result<(), String> {
         match task {
+            Pending::Suggestion(turn, expected) => {
+                if error.is_none()
+                    && result["sourceTurnId"] == expected
+                    && let Some(session_id) = self.protocol.session.clone()
+                    && let Some(text) = result["text"].as_str()
+                {
+                    self.protocol.events.push(Event::PromptSuggestion {
+                        session_id,
+                        turn,
+                        text: Some(text.into()),
+                    });
+                }
+                return Ok(());
+            }
             Pending::Steer(steer, expected) => {
                 let event = match error {
                     None if result["turnId"].as_str() == Some(expected.as_str()) => {
@@ -241,6 +255,7 @@ impl Codex {
             }
             Pending::Turn(_) => self.bind_turn(required(&result["turn"], "id")?),
             Pending::Compact(_)
+            | Pending::Suggestion(..)
             | Pending::Extra(_)
             | Pending::Steer(..)
             | Pending::Interrupt

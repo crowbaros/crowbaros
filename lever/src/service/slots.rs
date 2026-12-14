@@ -26,6 +26,7 @@ struct ManagedHarness {
     generation: u64,
     idle_since: Option<Instant>,
     context: LiveContext,
+    suggestion: Option<super::suggestions::Suggestion>,
     /// True when launch settings, `free_hosted_models`, or OS action
     /// permissions changed while this harness was running, so it should be
     /// stopped once idle.
@@ -469,6 +470,51 @@ impl HarnessSlots {
 }
 
 impl Service {
+    fn remove_harness_slot(&mut self, key: &HarnessKey) -> Option<ManagedHarness> {
+        let mut slot = self.harnesses.slots.remove(key)?;
+        if let Some(thread) = key.thread_id()
+            && let Some(suggestion) = &mut slot.suggestion
+            && let Some(withdrawal) = suggestion.cancel(thread)
+        {
+            self.defer_broadcast(withdrawal);
+        }
+        Some(slot)
+    }
+
+    pub(super) fn cancel_suggestions(&mut self, thread: Option<&str>) -> Vec<super::wire::Broadcast> {
+        self.harnesses
+            .slots
+            .iter_mut()
+            .filter_map(|(key, slot)| {
+                let id = key.thread_id()?;
+                if thread.is_some_and(|thread| thread != id) {
+                    return None;
+                }
+                let suggestion = slot.suggestion.as_mut()?;
+                slot.harness.cancel_suggestion();
+                suggestion.cancel(id)
+            })
+            .collect()
+    }
+
+    pub(super) fn slot_suggestion(&self, key: &HarnessKey) -> Option<&super::suggestions::Suggestion> {
+        self.harnesses
+            .slots
+            .get(key)
+            .filter(|slot| !slot.env_stale)?
+            .suggestion
+            .as_ref()
+    }
+
+    pub(super) fn slot_suggestion_mut(&mut self, key: &HarnessKey) -> Option<&mut super::suggestions::Suggestion> {
+        self.harnesses
+            .slots
+            .get_mut(key)
+            .filter(|slot| !slot.env_stale)?
+            .suggestion
+            .as_mut()
+    }
+
     pub(super) fn review_parent_slot(&self, thread: &str) -> Option<&str> {
         let slot = self.harnesses.slots.get(&HarnessKey::Thread(thread.into()))?;
         (slot.review.is_none() && !slot.env_stale && slot.kill_wanted.is_none()).then_some(slot.instance_id.as_str())
@@ -885,6 +931,13 @@ impl Service {
             cfg.env.retain(|(name, _)| name != crate::sys::ENV_WAYLAND_DISPLAY);
         }
         let free_hosted_models = self.free_hosted_models_for(instance_id);
+        let prompt_suggestions = thread_id.as_deref().is_some_and(|thread| {
+            review.is_none()
+                && self
+                    .instance_config(instance_id)
+                    .is_some_and(|inst| inst.prompt_suggestions)
+                && matches!(self.recorded().task_for_child(thread), Ok(None))
+        });
         let background_compaction = if thread_id.is_some() && review.is_none() {
             self.background_compaction_for(instance_id)
         } else {
@@ -910,6 +963,7 @@ impl Service {
             session_continuation_key: session_continuation_key.clone(),
             free_hosted_models,
             background_compaction,
+            prompt_suggestions,
             mcp_server: mcp_server.clone(),
             thread_id: thread_id.clone(),
             cgroup_dir: cgroup_dir.clone(),
@@ -930,6 +984,7 @@ impl Service {
                         session_continuation_key,
                         free_hosted_models,
                         background_compaction,
+                        prompt_suggestions,
                         mcp_server,
                         thread_id: thread_id.clone(),
                         cgroup_dir: None,
@@ -977,6 +1032,7 @@ impl Service {
                 generation,
                 idle_since: None,
                 context: Default::default(),
+                suggestion: prompt_suggestions.then(Default::default),
                 env_stale: false,
                 free_models_stale: false,
                 kill_wanted: None,
@@ -1024,7 +1080,7 @@ impl Service {
         self.forget_hold(key);
         let keep = self.active_harness_pids(Some(key));
         let mut stopped_instance = None;
-        if let Some(slot) = self.harnesses.slots.remove(key) {
+        if let Some(slot) = self.remove_harness_slot(key) {
             let pid = slot.harness.pid();
             let inst_id = slot.instance_id;
             let departing = slot.harness.stop();
@@ -1170,7 +1226,7 @@ impl Service {
         self.kill_departures_of(key, log);
         let keep = self.active_harness_pids(Some(key));
         let mut stopped_instance = None;
-        if let Some(slot) = self.harnesses.slots.remove(key) {
+        if let Some(slot) = self.remove_harness_slot(key) {
             let pid = slot.harness.pid();
             let inst_id = slot.instance_id;
             slot.harness.kill_tree(&keep);
@@ -1197,7 +1253,7 @@ impl Service {
         self.kill_departures_of(&key, log);
         let keep = self.active_harness_pids(Some(&key));
         let mut stopped_instance = None;
-        if let Some(slot) = self.harnesses.slots.remove(&key) {
+        if let Some(slot) = self.remove_harness_slot(&key) {
             let pid = slot.harness.pid();
             let inst_id = slot.instance_id;
             slot.harness.kill_tree(&keep);
@@ -1229,7 +1285,7 @@ impl Service {
         let keep = self.active_harness_pids(Some(key));
         let mut stopped_instance = None;
         let mut off_protocol = None;
-        if let Some(slot) = self.harnesses.slots.remove(key) {
+        if let Some(slot) = self.remove_harness_slot(key) {
             let pid = slot.harness.pid();
             let fault = slot.harness.fault();
             let tail = slot.harness.off_protocol();

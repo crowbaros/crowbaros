@@ -9,6 +9,35 @@ use super::{
 use crate::agent::types::{AgentCommand, AgentEvent, RequestState};
 
 impl AgentController {
+    pub(crate) fn suggestion(&self) -> Option<&str> {
+        let hint = self.state.suggestion()?;
+        let thread = self.state.thread()?;
+        if self.composer.dismissed_suggestions.get(thread) == Some(&hint.turn)
+            || !self.current_draft().is_empty()
+            || self.has_staged_quotes()
+            || self.composer.has_current_attachments(&self.state)
+            || self.staged_once_use().is_some()
+            || self.state.list_view()
+            || self.menu().is_some()
+            || self.share_menu_open()
+            || self.fetches.picker_open()
+            || self.pending_ask().is_some()
+            || self.asks.pending_question.is_some()
+            || self.confirm_delete()
+            || self.project_form_open()
+            || self.unfolded.header_menu
+        {
+            return None;
+        }
+        Some(&hint.text)
+    }
+
+    fn dismiss_suggestion(&mut self) {
+        if let (Some(thread), Some(hint)) = (self.state.thread(), self.state.suggestion()) {
+            self.composer.dismissed_suggestions.insert(thread.into(), hint.turn);
+        }
+    }
+
     fn reset_ephemeral_drawer_ui(&mut self) {
         self.asks.drawer_reset(&mut self.composer.drafts);
         self.composer.current_draft.clear();
@@ -38,6 +67,7 @@ impl AgentController {
         let event = self.state.placed(event);
         // Wait for Lever's `Lifecycle` confirmation before dropping drafts/shares (archive/delete may be refused).
         if let AgentEvent::Lifecycle { thread, .. } = &event {
+            self.composer.dismissed_suggestions.remove(thread);
             self.forget_ended_thread(thread, &mut effects);
         }
         let is_sent = matches!(
@@ -359,6 +389,14 @@ impl AgentController {
                 }
                 effects.push(AgentEffect::AgentKeyboard(true));
             }
+            AgentIntent::AcceptSuggestion(text) => {
+                if self.suggestion() == Some(text.as_str()) {
+                    self.dismiss_suggestion();
+                    self.set_composer_text(text, &mut effects);
+                    self.reconcile_ui(&mut effects);
+                    effects.push(AgentEffect::NotifyDrawer);
+                }
+            }
             AgentIntent::DraftChanged(text) => {
                 if let Some(pq) = &mut self.asks.pending_question {
                     let req_id = pq.request_id.clone();
@@ -465,6 +503,9 @@ impl AgentController {
                 } else if self.menu().is_some() {
                     self.slash_menu.dismiss_for(self.composer.current_draft.clone());
                     self.reconcile_ui(&mut effects);
+                    effects.push(AgentEffect::NotifyDrawer);
+                } else if self.suggestion().is_some() {
+                    self.dismiss_suggestion();
                     effects.push(AgentEffect::NotifyDrawer);
                 }
             }

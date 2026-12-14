@@ -147,6 +147,8 @@ impl std::ops::DerefMut for InstanceCatalog {
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize)]
 struct ThreadInstanceState {
     #[serde(skip)]
+    suggestion: Option<crowbar_protocol::lever::PromptSuggestion>,
+    #[serde(skip)]
     awaiting_history: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     parent: Option<Box<TaskParent>>,
@@ -914,6 +916,7 @@ impl AgentState {
         self.thread = Some(resumed.thread);
         self.cwd = (!resumed.cwd.is_empty()).then_some(resumed.cwd);
         self.thread_instance = ThreadInstanceState {
+            suggestion: resumed.suggestion,
             awaiting_history: false,
             parent: resumed.parent,
             earlier_tasks: resumed.earlier_tasks,
@@ -1069,6 +1072,26 @@ impl AgentState {
 
     pub(crate) fn cwd(&self) -> Option<&str> {
         self.cwd.as_deref()
+    }
+
+    pub(crate) fn suggestion(&self) -> Option<&crowbar_protocol::lever::PromptSuggestion> {
+        let hint = self.thread_instance.suggestion.as_ref()?;
+        let last = self.turns.last()?;
+        (last.turn == hint.turn
+            && matches!(last.state, TurnState::Done)
+            && !last.from_task
+            && !last.from_wait
+            && !last.from_harness
+            && self.task_parent().is_none()
+            && self.pending_move().is_none()
+            && self.can_send()
+            && !self.working()
+            && !self.waiting()
+            && !self
+                .instances()
+                .iter()
+                .any(|i| Some(i.config.id.as_str()) == self.active_instance() && !i.config.prompt_suggestions))
+        .then_some(hint)
     }
 
     pub(crate) fn turns(&self) -> &[Turn] {

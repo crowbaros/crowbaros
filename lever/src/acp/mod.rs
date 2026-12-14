@@ -320,6 +320,8 @@ struct AcpCapabilities {
 
 #[derive(Default)]
 struct SessionModes {
+    suggestions_enabled: bool,
+    suggestion_source: Option<(u64, String)>,
     review: Option<Box<AcpReview>>,
     confirmed: HashMap<String, String>,
     failures: Vec<HarnessEvent>,
@@ -435,6 +437,7 @@ impl AcpHarness {
         // Unsaved runs (e.g. title generation) do not pass ENV_THREAD_ID.
         let thread_id = options.thread_id.clone().filter(|_| !options.unsaved);
         let wayland_display = options.wayland_display.clone();
+        let suggestions = options.prompt_suggestions && thread_id.is_some();
         let (mut env_set, mut env_remove) = dialect.prepare_spawn_env(config, options);
         env_set.retain(|(k, _)| k != crate::actions::ENV_THREAD_ID);
         if let Some(tid) = thread_id.filter(|s| !s.is_empty()) {
@@ -448,7 +451,7 @@ impl AcpHarness {
             env_set.push(("WAYLAND_DISPLAY".to_string(), socket.to_string_lossy().into_owned()));
         }
         let cmd = config.command(&config.args, &env_set, &env_remove);
-        Self::start(config, cmd, cgroup_dir.as_deref(), dialect, home, None)
+        Self::start(config, cmd, cgroup_dir.as_deref(), dialect, home, None, suggestions)
     }
 
     pub(crate) fn start(
@@ -458,13 +461,19 @@ impl AcpHarness {
         dialect: Box<dyn AcpDialect>,
         home: PathBuf,
         review: Option<Box<AcpReview>>,
+        suggestions: bool,
     ) -> Result<Self, HarnessSpawnError> {
         let transport = AcpTransport::new(HarnessProcess::launch(&config.name, cmd, cgroup_dir)?);
         let mut capabilities = ClientCapabilities::new().subagents(SubagentCapabilities::new());
+        let suggestions_enabled = suggestions && review.is_none();
         if review.is_none() {
             use agent_client_protocol_schema::v1::{ClientSessionCapabilities, CompactionCapabilities};
-            capabilities =
-                capabilities.session(ClientSessionCapabilities::new().compaction(CompactionCapabilities::new()));
+            let mut session = ClientSessionCapabilities::new().compaction(CompactionCapabilities::new());
+            if suggestions_enabled {
+                session =
+                    session.prompt_suggestions(agent_client_protocol_schema::v1::PromptSuggestionsCapabilities::new());
+            }
+            capabilities = capabilities.session(session);
         }
         if dialect.question_forms().is_some() {
             capabilities =
@@ -493,6 +502,7 @@ impl AcpHarness {
             permissions: HashMap::new(),
             next_permission: 1,
             session_modes: SessionModes {
+                suggestions_enabled,
                 review,
                 ..Default::default()
             },
@@ -942,6 +952,7 @@ impl Harness for AcpHarness {
     }
 
     fn detach_session(&mut self, thread_id: &str, retired_turn: Option<u64>) {
+        self.session_modes.suggestion_source = None;
         let entry = self.session_gen.entry(thread_id.to_string()).or_insert(0);
         *entry = entry.wrapping_add(1);
         self.transport_failures.remove(thread_id);
@@ -964,6 +975,7 @@ impl Harness for AcpHarness {
     }
 
     fn forget_session(&mut self, thread_id: &str) {
+        self.session_modes.suggestion_source = None;
         let entry = self.session_gen.entry(thread_id.to_string()).or_insert(0);
         *entry = entry.wrapping_add(1);
         self.transport_failures.remove(thread_id);
@@ -1132,6 +1144,10 @@ impl Harness for AcpHarness {
             return;
         }
         self.transport_failures.remove(thread_id);
+        self.session_modes.suggestion_source = self
+            .session_modes
+            .suggestions_enabled
+            .then(|| (turn, session_id.into()));
         let id = self.prompt_request(session_id, context, attachments, text);
         if let Some(review) = &mut self.session_modes.review {
             review.prompt_sent();

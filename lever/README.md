@@ -139,6 +139,26 @@ Harness instances are never passed on Lever's command line.
   (`describe`, `ALL_HARNESS_SPECS`), while Lever's core asks that description
   and names no kind or adapter module. Adding a kind takes an adapter module
   with its `HARNESS_SPEC` and registering it in `src/factory.rs`.
+- **Suggest next message** starts on for every instance. Switch it off
+  under **Harnesses → Models** in Lever Settings or set
+  `"prompt_suggestions": false` on the instance. Predictions may use extra
+  tokens. Changing the setting lets running work finish before the harness
+  restarts on demand.
+  - Codex samples the completed turn at low effort with `thread/sample`.
+    A new prompt or Stop cancels an outstanding sample. An older
+    app-server can decline the request without affecting the answer.
+  - Claude Code receives `promptSuggestions` at initialization and can
+    return a prediction after the result.
+  - Lever advertises `session.promptSuggestions` over ACP. A harness can
+    replace or withdraw its list, and Lever takes the first plain-text
+    suggestion. ACP identifies the session only, so Lever associates
+    updates with the latest prompt in that session. The bundled
+    OpenCode 2.4.5 does not send this update.
+  - Only a successful, ordinary turn from the person can offer a hint.
+    The queue keeps whether the person sent a message, including
+    across a restart. A pending message, a task in progress or a Stop
+    takes precedence. Lever starts no separate session for predictions
+    and keeps them out of the record.
 - **Background compaction.** In Lever Settings, open **Harnesses**, choose an
   instance and open **Models**. The optional `background_compaction` setting
   applies to that instance. Summarizing uses tokens, sometimes even when
@@ -2986,6 +3006,15 @@ which the examples below leave out:
   A turn the harness began itself, or one Lever ended when it went quiet and
   that works again, comes with `"text":""` and `"origin":"harness"`.
   An idle compaction carries `"text":"/compact"` and `"origin":"harness"`.
+
+- **`prompt-suggestion`** offers a draft for the latest completed turn.
+  A null `text` withdraws it. Starting another turn clears it. While the
+  session is live, `resume` can include the same `turn` and `text` under
+  `suggestion`. Reading the thread never requests a prediction.
+
+  ```json
+  {"event":"prompt-suggestion","thread":"t-01a2b3c4d5e6","turn":1,"text":"Run the tests"}
+  ```
 
 - **`turn-context`** — ambient desktop context (lean baseline or delta) attached
   at the moment a surface turn's prompt is dispatched to the harness (never

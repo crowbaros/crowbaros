@@ -51,6 +51,37 @@ fn send(peer: &mut UnixStream, thread: Option<&str>, text: &str) -> (String, u64
 }
 
 #[test]
+fn codex_suggestions_default_on_and_never_hold_a_new_turn() {
+    let dir = TempDir::new();
+    std::fs::write(dir.0.join("suggestions"), "").unwrap();
+    let lever = start(&dir.0);
+    let mut peer = handshake(&lever.person);
+    let (id, n) = send(&mut peer, None, "slow");
+    assert_eq!(text_of(&turn_events(&mut peer, &id, n)), "answered");
+    let (_, n) = send(&mut peer, Some(&id), "next");
+    assert_eq!(text_of(&turn_events(&mut peer, &id, n)), "answered");
+    let hint = read_until(&mut peer, |v| v["event"] == "prompt-suggestion");
+    assert_eq!(hint["turn"], n);
+    assert_eq!(hint["text"], "Check the build");
+    assert_eq!(resume(&mut peer, &id)["suggestion"]["text"], "Check the build");
+    let mut instance = codex_instance("fixture", "Fixture", &dir.0);
+    instance["prompt_suggestions"] = json!(false);
+    assert_eq!(
+        call(&mut peer, json!({"op":"update-instance","instance":instance}))["reply"],
+        "instance"
+    );
+    assert!(resume(&mut peer, &id).get("suggestion").is_none());
+    let (_, n) = send(&mut peer, Some(&id), "off");
+    assert_eq!(text_of(&turn_events(&mut peer, &id, n)), "answered");
+    let (_, n) = send(&mut peer, Some(&id), "again");
+    assert_eq!(text_of(&turn_events(&mut peer, &id, n)), "answered");
+    assert_eq!(
+        std::fs::read_to_string(dir.0.join("samples")).unwrap(),
+        "slow\ncancelled\nnext\n"
+    );
+}
+
+#[test]
 fn background_compaction_follows_the_instance_on_start_and_resume() {
     let dir = TempDir::new();
     std::fs::write(dir.0.join("record-compaction"), "").unwrap();
@@ -111,6 +142,29 @@ fn native_turns_stream_once_and_approvals_expire() {
     let record = resume(&mut peer, &tid).to_string();
     for key in ["never-persist", "native-", "CROWBAR_MCP", "turn/start"] {
         assert!(!record.contains(key));
+    }
+}
+
+#[test]
+fn stop_cancels_an_idle_codex_suggestion_without_waiting_for_another_turn() {
+    for all in [true, false] {
+        let dir = TempDir::new();
+        std::fs::write(dir.0.join("suggestions"), "").unwrap();
+        let lever = start(&dir.0);
+        let mut peer = handshake(&lever.person);
+        let mut admin = handshake(&lever.surface);
+        let (id, n) = send(&mut peer, None, "slow");
+        assert_eq!(text_of(&turn_events(&mut peer, &id, n)), "answered");
+        let stop = if all {
+            json!({"op":"stop-all"})
+        } else {
+            json!({"op":"stop","thread":id})
+        };
+        assert_eq!(call(&mut admin, stop)["reply"], "ok");
+        crate::common::wait_until("Codex to cancel its sample", || {
+            std::fs::read_to_string(dir.0.join("samples")).is_ok_and(|samples| samples == "slow\ncancelled\n")
+        });
+        assert!(resume(&mut peer, &id).get("suggestion").is_none());
     }
 }
 

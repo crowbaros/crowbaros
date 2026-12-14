@@ -934,6 +934,35 @@ impl AcpHarness {
             return;
         };
         let loading = self.loading_sessions.contains(session_id) || self.history_loads.contains_key(session_id);
+        if raw_update["sessionUpdate"] == "prompt_suggestions_update" {
+            if let Some((turn, source)) = &self.session_modes.suggestion_source
+                && session_id == source
+                && !loading
+                && self.session_to_thread.contains_key(session_id)
+                && self.dialect.extract_child_meta(raw_update).is_none()
+                && self.dialect.extract_child_meta(params).is_none()
+                && let Ok(SessionUpdate::PromptSuggestionsUpdate(update)) =
+                    session_update(raw_update, self.dialect.as_ref())
+            {
+                let text = update.suggestions.into_iter().find_map(|suggestion| {
+                    let text = suggestion
+                        .prompt
+                        .into_iter()
+                        .map(|block| match block {
+                            agent_client_protocol_schema::v1::ContentBlock::Text(t) => Some(t.text),
+                            _ => None,
+                        })
+                        .collect::<Option<String>>()?;
+                    (!text.trim().is_empty()).then_some(text)
+                });
+                events.push(HarnessEvent::PromptSuggestion {
+                    session_id: session_id.into(),
+                    turn: *turn,
+                    text,
+                });
+            }
+            return;
+        }
         if loading || self.probe_sessions.iter().any(|s| s == session_id) {
             if let Ok(SessionUpdate::AvailableCommandsUpdate(update)) =
                 serde_json::from_value::<SessionUpdate>(raw_update.clone())

@@ -71,6 +71,19 @@ impl ClaudeHarness {
             }
             "system" => self.handle_system_message(&value, events),
             "command_lifecycle" => self.handle_command_lifecycle(&value, events),
+            "prompt_suggestion" => {
+                if self.active_turn.is_none()
+                    && let Some((turn, session_id)) = &self.suggestion_source
+                    && value["session_id"] == *session_id
+                    && let Some(text) = value["suggestion"].as_str()
+                {
+                    events.push(HarnessEvent::PromptSuggestion {
+                        session_id: session_id.clone(),
+                        turn: *turn,
+                        text: Some(text.into()),
+                    });
+                }
+            }
             "result" => self.handle_result_message(&value, events),
             _ => {}
         }
@@ -1241,6 +1254,9 @@ impl ClaudeHarness {
             TurnOutcome::Done
         };
         if matches!(outcome, TurnOutcome::Done) {
+            if self.options.prompt_suggestions {
+                self.suggestion_source = self.thread_to_session.get(&thread_id).map(|sid| (turn, sid.clone()));
+            }
             self.read_context(&thread_id);
         }
         if !self.pending_steers.is_empty() {
@@ -1269,6 +1285,7 @@ impl ClaudeHarness {
     }
 
     pub(super) fn reset_thread_ephemeral(&mut self) {
+        self.suggestion_source = None;
         self.caller.close();
         self.active_turn = None;
         self.deferred_turn_finish = None;

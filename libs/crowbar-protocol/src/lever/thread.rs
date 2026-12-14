@@ -775,9 +775,17 @@ pub struct PendingMoveWire {
     pub pre_pending_mode: Option<String>,
 }
 
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PromptSuggestion {
+    pub turn: u64,
+    pub text: String,
+}
+
 /// Full payload of a `resumed` reply.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ResumedWire {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub suggestion: Option<PromptSuggestion>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub parent: Option<Box<TaskParent>>,
     #[serde(

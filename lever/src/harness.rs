@@ -132,6 +132,7 @@ pub struct HarnessLaunchOptions {
     /// Whether free hosted Models (when the harness offers them) are enabled.
     pub free_hosted_models: bool,
     pub background_compaction: Option<bool>,
+    pub prompt_suggestions: bool,
     /// Shared Lever MCP server specification for harnesses (such as OpenCode)
     /// that configure MCP servers at spawn time rather than per-session ACP.
     pub mcp_server: Option<McpServerSpec>,
@@ -377,6 +378,11 @@ pub enum CompactionStatus {
 /// service layer.
 #[derive(Debug, Clone)]
 pub enum HarnessEvent {
+    PromptSuggestion {
+        session_id: String,
+        turn: u64,
+        text: Option<String>,
+    },
     Compaction {
         status: CompactionStatus,
         id: Option<String>,
@@ -650,6 +656,10 @@ impl OffProtocolTail {
 /// Narrow, protocol-agnostic port for a live harness connection driven by
 /// Lever's single-threaded `poll(2)` loop.
 pub trait Harness {
+    fn request_suggestion(&mut self, _turn: u64) {}
+
+    fn cancel_suggestion(&mut self) {}
+
     /// OS process ID of the harness child, when backed by a child process.
     fn pid(&self) -> Option<u32>;
     /// Kernel start time (in `/proc/<pid>/stat` ticks) of the harness child,

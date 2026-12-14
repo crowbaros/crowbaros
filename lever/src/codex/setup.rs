@@ -36,6 +36,7 @@ pub(crate) fn builtin_instance() -> HarnessInstanceConfig {
         sensitive_env: Vec::new(),
         free_hosted_models: false,
         background_compaction: None,
+        prompt_suggestions: true,
         models: Default::default(),
         watch_paths: Vec::new(),
     }

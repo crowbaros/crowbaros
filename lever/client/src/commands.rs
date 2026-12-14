@@ -895,6 +895,7 @@ pub(crate) fn harnesses_add(lever: &mut Connection, opts: &AddHarnessArgs) -> Re
         sensitive_env: Vec::new(),
         free_hosted_models: false,
         background_compaction: None,
+        prompt_suggestions: true,
         models: InstanceModelsConfig::default(),
         watch_paths: Vec::new(),
     };

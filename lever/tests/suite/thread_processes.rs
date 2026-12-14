@@ -202,6 +202,29 @@ fn two_threads_get_two_harnesses_and_each_action_reaches_the_right_one() {
 }
 
 #[test]
+fn idle_harness_withdraws_the_suggestion_from_the_open_thread() {
+    let dir = TempDir::new();
+    let script = write_script(
+        &dir.0,
+        &json!({"turns": [{"steps": [
+            {"kind": "text", "text": "Done"},
+            {"kind": "unknown", "update": {
+                "sessionUpdate": "prompt_suggestions_update",
+                "suggestions": [{"prompt": [{"type": "text", "text": "Run the tests"}]}]
+            }}
+        ]}]}),
+    );
+    let lever = RunningLever::start_with_stub(&dir.0, my_uid(), &script, None, Some(200));
+    let mut peer = handshake(&lever.person);
+    let (thread, turn) = send(&mut peer, None, "Build");
+    assert_eq!(text_of(&turn_events(&mut peer, &thread, turn)), "Done");
+    let suggestion = |f: &Value| f["event"] == "prompt-suggestion" && f["thread"] == thread && f["turn"] == turn;
+    assert_eq!(read_until(&mut peer, suggestion)["text"], "Run the tests");
+    assert!(read_until(&mut peer, suggestion)["text"].is_null());
+    assert!(resume(&mut peer, &thread).get("suggestion").is_none());
+}
+
+#[test]
 fn idle_thread_harness_stops_while_other_stays_alive_and_next_message_picks_up_session() {
     let dir = TempDir::new();
     let rpc_log = dir.0.join("rpc.jsonl");

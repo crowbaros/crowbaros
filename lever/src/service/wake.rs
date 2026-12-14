@@ -230,6 +230,7 @@ impl Service {
         self.finish_tool_lists(&mut effects.replies);
         self.take_fulcrum_input_on_wake();
         effects.extend(self.process_waits());
+        effects.broadcasts.extend(self.peers.take_broadcasts());
         effects.broadcasts.extend(self.activity_changed());
         effects.replies.extend(self.drain_peer_replies());
         self.gather_departing();

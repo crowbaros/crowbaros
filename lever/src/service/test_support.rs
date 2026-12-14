@@ -214,6 +214,7 @@ impl Service {
                 sensitive_env: Vec::new(),
                 free_hosted_models: legacy_free && factory::describe(kind).supports_free_hosted_models,
                 background_compaction: None,
+                prompt_suggestions: true,
                 models: InstanceModelsConfig::default(),
                 watch_paths: cfg
                     .watch_paths

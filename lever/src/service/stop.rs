@@ -17,7 +17,7 @@ impl Service {
         self.cancel_idle_compactions(None);
         self.cancel_reviews(None, None);
         let threads = self.threads_to_stop();
-        let mut broadcasts = Vec::new();
+        let mut broadcasts = self.cancel_suggestions(None);
         for tid in &threads {
             broadcasts.extend(self.stop_thread(tid, None, log));
         }
@@ -75,7 +75,10 @@ impl Service {
                 Ok(Some(meta)) => current = meta.latest_turn,
                 Err(err) if requested_turn.is_none() => {
                     self.cancel_reviews(Some(thread_id), None);
-                    return error_outcome(ErrorCode::StorageError, &err);
+                    return RequestOutcome {
+                        broadcasts: self.cancel_suggestions(Some(thread_id)),
+                        ..error_outcome(ErrorCode::StorageError, &err)
+                    };
                 }
                 Err(err) => {
                     store_failed(log, &err);
@@ -102,6 +105,7 @@ impl Service {
         };
         broadcasts.extend(self.stop_attached(&children, log));
         if !scoped {
+            broadcasts.extend(self.cancel_suggestions(Some(thread_id)));
             broadcasts.extend(self.stop_thread(thread_id, requested_turn, log));
         }
         let children_saved = !children.iter().any(|id| self.recorded().stop_pending(Some(id)));

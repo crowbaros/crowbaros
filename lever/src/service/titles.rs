@@ -622,6 +622,7 @@ impl Service {
         let options = HarnessLaunchOptions {
             free_hosted_models: self.free_hosted_models_for(&instance_id),
             background_compaction: None,
+            prompt_suggestions: false,
             thread_id: Some(name.clone()),
             unsaved: true,
             ..HarnessLaunchOptions::default()

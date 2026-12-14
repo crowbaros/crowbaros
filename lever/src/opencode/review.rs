@@ -177,5 +177,6 @@ pub(super) fn spawn(
         Box::<OpenCodeAcpDialect>::default(),
         home,
         Some(check),
+        false,
     )?))
 }

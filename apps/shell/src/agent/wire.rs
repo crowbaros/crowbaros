@@ -104,6 +104,7 @@ pub(super) fn status_from_wire(status: crowbar_protocol::lever::StatusInfo) -> S
 
 pub(super) fn resumed_from_wire(resumed: ResumedWire) -> ResumedThread {
     ResumedThread {
+        suggestion: resumed.suggestion,
         parent: resumed.parent,
         earlier_tasks: resumed.earlier_tasks,
         thread: resumed.thread,
@@ -275,6 +276,7 @@ pub(super) fn agent_event_of_reply(reply: WireReply) -> Option<AgentEvent> {
 /// What an event of Lever's is to the Agent's state.
 pub(super) fn agent_event_of_event(event: WireEvent) -> Option<AgentEvent> {
     match event {
+        WireEvent::PromptSuggestion { thread, turn, text } => Some(AgentEvent::PromptSuggestion { thread, turn, text }),
         WireEvent::Activity { working, waiting } => Some(AgentEvent::Activity { working, waiting }),
         WireEvent::Models(offer) => Some(AgentEvent::Offer(offer)),
         WireEvent::FreeModels {

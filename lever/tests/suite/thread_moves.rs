@@ -248,7 +248,13 @@ fn move_between_two_kinds_lazy_commit_handoff_slash_deferral_and_fresh_desktop_c
             "turns": [
                 { "steps": [{ "kind": "text", "text": huge_reply_1 }] },
                 { "steps": [{ "kind": "text", "text": huge_reply_2 }] },
-                { "steps": [{ "kind": "text", "text": "We decided to ship v2 on Friday." }] }
+                { "steps": [
+                    { "kind": "text", "text": "We decided to ship v2 on Friday." },
+                    { "kind": "unknown", "update": {
+                        "sessionUpdate": "prompt_suggestions_update",
+                        "suggestions": [{ "prompt": [{ "type": "text", "text": "Draft the release notes" }] }]
+                    } }
+                ] }
             ]
         }),
     );
@@ -318,7 +324,10 @@ fn move_between_two_kinds_lazy_commit_handoff_slash_deferral_and_fresh_desktop_c
     assert_eq!(text_of(&evs3_plan), "We decided to ship v2 on Friday.");
 
     write_frame(&mut watcher, &json!({ "op": "resume", "thread": tid })).unwrap();
-    let _ = read_reply(&mut watcher);
+    assert_eq!(
+        read_reply(&mut watcher)["suggestion"]["text"],
+        "Draft the release notes"
+    );
 
     let set_reply = set_model_req(&mut surface, &tid, Some("acp-b"), "b/model-1");
     assert_eq!(set_reply["reply"], "model-set", "{set_reply}");
@@ -334,6 +343,7 @@ fn move_between_two_kinds_lazy_commit_handoff_slash_deferral_and_fresh_desktop_c
     assert_eq!(updated["pending_move"]["to_instance"], "acp-b", "{updated}");
 
     let resumed_pending = resume(&mut surface, &tid);
+    assert!(resumed_pending.get("suggestion").is_none());
     assert_eq!(resumed_pending["instance"], "acp-b", "{resumed_pending}");
     assert_eq!(resumed_pending["session_instance"], "oc-a", "{resumed_pending}");
     assert_eq!(

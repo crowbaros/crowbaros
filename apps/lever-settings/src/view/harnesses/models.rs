@@ -52,6 +52,28 @@ pub(super) fn render_models_section(
     };
 
     let mut section = div().w_full().pt(px(4.)).flex().flex_col();
+    let suggestion_id = id.clone();
+    let key = format!("harness-suggestions-{id}");
+    let focus = view.focus_for(&key, cx);
+    section = section.child(
+        settings_row(
+            "Suggest next message",
+            Some("Show a prediction after a reply when supported. May use extra tokens."),
+            switch(
+                key,
+                "Suggest next message",
+                inst.config.prompt_suggestions,
+                connected && state.snapshot().settings_error.is_none(),
+                WidgetCtx::new(&focus, focus.is_focused(window), palette),
+                view.action_cb(cx, move |this, _, cx| {
+                    this.state.toggle_suggestions(&suggestion_id, this.backend.as_ref());
+                    cx.notify();
+                }),
+            ),
+            palette,
+        )
+        .pb(px(12.)),
+    );
     if inst.config.kind.native_background_compaction() || inst.config.kind.idle_compaction() {
         section = section.child(compaction_row(
             view,

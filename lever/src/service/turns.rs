@@ -89,6 +89,7 @@ pub(super) struct WorkingTurn {
     /// fetched and persisted at the `continue_turn` prompt dispatch boundary
     /// for surface turns only.
     pub(super) from_surface: bool,
+    pub(super) from_person: bool,
     /// Bounded prior thread history handed to a fresh session when the thread
     /// moved to a new project folder. Kept apart from `context_prompt` so it
     /// is never recorded as desktop context.
@@ -141,6 +142,7 @@ impl WorkingTurn {
             turn,
             message: String::new(),
             from_surface: false,
+            from_person: false,
             handoff_prompt: None,
             handoff_pending: false,
             move_commit: None,
@@ -1666,6 +1668,7 @@ impl Service {
             turn,
             from_surface,
             message,
+            from_person,
             handoff_prompt,
             share_prompt,
             share_images,
@@ -1682,6 +1685,7 @@ impl Service {
                 active.turn,
                 active.from_surface,
                 active.message.clone(),
+                active.from_person,
                 active.handoff_prompt.clone(),
                 active.share_prompt.clone(),
                 active.share_images.clone(),
@@ -1796,6 +1800,9 @@ impl Service {
         let combined_context = (!context_parts.is_empty()).then(|| context_parts.join("\n\n"));
         // Prime window-event baseline before send_prompt so early turn windows are not absorbed into a late snapshot.
         self.prime_turn_waits(thread_id);
+        if let Some(suggestion) = self.slot_suggestion_mut(&HarnessKey::Thread(thread_id.into())) {
+            suggestion.start(&session_id, turn, &message, from_person);
+        }
         if let Some(harness) = self.thread_harness_mut(thread_id) {
             harness.send_prompt(
                 thread_id,

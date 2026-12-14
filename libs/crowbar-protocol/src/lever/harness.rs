@@ -380,6 +380,8 @@ pub struct HarnessInstanceConfig {
     pub free_hosted_models: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub background_compaction: Option<bool>,
+    #[serde(default = "default_true")]
+    pub prompt_suggestions: bool,
     #[serde(default, skip_serializing_if = "InstanceModelsConfig::is_empty")]
     pub models: InstanceModelsConfig,
     /// Optional on-disk store paths watched for sessions started outside Lever

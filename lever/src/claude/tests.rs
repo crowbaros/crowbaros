@@ -488,6 +488,7 @@ fn initialize_error_and_version_floor_clear_pending_state_without_retry() {
             wayland_display: None,
             free_hosted_models: false,
             background_compaction: None,
+            prompt_suggestions: false,
             review: None,
             review_home: None,
             unsaved: false,
@@ -610,6 +611,7 @@ fn stream_events_require_active_turn_and_dedup_multiple_assistant_text_blocks() 
             wayland_display: None,
             free_hosted_models: false,
             background_compaction: None,
+            prompt_suggestions: false,
             review: None,
             review_home: None,
             unsaved: false,
@@ -695,6 +697,7 @@ fn can_use_tool_omits_and_rejects_always_without_usable_rules_and_edit_invalidat
             wayland_display: None,
             free_hosted_models: false,
             background_compaction: None,
+            prompt_suggestions: false,
             review: None,
             review_home: None,
             unsaved: false,
@@ -871,6 +874,7 @@ fn can_steer_requires_active_turn_without_deferred_finish_or_stop() {
             wayland_display: None,
             free_hosted_models: false,
             background_compaction: None,
+            prompt_suggestions: false,
             review: None,
             review_home: None,
             unsaved: false,
@@ -936,6 +940,7 @@ fn cancel_async_message_distinguishes_confirmed_cancel_stop_and_unconfirmed() {
                 wayland_display: None,
                 free_hosted_models: false,
                 background_compaction: None,
+                prompt_suggestions: false,
                 review: None,
                 review_home: None,
                 unsaved: false,
@@ -1049,6 +1054,7 @@ fn empty_second_text_block_does_not_duplicate_first_streamed_block() {
             wayland_display: None,
             free_hosted_models: false,
             background_compaction: None,
+            prompt_suggestions: false,
             review: None,
             review_home: None,
             unsaved: false,
@@ -1398,4 +1404,34 @@ fn compaction_uses_claudes_own_enabled_threshold_and_discards_stale_replies() {
         harness.handle_message(response, &mut events);
         assert_eq!(events.len(), 1);
     }
+}
+
+#[test]
+fn claude_suggestions_follow_success_in_the_same_session() {
+    use super::ClaudeHarness;
+    use crate::harness::{HarnessEvent, HarnessLaunchOptions};
+    let options = HarnessLaunchOptions {
+        thread_id: Some("parent".into()),
+        prompt_suggestions: true,
+        ..Default::default()
+    };
+    let mut h = ClaudeHarness::spawn_with_options(&claude_thread_config(), options).unwrap();
+    let mut events = Vec::new();
+    h.thread_to_session.insert("parent".into(), "session".into());
+    h.active_turn = Some((7, "parent".into()));
+    let hint = |id| json!({"type":"prompt_suggestion","session_id":id,"suggestion":"Run tests"});
+    h.handle_message(hint("session"), &mut events);
+    assert!(events.is_empty());
+    h.handle_message(json!({"type":"result","subtype":"success"}), &mut events);
+    events.clear();
+    h.handle_message(hint("other"), &mut events);
+    assert!(events.is_empty());
+    h.handle_message(hint("session"), &mut events);
+    assert!(
+        matches!(events.as_slice(),[HarnessEvent::PromptSuggestion { turn:7,text:Some(text),..}] if text=="Run tests")
+    );
+    events.clear();
+    h.reset_thread_ephemeral();
+    h.handle_message(hint("session"), &mut events);
+    assert!(events.is_empty());
 }

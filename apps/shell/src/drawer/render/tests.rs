@@ -1006,6 +1006,7 @@ fn picker_move_hint_predicts_mode_tightening_and_back_to_session_instance() {
             sensitive_env: Vec::new(),
             free_hosted_models: true,
             background_compaction: None,
+            prompt_suggestions: true,
             models: InstanceModelsConfig::default(),
             watch_paths: Vec::new(),
         },
@@ -1039,6 +1040,7 @@ fn picker_move_hint_predicts_mode_tightening_and_back_to_session_instance() {
     );
     state.apply(
         AgentEvent::Resumed(ResumedThread {
+            suggestion: None,
             parent: None,
             earlier_tasks: Vec::new(),
             thread: "t-1".into(),
@@ -1207,6 +1209,7 @@ fn picker_move_hint_predicts_mode_tightening_and_back_to_session_instance() {
     fallback_only.set_connected_for_test(true);
     fallback_only.apply(
         AgentEvent::Resumed(ResumedThread {
+            suggestion: None,
             parent: None,
             earlier_tasks: Vec::new(),
             thread: "t-3".into(),
@@ -1311,6 +1314,7 @@ fn move_divider_helpers_format_tips_aria_labels_and_removed_instance_marks() {
             sensitive_env: Vec::new(),
             free_hosted_models: true,
             background_compaction: None,
+            prompt_suggestions: true,
             models: InstanceModelsConfig::default(),
             watch_paths: Vec::new(),
         },
@@ -3499,6 +3503,56 @@ fn the_review_confirmation_and_its_history_explain_what_cannot_be_recalled(cx: &
             if let Some((_, rect, _)) = confirm {
                 assert!(rect.bottom() < px(480.), "{rect:?}");
             }
+        });
+    }
+}
+
+#[gpui::test]
+fn prompt_suggestion_is_editable_only_after_tab_or_click(cx: &mut gpui::TestAppContext) {
+    use crate::agent::wire::parse_agent_event;
+    use gpui::{Focusable, px, size};
+    use serde_json::json;
+    cx.update(crate::composer::bind);
+    for gesture in ["tab", "click", "escape"] {
+        let model = review_drawer(cx);
+        let hint = "Check the build and run the tests";
+        let (view, win) =
+            cx.add_window_view(|_, cx| super::AgentSurface::new(model, "Virtual-1".into(), 0., 440., false, cx));
+        win.simulate_resize(size(px(440.), px(720.)));
+        win.update(|w, cx| w.focus(&view.read(cx).input.focus_handle(cx), cx));
+        win.run_until_parked();
+        view.update(win, |v, cx| {
+            let effects = v.model.update(cx, |m, _| {
+                m.agent.handle_event(
+                    parse_agent_event(&json!({"event":"prompt-suggestion","thread":"parent","turn":1,"text":hint}))
+                        .unwrap(),
+                )
+            });
+            v.apply_effects(effects, None, cx);
+            assert_eq!(v.model.read(cx).agent.suggestion(), Some(hint));
+            assert!(v.model.read(cx).agent.current_draft().is_empty());
+        });
+        win.run_until_parked();
+        let tree = win.activate_a11y().unwrap();
+        let label = format!("Insert suggested message: {hint}");
+        assert!(tree.nodes.iter().any(|(_, node)| node.label() == Some(label.as_str())));
+        if gesture == "click" {
+            let button = win.debug_bounds("accept-suggestion").unwrap();
+            win.simulate_click(button.center(), Default::default());
+        } else {
+            win.simulate_keystrokes(gesture);
+        }
+        win.run_until_parked();
+        view.read_with(win, |v, cx| {
+            let agent = &v.model.read(cx).agent;
+            assert_eq!(
+                agent.current_draft(),
+                if gesture == "escape" { "" } else { hint },
+                "{gesture}"
+            );
+            assert_eq!(v.input.read(cx).text(), agent.current_draft());
+            assert!(agent.suggestion().is_none());
+            assert!(!agent.state().sending());
         });
     }
 }

@@ -1000,6 +1000,7 @@ mod tests {
             sensitive_env: vec!["EXAMPLE_KEY".into()],
             free_hosted_models: true,
             background_compaction: None,
+            prompt_suggestions: true,
             models: InstanceModelsConfig {
                 hidden: vec!["a/hidden".into()],
                 starred: vec!["a/starred".into()],

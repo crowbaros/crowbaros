@@ -174,6 +174,25 @@ impl LeverSettingsState {
             return false;
         }
         config.background_compaction = enabled;
+        self.save_model_preferences(config, backend)
+    }
+
+    pub(crate) fn toggle_suggestions(&mut self, id: &str, backend: &dyn LeverBackend) -> bool {
+        if !self.require_connected() {
+            return false;
+        }
+        let Some(mut config) = self.instance(id).map(|inst| inst.config.clone()) else {
+            return false;
+        };
+        config.prompt_suggestions = !config.prompt_suggestions;
+        self.save_model_preferences(config, backend)
+    }
+
+    fn save_model_preferences(
+        &mut self,
+        config: crowbar_protocol::lever::HarnessInstanceConfig,
+        backend: &dyn LeverBackend,
+    ) -> bool {
         self.refusal_error = None;
         match backend.update_instance(config) {
             Ok(updated) => {

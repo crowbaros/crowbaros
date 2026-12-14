@@ -122,6 +122,7 @@ struct Protocol {
     probes: VecDeque<Work>,
     turn: Option<u64>,
     turn_id: Option<String>,
+    completed_turn: Option<(u64, String)>,
     stopping: bool,
     requests: HashMap<u64, Request>,
     children: HashMap<String, String>,
@@ -177,6 +178,7 @@ impl Model {
 }
 
 enum Pending {
+    Suggestion(u64, String),
     Models,
     Extra(&'static str),
     Account,
@@ -287,6 +289,7 @@ impl Protocol {
             true
         });
         self.extras.last_usage_turn = self.turn_id.take().filter(|_| matches!(outcome, TurnOutcome::Done));
+        self.completed_turn = self.extras.last_usage_turn.clone().map(|id| (turn, id));
         self.work = None;
         self.stopping = false;
         self.withdraw_parent();
@@ -489,6 +492,7 @@ impl Harness for Codex {
         if self.protocol.thread != tid {
             return;
         }
+        self.cancel_suggestion();
         if let Some(sid) = self.protocol.session.take() {
             self.call("thread/unsubscribe", json!({"threadId":sid}), Pending::Unsubscribe);
         }
@@ -499,6 +503,32 @@ impl Harness for Codex {
         self.protocol.loading = None;
         self.protocol.extras = Extras::default();
     }
+    fn cancel_suggestion(&mut self) {
+        let id = self
+            .protocol
+            .pending
+            .iter()
+            .find_map(|(id, task)| matches!(task, Pending::Suggestion(..)).then_some(*id));
+        if let Some(id) = id {
+            self.protocol.pending.remove(&id);
+            self.call("thread/sample/cancel", json!({"requestId":id}), Pending::Interrupt);
+        }
+    }
+
+    fn request_suggestion(&mut self, turn: u64) {
+        let Some((_, expected)) = self.protocol.completed_turn.take().filter(|(n, _)| *n == turn) else {
+            return;
+        };
+        let Some(session) = self.protocol.session.as_ref() else {
+            return;
+        };
+        let params = json!({
+            "threadId":session, "expectedTurnId":expected, "effort":"low",
+            "prompt":"Predict the person's next message in their own voice. Return only that message in under 20 words. Use no tools. Return nothing if there is no clear next step."
+        });
+        self.call("thread/sample", params, Pending::Suggestion(turn, expected));
+    }
+
     fn send_prompt(
         &mut self,
         _: &str,
@@ -508,6 +538,7 @@ impl Harness for Codex {
         attachments: PromptAttachments<'_>,
         text: &str,
     ) {
+        self.cancel_suggestion();
         let p = &mut self.protocol;
         p.turn = Some(turn);
         p.turn_id = None;

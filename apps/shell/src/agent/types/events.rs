@@ -34,6 +34,7 @@ pub(crate) struct StatusInfo {
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct ResumedThread {
+    pub(crate) suggestion: Option<crowbar_protocol::lever::PromptSuggestion>,
     pub(crate) parent: Option<Box<TaskParent>>,
     pub(crate) earlier_tasks: Vec<TaskSummary>,
     pub(crate) thread: String,
@@ -55,6 +56,11 @@ pub(crate) struct ResumedThread {
 /// (carried inside `Event::Agent(Box<AgentEvent>)`).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) enum AgentEvent {
+    PromptSuggestion {
+        thread: String,
+        turn: u64,
+        text: Option<String>,
+    },
     Threads {
         threads: Vec<ThreadSummary>,
         finished: bool,
@@ -489,6 +495,7 @@ impl AgentEvent {
             | Self::Subagent { thread, .. }
             | Self::SubagentText { thread, .. }
             | Self::SubagentAct { thread, .. }
+            | Self::PromptSuggestion { thread, .. }
             | Self::ThreadUpdated { thread, .. }
             | Self::ThreadMoved { thread, .. }
             | Self::Done { thread, .. }
