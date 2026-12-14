@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: MIT
+mod compact;
 
 use super::{Beside, Card, EDGE, Layout, WIDTH, body_text, cards_window, follow_agent, sync, word_for_lever};
 use crate::{
