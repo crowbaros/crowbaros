@@ -250,14 +250,14 @@ impl LeverSettingsState {
                 self.selected_id = Some(id);
                 self.reset_draft_from_selected();
                 self.add_wizard = None;
-                self.notice = Some(format!("Added harness '{name}'."));
+                self.notice = Some(format!("Added {name}."));
                 true
             }
             Err(err) => {
-                if let Some(w) = self.add_wizard.as_mut() {
-                    w.error = Some(err.message().to_string());
-                }
                 self.handle_backend_error(err);
+                if let Some(w) = self.add_wizard.as_mut() {
+                    w.error = self.refusal_error.take();
+                }
                 false
             }
         }

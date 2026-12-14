@@ -5,17 +5,147 @@
 
 use crate::state::{LeverSettingsState, PendingConfirm, STARTING_MODES};
 use crate::view::widgets::{
-    WidgetCtx, disconnected_notice, dropdown_box, dropdown_wrap, ghost_action, ghost_icon_action, hairline,
-    select_option, select_trigger, settings_group, settings_row, subtle_button, switch,
+    Choice, WidgetCtx, dropdown_box, dropdown_wrap, named_action, page, page_title, section_title, select_option,
+    select_trigger, settings_group, settings_row, subtle_button, switch,
 };
 use crate::view::{Dropdown, LeverSettingsView};
-use crowbar_protocol::lever::{DelegationWhen, InstanceState};
-use crowbar_ui::{TEXT_SECTION, TEXT_SUPPORTING, UiPalette};
+use crowbar_protocol::lever::{DelegationWhen, HarnessInstanceStatus, InstanceState};
+use crowbar_ui::{TEXT_SUPPORTING, UiPalette};
 use gpui::{Context, FontWeight, IntoElement, Window, div, prelude::*, px, rgb};
 
 const TITLES_OWN_HARNESS: &str = "The thread's own harness";
-const TITLES_SUPPORTING: &str = "The harness and Model that write a thread's title: a new thread's first title where \
-                                 its harness writes none, and any thread's when you pick Regenerate title.";
+const TITLES_SUPPORTING: &str =
+    "Use these choices when a harness skips the first title or you choose Regenerate title.";
+
+fn harness_choice(state: &LeverSettingsState, instance: &HarnessInstanceStatus) -> String {
+    let config = &instance.config;
+    let mut name = config.name.clone();
+    if state
+        .snapshot()
+        .instances
+        .iter()
+        .any(|other| other.config.name == config.name && other.config.id != config.id)
+    {
+        name.push_str(" · ");
+        name.push_str(&config.id);
+    }
+    if !config.enabled || instance.state == InstanceState::Off {
+        name.push_str(" · Off");
+    }
+    name
+}
+
+fn model_choices(state: &LeverSettingsState, instance: Option<&str>) -> Vec<(String, Choice)> {
+    let Some(id) = instance.filter(|id| !state.chooses_own_model(id)) else {
+        return Vec::new();
+    };
+    let mut models = state.resolved_models_for(id);
+    models.retain(|model| !model.hidden);
+    let mut counts = std::collections::BTreeMap::new();
+    for model in &models {
+        *counts.entry(model.name.as_str()).or_insert(0) += 1;
+    }
+    models
+        .iter()
+        .map(|model| {
+            let label = if counts[model.name.as_str()] > 1 {
+                format!("{} · {}", model.name, model.id)
+            } else {
+                model.name.clone()
+            };
+            (
+                model.id.clone(),
+                Choice {
+                    label: label.into(),
+                    starred: model.starred,
+                },
+            )
+        })
+        .collect()
+}
+
+fn model_choice(models: &[(String, Choice)], selection: Option<&str>, fallback: &'static str) -> Choice {
+    let Some(id) = selection else { return fallback.into() };
+    models
+        .iter()
+        .find(|(key, _)| key == id)
+        .map_or_else(|| id.to_owned().into(), |(_, choice)| choice.clone())
+}
+
+fn last_pick_note(state: &LeverSettingsState) -> Option<String> {
+    let snapshot = state.snapshot();
+    let pinned = snapshot.new_thread.instance.as_deref();
+    if let Some(id) = pinned
+        && (state.chooses_own_model(id)
+            || snapshot.new_thread.model.is_some()
+            || state
+                .instance(id)
+                .is_none_or(|i| !i.config.enabled || i.state == InstanceState::Off))
+    {
+        return None;
+    }
+    let last = &snapshot.last_pick;
+    if pinned.is_some() && pinned != last.instance.as_deref() {
+        return Some("Your last Model choice applies only when it matches this harness.".into());
+    }
+    let instance = state.instance(last.instance.as_deref()?)?;
+    if !instance.config.enabled || instance.state == InstanceState::Off {
+        return Some("The last harness you picked is off. Choose another or switch it on in Harnesses.".into());
+    }
+    let name = harness_choice(state, instance);
+    Some(match last.model.as_deref() {
+        Some(model) => format!("Last picked uses {name} · {model}."),
+        None => format!("Last picked uses {name}."),
+    })
+}
+
+fn compact(window: &Window) -> bool {
+    window.viewport_size().height < px(760.)
+}
+
+fn thread_row(
+    title: &'static str,
+    description: Option<&str>,
+    control: impl IntoElement,
+    palette: UiPalette,
+    window: &Window,
+) -> gpui::Div {
+    settings_row(title, description, control, palette).when(compact(window), |d| d.py(px(4.)).line_height(px(17.)))
+}
+
+fn manage_limits(
+    view: &LeverSettingsView,
+    state: &LeverSettingsState,
+    palette: UiPalette,
+    window: &Window,
+    cx: &mut Context<LeverSettingsView>,
+) -> gpui::Div {
+    let focus = view.focus_for("project-limits", cx);
+    let summary = match state.snapshot().project_delegation.len() {
+        0 => "Choose which harnesses can take tasks in a folder and its subfolders.".into(),
+        1 => "One folder has a limit. It also applies to subfolders.".into(),
+        n => format!("{n} folders have limits. All matching limits apply."),
+    };
+    thread_row(
+        "Project limits",
+        Some(&summary),
+        subtle_button(
+            "project-limits",
+            "Manage",
+            false,
+            false,
+            true,
+            WidgetCtx::new(&focus, focus.is_focused(window), palette),
+            view.action_cb(cx, |this, _, cx| {
+                this.project_limits_open = true;
+                this.open_dropdown = None;
+                cx.notify();
+            }),
+        ),
+        palette,
+        window,
+    )
+}
 
 fn project_limits(
     view: &LeverSettingsView,
@@ -29,55 +159,68 @@ fn project_limits(
     let enabled =
         !view.checking_folder && state.connected && snapshot.settings_error.is_none() && state.confirm.is_none();
     let focus = view.focus_for("project-limits", cx);
-    let summary = match rules.len() {
-        0 => "Choose which harnesses may take tasks in a project.".into(),
-        1 => "One folder has a limit. It also applies to subfolders.".into(),
-        n => format!("{n} folders have limits. All matching limits apply."),
-    };
-    let mut rows = div().flex().flex_col().child(settings_row(
-        "Project limits",
-        Some(&summary),
-        ghost_action(
-            "project-limits",
-            if view.project_limits_open { "Done" } else { "Manage" },
-            false,
-            true,
-            WidgetCtx::new(&focus, focus.is_focused(window), palette),
-            view.action_cb(cx, |this, _, cx| {
-                this.project_limits_open = !this.project_limits_open;
-                this.open_dropdown = None;
-                cx.notify();
-            }),
-        ),
-        palette,
-    ));
-    if !view.project_limits_open {
-        return rows;
-    }
+    let mut rows = page(state, palette).child(
+        div()
+            .w_full()
+            .flex()
+            .items_center()
+            .gap(px(12.))
+            .child(
+                crate::view::widgets::ghost_icon_action(
+                    "project-limits",
+                    "‹ Threads",
+                    "Back to Threads",
+                    false,
+                    true,
+                    WidgetCtx::new(&focus, focus.is_focused(window), palette),
+                    view.action_cb(cx, |this, _, cx| {
+                        this.project_limits_open = false;
+                        if matches!(this.state.confirm, Some(PendingConfirm::RemoveProjectLimit(_))) {
+                            this.state.cancel_confirm();
+                        }
+                        cx.notify();
+                    }),
+                )
+                .h(px(32.))
+                .text_color(rgb(palette.signal_fg())),
+            )
+            .child(page_title("Project limits", palette)),
+    );
     let add = view.focus_for("limit-folder", cx);
     rows = rows.child(
         div()
-            .px(px(16.0))
-            .pb(px(12.0))
+            .w_full()
             .flex()
             .flex_col()
-            .gap(px(6.0))
+            .gap(px(8.))
+            .child(
+                div()
+                    .text_size(px(TEXT_SUPPORTING))
+                    .text_color(rgb(palette.muted))
+                    .child(
+                        "Limits apply to a folder and all its subfolders. Every matching limit must allow the harness.",
+                    ),
+            )
             .child(
                 div()
                     .flex()
                     .items_center()
                     .gap(px(8.0))
-                    .child(div().flex_1().min_w_0().child(view.project_folder_input.clone()))
+                    .child(
+                        crate::view::widgets::input_field(view.project_folder_input.clone())
+                            .flex_1()
+                            .min_w_0(),
+                    )
                     .child(subtle_button(
                         "limit-folder",
                         if view.checking_folder {
                             "Checking…"
                         } else {
-                            "Limit folder"
+                            "Add limit"
                         },
+                        true,
                         false,
-                        false,
-                        enabled,
+                        enabled && !view.project_folder_input.read(cx).text().trim().is_empty(),
                         WidgetCtx::new(&add, add.is_focused(window), palette),
                         view.action_cb(cx, |this, _, cx| this.spawn_project_limit(cx)),
                     )),
@@ -86,7 +229,7 @@ fn project_limits(
                 div()
                     .text_size(px(TEXT_SUPPORTING))
                     .text_color(rgb(palette.muted))
-                    .child("Enter a full folder path. No harness can take tasks there until you choose one."),
+                    .child("Enter a full path. New limits block delegation until you choose a harness."),
             ),
     );
     for (i, project) in rules.iter().enumerate() {
@@ -98,23 +241,61 @@ fn project_limits(
         } else {
             "Harness settings and limits on parent folders still apply."
         };
-        rows = rows.child(hairline(palette)).child(settings_row(
-            project.folder.clone(),
-            Some(hint),
-            ghost_icon_action(
-                remove_id,
-                "Remove",
-                format!("Remove delegation limit on {}", project.folder),
-                true,
-                enabled,
-                WidgetCtx::new(&remove, remove.is_focused(window), palette),
-                view.action_cb(cx, move |this, _, cx| {
-                    this.state.confirm = Some(PendingConfirm::RemoveProjectLimit(expected.clone()));
-                    cx.notify();
-                }),
-            ),
-            palette,
-        ));
+        let heading = div()
+            .flex_1()
+            .min_w_0()
+            .flex()
+            .flex_col()
+            .items_start()
+            .gap(px(6.))
+            .p(px(16.))
+            .child(
+                div()
+                    .id(format!("limit-folder-{i}"))
+                    .tooltip(crate::view::widgets::tip(project.folder.clone(), palette))
+                    .w_full()
+                    .child(
+                        crate::view::widgets::mono_value(project.folder.clone(), palette)
+                            .text_size(px(if window.viewport_size().width < px(920.) {
+                                TEXT_SUPPORTING
+                            } else {
+                                crowbar_ui::TEXT_LABEL
+                            }))
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .text_color(rgb(palette.text))
+                            .truncate()
+                            .text_ellipsis_middle(),
+                    ),
+            )
+            .child(
+                div()
+                    .w_full()
+                    .text_size(px(TEXT_SUPPORTING))
+                    .text_color(rgb(palette.muted))
+                    .child(hint),
+            )
+            .child(
+                named_action(
+                    remove_id,
+                    "Remove",
+                    format!("Remove delegation limit on {}", project.folder),
+                    true,
+                    enabled,
+                    WidgetCtx::new(&remove, remove.is_focused(window), palette),
+                    view.action_cb(cx, move |this, _, cx| {
+                        this.state.confirm = Some(PendingConfirm::RemoveProjectLimit(expected.clone()));
+                        cx.notify();
+                    }),
+                )
+                .mt(px(6.)),
+            );
+        let mut list = div()
+            .w(gpui::relative(0.52))
+            .max_w(px(340.))
+            .flex_none()
+            .flex()
+            .flex_col()
+            .py(px(4.));
         for instance in &snapshot.instances {
             let id = instance.config.id.clone();
             let folder = project.folder.clone();
@@ -123,35 +304,127 @@ fn project_limits(
             let label = &instance.config.name;
             let key = format!("project-{i}-harness-{id}");
             let focus = view.focus_for(&key, cx);
+            let path = std::path::Path::new(&folder);
+            let parent = rules
+                .iter()
+                .filter_map(|rule| {
+                    let parent = std::path::Path::new(&rule.folder);
+                    (!blocked && path != parent && path.starts_with(parent) && !rule.allowed.contains(&id))
+                        .then_some(parent)
+                })
+                .max_by_key(|parent| parent.components().count())
+                .map(|parent| format!("Blocked by {}", parent.display()));
+            let mut action = format!("Allow {label} ({id}) in {folder}");
             let detail = if blocked {
-                "Delegation is off for this harness."
-            } else if !instance.config.enabled {
-                "Harness switched off."
-            } else {
-                &instance.config.id
-            };
-            rows = rows.child(
-                settings_row(
-                    label.clone(),
-                    Some(detail),
-                    switch(
-                        key,
-                        format!("Allow {label} ({id}) in {folder}"),
-                        allowed,
-                        enabled && (allowed || !blocked),
-                        WidgetCtx::new(&focus, focus.is_focused(window), palette),
-                        view.action_cb(cx, move |this, _, cx| {
-                            this.state
-                                .allow_in_project(&folder, &id, !allowed, this.backend.as_ref());
-                            cx.notify();
-                        }),
-                    ),
-                    palette,
+                let reason = "Delegation off in Setup";
+                action.push_str(". ");
+                action.push_str(reason);
+                Some(reason.to_owned())
+            } else if let Some(reason) = &parent {
+                let scope = "This switch changes only this limit.";
+                action = format!("{action}. {reason}. {scope}");
+                Some(scope.to_owned())
+            } else if !instance.config.enabled
+                || !instance.installed
+                || matches!(
+                    instance.state,
+                    InstanceState::NotSignedIn | InstanceState::Locked | InstanceState::UnsupportedVersion
                 )
-                .pl(px(32.0))
-                .py(px(6.0)),
+            {
+                Some(state.instance_label(&id))
+            } else {
+                None
+            };
+            let identity = div()
+                .w_full()
+                .flex()
+                .flex_wrap()
+                .items_baseline()
+                .gap_x(px(8.))
+                .child(label.clone())
+                .child(
+                    crate::view::widgets::mono_value(id.clone(), palette)
+                        .font_weight(FontWeight::NORMAL)
+                        .min_w_0()
+                        .truncate()
+                        .text_ellipsis_middle(),
+                );
+            let identity = div()
+                .flex()
+                .flex_col()
+                .child(identity)
+                .when_some(parent.as_ref(), |d, reason| {
+                    d.child(
+                        div()
+                            .id(format!("{key}-parent"))
+                            .tooltip(crate::view::widgets::tip(reason.clone(), palette))
+                            .text_size(px(TEXT_SUPPORTING))
+                            .font_weight(FontWeight::NORMAL)
+                            .text_color(rgb(palette.warning))
+                            .w_full()
+                            .truncate()
+                            .text_ellipsis_middle()
+                            .child(reason.clone()),
+                    )
+                });
+            let toggle = switch(
+                key,
+                action,
+                allowed,
+                enabled && (allowed || !blocked),
+                WidgetCtx::new(&focus, focus.is_focused(window), palette),
+                view.action_cb(cx, move |this, _, cx| {
+                    this.state
+                        .allow_in_project(&folder, &id, !allowed, this.backend.as_ref());
+                    cx.notify();
+                }),
+            );
+            list = list.child(
+                div()
+                    .id(format!("project-{i}-row-{}", instance.config.id))
+                    .role(gpui::Role::ListItem)
+                    .aria_label(label.clone())
+                    .w_full()
+                    .flex()
+                    .items_center()
+                    .pl(px(16.))
+                    .child(crate::view::widgets::harness_icon(
+                        instance.config.kind,
+                        &instance.config.accent,
+                        crate::view::widgets::has_twin(instance, &snapshot.instances),
+                        20.,
+                        palette.surface,
+                        palette,
+                    ))
+                    .child(
+                        settings_row(
+                            identity,
+                            detail.as_deref(),
+                            div()
+                                .flex()
+                                .items_center()
+                                .gap(px(8.))
+                                .when(blocked || parent.is_some(), |d| {
+                                    d.child(crate::view::icons::Icon::Lock.draw(14., palette.warning))
+                                })
+                                .child(toggle),
+                            palette,
+                        )
+                        .flex_1()
+                        .min_w_0()
+                        .pl(px(12.))
+                        .gap(px(6.))
+                        .py(px(8.)),
+                    ),
             );
         }
+        rows = rows.child(
+            settings_group(palette)
+                .flex_row()
+                .items_start()
+                .child(heading)
+                .child(list),
+        );
     }
     rows
 }
@@ -160,41 +433,24 @@ fn delegation_group(
     view: &LeverSettingsView,
     state: &LeverSettingsState,
     palette: UiPalette,
-    window: &Window,
+    window: &mut Window,
     cx: &mut Context<LeverSettingsView>,
 ) -> gpui::Div {
     let enabled = state.connected && state.snapshot().settings_error.is_none();
     let open = enabled && view.open_dropdown == Some(Dropdown::Delegation);
-    let focus = view.focus_for("threads-delegation", cx);
+    let focus = view.focus_for(Dropdown::Delegation.trigger(), cx);
     let when = state.snapshot().delegation.when;
     let detail = match when {
         DelegationWhen::WheneverUseful => {
-            "The Agent can give another thread a task. Each harness still applies its own permissions."
+            "The Agent can assign tasks to other threads. Each harness still checks permissions."
         }
-        DelegationWhen::AskBeforeDelegating => "The Agent asks before giving another thread a task.",
+        DelegationWhen::AskBeforeDelegating => "The Agent asks before assigning a task to another thread.",
         DelegationWhen::OnlyWhenIAsk => {
             "The Agent delegates only when you ask it to. If your intent is unclear, it asks you to confirm."
         }
     };
-    let mut group = settings_group(palette).child(settings_row(
-        "When to delegate",
-        Some(detail),
-        select_trigger(
-            "threads-delegation",
-            "When the Agent may delegate",
-            when.label(),
-            open,
-            enabled,
-            WidgetCtx::new(&focus, focus.is_focused(window), palette),
-            view.action_cb(cx, |this, _, cx| {
-                this.toggle_dropdown(Dropdown::Delegation);
-                cx.notify();
-            }),
-        ),
-        palette,
-    ));
-    if open {
-        let mut options = dropdown_box(palette);
+    let menu = if open {
+        let mut options = dropdown_box();
         for choice in [
             DelegationWhen::WheneverUseful,
             DelegationWhen::AskBeforeDelegating,
@@ -207,31 +463,47 @@ fn delegation_group(
                 choice.label(),
                 when == choice,
                 WidgetCtx::new(&opt, opt.is_focused(window), palette),
-                view.action_cb(cx, move |this, _, cx| {
-                    this.open_dropdown = None;
+                view.action_cb(cx, move |this, window, cx| {
+                    this.close_dropdown(window, cx);
                     this.state.set_delegation_when(choice, this.backend.as_ref());
                     cx.notify();
                 }),
             ));
         }
-        group = group.child(dropdown_wrap(options));
-    }
+        Some(options)
+    } else {
+        None
+    };
+    let group = settings_group(palette).child(thread_row(
+        "When to delegate",
+        Some(detail),
+        dropdown_wrap(
+            select_trigger(
+                Dropdown::Delegation.trigger(),
+                "When the Agent may delegate",
+                when.label(),
+                open,
+                enabled,
+                WidgetCtx::new(&focus, focus.is_focused(window), palette),
+                view.action_cb(cx, |this, _, cx| {
+                    this.toggle_dropdown(Dropdown::Delegation);
+                    cx.notify();
+                }),
+            ),
+            menu,
+            view,
+            window,
+            cx,
+        ),
+        palette,
+        window,
+    ));
     div()
         .flex()
         .flex_col()
         .gap(px(8.0))
-        .child(
-            div()
-                .text_size(px(TEXT_SECTION))
-                .font_weight(FontWeight::SEMIBOLD)
-                .text_color(rgb(palette.text))
-                .child("Delegation"),
-        )
-        .child(
-            group
-                .child(hairline(palette))
-                .child(project_limits(view, state, palette, window, cx)),
-        )
+        .child(section_title("Delegation", palette))
+        .child(group.child(manage_limits(view, state, palette, window, cx)))
 }
 
 pub(crate) fn render_threads(
@@ -241,6 +513,9 @@ pub(crate) fn render_threads(
     window: &mut Window,
     cx: &mut Context<LeverSettingsView>,
 ) -> impl IntoElement {
+    if view.project_limits_open {
+        return project_limits(view, state, palette, window, cx);
+    }
     let enabled = state.connected;
     let snapshot = state.snapshot();
     let enabled_instances: Vec<_> = snapshot.instances.iter().filter(|i| i.config.enabled).collect();
@@ -249,40 +524,29 @@ pub(crate) fn render_threads(
     let chosen_effort = snapshot.new_thread.effort.clone();
     let chosen_mode = snapshot.new_thread.mode.clone();
 
-    let harness_label = chosen_instance
-        .as_deref()
-        .and_then(|id| state.instance(id).map(|i| i.config.name.clone()))
-        .or_else(|| chosen_instance.clone())
-        .unwrap_or_else(|| "Last picked".into());
+    let pinned = chosen_instance.as_deref().and_then(|id| state.instance(id));
+    let harness_label = match (pinned, &chosen_instance) {
+        (Some(instance), _) => harness_choice(state, instance),
+        (None, Some(id)) => format!("{id} · Unavailable"),
+        (None, None) => "Last picked".into(),
+    };
+    let harness_hint = match pinned {
+        Some(i) if !i.config.enabled || i.state == InstanceState::Off => {
+            "Choose another harness or switch this one on in Harnesses."
+        }
+        None if chosen_instance.is_some() => "Choose a different harness. This one is unavailable.",
+        _ => "Starts each new thread.",
+    };
 
-    let models: Vec<_> = chosen_instance.as_deref().map_or_default(|id| {
-        state
-            .resolved_models_for(id)
-            .into_iter()
-            .filter(|m| !m.hidden)
-            .collect()
-    });
-
-    let model_label = chosen_model.as_deref().map_or_else(
-        || "Last picked".into(),
-        |id| {
-            models.iter().find(|m| m.id == id).map_or_else(
-                || id.to_string(),
-                |m| {
-                    if m.starred {
-                        format!("★ {}", m.name)
-                    } else {
-                        m.name.clone()
-                    }
-                },
-            )
-        },
-    );
+    let models = model_choices(state, chosen_instance.as_deref());
+    let automatic = chosen_instance.as_deref().is_some_and(|id| state.chooses_own_model(id));
+    let default_model = if automatic { "Harness default" } else { "Last picked" };
+    let model_label = model_choice(&models, chosen_model.as_deref(), default_model);
 
     let efforts = chosen_instance
         .as_ref()
         .zip(chosen_model.as_ref())
-        .and_then(|(inst, model)| state.efforts.get(&(inst.clone(), model.clone())))
+        .and_then(|(inst, model)| state.offers.get(inst)?.efforts.get(model))
         .map_or_default(Vec::as_slice);
 
     let effort_label = chosen_effort.as_deref().map_or_else(
@@ -295,24 +559,8 @@ pub(crate) fn render_threads(
         },
     );
 
-    let last_pick_inst_name = snapshot
-        .last_pick
-        .instance
-        .as_deref()
-        .map(|id| state.instance(id).map_or(id, |i| i.config.name.as_str()));
-    let last_pick_note = match (last_pick_inst_name, snapshot.last_pick.model.as_deref()) {
-        (Some(inst), Some(model)) => {
-            format!("When left on Last picked, new threads currently start on {inst} · {model}.")
-        }
-        (Some(inst), None) => format!("When left on Last picked, new threads currently start on {inst}."),
-        _ => "When left on Last picked, a new thread starts on what you picked last.".into(),
-    };
-
     let open = view.open_dropdown;
-    let kind = chosen_instance
-        .as_deref()
-        .and_then(|id| state.instance(id))
-        .map(|i| i.config.kind);
+    let kind = pinned.map(|i| i.config.kind);
     let configured_access = kind.is_some_and(crowbar_protocol::lever::HarnessKind::configured_access);
     let permits_mode = |mode: &str| kind.is_none_or(|k| k.permits_mode(mode));
     let effective_mode = chosen_mode
@@ -321,36 +569,18 @@ pub(crate) fn render_threads(
         .filter(|id| permits_mode(id))
         .unwrap_or(if configured_access { "" } else { "ask-first" });
 
-    let harness_focus = view.focus_for("threads-harness-select", cx);
+    let harness_focus = view.focus_for(Dropdown::ThreadsHarness.trigger(), cx);
     let harness_focused = harness_focus.is_focused(window);
-    let mut group = settings_group(palette).child(settings_row(
-        "Harness",
-        Some("Which harness a new thread starts on."),
-        select_trigger(
-            "threads-harness-select",
-            "Default harness for new threads",
-            harness_label,
-            open == Some(Dropdown::ThreadsHarness),
-            enabled,
-            WidgetCtx::new(&harness_focus, harness_focused, palette),
-            view.action_cb(cx, |this, _, cx| {
-                this.toggle_dropdown(Dropdown::ThreadsHarness);
-                cx.notify();
-            }),
-        ),
-        palette,
-    ));
-
-    if open == Some(Dropdown::ThreadsHarness) && enabled {
+    let menu = if open == Some(Dropdown::ThreadsHarness) && enabled {
         let last_focus = view.focus_for("threads-harness-opt-last", cx);
         let last_focused = last_focus.is_focused(window);
-        let mut opts = dropdown_box(palette).child(select_option(
+        let mut opts = dropdown_box().child(select_option(
             "threads-harness-opt-last",
             "Last picked",
             chosen_instance.is_none(),
             WidgetCtx::new(&last_focus, last_focused, palette),
-            view.action_cb(cx, |this, _, cx| {
-                this.open_dropdown = None;
+            view.action_cb(cx, |this, window, cx| {
+                this.close_dropdown(window, cx);
                 this.state.set_new_thread_instance(None, this.backend.as_ref());
                 cx.notify();
             }),
@@ -364,11 +594,11 @@ pub(crate) fn render_threads(
             let id_click = id.clone();
             opts = opts.child(select_option(
                 opt_id,
-                inst.config.name.clone(),
+                harness_choice(state, inst),
                 active,
                 WidgetCtx::new(&opt_focus, opt_focused, palette),
-                view.action_cb(cx, move |this, _, cx| {
-                    this.open_dropdown = None;
+                view.action_cb(cx, move |this, window, cx| {
+                    this.close_dropdown(window, cx);
                     if this
                         .state
                         .set_new_thread_instance(Some(id_click.clone()), this.backend.as_ref())
@@ -379,56 +609,54 @@ pub(crate) fn render_threads(
                 }),
             ));
         }
-        group = group.child(dropdown_wrap(opts));
-    }
-
-    let model_enabled = enabled && chosen_instance.is_some();
-    let model_focus = view.focus_for("threads-model-select", cx);
-    let model_focused = model_focus.is_focused(window);
-    group = group.child(hairline(palette)).child(settings_row(
-        "Model",
-        Some(if chosen_instance.is_none() {
-            "Pick a harness above to pin a starting Model."
-        } else {
-            "Which Model a new thread starts with."
-        }),
-        select_trigger(
-            "threads-model-select",
-            "Default Model for new threads",
-            model_label,
-            open == Some(Dropdown::ThreadsModel),
-            model_enabled,
-            WidgetCtx::new(&model_focus, model_focused, palette),
-            view.action_cb(cx, |this, _, cx| {
-                this.toggle_dropdown(Dropdown::ThreadsModel);
-                cx.notify();
-            }),
+        Some(opts)
+    } else {
+        None
+    };
+    let mut group = settings_group(palette).child(thread_row(
+        "Harness",
+        Some(harness_hint),
+        dropdown_wrap(
+            select_trigger(
+                Dropdown::ThreadsHarness.trigger(),
+                "Default harness for new threads",
+                harness_label,
+                open == Some(Dropdown::ThreadsHarness),
+                enabled,
+                WidgetCtx::new(&harness_focus, harness_focused, palette),
+                view.action_cb(cx, |this, _, cx| {
+                    this.toggle_dropdown(Dropdown::ThreadsHarness);
+                    cx.notify();
+                }),
+            ),
+            menu,
+            view,
+            window,
+            cx,
         ),
         palette,
+        window,
     ));
 
-    if open == Some(Dropdown::ThreadsModel) && model_enabled {
+    let model_enabled = enabled && chosen_instance.is_some() && (!automatic || chosen_model.is_some());
+    let model_focus = view.focus_for(Dropdown::ThreadsModel.trigger(), cx);
+    let model_focused = model_focus.is_focused(window);
+    let menu = if open == Some(Dropdown::ThreadsModel) && model_enabled {
         let last_focus = view.focus_for("threads-model-opt-last", cx);
         let last_focused = last_focus.is_focused(window);
-        let mut opts = dropdown_box(palette).child(select_option(
+        let mut opts = dropdown_box().child(select_option(
             "threads-model-opt-last",
-            "Last picked",
+            default_model,
             chosen_model.is_none(),
             WidgetCtx::new(&last_focus, last_focused, palette),
-            view.action_cb(cx, |this, _, cx| {
-                this.open_dropdown = None;
+            view.action_cb(cx, |this, window, cx| {
+                this.close_dropdown(window, cx);
                 this.state.set_new_thread_model(None, this.backend.as_ref());
                 cx.notify();
             }),
         ));
-        for m in &models {
-            let id = m.id.clone();
+        for (id, label) in models {
             let active = chosen_model.as_deref() == Some(id.as_str());
-            let label = if m.starred {
-                format!("★ {}", m.name)
-            } else {
-                m.name.clone()
-            };
             let opt_id = format!("threads-model-opt-{id}");
             let opt_focus = view.focus_for(&opt_id, cx);
             let opt_focused = opt_focus.is_focused(window);
@@ -438,8 +666,8 @@ pub(crate) fn render_threads(
                 label,
                 active,
                 WidgetCtx::new(&opt_focus, opt_focused, palette),
-                view.action_cb(cx, move |this, _, cx| {
-                    this.open_dropdown = None;
+                view.action_cb(cx, move |this, window, cx| {
+                    this.close_dropdown(window, cx);
                     if this
                         .state
                         .set_new_thread_model(Some(id_click.clone()), this.backend.as_ref())
@@ -451,46 +679,55 @@ pub(crate) fn render_threads(
                 }),
             ));
         }
-        group = group.child(dropdown_wrap(opts));
-    }
-
-    let effort_enabled = enabled && chosen_instance.is_some() && chosen_model.is_some() && !efforts.is_empty();
-    let effort_focus = view.focus_for("threads-effort-select", cx);
-    let effort_focused = effort_focus.is_focused(window);
-    group = group.child(hairline(palette)).child(settings_row(
-        "Effort",
-        Some(if chosen_model.is_none() {
-            "Pick a Model above to pin an effort level."
-        } else if efforts.is_empty() {
-            "This Model has one effort level."
+        Some(opts)
+    } else {
+        None
+    };
+    group = group.child(thread_row(
+        "Model",
+        Some(if chosen_instance.is_none() {
+            "Pick a harness above to pin a starting Model."
+        } else if automatic {
+            "This harness chooses its own Model."
         } else {
-            "How hard the Model thinks on new threads."
+            "Used for the first message."
         }),
-        select_trigger(
-            "threads-effort-select",
-            "Default effort for new threads",
-            effort_label,
-            open == Some(Dropdown::ThreadsEffort),
-            effort_enabled,
-            WidgetCtx::new(&effort_focus, effort_focused, palette),
-            view.action_cb(cx, |this, _, cx| {
-                this.toggle_dropdown(Dropdown::ThreadsEffort);
-                cx.notify();
-            }),
+        dropdown_wrap(
+            select_trigger(
+                Dropdown::ThreadsModel.trigger(),
+                "Default Model for new threads",
+                model_label,
+                open == Some(Dropdown::ThreadsModel),
+                model_enabled,
+                WidgetCtx::new(&model_focus, model_focused, palette),
+                view.action_cb(cx, |this, _, cx| {
+                    this.toggle_dropdown(Dropdown::ThreadsModel);
+                    cx.notify();
+                }),
+            ),
+            menu,
+            view,
+            window,
+            cx,
         ),
         palette,
+        window,
     ));
 
-    if open == Some(Dropdown::ThreadsEffort) && effort_enabled {
+    let effort_enabled =
+        enabled && !automatic && chosen_instance.is_some() && chosen_model.is_some() && !efforts.is_empty();
+    let effort_focus = view.focus_for(Dropdown::ThreadsEffort.trigger(), cx);
+    let effort_focused = effort_focus.is_focused(window);
+    let menu = if open == Some(Dropdown::ThreadsEffort) && effort_enabled {
         let def_focus = view.focus_for("threads-effort-opt-default", cx);
         let def_focused = def_focus.is_focused(window);
-        let mut opts = dropdown_box(palette).child(select_option(
+        let mut opts = dropdown_box().child(select_option(
             "threads-effort-opt-default",
             "Default",
             chosen_effort.is_none(),
             WidgetCtx::new(&def_focus, def_focused, palette),
-            view.action_cb(cx, |this, _, cx| {
-                this.open_dropdown = None;
+            view.action_cb(cx, |this, window, cx| {
+                this.close_dropdown(window, cx);
                 this.state.set_new_thread_effort(None, this.backend.as_ref());
                 cx.notify();
             }),
@@ -507,21 +744,53 @@ pub(crate) fn render_threads(
                 level.name.clone(),
                 active,
                 WidgetCtx::new(&opt_focus, opt_focused, palette),
-                view.action_cb(cx, move |this, _, cx| {
-                    this.open_dropdown = None;
+                view.action_cb(cx, move |this, window, cx| {
+                    this.close_dropdown(window, cx);
                     this.state
                         .set_new_thread_effort(Some(id_click.clone()), this.backend.as_ref());
                     cx.notify();
                 }),
             ));
         }
-        group = group.child(dropdown_wrap(opts));
-    }
+        Some(opts)
+    } else {
+        None
+    };
+    group = group.child(thread_row(
+        "Effort",
+        Some(if !automatic && chosen_model.is_none() {
+            "Pick a Model above to pin an effort level."
+        } else if automatic || efforts.is_empty() {
+            "No effort choices available."
+        } else {
+            "How hard the Model thinks."
+        }),
+        dropdown_wrap(
+            select_trigger(
+                Dropdown::ThreadsEffort.trigger(),
+                "Default effort for new threads",
+                effort_label,
+                open == Some(Dropdown::ThreadsEffort),
+                effort_enabled,
+                WidgetCtx::new(&effort_focus, effort_focused, palette),
+                view.action_cb(cx, |this, _, cx| {
+                    this.toggle_dropdown(Dropdown::ThreadsEffort);
+                    cx.notify();
+                }),
+            ),
+            menu,
+            view,
+            window,
+            cx,
+        ),
+        palette,
+        window,
+    ));
 
     let mut options = Vec::new();
     let description = if configured_access {
         options.push(("", "Use harness settings"));
-        if let Some(offer) = chosen_instance.as_ref().and_then(|id| state.offers.get(id)) {
+        if let Some(offer) = chosen_instance.as_ref().and_then(|id| state.model_offer(id)) {
             options.extend(offer.modes.iter().map(|mode| (mode.id.as_str(), mode.name.as_str())));
         }
         if effective_mode.is_empty() {
@@ -531,7 +800,11 @@ pub(crate) fn render_threads(
         }
     } else {
         options.extend(STARTING_MODES.iter().copied().filter(|(id, _)| permits_mode(id)));
-        "How much the Agent asks before it acts.".to_string()
+        if kind.is_none() && enabled_instances.iter().any(|i| i.config.kind.configured_access()) {
+            "Applies where supported. Codex follows its own settings, which can include Full access.".into()
+        } else {
+            "How much the Agent asks before it acts.".to_string()
+        }
     };
     let mode_label = options
         .iter()
@@ -539,28 +812,10 @@ pub(crate) fn render_threads(
         .map_or("Choose mode", |(_, label)| *label)
         .to_owned();
 
-    let mode_focus = view.focus_for("threads-mode-select", cx);
+    let mode_focus = view.focus_for(Dropdown::ThreadsMode.trigger(), cx);
     let mode_focused = mode_focus.is_focused(window);
-    group = group.child(hairline(palette)).child(settings_row(
-        "Mode",
-        Some(&description),
-        select_trigger(
-            "threads-mode-select",
-            "Default mode for new threads",
-            mode_label,
-            open == Some(Dropdown::ThreadsMode),
-            enabled,
-            WidgetCtx::new(&mode_focus, mode_focused, palette),
-            view.action_cb(cx, |this, _, cx| {
-                this.toggle_dropdown(Dropdown::ThreadsMode);
-                cx.notify();
-            }),
-        ),
-        palette,
-    ));
-
-    if open == Some(Dropdown::ThreadsMode) && enabled {
-        let mut opts = dropdown_box(palette);
+    let menu = if open == Some(Dropdown::ThreadsMode) && enabled {
+        let mut opts = dropdown_box();
         for (mode_id, label) in options {
             let id_owned = (!mode_id.is_empty()).then(|| mode_id.to_string());
             let opt_id = format!("threads-mode-opt-{mode_id}");
@@ -571,52 +826,62 @@ pub(crate) fn render_threads(
                 label.to_owned(),
                 effective_mode == mode_id,
                 WidgetCtx::new(&opt_focus, opt_focused, palette),
-                view.action_cb(cx, move |this, _, cx| {
-                    this.open_dropdown = None;
+                view.action_cb(cx, move |this, window, cx| {
+                    this.close_dropdown(window, cx);
                     this.state.set_new_thread_mode(id_owned.clone(), this.backend.as_ref());
                     cx.notify();
                 }),
             ));
         }
-        group = group.child(dropdown_wrap(opts));
-    }
+        Some(opts)
+    } else {
+        None
+    };
+    group = group.child(thread_row(
+        "Mode",
+        Some(&description),
+        dropdown_wrap(
+            select_trigger(
+                Dropdown::ThreadsMode.trigger(),
+                "Default mode for new threads",
+                mode_label,
+                open == Some(Dropdown::ThreadsMode),
+                enabled,
+                WidgetCtx::new(&mode_focus, mode_focused, palette),
+                view.action_cb(cx, |this, _, cx| {
+                    this.toggle_dropdown(Dropdown::ThreadsMode);
+                    cx.notify();
+                }),
+            ),
+            menu,
+            view,
+            window,
+            cx,
+        ),
+        palette,
+        window,
+    ));
 
     let titles = state.effective_titles();
     let title_instance = titles.instance.as_deref().and_then(|id| state.instance(id));
     let title_instance_id = titles.instance.clone();
     let title_model = titles.model.clone();
 
-    let title_harness_label = title_instance.map_or_else(|| TITLES_OWN_HARNESS.into(), |i| i.config.name.clone());
+    let title_harness_label = title_instance.map_or_else(|| TITLES_OWN_HARNESS.into(), |i| harness_choice(state, i));
 
-    let title_default_model_label = if title_instance.is_some_and(|i| i.config.kind.has_small_title_model()) {
+    let automatic_title = title_instance_id
+        .as_deref()
+        .is_some_and(|id| state.chooses_own_model(id));
+    let title_default_model_label = if automatic_title {
+        "Harness default"
+    } else if title_instance.is_some_and(|i| i.config.kind.has_small_title_model()) {
         "Its small Model"
     } else {
         "Its default Model"
     };
 
-    let title_models: Vec<_> = title_instance_id.as_deref().map_or_default(|id| {
-        state
-            .resolved_models_for(id)
-            .into_iter()
-            .filter(|m| !m.hidden)
-            .collect()
-    });
-
-    let title_model_label = title_model.as_deref().map_or_else(
-        || title_default_model_label.into(),
-        |id| {
-            title_models.iter().find(|m| m.id == id).map_or_else(
-                || id.to_string(),
-                |m| {
-                    if m.starred {
-                        format!("★ {}", m.name)
-                    } else {
-                        m.name.clone()
-                    }
-                },
-            )
-        },
-    );
+    let title_models = model_choices(state, title_instance_id.as_deref());
+    let title_model_label = model_choice(&title_models, title_model.as_deref(), title_default_model_label);
 
     let title_fallback_note = title_instance
         .filter(|i| !i.config.enabled || matches!(i.state, InstanceState::NotInstalled | InstanceState::Off))
@@ -627,36 +892,18 @@ pub(crate) fn render_threads(
             )
         });
 
-    let title_harness_focus = view.focus_for("titles-harness-select", cx);
+    let title_harness_focus = view.focus_for(Dropdown::TitlesHarness.trigger(), cx);
     let title_harness_focused = title_harness_focus.is_focused(window);
-    let mut titles_group = settings_group(palette).child(settings_row(
-        "Harness",
-        Some("Which harness writes thread titles."),
-        select_trigger(
-            "titles-harness-select",
-            "Harness that writes thread titles",
-            title_harness_label,
-            open == Some(Dropdown::TitlesHarness),
-            enabled,
-            WidgetCtx::new(&title_harness_focus, title_harness_focused, palette),
-            view.action_cb(cx, |this, _, cx| {
-                this.toggle_dropdown(Dropdown::TitlesHarness);
-                cx.notify();
-            }),
-        ),
-        palette,
-    ));
-
-    if open == Some(Dropdown::TitlesHarness) && enabled {
+    let menu = if open == Some(Dropdown::TitlesHarness) && enabled {
         let own_focus = view.focus_for("titles-harness-opt-own", cx);
         let own_focused = own_focus.is_focused(window);
-        let mut opts = dropdown_box(palette).child(select_option(
+        let mut opts = dropdown_box().child(select_option(
             "titles-harness-opt-own",
             TITLES_OWN_HARNESS,
             title_instance_id.is_none(),
             WidgetCtx::new(&own_focus, own_focused, palette),
-            view.action_cb(cx, |this, _, cx| {
-                this.open_dropdown = None;
+            view.action_cb(cx, |this, window, cx| {
+                this.close_dropdown(window, cx);
                 this.state.set_titles_instance(None, this.backend.as_ref());
                 cx.notify();
             }),
@@ -676,11 +923,11 @@ pub(crate) fn render_threads(
             let id_click = id.clone();
             opts = opts.child(select_option(
                 opt_id,
-                inst.config.name.clone(),
+                harness_choice(state, inst),
                 active,
                 WidgetCtx::new(&opt_focus, opt_focused, palette),
-                view.action_cb(cx, move |this, _, cx| {
-                    this.open_dropdown = None;
+                view.action_cb(cx, move |this, window, cx| {
+                    this.close_dropdown(window, cx);
                     if this
                         .state
                         .set_titles_instance(Some(id_click.clone()), this.backend.as_ref())
@@ -691,56 +938,54 @@ pub(crate) fn render_threads(
                 }),
             ));
         }
-        titles_group = titles_group.child(dropdown_wrap(opts));
-    }
-
-    let title_model_enabled = enabled && title_instance_id.is_some();
-    let title_model_focus = view.focus_for("titles-model-select", cx);
-    let title_model_focused = title_model_focus.is_focused(window);
-    titles_group = titles_group.child(hairline(palette)).child(settings_row(
-        "Model",
-        Some(if title_instance_id.is_none() {
-            "Pick a harness above to choose the Model that writes titles."
-        } else {
-            "Which Model writes thread titles."
-        }),
-        select_trigger(
-            "titles-model-select",
-            "Model that writes thread titles",
-            title_model_label,
-            open == Some(Dropdown::TitlesModel),
-            title_model_enabled,
-            WidgetCtx::new(&title_model_focus, title_model_focused, palette),
-            view.action_cb(cx, |this, _, cx| {
-                this.toggle_dropdown(Dropdown::TitlesModel);
-                cx.notify();
-            }),
+        Some(opts)
+    } else {
+        None
+    };
+    let mut titles_group = settings_group(palette).child(thread_row(
+        "Harness",
+        Some("Chooses who writes the title."),
+        dropdown_wrap(
+            select_trigger(
+                Dropdown::TitlesHarness.trigger(),
+                "Harness that writes thread titles",
+                title_harness_label,
+                open == Some(Dropdown::TitlesHarness),
+                enabled,
+                WidgetCtx::new(&title_harness_focus, title_harness_focused, palette),
+                view.action_cb(cx, |this, _, cx| {
+                    this.toggle_dropdown(Dropdown::TitlesHarness);
+                    cx.notify();
+                }),
+            ),
+            menu,
+            view,
+            window,
+            cx,
         ),
         palette,
+        window,
     ));
 
-    if open == Some(Dropdown::TitlesModel) && title_model_enabled {
+    let title_model_enabled = enabled && title_instance_id.is_some() && (!automatic_title || title_model.is_some());
+    let title_model_focus = view.focus_for(Dropdown::TitlesModel.trigger(), cx);
+    let title_model_focused = title_model_focus.is_focused(window);
+    let menu = if open == Some(Dropdown::TitlesModel) && title_model_enabled {
         let default_focus = view.focus_for("titles-model-opt-default", cx);
         let default_focused = default_focus.is_focused(window);
-        let mut opts = dropdown_box(palette).child(select_option(
+        let mut opts = dropdown_box().child(select_option(
             "titles-model-opt-default",
             title_default_model_label,
             title_model.is_none(),
             WidgetCtx::new(&default_focus, default_focused, palette),
-            view.action_cb(cx, |this, _, cx| {
-                this.open_dropdown = None;
+            view.action_cb(cx, |this, window, cx| {
+                this.close_dropdown(window, cx);
                 this.state.set_titles_model(None, this.backend.as_ref());
                 cx.notify();
             }),
         ));
-        for m in &title_models {
-            let id = m.id.clone();
+        for (id, label) in title_models {
             let active = title_model.as_deref() == Some(id.as_str());
-            let label = if m.starred {
-                format!("★ {}", m.name)
-            } else {
-                m.name.clone()
-            };
             let opt_id = format!("titles-model-opt-{id}");
             let opt_focus = view.focus_for(&opt_id, cx);
             let opt_focused = opt_focus.is_focused(window);
@@ -750,52 +995,68 @@ pub(crate) fn render_threads(
                 label,
                 active,
                 WidgetCtx::new(&opt_focus, opt_focused, palette),
-                view.action_cb(cx, move |this, _, cx| {
-                    this.open_dropdown = None;
+                view.action_cb(cx, move |this, window, cx| {
+                    this.close_dropdown(window, cx);
                     this.state
                         .set_titles_model(Some(id_click.clone()), this.backend.as_ref());
                     cx.notify();
                 }),
             ));
         }
-        titles_group = titles_group.child(dropdown_wrap(opts));
-    }
+        Some(opts)
+    } else {
+        None
+    };
+    titles_group = titles_group.child(thread_row(
+        "Model",
+        Some(if title_instance_id.is_none() {
+            "Choose a specific harness to override its default Model."
+        } else if automatic_title {
+            "This harness chooses its own Model."
+        } else {
+            "Used to write the title."
+        }),
+        dropdown_wrap(
+            select_trigger(
+                Dropdown::TitlesModel.trigger(),
+                "Model that writes thread titles",
+                title_model_label,
+                open == Some(Dropdown::TitlesModel),
+                title_model_enabled,
+                WidgetCtx::new(&title_model_focus, title_model_focused, palette),
+                view.action_cb(cx, |this, _, cx| {
+                    this.toggle_dropdown(Dropdown::TitlesModel);
+                    cx.notify();
+                }),
+            ),
+            menu,
+            view,
+            window,
+            cx,
+        ),
+        palette,
+        window,
+    ));
 
-    div()
-        .w_full()
-        .max_w(px(680.0))
-        .flex()
-        .flex_col()
-        .gap(px(16.0))
-        .when(!state.connected, |d| {
-            d.child(disconnected_notice(
-                state
-                    .connection_error
-                    .as_deref()
-                    .unwrap_or("Lever is not running. Changes are disabled until Lever starts."),
-                palette,
-            ))
-        })
+    page(state, palette)
+        .when(compact(window), |d| d.gap(px(10.)))
+        .child(page_title("Threads", palette))
         .child(
             div()
                 .flex()
                 .flex_col()
                 .gap(px(8.0))
-                .child(
-                    div()
-                        .text_size(px(TEXT_SECTION))
-                        .font_weight(FontWeight::SEMIBOLD)
-                        .text_color(rgb(palette.text))
-                        .child("New threads"),
-                )
+                .child(section_title("New threads", palette))
                 .child(group)
-                .child(
-                    div()
-                        .px(px(4.0))
-                        .text_size(px(TEXT_SUPPORTING))
-                        .text_color(rgb(palette.muted))
-                        .child(last_pick_note),
-                ),
+                .when_some(last_pick_note(state), |d, note| {
+                    d.child(
+                        div()
+                            .px(px(4.))
+                            .text_size(px(TEXT_SUPPORTING))
+                            .text_color(rgb(palette.muted))
+                            .child(note),
+                    )
+                }),
         )
         .child(delegation_group(view, state, palette, window, cx))
         .child(
@@ -808,13 +1069,7 @@ pub(crate) fn render_threads(
                         .flex()
                         .flex_col()
                         .gap(px(2.0))
-                        .child(
-                            div()
-                                .text_size(px(TEXT_SECTION))
-                                .font_weight(FontWeight::SEMIBOLD)
-                                .text_color(rgb(palette.text))
-                                .child("Titles"),
-                        )
+                        .child(section_title("Titles", palette))
                         .child(
                             div()
                                 .text_size(px(TEXT_SUPPORTING))
@@ -833,4 +1088,21 @@ pub(crate) fn render_threads(
                     )
                 }),
         )
+}
+
+#[cfg(all(test, feature = "gallery"))]
+#[test]
+fn last_picked_only_names_a_model_for_the_same_harness() {
+    let mut state = crate::gallery::state_for_scene("threads").unwrap();
+    assert!(last_pick_note(&state).is_none());
+    let mut saved = state.snapshot().clone();
+    saved.new_thread.model = None;
+    state.apply_snapshot(saved.clone());
+    assert!(last_pick_note(&state).unwrap().contains("openai/gpt-5"));
+    saved.new_thread.instance = Some("opencode-work".into());
+    state.apply_snapshot(saved.clone());
+    assert!(!last_pick_note(&state).unwrap().contains("openai/gpt-5"));
+    saved.new_thread.instance = None;
+    state.apply_snapshot(saved);
+    assert!(last_pick_note(&state).unwrap().contains("openai/gpt-5"));
 }

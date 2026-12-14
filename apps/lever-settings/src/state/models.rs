@@ -1,6 +1,30 @@
 // SPDX-License-Identifier: MIT
 use super::*;
 
+#[derive(Clone, Debug, Default)]
+pub(crate) struct InstanceOffers {
+    generation: u64,
+    pub(super) watched: bool,
+    pub(crate) models: Option<Offer>,
+    pub(crate) efforts: BTreeMap<String, Vec<EffortInfo>>,
+    pub(crate) refreshing: bool,
+}
+
+impl InstanceOffers {
+    pub(super) fn new(generation: u64) -> Self {
+        Self {
+            generation,
+            ..Self::default()
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct ModelQuery {
+    pub(crate) instance: String,
+    generation: u64,
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct ResolvedModel {
     pub(crate) id: String,
@@ -10,37 +34,61 @@ pub(crate) struct ResolvedModel {
     pub(crate) hidden: bool,
 }
 
+pub(crate) struct EmptyModelsHint {
+    pub(crate) text: &'static str,
+    pub(crate) open_setup: bool,
+}
+
 impl LeverSettingsState {
-    pub(crate) fn empty_models_hint(&self, inst: &HarnessInstanceStatus) -> &'static str {
+    pub(crate) fn chooses_own_model(&self, id: &str) -> bool {
+        self.model_offer(id).is_some_and(|offer| !offer.supported)
+    }
+
+    pub(crate) fn empty_models_hint(&self, inst: &HarnessInstanceStatus) -> EmptyModelsHint {
+        let hint = |text| EmptyModelsHint {
+            text,
+            open_setup: false,
+        };
+        let setup = |text| EmptyModelsHint { text, open_setup: true };
         let kind = inst.config.kind;
-        if !self.connected
-            || !inst.config.enabled
-            || !inst.installed
-            || !matches!(
-                inst.state,
-                InstanceState::Ready | InstanceState::NotSignedIn | InstanceState::SignedIn
-            )
-        {
-            "No Models listed yet."
+        if !self.connected {
+            hint("Models are unavailable until Lever reconnects.")
+        } else if inst.state == InstanceState::Locked {
+            hint("Unlock the desktop keyring, then choose Refresh.")
+        } else if can_install(inst) {
+            setup("Choose Install or enter the program path in Setup, then check again.")
+        } else if !inst.installed || inst.state == InstanceState::NotInstalled {
+            setup("Check the program path in Setup, then choose Check harnesses.")
+        } else if !inst.config.enabled || inst.state == InstanceState::Off {
+            hint("Switch on this harness to check its Models.")
+        } else if inst.state == InstanceState::UnsupportedVersion {
+            hint("Update this harness, then choose Check harnesses.")
+        } else if self.chooses_own_model(&inst.config.id) {
+            hint("This harness chooses its own Model.")
         } else if kind.supports_free_hosted_models() && !inst.config.free_hosted_models {
             if inst.state == InstanceState::SignedIn {
-                "No Models listed yet. Switch free hosted Models on or add a Model."
+                setup("Add a Model or enable free hosted Models in Setup.")
             } else {
-                "No Models listed yet. Sign in, switch free hosted Models on, or add a Model."
+                setup("Sign in, enable free hosted Models in Setup, or add a Model.")
             }
         } else if kind.offers_signin() && inst.state != InstanceState::SignedIn {
-            "No Models listed yet. Sign in if needed, then choose Refresh."
+            hint("Sign in if needed, then choose Refresh.")
         } else {
-            "No Models listed yet. Choose Refresh or add a Model."
+            hint("Choose Refresh or add a Model.")
         }
     }
 
+    pub(crate) fn model_offer(&self, id: &str) -> Option<&Offer> {
+        self.offers.get(id)?.models.as_ref()
+    }
+
     pub(crate) fn apply_offer(&mut self, mut offer: Offer) {
-        if let Some(id) = offer.instance.clone() {
+        if let Some(id) = offer.instance.as_deref()
+            && self.offers.get(id).is_some_and(|offers| offers.watched)
+            && let Some(inst) = self.instance(id)
+        {
             // Event::Models omits hidden models; keep previously known ones so they stay unhideable.
-            if let Some(inst) = self.instance(&id)
-                && let Some(prev) = self.offers.get(&id)
-            {
+            if let Some(prev) = self.model_offer(id) {
                 let hidden = &inst.config.models.hidden;
                 for m in &prev.models {
                     if hidden.iter().any(|h| h == &m.id) && !offer.models.iter().any(|cur| cur.id == m.id) {
@@ -48,7 +96,9 @@ impl LeverSettingsState {
                     }
                 }
             }
-            self.offers.insert(id, offer);
+            if let Some(offers) = self.offers.get_mut(id) {
+                offers.models = Some(offer);
+            }
         }
     }
 
@@ -60,7 +110,7 @@ impl LeverSettingsState {
         };
         let cfg = &inst.config.models;
         let mut rows: Vec<ResolvedModel> = Vec::new();
-        if let Some(offer) = self.offers.get(id) {
+        if let Some(offer) = self.model_offer(id).filter(|offer| offer.supported) {
             for m in &offer.models {
                 if m.added && !cfg.added.iter().any(|a| a.id == m.id) {
                     continue;
@@ -91,87 +141,78 @@ impl LeverSettingsState {
         rows
     }
 
-    pub(crate) fn selected_models_fetch_target(&self) -> Option<String> {
-        if !self.connected {
-            return None;
-        }
-        let inst = self.selected_instance()?;
-        if !inst.config.enabled
-            || matches!(
-                inst.state,
-                InstanceState::NotInstalled | InstanceState::Off | InstanceState::Locked
-            )
-        {
-            return None;
-        }
-        Some(inst.config.id.clone())
+    pub(crate) fn model_query(&self, id: &str) -> Option<ModelQuery> {
+        let generation = self.offers.get(id)?.generation;
+        Some(ModelQuery {
+            instance: id.to_owned(),
+            generation,
+        })
     }
 
-    pub(crate) fn threads_fetch_target(&self) -> Option<(String, Option<String>)> {
-        if !self.connected {
-            return None;
+    fn current_offers(&mut self, query: &ModelQuery) -> Option<&mut InstanceOffers> {
+        self.offers
+            .get_mut(&query.instance)
+            .filter(|offers| offers.generation == query.generation)
+    }
+
+    pub(crate) fn begin_model_refresh(&mut self, id: &str, manual: bool) -> Option<ModelQuery> {
+        let query = self.model_query(id)?;
+        if manual {
+            let offers = self.offers.get_mut(id)?;
+            if offers.refreshing {
+                return None;
+            }
+            offers.refreshing = true;
         }
-        let id = self.snapshot().new_thread.instance.clone().or_else(|| {
+        self.refusal_error = None;
+        Some(query)
+    }
+
+    pub(crate) fn selected_models_fetch_target(&self) -> Option<ModelQuery> {
+        self.model_query(&self.selected_instance()?.config.id)
+    }
+
+    pub(crate) fn threads_fetch_target(&self) -> Option<(ModelQuery, Option<String>)> {
+        let id = self.snapshot().new_thread.instance.as_deref().or_else(|| {
             self.snapshot()
                 .instances
                 .iter()
                 .find(|i| i.config.enabled)
-                .map(|i| i.config.id.clone())
+                .map(|i| i.config.id.as_str())
         })?;
-        Some((id, self.snapshot().new_thread.model.clone()))
+        Some((self.model_query(id)?, self.snapshot().new_thread.model.clone()))
     }
 
     /// The instance whose Models the Titles group lists, when it can offer any.
-    pub(crate) fn titles_fetch_target(&self) -> Option<String> {
-        if !self.connected {
-            return None;
-        }
-        let id = self.effective_titles().instance?;
-        let inst = self.instance(&id)?;
-        if !inst.config.enabled
-            || matches!(
-                inst.state,
-                InstanceState::NotInstalled | InstanceState::Off | InstanceState::Locked
-            )
-        {
-            return None;
-        }
-        Some(id)
+    pub(crate) fn titles_fetch_target(&self) -> Option<ModelQuery> {
+        self.model_query(&self.effective_titles().instance?)
     }
 
     #[cfg(any(test, feature = "gallery"))]
     pub(crate) fn preload_selected_models(&mut self, backend: &dyn LeverBackend) {
-        let Some(id) = self.selected_models_fetch_target() else {
+        let Some(query) = self.selected_models_fetch_target() else {
             return;
         };
-        if let Ok(offer) = backend.models(&id, false, true) {
-            self.offers.insert(id, offer);
-        }
+        self.apply_models_result(&query, backend.models(&query.instance, false, true), false);
     }
 
     #[cfg(any(test, feature = "gallery"))]
     pub(crate) fn preload_threads_data(&mut self, backend: &dyn LeverBackend) {
-        let Some((id, model)) = self.threads_fetch_target() else {
+        let Some((query, model)) = self.threads_fetch_target() else {
             return;
         };
-        if let Ok(offer) = backend.models(&id, false, true) {
-            self.offers.insert(id.clone(), offer);
-        }
-        if let Some(model) = model
-            && let Ok(efforts) = backend.efforts(&id, &model)
-        {
-            self.efforts.insert((id, model), efforts);
+        self.apply_models_result(&query, backend.models(&query.instance, false, true), false);
+        if let Some(model) = model {
+            self.apply_efforts_result(&query, &model, backend.efforts(&query.instance, &model));
         }
     }
 
     #[cfg(any(test, feature = "gallery"))]
     pub(crate) fn preload_title_models(&mut self, backend: &dyn LeverBackend) {
-        let Some(id) = self.titles_fetch_target() else {
+        let Some(query) = self.titles_fetch_target() else {
             return;
         };
-        if let Ok(offer) = backend.models(&id, false, true) {
-            self.offers.insert(id, offer);
-        }
+        self.apply_models_result(&query, backend.models(&query.instance, false, true), false);
     }
 
     pub(crate) fn toggle_free_hosted_models(&mut self, id: &str, enabled: bool, backend: &dyn LeverBackend) -> bool {
@@ -181,9 +222,9 @@ impl LeverSettingsState {
         self.refusal_error = None;
         match backend.set_free_models(id, enabled) {
             Ok(()) => {
-                self.snapshot_seq = self.snapshot_seq.wrapping_add(1);
-                if let Some(inst) = self.instance_mut(id) {
+                if let Some(mut inst) = self.instance(id).cloned() {
                     inst.config.free_hosted_models = enabled;
+                    self.upsert_status(inst, false);
                 }
                 self.notice = Some(if enabled {
                     "OpenCode free hosted Models switched on.".into()
@@ -251,7 +292,15 @@ impl LeverSettingsState {
         let item = order.remove(pos);
         order.insert(next_pos, item);
         self.mutate_models(instance_id, backend, |models| {
-            models.order = order;
+            let mut reordered = order.iter();
+            for saved in &mut models.order {
+                if order.contains(saved)
+                    && let Some(next) = reordered.next()
+                {
+                    saved.clone_from(next);
+                }
+            }
+            models.order.extend(reordered.cloned());
         })
     }
 
@@ -331,22 +380,30 @@ impl LeverSettingsState {
         if !self.require_connected() {
             return false;
         }
-        self.refusal_error = None;
+        let Some(query) = self.begin_model_refresh(instance_id, true) else {
+            return false;
+        };
         let res = backend.models(instance_id, true, true);
-        self.apply_models_result(instance_id, res, true)
+        self.apply_models_result(&query, res, true)
     }
 
     pub(crate) fn apply_models_result(
         &mut self,
-        instance_id: &str,
+        query: &ModelQuery,
         res: Result<Offer, BackendError>,
         notify_on_ok: bool,
     ) -> bool {
+        let Some(offers) = self.current_offers(query) else {
+            return false;
+        };
+        if notify_on_ok {
+            offers.refreshing = false;
+        }
         match res {
             Ok(offer) => {
-                self.offers.insert(instance_id.to_string(), offer);
-                if notify_on_ok {
-                    self.notice = Some("Refreshed Models.".into());
+                offers.models = Some(offer);
+                if notify_on_ok && let Some(instance) = self.instance(&query.instance) {
+                    self.notice = Some(format!("Refreshed Models for {}.", instance.config.name));
                 }
                 true
             }
@@ -368,13 +425,14 @@ impl LeverSettingsState {
 
     pub(crate) fn apply_efforts_result(
         &mut self,
-        instance_id: &str,
+        query: &ModelQuery,
         model: &str,
         res: Result<Vec<EffortInfo>, BackendError>,
     ) {
-        if let Ok(levels) = res {
-            self.efforts
-                .insert((instance_id.to_string(), model.to_string()), levels);
+        if let Ok(levels) = res
+            && let Some(offers) = self.current_offers(query)
+        {
+            offers.efforts.insert(model.to_string(), levels);
         }
     }
 }

@@ -654,7 +654,7 @@ fn install_failing(backend: &FakeBackend, message: &str) {
 }
 
 fn run_install(state: &mut LeverSettingsState, backend: &FakeBackend) -> bool {
-    let run = state.install.as_ref().expect("an install is running");
+    let run = state.install.running().expect("an install is running");
     let mut chunks = Vec::new();
     let res = backend.install_vendor_app(&run.recipe, run.revision, &mut |chunk| chunks.push(chunk.to_string()));
     for chunk in chunks {
@@ -699,7 +699,7 @@ fn install_shows_where_the_download_comes_from_and_a_refused_confirm_installs_no
 
     state.cancel_confirm();
     assert_eq!(state.confirm, None);
-    assert_eq!(state.install, None);
+    assert!(state.install.running().is_none());
 
     let recipe = state.request_install("claude-code").unwrap();
     state.apply_install_details("claude-code", backend.vendor_app(&recipe));
@@ -727,20 +727,27 @@ fn a_failed_download_says_what_went_wrong_and_switches_nothing_on() {
     let recipe = state.request_install("claude-code").unwrap();
     state.apply_install_details("claude-code", backend.vendor_app(&recipe));
     assert!(state.execute_confirm(&backend));
-    let running = state.install.clone().expect("the install shows as going on");
+    let running = state.install.running().cloned().expect("the install shows as going on");
     assert_eq!(running.expected.id, "claude-code");
     assert!(state.request_install("claude-code").is_none(), "one install at a time");
+    state.install.dismiss_failure();
+    state.apply_install_details("claude-code", backend.vendor_app(&recipe));
+    assert_eq!(state.install.running(), Some(&running));
 
     assert!(
         run_install(&mut state, &backend),
         "Lever looks again: a rolled-back install may have taken the program away"
     );
-    assert_eq!(state.install, None);
+    assert!(state.install.running().is_none());
     let seq = state.begin_look(true).unwrap();
     state.apply_check_result(seq, backend.check_instances(None), true);
-    let error = state.refusal_error.clone().expect("the window says what went wrong");
-    assert!(error.contains("Claude Code was not installed"), "{error}");
-    assert!(error.contains("HTTP status 503"), "{error}");
+    assert!(!state.apply_install_result(Ok(()), &backend));
+    let error = state
+        .selected_install_failure()
+        .expect("the window says what went wrong");
+    assert_eq!(error.name, "Claude Code");
+    assert_eq!(error.instance, "claude-code");
+    assert!(error.detail.contains("HTTP status 503"), "{error:?}");
 
     let inner = backend.inner.lock().unwrap();
     assert_eq!(inner.installs, vec!["claude-code"]);
@@ -749,6 +756,165 @@ fn a_failed_download_says_what_went_wrong_and_switches_nothing_on() {
     let cc = state.instance("claude-code").unwrap();
     assert!(!cc.config.enabled);
     assert!(can_install(cc), "Install is offered again");
+}
+
+#[test]
+fn an_install_failure_expires_when_a_new_check_finds_the_program() {
+    let backend = FakeBackend::with_defaults();
+    let mut state = LeverSettingsState::new(PageId::Harnesses);
+    state.load_initial(&backend);
+    start_install(&mut state, &backend);
+    install_failing(&backend, "Download failed.");
+    assert!(run_install(&mut state, &backend));
+    assert!(state.selected_install_failure().is_some());
+    let mut snapshot = state.snapshot().clone();
+    let instance = snapshot
+        .instances
+        .iter_mut()
+        .find(|i| i.config.id == "claude-code")
+        .unwrap();
+    instance.installed = true;
+    look(instance);
+    state.apply_snapshot(snapshot);
+    assert!(state.install.failure().is_none());
+}
+
+#[test]
+fn removing_an_instance_retires_its_install_error_even_if_the_download_finishes_late() {
+    for late in [false, true] {
+        let backend = FakeBackend::with_defaults();
+        let mut instance = missing_builtin(HarnessKind::ClaudeCode, "work");
+        instance.builtin = false;
+        backend.inner.lock().unwrap().snapshot.instances.push(instance);
+        let mut state = LeverSettingsState::new(PageId::Harnesses);
+        state.load_initial(&backend);
+        assert!(state.select_instance_local("work"));
+        let recipe = state.request_install("work").unwrap();
+        state.apply_install_details("work", backend.vendor_app(&recipe));
+        assert!(state.execute_confirm(&backend));
+        install_failing(&backend, "Download failed.");
+        if !late {
+            assert!(run_install(&mut state, &backend));
+            assert!(state.selected_install_failure().is_some());
+        }
+        state.request_remove_selected();
+        assert!(state.execute_confirm(&backend));
+        if late {
+            assert!(run_install(&mut state, &backend));
+        }
+        assert!(state.install.failure().is_none(), "late result: {late}");
+    }
+}
+
+#[test]
+fn a_replacement_harness_does_not_inherit_unsaved_fields_or_a_removal_decision() {
+    let backend = FakeBackend::with_defaults();
+    let mut work = missing_builtin(HarnessKind::ClaudeCode, "work");
+    work.builtin = false;
+    backend.inner.lock().unwrap().snapshot.instances.push(work);
+    let mut state = LeverSettingsState::new(PageId::Harnesses);
+    state.load_initial(&backend);
+    assert!(state.select_instance_local("work"));
+    state.draft.as_mut().unwrap().program = "claude-custom".into();
+    state.request_remove_selected();
+    assert!(matches!(state.confirm, Some(PendingConfirm::RemoveInstance { .. })));
+    let mut replacement = state.snapshot().clone();
+    let slot = replacement
+        .instances
+        .iter_mut()
+        .find(|i| i.config.id == "work")
+        .unwrap();
+    *slot = missing_builtin(HarnessKind::Codex, "work");
+    slot.builtin = false;
+    let program = slot.config.program.clone();
+    let diff = state.apply_snapshot(replacement);
+    assert!(state.confirm.is_none());
+    assert!(!state.execute_confirm(&backend));
+    assert_eq!(state.selected_id.as_deref(), Some("work"));
+    assert!(diff.draft_changed && !state.draft_is_dirty());
+    assert_eq!(state.draft.as_ref().unwrap().program, program);
+    assert!(
+        state
+            .notice
+            .as_deref()
+            .unwrap()
+            .contains("Unsaved fields were discarded")
+    );
+    assert_eq!(backend.inner.lock().unwrap().writes, 0);
+}
+
+#[test]
+fn discarding_a_draft_is_no_longer_a_choice_after_its_harness_is_replaced() {
+    let backend = FakeBackend::with_defaults();
+    let mut state = LeverSettingsState::new(PageId::Harnesses);
+    state.load_initial(&backend);
+    state.draft.as_mut().unwrap().name = "Unsaved".into();
+    let mut closing = state.clone();
+    let mut switching = state.clone();
+    assert!(!closing.request_close());
+    assert!(!switching.select_instance_local("claude-code"));
+    assert!(!state.request_start_add_wizard());
+    for mut pending in [closing, switching, state] {
+        let mut snapshot = backend.instances().unwrap();
+        pending.apply_snapshot(snapshot.clone());
+        assert!(pending.confirm.is_some());
+        let mut removed = pending.clone();
+        let mut without = snapshot.clone();
+        without.instances.remove(0);
+        removed.apply_snapshot(without);
+        assert!(removed.confirm.is_none());
+        assert!(removed.harness_notice().unwrap().contains("removed"));
+        snapshot.instances[0] = missing_builtin(HarnessKind::Codex, "opencode");
+        pending.apply_snapshot(snapshot);
+        assert!(pending.confirm.is_none());
+        assert!(pending.harness_notice().is_some());
+        assert!(!pending.execute_confirm(&backend));
+        assert!(pending.add_wizard.is_none());
+        assert_eq!(pending.selected_id.as_deref(), Some("opencode"));
+    }
+}
+
+#[test]
+fn a_reset_decision_survives_a_status_update_but_not_a_change_of_settings() {
+    let backend = FakeBackend::with_defaults();
+    let mut state = LeverSettingsState::new(PageId::Harnesses);
+    state.load_initial(&backend);
+    state.request_reset_selected();
+    let mut snapshot = state.snapshot().clone();
+    snapshot.instances[0].version = Some("2.3.4".into());
+    state.apply_snapshot(snapshot.clone());
+    assert!(matches!(state.confirm, Some(PendingConfirm::ResetInstance { .. })));
+    snapshot.instances[0].config.program = "other-opencode".into();
+    state.apply_snapshot(snapshot);
+    assert!(!state.execute_confirm(&backend));
+    assert_eq!(backend.inner.lock().unwrap().writes, 0);
+}
+
+#[test]
+fn a_replacement_harness_does_not_inherit_an_install_or_its_failure() {
+    for late in [false, true] {
+        let backend = FakeBackend::with_defaults();
+        let mut state = LeverSettingsState::new(PageId::Harnesses);
+        state.load_initial(&backend);
+        start_install(&mut state, &backend);
+        install_failing(&backend, "Download failed.");
+        if !late {
+            assert!(run_install(&mut state, &backend));
+            assert!(state.selected_install_failure().is_some());
+        }
+        let mut snapshot = state.snapshot().clone();
+        let id = "claude-code";
+        let slot = snapshot.instances.iter_mut().find(|i| i.config.id == id).unwrap();
+        *slot = missing_builtin(HarnessKind::Codex, id);
+        state.apply_snapshot(snapshot);
+        assert_eq!(state.instance_label(id), "Off, not installed");
+        if late {
+            assert!(state.install.busy());
+            assert!(run_install(&mut state, &backend));
+        }
+        assert!(state.install.failure().is_none(), "late result: {late}");
+        assert_eq!(state.request_install(id).as_deref(), Some("codex"));
+    }
 }
 
 #[test]
@@ -769,7 +935,7 @@ fn a_finished_install_switches_the_instance_on_and_looks_again_so_it_offers_sign
         run_install(&mut state, &backend),
         "a finished install asks Lever to look again"
     );
-    assert_eq!(state.install, None);
+    assert!(state.install.running().is_none());
     assert_eq!(state.refusal_error, None);
 
     let seq = state.begin_look(true).unwrap();
@@ -924,7 +1090,9 @@ fn antigravity_install_failure_preserves_the_program_and_can_be_retried() {
     assert!(state.execute_confirm(&backend));
     install_failing(&backend, "Checksum mismatch");
     assert!(run_install(&mut state, &backend));
-    assert!(state.refusal_error.as_deref().unwrap().contains("Checksum mismatch"));
+    let failure = state.install.failure().unwrap();
+    assert_eq!(failure.instance, id);
+    assert!(failure.detail.contains("Checksum mismatch"));
     assert_eq!(state.instance(id).unwrap().config, before);
     assert_eq!(backend.inner.lock().unwrap().writes, 0);
     assert!(state.toggle_instance_enabled(id, true, &backend));
@@ -963,7 +1131,7 @@ fn confirmation_checks_the_saved_instance_before_downloading_even_with_a_late_wa
     config.program = "/opt/tools/agy".into();
     backend.update_instance(config).unwrap();
     assert!(!state.execute_confirm(&backend));
-    assert!(state.install.is_none());
+    assert!(state.install.running().is_none());
     assert!(state.refusal_error.as_deref().unwrap().contains("settings changed"));
     assert!(backend.inner.lock().unwrap().installs.is_empty());
 }
@@ -1117,7 +1285,7 @@ fn an_install_confirmation_is_bound_to_the_instances_recipe() {
     state.apply_snapshot(replacement);
     assert!(state.confirm.is_none());
     assert!(!state.execute_confirm(&backend));
-    assert!(state.install.is_none());
+    assert!(state.install.running().is_none());
     let recipe = state.request_install(id).unwrap();
     assert_eq!(recipe, "codex");
     state.apply_install_details(id, backend.vendor_app(&recipe));
@@ -1143,7 +1311,7 @@ fn closing_while_an_install_runs_asks_first() {
     );
     assert!(!state.handle_escape(), "Escape keeps installing");
     assert_eq!(state.confirm, None);
-    assert!(state.install.is_some());
+    assert!(state.install.running().is_some());
 
     assert!(!state.handle_escape(), "Escape asks too");
     assert!(state.execute_confirm(&backend), "Stop & close closes the window");
@@ -1265,7 +1433,7 @@ fn a_late_recipe_lookup_replaces_no_other_confirm() {
 #[test]
 fn install_output_splits_carriage_returns_into_lines() {
     let mut state = LeverSettingsState::new(PageId::Harnesses);
-    state.install = Some(InstallRun {
+    state.install = Installation::Running(InstallRun {
         instance_revision: "0".into(),
         expected: Box::new(missing_builtin(HarnessKind::ClaudeCode, "claude-code").config),
         recipe: "claude-code".into(),
@@ -1275,7 +1443,7 @@ fn install_output_splits_carriage_returns_into_lines() {
     });
     state.apply_install_output("Downloading 10%\rDownloading 50%\rDownloading 100%\r");
     assert_eq!(
-        state.install.as_ref().unwrap().latest.as_deref(),
+        state.install.running().unwrap().latest.as_deref(),
         Some("Downloading 100%")
     );
 }
@@ -1346,7 +1514,7 @@ fn an_open_install_confirm_runs_nothing_once_there_is_nothing_to_install() {
 
     state.instance_mut("claude-code").unwrap().installed = true;
     assert!(!state.execute_confirm(&backend));
-    assert_eq!(state.install, None);
+    assert!(state.install.running().is_none());
     assert_eq!(state.notice.as_deref(), Some("Claude Code is already installed."));
     assert!(backend.inner.lock().unwrap().installs.is_empty());
 }
@@ -1427,7 +1595,7 @@ fn an_install_confirm_goes_once_lever_sees_the_program() {
 #[test]
 fn install_output_shows_its_latest_line_while_it_runs() {
     let mut state = LeverSettingsState::new(PageId::Harnesses);
-    state.install = Some(InstallRun {
+    state.install = Installation::Running(InstallRun {
         instance_revision: "0".into(),
         expected: Box::new(missing_builtin(HarnessKind::ClaudeCode, "claude-code").config),
         recipe: "claude-code".into(),
@@ -1437,12 +1605,12 @@ fn install_output_shows_its_latest_line_while_it_runs() {
     });
     state.apply_install_output("Fetching Claude Code 2.1.340\nChecked ");
     assert_eq!(
-        state.install.as_ref().unwrap().latest.as_deref(),
+        state.install.running().unwrap().latest.as_deref(),
         Some("Fetching Claude Code 2.1.340")
     );
     state.apply_install_output("its SHA-256\n\n");
     assert_eq!(
-        state.install.as_ref().unwrap().latest.as_deref(),
+        state.install.running().unwrap().latest.as_deref(),
         Some("Checked its SHA-256")
     );
 }
@@ -1470,8 +1638,8 @@ fn antigravity_offers_terminal_sign_in_without_claiming_an_account() {
     assert_eq!(added.state, InstanceState::Ready);
     assert_eq!(state_label(added), "Installed");
     assert_eq!(
-        state.empty_models_hint(added),
-        "No Models listed yet. Sign in if needed, then choose Refresh."
+        state.empty_models_hint(added).text,
+        "Sign in if needed, then choose Refresh."
     );
     assert!(can_sign_in(added));
     assert!(!can_install(added));
@@ -1487,29 +1655,28 @@ fn antigravity_offers_terminal_sign_in_without_claiming_an_account() {
 fn an_empty_model_list_only_suggests_choices_this_harness_offers() {
     let (backend, mut state) = missing_antigravity();
     let off = state.instance(ANTIGRAVITY_INSTANCE_ID).unwrap();
-    assert_eq!(state.empty_models_hint(off), "No Models listed yet.");
+    assert!(state.empty_models_hint(off).text.contains("Install"));
     let mut inst = state.instance("opencode").unwrap().clone();
     assert_eq!(
-        state.empty_models_hint(&inst),
-        "No Models listed yet. Switch free hosted Models on or add a Model."
+        state.empty_models_hint(&inst).text,
+        "Add a Model or enable free hosted Models in Setup."
     );
     inst.state = InstanceState::NotSignedIn;
-    assert!(state.empty_models_hint(&inst).contains("free hosted Models"));
+    assert!(state.empty_models_hint(&inst).text.contains("free hosted Models"));
     inst.config.free_hosted_models = true;
-    assert!(!state.empty_models_hint(&inst).contains("free hosted Models"));
+    assert!(!state.empty_models_hint(&inst).text.contains("free hosted Models"));
     inst.config.free_hosted_models = false;
     inst.config.kind = HarnessKind::Acp;
     inst.state = InstanceState::Ready;
-    assert_eq!(
-        state.empty_models_hint(&inst),
-        "No Models listed yet. Choose Refresh or add a Model."
-    );
+    assert_eq!(state.empty_models_hint(&inst).text, "Choose Refresh or add a Model.");
     inst.state = InstanceState::Locked;
-    assert_eq!(state.empty_models_hint(&inst), "No Models listed yet.");
+    assert!(state.empty_models_hint(&inst).text.contains("Unlock"));
     assert!(state.toggle_instance_enabled(ANTIGRAVITY_INSTANCE_ID, true, &backend));
     assert_eq!(
-        state.empty_models_hint(state.instance(ANTIGRAVITY_INSTANCE_ID).unwrap()),
-        "No Models listed yet."
+        state
+            .empty_models_hint(state.instance(ANTIGRAVITY_INSTANCE_ID).unwrap())
+            .text,
+        "Choose Install or enter the program path in Setup, then check again."
     );
 }
 
@@ -1540,6 +1707,7 @@ fn harnesses_page_edits_models_toggles_sign_in_and_check_again() {
     assert!(state.save_draft(&backend));
     assert!(!state.draft_is_dirty());
     assert_eq!(state.instance("opencode").unwrap().config.name, "Personal OpenCode");
+    state.preload_selected_models(&backend);
 
     assert!(state.toggle_model_starred("opencode", "openai/gpt-5", &backend));
     assert_eq!(
@@ -1624,7 +1792,7 @@ fn threads_and_general_pages_update_state_and_persist() {
     assert!(state.set_new_thread_instance(Some("opencode".into()), &backend));
     assert!(state.set_new_thread_model(Some("openai/gpt-5".into()), &backend));
     assert!(
-        !state.efforts.contains_key(&("opencode".into(), "openai/gpt-5".into())),
+        !state.offers["opencode"].efforts.contains_key("openai/gpt-5"),
         "efforts must load asynchronously, not during model selection"
     );
     state.preload_threads_data(&backend);
@@ -1635,10 +1803,7 @@ fn threads_and_general_pages_update_state_and_persist() {
     assert_eq!(state.snapshot().new_thread.effort.as_deref(), Some("high"));
     assert_eq!(state.snapshot().new_thread.mode.as_deref(), Some("full-access"));
     assert_eq!(
-        state
-            .efforts
-            .get(&("opencode".into(), "openai/gpt-5".into()))
-            .map(Vec::len),
+        state.offers["opencode"].efforts.get("openai/gpt-5").map(Vec::len),
         Some(2)
     );
 
@@ -1666,7 +1831,7 @@ fn snapshot_titles_reach_the_state() {
     assert_eq!(state.snapshot().titles.instance.as_deref(), Some("opencode"));
     assert_eq!(state.snapshot().titles.model.as_deref(), Some("openai/gpt-5"));
     assert_eq!(state.effective_titles(), state.snapshot().titles);
-    assert!(state.offers.contains_key("opencode"));
+    assert!(state.model_offer("opencode").is_some());
 
     let mut snap = backend.instances().unwrap();
     snap.titles = TitleModel {
@@ -1846,6 +2011,60 @@ fn title_refusals_and_a_stopped_lever_change_nothing() {
 }
 
 #[test]
+fn model_offers_and_efforts_expire_on_launch_changes_but_survive_a_rename() {
+    let backend = FakeBackend::with_defaults();
+    let mut state = LeverSettingsState::new(PageId::Threads);
+    state.load_initial(&backend);
+    let id = "opencode";
+    let model = "openai/gpt-5";
+    let query = state.model_query(id).unwrap();
+    state.apply_efforts_result(&query, model, backend.efforts(id, model));
+    let mut snapshot = state.snapshot().clone();
+    snapshot.instances[0].config.name = "Personal".into();
+    assert!(!state.apply_snapshot(snapshot.clone()).selected_offer_stale);
+    assert!(!state.resolved_models_for(id).is_empty());
+    assert!(state.offers[id].efforts.contains_key(model));
+    snapshot.instances[0].config.sensitive_env.push("EXAMPLE".into());
+    assert!(state.apply_snapshot(snapshot).selected_offer_stale);
+    assert!(state.resolved_models_for(id).is_empty());
+    state.apply_efforts_result(&query, model, backend.efforts(id, model));
+    assert!(!state.offers[id].efforts.contains_key(model));
+    state.preload_selected_models(&backend);
+    assert!(!state.resolved_models_for(id).is_empty());
+    assert!(state.toggle_free_hosted_models(id, true, &backend));
+    assert!(state.resolved_models_for(id).is_empty());
+    state.preload_selected_models(&backend);
+    state.draft.as_mut().unwrap().program = "opencode-work".into();
+    assert!(state.save_draft(&backend));
+    assert!(state.resolved_models_for(id).is_empty());
+}
+
+#[test]
+fn a_removed_instance_cannot_regain_offers_from_an_old_broadcast_or_reply() {
+    let backend = FakeBackend::with_defaults();
+    let mut state = LeverSettingsState::new(PageId::Harnesses);
+    state.load_initial(&backend);
+    let id = "opencode";
+    let query = state.begin_model_refresh(id, true).unwrap();
+    let original = state.snapshot().clone();
+    let mut without = original.clone();
+    without.instances.retain(|i| i.config.id != id);
+    state.apply_snapshot(without);
+    state.apply_offer(backend.models(id, false, true).unwrap());
+    state.apply_snapshot(original);
+    assert!(state.resolved_models_for(id).is_empty());
+    let current = state.begin_model_refresh(id, true).unwrap();
+    assert!(!state.apply_models_result(&query, backend.models(id, true, true), true));
+    assert!(!state.apply_models_result(&query, Err(BackendError::Transport("Old failure".into())), true));
+    assert!(state.notice.is_none() && state.refusal_error.is_none());
+    assert!(state.offers[id].refreshing);
+    assert!(state.resolved_models_for(id).is_empty());
+    assert!(state.apply_models_result(&current, backend.models(id, true, true), true));
+    assert!(!state.offers[id].refreshing);
+    assert!(!state.resolved_models_for(id).is_empty());
+}
+
+#[test]
 fn external_model_config_changes_and_filtered_broadcasts_sync_live() {
     let backend = FakeBackend::with_defaults();
     let mut state = LeverSettingsState::new(PageId::Harnesses);
@@ -1956,6 +2175,7 @@ fn every_lever_refusal_is_surfaced_without_corrupting_state() {
             .and_then(|w| w.error.as_deref())
             .is_some_and(|e| e.contains("already exists"))
     );
+    assert!(state.refusal_error.is_none());
     state.cancel_add_wizard();
 
     state.select_instance("custom-acp", &backend);
@@ -2069,6 +2289,74 @@ fn save_draft_merges_only_edited_fields_and_toggles_preserve_unsaved_edits() {
 }
 
 #[test]
+fn reordering_added_models_while_off_keeps_the_positions_of_discovered_models() {
+    let backend = FakeBackend::with_defaults();
+    let mut state = LeverSettingsState::new(PageId::Harnesses);
+    let id = "opencode";
+    let saved = ["openai/gpt-5", "local/one", "anthropic/claude-sonnet", "local/two"];
+    backend.inner.lock().unwrap().snapshot.instances[0].config.models.order = saved.map(String::from).into();
+    state.load_initial(&backend);
+    assert!(state.add_custom_model(id, "local/one", "One", &backend));
+    assert!(state.add_custom_model(id, "local/two", "Two", &backend));
+    let listed = |state: &LeverSettingsState| {
+        state
+            .resolved_models_for(id)
+            .into_iter()
+            .map(|r| r.id)
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(listed(&state), saved);
+    assert!(state.toggle_instance_enabled(id, false, &backend));
+    assert_eq!(listed(&state), ["local/one", "local/two"]);
+    assert!(state.move_model(id, "local/two", -1, &backend));
+    assert_eq!(listed(&state), ["local/two", "local/one"]);
+    assert!(state.toggle_instance_enabled(id, true, &backend));
+    state.preload_selected_models(&backend);
+    let expected = ["openai/gpt-5", "local/two", "anthropic/claude-sonnet", "local/one"];
+    assert_eq!(listed(&state), expected);
+    assert_eq!(backend.instances().unwrap().instances[0].config.models.order, expected);
+}
+
+#[test]
+fn a_local_launch_change_rejects_queued_model_events_until_the_watch_catches_up() {
+    let backend = FakeBackend::with_defaults();
+    let id = "example-acp";
+    let mut instance = missing_builtin(HarnessKind::ClaudeCode, id);
+    instance.builtin = false;
+    instance.installed = true;
+    instance.config.kind = HarnessKind::Acp;
+    instance.config.enabled = true;
+    instance.config.program = "example-acp".into();
+    look(&mut instance);
+    backend.inner.lock().unwrap().snapshot.instances.push(instance);
+    let mut state = LeverSettingsState::new(PageId::Harnesses);
+    state.load_initial(&backend);
+    assert!(state.select_instance_local(id));
+    let previous = Offer {
+        instance: Some(id.into()),
+        supported: false,
+        ..Offer::default()
+    };
+    state.apply_offer(previous.clone());
+    assert!(state.chooses_own_model(id));
+    state.draft.as_mut().unwrap().program = "other-acp".into();
+    assert!(state.save_draft(&backend));
+    state.apply_offer(previous.clone());
+    assert!(state.model_offer(id).is_none());
+    let seq = state.begin_check_again().unwrap();
+    state.apply_check_result(seq, backend.instances(), false).unwrap();
+    state.apply_offer(previous);
+    assert!(state.model_offer(id).is_none());
+    assert!(state.apply_snapshot(backend.instances().unwrap()).selected_offer_stale);
+    state.preload_selected_models(&backend);
+    assert!(state.model_offer(id).unwrap().supported);
+    let mut current = backend.models(id, false, true).unwrap();
+    current.default_model = Some("provider/new".into());
+    state.apply_offer(current.clone());
+    assert_eq!(state.model_offer(id), Some(&current));
+}
+
+#[test]
 fn move_model_ignores_stale_hidden_ids_and_threads_preload_keeps_hidden_models() {
     let backend = FakeBackend::with_defaults();
     let mut state = LeverSettingsState::new(PageId::Harnesses);
@@ -2168,6 +2456,35 @@ fn unsaved_edits_guard_window_close_harness_switch_and_add_wizard() {
 }
 
 #[test]
+fn a_manual_check_keeps_the_discard_notice_in_either_reply_order() {
+    for watch_first in [false, true] {
+        let backend = FakeBackend::with_defaults();
+        let mut state = LeverSettingsState::new(PageId::Harnesses);
+        state.load_initial(&backend);
+        state.draft.as_mut().unwrap().name = "Unsaved".into();
+        let seq = state.begin_check_again().unwrap();
+        let mut snapshot = backend.instances().unwrap();
+        snapshot.instances.remove(0);
+        if watch_first {
+            state.apply_snapshot(snapshot.clone());
+        }
+        let result = state.apply_check_result(seq, Ok(snapshot.clone()), false);
+        assert_eq!(result.is_some(), !watch_first);
+        if !watch_first {
+            state.apply_snapshot(snapshot.clone());
+        }
+        assert_eq!(
+            state.harness_notice(),
+            Some("Harness removed. Unsaved fields were discarded."),
+            "watch first: {watch_first}"
+        );
+        let seq = state.begin_check_again().unwrap();
+        state.apply_check_result(seq, Ok(snapshot), false).unwrap();
+        assert_eq!(state.harness_notice(), Some("Checked all harnesses."));
+    }
+}
+
+#[test]
 fn stale_or_timed_out_check_again_does_not_roll_back_or_mark_lever_offline() {
     let backend = FakeBackend::with_defaults();
     let mut state = LeverSettingsState::new(PageId::Harnesses);
@@ -2207,7 +2524,8 @@ fn model_refresh_timeout_keeps_connected_and_launch_edits_mark_offer_stale() {
     let mut state = LeverSettingsState::new(PageId::Harnesses);
     state.load_initial(&backend);
 
-    assert!(!state.apply_models_result("opencode", Err(BackendError::Disconnected("timed out".into())), true));
+    let query = state.begin_model_refresh("opencode", true).unwrap();
+    assert!(!state.apply_models_result(&query, Err(BackendError::Disconnected("timed out".into())), true));
     assert!(state.connected);
     assert_eq!(state.refusal_error.as_deref(), Some("timed out"));
 
@@ -2218,7 +2536,7 @@ fn model_refresh_timeout_keeps_connected_and_launch_edits_mark_offer_stale() {
 
     state.request_reset_selected();
     assert!(state.execute_confirm(&backend));
-    assert!(!state.offers.contains_key("opencode"));
+    assert!(state.model_offer("opencode").is_none());
 }
 
 #[test]
@@ -2320,7 +2638,7 @@ fn models_queries_preserve_hidden_models() {
         ("preload_threads_data", LeverSettingsState::preload_threads_data),
         ("preload_title_models", LeverSettingsState::preload_title_models),
     ] {
-        state.offers.clear();
+        state.offers.get_mut("opencode").unwrap().models = None;
         action(&mut state, &backend);
         assert!(
             state
@@ -2331,7 +2649,7 @@ fn models_queries_preserve_hidden_models() {
         );
     }
 
-    state.offers.clear();
+    state.offers.get_mut("opencode").unwrap().models = None;
     assert!(state.refresh_models_for("opencode", &backend));
     assert!(
         state
@@ -2394,10 +2712,7 @@ fn add_wizard_defaults_and_accent_match_each_harness_kind() {
     wizard.set_name("Work OpenCode".into());
     assert_eq!(wizard.id, "work-opencode");
     assert_eq!(wizard.config_dir, "~/.config/crowbaros/harnesses/work-opencode");
-    assert_eq!(
-        config_folder_hint(wizard.kind),
-        "Leave blank for this instance's default folder."
-    );
+    assert_eq!(config_folder_hint(wizard.kind), "Blank uses the default folder.");
 
     wizard.select_kind(HarnessKind::ClaudeCode);
     assert_eq!(wizard.accent, "#D97757");

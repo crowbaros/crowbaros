@@ -1,0 +1,1934 @@
+// SPDX-License-Identifier: MIT
+use crate::gallery::{GalleryBackend, state_for_scene};
+use crate::view::LeverSettingsView;
+use crowbar_ui::assert_window_tree;
+use gpui::{Entity, Role, TestAppContext, VisualTestContext, px, size};
+use std::sync::Arc;
+
+fn open<'a>(scene: &str, cx: &'a mut TestAppContext) -> (Entity<LeverSettingsView>, &'a mut VisualTestContext) {
+    let state = state_for_scene(scene).unwrap_or_else(|error| panic!("scene {scene} failed: {error}"));
+    let (view, window) =
+        cx.add_window_view(|w, cx| LeverSettingsView::new(state, Arc::new(GalleryBackend), None, w, cx));
+    window.simulate_resize(size(px(800.), px(640.)));
+    window.run_until_parked();
+    (view, window)
+}
+
+#[gpui::test]
+fn settings_headings_name_the_page_before_its_sections(cx: &mut TestAppContext) {
+    for (scene, headings) in [
+        ("harnesses", &["Harnesses"][..]),
+        ("add-step-3", &["Add harness"][..]),
+        ("threads", &["Threads", "New threads", "Delegation", "Titles"][..]),
+        ("general", &["General", "Window and drawer", "Lever"][..]),
+    ] {
+        let (_, window) = open(scene, cx);
+        let tree = assert_window_tree(window);
+        let labels: Vec<_> = tree
+            .controls
+            .iter()
+            .filter(|c| c.role == Role::Heading)
+            .map(|c| c.name.as_str())
+            .collect();
+        assert_eq!(labels, headings);
+        window.update(|w, _| w.remove_window());
+    }
+}
+
+#[gpui::test]
+fn setup_actions_are_available_at_the_minimum_size(cx: &mut TestAppContext) {
+    for (scene, action, step) in [
+        ("add-step-1", "Continue", "Step 1 of 3 · Harness"),
+        ("add-step-2", "Continue", "Step 2 of 3 · Name and colour"),
+        ("add-step-3", "Add harness", "Step 3 of 3 · Runtime"),
+    ] {
+        let (_view, window) = open(scene, cx);
+        let tree = assert_window_tree(window);
+        let scale = f64::from(window.update(|window, _| window.scale_factor()));
+        assert!(!tree.find(Role::Status, step).unwrap().hidden);
+        let heading = tree.find(Role::Heading, "Add harness").unwrap().bounds.unwrap();
+        let first = match scene {
+            "add-step-1" => tree.find(Role::RadioButton, "OpenCode"),
+            "add-step-2" => tree.find(Role::TextInput, "Name"),
+            _ => tree.find(Role::TextInput, "Program path"),
+        }
+        .unwrap()
+        .bounds
+        .unwrap();
+        let height = tree.find(Role::Button, action).unwrap().bounds.unwrap().height();
+        let cancel = tree.find(Role::Button, "Cancel").unwrap().bounds.unwrap();
+        assert!(
+            (heading.x0 - first.x0).abs() <= 2. * scale && (cancel.x0 - first.x0).abs() <= 2. * scale,
+            "{scene} {first:?}"
+        );
+        for name in ["Cancel", action] {
+            let button = tree.find(Role::Button, name).unwrap();
+            assert!(!button.hidden && !button.disabled, "{scene} {name}");
+            let b = button.bounds.unwrap();
+            assert_eq!(b.height(), height);
+            assert!(
+                b.x0 >= 0. && b.x1 <= 800. * scale && b.y0 >= 0. && b.y1 <= 640. * scale && b.y1 - b.y0 >= 26. * scale,
+                "{scene} {name} {b:?}"
+            );
+        }
+        window.update(|w, _| w.remove_window());
+    }
+}
+
+#[gpui::test]
+fn offline_settings_announce_unavailable_actions_and_keep_navigation(cx: &mut TestAppContext) {
+    let (view, window) = open("stopped", cx);
+    let tree = assert_window_tree(window);
+    assert!(tree.controls.iter().any(|c| c.role == Role::Status
+        && c.name.contains("Monitor")
+        && c.name.contains("Services & Storage")
+        && c.name.contains("crowbar-lever")));
+    assert!(tree.find(Role::Status, "Reconnecting…").is_some());
+    assert!(tree.find(Role::Button, "Check harnesses").unwrap().disabled);
+    let add = tree.find(Role::Button, "Add harness").unwrap();
+    assert!(add.disabled);
+    let scale = window.update(|window, _| window.scale_factor());
+    window.simulate_click(add.center_logical(scale).unwrap(), gpui::Modifiers::none());
+    window.run_until_parked();
+    view.read_with(window, |view, _| assert!(view.state.add_wizard.is_none()));
+    let general = tree.find(Role::Tab, "General").unwrap();
+    assert!(!general.disabled);
+    window.simulate_click(general.center_logical(scale).unwrap(), gpui::Modifiers::none());
+    window.run_until_parked();
+    let tree = assert_window_tree(window);
+    assert_eq!(tree.find(Role::Tab, "General").unwrap().selected, Some(true));
+    assert!(tree.find(Role::Status, "Reconnecting…").is_some());
+    window.update(|_, cx| {
+        view.update(cx, |v, cx| {
+            v.state.apply_disconnected("Could not start Lever watcher.".into());
+            cx.notify();
+        });
+    });
+    window.run_until_parked();
+    let tree = assert_window_tree(window);
+    assert!(tree.find(Role::Status, "Reconnecting…").is_none());
+    assert!(tree.find(Role::Status, "Could not start Lever watcher.").is_some());
+}
+
+#[gpui::test]
+fn cancelling_setup_with_the_keyboard_discards_the_masked_field(cx: &mut TestAppContext) {
+    for action in ["add-wizard-cancel", "add-wizard-close"] {
+        let (view, window) = open("add-step-3", cx);
+        window.update(|w, cx| {
+            view.update(cx, |v, cx| {
+                v.wiz_new_env_sensitive = true;
+                v.wiz_new_env_secret_input
+                    .update(cx, |i, cx| i.set_text("example value", cx));
+                w.focus(&v.focus_for(action, cx), cx);
+                cx.notify();
+            });
+        });
+        window.run_until_parked();
+        let tree = assert_window_tree(window);
+        assert!(
+            tree.controls.iter().all(|c| !c.name.contains("example value")
+                && !c.value.as_deref().is_some_and(|x| x.contains("example value")))
+        );
+        window.simulate_keystrokes("enter");
+        window.run_until_parked();
+        view.read_with(window, |v, cx| {
+            assert!(v.state.add_wizard.is_none());
+            assert!(v.wiz_new_env_secret_input.read(cx).text().is_empty());
+            assert!(!v.wiz_new_env_sensitive);
+        });
+        window.update(|w, _| w.remove_window());
+    }
+}
+
+fn click(window: &mut VisualTestContext, role: Role, label: &str) {
+    let tree = assert_window_tree(window);
+    let control = tree.find(role, label).unwrap_or_else(|| panic!("missing {label}"));
+    assert!(!control.hidden && !control.disabled, "{label}");
+    let scale = window.update(|w, _| w.scale_factor());
+    window.simulate_click(
+        control
+            .center_logical(scale)
+            .unwrap_or_else(|| panic!("missing bounds for {label}")),
+        gpui::Modifiers::none(),
+    );
+    window.run_until_parked();
+}
+
+#[gpui::test]
+fn editing_an_instance_keeps_save_visible_and_asks_before_switching(cx: &mut TestAppContext) {
+    let (view, window) = open("harnesses", cx);
+    let tree = assert_window_tree(window);
+    let width = 800. * f64::from(window.update(|w, _| w.scale_factor()));
+    for field in ["Display name", "Program path", "Config folder", "Launch arguments"] {
+        let input = tree.find(Role::TextInput, field).unwrap();
+        let b = input.bounds.unwrap_or_else(|| panic!("{field} {input:?}"));
+        assert!(b.x1 <= width && b.x0 >= 0., "{field} {b:?}");
+    }
+    window.update(|_, cx| {
+        view.update(cx, |v, cx| {
+            v.name_input.update(cx, |i, cx| i.set_text("Draft name", cx));
+        });
+    });
+    window.run_until_parked();
+    click(window, Role::Tab, "Models");
+    let tree = assert_window_tree(window);
+    assert_eq!(tree.find(Role::Tab, "Models").unwrap().selected, Some(true));
+    assert!(!tree.find(Role::Button, "Save").unwrap().hidden);
+    assert!(tree.find(Role::Switch, "Show Model openai/gpt-5").is_some());
+    let next = tree
+        .controls
+        .iter()
+        .find(|c| c.role == Role::ListItem && c.name.starts_with("Work,"))
+        .unwrap()
+        .name
+        .clone();
+    click(window, Role::ListItem, &next);
+    click(window, Role::Button, "Keep editing");
+    view.read_with(window, |v, cx| {
+        assert_eq!(v.state.selected_id.as_deref(), Some("opencode"));
+        assert_eq!(v.name_input.read(cx).text(), "Draft name");
+    });
+    click(window, Role::ListItem, &next);
+    click(window, Role::Button, "Discard & switch");
+    view.read_with(window, |v, cx| {
+        assert_eq!(v.state.selected_id.as_deref(), Some("opencode-work"));
+        assert_eq!(v.name_input.read(cx).text(), "Work");
+    });
+}
+
+#[gpui::test]
+fn the_desktop_install_walkthrough_lands_on_the_instance_and_both_install_buttons(cx: &mut TestAppContext) {
+    cx.update(crate::bind_settings_keys);
+    let (view, window) = open("harnesses", cx);
+    window.simulate_resize(size(px(980.), px(720.)));
+    window.run_until_parked();
+    let targets: std::collections::BTreeMap<String, [f32; 2]> =
+        serde_json::from_str(include_str!("../tests/install-clicks.json")).unwrap();
+    for name in ["claude-code", "install"] {
+        let [x, y] = targets[name];
+        window.simulate_click(gpui::point(px(x), px(y)), gpui::Modifiers::none());
+        window.run_until_parked();
+        view.read_with(window, |v, _| {
+            assert_eq!(v.state.selected_id.as_deref(), Some("claude-code"));
+        });
+    }
+    assert_eq!(focus_name(window), "Cancel");
+    let tree = assert_window_tree(window);
+    let accept = tree.find(Role::Button, "Install").unwrap();
+    assert!(!accept.hidden && !accept.disabled);
+    let bounds = accept.bounds.unwrap();
+    let scale = f64::from(window.update(|w, _| w.scale_factor()));
+    let [x, y] = targets["confirm"].map(|coordinate| f64::from(coordinate) * scale);
+    assert!(
+        bounds.x0 < x && x < bounds.x1 && bounds.y0 < y && y < bounds.y1,
+        "{bounds:?} ({x}, {y})"
+    );
+    window.simulate_keystrokes("escape");
+    assert_eq!(focus_name(window), "Install");
+    view.read_with(window, |v, _| {
+        assert!(v.state.confirm.is_none() && v.state.install.running().is_none());
+    });
+}
+
+#[gpui::test]
+fn install_shows_one_decision_next_to_the_source_and_cancels_back_to_the_trigger(cx: &mut TestAppContext) {
+    cx.update(crate::bind_settings_keys);
+    let (view, window) = open("install-confirm", cx);
+    let tree = assert_window_tree(window);
+    let actions: Vec<_> = tree
+        .controls
+        .iter()
+        .filter(|c| c.role == Role::Button && c.name == "Install")
+        .collect();
+    assert_eq!(actions.len(), 1);
+    let source = tree
+        .controls
+        .iter()
+        .find(|c| c.role == Role::Status && c.name.contains("https://downloads.claude.ai/"))
+        .unwrap();
+    let tabs = tree.find(Role::Tab, "Setup").unwrap().bounds.unwrap();
+    let install = actions[0].bounds.unwrap();
+    assert!(source.bounds.unwrap().y1 <= install.y0 && install.y1 <= tabs.y0);
+    assert_eq!(focus_name(window), "Cancel");
+    window.simulate_keystrokes("escape");
+    click(window, Role::Button, "Install");
+    assert_eq!(focus_name(window), "Cancel");
+    window.simulate_keystrokes("enter");
+    assert_eq!(focus_name(window), "Install");
+    view.read_with(window, |v, _| {
+        assert!(v.state.confirm.is_none() && v.state.install.running().is_none());
+    });
+}
+
+#[gpui::test]
+fn an_install_decision_or_failure_leaves_room_for_the_runtime_fields(cx: &mut TestAppContext) {
+    for scene in ["install-confirm", "install-failed"] {
+        let (_, window) = open(scene, cx);
+        if scene == "install-failed" {
+            window.simulate_resize(size(px(980.), px(720.)));
+            window.run_until_parked();
+        }
+        let tree = assert_window_tree(window);
+        let scale = f64::from(window.update(|w, _| w.scale_factor()));
+        let field = tree.find(Role::TextInput, "Launch arguments").unwrap().bounds.unwrap();
+        assert!(field.height() / scale >= 37., "{scene} {field:?}");
+        window.update(|w, _| w.remove_window());
+    }
+}
+
+#[gpui::test]
+fn retrying_a_failed_install_asks_again_and_keeps_the_download_reason_with_the_instance(cx: &mut TestAppContext) {
+    cx.update(crate::bind_settings_keys);
+    let (view, window) = open("install-failed", cx);
+    let tree = assert_window_tree(window);
+    let reason = tree
+        .controls
+        .iter()
+        .find(|c| c.role == Role::Status && c.name.contains("HTTP status 503"))
+        .unwrap();
+    let (summary, source) = reason.name.split_once('\n').unwrap();
+    assert!(summary.contains("HTTP status 503") && source.starts_with("https://downloads.claude.ai/"));
+    assert!(reason.bounds.unwrap().y1 <= tree.find(Role::Tab, "Setup").unwrap().bounds.unwrap().y0);
+    let other = tree
+        .controls
+        .iter()
+        .find(|c| c.role == Role::ListItem && c.name.starts_with("Work,"))
+        .unwrap();
+    let failed = tree
+        .controls
+        .iter()
+        .find(|c| c.role == Role::ListItem && c.name.starts_with("Claude Code,"))
+        .unwrap();
+    click(window, Role::ListItem, &other.name);
+    let elsewhere = assert_window_tree(window);
+    assert!(elsewhere.find(Role::Button, "Retry install").is_none());
+    assert!(elsewhere.controls.iter().any(|c| c.role == Role::Status
+        && c.name.contains("Claude Code was not installed.")
+        && c.name.contains("HTTP status 503")));
+    click(window, Role::ListItem, &failed.name);
+    click(window, Role::Button, "Retry install");
+    assert_eq!(focus_name(window), "Cancel");
+    view.read_with(window, |v, _| {
+        assert!(v.state.install.running().is_none() && v.state.install.failure().is_none());
+    });
+}
+
+#[gpui::test]
+fn the_locked_keyring_keeps_variable_names_and_disables_removal(cx: &mut TestAppContext) {
+    let (_, window) = open("sensitive-locked", cx);
+    click(window, Role::Tab, "Environment");
+    let tree = assert_window_tree(window);
+    let remove = tree
+        .find(Role::Button, "Remove sensitive variable OPENAI_API_KEY")
+        .unwrap();
+    assert!(remove.disabled && !remove.hidden);
+    assert!(
+        tree.controls
+            .iter()
+            .any(|c| c.role == Role::Status && c.name.contains("Unlock the desktop"))
+    );
+    assert!(tree.find(Role::Button, "Account sign-in").is_some());
+    assert!(tree.find(Role::Button, "Replace").is_none());
+    assert!(tree.find(Role::PasswordInput, "New secret value").is_none());
+}
+
+#[gpui::test]
+fn saving_a_swatch_keeps_the_notice_and_an_unsaved_name_until_the_next_edit(cx: &mut TestAppContext) {
+    let (view, window) = open("unsaved", cx);
+    click(window, Role::Button, "Choose accent colour");
+    click(window, Role::RadioButton, "Accent colour Mint");
+    let status = "Saved accent colour.";
+    let tree = assert_window_tree(window);
+    assert!(tree.find(Role::Status, status).is_some());
+    assert!(tree.find(Role::Button, "Reset OpenCode to defaults").is_some());
+    assert!(tree.find(Role::Status, "Unsaved fields").is_some());
+    window.update(|_, cx| {
+        view.update(cx, |v, cx| {
+            let saved = &v.state.selected_instance().unwrap().config;
+            assert_eq!(saved.name, "OpenCode");
+            assert_eq!(saved.accent, "#5EC287");
+            assert_eq!(v.name_input.read(cx).text(), "OpenCode Personal");
+            v.name_input.update(cx, |i, cx| i.set_text("OpenCode Home", cx));
+        });
+    });
+    window.run_until_parked();
+    assert!(assert_window_tree(window).find(Role::Status, status).is_none());
+}
+
+#[gpui::test]
+fn the_colour_picker_stays_on_the_name_row_and_fits_the_editor(cx: &mut TestAppContext) {
+    let (_, window) = open("harnesses", cx);
+    let tree = assert_window_tree(window);
+    let name = tree.find(Role::TextInput, "Display name").unwrap().bounds.unwrap();
+    let accent = tree.find(Role::Button, "Choose accent colour").unwrap().bounds.unwrap();
+    assert!(accent.y0 >= name.y0 && accent.y1 <= name.y1 && accent.x1 < name.x0);
+    let scale = f64::from(window.update(|w, _| w.scale_factor()));
+    assert!(accent.width() >= 44. * scale && name.width() >= 300. * scale);
+    click(window, Role::Button, "Choose accent colour");
+    let tree = assert_window_tree(window);
+    let hex = tree.find(Role::TextInput, "Accent colour").unwrap().bounds.unwrap();
+    assert!(hex.x1 <= name.x1 + 2. && hex.x1 - hex.x0 >= 88. * f64::from(window.update(|w, _| w.scale_factor())));
+    assert_eq!(
+        tree.controls
+            .iter()
+            .filter(|c| c.role == Role::RadioButton && !c.hidden)
+            .count(),
+        crate::state::ACCENT_SWATCHES.len()
+    );
+}
+
+#[gpui::test]
+fn instance_switches_stay_centred_beside_short_and_long_names(cx: &mut TestAppContext) {
+    for scene in ["harnesses", "many-models"] {
+        let (_, window) = open(scene, cx);
+        let tree = assert_window_tree(window);
+        let rows = tree.controls.iter().filter(|c| c.role == Role::ListItem);
+        assert_eq!(rows.clone().count(), 3);
+        for row in rows {
+            let name = row.name.split(',').next().unwrap();
+            let switch = tree
+                .find(Role::Switch, &format!("Enable {name}"))
+                .unwrap()
+                .bounds
+                .unwrap();
+            let bounds = row.bounds.unwrap();
+            assert!(
+                (bounds.y0 + bounds.y1 - switch.y0 - switch.y1).abs() < 3.,
+                "{name} {bounds:?} {switch:?}"
+            );
+            assert!(switch.x1 < bounds.x1);
+        }
+        window.update(|w, _| w.remove_window());
+    }
+}
+
+#[gpui::test]
+fn models_can_be_reordered_and_shown_without_changing_the_chosen_harness(cx: &mut TestAppContext) {
+    let (view, window) = open("harnesses", cx);
+    click(window, Role::Tab, "Models");
+    let tree = assert_window_tree(window);
+    let first_up = tree
+        .find(Role::Button, "Move Model anthropic/claude-sonnet-4 up")
+        .unwrap();
+    assert!(first_up.disabled);
+    let next_up = tree.find(Role::Button, "Move Model openai/gpt-5 up").unwrap();
+    assert!(!next_up.disabled);
+    assert_eq!(first_up.bounds.unwrap().x0, next_up.bounds.unwrap().x0);
+    assert_eq!(
+        next_up.bounds.unwrap().x0,
+        tree.find(Role::Button, "Move Model local/qwen-coder up")
+            .unwrap()
+            .bounds
+            .unwrap()
+            .x0
+    );
+    let scale = f64::from(window.update(|w, _| w.scale_factor()));
+    let remove = tree
+        .find(Role::Button, "Remove added Model local/qwen-coder")
+        .unwrap()
+        .bounds
+        .unwrap();
+    let up = tree
+        .find(Role::Button, "Move Model local/qwen-coder up")
+        .unwrap()
+        .bounds
+        .unwrap();
+    let down = tree
+        .find(Role::Button, "Move Model local/qwen-coder down")
+        .unwrap()
+        .bounds
+        .unwrap();
+    assert!(up.x0 - remove.x1 >= 12. * scale && down.x0 - up.x1 <= 4. * scale);
+    assert!(
+        [remove, up, down]
+            .iter()
+            .all(|b| b.width() >= 24. * scale && b.height() >= 24. * scale)
+    );
+    click(window, Role::Button, "Move Model openai/gpt-5 up");
+    assert_eq!(focus_name(window), "Move Model openai/gpt-5 down");
+    click(window, Role::Button, "Move Model openai/gpt-4o-mini down");
+    assert_eq!(focus_name(window), "Move Model openai/gpt-4o-mini up");
+    click(window, Role::Switch, "Show Model openai/gpt-4o-mini");
+    view.read_with(window, |v, _| {
+        assert_eq!(v.state.selected_id.as_deref(), Some("opencode"));
+        let rows = v.state.resolved_models_for("opencode");
+        assert_eq!(rows[0].id, "openai/gpt-5");
+        assert!(rows.iter().all(|row| !row.hidden));
+    });
+    click(window, Role::Button, "Remove added Model local/qwen-coder");
+    assert_eq!(focus_name(window), "Add Model");
+}
+
+#[gpui::test]
+fn manage_keeps_folder_rules_in_view_and_requires_confirmation_to_remove_one(cx: &mut TestAppContext) {
+    let (view, window) = open("project-limits", cx);
+    click(window, Role::Button, "Manage");
+    let tree = assert_window_tree(window);
+    let folder = tree.find(Role::TextInput, "Project folder").unwrap();
+    assert!(!folder.hidden);
+    let rule = "Allow Work (opencode-work) in /home/crowbar/Projects/tide";
+    let allow = tree.find(Role::Switch, rule).unwrap();
+    assert!(!allow.hidden && !allow.disabled);
+    assert_eq!(allow.toggled, Some(gpui::Toggled::True));
+    click(window, Role::Switch, rule);
+    let saved = |window: &mut VisualTestContext| {
+        assert_window_tree(window)
+            .find(Role::Status, "Saved project delegation limits.")
+            .is_some()
+    };
+    assert!(saved(window));
+    window.update(|_, cx| {
+        view.update(cx, |v, cx| {
+            v.project_folder_input
+                .update(cx, |i, cx| i.set_text("/home/crowbar/another", cx));
+        });
+    });
+    window.run_until_parked();
+    assert!(!saved(window));
+    view.read_with(window, |v, _| {
+        let limits = &v.state.snapshot().project_delegation;
+        assert!(!limits[0].allowed.contains("opencode-work"));
+        assert!(limits[1].allowed.is_empty());
+    });
+    let remove = "Remove delegation limit on /home/crowbar/Projects/tide";
+    click(window, Role::Button, remove);
+    click(window, Role::Button, "Cancel");
+    view.read_with(window, |v, _| {
+        assert_eq!(v.state.snapshot().project_delegation.len(), 2);
+    });
+    click(window, Role::Button, remove);
+    click(window, Role::Button, "Remove limit");
+    view.read_with(window, |v, _| {
+        assert_eq!(v.state.snapshot().project_delegation.len(), 1);
+    });
+    click(window, Role::Button, "Back to Threads");
+    assert_eq!(focus_name(window), "Manage");
+}
+
+#[gpui::test]
+fn dismissing_an_error_leaves_a_visible_focus_target_on_each_page(cx: &mut TestAppContext) {
+    for (scene, target) in [
+        ("harnesses", "Setup"),
+        ("add-step-2", "Name"),
+        ("threads", "Threads"),
+        ("general", "General"),
+    ] {
+        let (view, window) = open(scene, cx);
+        window.update(|_, cx| {
+            view.update(cx, |v, cx| {
+                v.state.refusal_error = Some("Could not save the settings.".into());
+                cx.notify();
+            });
+        });
+        window.run_until_parked();
+        click(window, Role::Button, "Dismiss");
+        assert_eq!(focus_name(window), target, "{scene}");
+        window.update(|w, _| w.remove_window());
+    }
+}
+
+#[gpui::test]
+fn adding_a_limit_or_dismissing_a_folder_error_keeps_the_keyboard_in_the_form(cx: &mut TestAppContext) {
+    cx.update(crate::bind_settings_keys);
+    let (view, window) = open("project-limits", cx);
+    click(window, Role::Button, "Manage");
+    let path = "/home/crowbar/Projects/another";
+    for duplicate in [false, true] {
+        window.update(|_, cx| {
+            view.update(cx, |v, cx| {
+                v.project_folder_input.update(cx, |i, cx| i.set_text(path, cx));
+            });
+        });
+        window.run_until_parked();
+        click(window, Role::Button, "Add limit");
+        if duplicate {
+            click(window, Role::Button, "Dismiss");
+        }
+        assert_eq!(focus_name(window), "Project folder");
+        view.read_with(window, |v, cx| {
+            assert_eq!(v.project_folder_input.read(cx).is_empty(), !duplicate);
+        });
+    }
+    window.simulate_keystrokes("escape");
+    assert_eq!(focus_name(window), "Manage");
+}
+
+#[gpui::test]
+fn project_switches_stay_beside_the_harnesses_on_wide_windows(cx: &mut TestAppContext) {
+    let (_, window) = open("project-limits", cx);
+    window.simulate_resize(size(px(1320.), px(864.)));
+    window.run_until_parked();
+    let origin = assert_window_tree(window)
+        .find(Role::Heading, "Threads")
+        .unwrap()
+        .bounds
+        .unwrap();
+    click(window, Role::Button, "Manage");
+    let tree = assert_window_tree(window);
+    let folder = tree.find(Role::TextInput, "Project folder").unwrap().bounds.unwrap();
+    assert!((folder.x0 - origin.x0).abs() < 1., "{origin:?} {folder:?}");
+    let scale = f64::from(window.update(|w, _| w.scale_factor()));
+    let toggles = tree.controls.iter().filter(|c| c.role == Role::Switch);
+    assert_eq!(toggles.clone().count(), 6);
+    for toggle in toggles {
+        let bounds = toggle.bounds.unwrap();
+        let row = tree
+            .controls
+            .iter()
+            .filter(|c| c.role == Role::ListItem)
+            .filter_map(|c| c.bounds)
+            .find(|row| row.y0 <= bounds.y0 && row.y1 >= bounds.y1)
+            .unwrap();
+        assert!(
+            (120. ..=296.).contains(&((bounds.x0 - row.x0) / scale)),
+            "{bounds:?} {row:?}"
+        );
+        assert!((row.x1 - bounds.x1).abs() < 24. * scale);
+    }
+}
+
+#[gpui::test]
+fn a_folder_switch_shows_the_local_rule_and_any_known_broader_block(cx: &mut TestAppContext) {
+    let (view, window) = open("project-limits", cx);
+    window.update(|_, cx| {
+        view.update(cx, |v, cx| {
+            let mut snapshot = v.state.snapshot().clone();
+            snapshot.delegation.disabled.insert("opencode-work".into());
+            snapshot.project_delegation[0].allowed.remove("opencode");
+            snapshot.project_delegation[1].allowed.insert("opencode".into());
+            let mut sibling = snapshot.project_delegation[1].clone();
+            sibling.folder = "/home/crowbar/Projects/tidepool".into();
+            snapshot.project_delegation.push(sibling);
+            v.state.apply_snapshot(snapshot);
+            cx.notify();
+        });
+    });
+    click(window, Role::Button, "Manage");
+    let tree = assert_window_tree(window);
+    let local = "Allow OpenCode (opencode) in /home/crowbar/Projects/tide/release. Blocked by /home/crowbar/Projects/tide. This switch changes only this limit.";
+    let parent = tree.find(Role::Switch, local).unwrap();
+    assert!(!parent.disabled);
+    assert_eq!(parent.toggled, Some(gpui::Toggled::True));
+    assert!(
+        tree.find(
+            Role::Switch,
+            "Allow OpenCode (opencode) in /home/crowbar/Projects/tidepool"
+        )
+        .is_some()
+    );
+    let setup = "Allow Work (opencode-work) in /home/crowbar/Projects/tide/release. Delegation off in Setup";
+    assert!(tree.find(Role::Switch, setup).unwrap().disabled);
+    click(window, Role::Switch, local);
+    view.read_with(window, |v, _| {
+        let rules = &v.state.snapshot().project_delegation;
+        assert!(!rules[1].allowed.contains("opencode"));
+        assert!(rules[2].allowed.contains("opencode"));
+    });
+    window.update(|_, cx| {
+        view.update(cx, |v, cx| {
+            let mut snapshot = v.state.snapshot().clone();
+            let mut ancestor = snapshot.project_delegation[0].clone();
+            ancestor.folder = "/home/crowbar/Projects".into();
+            snapshot.project_delegation.insert(0, ancestor);
+            v.state.apply_snapshot(snapshot);
+            cx.notify();
+        });
+    });
+    window.run_until_parked();
+    assert_eq!(
+        assert_window_tree(window).find(Role::Switch, local).unwrap().toggled,
+        Some(gpui::Toggled::False)
+    );
+}
+
+#[gpui::test]
+fn general_changes_placement_and_width_independently(cx: &mut TestAppContext) {
+    let (view, window) = open("general", cx);
+    click(window, Role::ComboBox, "How the Agent's surface opens");
+    click(window, Role::ListBoxOption, "Popped-out window");
+    click(window, Role::ComboBox, "Agent's surface drawer width");
+    click(window, Role::ListBoxOption, "Wide (48%)");
+    view.read_with(window, |v, _| {
+        assert!(v.state.drawer_place.popped);
+        assert_eq!(v.state.drawer_place.fraction, Some(0.48));
+    });
+    click(window, Role::ComboBox, "How the Agent's surface opens");
+    click(window, Role::ListBoxOption, "Docked drawer");
+    view.read_with(window, |v, _| {
+        assert!(!v.state.drawer_place.popped);
+        assert_eq!(v.state.drawer_place.fraction, Some(0.48));
+    });
+}
+
+fn focus_name(window: &mut VisualTestContext) -> String {
+    assert!(window.refresh().is_ok());
+    window.run_until_parked();
+    window.update(gpui::Window::simulate_next_frame);
+    let tree = crowbar_ui::capture_window_tree(window).unwrap_or_else(|| panic!("no access tree"));
+    let report = crowbar_ui::audit_tree(Some(&tree)).unwrap_or_else(|issues| panic!("invalid access tree: {issues:?}"));
+    let focus = report
+        .controls
+        .iter()
+        .find(|entry| entry.id == tree.focus)
+        .unwrap_or_else(|| panic!("focus {:?} is outside the controls", tree.focus));
+    assert!(
+        !focus.hidden && focus.bounds.is_some(),
+        "focused {} is off screen",
+        focus.name
+    );
+    focus.name.clone()
+}
+
+#[gpui::test]
+fn tab_reaches_the_last_folder_switch_and_returns_to_manage(cx: &mut TestAppContext) {
+    cx.update(crate::bind_settings_keys);
+    let (_, window) = open("project-limits", cx);
+    click(window, Role::Button, "Manage");
+    let last = "Allow Work (opencode-work) in /home/crowbar/Projects/tide/release";
+    let mut seen = false;
+    for _ in 0..20 {
+        window.simulate_keystrokes("tab");
+        window.run_until_parked();
+        if focus_name(window) == last {
+            seen = true;
+            break;
+        }
+    }
+    assert!(seen);
+    window.simulate_keystrokes("escape");
+    window.run_until_parked();
+    assert_eq!(focus_name(window), "Manage");
+}
+
+#[gpui::test]
+fn tab_reaches_setup_actions_and_restores_focus_on_cancel(cx: &mut TestAppContext) {
+    cx.update(crate::bind_settings_keys);
+    let (_, window) = open("harnesses", cx);
+    click(window, Role::Button, "Add harness");
+    assert_eq!(focus_name(window), "OpenCode");
+    window.simulate_keystrokes("tab enter");
+    window.run_until_parked();
+    assert_eq!(focus_name(window), "Claude Code");
+    click(window, Role::Button, "Continue");
+    assert_eq!(focus_name(window), "Name");
+    window.simulate_keystrokes("escape");
+    window.run_until_parked();
+    assert_eq!(focus_name(window), "Add harness");
+}
+
+#[gpui::test]
+fn dismissing_or_choosing_an_option_returns_to_its_menu(cx: &mut TestAppContext) {
+    cx.update(crate::bind_settings_keys);
+    let (_, window) = open("general", cx);
+    let trigger = "How the Agent's surface opens";
+    click(window, Role::ComboBox, trigger);
+    window.simulate_keystrokes("tab");
+    assert_eq!(focus_name(window), "Docked drawer");
+    window.simulate_keystrokes("escape");
+    assert_eq!(focus_name(window), trigger);
+    window.simulate_keystrokes("enter tab tab");
+    assert_eq!(focus_name(window), "Popped-out window");
+    window.simulate_keystrokes("enter");
+    assert_eq!(focus_name(window), trigger);
+}
+
+#[gpui::test]
+fn closing_with_unsaved_fields_moves_keyboard_navigation_out_of_an_open_menu(cx: &mut TestAppContext) {
+    cx.update(crate::bind_settings_keys);
+    let (_, window) = open("unsaved", cx);
+    click(window, Role::Tab, "General");
+    click(window, Role::ComboBox, "How the Agent's surface opens");
+    window.simulate_keystrokes("tab");
+    assert_eq!(focus_name(window), "Docked drawer");
+    window.simulate_keystrokes("ctrl-q");
+    assert_eq!(focus_name(window), "Keep editing");
+    assert!(
+        assert_window_tree(window)
+            .find(Role::ListBoxOption, "Docked drawer")
+            .is_none()
+    );
+    window.simulate_keystrokes("tab");
+    assert_eq!(focus_name(window), "Discard & close");
+    window.simulate_keystrokes("escape");
+    assert_eq!(focus_name(window), "How the Agent's surface opens");
+}
+
+#[gpui::test]
+fn a_picker_leaves_rows_in_place_and_closes_when_focus_leaves_it(cx: &mut TestAppContext) {
+    cx.update(crate::bind_settings_keys);
+    let (_, window) = open("general", cx);
+    let surface = "How the Agent's surface opens";
+    let next = "Agent's surface drawer width";
+    let initial = assert_window_tree(window);
+    let below = initial.find(Role::ComboBox, next).unwrap().bounds.unwrap();
+    click(window, Role::ComboBox, surface);
+    let menu = assert_window_tree(window);
+    let trigger = menu.find(Role::ComboBox, surface).unwrap().bounds.unwrap();
+    let first = menu.find(Role::ListBoxOption, "Docked drawer").unwrap().bounds.unwrap();
+    let scale = f64::from(window.update(|w, _| w.scale_factor()));
+    assert_eq!(below, menu.find(Role::ComboBox, next).unwrap().bounds.unwrap());
+    assert!((4. ..=12.).contains(&((first.y0 - trigger.y1) / scale)));
+    window.simulate_keystrokes("tab shift-tab");
+    assert_eq!(focus_name(window), surface);
+    assert!(
+        assert_window_tree(window)
+            .find(Role::ListBoxOption, "Docked drawer")
+            .is_none()
+    );
+    window.simulate_keystrokes("enter tab tab tab");
+    assert_eq!(focus_name(window), next);
+    assert!(
+        assert_window_tree(window)
+            .find(Role::ListBoxOption, "Docked drawer")
+            .is_none()
+    );
+    click(window, Role::ComboBox, surface);
+    click(window, Role::ComboBox, surface);
+    assert!(
+        assert_window_tree(window)
+            .find(Role::ListBoxOption, "Docked drawer")
+            .is_none()
+    );
+    click(window, Role::ComboBox, surface);
+    window.simulate_click(gpui::point(px(250.), px(325.)), gpui::Modifiers::none());
+    window.run_until_parked();
+    assert!(
+        assert_window_tree(window)
+            .find(Role::ListBoxOption, "Docked drawer")
+            .is_none()
+    );
+}
+
+#[gpui::test]
+fn tab_scrolls_an_open_model_menu_and_selects_the_last_choice(cx: &mut TestAppContext) {
+    cx.update(crate::bind_settings_keys);
+    let (view, window) = open("threads", cx);
+    window.update(|_, cx| {
+        view.update(cx, |v, cx| {
+            let many = state_for_scene("many-models").unwrap();
+            v.state.apply_offer(many.model_offer("opencode").unwrap().clone());
+            cx.notify();
+        });
+    });
+    let trigger = "Default Model for new threads";
+    click(window, Role::ComboBox, trigger);
+    let last = "Research 12 · Document analysis and retrieval";
+    let menu = assert_window_tree(window);
+    assert!(menu.find(Role::ListBoxOption, last).unwrap().hidden);
+    for _ in 0..18 {
+        window.simulate_keystrokes("tab");
+        window.run_until_parked();
+        if focus_name(window) == last {
+            break;
+        }
+    }
+    assert_eq!(focus_name(window), last);
+    let menu = assert_window_tree(window);
+    let scale = f64::from(window.update(|w, _| w.scale_factor()));
+    let bounds = menu.find(Role::ListBoxOption, last).unwrap().bounds.unwrap();
+    assert!((bounds.y1 - bounds.y0) / scale >= 29.);
+    window.simulate_keystrokes("enter");
+    assert_eq!(focus_name(window), trigger);
+    assert_eq!(
+        assert_window_tree(window)
+            .find(Role::ComboBox, trigger)
+            .unwrap()
+            .value
+            .as_deref(),
+        Some(last)
+    );
+}
+
+#[gpui::test]
+fn removing_a_limit_focuses_cancel_and_escape_returns_to_remove(cx: &mut TestAppContext) {
+    cx.update(crate::bind_settings_keys);
+    let (_, window) = open("project-limits", cx);
+    click(window, Role::Button, "Manage");
+    let remove = "Remove delegation limit on /home/crowbar/Projects/tide";
+    click(window, Role::Button, remove);
+    assert_eq!(focus_name(window), "Cancel");
+    window.simulate_keystrokes("escape");
+    assert_eq!(focus_name(window), remove);
+    window.simulate_keystrokes("enter");
+    assert_eq!(focus_name(window), "Cancel");
+    window.simulate_keystrokes("tab enter");
+    assert_eq!(focus_name(window), "Back to Threads");
+}
+
+#[gpui::test]
+fn a_long_account_name_gets_room_to_wrap_at_the_minimum_width(cx: &mut TestAppContext) {
+    let mut top = |scene| {
+        let (_, window) = open(scene, cx);
+        let scale = f64::from(window.update(|w, _| w.scale_factor()));
+        let tree = assert_window_tree(window);
+        let rail = tree
+            .controls
+            .iter()
+            .find(|c| c.role == Role::ListItem && c.name.starts_with("OpenCode"))
+            .unwrap()
+            .bounds
+            .unwrap();
+        let tab = tree.find(Role::Tab, "Models").unwrap().bounds.unwrap();
+        window.update(|w, _| w.remove_window());
+        [tab.y0 / scale, (rail.y1 - rail.y0) / scale]
+    };
+    let normal = top("harnesses");
+    let long = top("many-models");
+    assert!((16. ..=30.).contains(&(long[0] - normal[0])), "{normal:?} {long:?}");
+    assert!((32. ..=50.).contains(&(long[1] - normal[1])), "{normal:?} {long:?}");
+}
+
+#[gpui::test]
+fn tab_scrolls_both_ways_in_the_model_list(cx: &mut TestAppContext) {
+    cx.update(crate::bind_settings_keys);
+    let (_, window) = open("many-models", cx);
+    click(window, Role::Tab, "Models");
+    for (key, target) in [
+        ("tab", "Show Model local/research/document-analysis-and-retrieval-12"),
+        ("shift-tab", "Refresh"),
+    ] {
+        let mut seen = false;
+        for _ in 0..74 {
+            window.simulate_keystrokes(key);
+            let name = focus_name(window);
+            if name.starts_with("Show Model local/research/") && !name.ends_with("-12") {
+                let scale = f64::from(window.update(|w, _| w.scale_factor()));
+                let tree = assert_window_tree(window);
+                let bounds = tree.find(Role::Switch, &name).unwrap().bounds.unwrap();
+                assert!(bounds.y1 <= (640. - 20. - 12. - 18.) * scale, "{name} {bounds:?}");
+            }
+            if name == target {
+                seen = true;
+                break;
+            }
+        }
+        assert!(seen, "{target}");
+    }
+}
+
+#[gpui::test]
+fn cancelling_an_entry_cannot_carry_its_text_to_another_harness(cx: &mut TestAppContext) {
+    cx.update(crate::bind_settings_keys);
+    let (view, window) = open("harnesses", cx);
+    click(window, Role::Tab, "Environment");
+    click(window, Role::Button, "Add variable");
+    window.update(|_, cx| {
+        view.update(cx, |v, cx| {
+            v.new_env_key_input.update(cx, |i, cx| i.set_text("EXAMPLE_NAME", cx));
+            v.new_env_val_input.update(cx, |i, cx| i.set_text("example text", cx));
+        });
+    });
+    window.simulate_keystrokes("escape");
+    view.read_with(window, |v, cx| {
+        assert!(v.new_env_key_input.read(cx).text().is_empty());
+        assert!(v.new_env_val_input.read(cx).text().is_empty());
+    });
+    assert_eq!(focus_name(window), "Add variable");
+    click(window, Role::Tab, "Models");
+    click(window, Role::Button, "Add Model");
+    window.update(|_, cx| {
+        view.update(cx, |v, cx| {
+            v.new_model_id_input.update(cx, |i, cx| i.set_text("example/unit", cx));
+            v.new_model_name_input.update(cx, |i, cx| i.set_text("Example", cx));
+        });
+    });
+    let work = assert_window_tree(window)
+        .controls
+        .into_iter()
+        .find(|x| x.role == Role::ListItem && x.name.starts_with("Work,"))
+        .unwrap();
+    click(window, Role::ListItem, &work.name);
+    click(window, Role::Button, "Add Model");
+    view.read_with(window, |v, cx| {
+        assert_eq!(v.state.selected_id.as_deref(), Some("opencode-work"));
+        assert!(v.new_model_id_input.read(cx).text().is_empty());
+        assert!(v.new_model_name_input.read(cx).text().is_empty());
+    });
+    assert_eq!(focus_name(window), "Model ID");
+}
+
+#[gpui::test]
+fn sign_in_and_the_list_of_available_models_are_independent(cx: &mut TestAppContext) {
+    let (view, window) = open("sensitive-set", cx);
+    let work = |window: &mut VisualTestContext| {
+        let tree = assert_window_tree(window);
+        let label = &tree
+            .controls
+            .iter()
+            .find(|c| c.role == Role::ListItem && c.name.starts_with("Work,"))
+            .unwrap()
+            .name;
+        let status = tree
+            .find(Role::Status, label)
+            .expect("detail repeats the selected account status");
+        assert!(
+            !status.hidden && status.bounds.unwrap().y1 <= tree.find(Role::Tab, "Setup").unwrap().bounds.unwrap().y0
+        );
+        label.clone()
+    };
+    let label = work(window);
+    assert!(label.contains("Check Models · Signed in"), "{label}");
+    click(window, Role::Tab, "Models");
+    click(window, Role::Button, "Open Setup");
+    assert_eq!(focus_name(window), "Setup");
+    assert_eq!(
+        assert_window_tree(window).find(Role::Tab, "Setup").unwrap().selected,
+        Some(true)
+    );
+    let mut offer = view.read_with(window, |v, _| v.state.model_offer("opencode").unwrap().clone());
+    offer.instance = Some("opencode-work".into());
+    let models = std::mem::take(&mut offer.models);
+    for (rows, empty) in [(vec![], true), (models, false)] {
+        offer.models = rows;
+        window.update(|_, cx| {
+            view.update(cx, |v, cx| {
+                v.state.apply_offer(offer.clone());
+                cx.notify();
+            });
+        });
+        window.run_until_parked();
+        let label = work(window);
+        assert!(
+            label.contains("Signed in") && !label.contains("Check Models"),
+            "{label}"
+        );
+        assert_eq!(label.contains("No Models listed"), empty, "{label}");
+    }
+}
+
+#[gpui::test]
+fn an_empty_model_list_links_to_setup_only_when_the_next_step_is_there(cx: &mut TestAppContext) {
+    use crowbar_protocol::lever::InstanceState;
+    let (view, window) = open("sensitive-set", cx);
+    click(window, Role::Tab, "Models");
+    for (status, link) in [
+        (InstanceState::Off, false),
+        (InstanceState::UnsupportedVersion, false),
+        (InstanceState::Locked, false),
+        (InstanceState::NotInstalled, true),
+        (InstanceState::NotSignedIn, true),
+        (InstanceState::SignedIn, true),
+    ] {
+        window.update(|_, cx| {
+            view.update(cx, |v, cx| {
+                let mut snapshot = v.state.snapshot().clone();
+                let instance = snapshot
+                    .instances
+                    .iter_mut()
+                    .find(|i| i.config.id == "opencode-work")
+                    .unwrap();
+                instance.config.enabled = status != InstanceState::Off;
+                instance.installed = status != InstanceState::NotInstalled;
+                instance.state = status;
+                v.state.apply_snapshot(snapshot);
+                cx.notify();
+            });
+        });
+        window.run_until_parked();
+        let tree = assert_window_tree(window);
+        assert_eq!(tree.find(Role::Button, "Open Setup").is_some(), link, "{status:?}");
+    }
+}
+
+#[gpui::test]
+fn a_harness_that_chooses_its_own_model_does_not_prompt_for_one(cx: &mut TestAppContext) {
+    use crowbar_protocol::lever::Offer;
+    let (view, window) = open("harness-default", cx);
+    click(window, Role::Tab, "Models");
+    for supported in [true, false, true] {
+        window.update(|_, cx| {
+            view.update(cx, |v, cx| {
+                v.state.apply_offer(Offer {
+                    instance: Some("example-acp".into()),
+                    supported,
+                    ..Offer::default()
+                });
+                cx.notify();
+            });
+        });
+        window.run_until_parked();
+        let tree = assert_window_tree(window);
+        let label = &tree
+            .controls
+            .iter()
+            .find(|c| c.role == Role::ListItem && c.name.starts_with("Work,"))
+            .unwrap()
+            .name;
+        assert_eq!(label.contains("No Models listed"), supported, "{label}");
+        assert!(label.contains("Ready"), "{label}");
+        assert!(tree.find(Role::Status, label).is_some());
+        assert_eq!(tree.find(Role::Button, "Add Model").is_some(), supported);
+        assert!(tree.find(Role::Button, "Refresh").is_some());
+        view.read_with(window, |v, _| {
+            let hint = v.state.empty_models_hint(v.state.selected_instance().unwrap()).text;
+            assert_eq!(hint.contains("chooses its own Model"), !supported, "{hint}");
+        });
+    }
+}
+
+#[gpui::test]
+fn a_replacement_harness_starts_without_the_previous_model_restriction(cx: &mut TestAppContext) {
+    let (view, window) = open("harness-default", cx);
+    click(window, Role::Tab, "Models");
+    assert!(assert_window_tree(window).find(Role::Button, "Add Model").is_none());
+    window.update(|_, cx| {
+        view.update(cx, |v, cx| {
+            let mut snapshot = v.state.snapshot().clone();
+            let mut replacement = v.state.instance("claude-code").unwrap().clone();
+            replacement.config.id = "example-acp".into();
+            replacement.builtin = false;
+            assert!(!replacement.installed);
+            *snapshot
+                .instances
+                .iter_mut()
+                .find(|i| i.config.id == "example-acp")
+                .unwrap() = replacement;
+            v.state.apply_snapshot(snapshot);
+            cx.notify();
+        });
+    });
+    window.run_until_parked();
+    let tree = assert_window_tree(window);
+    assert!(
+        !tree
+            .find(Role::Button, "Add Model")
+            .expect("Claude Code can add Models before installation")
+            .disabled
+    );
+}
+
+#[gpui::test]
+fn removing_the_last_saved_model_focuses_refresh_when_the_harness_chooses(cx: &mut TestAppContext) {
+    use crowbar_protocol::lever::AddedModel;
+    let (view, window) = open("harness-default", cx);
+    window.update(|_, cx| {
+        view.update(cx, |v, cx| {
+            let mut snapshot = v.state.snapshot().clone();
+            let instance = snapshot
+                .instances
+                .iter_mut()
+                .find(|i| i.config.id == "example-acp")
+                .unwrap();
+            instance.config.models.added.push(AddedModel {
+                id: "local/sample".into(),
+                name: "Sample".into(),
+                provider: None,
+                provider_name: None,
+            });
+            v.state.apply_snapshot(snapshot);
+            cx.notify();
+        });
+    });
+    click(window, Role::Tab, "Models");
+    click(window, Role::Button, "Remove added Model local/sample");
+    assert_eq!(focus_name(window), "Refresh");
+    assert!(
+        assert_window_tree(window)
+            .find(Role::Button, "Remove added Model local/sample")
+            .is_none()
+    );
+}
+
+#[gpui::test]
+fn model_entry_groups_its_actions_and_returns_to_the_add_button(cx: &mut TestAppContext) {
+    let (_, window) = open("harnesses", cx);
+    click(window, Role::Tab, "Models");
+    click(window, Role::Button, "Add Model");
+    let tree = assert_window_tree(window);
+    let id = tree.find(Role::TextInput, "Model ID").unwrap().bounds.unwrap();
+    let cancel = tree.find(Role::Button, "Cancel").unwrap().bounds.unwrap();
+    let add = tree.find(Role::Button, "Add").unwrap().bounds.unwrap();
+    assert!((cancel.y0 - add.y0).abs() < 1. && (cancel.y1 - add.y1).abs() < 1. && cancel.x1 < add.x0);
+    assert!(id.y0 <= cancel.y0 && add.y1 <= id.y1);
+    click(window, Role::Button, "Cancel");
+    assert_eq!(focus_name(window), "Add Model");
+    assert!(assert_window_tree(window).find(Role::TextInput, "Model ID").is_none());
+}
+
+#[gpui::test]
+fn required_fields_control_their_buttons_as_text_changes(cx: &mut TestAppContext) {
+    for (scene, tab, start, submit) in [
+        ("harnesses", "Models", "Add Model", "Add"),
+        ("sensitive-set", "Environment", "Replace", "Save secret"),
+        ("harnesses", "Environment", "Add variable", "Add variable"),
+        ("project-limits", "", "Manage", "Add limit"),
+        ("add-step-3", "", "", "Add variable"),
+    ] {
+        let (view, window) = open(scene, cx);
+        if !tab.is_empty() {
+            click(window, Role::Tab, tab);
+        }
+        if !start.is_empty() {
+            click(window, Role::Button, start);
+        }
+        let field = view.read_with(window, |v, _| match start {
+            "Add Model" => v.new_model_id_input.clone(),
+            "Replace" => v.edit_secret_input.clone(),
+            "Add variable" => v.new_env_key_input.clone(),
+            "Manage" => v.project_folder_input.clone(),
+            _ => v.wiz_new_env_key_input.clone(),
+        });
+        for text in ["", "EXAMPLE", ""] {
+            window.update(|_, cx| field.update(cx, |i, cx| i.set_text(text, cx)));
+            window.run_until_parked();
+            let tree = assert_window_tree(window);
+            let button = tree.find(Role::Button, submit).unwrap();
+            assert_eq!(button.disabled, text.is_empty(), "{scene} {submit}");
+        }
+        if scene == "add-step-3" {
+            click(window, Role::Switch, "Mark new wizard variable sensitive");
+            window.update(|_, cx| field.update(cx, |i, cx| i.set_text("EXAMPLE_NAME", cx)));
+            window.run_until_parked();
+            assert!(assert_window_tree(window).find(Role::Button, submit).unwrap().disabled);
+            click(window, Role::Button, "Add harness");
+            assert_eq!(focus_name(window), "Secret value");
+        }
+        window.update(|w, _| w.remove_window());
+    }
+}
+
+#[gpui::test]
+fn variable_storage_and_actions_stay_with_their_value(cx: &mut TestAppContext) {
+    let (_, window) = open("add-step-3", cx);
+    let tree = assert_window_tree(window);
+    let value = tree.find(Role::TextInput, "Variable value").unwrap().bounds.unwrap();
+    let choice = tree
+        .find(Role::Switch, "Mark new wizard variable sensitive")
+        .unwrap()
+        .bounds
+        .unwrap();
+    let saved = tree
+        .find(Role::Button, "Remove environment variable ANTHROPIC_BASE_URL")
+        .unwrap()
+        .bounds
+        .unwrap();
+    let add = tree.find(Role::Button, "Add variable").unwrap().bounds.unwrap();
+    let create = tree.find(Role::Button, "Add harness").unwrap().bounds.unwrap();
+    let cancel = tree.find(Role::Button, "Cancel").unwrap().bounds.unwrap();
+    let back = tree.find(Role::Button, "Back").unwrap().bounds.unwrap();
+    let scale = f64::from(window.update(|w, _| w.scale_factor()));
+    assert!(choice.y0 > saved.y1 && choice.y1 < value.y0 && (choice.x1 - add.x1).abs() < 1.);
+    assert!(value.x1 < add.x0 && value.y0 <= add.y0 && add.y1 <= value.y1);
+    assert!(create.y0 - add.y1 >= 24. * scale && back.x0 - cancel.x1 >= 24. * scale);
+    window.update(|w, _| w.remove_window());
+
+    let (_, window) = open("sensitive-set", cx);
+    click(window, Role::Tab, "Environment");
+    click(window, Role::Button, "Replace");
+    let editing = assert_window_tree(window);
+    let cancel = editing.find(Role::Button, "Cancel").unwrap().bounds.unwrap();
+    let save = editing.find(Role::Button, "Save secret").unwrap().bounds.unwrap();
+    assert!(cancel.x1 < save.x0 && cancel.y0 >= save.y0 && cancel.y1 <= save.y1);
+    let remove = "Remove sensitive variable OPENAI_API_KEY";
+    assert!(editing.find(Role::Button, remove).is_none());
+    click(window, Role::Button, "Cancel");
+    assert_eq!(focus_name(window), "Replace");
+    assert!(assert_window_tree(window).find(Role::Button, remove).is_some());
+}
+
+#[gpui::test]
+fn replacing_a_secret_stops_when_the_keyring_locks_lever_stops_or_the_target_changes(cx: &mut TestAppContext) {
+    for scene in ["sensitive-locked", "stopped", "changed-program"] {
+        let (view, window) = open("sensitive-set", cx);
+        click(window, Role::Tab, "Environment");
+        click(window, Role::Button, "Replace");
+        assert!(
+            assert_window_tree(window)
+                .find(Role::Button, "Save secret")
+                .unwrap()
+                .disabled
+        );
+        window.update(|_, cx| {
+            view.update(cx, |v, cx| {
+                v.edit_secret_input.update(cx, |i, cx| i.set_text("example text", cx));
+                if scene == "stopped" {
+                    v.state.apply_disconnected("Lever stopped.".into());
+                } else if scene == "changed-program" {
+                    let mut snapshot = v.state.snapshot().clone();
+                    let target = snapshot
+                        .instances
+                        .iter_mut()
+                        .find(|i| i.config.id == "opencode-work")
+                        .unwrap();
+                    target.config.program = "/opt/other/opencode".into();
+                    v.state.apply_snapshot(snapshot);
+                } else {
+                    v.state
+                        .apply_snapshot(state_for_scene(scene).unwrap().snapshot().clone());
+                }
+                cx.notify();
+            });
+        });
+        window.run_until_parked();
+        let tree = assert_window_tree(window);
+        assert!(tree.find(Role::PasswordInput, "New secret value").is_none());
+        assert_eq!(focus_name(window), "Environment");
+        view.read_with(window, |v, cx| {
+            assert!(v.edit_secret_input.read(cx).text().is_empty());
+        });
+        window.update(|w, _| w.remove_window());
+    }
+}
+
+#[gpui::test]
+fn secret_values_are_masked_and_cannot_become_plain_text(cx: &mut TestAppContext) {
+    cx.update(crate::bind_settings_keys);
+    let (view, window) = open("sensitive-set", cx);
+    click(window, Role::Tab, "Environment");
+    click(window, Role::Button, "Add variable");
+    let sensitive = "Mark environment variable sensitive";
+    click(window, Role::Switch, sensitive);
+    window.update(|_, cx| {
+        view.update(cx, |v, cx| {
+            v.new_env_secret_input
+                .update(cx, |i, cx| i.set_text("example value", cx));
+        });
+    });
+    let tree = assert_window_tree(window);
+    let input = tree.find(Role::PasswordInput, "Secret value").unwrap();
+    assert!(input.value.is_none());
+    click(window, Role::Switch, sensitive);
+    view.read_with(window, |v, cx| {
+        assert!(v.new_env_secret_input.read(cx).text().is_empty());
+        assert!(v.new_env_val_input.read(cx).text().is_empty());
+    });
+    window.update(|w, _| w.remove_window());
+    let (_, window) = open("sensitive-locked", cx);
+    click(window, Role::Tab, "Environment");
+    click(window, Role::Button, "Add variable");
+    assert!(
+        assert_window_tree(window)
+            .find(Role::Switch, sensitive)
+            .unwrap()
+            .disabled
+    );
+}
+
+#[gpui::test]
+fn a_page_visit_preserves_an_unfinished_wizard_variable_and_clears_only_its_masked_value(cx: &mut TestAppContext) {
+    for sensitive in [false, true] {
+        let (view, window) = open("add-step-3", cx);
+        if sensitive {
+            click(window, Role::Switch, "Mark new wizard variable sensitive");
+        }
+        window.update(|_, cx| {
+            view.update(cx, |v, cx| {
+                v.wiz_new_env_key_input
+                    .update(cx, |i, cx| i.set_text("EXAMPLE_NAME", cx));
+                let field = if sensitive {
+                    &v.wiz_new_env_secret_input
+                } else {
+                    &v.wiz_new_env_val_input
+                };
+                field.update(cx, |i, cx| i.set_text("example text", cx));
+            });
+        });
+        click(window, Role::Tab, "Threads");
+        click(window, Role::Tab, "Harnesses");
+        view.read_with(window, |v, cx| {
+            assert_eq!(v.wiz_new_env_sensitive, sensitive);
+            assert_eq!(v.wiz_new_env_key_input.read(cx).text(), "EXAMPLE_NAME");
+            assert!(v.wiz_new_env_secret_input.read(cx).text().is_empty());
+            assert_eq!(
+                v.wiz_new_env_val_input.read(cx).text(),
+                if sensitive { "" } else { "example text" }
+            );
+        });
+        click(window, Role::Button, "Add harness");
+        view.read_with(window, |v, _| {
+            let error = v.state.add_wizard.as_ref().unwrap().error.as_deref();
+            assert_eq!(
+                error,
+                Some(if sensitive {
+                    "Enter a secret value or clear the variable name."
+                } else {
+                    "Choose Add variable or clear the name and value."
+                })
+            );
+        });
+        assert_eq!(
+            focus_name(window),
+            if sensitive { "Secret value" } else { "Add variable" }
+        );
+        window.update(|w, _| w.remove_window());
+    }
+}
+
+#[gpui::test]
+fn the_wizard_asks_for_a_missing_name_before_offering_to_add_a_variable(cx: &mut TestAppContext) {
+    let (view, window) = open("add-step-3", cx);
+    window.update(|_, cx| {
+        view.update(cx, |v, cx| {
+            v.wiz_new_env_val_input.update(cx, |i, cx| i.set_text("lab", cx));
+        });
+    });
+    click(window, Role::Button, "Add harness");
+    assert_eq!(focus_name(window), "Variable name");
+    let tree = assert_window_tree(window);
+    assert!(
+        tree.find(Role::Status, "Enter a variable name or clear the value.")
+            .is_some()
+    );
+    assert!(tree.find(Role::Button, "Add variable").unwrap().disabled);
+    window.update(|_, cx| {
+        view.update(cx, |v, cx| {
+            v.wiz_new_env_key_input.update(cx, |i, cx| i.set_text("EXAMPLE", cx));
+        });
+    });
+    window.run_until_parked();
+    view.read_with(window, |v, _| {
+        assert!(v.state.add_wizard.as_ref().unwrap().error.is_none());
+    });
+    let storage = "Mark new wizard variable sensitive";
+    click(window, Role::Switch, storage);
+    click(window, Role::Button, "Add harness");
+    assert_eq!(focus_name(window), "Secret value");
+    click(window, Role::Switch, storage);
+    view.read_with(window, |v, _| {
+        assert!(v.state.add_wizard.as_ref().unwrap().error.is_none());
+    });
+}
+
+#[gpui::test]
+fn a_wizard_variable_is_neither_dropped_nor_saved_until_added(cx: &mut TestAppContext) {
+    let (view, window) = open("add-step-3", cx);
+    click(window, Role::Button, "Remove environment variable ANTHROPIC_BASE_URL");
+    assert_eq!(focus_name(window), "Variable name");
+    click(window, Role::Switch, "Mark new wizard variable sensitive");
+    window.update(|_, cx| {
+        view.update(cx, |v, cx| {
+            v.wiz_new_env_key_input
+                .update(cx, |i, cx| i.set_text("EXAMPLE_NAME", cx));
+            v.wiz_new_env_secret_input
+                .update(cx, |i, cx| i.set_text("example text", cx));
+        });
+    });
+    click(window, Role::Button, "Add harness");
+    view.read_with(window, |v, cx| {
+        let wizard = v.state.add_wizard.as_ref().unwrap();
+        assert!(wizard.error.is_some());
+        assert!(wizard.sensitive_env.is_empty());
+        assert!(!v.wiz_new_env_secret_input.read(cx).text().is_empty());
+    });
+    click(window, Role::Button, "Add variable");
+    view.read_with(window, |v, cx| {
+        let wizard = v.state.add_wizard.as_ref().unwrap();
+        assert!(wizard.error.is_none());
+        assert_eq!(wizard.sensitive_env[0].0, "EXAMPLE_NAME");
+        assert!(v.wiz_new_env_secret_input.read(cx).text().is_empty());
+    });
+    click(window, Role::Button, "Add harness");
+    let tree = assert_window_tree(window);
+    let scale = f64::from(window.update(|w, _| w.scale_factor()));
+    let field = tree.find(Role::TextInput, "Config folder").unwrap().bounds.unwrap();
+    assert!(field.x1 - field.x0 >= 332. * scale, "{field:?}");
+    let status = tree
+        .controls
+        .iter()
+        .find(|c| c.role == Role::Status && c.name.contains("Claude Work"))
+        .unwrap();
+    assert!(status.bounds.unwrap().y1 <= tree.find(Role::Tab, "Setup").unwrap().bounds.unwrap().y0);
+    view.read_with(window, |v, _| {
+        let created = v.state.selected_instance().unwrap();
+        assert_eq!(created.config.id, "claude-work");
+        assert_eq!(created.sensitive_env_set, ["EXAMPLE_NAME"]);
+        assert!(!created.config.env.contains_key("EXAMPLE_NAME"));
+        assert!(!created.installed);
+    });
+}
+
+#[gpui::test]
+fn saving_a_switch_does_not_label_later_edits_or_another_page_as_saved(cx: &mut TestAppContext) {
+    let (view, window) = open("harnesses", cx);
+    let saved = |window: &mut VisualTestContext| {
+        assert_window_tree(window)
+            .find(Role::Status, "Saved delegation settings.")
+            .is_some()
+    };
+    click(window, Role::Switch, "Allow delegation to OpenCode");
+    assert!(saved(window));
+    window.update(|_, cx| {
+        view.update(cx, |v, cx| {
+            v.name_input.update(cx, |i, cx| i.set_text("Draft", cx));
+        });
+    });
+    window.run_until_parked();
+    assert!(!saved(window));
+    click(window, Role::Switch, "Allow delegation to OpenCode");
+    assert!(saved(window));
+    click(window, Role::Tab, "Threads");
+    assert!(!saved(window));
+    click(window, Role::Tab, "Harnesses");
+    assert!(!saved(window));
+    assert!(
+        assert_window_tree(window)
+            .find(Role::Status, "Unsaved fields")
+            .is_some()
+    );
+}
+
+#[gpui::test]
+fn setup_actions_keep_their_position_when_typing_and_discarding(cx: &mut TestAppContext) {
+    for (width, height) in [(800., 640.), (980., 720.), (1320., 864.)] {
+        let (view, window) = open("harnesses", cx);
+        window.simulate_resize(size(px(width), px(height)));
+        window.run_until_parked();
+        let position = |w: &mut VisualTestContext| {
+            let tree = assert_window_tree(w);
+            let hint = tree
+                .find(Role::Status, "Switches save immediately.")
+                .unwrap()
+                .bounds
+                .unwrap();
+            let switches = tree
+                .find(Role::Switch, "OpenCode free hosted Models")
+                .unwrap()
+                .bounds
+                .unwrap();
+            let delegation = tree
+                .find(Role::Switch, "Allow delegation to OpenCode")
+                .unwrap()
+                .bounds
+                .unwrap();
+            let name = tree.find(Role::Button, "Choose accent colour").unwrap().bounds.unwrap();
+            assert!(hint.y1 <= delegation.y0 && delegation.y1 <= switches.y0 && switches.y1 <= name.y0);
+            let dirty = tree.find(Role::Button, "Save").is_some();
+            assert_eq!(tree.find(Role::Status, "Unsaved fields").is_some(), dirty);
+            tree.find(Role::Button, "Reset OpenCode to defaults")
+                .unwrap()
+                .bounds
+                .unwrap()
+        };
+        let reset = position(window);
+        window.update(|_, cx| {
+            view.update(cx, |v, cx| {
+                v.name_input.update(cx, |i, cx| i.set_text("Working", cx));
+            });
+        });
+        window.run_until_parked();
+        assert_eq!(position(window), reset, "{width} × {height}");
+        click(window, Role::Button, "Discard");
+        assert_eq!(position(window), reset);
+        window.update(|w, _| w.remove_window());
+    }
+}
+
+#[gpui::test]
+fn setup_keeps_the_last_field_and_its_actions_visible_as_edits_arrive(cx: &mut TestAppContext) {
+    for scene in ["harnesses", "unsaved"] {
+        let (_, window) = open(scene, cx);
+        let tree = assert_window_tree(window);
+        let scale = f64::from(window.update(|w, _| w.scale_factor()));
+        let field = tree.find(Role::TextInput, "Launch arguments").unwrap().bounds.unwrap();
+        assert!((field.y1 - field.y0) / scale >= 37., "{scene} {field:?}");
+        let reset = tree
+            .find(Role::Button, "Reset OpenCode to defaults")
+            .unwrap()
+            .bounds
+            .unwrap();
+        assert!(
+            reset.y0 >= field.y1 && reset.y1 <= 640. * scale,
+            "{scene} {field:?} {reset:?}"
+        );
+        if scene == "harnesses" {
+            window.simulate_resize(size(px(1320.), px(864.)));
+            window.run_until_parked();
+            let wide = assert_window_tree(window);
+            let arguments = wide.find(Role::TextInput, "Launch arguments").unwrap().bounds.unwrap();
+            let reset = wide
+                .find(Role::Button, "Reset OpenCode to defaults")
+                .unwrap()
+                .bounds
+                .unwrap();
+            assert!(reset.y0 >= arguments.y1 && reset.y0 - arguments.y1 <= 24. * scale);
+            assert!(arguments.x1 - arguments.x0 <= 640. * scale);
+        } else {
+            let save = tree.find(Role::Button, "Save").unwrap().bounds.unwrap();
+            assert!(save.y0 >= field.y1 && save.y1 <= 640. * scale);
+        }
+        window.update(|w, _| w.remove_window());
+    }
+}
+
+#[gpui::test]
+fn an_uninstalled_harness_keeps_its_delegation_preference_separate_from_availability(cx: &mut TestAppContext) {
+    let (view, window) = open("add-step-3", cx);
+    click(window, Role::Button, "Add harness");
+    let permission = "Allow delegation to Claude Work. Applies after installation.";
+    let tree = assert_window_tree(window);
+    assert_eq!(
+        tree.find(Role::Switch, permission).unwrap().toggled,
+        Some(gpui::Toggled::True)
+    );
+    assert!(tree.find(Role::Status, "This switch saves immediately.").is_some());
+    assert!(tree.controls.iter().any(|item| item.role == Role::ListItem
+        && item.name.starts_with("Claude Work,")
+        && item.name.contains("Install needed")));
+    click(window, Role::Switch, permission);
+    assert_eq!(
+        assert_window_tree(window)
+            .find(Role::Switch, "Allow delegation to Claude Work")
+            .unwrap()
+            .toggled,
+        Some(gpui::Toggled::False)
+    );
+    view.read_with(window, |v, _| {
+        assert!(
+            v.state
+                .snapshot()
+                .delegation
+                .disabled
+                .iter()
+                .any(|id| id == "claude-work")
+        );
+        assert!(!v.state.selected_instance().unwrap().installed);
+    });
+}
+
+#[gpui::test]
+fn a_harness_without_model_selection_can_clear_both_pins(cx: &mut TestAppContext) {
+    use crowbar_protocol::lever::{HarnessKind, Offer};
+    let (view, window) = open("threads-titles", cx);
+    window.update(|_, cx| {
+        view.update(cx, |v, cx| {
+            let mut snapshot = v.state.snapshot().clone();
+            let harness = &mut snapshot.instances[0];
+            harness.config.kind = HarnessKind::Acp;
+            snapshot.titles.instance = Some(harness.config.id.clone());
+            v.state.apply_snapshot(snapshot);
+            v.state.apply_offer(Offer {
+                instance: Some("opencode".into()),
+                supported: false,
+                ..Offer::default()
+            });
+            cx.notify();
+        });
+    });
+    window.run_until_parked();
+    let thread_model = "Default Model for new threads";
+    let title_model = "Model that writes thread titles";
+    for label in [thread_model, title_model] {
+        click(window, Role::ComboBox, label);
+        let tree = assert_window_tree(window);
+        assert_eq!(
+            tree.controls.iter().filter(|c| c.role == Role::ListBoxOption).count(),
+            1
+        );
+        click(window, Role::ListBoxOption, "Harness default");
+        let tree = assert_window_tree(window);
+        let control = tree.find(Role::ComboBox, label).unwrap();
+        assert_eq!(control.value.as_deref(), Some("Harness default"));
+        assert!(control.disabled);
+    }
+    view.read_with(window, |v, _| {
+        let snapshot = v.state.snapshot();
+        assert!(snapshot.titles.model.is_none());
+        assert!(snapshot.new_thread.model.is_none());
+        assert!(snapshot.new_thread.effort.is_none());
+    });
+}
+
+#[gpui::test]
+fn a_new_harness_keeps_its_own_model_and_permission_defaults(cx: &mut TestAppContext) {
+    let (view, window) = open("threads", cx);
+    let harness = "Default harness for new threads";
+    let model = "Default Model for new threads";
+    let tree = assert_window_tree(window);
+    assert_eq!(
+        tree.find(Role::ComboBox, model).unwrap().value.as_deref(),
+        Some("Claude Sonnet 4 · Starred")
+    );
+    click(window, Role::ComboBox, harness);
+    click(window, Role::ListBoxOption, "Work");
+    view.read_with(window, |v, _| {
+        let start = &v.state.snapshot().new_thread;
+        assert_eq!(start.instance.as_deref(), Some("opencode-work"));
+        assert!(start.model.is_none() && start.effort.is_none());
+        assert_eq!(start.mode.as_deref(), Some("ask-first"));
+    });
+    let tree = assert_window_tree(window);
+    assert_eq!(
+        tree.find(Role::ComboBox, model).unwrap().value.as_deref(),
+        Some("Last picked")
+    );
+    assert!(
+        tree.find(Role::ComboBox, "Default effort for new threads")
+            .unwrap()
+            .disabled
+    );
+    click(window, Role::ComboBox, model);
+    click(window, Role::ListBoxOption, "GPT-5");
+    view.read_with(window, |v, _| {
+        assert_eq!(v.state.snapshot().new_thread.model.as_deref(), Some("openai/gpt-5"));
+    });
+    click(window, Role::ComboBox, "Default mode for new threads");
+    click(window, Role::ListBoxOption, "Full access");
+    click(window, Role::ComboBox, harness);
+    click(window, Role::ListBoxOption, "Last picked");
+    view.read_with(window, |v, _| {
+        let start = &v.state.snapshot().new_thread;
+        assert!(start.instance.is_none() && start.model.is_none() && start.effort.is_none());
+        assert_eq!(start.mode.as_deref(), Some("full-access"));
+    });
+}
+
+#[gpui::test]
+fn thread_choices_identify_equal_names_and_offline_defaults(cx: &mut TestAppContext) {
+    let (view, window) = open("threads", cx);
+    let harness = "Default harness for new threads";
+    window.update(|_, cx| {
+        view.update(cx, |v, cx| {
+            let mut snapshot = v.state.snapshot().clone();
+            snapshot.instances[0].config.name = "Work".into();
+            v.state.apply_snapshot(snapshot);
+            cx.notify();
+        });
+    });
+    click(window, Role::ComboBox, harness);
+    let tree = assert_window_tree(window);
+    for option in ["Work · opencode", "Work · opencode-work"] {
+        assert!(tree.find(Role::ListBoxOption, option).is_some(), "{option}");
+    }
+    click(window, Role::ListBoxOption, "Work · opencode-work");
+    window.update(|_, cx| {
+        view.update(cx, |v, cx| {
+            let mut snapshot = v.state.snapshot().clone();
+            let instance = &mut snapshot.instances[2];
+            instance.config.enabled = false;
+            instance.state = crowbar_protocol::lever::InstanceState::Off;
+            v.state.apply_snapshot(snapshot);
+            cx.notify();
+        });
+    });
+    let tree = assert_window_tree(window);
+    assert_eq!(
+        tree.find(Role::ComboBox, harness).unwrap().value.as_deref(),
+        Some("Work · opencode-work · Off")
+    );
+}
+
+#[gpui::test]
+fn a_model_picker_distinguishes_providers_and_skips_hidden_models(cx: &mut TestAppContext) {
+    let (view, window) = open("threads", cx);
+    window.update(|_, cx| {
+        view.update(cx, |v, cx| {
+            let offer = v.state.offers.get_mut("opencode").unwrap().models.as_mut().unwrap();
+            for model in &mut offer.models {
+                model.name = "Example".into();
+            }
+            cx.notify();
+        });
+    });
+    click(window, Role::ComboBox, "Default Model for new threads");
+    let tree = assert_window_tree(window);
+    assert!(
+        tree.find(Role::ListBoxOption, "Example · anthropic/claude-sonnet-4 · Starred")
+            .is_some()
+    );
+    assert!(tree.find(Role::ListBoxOption, "Example · openai/gpt-4o-mini").is_none());
+    click(window, Role::ListBoxOption, "Example · openai/gpt-5");
+    view.read_with(window, |v, _| {
+        assert_eq!(v.state.snapshot().new_thread.model.as_deref(), Some("openai/gpt-5"));
+    });
+}
+
+#[gpui::test]
+fn long_diagnostics_leave_room_for_the_current_task_and_its_actions(cx: &mut TestAppContext) {
+    for (scene, actions) in [
+        ("harnesses", &["Add harness", "Dismiss", "Cancel", "Remove"][..]),
+        ("add-step-3", &["Cancel", "Back", "Add harness"][..]),
+    ] {
+        let (view, window) = open(scene, cx);
+        window.update(|_, cx| {
+            view.update(cx, |v, cx| {
+                let detail = "A problem with the program in this folder. ".repeat(140);
+                if let Some(wizard) = v.state.add_wizard.as_mut() {
+                    wizard.error = Some(detail);
+                } else {
+                    v.state.refusal_error = Some(detail);
+                    v.state.confirm = Some(crate::state::PendingConfirm::RemoveInstance {
+                        id: "opencode-work".into(),
+                        name: "Long name with spaces ".repeat(110),
+                    });
+                }
+                cx.notify();
+            });
+        });
+        window.run_until_parked();
+        let tree = assert_window_tree(window);
+        let scale = f64::from(window.update(|w, _| w.scale_factor()));
+        if scene == "add-step-3" {
+            assert!(!tree.find(Role::TextInput, "Program path").unwrap().hidden);
+        }
+        for &action in actions {
+            let button = tree.find(Role::Button, action).unwrap();
+            let b = button.bounds.unwrap_or_else(|| panic!("{scene} {action}"));
+            assert!(
+                !button.hidden && b.y0 >= 0. && b.y1 <= 640. * scale && b.x1 <= 800. * scale,
+                "{scene} {action} {b:?}"
+            );
+        }
+        window.update(|w, _| w.remove_window());
+    }
+}
+
+#[gpui::test]
+fn saving_or_discarding_setup_returns_focus_to_the_current_tab(cx: &mut TestAppContext) {
+    cx.update(crate::bind_settings_keys);
+    for (action, tab) in [("Discard", "Setup"), ("Save", "Models")] {
+        let (_, window) = open("unsaved", cx);
+        click(window, Role::Tab, tab);
+        click(window, Role::Button, action);
+        assert_eq!(focus_name(window), tab);
+        window.update(|w, _| w.remove_window());
+    }
+}
+
+#[gpui::test]
+fn thread_defaults_fit_the_minimum_window_without_cutting_the_title_choices(cx: &mut TestAppContext) {
+    for scene in ["threads", "threads-titles"] {
+        let (_, window) = open(scene, cx);
+        let scale = f64::from(window.update(|w, _| w.scale_factor()));
+        let tree = assert_window_tree(window);
+        for name in ["Harness that writes thread titles", "Model that writes thread titles"] {
+            let control = tree.find(Role::ComboBox, name).unwrap();
+            let b = control.bounds.unwrap();
+            assert!(
+                !control.hidden && b.height() >= 31. * scale && b.y1 <= 636. * scale,
+                "{scene} {name} {b:?}"
+            );
+        }
+        window.update(|w, _| w.remove_window());
+    }
+}
+
+#[gpui::test]
+fn opening_a_picker_at_the_bottom_reveals_its_choices(cx: &mut TestAppContext) {
+    cx.update(crate::bind_settings_keys);
+    let (_, window) = open("threads-titles", cx);
+    let name = "Harness that writes thread titles";
+    click(window, Role::ComboBox, name);
+    for open_again in [false, true] {
+        if open_again {
+            window.simulate_keystrokes("escape enter");
+        }
+        assert_eq!(focus_name(window), name);
+        let tree = assert_window_tree(window);
+        let scale = f64::from(window.update(|w, _| w.scale_factor()));
+        let choice = tree.find(Role::ListBoxOption, "Work").unwrap();
+        assert!(
+            !choice.hidden && choice.bounds.is_some_and(|b| b.y1 <= 640. * scale),
+            "{:?}",
+            choice.bounds
+        );
+    }
+    click(window, Role::ListBoxOption, "Work");
+    assert_eq!(focus_name(window), name);
+    assert_eq!(
+        assert_window_tree(window)
+            .find(Role::ComboBox, name)
+            .unwrap()
+            .value
+            .as_deref(),
+        Some("Work")
+    );
+}
+
+#[gpui::test]
+fn clicking_the_active_page_keeps_an_open_entry(cx: &mut TestAppContext) {
+    let (view, window) = open("sensitive-set", cx);
+    click(window, Role::Tab, "Environment");
+    click(window, Role::Button, "Add variable");
+    window.update(|_, cx| {
+        view.update(cx, |v, cx| {
+            v.new_env_key_input.update(cx, |i, cx| i.set_text("EXAMPLE_NAME", cx));
+        });
+    });
+    click(window, Role::Tab, "Harnesses");
+    let tree = assert_window_tree(window);
+    assert!(tree.find(Role::TextInput, "Variable name").is_some());
+    view.read_with(window, |v, cx| {
+        assert_eq!(v.new_env_key_input.read(cx).text(), "EXAMPLE_NAME");
+    });
+    click(window, Role::Tab, "Threads");
+    view.read_with(window, |v, cx| assert!(v.new_env_key_input.read(cx).is_empty()));
+}
+
+#[gpui::test]
+fn deleting_an_environment_variable_returns_focus_to_add(cx: &mut TestAppContext) {
+    for action in [
+        "Remove environment variable OPENAI_BASE_URL",
+        "Remove sensitive variable OPENAI_API_KEY",
+    ] {
+        let (_, window) = open("sensitive-set", cx);
+        click(window, Role::Tab, "Environment");
+        click(window, Role::Button, action);
+        assert_eq!(focus_name(window), "Add variable");
+        window.update(|w, _| w.remove_window());
+    }
+}
+
+#[gpui::test]
+fn long_settings_paths_remain_available_in_a_narrow_window(cx: &mut TestAppContext) {
+    let (view, window) = open("general", cx);
+    let path = format!(
+        "/home/crowbar/{}/{}",
+        "some-directory/".repeat(22),
+        crowbar_protocol::lever::SETTINGS_FILE_NAME
+    );
+    window.update(|_, cx| {
+        view.update(cx, |v, cx| {
+            let mut snapshot = v.state.snapshot().clone();
+            snapshot.settings_path = Some(path.clone());
+            v.state.apply_snapshot(snapshot);
+            cx.notify();
+        });
+    });
+    let tree = assert_window_tree(window);
+    let width = 800. * f64::from(window.update(|w, _| w.scale_factor()));
+    let file = tree.find(Role::Status, &path).unwrap();
+    assert!(!file.hidden && file.bounds.is_some_and(|b| b.x0 > width / 2. && b.x1 < width));
+}
+
+#[gpui::test]
+fn model_refresh_only_marks_the_requested_instance_busy(cx: &mut TestAppContext) {
+    let (view, window) = open("harnesses", cx);
+    click(window, Role::Tab, "Models");
+    window.update(|_, cx| {
+        view.update(cx, |v, cx| {
+            assert!(v.state.begin_model_refresh("opencode", true).is_some());
+            cx.notify();
+        });
+    });
+    let tree = assert_window_tree(window);
+    assert!(tree.find(Role::Button, "Refreshing…").unwrap().disabled);
+    let work = tree
+        .controls
+        .iter()
+        .find(|c| c.role == Role::ListItem && c.name.starts_with("Work,"))
+        .unwrap();
+    click(window, Role::ListItem, &work.name);
+    assert!(
+        !assert_window_tree(window)
+            .find(Role::Button, "Refresh")
+            .unwrap()
+            .disabled
+    );
+    click(window, Role::Button, "Refresh");
+    view.read_with(window, |v, _| {
+        assert!(v.state.offers["opencode"].refreshing);
+        assert!(!v.state.offers["opencode-work"].refreshing);
+        assert_eq!(v.state.notice.as_deref(), Some("Refreshed Models for Work."));
+    });
+    window.update(|_, cx| {
+        view.update(cx, |v, cx| {
+            v.state.apply_disconnected("Lever stopped.".into());
+            cx.notify();
+        });
+    });
+    assert!(
+        assert_window_tree(window)
+            .find(Role::Status, "Refreshed Models for Work.")
+            .is_none()
+    );
+}

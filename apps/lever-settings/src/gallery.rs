@@ -16,6 +16,11 @@ use std::collections::BTreeMap;
 
 pub(crate) const SCENES: &[&str] = &[
     "harnesses",
+    "many-models",
+    "harness-default",
+    "unsaved",
+    "connecting",
+    "settings-error",
     "sensitive-set",
     "sensitive-locked",
     "add-step-1",
@@ -23,6 +28,7 @@ pub(crate) const SCENES: &[&str] = &[
     "add-step-3",
     "threads",
     "threads-titles",
+    "project-limits",
     "general",
     "stopped",
     "install-confirm",
@@ -63,11 +69,19 @@ impl LeverBackend for GalleryBackend {
         secrets: BTreeMap<String, SecretValue>,
     ) -> Result<HarnessInstanceStatus, BackendError> {
         let sensitive_env_set = secrets.keys().cloned().collect();
+        let installed = sample_snapshot()
+            .instances
+            .iter()
+            .any(|other| other.config.program == instance.program && other.installed);
         Ok(HarnessInstanceStatus {
             config: instance,
             builtin: false,
-            installed: true,
-            state: InstanceState::NotSignedIn,
+            installed,
+            state: if installed {
+                InstanceState::NotSignedIn
+            } else {
+                InstanceState::NotInstalled
+            },
             version: None,
             signed_in_as: None,
             state_detail: None,
@@ -85,9 +99,13 @@ impl LeverBackend for GalleryBackend {
         instance: HarnessInstanceConfig,
         _revision: Option<String>,
     ) -> Result<HarnessInstanceStatus, BackendError> {
+        let builtin = sample_snapshot()
+            .instances
+            .iter()
+            .any(|i| i.builtin && i.config.id == instance.id);
         Ok(HarnessInstanceStatus {
             config: instance,
-            builtin: false,
+            builtin,
             installed: true,
             state: InstanceState::SignedIn,
             version: Some("2.1.4".into()),
@@ -390,6 +408,13 @@ fn sample_offer(instance: &str) -> Offer {
     if instance == "claude-code" {
         return claude_code_offer(instance);
     }
+    if instance == "example-acp" {
+        return Offer {
+            instance: Some(instance.into()),
+            supported: false,
+            ..Offer::default()
+        };
+    }
     Offer {
         instance: Some(instance.into()),
         supported: true,
@@ -454,9 +479,60 @@ fn sample_efforts() -> Vec<EffortInfo> {
 pub(crate) fn state_for_scene(scene: &str) -> Result<LeverSettingsState, String> {
     let backend = GalleryBackend;
     match scene {
-        "harnesses" => {
+        "connecting" => Ok(LeverSettingsState::new(PageId::Harnesses)),
+        "harnesses" | "unsaved" | "many-models" | "settings-error" => {
             let mut s = LeverSettingsState::new(PageId::Harnesses);
             s.load_initial(&backend);
+            match scene {
+                "unsaved" => {
+                    if let Some(draft) = s.draft.as_mut() {
+                        draft.name = "OpenCode Personal".into();
+                    }
+                }
+                "many-models" => {
+                    let mut snapshot = sample_snapshot();
+                    snapshot.instances[0].config.name = "OpenCode · Research and engineering".into();
+                    s.apply_snapshot(snapshot);
+                    let mut offer = sample_offer("opencode");
+                    offer.models.extend((1..=12).map(|i| ModelInfo {
+                        id: format!("local/research/document-analysis-and-retrieval-{i:02}"),
+                        name: format!("Research {i:02} · Document analysis and retrieval"),
+                        provider: None,
+                        provider_name: None,
+                        starred: false,
+                        added: false,
+                    }));
+                    s.apply_offer(offer);
+                }
+                "settings-error" => {
+                    let mut snapshot = sample_snapshot();
+                    snapshot.settings_error =
+                        Some("Unknown harness type on line 17. Check the harness entry in lever.json.".into());
+                    s.apply_snapshot(snapshot);
+                }
+                _ => {}
+            }
+            Ok(s)
+        }
+        "harness-default" => {
+            let mut s = LeverSettingsState::new(PageId::Harnesses);
+            s.load_initial(&backend);
+            let mut snapshot = sample_snapshot();
+            let instance = snapshot
+                .instances
+                .iter_mut()
+                .find(|i| i.config.id == "opencode-work")
+                .ok_or("Missing Work instance")?;
+            instance.config.id = "example-acp".into();
+            instance.config.kind = HarnessKind::Acp;
+            instance.config.program = "example-acp".into();
+            instance.config.config_dir = None;
+            instance.config.args.clear();
+            instance.config.env.clear();
+            instance.state = InstanceState::Ready;
+            s.apply_snapshot(snapshot);
+            s.select_instance_local("example-acp");
+            s.preload_selected_models(&backend);
             Ok(s)
         }
         "sensitive-set" => {
@@ -491,7 +567,9 @@ pub(crate) fn state_for_scene(scene: &str) -> Result<LeverSettingsState, String>
         "add-step-1" => {
             let mut s = LeverSettingsState::new(PageId::Harnesses);
             s.load_initial(&backend);
-            s.add_wizard = Some(AddHarnessWizard::new());
+            let mut wizard = AddHarnessWizard::new();
+            wizard.select_kind(HarnessKind::ClaudeCode);
+            s.add_wizard = Some(wizard);
             Ok(s)
         }
         "add-step-2" => {
@@ -524,10 +602,23 @@ pub(crate) fn state_for_scene(scene: &str) -> Result<LeverSettingsState, String>
             s.set_page(PageId::Threads, &backend);
             Ok(s)
         }
-        "threads-titles" => {
+        "threads-titles" | "project-limits" => {
             let mut s = LeverSettingsState::new(PageId::Threads);
             s.load_initial(&backend);
-            s.apply_snapshot(titles_snapshot());
+            let mut snapshot = titles_snapshot();
+            if scene == "project-limits" {
+                snapshot.project_delegation = vec![
+                    ProjectDelegation {
+                        folder: "/home/crowbar/Projects/tide".into(),
+                        allowed: ["opencode".into(), "opencode-work".into()].into(),
+                    },
+                    ProjectDelegation {
+                        folder: "/home/crowbar/Projects/tide/release".into(),
+                        allowed: Default::default(),
+                    },
+                ];
+            }
+            s.apply_snapshot(snapshot);
             s.set_page(PageId::Threads, &backend);
             Ok(s)
         }
@@ -539,7 +630,7 @@ pub(crate) fn state_for_scene(scene: &str) -> Result<LeverSettingsState, String>
         }
         "stopped" => {
             let mut s = LeverSettingsState::new(PageId::Harnesses);
-            s.apply_disconnected("Lever is not running. Changes are disabled until Lever starts.".into());
+            s.apply_disconnected(crate::backend::RECONNECT_HINT.into());
             Ok(s)
         }
         "install-confirm" | "installing" | "install-failed" | "installed" => {

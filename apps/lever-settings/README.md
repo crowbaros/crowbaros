@@ -32,10 +32,12 @@ For design work without a live Lever service, build with `--features gallery`:
 cargo run --locked --features gallery -- --gallery harnesses
 ```
 
-Its scenes are `harnesses`, `sensitive-set`, `sensitive-locked`, `add-step-1`,
-`add-step-2`, `add-step-3`, `threads`, `threads-titles`, `general`, `stopped`,
-and, for installing Claude Code, `install-confirm`, `installing`,
-`install-failed`, and `installed`.
+The gallery uses sample data. The harness scenes are `harnesses`, `unsaved`,
+`many-models`, `harness-default`, `sensitive-set`, `sensitive-locked`, `add-step-1`,
+`add-step-2` and `add-step-3`. The other pages use `threads`, `threads-titles`,
+`project-limits` and `general`. Check availability with `connecting`,
+`stopped` and `settings-error`. The Claude Code scenes simulate the install
+with `install-confirm`, `installing`, `install-failed` and `installed`.
 
 ## Pages and live sync
 
@@ -43,25 +45,43 @@ Lever Settings runs as the person's account, opens centred on the display the
 pointer is on (Fulcrum places `com.crowbaros.LeverSettings` centred), and talks
 directly to Lever over the person socket (`$XDG_RUNTIME_DIR/crowbar-lever/person`).
 
-- **Harnesses**: lists each harness instance (icon, name, version, state,
-  switch), inspects the chosen instance (state, name and accent colour, program
-  path, config folder, launch arguments, plain and sensitive environment
-  variables, and Models: hide, star, order, add; OpenCode also has the free
-  hosted Models switch), adds a harness in three steps (kind, identity,
-  settings), removes added instances after confirmation, resets built-in
-  instances after confirmation, runs **Check again**, and launches per-instance
-  **Sign in** through Base's launcher service (`com.crowbaros.AgentSignIn.desktop` ->
-  `crowbar-agent login`). Environment variables marked **Sensitive** use a
-  masked password field (`Role::PasswordInput`), save their values to the
-  keyring through Lever (never `lever.json`), display only **Set in keyring**,
-  **Not set**, or **Locked** (never the value), and delete their keyring entry
-  when removed or when their instance is removed or reset.
-  **Allow delegation** lets other threads give tasks to this instance
-  when it is enabled. Switch it off to keep the instance for ordinary
-  threads. A saved restriction follows the instance ID across removal.
+- **Harnesses** lists each instance, its state and an on/off switch. Select
+  one to see its version and sign-in status. **Install needed** means the
+  instance is on but Lever could not find its program. **Check Models**
+  means Settings has no list for this instance yet. **No Models listed**
+  in the instance list means Lever returned an empty list. Choose
+  **Check harnesses** to check availability. **Sign in** opens the
+  instance's login through Base's launcher service
+  (`com.crowbaros.AgentSignIn.desktop` runs
+  `crowbar-agent login`). Resetting a built-in instance or removing an
+  added instance asks for confirmation.
+- **Setup** holds the display name, accent, program path, config folder and
+  launch arguments. **Allow delegation** lets other threads give tasks to
+  this instance when it is available. The switch keeps your choice while
+  the harness is off, missing, locked or needs an update. Its hint names
+  the next step. Switch delegation off to keep the instance for
+  ordinary threads. A saved restriction follows the instance ID across
+  removal. OpenCode also has a **Free hosted Models** switch.
+- **Models** lists names and IDs. Choose which Models appear in the picker,
+  star favourites, change their order, or add a Model by ID. **Refresh**
+  checks the selected instance. When a harness chooses its own Model,
+  **Harness default** lets you clear a saved Model for new threads or titles.
+  The harness can still take work.
+- **Environment** lists plain values and the state of each sensitive
+  variable. Turn on **Store in keyring** before entering a secret. The masked
+  field exposes a password input to AccessKit. Lever stores the value in
+  the keyring and shows only **Set in keyring**, **Not set** or **Locked**.
+  Removing the variable or removing or resetting the instance deletes its
+  keyring entry. Plain values go into `lever.json`.
+- **Add harness** guides you through choosing a harness, giving the instance
+  a name, ID and accent, then checking the runtime settings. In the last
+  step, choose **Add variable** for each variable, then **Add harness** to save the
+  instance. Visiting another page keeps the unfinished variable name, storage
+  choice and any plain value. Re-enter a masked value on return. Cancel leaves
+  the instance list unchanged.
 - **Antigravity** starts off. Settings and the drawer show the same
-  multicolour mark. With two Antigravity instances, a dot shows each
-  one's accent. Choose different accents to tell them apart.
+  multicolour mark. With two Antigravity instances, Settings shows an
+  accent bar below each mark. Choose different accents to tell them apart.
   If Lever finds `agy` on its `PATH`, switch the instance on. Otherwise
   choose **Install** to get Google's CLI or enter the path to an existing
   copy. If the CLI is already in `~/.local/bin` and the instance's `PATH`
@@ -89,6 +109,7 @@ directly to Lever over the person socket (`$XDG_RUNTIME_DIR/crowbar-lever/person
   you need to review it again. Settings runs the `vendor-apps install`
   action as the person on a separate thread and shows the latest line of
   output. A failure says what went wrong and switches nothing on.
+  **Retry install** checks the source and asks again before downloading.
   A successful install switches the instance on if its settings still
   match the ones you confirmed. Edits and a switch off during the download
   take precedence. Lever checks the harnesses again, so an installed,
@@ -96,8 +117,10 @@ directly to Lever over the person socket (`$XDG_RUNTIME_DIR/crowbar-lever/person
   asks first, since it stops the install. Lever Settings has no install code
   of its own. An install made at a terminal shows at Lever's next look and
   switches nothing on.
-- **Threads**: sets the default harness instance, Model, effort, and mode that a
-  new thread starts on. Under **Delegation**, choose **Whenever useful**
+- **Threads** sets the starting harness, Model, effort and mode. Picking a
+  different harness clears the pinned Model and effort. With a pinned harness,
+  **Last picked** uses the most recent Model choice only if it belongs to
+  that harness. Under **Delegation**, choose **Whenever useful**
   (the default), **Ask before delegating**, or **Only when I ask**.
   The harness's own permission checks still apply. These choices appear
   in [reviewer discovery](../../lever/README.md#review-targets). Giving a
@@ -107,24 +130,44 @@ directly to Lever over the person socket (`$XDG_RUNTIME_DIR/crowbar-lever/person
   instance for every thread.
 - **Project limits** under **Threads → Delegation** lets you restrict a
   folder and its subfolders. Choose **Manage**, enter the full path and
-  choose **Limit folder**. Delegation there starts off for every harness.
-  Switch on the instances you want. All enclosing limits and each
-  harness's **Allow delegation** switch still apply. Choose **Remove**
-  and confirm to lift a limit. If a folder is unavailable, restore it or
-  remove its limit before delegating. A removed instance must be chosen
-  again if you add it back.
-- **General**: switches the Agent's surface between docked drawer and popped-out
-  window, adjusts drawer width (`~/.config/crowbaros/drawer.json`, live-synced
-  with the shell without restarting either), and shows Lever's version and
-  settings file path. Lever Settings reads that file and never writes it: it
-  asks Base's launcher service, the file's one writer, to save the place
-  (`save_drawer_place` on the person's launcher socket), as the shell does on
-  its own socket. When the launcher cannot be reached or refuses, the window
-  says so and keeps showing the place that is saved.
+  choose **Add limit**. Delegation there starts off for every harness.
+  Each switch changes the rule on that folder. You can save a local
+  choice while an enclosing limit blocks it. Settings names the nearest
+  blocking folder it can see in the paths. Lever resolves the paths and
+  checks every matching limit and the harness's **Allow delegation**
+  switch. Choose **Remove** and confirm to lift a limit. If a folder is
+  unavailable, restore it or remove its limit before delegating. A removed
+  instance must be chosen again if you add it back.
+- **General** chooses the docked drawer or a separate window, adjusts the
+  width of the docked drawer and shows Lever's version and settings file.
+  Lever Settings reads `~/.config/crowbaros/drawer.json` and asks Base's
+  launcher service, the file's one writer, to save the place through
+  `save_drawer_place` on the person's launcher socket. The shell uses the
+  same operation on its own socket. If the launcher cannot be reached or
+  refuses, the window says so and keeps showing the saved place.
 
-Changes made in the window show in Lever's settings file right away, and changes
-made to the file or via `crowbar-agent` show in the open window through Lever's
-`watch` stream without restarting either. When Lever is stopped, the window says
-so and changes nothing. `Escape` or the close button closes the window, and the
-window exposes an AccessKit tree (`Role`, labels, toggled/selected state) to
-Fulcrum.
+## Saving and keyboard navigation
+
+The [desktop walkthrough](../../docs/development/lever-settings-2026-12-14.md)
+covers setup, masked input, folder limits and keyboard recovery. The
+[compact gallery check](../../docs/development/lever-settings-entries-2026-12-14.md)
+shows unfinished edits and a harness that chooses its own Model.
+
+On an existing instance, typing a name, an accent code or a runtime setting
+creates a draft. **Save** and **Discard** stay available across Setup,
+Models and Environment. While connected, switching instances, starting
+another setup or closing the window asks before discarding those edits.
+Picking an accent swatch, changing a switch or menu, and adding or removing
+a Model or variable take effect separately. **Save secret** replaces a
+keyring value. Discarding the setup draft leaves these saved choices intact.
+
+Use Tab and Shift+Tab to move through controls. Enter or Space activates a
+focused button, switch or menu. Tab moves through an open menu's choices.
+Shift+Tab from its first choice goes back to the button. A click outside
+the menu closes it.
+Escape backs out of a confirmation, menu, open entry, folder list or setup
+before closing the window. Ctrl+Q requests a close.
+
+Lever's `watch` stream reflects changes made from a terminal or another
+window. The shell and Settings also pick up drawer changes without a restart.
+While Lever is stopped the window disables changes and tries to reconnect.

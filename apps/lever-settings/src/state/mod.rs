@@ -26,7 +26,8 @@ use crowbar_vendor_apps::RecipeRevision;
 use std::collections::BTreeMap;
 
 pub(crate) use draft::{InstanceDraft, format_shell_args, parse_shell_args};
-pub(crate) use install::{InstallRun, can_install, can_sign_in};
+pub(crate) use install::{InstallFailure, InstallRun, Installation, can_install, can_sign_in};
+use models::InstanceOffers;
 pub(crate) use wizard::{AddHarnessWizard, AddStep};
 
 pub(crate) const ACCENT_SWATCHES: &[(&str, &str)] = &[
@@ -109,6 +110,17 @@ pub(crate) fn sensitive_var_state(inst: &HarnessInstanceStatus, key: &str) -> Se
     }
 }
 
+pub(crate) fn same_launch(a: &HarnessInstanceConfig, b: &HarnessInstanceConfig) -> bool {
+    a.id == b.id
+        && a.kind == b.kind
+        && a.program == b.program
+        && a.config_dir == b.config_dir
+        && a.args == b.args
+        && a.env == b.env
+        && a.sensitive_env == b.sensitive_env
+        && a.free_hosted_models == b.free_hosted_models
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) enum PendingConfirm {
     RemoveProjectLimit(ProjectDelegation),
@@ -169,8 +181,7 @@ pub(crate) struct LeverSettingsState {
     pub(crate) selected_id: Option<String>,
     pub(crate) draft: Option<InstanceDraft>,
     pub(crate) draft_base: Option<HarnessInstanceConfig>,
-    pub(crate) offers: BTreeMap<String, Offer>,
-    pub(crate) efforts: BTreeMap<(String, String), Vec<EffortInfo>>,
+    pub(crate) offers: BTreeMap<String, InstanceOffers>,
     pub(crate) drawer_place: DrawerPlace,
     pub(crate) checking: bool,
     pub(crate) snapshot_seq: u64,
@@ -178,10 +189,9 @@ pub(crate) struct LeverSettingsState {
     pub(crate) notice: Option<String>,
     pub(crate) add_wizard: Option<AddHarnessWizard>,
     pub(crate) confirm: Option<PendingConfirm>,
-    pub(crate) install: Option<InstallRun>,
+    pub(crate) install: Installation,
     /// Whether a look was asked for while another ran.
     pub(crate) queued_look: bool,
-    install_lookup: Option<Box<HarnessInstanceConfig>>,
 }
 
 impl Default for LeverSettingsState {
@@ -202,7 +212,6 @@ impl LeverSettingsState {
             draft: None,
             draft_base: None,
             offers: BTreeMap::new(),
-            efforts: BTreeMap::new(),
             drawer_place: DrawerPlace::default(),
             checking: false,
             snapshot_seq: 0,
@@ -210,9 +219,8 @@ impl LeverSettingsState {
             notice: None,
             add_wizard: None,
             confirm: None,
-            install: None,
+            install: Installation::Idle,
             queued_look: false,
-            install_lookup: None,
         }
     }
 
@@ -225,7 +233,9 @@ impl LeverSettingsState {
 
     pub(crate) fn apply_disconnected(&mut self, message: String) {
         self.connected = false;
+        self.offers.clear();
         self.connection_error = Some(message);
+        self.notice = None;
         self.checking = false;
         self.queued_look = false;
         self.snapshot_seq = self.snapshot_seq.wrapping_add(1);
@@ -243,22 +253,46 @@ impl LeverSettingsState {
         // Receiving a live snapshot on the healthy watch stream proves Lever is up.
         self.connected = true;
         self.connection_error = None;
+        let diff = self.replace_instances(snapshot);
+        for offers in self.offers.values_mut() {
+            offers.watched = true;
+        }
+        diff
+    }
+
+    fn replace_instances(&mut self, snapshot: InstancesSnapshot) -> SnapshotDiff {
         self.snapshot_seq = self.snapshot_seq.wrapping_add(1);
         let was_dirty = self.draft_is_dirty();
         let prev_selected_id = self.selected_id.clone();
         let prev_selected = self.selected_instance().cloned();
 
+        if let Some(PendingConfirm::RemoveInstance { id, .. } | PendingConfirm::ResetInstance { id, .. }) =
+            &self.confirm
+            && self.instance(id).map(|inst| &inst.config)
+                != snapshot
+                    .instances
+                    .iter()
+                    .find(|inst| inst.config.id == *id)
+                    .map(|inst| &inst.config)
+        {
+            self.confirm = None;
+        }
+        self.offers
+            .retain(|id, _| snapshot.instances.iter().any(|inst| inst.config.id == *id));
+        for inst in &snapshot.instances {
+            self.sync_offers(inst);
+        }
         self.instances = snapshot;
 
-        let still_present = self
-            .selected_id
-            .as_deref()
-            .is_some_and(|id| self.instance(id).is_some());
-        let draft_changed = if !still_present {
+        let replaced = prev_selected
+            .as_ref()
+            .zip(self.selected_instance())
+            .is_some_and(|(old, new)| old.config.kind != new.config.kind);
+        let draft_changed = if self.selected_instance().is_none() {
             self.selected_id = self.snapshot().instances.first().map(|i| i.config.id.clone());
             self.reset_draft_from_selected();
             true
-        } else if !was_dirty {
+        } else if !was_dirty || replaced {
             let next_cfg = self.selected_instance().map(|i| &i.config);
             let prev_cfg = prev_selected.as_ref().map(|i| &i.config);
             let changed = prev_cfg != next_cfg || self.draft.is_none();
@@ -268,6 +302,20 @@ impl LeverSettingsState {
             false
         };
 
+        if was_dirty && draft_changed {
+            let change = if replaced { "replaced" } else { "removed" };
+            self.notice = Some(format!("Harness {change}. Unsaved fields were discarded."));
+            if matches!(
+                self.confirm,
+                Some(
+                    PendingConfirm::DiscardUnsavedClose
+                        | PendingConfirm::DiscardUnsavedSwitch { .. }
+                        | PendingConfirm::DiscardUnsavedAdd
+                )
+            ) {
+                self.confirm = None;
+            }
+        }
         self.dismiss_stale_install();
 
         let next_selected = self.selected_instance();
@@ -276,14 +324,11 @@ impl LeverSettingsState {
             (None, Some(_)) => true,
             (Some(old), Some(new)) => {
                 prev_selected_id.as_deref() != Some(new.config.id.as_str())
-                    || !self.offers.contains_key(&new.config.id)
-                    || old.config.enabled != new.config.enabled
+                    || self
+                        .offers
+                        .get(&new.config.id)
+                        .is_none_or(|offers| offers.models.is_none())
                     || old.config.models != new.config.models
-                    || old.config.free_hosted_models != new.config.free_hosted_models
-                    || old.config.program != new.config.program
-                    || old.config.config_dir != new.config.config_dir
-                    || old.config.args != new.config.args
-                    || old.config.env != new.config.env
                     || old.state != new.state
             }
         };
@@ -310,6 +355,7 @@ impl LeverSettingsState {
         self.snapshot().instances.iter().find(|i| i.config.id == id)
     }
 
+    #[cfg(test)]
     fn instance_mut(&mut self, id: &str) -> Option<&mut HarnessInstanceStatus> {
         let snapshot = &mut self.instances;
         snapshot.instances.iter_mut().find(|i| i.config.id == id)
@@ -334,6 +380,7 @@ impl LeverSettingsState {
             self.selected_id = snapshot.instances.first().map(|i| i.config.id.clone());
             self.reset_draft_from_selected();
         }
+        self.dismiss_stale_install();
     }
 
     pub(crate) fn draft_is_dirty(&self) -> bool {
@@ -413,6 +460,13 @@ impl LeverSettingsState {
     }
 
     fn dismiss_stale_install(&mut self) {
+        if let Some(failure) = self.install.failure()
+            && self.instance(&failure.instance).is_none_or(|inst| {
+                !can_install(inst) || inst.config.kind.install_recipe() != Some(failure.recipe.as_str())
+            })
+        {
+            self.install.dismiss_failure();
+        }
         if let Some(PendingConfirm::Install { expected, .. }) = self.confirm.as_ref()
             && self
                 .instance(&expected.id)
@@ -422,8 +476,30 @@ impl LeverSettingsState {
         }
     }
 
+    fn sync_offers(&mut self, updated: &HarnessInstanceStatus) {
+        let next = &updated.config;
+        if !next.enabled
+            || !updated.installed
+            || matches!(
+                updated.state,
+                InstanceState::NotInstalled | InstanceState::Off | InstanceState::Locked
+            )
+        {
+            self.offers.remove(&next.id);
+            return;
+        }
+        let changed = self.instance(&next.id).is_none_or(|previous| {
+            !same_launch(&previous.config, next) || previous.sensitive_env_set != updated.sensitive_env_set
+        });
+        if changed || !self.offers.contains_key(&next.id) {
+            self.offers
+                .insert(next.id.clone(), InstanceOffers::new(self.snapshot_seq));
+        }
+    }
+
     fn upsert_status(&mut self, updated: HarnessInstanceStatus, reset_draft: bool) {
         self.snapshot_seq = self.snapshot_seq.wrapping_add(1);
+        self.sync_offers(&updated);
         let is_selected = self.selected_id.as_deref() == Some(updated.config.id.as_str());
         let was_dirty = is_selected && self.draft_is_dirty();
         let snapshot = &mut self.instances;
@@ -447,6 +523,29 @@ impl LeverSettingsState {
             self.draft_base = Some(updated.config);
         }
         self.dismiss_stale_install();
+    }
+
+    pub(crate) fn model_notice(&self, inst: &HarnessInstanceStatus) -> Option<&'static str> {
+        let cfg = &inst.config;
+        if !matches!(inst.state, InstanceState::SignedIn | InstanceState::Ready)
+            || !inst.installed
+            || !cfg.enabled
+            || !cfg.models.added.is_empty()
+            || self.install.running_for(cfg).is_some()
+        {
+            return None;
+        }
+        match self.offers.get(&cfg.id).and_then(|offers| offers.models.as_ref()) {
+            None => Some("Check Models"),
+            Some(offer) if offer.supported && offer.models.iter().all(|m| m.added) => Some("No Models listed"),
+            Some(_) => None,
+        }
+    }
+
+    pub(crate) fn harness_notice(&self) -> Option<&str> {
+        self.notice.as_deref().filter(|_| {
+            self.page == PageId::Harnesses && self.add_wizard.is_none() && self.confirm.is_none() && self.connected
+        })
     }
 
     pub(crate) fn toggle_instance_enabled(&mut self, id: &str, enabled: bool, backend: &dyn LeverBackend) -> bool {
@@ -820,7 +919,7 @@ impl LeverSettingsState {
     /// disconnected from Lever, edits cannot be saved, so closing discards
     /// them without blocking the window from closing.
     pub(crate) fn request_close(&mut self) -> bool {
-        if let Some(run) = self.install.as_ref() {
+        if let Some(run) = self.install.running() {
             self.confirm = Some(PendingConfirm::StopInstallClose {
                 name: run.expected.name.clone(),
             });
@@ -842,7 +941,7 @@ pub(crate) fn config_folder_hint(kind: HarnessKind) -> &'static str {
     if kind.can_share_signin_across_folders() {
         "Separate folders can still share a sign-in."
     } else {
-        "Leave blank for this instance's default folder."
+        "Blank uses the default folder."
     }
 }
 
@@ -850,7 +949,8 @@ pub(crate) fn state_label(status: &HarnessInstanceStatus) -> String {
     match status.state {
         InstanceState::Off if !status.installed => "Off, not installed".into(),
         InstanceState::Off => "Off".into(),
-        InstanceState::NotInstalled => "Not installed".into(),
+        InstanceState::NotInstalled if status.config.enabled => "Install needed".into(),
+        InstanceState::NotInstalled => "Off, not installed".into(),
         InstanceState::NotSignedIn => "Not signed in".into(),
         InstanceState::SignedIn => match status.signed_in_as.as_deref() {
             Some(who) if !who.trim().is_empty() => format!("Signed in as {who}"),

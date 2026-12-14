@@ -24,6 +24,8 @@ crowbar-vendor-apps = { path = "../../libs/crowbar-vendor-apps" }
 env_logger = { workspace = true }
 
 [dev-dependencies]
+crowbar-ui = { path = "../../libs/crowbar-ui", features = ["test-support"] }
+gpui = { workspace = true, features = ["test-support"] }
 serde_json = { workspace = true }
 
 [lints]

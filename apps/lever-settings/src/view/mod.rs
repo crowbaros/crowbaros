@@ -4,23 +4,23 @@
 
 pub(crate) mod general;
 pub(crate) mod harnesses;
+mod icons;
 mod inputs;
 mod tasks;
 pub(crate) mod threads;
 pub(crate) mod widgets;
 
 use crate::backend::{BackendError, LeverBackend, LiveEvent};
-use crate::state::{LeverSettingsState, PageId, PendingConfirm};
-use crowbar_protocol::lever::DEFAULT_OPENCODE_PROGRAM;
+use crate::state::{AddStep, LeverSettingsState, PageId, PendingConfirm};
 use crowbar_ui::{
-    FONT_UI, FocusPool, SIDEBAR_WIDTH, TEXT_BODY, TEXT_SUPPORTING, TextInput, TextInputEvent, UiPalette, titlebar,
-    watch_user_palette, window_controls,
+    FONT_UI, FocusPool, SIDEBAR_WIDTH, TEXT_BODY, TextInput, TextInputEvent, UiPalette, titlebar, watch_user_palette,
+    window_controls,
 };
 use gpui::{
-    Context, Entity, FocusHandle, FontWeight, IntoElement, Role, Subscription, Window, actions, div, prelude::*, px,
-    rgb,
+    Context, Entity, FocusHandle, Focusable, FontWeight, IntoElement, Role, Subscription, Window, actions, div,
+    prelude::*, px, rgb,
 };
-use inputs::{make_input, make_masked_input};
+use inputs::{Editing, Editor, make_input, make_masked_input};
 use std::cell::RefCell;
 use std::sync::Arc;
 use widgets::{WidgetCtx, attach_activation_custom_border, ghost_action, subtle_button};
@@ -40,18 +40,34 @@ pub(crate) enum Dropdown {
     GeneralWidth,
 }
 
+impl Dropdown {
+    fn trigger(self) -> &'static str {
+        match self {
+            Self::ThreadsHarness => "threads-harness-select",
+            Self::ThreadsModel => "threads-model-select",
+            Self::ThreadsEffort => "threads-effort-select",
+            Self::ThreadsMode => "threads-mode-select",
+            Self::Delegation => "threads-delegation",
+            Self::TitlesHarness => "titles-harness-select",
+            Self::TitlesModel => "titles-model-select",
+            Self::GeneralSurface => "general-surface-select",
+            Self::GeneralWidth => "general-width-select",
+        }
+    }
+}
+
 pub(crate) struct LeverSettingsView {
     pub(crate) state: LeverSettingsState,
     pub(crate) backend: Arc<dyn LeverBackend>,
     pub(crate) palette: UiPalette,
     pub(crate) open_dropdown: Option<Dropdown>,
-    pub(crate) color_picker_open: bool,
-    pub(crate) adding_env: bool,
-    pub(crate) new_env_sensitive: bool,
-    pub(crate) editing_secret_var: Option<(String, String)>,
-    pub(crate) adding_model: bool,
+    pub(crate) detail: harnesses::Detail,
+    editing: Option<Editing>,
+    new_env_sensitive: bool,
     pub(crate) wiz_new_env_sensitive: bool,
     root_focus: FocusHandle,
+    menu_focus: FocusHandle,
+    before_confirm: Option<FocusHandle>,
     sidebar_focus: [FocusHandle; PageId::ALL.len()],
     focus_pool: RefCell<FocusPool<String>>,
     pub(crate) name_input: Entity<TextInput>,
@@ -102,36 +118,37 @@ impl LeverSettingsView {
             cx.focus_handle().tab_stop(true),
         ];
 
-        let name_input = make_input("Harness name", 80, false, palette, cx);
-        let accent_input = make_input("#49D7E8", 16, true, palette, cx);
-        let program_input = make_input(DEFAULT_OPENCODE_PROGRAM, 512, true, palette, cx);
-        let config_dir_input = make_input("Default folder", 512, true, palette, cx);
-        let args_input = make_input("e.g. acp", 512, true, palette, cx);
-        let new_env_key_input = make_input("VARIABLE_NAME", 128, true, palette, cx);
-        let new_env_val_input = make_input("Value", 512, true, palette, cx);
+        let name_input = make_input("Display name", "Harness name", 80, false, palette, cx);
+        let accent_input = make_input("Accent colour", "#49D7E8", 16, true, palette, cx);
+        let program_input = make_input("Program path", "Executable or command", 512, true, palette, cx);
+        let config_dir_input = make_input("Config folder", "Default folder", 512, true, palette, cx);
+        let args_input = make_input("Launch arguments", "No arguments", 512, true, palette, cx);
+        let new_env_key_input = make_input("Variable name", "VARIABLE_NAME", 128, true, palette, cx);
+        let new_env_val_input = make_input("Variable value", "Value", 512, true, palette, cx);
         let new_env_secret_input = make_masked_input("Secret value", 512, palette, cx);
         let edit_secret_input = make_masked_input("New secret value", 512, palette, cx);
-        let project_folder_input = make_input("Absolute project folder", 4096, true, palette, cx);
-        let new_model_id_input = make_input("provider/model-id", 160, true, palette, cx);
-        let new_model_name_input = make_input("Display name", 120, false, palette, cx);
+        let project_folder_input = make_input("Project folder", "Absolute project folder", 4096, true, palette, cx);
+        let new_model_id_input = make_input("Model ID", "provider/model-id", 160, true, palette, cx);
+        let new_model_name_input = make_input("Model name", "Display name", 120, false, palette, cx);
 
-        let wiz_name_input = make_input("e.g. Claude Work", 80, false, palette, cx);
-        let wiz_id_input = make_input("e.g. claude-work", 64, true, palette, cx);
-        let wiz_accent_input = make_input("#49D7E8", 16, true, palette, cx);
-        let wiz_program_input = make_input(DEFAULT_OPENCODE_PROGRAM, 512, true, palette, cx);
+        let wiz_name_input = make_input("Name", "e.g. Claude Work", 80, false, palette, cx);
+        let wiz_id_input = make_input("ID", "e.g. claude-work", 64, true, palette, cx);
+        let wiz_accent_input = make_input("Accent colour", "#49D7E8", 16, true, palette, cx);
+        let wiz_program_input = make_input("Program path", "Executable or command", 512, true, palette, cx);
         let wiz_config_dir_input = make_input(
+            "Config folder",
             &format!("~/{}/harnesses/work", crowbar_fs::PERSON_CONFIG_DIR),
             512,
             true,
             palette,
             cx,
         );
-        let wiz_args_input = make_input("e.g. acp", 512, true, palette, cx);
-        let wiz_new_env_key_input = make_input("VARIABLE_NAME", 128, true, palette, cx);
-        let wiz_new_env_val_input = make_input("Value", 512, true, palette, cx);
+        let wiz_args_input = make_input("Launch arguments", "No arguments", 512, true, palette, cx);
+        let wiz_new_env_key_input = make_input("Variable name", "VARIABLE_NAME", 128, true, palette, cx);
+        let wiz_new_env_val_input = make_input("Variable value", "Value", 512, true, palette, cx);
         let wiz_new_env_secret_input = make_masked_input("Secret value", 512, palette, cx);
 
-        let mut subs = Vec::new();
+        let mut subs = vec![cx.on_focus_lost(window, Self::restore_focus)];
         for entity in [
             name_input.clone(),
             accent_input.clone(),
@@ -141,7 +158,9 @@ impl LeverSettingsView {
         ] {
             subs.push(cx.subscribe(&entity, |this, _, ev: &TextInputEvent, cx| {
                 if matches!(ev, TextInputEvent::Changed) {
-                    this.pull_detail_inputs(cx);
+                    if this.pull_detail_inputs(cx) {
+                        this.state.notice = None;
+                    }
                     cx.notify();
                 }
             }));
@@ -212,6 +231,38 @@ impl LeverSettingsView {
             }));
         }
 
+        for input in [
+            &new_env_key_input,
+            &new_env_secret_input,
+            &edit_secret_input,
+            &project_folder_input,
+            &new_model_id_input,
+        ] {
+            subs.push(cx.subscribe(input, |this, input, ev: &TextInputEvent, cx| {
+                if matches!(ev, TextInputEvent::Changed) {
+                    if !input.read(cx).is_empty() {
+                        this.state.notice = None;
+                    }
+                    cx.notify();
+                }
+            }));
+        }
+
+        for input in [
+            &wiz_new_env_key_input,
+            &wiz_new_env_val_input,
+            &wiz_new_env_secret_input,
+        ] {
+            subs.push(cx.subscribe(input, |this, _, ev: &TextInputEvent, cx| {
+                if matches!(ev, TextInputEvent::Changed)
+                    && let Some(wizard) = this.state.add_wizard.as_mut()
+                {
+                    wizard.error = None;
+                    cx.notify();
+                }
+            }));
+        }
+
         if let Some(rx) = live_rx {
             cx.spawn(async move |this, cx| {
                 while let Ok(event) = rx.recv().await {
@@ -240,13 +291,7 @@ impl LeverSettingsView {
                                 this.sync_input_disabled(cx);
                             }
                             LiveEvent::Instances(snapshot) => {
-                                let prev_selected = this.state.selected_id.clone();
                                 let diff = this.state.apply_snapshot(*snapshot);
-                                if this.state.selected_id != prev_selected {
-                                    this.adding_env = false;
-                                    this.new_env_sensitive = false;
-                                    this.clear_secret_inputs(cx);
-                                }
                                 if diff.selected_offer_stale {
                                     this.spawn_preload_selected_models(cx);
                                 }
@@ -280,13 +325,13 @@ impl LeverSettingsView {
             backend,
             palette,
             open_dropdown: None,
-            color_picker_open: false,
-            adding_env: false,
+            detail: harnesses::Detail::Setup,
+            editing: None,
             new_env_sensitive: false,
-            editing_secret_var: None,
-            adding_model: false,
             wiz_new_env_sensitive: false,
             root_focus,
+            menu_focus: cx.focus_handle(),
+            before_confirm: None,
             sidebar_focus,
             focus_pool: RefCell::new(FocusPool::new()),
             name_input,
@@ -330,21 +375,93 @@ impl LeverSettingsView {
         }
     }
 
-    pub(crate) fn open_add_wizard(&mut self, cx: &mut Context<Self>) {
-        if self.state.request_start_add_wizard() {
-            self.open_dropdown = None;
-            self.color_picker_open = false;
-            self.adding_env = false;
-            self.new_env_sensitive = false;
-            self.adding_model = false;
-            self.wiz_new_env_sensitive = false;
-            self.clear_secret_inputs(cx);
-            self.sync_wizard_inputs(cx);
+    fn close_dropdown(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        let Some(menu) = self.open_dropdown.take() else {
+            return false;
+        };
+        window.focus(&self.focus_for(menu.trigger(), cx), cx);
+        true
+    }
+
+    fn restore_focus(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.state.confirm.is_some() {
+            window.focus(&self.focus_for("confirm-cancel", cx), cx);
+            return;
+        }
+        match self.state.page {
+            PageId::Threads if self.project_limits_open && self.state.connected => {
+                window.focus(&self.project_folder_input.focus_handle(cx), cx);
+            }
+            PageId::Harnesses if self.state.add_wizard.is_some() => self.focus_wizard(window, cx),
+            PageId::Harnesses if self.state.selected_instance().is_some() => self.focus_detail(window, cx),
+            page => {
+                let index = PageId::ALL.iter().position(|p| *p == page).unwrap_or_default();
+                window.focus(&self.sidebar_focus[index], cx);
+            }
         }
     }
 
-    pub(crate) fn focus_for(&self, key: &str, cx: &mut Context<Self>) -> FocusHandle {
-        self.focus_pool.borrow_mut().handle(key.to_string(), cx)
+    fn focus_confirmation(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(confirm) = self.state.confirm.as_ref() {
+            if self.before_confirm.is_none() {
+                self.before_confirm = Some(match (confirm, self.open_dropdown.take()) {
+                    (_, Some(menu)) => self.focus_for(menu.trigger(), cx),
+                    (PendingConfirm::Install { expected, .. }, None) => {
+                        self.focus_for(&format!("harness-install-{}", expected.id), cx)
+                    }
+                    _ => window.focused(cx).unwrap_or_else(|| self.root_focus.clone()),
+                });
+                window.focus(&self.focus_for("confirm-cancel", cx), cx);
+            }
+        } else if let Some(prior) = self.before_confirm.take()
+            && (self.focus_for("confirm-cancel", cx).is_focused(window)
+                || self.focus_for("confirm-accept", cx).is_focused(window))
+        {
+            window.focus(&prior, cx);
+        }
+    }
+
+    fn focus_wizard(&self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(wizard) = self.state.add_wizard.as_ref() else {
+            return;
+        };
+        let focus = match wizard.step {
+            AddStep::Kind => self.focus_for(&format!("add-kind-{}", wizard.kind.as_str()), cx),
+            AddStep::Identity => self.wiz_name_input.focus_handle(cx),
+            AddStep::Settings => self.wiz_program_input.focus_handle(cx),
+        };
+        window.focus(&focus, cx);
+    }
+
+    fn focus_harness(&self, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(id) = self.state.selected_id.as_deref() {
+            window.focus(&self.focus_for(&format!("harness-row-{id}"), cx), cx);
+        } else {
+            window.focus(&self.focus_for("harnesses-add-top", cx), cx);
+        }
+    }
+
+    fn open_add_wizard(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.state.request_start_add_wizard() {
+            self.open_dropdown = None;
+            self.discard_editor(cx);
+            self.clear_wizard_entry(cx);
+            self.sync_wizard_inputs(cx);
+            self.focus_wizard(window, cx);
+        }
+    }
+
+    fn cancel_wizard(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.state.cancel_add_wizard();
+        if self.state.page == PageId::Harnesses {
+            if self.state.connected {
+                window.focus(&self.focus_for("harnesses-add-top", cx), cx);
+            } else {
+                window.focus(&self.sidebar_focus[0], cx);
+            }
+        }
+        self.clear_wizard_entry(cx);
+        cx.notify();
     }
 
     pub(crate) fn action_cb<F>(&self, cx: &Context<Self>, f: F) -> impl Fn(&mut Window, &mut gpui::App) + 'static
@@ -353,55 +470,71 @@ impl LeverSettingsView {
     {
         let entity = cx.entity().downgrade();
         move |w, cx| {
-            let _ = entity.update(cx, |this, cx| f(this, w, cx));
+            let _ = entity.update(cx, |this, cx| {
+                if this.state.notice.take().is_some() {
+                    cx.notify();
+                }
+                f(this, w, cx);
+            });
         }
     }
 
     fn on_next(&mut self, _: &Next, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(menu) = self.open_dropdown {
+            if self.focus_for(menu.trigger(), cx).is_focused(window) {
+                window.focus(&self.menu_focus, cx);
+            }
+            window.focus_next(cx);
+            if self.menu_focus.contains_focused(window, cx) {
+                return;
+            }
+            self.close_dropdown(window, cx);
+        }
         window.focus_next(cx);
     }
 
     fn on_previous(&mut self, _: &Previous, window: &mut Window, cx: &mut Context<Self>) {
+        if self.menu_focus.contains_focused(window, cx) {
+            window.focus_prev(cx);
+            if !self.menu_focus.contains_focused(window, cx) {
+                self.close_dropdown(window, cx);
+            }
+            return;
+        }
+        self.open_dropdown = None;
         window.focus_prev(cx);
     }
 
     fn on_escape(&mut self, _: &Escape, window: &mut Window, cx: &mut Context<Self>) {
-        if self.open_dropdown.take().is_some() {
+        if self.state.confirm.is_some() {
+            self.state.cancel_confirm();
             cx.notify();
             return;
         }
-        if self.editing_secret_var.take().is_some() {
-            self.clear_edit_secret_input(cx);
+        if self.close_dropdown(window, cx) {
             cx.notify();
             return;
         }
-        if std::mem::take(&mut self.adding_env) {
-            self.new_env_sensitive = false;
-            self.clear_secret_inputs(cx);
+        if self.editing.is_some() {
+            self.finish_editor(window, cx);
             cx.notify();
             return;
         }
-        if std::mem::take(&mut self.color_picker_open) || std::mem::take(&mut self.adding_model) {
+        if self.state.page == PageId::Threads && std::mem::take(&mut self.project_limits_open) {
+            self.state.notice = None;
+            window.focus(&self.focus_for("project-limits", cx), cx);
             cx.notify();
             return;
         }
-        if self.state.page == PageId::Threads
-            && self.state.confirm.is_none()
-            && std::mem::take(&mut self.project_limits_open)
-        {
-            cx.notify();
+        if self.state.add_wizard.is_some() {
+            self.cancel_wizard(window, cx);
             return;
         }
-        let had_wizard = self.state.add_wizard.is_some();
         if self.state.handle_escape() {
-            self.clear_secret_inputs(cx);
+            self.clear_wizard_entry(cx);
             window.remove_window();
             cx.quit();
         } else {
-            if had_wizard && self.state.add_wizard.is_none() {
-                self.wiz_new_env_sensitive = false;
-                self.clear_secret_inputs(cx);
-            }
             cx.notify();
         }
     }
@@ -417,13 +550,12 @@ impl LeverSettingsView {
 
     fn render_sidebar(&self, palette: UiPalette, window: &Window, cx: &mut Context<Self>) -> impl IntoElement {
         let mut nav = div()
-            .w(px(SIDEBAR_WIDTH))
+            .w((window.viewport_size().width * 0.17).clamp(px(136.), px(SIDEBAR_WIDTH)))
             .flex_none()
             .h_full()
             .bg(rgb(palette.surface))
-            .border_r_1()
-            .border_color(rgb(palette.line))
-            .p(px(12.0))
+            .px(px(12.0))
+            .py(px(20.0))
             .flex()
             .flex_col()
             .gap(px(2.0));
@@ -439,8 +571,9 @@ impl LeverSettingsView {
                 .aria_label(label)
                 .aria_selected(active)
                 .w_full()
-                .h(px(34.0))
-                .px(px(10.0))
+                .h(px(36.0))
+                .px(px(8.0))
+                .gap(px(8.))
                 .rounded(px(8.0))
                 .border_1()
                 .border_color(if focused {
@@ -448,28 +581,42 @@ impl LeverSettingsView {
                 } else {
                     gpui::transparent_black().into()
                 })
-                .when(active, |d| d.bg(rgb(palette.surface_elevated)))
+                .when(active, |d| d.bg(gpui::rgba(palette.selection_bg())))
                 .when(!active, |d| {
-                    d.hover(move |s| s.bg(rgb(palette.surface_elevated)).opacity(0.7))
+                    d.hover(move |s| s.bg(rgb(palette.surface_elevated)).text_color(rgb(palette.text)))
                 })
                 .flex()
                 .items_center()
                 .text_size(px(TEXT_BODY))
-                .font_weight(if active { FontWeight::MEDIUM } else { FontWeight::NORMAL })
+                .font_weight(if active {
+                    FontWeight::SEMIBOLD
+                } else {
+                    FontWeight::NORMAL
+                })
                 .text_color(rgb(if active { palette.text } else { palette.muted }))
                 .cursor_pointer()
+                .child(
+                    match page {
+                        PageId::Harnesses => icons::Icon::Harnesses,
+                        PageId::Threads => icons::Icon::Threads,
+                        PageId::General => icons::Icon::General,
+                    }
+                    .draw(16., if active { palette.signal_fg() } else { palette.muted }),
+                )
                 .child(label);
             nav = nav.child(attach_activation_custom_border(
                 item,
                 &focus,
+                focused,
                 true,
                 false,
                 self.action_cb(cx, move |this, _, cx| {
+                    if this.state.page == page {
+                        return;
+                    }
                     this.open_dropdown = None;
-                    this.color_picker_open = false;
-                    this.adding_env = false;
-                    this.new_env_sensitive = false;
-                    this.clear_secret_inputs(cx);
+                    this.discard_editor(cx);
+                    inputs::clear_entry(&this.wiz_new_env_secret_input, cx);
                     this.state.set_page_local(page, this.backend.as_ref());
                     if page == PageId::Threads {
                         this.spawn_preload_threads_page(cx);
@@ -487,9 +634,15 @@ impl LeverSettingsView {
     fn render_error_band(&self, palette: UiPalette, window: &Window, cx: &mut Context<Self>) -> Option<gpui::Div> {
         let (label, dismissible) = if let Some(err) = self.state.snapshot().settings_error.as_deref() {
             (format!("Settings file error: {err}"), false)
+        } else if let Some(err) = &self.state.refusal_error {
+            (err.clone(), true)
         } else {
-            let err = self.state.refusal_error.as_deref()?;
-            (err.to_string(), true)
+            let failure = self
+                .state
+                .install
+                .failure()
+                .filter(|_| self.state.selected_install_failure().is_none())?;
+            (format!("{} was not installed.\n{}", failure.name, failure.detail), true)
         };
         let dismiss_focus = self.focus_for("error-band-dismiss", cx);
         let dismiss_focused = dismiss_focus.is_focused(window);
@@ -497,6 +650,7 @@ impl LeverSettingsView {
         Some(
             div()
                 .w_full()
+                .flex_none()
                 .px(px(20.0))
                 .py(px(8.0))
                 .bg(rgb(palette.surface))
@@ -506,14 +660,8 @@ impl LeverSettingsView {
                 .items_center()
                 .justify_between()
                 .gap(px(12.0))
-                .child(
-                    div()
-                        .flex_1()
-                        .min_w_0()
-                        .text_size(px(TEXT_SUPPORTING))
-                        .text_color(rgb(palette.text))
-                        .child(label),
-                )
+                .child(icons::Icon::Warning.draw(18., palette.danger))
+                .child(widgets::message("error-detail", label, palette.text).flex_1())
                 .when(dismissible, |d| {
                     d.child(ghost_action(
                         "error-band-dismiss",
@@ -522,7 +670,9 @@ impl LeverSettingsView {
                         true,
                         WidgetCtx::new(&dismiss_focus, dismiss_focused, palette),
                         self.action_cb(cx, |this, _, cx| {
-                            this.state.refusal_error = None;
+                            if this.state.refusal_error.take().is_none() {
+                                this.state.install.dismiss_failure();
+                            }
                             cx.notify();
                         }),
                     ))
@@ -538,7 +688,7 @@ impl LeverSettingsView {
             );
             let is_unsaved_switch = matches!(confirm, PendingConfirm::DiscardUnsavedSwitch { .. });
             let is_unsaved_add = matches!(confirm, PendingConfirm::DiscardUnsavedAdd);
-            let is_install = matches!(confirm, PendingConfirm::Install { .. });
+            let is_project_limit = matches!(confirm, PendingConfirm::RemoveProjectLimit(_));
             let is_local_discard = is_unsaved_close || is_unsaved_switch || is_unsaved_add;
             let (message, cancel_label, action_label, danger) = match confirm {
                 PendingConfirm::RemoveProjectLimit(project) => (
@@ -580,24 +730,7 @@ impl LeverSettingsView {
                     "Discard & add",
                     true,
                 ),
-                PendingConfirm::Install {
-                    expected,
-                    origin,
-                    needs_root,
-                    ..
-                } => (
-                    if *needs_root {
-                        format!(
-                            "Install {}? It downloads from {origin}, and asks before it acts as root.",
-                            expected.name
-                        )
-                    } else {
-                        format!("Install {}? It downloads from {origin}.", expected.name)
-                    },
-                    "Cancel",
-                    "Install",
-                    false,
-                ),
+                PendingConfirm::Install { .. } => return None,
                 PendingConfirm::StopInstallClose { name } => (
                     if self.state.close_discards_edits() {
                         format!("{name} is still installing. Closing stops it and discards your unsaved edits.")
@@ -616,6 +749,7 @@ impl LeverSettingsView {
             return Some(
                 div()
                     .w_full()
+                    .flex_none()
                     .px(px(20.0))
                     .py(px(10.0))
                     .bg(rgb(palette.surface))
@@ -625,16 +759,10 @@ impl LeverSettingsView {
                     .items_center()
                     .justify_between()
                     .gap(px(12.0))
+                    .child(widgets::message("confirm-detail", message, palette.text).flex_1())
                     .child(
                         div()
-                            .flex_1()
-                            .min_w_0()
-                            .text_size(px(TEXT_SUPPORTING))
-                            .text_color(rgb(palette.text))
-                            .child(message),
-                    )
-                    .child(
-                        div()
+                            .flex_none()
                             .flex()
                             .items_center()
                             .gap(px(8.0))
@@ -664,19 +792,16 @@ impl LeverSettingsView {
                                             return;
                                         }
                                         this.open_dropdown = None;
-                                        this.color_picker_open = false;
-                                        this.adding_env = false;
-                                        this.new_env_sensitive = false;
-                                        this.wiz_new_env_sensitive = false;
-                                        this.adding_model = false;
-                                        this.clear_secret_inputs(cx);
-                                        if is_install {
-                                            this.spawn_install(cx);
+                                        this.discard_editor(cx);
+                                        if is_project_limit {
+                                            w.focus(&this.focus_for("project-limits", cx), cx);
                                         } else if is_unsaved_add {
                                             this.sync_detail_inputs(cx);
                                             this.sync_wizard_inputs(cx);
+                                            this.focus_wizard(w, cx);
                                         } else {
                                             this.sync_detail_inputs(cx);
+                                            this.focus_harness(w, cx);
                                             if is_unsaved_switch {
                                                 this.spawn_preload_selected_models(cx);
                                             }
@@ -689,9 +814,13 @@ impl LeverSettingsView {
             );
         }
 
+        if self.state.harness_notice().is_some() {
+            return None;
+        }
         self.state.notice.as_deref().map(|notice| {
             div()
                 .w_full()
+                .flex_none()
                 .px(px(20.0))
                 .py(px(8.0))
                 .bg(rgb(palette.canvas))
@@ -700,12 +829,7 @@ impl LeverSettingsView {
                 .flex()
                 .items_center()
                 .justify_between()
-                .child(
-                    div()
-                        .text_size(px(TEXT_SUPPORTING))
-                        .text_color(rgb(palette.muted))
-                        .child(notice.to_string()),
-                )
+                .child(widgets::message("notice-detail", notice.to_string(), palette.muted).flex_1())
         })
     }
 }
@@ -713,6 +837,8 @@ impl LeverSettingsView {
 impl Render for LeverSettingsView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let palette = self.palette;
+        self.reconcile_editor(window, cx);
+        self.focus_confirmation(window, cx);
         let page_title = self.state.page.label();
         let min_focus = self.focus_for("titlebar-minimize", cx);
         let max_focus = self.focus_for("titlebar-maximize", cx);
@@ -788,20 +914,28 @@ impl Render for LeverSettingsView {
                     .child(if is_harnesses {
                         div()
                             .id("lever-settings-harnesses-host")
+                            .flex()
+                            .justify_center()
                             .flex_1()
                             .min_w_0()
                             .h_full()
                             .p(px(20.0))
                             .child(page_content)
                     } else {
-                        div()
-                            .id("lever-settings-scroll")
-                            .flex_1()
-                            .min_w_0()
-                            .h_full()
-                            .overflow_y_scroll()
-                            .p(px(24.0))
-                            .child(page_content)
+                        widgets::scrollable(
+                            palette,
+                            format!("lever-settings-{page_title}-{}", self.project_limits_open),
+                            window,
+                            cx,
+                        )
+                        .flex_1()
+                        .min_w_0()
+                        .h_full()
+                        .flex()
+                        .flex_col()
+                        .items_center()
+                        .p(px(20.0))
+                        .child(page_content)
                     }),
             )
             .when_some(self.render_error_band(palette, window, cx), gpui::ParentElement::child)
