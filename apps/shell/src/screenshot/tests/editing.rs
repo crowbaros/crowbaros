@@ -655,3 +655,36 @@ fn active_tool_names_fit_between_the_icon_and_chevron_in_the_desktop_font() {
     }
     assert!(overflow.is_empty(), "{overflow:?}");
 }
+
+#[test]
+fn a_compact_tool_hint_fits_the_desktop() {
+    use std::time::Duration;
+    let platform = gpui_platform::current_platform(true);
+    let mut cx = TestAppContext::build_with_text_system(gpui::TestDispatcher::new(0), None, platform.text_system());
+    cx.update(crowbar_ui::load_fonts);
+    let mut win = open(&mut cx);
+    fit(&mut win, 213., 133.);
+    win.simulate_keystrokes("s s s");
+    let tools = bounds(&mut win, "Drawing tools");
+    win.simulate_mouse_move(tools.center(), None, Default::default());
+    win.run_until_parked();
+    cx.executor().advance_clock(Duration::from_secs(1));
+    win.run_until_parked();
+    win.update(|w, cx| {
+        let overlay = w.root::<Overlay>().unwrap().unwrap();
+        let canvas = overlay.read(cx).model.read(cx).palette().canvas;
+        let scale = w.scale_factor();
+        let tip = w
+            .painted_quads()
+            .iter()
+            .map(|q| (q.background.as_solid(), q.bounds))
+            .find(|(color, b)| {
+                *color == Some(gpui::rgb(canvas).into())
+                    && b.size.width.0 > 80. * scale
+                    && b.origin.y.0 < f32::from(tools.top()) * scale - 8.
+            })
+            .expect("the hint above Drawing tools")
+            .1;
+        assert!(tip.origin.x.0 >= 0. && tip.right().0 <= 213. * scale, "{tip:?}");
+    });
+}
