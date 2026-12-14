@@ -106,7 +106,7 @@ impl Picker {
                 _ => "Refresh failed",
             };
             (short.into(), status.into())
-        } else if self.action_focus.is_focused(w) {
+        } else if self.action_focus.is_focused(w) && self.history.pending.is_none() {
             let hint = if self.history.failed.is_some() {
                 "Enter to retry"
             } else {
