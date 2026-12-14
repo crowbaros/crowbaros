@@ -467,7 +467,7 @@ impl DockMenu {
             .commands()
             .any(|key| self.controls.get(key).is_some_and(|handle| handle.is_focused(w)));
         let label = row.label.replace(['\r', '\n'], " ");
-        let name = row
+        let mut name = row
             .detail
             .as_ref()
             .map_or_else(|| label.clone(), |detail| format!("{label} · {detail}"));
@@ -480,6 +480,7 @@ impl DockMenu {
                 }),
             ) => {
                 let caption = if *minimized { "Restore" } else { "Show window" };
+                name = format!("{caption} · {name}");
                 (caption.to_owned(), workspace.and_then(|_| row.aside(compact)))
             }
             (RowHeading::Shelf(place), _) => (label, Some(place.clone())),
