@@ -7,8 +7,8 @@ for plain text, Markdown, and JSON. Editor reads UTF-8 regular files up to
 
 | Keys | Action |
 | --- | --- |
-| Ctrl+N, Ctrl+O | Create a tab, or type a path to open |
-| Ctrl+S, Ctrl+Shift+S | Save, or type a new path to save as |
+| Ctrl+N, Ctrl+O | Create a tab, or choose a document in Files |
+| Ctrl+S, Ctrl+Shift+S | Save, or choose a folder and file name for Save as |
 | Ctrl+Tab, Ctrl+Shift+Tab | Switch to the next or previous tab |
 | Ctrl+W, Ctrl+Q | Close a tab or quit, with confirmation for each unsaved document |
 | Ctrl+Z, Ctrl+Shift+Z | Undo or redo |
@@ -23,7 +23,11 @@ for plain text, Markdown, and JSON. Editor reads UTF-8 regular files up to
 
 Editor syncs a temporary file in the destination directory before renaming it
 over the original and syncing the directory. Open paths resolve to their
-target. The buffer and syntax colors follow the active CrowbarOS theme.
+target. Opening, inspecting and writing files run off the UI thread. When a
+file or its folder changes on disk, the editor keeps the draft and asks for
+a fresh choice. A file created during a save cannot take the place of a new
+destination. Edits made during a write remain unsaved. The buffer and syntax
+colors follow the active CrowbarOS theme.
 
 ## Build and run on Void
 

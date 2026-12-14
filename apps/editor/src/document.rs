@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: MIT
+use crowbar_fs::FileTarget;
 use std::io;
 use std::path::Path;
 
@@ -18,11 +19,18 @@ pub(crate) fn read(path: &Path) -> io::Result<String> {
     String::from_utf8(bytes).map_err(|_| io::Error::other("Expected UTF-8 text"))
 }
 
-pub(crate) fn save(path: &Path, text: &str) -> io::Result<()> {
+pub(crate) fn load(path: &Path) -> io::Result<(FileTarget, String)> {
+    let target = FileTarget::inspect(&path.canonicalize()?)?;
+    let text = read(target.path())?;
+    target.verify()?;
+    Ok((target, text))
+}
+
+pub(crate) fn save(target: &FileTarget, text: &str) -> io::Result<FileTarget> {
     if text.len() as u64 > MAX_BYTES || text.contains('\0') {
         return Err(io::Error::other("Save UTF-8 text up to 32 MiB without NUL bytes"));
     }
-    crowbar_fs::write_atomic_preserving_mode(path, text.as_bytes(), crowbar_fs::WriteOptions::private())
+    target.write(text.as_bytes())
 }
 
 pub(crate) fn cli_paths(args: impl Iterator<Item = std::ffi::OsString>) -> Vec<std::path::PathBuf> {
@@ -65,9 +73,9 @@ mod tests {
     fn replacement_leaves_old_open_descriptor_intact() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("note");
-        save(&path, "first").unwrap();
+        let target = save(&FileTarget::inspect(&path).unwrap(), "first").unwrap();
         let mut original = File::open(&path).unwrap();
-        save(&path, "second").unwrap();
+        save(&target, "second").unwrap();
         let mut text = String::new();
         original.read_to_string(&mut text).unwrap();
         assert_eq!(text, "first");
@@ -84,7 +92,7 @@ mod tests {
         file.set_len(MAX_BYTES + 1).unwrap();
         assert!(read(&dir.path().join("large")).is_err());
         assert!(read(Path::new("/dev/null")).is_err());
-        assert!(save(dir.path(), "text").is_err());
+        assert!(FileTarget::inspect(dir.path()).is_err());
     }
 
     #[test]
