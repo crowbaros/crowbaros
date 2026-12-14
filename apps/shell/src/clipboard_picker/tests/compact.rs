@@ -198,3 +198,33 @@ fn a_compact_history_keeps_each_error_on_one_line_after_a_search_miss() {
         );
     }
 }
+
+#[gpui::test]
+fn a_filtered_refresh_hides_the_clear_hint_until_the_button_works(cx: &mut TestAppContext) {
+    let (mut panel, peer) = history(cx, vec![(READ, HISTORY)]);
+    peer.join().unwrap();
+    fit(&mut panel, 213., 133.);
+    panel.win.simulate_input("none");
+    panel.win.simulate_keystrokes("tab");
+    let report = fit(&mut panel, 213., 133.);
+    assert!(report.find(Role::Status, "Enter clears all").is_some());
+    panel
+        .handle
+        .update(cx, |picker, _, cx| {
+            assert!(picker.history.begin(crate::picker_history::Operation::Read));
+            cx.notify();
+        })
+        .unwrap();
+    let report = fit(&mut panel, 213., 133.);
+    assert!(report.find(Role::Button, "Clear history").unwrap().disabled);
+    assert!(report.find(Role::Status, "Refreshing history…").is_some());
+    assert!(report.find(Role::Status, "Enter clears all").is_none());
+    panel.win.simulate_keystrokes("enter");
+    panel
+        .handle
+        .update(cx, |picker, w, cx| picker.finish(Ok(vec!["first".into()]), w, cx))
+        .unwrap();
+    let report = fit(&mut panel, 213., 133.);
+    assert!(!report.find(Role::Button, "Clear history").unwrap().disabled);
+    assert!(report.find(Role::Status, "Enter clears all").is_some());
+}
