@@ -93,7 +93,7 @@ impl Render for Overlay {
             .text_size(px(13.))
             .text_color(rgb(p.text))
             .when(
-                !matches!(self.sheet, Some(Sheet::Modes(_) | Sheet::Edit(_, Some(_)))),
+                !matches!(self.sheet, Some(Sheet::Modes(_) | Sheet::Edit { cursor: Some(_), .. })),
                 |el| el.track_focus(&self.focus),
             )
             .key_context("Screenshot")
@@ -252,7 +252,7 @@ impl Overlay {
         div()
             .size_full()
             .relative()
-            .bg(rgba(0x080d12ca))
+            .bg(rgb(p.surface))
             .cursor(cursor)
             .child(
                 rect(origin.x, origin.y, image_size.x, image_size.y)
@@ -278,16 +278,6 @@ fn outlines(editor: &Editor, viewport: Viewport, p: Palette) -> Vec<Div> {
                 .border_2()
                 .border_color(rgb(color)),
         );
-        items.push(
-            rect(at.x + width / 2. - 60., at.y + height / 2. - 13., 120., 26.)
-                .debug_selector(|| "Strip size".to_owned())
-                .rounded(px(5.))
-                .bg(rgb(p.canvas))
-                .flex()
-                .items_center()
-                .justify_center()
-                .child(if band.insert { "Insert strip" } else { "Cut strip" }),
-        );
     }
     let selected = editor.selected.and_then(|i| editor.picture().layers.get(i));
     let area = editor.crop_box().or_else(|| {
@@ -298,18 +288,6 @@ fn outlines(editor: &Editor, viewport: Viewport, p: Palette) -> Vec<Div> {
     if let Some(area) = area {
         let a = viewport.screen(Pt::from_xy(area.left(), area.top()));
         let b = viewport.screen(Pt::from_xy(area.right(), area.bottom()));
-        if editor.crop_box().is_some() {
-            items.push(
-                rect(a.x, if a.y < 136. { a.y + 8. } else { a.y - 30. }, 134., 26.)
-                    .debug_selector(|| "Crop size".to_owned())
-                    .rounded(px(5.))
-                    .bg(rgb(p.canvas))
-                    .flex()
-                    .items_center()
-                    .justify_center()
-                    .child(format!("{} × {} px", area.width(), area.height())),
-            );
-        }
         items.push(
             rect(a.x, a.y, b.x - a.x, b.y - a.y)
                 .border_2()

@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MIT
 
 use super::{
-    Overlay, Palette, Pt, button,
+    Overlay, Palette, Pt, button, card,
     controls::{fresh, help_button},
     hint, icon, panel, rect, strip,
 };
@@ -174,7 +174,7 @@ fn style_button(
 }
 
 fn edit_strip(editor: &Editor, layout: EditorLayout, size: Pt, p: Palette, cx: &mut Context<Overlay>) -> Stateful<Div> {
-    let narrow = size.x < 300.;
+    let narrow = size.x < 320.;
     let short = size.x < 465.;
     let name = editor.tool_name(short);
     let tools = layout
@@ -236,8 +236,8 @@ fn edit_strip(editor: &Editor, layout: EditorLayout, size: Pt, p: Palette, cx: &
                     .child(icon(id, p.text, 16.))
                     .when(!enabled, |b| b.opacity(0.4))
                     .when(enabled, |b| {
-                        b.on_click(cx.listener(move |s, event, w, cx| {
-                            if fresh(event) {
+                        b.on_click(cx.listener(move |s, event: &ClickEvent, w, cx| {
+                            if !event.is_keyboard() {
                                 s.action(action, w, cx);
                             }
                         }))
@@ -288,7 +288,7 @@ fn outputs(layout: EditorLayout, p: Palette, cx: &mut Context<Overlay>) -> Div {
             layout
                 .control(label, label, p, output == Output::Both)
                 .child(label)
-                .on_click(cx.listener(move |s, event, w, cx| {
+                .on_click(cx.listener(move |s, event: &ClickEvent, w, cx| {
                     if fresh(event) {
                         s.action(Action::Export(output), w, cx);
                     }
@@ -307,6 +307,32 @@ impl Overlay {
     ) -> Div {
         let layout = EditorLayout::new(size);
         let bottom = strip(false).bottom(px(layout.inset));
+        if editor.dragging() {
+            let readout = editor
+                .crop_box()
+                .map(|crop| ("Crop size", format!("{} × {} px", crop.width(), crop.height())))
+                .or_else(|| {
+                    editor.band().map(|band| {
+                        let action = if band.insert { "Insert" } else { "Cut" };
+                        ("Strip size", format!("{action} · {} px", band.span().1))
+                    })
+                });
+            return el.when_some(readout, |el, (label, text)| {
+                el.child(
+                    bottom.child(
+                        card(p)
+                            .debug_selector(|| label.to_owned())
+                            .h(px(28.))
+                            .px(px(10.))
+                            .py_0()
+                            .rounded(px(7.))
+                            .font_family(crowbar_ui::FONT_MONO)
+                            .text_size(px(12.))
+                            .child(text),
+                    ),
+                )
+            });
+        }
         if let Some(label) = &editor.label {
             let at = editor.viewport(size).screen(label.point);
             let width = 360f32.min(size.x - 16.).max(1.);

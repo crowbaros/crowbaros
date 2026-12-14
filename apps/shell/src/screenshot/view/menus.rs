@@ -1,12 +1,16 @@
 // SPDX-License-Identifier: MIT
 
-use super::{Overlay, Palette, Pt, Screen, button, controls::fresh, hint, icon};
+use super::{Overlay, Palette, Pt, Screen, Sheet, button, hint, icon};
 use crate::screenshot::{
     Output,
     editor::{COLORS, Editor},
     menu::{Choice, EditMenu},
 };
 use gpui::{prelude::*, *};
+
+pub(super) fn show_names(size: Pt) -> bool {
+    size.x >= 498. && size.y >= 250.
+}
 
 impl EditMenu {
     pub(super) fn heading(self) -> (&'static str, &'static str, f32) {
@@ -108,7 +112,7 @@ impl Overlay {
         let Screen::Edit(editor) = &self.screen else {
             return list;
         };
-        let labels = size.x >= 498. && size.y >= 250.;
+        let labels = show_names(size);
         let compact = size.y < 260. || size.x < 340.;
         let rows = menu.rows(editor);
         list.children(rows.into_iter().map(|row| {
@@ -137,14 +141,29 @@ impl Overlay {
                     .when(cursor == Some(choice), |el| {
                         el.track_focus(&self.focus).border_dashed().border_color(rgb(p.text))
                     })
-                    .on_click(cx.listener(move |s, event, w, cx| {
-                        if fresh(event) {
+                    .on_click(cx.listener(move |s, event: &ClickEvent, w, cx| {
+                        if !event.is_keyboard() && (event.click_count() == 1 || matches!(choice, Choice::Size(_))) {
                             s.use_choice(choice, w, cx);
                         }
                     }));
                 line = line.child(if let Choice::Tool(tool) = choice {
-                    let (name, key) = tool.details();
-                    hint(btn, format!("{name} · {}", key.to_uppercase()), p)
+                    if labels {
+                        let (name, key) = tool.details();
+                        hint(btn, format!("{name} · {}", key.to_uppercase()), p)
+                    } else {
+                        btn.on_hover(cx.listener(move |s, entered: &bool, _, cx| {
+                            if let Some(Sheet::Edit {
+                                menu: EditMenu::Tools,
+                                hover,
+                                ..
+                            }) = &mut s.sheet
+                                && (*entered || *hover == Some(tool))
+                            {
+                                *hover = entered.then_some(tool);
+                                cx.notify();
+                            }
+                        }))
+                    }
                 } else {
                     btn
                 });

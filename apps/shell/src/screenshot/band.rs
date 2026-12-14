@@ -35,7 +35,7 @@ impl Band {
         Some(Self { area, insert, rows })
     }
 
-    fn span(self) -> (u32, u32) {
+    pub(super) fn span(self) -> (u32, u32) {
         if self.rows {
             (self.area.y, self.area.height)
         } else {

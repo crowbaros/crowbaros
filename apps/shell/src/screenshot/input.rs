@@ -185,13 +185,17 @@ impl Overlay {
         {
             return;
         }
-        self.sheet = Some(Sheet::Edit(menu, menu.start(editor)));
+        self.sheet = Some(Sheet::Edit {
+            menu,
+            cursor: menu.start(editor),
+            hover: None,
+        });
         w.focus(&self.focus, cx);
         cx.notify();
     }
 
     fn edit_menu_key(&mut self, event: &KeyDownEvent, w: &mut Window, cx: &mut Context<Self>) {
-        let (Some(Sheet::Edit(menu, cursor)), Screen::Edit(editor)) = (&mut self.sheet, &self.screen) else {
+        let (Some(Sheet::Edit { menu, cursor, hover }), Screen::Edit(editor)) = (&mut self.sheet, &self.screen) else {
             return;
         };
         if crowbar_ui::is_activate_key(event) {
@@ -206,19 +210,21 @@ impl Overlay {
             &event.keystroke.key,
             event.keystroke.modifiers.shift,
         ) {
+            *hover = None;
             *cursor = Some(next);
             cx.notify();
         }
     }
 
     pub(super) fn use_choice(&mut self, choice: Choice, w: &mut Window, cx: &mut Context<Self>) {
-        let (Some(Sheet::Edit(menu, cursor)), Screen::Edit(editor)) = (&mut self.sheet, &self.screen) else {
+        let (Some(Sheet::Edit { menu, cursor, hover }), Screen::Edit(editor)) = (&mut self.sheet, &self.screen) else {
             return;
         };
         if self.busy || !menu.rows(editor).iter().any(|row| row.contains(&choice)) {
             return;
         }
         if *menu == EditMenu::Style {
+            *hover = None;
             *cursor = Some(choice);
         } else {
             self.sheet = None;
@@ -241,7 +247,7 @@ impl Overlay {
             return;
         }
         match &mut self.sheet {
-            Some(Sheet::Edit(..)) => return self.edit_menu_key(event, w, cx),
+            Some(Sheet::Edit { .. }) => return self.edit_menu_key(event, w, cx),
             Some(Sheet::Shortcuts(scroll)) => {
                 let max = scroll.max_offset().y;
                 let step = px(SHORTCUT_HEIGHT);
@@ -390,7 +396,15 @@ impl Overlay {
     pub(super) fn action(&mut self, action: Action, w: &mut Window, cx: &mut Context<Self>) {
         let styling = matches!(action, Action::Color(_) | Action::Size(_));
         if self.busy
-            || (self.sheet.is_some() && !(styling && matches!(self.sheet, Some(Sheet::Edit(EditMenu::Style, _)))))
+            || (self.sheet.is_some()
+                && !(styling
+                    && matches!(
+                        self.sheet,
+                        Some(Sheet::Edit {
+                            menu: EditMenu::Style,
+                            ..
+                        })
+                    )))
             || (!styling && !self.finish_text(w, cx))
         {
             return;

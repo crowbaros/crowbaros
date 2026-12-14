@@ -144,7 +144,11 @@ const SHORTCUT_HEIGHT: f32 = 26.;
 enum Sheet {
     Shortcuts(ScrollHandle),
     Modes(picker::Mode),
-    Edit(menu::EditMenu, Option<menu::Choice>),
+    Edit {
+        menu: menu::EditMenu,
+        cursor: Option<menu::Choice>,
+        hover: Option<editor::Tool>,
+    },
 }
 
 pub(crate) struct Overlay {

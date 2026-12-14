@@ -2,7 +2,11 @@
 
 use super::{Overlay, Palette, Pt, Screen, Sheet, button, icon, panel};
 use crate::{
-    screenshot::{SHORTCUT_HEIGHT, picker::Mode},
+    screenshot::{
+        SHORTCUT_HEIGHT,
+        menu::{Choice, EditMenu},
+        picker::Mode,
+    },
     ui::palette_keycap,
 };
 use gpui::{prelude::*, *};
@@ -14,7 +18,7 @@ impl Overlay {
         let (name, close, width) = match sheet {
             Sheet::Shortcuts(_) => ("Shortcuts", "Hide shortcuts", 360.),
             Sheet::Modes(_) => ("Capture mode", "Close modes", 252.),
-            Sheet::Edit(menu, _) => menu.heading(),
+            Sheet::Edit { menu, .. } => menu.heading(),
         };
         let padding = if compact { 5. } else { 9. };
         let button_size = if compact { 24. } else { 30. };
@@ -26,7 +30,18 @@ impl Overlay {
                 (shortcuts(rows, scroll, count, narrow, p), count < rows.len())
             }
             Sheet::Modes(highlighted) => (self.modes(*highlighted, compact, p, cx), false),
-            Sheet::Edit(menu, cursor) => (self.menu_choices(*menu, *cursor, size, p, cx), false),
+            Sheet::Edit { menu, cursor, .. } => (self.menu_choices(*menu, *cursor, size, p, cx), false),
+        };
+        let tool = match sheet {
+            Sheet::Edit {
+                menu: EditMenu::Tools,
+                cursor,
+                hover,
+            } if !super::menus::show_names(size) => hover.or(match cursor {
+                Some(Choice::Tool(tool)) => Some(*tool),
+                _ => None,
+            }),
+            _ => None,
         };
         let header = div()
             .w_full()
@@ -35,7 +50,23 @@ impl Overlay {
             .items_center()
             .gap(px(6.))
             .pl(px(5.))
-            .child(div().flex_1().font_weight(FontWeight::SEMIBOLD).child(name))
+            .child(
+                div()
+                    .flex_1()
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .child(if tool.is_some() { "Tools" } else { name }),
+            )
+            .when_some(tool, |el, tool| {
+                let (name, key) = tool.details();
+                let help = format!("{name} · {}", key.to_uppercase());
+                el.child(
+                    div()
+                        .text_size(px(12.))
+                        .text_color(rgb(p.muted))
+                        .debug_selector(|| help.clone())
+                        .child(help),
+                )
+            })
             .when(scrollable, |el| {
                 el.child(div().text_size(px(11.5)).text_color(rgb(p.muted)).child("↑↓ Scroll"))
             })
