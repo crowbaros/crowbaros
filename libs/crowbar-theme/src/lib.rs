@@ -16,6 +16,7 @@ pub mod preferences;
 pub mod procedural;
 pub mod review;
 pub mod store;
+pub mod style;
 #[cfg(feature = "validation")]
 pub mod validation;
 pub mod wallpaper;
