@@ -499,7 +499,6 @@ impl AgentSurface {
             badges,
             dismiss,
         } = header;
-        let has_summary = collapsed && collapsed_summary.as_ref().is_some_and(|s| !s.trim().is_empty());
         let mut left = div()
             .flex_1()
             .min_w_0()
@@ -512,8 +511,7 @@ impl AgentSurface {
                     .min_w_0()
                     .overflow_hidden()
                     .text_ellipsis()
-                    .when(has_summary, |d| d.flex_shrink(1.0))
-                    .when(!has_summary, gpui::Styled::flex_1)
+                    .flex_shrink(1.0)
                     .text_size(px(style::SMALL))
                     .font_weight(FontWeight::SEMIBOLD)
                     .text_color(rgb(p.muted))

@@ -195,12 +195,16 @@ impl Render for AgentSurface {
         }
         // The act's row less its gutters, its rule, its kind, and its state.
         self.act_chars = ((column - 2. * style::GUTTER - 14. - 60. - 16. - 56.) / 7.25).max(12.) as usize;
+        let inline_question = in_thread
+            && state.task_parent().is_some()
+            && controller.pending_question.as_ref().is_some_and(|q| !q.collapsed)
+            && docked_ask_visible(self.picker_open, controller.share_menu.is_some());
         let mut body = div()
             .w(px(column))
             .mx_auto()
             .px(px(style::GUTTER))
             .pt(px(16.))
-            .pb(px(24.))
+            .pb(px(if inline_question { 14. } else { 24. }))
             .flex()
             .flex_col()
             .gap(px(match view {
@@ -625,7 +629,7 @@ impl Render for AgentSurface {
             .child({
                 let frame = self.frame.clone();
                 div()
-                    .flex_1()
+                    .when(!inline_question, gpui::Styled::flex_1)
                     .min_h_0()
                     .relative()
                     .flex()
@@ -633,7 +637,7 @@ impl Render for AgentSurface {
                     .child(
                         div()
                             .id("agent-thread")
-                            .flex_1()
+                            .when(!inline_question, |d| d.flex_1())
                             .min_h_0()
                             .overflow_y_scroll()
                             .track_scroll(&self.scroll.active.handle)

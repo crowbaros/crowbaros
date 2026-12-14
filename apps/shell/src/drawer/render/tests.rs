@@ -2666,6 +2666,41 @@ fn a_waiting_review_can_be_opened_above_the_conversation_without_scrolling_back(
 }
 
 #[gpui::test]
+fn a_short_review_keeps_its_question_close_and_a_long_one_keeps_submit_in_reach(cx: &mut gpui::TestAppContext) {
+    use crate::agent::{AgentIntent, ThreadAction, wire::parse_agent_event};
+    use gpui::{px, size};
+    use serde_json::json;
+    let model = review_drawer(cx);
+    model.update(cx, |m, _| {
+        m.agent
+            .handle_intent(AgentIntent::Action(ThreadAction::Open("child".into())));
+        m.agent.handle_event(parse_agent_event(&json!({
+            "reply":"resumed","thread":"child","working":true,
+            "parent":{"thread":"parent","turn":1,"group":"check","task":"test"},
+            "turns":[{"turn":1,"state":"working","message":"Inspect the tests","answer":"A check is missing.",
+                "requests":[{"request":"question","kind":"question","state":"waiting","title":"Scope",
+                    "questions":[{"id":"which","prompt":"Which files?", "options":[{"id":"first","label":"Tests"}]}]}]}]
+        })).unwrap());
+    });
+    let (view, win) =
+        cx.add_window_view(|_, cx| super::AgentSurface::new(model, "Virtual-1".into(), 0., 440., false, cx));
+    for height in [960., 480., 720.] {
+        win.simulate_resize(size(px(360.), px(height)));
+        win.run_until_parked();
+        view.read_with(win, |v, _| {
+            let frame = v.frame.borrow();
+            let bounds = |key| frame.controls.iter().find(|(id, _, _)| id == key).unwrap().1;
+            let scroll = frame.thread_area.unwrap();
+            let submit = bounds("submit-answer");
+            assert!(bounds("stop").bottom() <= scroll.top());
+            assert!(scroll.size.height > px(20.) && scroll.bottom() < submit.top());
+            assert!(submit.bottom() <= px(height));
+            assert!(scroll.size.height < px(260.), "{scroll:?}");
+        });
+    }
+}
+
+#[gpui::test]
 fn a_delayed_choice_cannot_answer_another_review_with_the_same_question(cx: &mut gpui::TestAppContext) {
     use crate::agent::{AgentIntent, ThreadAction, wire::parse_agent_event};
     use serde_json::json;
