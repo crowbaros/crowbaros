@@ -28,9 +28,11 @@ enum Command {
 
 enum Glyph {
     Icon(ShelfIcon),
-    Current,
-    Running,
-    Minimized { workspace: Option<i32> },
+    Window {
+        minimized: bool,
+        focused: bool,
+        workspace: Option<i32>,
+    },
 }
 
 struct Row {
@@ -145,14 +147,12 @@ impl Menu {
                 detail,
                 glyph: Some(if windows.len() == 1 {
                     Glyph::Icon(ShelfIcon::App(app.id.clone()))
-                } else if win.minimized {
-                    Glyph::Minimized {
+                } else {
+                    Glyph::Window {
+                        minimized: win.minimized,
+                        focused: win.focused,
                         workspace: win.workspace,
                     }
-                } else if win.focused {
-                    Glyph::Current
-                } else {
-                    Glyph::Running
                 }),
                 secondary: (!win.minimized).then(|| Command::Minimize(win.address.clone())),
                 primary: Command::Focus(win.address),
@@ -168,7 +168,11 @@ impl Menu {
             title,
             context: None,
             rows,
-            width: if running { 256. } else { 204. },
+            width: match windows.len() {
+                0 => 204.,
+                1 => 256.,
+                _ => 280.,
+            },
         })
     }
 
@@ -183,10 +187,41 @@ impl Menu {
             .unwrap_or(self.rows.len())
     }
 
-    fn shared_detail(&self) -> Option<&str> {
-        let windows = &self.rows[..self.actions_start()];
-        let detail = windows.first()?.detail.as_deref()?;
-        (windows.len() > 1 && windows.iter().all(|row| row.detail.as_deref() == Some(detail))).then_some(detail)
+    fn row_height(&mut self, split: usize) -> f32 {
+        let rows = &self.rows[..split];
+        if matches!(rows[0].glyph, Some(Glyph::Window { .. })) {
+            return ROW_HEIGHT;
+        }
+        if rows.len() > 1 && rows.iter().all(|r| r.detail == rows[0].detail) {
+            self.context = rows[0].detail.clone();
+            return ROW_HEIGHT;
+        }
+        if rows.iter().any(|row| row.detail.is_some()) {
+            DETAIL_HEIGHT
+        } else {
+            ROW_HEIGHT
+        }
+    }
+
+    fn describe_range(&mut self, first: usize, visible: usize, total: usize) {
+        let minimized = self.rows[..total]
+            .iter()
+            .filter(|row| matches!(row.glyph, Some(Glyph::Window { minimized: true, .. })))
+            .count();
+        let range = (visible < total).then(|| format!("{}–{} of {total}", first + 1, first + visible));
+        if minimized == total {
+            self.context = Some(format!("{} minimized", range.unwrap_or_else(|| total.to_string())));
+            return;
+        }
+        if minimized > 0 {
+            self.context = Some(format!("{minimized} minimized"));
+        }
+        if let Some(range) = range {
+            self.context = Some(match self.context.take() {
+                Some(context) => format!("{range} · {context}"),
+                None => range,
+            });
+        }
     }
 
     fn row_index(&self, command: &Command) -> Option<usize> {
@@ -363,20 +398,29 @@ impl DockMenu {
             .detail
             .as_ref()
             .map_or_else(|| label.clone(), |detail| format!("{label} · {detail}"));
+        let aside = match &row.glyph {
+            Some(Glyph::Window {
+                workspace: Some(ws), ..
+            }) => Some(format!("Workspace {ws}")),
+            Some(Glyph::Window { focused: true, .. }) => Some("Current".into()),
+            _ => None,
+        };
+        let secondary_target =
+            (self.target == Target::Overflow || matches!(row.glyph, Some(Glyph::Window { .. }))).then(|| label.clone());
         let glyph = row.glyph.map(|kind| match kind {
-            Glyph::Minimized { .. } => div()
+            Glyph::Window { minimized: true, .. } => div()
                 .size(px(6.))
                 .rounded_full()
                 .border_1()
                 .border_color(rgb(p.muted))
                 .into_any_element(),
-            Glyph::Current => div()
+            Glyph::Window { focused: true, .. } => div()
                 .w(px(11.))
                 .h(px(3.))
                 .rounded_full()
                 .bg(rgb(signal(p.ui)))
                 .into_any_element(),
-            Glyph::Running => div().size(px(6.)).rounded_full().bg(rgb(p.muted)).into_any_element(),
+            Glyph::Window { .. } => div().size(px(6.)).rounded_full().bg(rgb(p.muted)).into_any_element(),
             Glyph::Icon(kind) => {
                 let model = self.model.read(cx);
                 let mark = ImageSource::Resource(Resource::Embedded(bar_mark_asset(&model.preferences).into()));
@@ -416,7 +460,16 @@ impl DockMenu {
                                 .child(detail),
                         )
                     }),
-            );
+            )
+            .when_some(aside, |d, place| {
+                d.child(
+                    div()
+                        .flex_none()
+                        .text_size(px(11.5))
+                        .text_color(rgb(p.muted))
+                        .child(place),
+                )
+            });
         div()
             .group("dock-window-row")
             .flex_none()
@@ -439,8 +492,9 @@ impl DockMenu {
                     ("Close", icon("close", p.text, 12.).into_any_element())
                 };
                 let context_action = matches!(command, Command::Close(_)) && !current;
+                let name = secondary_target.map_or_else(|| label.to_owned(), |target| format!("{label} {target}"));
                 d.child(
-                    self.control(command, label.into(), p, w, cx)
+                    self.control(command, name, p, w, cx)
                         .when(context_action, |d| {
                             d.opacity(0.).group_hover("dock-window-row", |s| s.opacity(1.))
                         })
@@ -465,12 +519,7 @@ impl Render for DockMenu {
         let width = menu.width.min((f32::from(viewport.width) - 16.).max(1.));
         let split = menu.actions_start();
         let action_count = menu.rows.len() - split;
-        let shared = menu.shared_detail().map(str::to_owned);
-        let row_height = if shared.is_none() && menu.rows[..split].iter().any(|row| row.detail.is_some()) {
-            DETAIL_HEIGHT
-        } else {
-            ROW_HEIGHT
-        };
+        let row_height = menu.row_height(split);
         let stride = row_height + GAP;
         let fixed = DOCK_HEIGHT + 68. + action_count as f32 * (ROW_HEIGHT + GAP);
         let room = (f32::from(viewport.height) - fixed).clamp(stride, 360.);
@@ -486,26 +535,8 @@ impl Render for DockMenu {
             w.focus(&self.focus, cx);
         }
         self.first = self.first.min(split - visible);
-        let end = self.first + visible;
         let limited = visible < split;
-        let count = if limited {
-            format!("{}–{end} of {split}", self.first + 1)
-        } else {
-            split.to_string()
-        };
-        if let Some(detail) = shared {
-            menu.context = Some(
-                if matches!(menu.rows[0].glyph, Some(Glyph::Minimized { workspace: None })) {
-                    format!("{count} minimized")
-                } else if limited {
-                    format!("{count} · {detail}")
-                } else {
-                    detail
-                },
-            );
-        } else if limited {
-            menu.context = Some(count);
-        }
+        menu.describe_range(self.first, visible, split);
         if limited && self.target == Target::Overflow {
             menu.title = Some("Minimized".into());
         }

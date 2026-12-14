@@ -251,7 +251,9 @@ fn overflow_scrolls_to_the_focused_window_and_survives_reordering(cx: &mut TestA
     assert_focused(&mut win, "Document 5 · Workspace 1");
     win.simulate_keystrokes("end");
     assert_focused(&mut win, "Document 21 · Workspace 1");
-    win.simulate_keystrokes("right left");
+    win.simulate_keystrokes("right");
+    assert_focused(&mut win, "Close Document 21");
+    win.simulate_keystrokes("left");
     assert_focused(&mut win, "Document 21 · Workspace 1");
     win.update(|_, cx| {
         model.update(cx, |m, _| m.snapshot.clients.swap(5, 21));
@@ -386,4 +388,30 @@ fn scrolling_moves_by_whole_windows_and_cannot_activate_a_hidden_choice(cx: &mut
     assert_focused(&mut win, "Document 7 · Workspace 1");
     win.simulate_keystrokes("home");
     assert_focused(&mut win, "Document 5 · Workspace 1");
+}
+
+#[gpui::test]
+fn mixed_workspaces_keep_window_rows_compact_and_name_each_secondary_action(cx: &mut TestAppContext) {
+    let (model, mut win) = open_app_menu(true, cx);
+    win.update(|_, cx| {
+        model.update(cx, |m, _| {
+            let mut other = minimized("second");
+            other.title = "Plans".into();
+            other.workspace.id = 2;
+            other.class = "foot".into();
+            m.snapshot.clients.push(other);
+        });
+        cx.refresh_windows();
+    });
+    win.run_until_parked();
+    let report = crowbar_ui::assert_window_tree(&mut win);
+    let height = |name| {
+        let bounds = report.find(gpui::Role::Button, name).unwrap().bounds.unwrap();
+        bounds.y1 - bounds.y0
+    };
+    assert_eq!(height("Plans · Workspace 2 · Minimized"), height("New Window"));
+    win.simulate_keystrokes("right");
+    assert_focused(&mut win, "Minimize Terminal");
+    win.simulate_keystrokes("down");
+    assert_focused(&mut win, "Plans · Workspace 2 · Minimized");
 }
