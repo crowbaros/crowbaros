@@ -1,4 +1,4 @@
-//! Fulcrum's self-rendered, unthemed asks and the root helper's socket.
+//! Fulcrum's self-rendered asks and the root helper's socket.
 //!
 //! The root helper connects to `--root-helper-socket`, checked with
 //! `SO_PEERCRED` against `--root-helper-uid` (0 in Base). It sends the exact
@@ -74,14 +74,14 @@ const BTN_LEFT: u32 = 0x110;
 
 /// What dims a display, or the Agent's surface, behind an ask.
 pub const ASK_SCRIM: u32 = look::colour::SCRIM;
-/// The card's ground, which no theme changes.
-pub const ASK_CARD_BG: u32 = look::colour::CARD;
-/// The card's edge.
-pub const ASK_CARD_EDGE: u32 = look::colour::EDGE;
+/// The dark card's ground.
+pub const ASK_CARD_BG: u32 = look::DARK.card;
+/// The dark card's edge.
+pub const ASK_CARD_EDGE: u32 = look::DARK.edge;
 /// The authority mark across the head of the card.
 pub const ASK_AUTHORITY_MARK: u32 = look::colour::AMBER;
-/// The ground of an act's rows.
-pub const ASK_ROWS_BG: u32 = look::colour::ROWS;
+/// The ground of an act's rows on a dark card.
+pub const ASK_ROWS_BG: u32 = look::DARK.rows;
 /// The room around the card its shadow takes, in logical pixels: the card's
 /// image is this much larger on every side.
 pub const ASK_SHADOW: i32 = look::SHADOW;
@@ -273,10 +273,50 @@ mod tests {
     }
 
     #[test]
+    fn the_yolo_question_uses_system_colours_at_each_scale_and_keeps_its_geometry() {
+        for (size, scale) in [((1280, 800), 120), ((480, 600), 240), ((900, 720), 180)] {
+            let mut state = State::new().unwrap();
+            let output = state.add_output("HEADLESS-1", size, 60_000);
+            state.set_output_scale(output, scale).unwrap();
+            let mut first = None;
+            for (canvas, card) in [
+                (0xfffa_fafa, 0xfff7_f8fb),
+                (0xffde_ff84, 0xfff7_f8fb),
+                (0xff11_1111, 0xff1c_1c1c),
+                (0xff08_0d12, 0xff10_161c),
+            ] {
+                state.set_theme_colors([0xff00_ff00, 0xffff_0000, canvas]);
+                state.raise_yolo_mode_ask(YoloDuration::OneHour).unwrap();
+                let active = state.asks.active().unwrap();
+                let geometry = (
+                    active.card_rect_local,
+                    active.yes_rect_desktop,
+                    active.no_rect_desktop,
+                    active.max_scroll,
+                );
+                assert_eq!(*first.get_or_insert(geometry), geometry);
+                let (_, image) = state.ask_rendered_image().unwrap();
+                assert!(image.pixels.contains(&ASK_AUTHORITY_MARK));
+                assert!(
+                    image.pixels.iter().filter(|&&pixel| pixel == card).count() > 1000,
+                    "{canvas:#x} at {scale}"
+                );
+                let before = image.clone();
+                state.set_theme_colors([0xffaa_bbee, 0xffbb_3377, !canvas | 0xff00_0000]);
+                state.rebuild_active_ask_layout_and_render();
+                assert_eq!(&before, state.ask_rendered_image().unwrap().1);
+                assert!(!state.shares.yolo_mode());
+                state.dismiss_active_ask();
+            }
+        }
+    }
+
+    #[test]
     fn ask_palette_ignores_theme_changes() {
         let mut state = State::new().unwrap();
         let output = state.add_output("HEADLESS-1", (1280, 800), 60_000);
         state.activate_ask(PendingAsk {
+            tone: None,
             conn_id: OWN_ASK_CONN,
             id: "theme-test".into(),
             act: AskAct::Own(yolo_words(YoloDuration::OneHour)),
@@ -296,6 +336,7 @@ mod tests {
         let mut state = State::new().unwrap();
         state.add_output("HEADLESS-1", (1280, 800), 60_000);
         state.activate_ask(PendingAsk {
+            tone: None,
             conn_id: OWN_ASK_CONN,
             id: "dwell-click".into(),
             act: AskAct::Own(yolo_words(YoloDuration::OneHour)),

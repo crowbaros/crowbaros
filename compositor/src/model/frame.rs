@@ -126,7 +126,7 @@ pub(crate) struct Palette {
 impl Palette {
     pub(crate) fn from_canvas(canvas: u32) -> Self {
         let [_, r, g, b] = canvas.to_be_bytes();
-        let light = 299 * u32::from(r) + 587 * u32::from(g) + 114 * u32::from(b) >= 128_000;
+        let light = crate::image::light_canvas(canvas);
         let surface = [r, g, b].map(|c| {
             if light {
                 c.saturating_sub(10).max(196)

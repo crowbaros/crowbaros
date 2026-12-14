@@ -135,6 +135,7 @@ impl State {
 
         let fonts = font_store.get_or_insert_with(TrustedFonts::load_system);
         let mut shaper = Shaper {
+            palette: look::palette(active.tone),
             fonts,
             scale: f32::from(info.scale_120 as u16) / 120.0,
             machine: machine_words(active),
@@ -210,6 +211,7 @@ impl State {
         let image = draw_card(
             fonts,
             layout,
+            look::palette(active.tone),
             &Drawn {
                 scale_120: active.scale_120,
                 size: (active.card_rect_local.width, active.card_rect_local.height),
@@ -243,6 +245,7 @@ impl State {
 /// Shapes the card's text at its display's scale, every word escaped. Where
 /// a thread is named in words, its ID is set in monospace, as machine text.
 struct Shaper<'a> {
+    palette: &'static look::Palette,
     fonts: &'a mut TrustedFonts,
     scale: f32,
     /// Words of the ask's own set in monospace where they stand in words:
@@ -390,11 +393,12 @@ fn lay_out_card(
         look::ASKED_FOR
     };
     let asked_colour = if heavy {
-        colour::BAND_ASKED_FOR
+        shaper.palette.band_asked_for
     } else {
-        colour::ASKED_FOR
+        shaper.palette.asked_for
     };
-    let count = look::waiting(waiting).map(|count| shaper.line(&count, AskFace::Count, look::COUNT, colour::ASKED_FOR));
+    let count =
+        look::waiting(waiting).map(|count| shaper.line(&count, AskFace::Count, look::COUNT, shaper.palette.asked_for));
     let chip_width = count.as_ref().map_or(0, |count| count.size.0 + look::CHIP_PAD * 2);
     let chip_beside = count.is_some() && inner - look::MARK_SIZE - chip_width - look::COUNT_GAP * 2 >= inner / 2;
     let title_width = if chip_beside {
@@ -407,7 +411,7 @@ fn lay_out_card(
         AskFace::Title,
         title_type,
         title_width,
-        colour::TITLE,
+        shaper.palette.title,
     );
     let authority = Rect::new(
         pad + inner - look::MARK_SIZE,
@@ -423,7 +427,13 @@ fn lay_out_card(
     let id_alone = match words.rsplit_once(" \u{b7} ") {
         Some((before, id)) if thread_title.is_some() && asked.size.1 > one_line => {
             asked = shaper.text(before, AskFace::AskedFor, asked_type, inner, asked_colour);
-            Some(shaper.text(id, AskFace::AskedFor, look::NARROW_ASKED_FOR, inner, colour::MUTED))
+            Some(shaper.text(
+                id,
+                AskFace::AskedFor,
+                look::NARROW_ASKED_FOR,
+                inner,
+                shaper.palette.muted,
+            ))
         }
         _ => None,
     };
@@ -556,7 +566,7 @@ fn label_column(shaper: &mut Shaper, act: &AskAct, width: i32, rows_pad: i32) ->
         .flat_map(|act| act.rows.iter())
         .map(|row| {
             shaper
-                .line(&row.label, AskFace::Label, look::LABEL, colour::MUTED)
+                .line(&row.label, AskFace::Label, look::LABEL, shaper.palette.muted)
                 .size
                 .0
         })
@@ -595,7 +605,7 @@ impl Body<'_, '_> {
                         AskFace::Heading,
                         look::HEADING,
                         width,
-                        colour::TITLE,
+                        self.shaper.palette.title,
                     );
                     self.y += self.push(heading, x) + look::HEADING_GAP;
                     self.one(one, x, width);
@@ -606,9 +616,13 @@ impl Body<'_, '_> {
     }
 
     fn sentence(&mut self, sentence: &str, x: i32, width: i32) {
-        let text = self
-            .shaper
-            .text(sentence, AskFace::Words, look::SENTENCE, width, colour::TEXT);
+        let text = self.shaper.text(
+            sentence,
+            AskFace::Words,
+            look::SENTENCE,
+            width,
+            self.shaper.palette.text,
+        );
         self.y += self.push(text, x);
     }
 
@@ -637,9 +651,11 @@ impl Body<'_, '_> {
                         AskFace::Label,
                         look::LABEL,
                         column - look::LABEL_GAP,
-                        colour::MUTED,
+                        self.shaper.palette.muted,
                     );
-                    let value = self.shaper.text(&row.value, face, kind, inner - column, colour::VALUE);
+                    let value = self
+                        .shaper
+                        .text(&row.value, face, kind, inner - column, self.shaper.palette.value);
                     let drop = if row.machine { 0 } else { look::LABEL_DROP };
                     let label_height = label.size.1 + drop;
                     self.texts.push(placed(label, left, self.y + drop));
@@ -647,11 +663,17 @@ impl Body<'_, '_> {
                     self.y += label_height.max(value_height);
                 }
                 None => {
-                    let label = self
-                        .shaper
-                        .text(&row.label, AskFace::Label, look::LABEL, inner, colour::MUTED);
+                    let label = self.shaper.text(
+                        &row.label,
+                        AskFace::Label,
+                        look::LABEL,
+                        inner,
+                        self.shaper.palette.muted,
+                    );
                     self.y += self.push(label, left) + look::STACK_GAP;
-                    let value = self.shaper.text(&row.value, face, kind, inner, colour::VALUE);
+                    let value = self
+                        .shaper
+                        .text(&row.value, face, kind, inner, self.shaper.palette.value);
                     self.y += self.push(value, left);
                 }
             }
@@ -661,15 +683,23 @@ impl Body<'_, '_> {
     }
 
     fn own(&mut self, own: &OwnWords, x: i32, width: i32) {
-        let lead = self
-            .shaper
-            .text(&own.sentence, AskFace::Words, look::LEAD, width, colour::TITLE);
+        let lead = self.shaper.text(
+            &own.sentence,
+            AskFace::Words,
+            look::LEAD,
+            width,
+            self.shaper.palette.title,
+        );
         self.y += self.push(lead, x);
         for section in &own.sections {
             self.y += look::SECTION_GAP;
-            let heading = self
-                .shaper
-                .text(section.heading, AskFace::Heading, look::HEADING, width, colour::TITLE);
+            let heading = self.shaper.text(
+                section.heading,
+                AskFace::Heading,
+                look::HEADING,
+                width,
+                self.shaper.palette.title,
+            );
             self.y += self.push(heading, x) + look::HEADING_GAP;
             let list = section.lines.len() > 1;
             for (index, line) in section.lines.iter().enumerate() {
@@ -677,23 +707,27 @@ impl Body<'_, '_> {
                     self.y += look::LINE_GAP;
                 }
                 if list {
-                    let bullet = self
-                        .shaper
-                        .line("\u{2022}", AskFace::Words, look::SENTENCE, colour::MUTED);
+                    let bullet =
+                        self.shaper
+                            .line("\u{2022}", AskFace::Words, look::SENTENCE, self.shaper.palette.muted);
                     let indent = look::BULLET_INDENT;
                     let text = self.shaper.text(
                         line,
                         AskFace::Words,
                         look::SENTENCE,
                         width - indent,
-                        colour::SECTION_LINE,
+                        self.shaper.palette.section_line,
                     );
                     self.push(bullet, x);
                     self.y += self.push(text, x + indent);
                 } else {
-                    let text = self
-                        .shaper
-                        .text(line, AskFace::Words, look::SENTENCE, width, colour::SECTION_LINE);
+                    let text = self.shaper.text(
+                        line,
+                        AskFace::Words,
+                        look::SENTENCE,
+                        width,
+                        self.shaper.palette.section_line,
+                    );
                     self.y += self.push(text, x);
                 }
             }
@@ -766,8 +800,13 @@ fn lay_out_foot(shaper: &mut Shaper, width: i32, pad: i32, narrow: bool, allow: 
     let inner = (width - pad * 2).max(1);
     let foot_pad = if narrow { look::NARROW_FOOT_PAD } else { look::FOOT_PAD };
     let gap = if narrow { look::NARROW_FOOT_GAP } else { look::FOOT_GAP };
-    let (no_texts, no_width, no_under) =
-        button_texts(shaper, look::NO_WORD, look::NO_KEY, colour::NO_TEXT, colour::NO_KEY);
+    let (no_texts, no_width, no_under) = button_texts(
+        shaper,
+        look::NO_WORD,
+        look::NO_KEY,
+        shaper.palette.no_text,
+        shaper.palette.no_key,
+    );
     let (yes_texts, yes_width, yes_under) =
         button_texts(shaper, look::YES_WORD, look::YES_KEY, colour::YES_TEXT, colour::YES_KEY);
     let answers = no_width + look::BUTTON_GAP + yes_width;
@@ -783,7 +822,7 @@ fn lay_out_foot(shaper: &mut Shaper, width: i32, pad: i32, narrow: bool, allow: 
             AskFace::Button,
             look::ALLOW_TYPE,
             inner - look::ALLOW_PAD * 2,
-            colour::ALLOW_TEXT,
+            shaper.palette.allow_text,
         )
     });
     let allow_beside = allow_text
@@ -873,19 +912,19 @@ struct Drawn {
 
 /// Fades what scrolls into the card's ground over `height` pixels from the
 /// edge at `y`, downwards when `down`.
-fn fade(image: &mut Image, x: i32, width: i32, y: i32, height: i32, down: bool) {
+fn fade(image: &mut Image, x: i32, width: i32, y: i32, height: i32, down: bool, card: u32) {
     for step in 0..height.max(0) {
         let strength = 1.0 - (step as f32 + 0.5) / height as f32;
         let alpha = (strength * 255.0).round() as u32;
         let row = if down { y + step } else { y - 1 - step };
-        let ground = colour::CARD & 0x00ff_ffff;
+        let ground = card & 0x00ff_ffff;
         let premultiplied = |channel: u32| ((((ground >> channel) & 0xff) * alpha + 127) / 255) << channel;
         let argb = (alpha << 24) | premultiplied(16) | premultiplied(8) | premultiplied(0);
         image.fill(Rect::new(x, row, width, 1), argb);
     }
 }
 
-fn draw_card(fonts: &mut TrustedFonts, layout: &CardLayout, now: &Drawn) -> Image {
+fn draw_card(fonts: &mut TrustedFonts, layout: &CardLayout, p: &look::Palette, now: &Drawn) -> Image {
     let px = |logical: i32| -> i32 { ((i64::from(logical) * i64::from(now.scale_120) + 60) / 120) as i32 };
     let on_card = |rect: Rect| Rect::new(px(rect.x), px(rect.y), px(rect.width), px(rect.height));
     let (width, height) = (px(now.size.0).max(1), px(now.size.1).max(1));
@@ -899,21 +938,20 @@ fn draw_card(fonts: &mut TrustedFonts, layout: &CardLayout, now: &Drawn) -> Imag
     image.fill_rounded_in(
         card,
         radius,
-        if layout.heavy { colour::HEAVY_EDGE } else { colour::EDGE },
+        if layout.heavy { p.heavy_edge } else { p.edge },
         below_mark,
     );
-    image.fill_rounded_in(inside, radius - edge, colour::CARD, below_mark);
+    image.fill_rounded_in(inside, radius - edge, p.card, below_mark);
 
     let banded = layout.heavy && !layout.head_scrolls;
     if banded {
         let head = px(layout.head_height);
-        image.fill_rounded_in(inside, radius - edge, colour::BAND_GROUND, Rect::new(0, 0, width, head));
-        image.fill(Rect::new(edge, head - edge, width - 2 * edge, edge), colour::BAND_EDGE);
+        image.fill_rounded_in(inside, radius - edge, p.band_ground, Rect::new(0, 0, width, head));
+        image.fill(Rect::new(edge, head - edge, width - 2 * edge, edge), p.band_edge);
     }
     image.fill_rounded_in(card, radius, colour::AMBER, Rect::new(0, 0, width, mark));
     if !layout.head_scrolls {
-        let ground = if banded { colour::BAND_GROUND } else { colour::CARD };
-        draw_authority(&mut image, on_card(layout.authority), px(look::MARK_RADIUS), ground);
+        draw_authority(&mut image, on_card(layout.authority), px(look::MARK_RADIUS));
     }
 
     let viewport = on_card(layout.viewport);
@@ -925,7 +963,7 @@ fn draw_card(fonts: &mut TrustedFonts, layout: &CardLayout, now: &Drawn) -> Imag
         image.fill_rounded_in(
             Rect::new(rect.x, top + rect.y - scroll, rect.width, rect.height),
             px(look::ROWS_RADIUS),
-            colour::ROWS,
+            p.rows,
             content,
         );
     }
@@ -949,7 +987,7 @@ fn draw_card(fonts: &mut TrustedFonts, layout: &CardLayout, now: &Drawn) -> Imag
         image.fill_rounded_in(
             Rect::new(rect.x, head_top + rect.y - head_scroll, rect.width, rect.height),
             rect.height / 2,
-            colour::CHIP,
+            p.chip,
             head_clip,
         );
     }
@@ -966,9 +1004,9 @@ fn draw_card(fonts: &mut TrustedFonts, layout: &CardLayout, now: &Drawn) -> Imag
     if now.max_scroll > 0 {
         let reach = px(look::FADE);
         if now.scroll_y > 0 {
-            fade(&mut image, content.x, content.width, viewport.y, reach, true);
+            fade(&mut image, content.x, content.width, viewport.y, reach, true, p.card);
             if !banded && !layout.head_scrolls {
-                image.fill(Rect::new(edge, viewport.y, width - 2 * edge, edge), colour::DIVIDER);
+                image.fill(Rect::new(edge, viewport.y, width - 2 * edge, edge), p.divider);
             }
         }
         if !now.at_end {
@@ -979,10 +1017,11 @@ fn draw_card(fonts: &mut TrustedFonts, layout: &CardLayout, now: &Drawn) -> Imag
                 viewport.y + viewport.height,
                 reach,
                 false,
+                p.card,
             );
         }
         let track = on_card(thumb_track(layout, now.size.0));
-        image.fill_rounded(track, track.width / 2, colour::THUMB_TRACK);
+        image.fill_rounded(track, track.width / 2, p.thumb_track);
         let visible = layout.viewport.height.max(1);
         let total = layout.content_height.max(visible);
         let thumb_h = ((i64::from(track.height) * i64::from(visible)) / i64::from(total))
@@ -993,19 +1032,16 @@ fn draw_card(fonts: &mut TrustedFonts, layout: &CardLayout, now: &Drawn) -> Imag
         image.fill_rounded(
             Rect::new(track.x, thumb_y, track.width, thumb_h),
             track.width / 2,
-            colour::THUMB,
+            p.thumb,
         );
     }
 
-    image.fill(
-        Rect::new(edge, px(layout.foot_top), width - 2 * edge, edge),
-        colour::DIVIDER,
-    );
+    image.fill(Rect::new(edge, px(layout.foot_top), width - 2 * edge, edge), p.divider);
     let button_radius = px(look::BUTTON_RADIUS);
     if let Some(allow) = &layout.allow {
         let rect = on_card(allow.rect);
         if now.hovered == Some(AskButton::Allow) {
-            image.fill_rounded(rect, px(look::ALLOW_RADIUS), colour::NO_HOVER);
+            image.fill_rounded(rect, px(look::ALLOW_RADIUS), p.no_hover);
         }
         draw_texts(fonts, &mut image, &allow.texts, &px, card, None);
         for text in &allow.texts {
@@ -1015,12 +1051,12 @@ fn draw_card(fonts: &mut TrustedFonts, layout: &CardLayout, now: &Drawn) -> Imag
     }
     let no = on_card(layout.no.rect);
     let no_ground = if now.hovered == Some(AskButton::No) {
-        colour::NO_HOVER
+        p.no_hover
     } else {
-        colour::NO
+        p.no
     };
     image.fill_rounded(no, button_radius, no_ground);
-    image.stroke_rounded(no, button_radius, edge, colour::NO_EDGE);
+    image.stroke_rounded(no, button_radius, edge, p.no_edge);
     draw_texts(fonts, &mut image, &layout.no.texts, &px, card, None);
 
     let yes = on_card(layout.yes.rect);
@@ -1030,9 +1066,9 @@ fn draw_card(fonts: &mut TrustedFonts, layout: &CardLayout, now: &Drawn) -> Imag
         (
             colour::HEAVY_YES,
             colour::HEAVY_YES_HOVER,
-            colour::HEAVY_YES_FILL,
-            colour::HEAVY_YES_WASH,
-            colour::HEAVY_YES_RAIL,
+            p.heavy_yes_fill,
+            p.heavy_yes_wash,
+            p.heavy_yes_rail,
             colour::HEAVY_YES_TEXT,
             colour::HEAVY_YES_KEY,
         )
@@ -1040,9 +1076,9 @@ fn draw_card(fonts: &mut TrustedFonts, layout: &CardLayout, now: &Drawn) -> Imag
         (
             colour::YES,
             colour::YES_HOVER,
-            colour::YES_FILL,
-            colour::YES_WASH,
-            colour::YES_RAIL,
+            p.yes_fill,
+            p.yes_wash,
+            p.yes_rail,
             colour::YES_TEXT,
             colour::YES_KEY,
         )
@@ -1052,7 +1088,7 @@ fn draw_card(fonts: &mut TrustedFonts, layout: &CardLayout, now: &Drawn) -> Imag
         draw_texts(fonts, &mut image, &layout.yes.texts, &px, card, Some((text, key)));
     } else {
         image.fill_rounded(yes, button_radius, wash);
-        image.stroke_rounded(yes, button_radius, edge, colour::YES_DIM_EDGE);
+        image.stroke_rounded(yes, button_radius, edge, p.yes_dim_edge);
         let bar = px(look::WAIT_BAR).max(2);
         let foot = Rect::new(yes.x, yes.y + yes.height - bar, yes.width, bar);
         image.fill_rounded_in(yes, button_radius, rail, foot);
@@ -1064,7 +1100,7 @@ fn draw_card(fonts: &mut TrustedFonts, layout: &CardLayout, now: &Drawn) -> Imag
             &layout.yes.texts,
             &px,
             card,
-            Some((colour::YES_DIM_TEXT, colour::YES_DIM_TEXT)),
+            Some((p.yes_dim_text, p.yes_dim_text)),
         );
     }
     let mut framed = layout.shadow.clone();
@@ -1093,9 +1129,7 @@ fn shadow(size: (i32, i32), margin: i32, drop: i32, radius: i32) -> Image {
     image
 }
 
-/// The authority mark: an amber tile with a keyhole cut from it, in the
-/// ground beneath.
-fn draw_authority(image: &mut Image, rect: Rect, radius: i32, ground: u32) {
+fn draw_authority(image: &mut Image, rect: Rect, radius: i32) {
     image.fill_rounded(rect, radius, colour::AMBER);
     let unit = rect.width as f32 / 18.0;
     let at = |x: f32, y: f32, w: f32, h: f32| {
@@ -1107,8 +1141,8 @@ fn draw_authority(image: &mut Image, rect: Rect, radius: i32, ground: u32) {
         )
     };
     let hole = at(6.0, 3.5, 6.0, 6.0);
-    image.fill_rounded(hole, hole.width / 2, ground);
-    image.fill_rounded(at(7.75, 7.0, 2.5, 7.0), (unit * 0.8).round() as i32, ground);
+    image.fill_rounded(hole, hole.width / 2, colour::KEYHOLE);
+    image.fill_rounded(at(7.75, 7.0, 2.5, 7.0), (unit * 0.8).round() as i32, colour::KEYHOLE);
 }
 
 /// Draws a button's texts, in their own colours or in `colours`: the

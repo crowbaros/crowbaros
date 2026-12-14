@@ -1,79 +1,167 @@
-//! The ask card's look, named once: its fixed palette, which no theme
-//! changes, its type, and its measures in logical pixels.
-
+use crate::model::ask::AskTone;
 use cosmic_text::Weight;
 
-/// The palette of the card. Every colour is ARGB with straight channels.
-pub(crate) mod colour {
-    /// What dims a display, or the Agent's surface, behind an ask.
+pub(super) fn tone(canvas: u32) -> AskTone {
+    let [_, red, green, blue] = canvas.to_be_bytes();
+    if crate::image::light_canvas(canvas) {
+        AskTone::Light
+    } else if red == green && green == blue {
+        AskTone::Neutral
+    } else {
+        AskTone::Dark
+    }
+}
+
+pub(super) fn palette(tone: AskTone) -> &'static Palette {
+    match tone {
+        AskTone::Dark => &DARK,
+        AskTone::Light => &LIGHT,
+        AskTone::Neutral => &NEUTRAL,
+    }
+}
+
+pub(super) mod colour {
     pub(crate) const SCRIM: u32 = 0xc400_0000;
-    /// The card's shadow, at its darkest.
     pub(crate) const SHADOW: u32 = 0x0900_0000;
-    /// The card's ground.
-    pub(crate) const CARD: u32 = 0xff10_161c;
-    /// The card's edge, and the edge of a card that turns asks off.
-    pub(crate) const EDGE: u32 = 0xff4b_5668;
-    pub(crate) const HEAVY_EDGE: u32 = 0xff80_6a3e;
-    /// The authority mark: the line across the head of a one-off act's
-    /// card, and the band across the head of an ask that turns asks off.
     pub(crate) const AMBER: u32 = 0xffe8_a838;
-    /// The head of a card under the amber band, and the line at its foot.
-    pub(crate) const BAND_GROUND: u32 = 0xff33_2d20;
-    pub(crate) const BAND_EDGE: u32 = 0xff5a_4a2a;
-    /// The title, and the headings of sections and of a batch's acts.
-    pub(crate) const TITLE: u32 = 0xfff4_f8fa;
-    /// Sentences and lines of words.
-    pub(crate) const TEXT: u32 = 0xffdc_e5eb;
-    /// A row's label, and keys.
-    pub(crate) const MUTED: u32 = 0xffa3_b4c1;
-    /// The line beneath the title, and the count of asks waiting, on the
-    /// card and over the band.
-    pub(crate) const ASKED_FOR: u32 = 0xffd0_dae1;
-    pub(crate) const BAND_ASKED_FOR: u32 = 0xffe4_d9c3;
-    /// The lines of a section of an ask that turns asks off.
-    pub(crate) const SECTION_LINE: u32 = 0xffc5_ced6;
-    /// "Let this thread act as root…".
-    pub(crate) const ALLOW_TEXT: u32 = 0xffa3_b4c1;
-    /// The ground of an act's rows.
-    pub(crate) const ROWS: u32 = 0xff0a_0f14;
-    /// A row's value.
-    pub(crate) const VALUE: u32 = 0xffee_f3f6;
-    /// The line above the foot, and under the head while the act scrolls.
-    pub(crate) const DIVIDER: u32 = 0xff2a_343f;
-    /// The scroll thumb, and the track it runs in.
-    pub(crate) const THUMB: u32 = 0xff7d_8d9a;
-    pub(crate) const THUMB_TRACK: u32 = 0xff1c_242c;
-    /// No; "Let this thread act as root…" takes No's hover alone.
-    pub(crate) const NO: u32 = 0xff1c_252e;
-    pub(crate) const NO_HOVER: u32 = 0xff26_323d;
-    pub(crate) const NO_EDGE: u32 = 0xff3e_4c59;
-    pub(crate) const NO_TEXT: u32 = 0xfff4_f8fa;
-    pub(crate) const NO_KEY: u32 = 0xffc8_d2da;
-    /// The chip the count of asks waiting sits on.
-    pub(crate) const CHIP: u32 = 0xff26_323d;
-    /// Yes on a one-off act: green, ready.
+    pub(crate) const KEYHOLE: u32 = 0xff33_2d20;
     pub(crate) const YES: u32 = 0xff1a_7350;
     pub(crate) const YES_HOVER: u32 = 0xff13_5c3e;
     pub(crate) const YES_TEXT: u32 = 0xffff_ffff;
     pub(crate) const YES_KEY: u32 = 0xffcf_eedf;
-    /// Yes before the wait ends: a faint wash of its own colour in a faint
-    /// outline, with a bar along its foot that fills as the wait runs, green
-    /// on a one-off act and amber on an ask that turns asks off.
-    pub(crate) const YES_DIM_TEXT: u32 = 0xffb3_bdc8;
-    pub(crate) const YES_DIM_EDGE: u32 = 0xff26_2d38;
-    pub(crate) const YES_WASH: u32 = 0xff11_221f;
-    pub(crate) const HEAVY_YES_WASH: u32 = 0xff2a_271f;
-    /// The rail the bar fills along.
-    pub(crate) const YES_RAIL: u32 = 0xff1f_3b31;
-    pub(crate) const HEAVY_YES_RAIL: u32 = 0xff4a_3e22;
-    pub(crate) const YES_FILL: u32 = 0xff2f_bf85;
-    /// Yes on an ask that turns asks off: amber, ready.
     pub(crate) const HEAVY_YES: u32 = 0xffe8_a838;
     pub(crate) const HEAVY_YES_HOVER: u32 = 0xfff2_b850;
     pub(crate) const HEAVY_YES_TEXT: u32 = 0xff1a_1206;
     pub(crate) const HEAVY_YES_KEY: u32 = 0xff2a_1e05;
-    pub(crate) const HEAVY_YES_FILL: u32 = 0xffe8_a838;
 }
+
+pub(super) struct Palette {
+    pub(super) card: u32,
+    pub(super) edge: u32,
+    pub(super) heavy_edge: u32,
+    pub(super) band_ground: u32,
+    pub(super) band_edge: u32,
+    pub(super) title: u32,
+    pub(super) text: u32,
+    pub(super) muted: u32,
+    pub(super) asked_for: u32,
+    pub(super) band_asked_for: u32,
+    pub(super) section_line: u32,
+    pub(super) allow_text: u32,
+    pub(super) rows: u32,
+    pub(super) value: u32,
+    pub(super) divider: u32,
+    pub(super) thumb: u32,
+    pub(super) thumb_track: u32,
+    pub(super) no: u32,
+    pub(super) no_hover: u32,
+    pub(super) no_edge: u32,
+    pub(super) no_text: u32,
+    pub(super) no_key: u32,
+    pub(super) chip: u32,
+    pub(super) yes_dim_text: u32,
+    pub(super) yes_dim_edge: u32,
+    pub(super) yes_wash: u32,
+    pub(super) heavy_yes_wash: u32,
+    pub(super) yes_rail: u32,
+    pub(super) heavy_yes_rail: u32,
+    pub(super) yes_fill: u32,
+    pub(super) heavy_yes_fill: u32,
+}
+
+pub(super) const DARK: Palette = Palette {
+    card: 0xff10_161c,
+    edge: 0xff4b_5668,
+    heavy_edge: 0xff80_6a3e,
+    band_ground: 0xff33_2d20,
+    band_edge: 0xff5a_4a2a,
+    title: 0xfff4_f8fa,
+    text: 0xffdc_e5eb,
+    muted: 0xffa3_b4c1,
+    asked_for: 0xffd0_dae1,
+    band_asked_for: 0xffe4_d9c3,
+    section_line: 0xffc5_ced6,
+    allow_text: 0xffa3_b4c1,
+    rows: 0xff0a_0f14,
+    value: 0xffee_f3f6,
+    divider: 0xff2a_343f,
+    thumb: 0xff7d_8d9a,
+    thumb_track: 0xff1c_242c,
+    no: 0xff1c_252e,
+    no_hover: 0xff26_323d,
+    no_edge: 0xff3e_4c59,
+    no_text: 0xfff4_f8fa,
+    no_key: 0xffc8_d2da,
+    chip: 0xff26_323d,
+    yes_dim_text: 0xffb3_bdc8,
+    yes_dim_edge: 0xff26_2d38,
+    yes_wash: 0xff11_221f,
+    heavy_yes_wash: 0xff2a_271f,
+    yes_rail: 0xff1f_3b31,
+    heavy_yes_rail: 0xff4a_3e22,
+    yes_fill: 0xff2f_bf85,
+    heavy_yes_fill: 0xffe8_a838,
+};
+
+const LIGHT: Palette = Palette {
+    card: 0xfff7_f8fb,
+    edge: 0xff85_8e9b,
+    heavy_edge: 0xff93_6c30,
+    band_ground: 0xffff_f0d2,
+    band_edge: 0xffe2_c891,
+    title: 0xff17_1d28,
+    text: 0xff25_3041,
+    muted: 0xff4d_5868,
+    asked_for: 0xff39_4555,
+    band_asked_for: 0xff59_4424,
+    section_line: 0xff37_4151,
+    allow_text: 0xff37_4151,
+    rows: 0xffe9_edf4,
+    value: 0xff19_2231,
+    divider: 0xffd9_dfe8,
+    thumb: 0xff65_7082,
+    thumb_track: 0xffdd_e2ea,
+    no: 0xffe6_ebf1,
+    no_hover: 0xffd6_dde7,
+    no_edge: 0xffbd_c6d3,
+    no_text: 0xff17_202e,
+    no_key: 0xff44_5165,
+    chip: 0xffe2_e7ed,
+    yes_dim_text: 0xff4b_5461,
+    yes_dim_edge: 0xffc9_d1d8,
+    yes_wash: 0xffe1_eee7,
+    heavy_yes_wash: 0xfffc_f1db,
+    yes_rail: 0xffa9_c8b9,
+    heavy_yes_rail: 0xffda_c18a,
+    yes_fill: 0xff1a_7350,
+    heavy_yes_fill: 0xff97_5e0b,
+};
+
+const NEUTRAL: Palette = Palette {
+    card: 0xff1c_1c1c,
+    edge: 0xff58_5858,
+    title: 0xfff6_f6f6,
+    text: 0xffe4_e4e4,
+    muted: 0xffb9_b9b9,
+    asked_for: 0xffd7_d7d7,
+    section_line: 0xffd3_d3d3,
+    allow_text: 0xffb9_b9b9,
+    rows: 0xff12_1212,
+    value: 0xfff3_f3f3,
+    divider: 0xff34_3434,
+    thumb: 0xff92_9292,
+    thumb_track: 0xff29_2929,
+    no: 0xff30_3030,
+    no_hover: 0xff38_3838,
+    no_edge: 0xff5d_5d5d,
+    no_text: 0xfff6_f6f6,
+    no_key: 0xffd5_d5d5,
+    chip: 0xff33_3333,
+    yes_dim_text: 0xffc1_c1c1,
+    yes_dim_edge: 0xff36_3636,
+    yes_wash: 0xff19_2821,
+    ..DARK
+};
 
 /// One role of text on the card: its size and line height in logical
 /// pixels, its weight, and its face.
@@ -264,46 +352,61 @@ mod tests {
                 assert!(ratio >= least, "{what}: {ratio:.2} to 1, under {least}");
             }
         };
-        at_least(
-            7.0,
-            &[
-                ("the title", TITLE, CARD),
-                ("the title over the band", TITLE, BAND_GROUND),
-                ("a value", VALUE, ROWS),
-            ],
-        );
-        at_least(
-            4.5,
-            &[
-                ("a heading", TITLE, CARD),
-                ("a sentence", TEXT, CARD),
-                ("a sentence over the band", TEXT, BAND_GROUND),
-                ("the line beneath the title", MUTED, CARD),
-                ("the line beneath the title over the band", MUTED, BAND_GROUND),
-                ("a label", MUTED, ROWS),
-                ("No", NO_TEXT, NO),
-                ("No, hovered", NO_TEXT, NO_HOVER),
-                ("No's key", NO_KEY, NO),
-                ("No's key, hovered", NO_KEY, NO_HOVER),
-                ("Yes", YES_TEXT, YES),
-                ("Yes, hovered", YES_TEXT, YES_HOVER),
-                ("Yes's key", YES_KEY, YES),
-                ("Yes's key, hovered", YES_KEY, YES_HOVER),
-                ("Yes, dim", YES_DIM_TEXT, YES_WASH),
-                ("the heavier Yes, dim", YES_DIM_TEXT, HEAVY_YES_WASH),
-                ("the line beneath the title", ASKED_FOR, CARD),
-                ("the count of asks waiting, on its chip", ASKED_FOR, CHIP),
-                ("the line beneath the title over the band", BAND_ASKED_FOR, BAND_GROUND),
-                ("a line of a section", SECTION_LINE, CARD),
-                ("Let this thread act as root…", ALLOW_TEXT, CARD),
-                ("Let this thread act as root…, hovered", ALLOW_TEXT, NO_HOVER),
-                ("the line beneath the title over the band", MUTED, BAND_GROUND),
-                ("the heavier Yes", HEAVY_YES_TEXT, HEAVY_YES),
-                ("the heavier Yes, hovered", HEAVY_YES_TEXT, HEAVY_YES_HOVER),
-                ("the heavier Yes's key", HEAVY_YES_KEY, HEAVY_YES),
-                ("the heavier Yes's key, hovered", HEAVY_YES_KEY, HEAVY_YES_HOVER),
-            ],
-        );
+        for p in [&DARK, &LIGHT, &NEUTRAL] {
+            at_least(
+                7.0,
+                &[
+                    ("the title", p.title, p.card),
+                    ("the title over the band", p.title, p.band_ground),
+                    ("a value", p.value, p.rows),
+                ],
+            );
+            at_least(
+                4.5,
+                &[
+                    ("a heading", p.title, p.card),
+                    ("a sentence", p.text, p.card),
+                    ("a sentence over the band", p.text, p.band_ground),
+                    ("the line beneath the title", p.muted, p.card),
+                    ("the line beneath the title over the band", p.muted, p.band_ground),
+                    ("a label", p.muted, p.rows),
+                    ("No", p.no_text, p.no),
+                    ("No, hovered", p.no_text, p.no_hover),
+                    ("No's key", p.no_key, p.no),
+                    ("No's key, hovered", p.no_key, p.no_hover),
+                    ("Yes", YES_TEXT, YES),
+                    ("Yes, hovered", YES_TEXT, YES_HOVER),
+                    ("Yes's key", YES_KEY, YES),
+                    ("Yes's key, hovered", YES_KEY, YES_HOVER),
+                    ("Yes, dim", p.yes_dim_text, p.yes_wash),
+                    ("the heavier Yes, dim", p.yes_dim_text, p.heavy_yes_wash),
+                    ("the line beneath the title", p.asked_for, p.card),
+                    ("the count of asks waiting, on its chip", p.asked_for, p.chip),
+                    (
+                        "the line beneath the title over the band",
+                        p.band_asked_for,
+                        p.band_ground,
+                    ),
+                    ("a line of a section", p.section_line, p.card),
+                    ("Let this thread act as root…", p.allow_text, p.card),
+                    ("Let this thread act as root…, hovered", p.allow_text, p.no_hover),
+                    ("the line beneath the title on a short card", p.band_asked_for, p.card),
+                    ("the heavier Yes", HEAVY_YES_TEXT, HEAVY_YES),
+                    ("the heavier Yes, hovered", HEAVY_YES_TEXT, HEAVY_YES_HOVER),
+                    ("the heavier Yes's key", HEAVY_YES_KEY, HEAVY_YES),
+                    ("the heavier Yes's key, hovered", HEAVY_YES_KEY, HEAVY_YES_HOVER),
+                ],
+            );
+            at_least(
+                3.0,
+                &[
+                    ("scroll thumb", p.thumb, p.thumb_track),
+                    ("keyhole", KEYHOLE, AMBER),
+                    ("wait bar", p.yes_fill, p.yes_rail),
+                    ("the heavier wait bar", p.heavy_yes_fill, p.heavy_yes_rail),
+                ],
+            );
+        }
     }
 
     #[test]

@@ -1579,6 +1579,38 @@ fn the_persons_own_ask_goes_first_and_the_threads_waits_again_its_half_second_af
 }
 
 #[test]
+fn a_thread_ask_keeps_its_light_card_when_it_returns_on_a_dark_desktop() {
+    let (compositor, socket) = start_with_root_helper(own_uid());
+    let mut control = Control::connect(&compositor);
+    let theme = |control: &mut Control, background: &str| {
+        let request =
+            format!(r##"{{"op":"set_theme","focused":"#ff00ff","unfocused":"#00ff00","background":"{background}"}}"##);
+        assert_eq!(control_reply(control, &request), r#"{"reply":"ok"}"#);
+    };
+    let shell = open_drawer(&compositor);
+    let mut rh = RootHelperClient::connect(&socket);
+    theme(&mut control, "#ffffff");
+    send_thread_ask(&mut rh, "light", THREAD, THREAD_ACT);
+    let check = || {
+        let shown = wait_for_ask(&compositor);
+        assert_eq!(shown.id, "light");
+        let card = shown.card_rect;
+        let image = compositor.screen(0);
+        assert_eq!(image.pixel(card.x + 4, card.y + 32), Some(0xfff7_f8fb));
+        assert_eq!(
+            image.pixel(card.x + card.width / 2, card.y + 1),
+            Some(ASK_AUTHORITY_MARK)
+        );
+    };
+    check();
+    drop(shell);
+    wait_for_no_ask(&compositor);
+    theme(&mut control, "#10141c");
+    let _shell = open_drawer(&compositor);
+    check();
+}
+
+#[test]
 fn a_threads_ask_goes_back_to_wait_when_the_agents_surface_goes_and_shows_again_when_it_returns() {
     let (compositor, socket) = start_with_root_helper(own_uid());
     let shell = open_drawer(&compositor);

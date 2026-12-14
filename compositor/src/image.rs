@@ -265,6 +265,11 @@ fn scaled(argb: u32, by: f32) -> u32 {
     out
 }
 
+pub(crate) fn light_canvas(canvas: u32) -> bool {
+    let [_, r, g, b] = canvas.to_be_bytes();
+    299 * u32::from(r) + 587 * u32::from(g) + 114 * u32::from(b) >= 128_000
+}
+
 #[cfg(test)]
 /// WCAG's contrast ratio of two opaque colours.
 pub(crate) fn contrast(a: u32, b: u32) -> f64 {
