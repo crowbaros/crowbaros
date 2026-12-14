@@ -31,7 +31,7 @@ enum Command {
 }
 
 enum Glyph {
-    Icon(ShelfIcon),
+    Icon(ShelfIcon, Option<i32>),
     Window {
         icon: Option<ShelfIcon>,
         minimized: bool,
@@ -86,7 +86,7 @@ impl Row {
                     .map(|ws| format!("Workspace {ws}"))
                     .or_else(|| focused.then(|| "Current".into()))
             }
-            Some(Glyph::Icon(_)) if compact => self.detail.clone(),
+            Some(Glyph::Icon(_, Some(ws))) if compact => Some(format!("W{ws}")),
             _ => None,
         }
     }
@@ -104,6 +104,7 @@ enum RowHeading {
     Standard,
     Window,
     Shelf(String),
+    SharedWorkspace,
 }
 
 struct Menu {
@@ -151,14 +152,14 @@ impl Menu {
             title: Some(label.title),
             context: overflow
                 .first()
-                .filter(|first| overflow.len() > 1 && overflow.iter().all(|entry| entry.place == first.place))
-                .map(|entry| entry.place.clone()),
+                .filter(|first| overflow.len() > 1 && overflow.iter().all(|entry| entry.workspace == first.workspace))
+                .map(dock::ShelfEntry::place),
             rows: overflow
                 .iter()
                 .map(|entry| Row {
                     label: entry.title.clone(),
-                    detail: Some(entry.place.clone()),
-                    glyph: Some(Glyph::Icon(entry.icon.clone())),
+                    detail: Some(entry.place()),
+                    glyph: Some(Glyph::Icon(entry.icon.clone(), Some(entry.workspace))),
                     primary: Command::Focus(entry.address.clone()),
                     secondary: Some(Command::Close(entry.address.clone())),
                 })
@@ -183,7 +184,7 @@ impl Menu {
             .map(|_| app.name.clone());
         if !running {
             let mut open = Row::action(format!("Open {}", app.name), Command::Open);
-            open.glyph = Some(Glyph::Icon(ShelfIcon::App(app.id.clone())));
+            open.glyph = Some(Glyph::Icon(ShelfIcon::App(app.id.clone()), None));
             rows.push(open);
         }
         for win in listed {
@@ -308,6 +309,7 @@ pub(super) struct DockMenu {
     controls: FocusPool<Command>,
     first: usize,
     wheel_delta: f32,
+    pressed_at: Option<Size<Pixels>>,
 }
 
 impl Popover for DockMenu {
@@ -344,6 +346,7 @@ impl DockMenu {
     fn move_list(&mut self, steps: isize, last: usize, w: &mut Window, cx: &mut Context<Self>) {
         let next = self.first.saturating_add_signed(steps).min(last);
         if next != self.first {
+            self.pressed_at = None;
             self.first = next;
             w.focus(&self.focus, cx);
             cx.notify();
@@ -440,7 +443,12 @@ impl DockMenu {
         let size = w.viewport_size();
         let key = command.clone();
         item.on_click(cx.listener(move |this, event: &ClickEvent, w, cx| {
-            if !event.is_keyboard() && event.click_count() == 1 && this.first == first && w.viewport_size() == size {
+            if !event.is_keyboard()
+                && event.click_count() == 1
+                && this.pressed_at.take() == Some(size)
+                && this.first == first
+                && w.viewport_size() == size
+            {
                 this.activate(&command, w, cx);
             }
         }))
@@ -484,11 +492,12 @@ impl DockMenu {
                 (caption.to_owned(), workspace.and_then(|_| row.aside(compact)))
             }
             (RowHeading::Shelf(place), _) => (label, Some(place.clone())),
+            (RowHeading::SharedWorkspace, _) => (label, None),
             _ => (label, row.aside(compact)),
         };
         let secondary_target = (self.target == Target::Overflow || row.listed_window()).then(|| name.clone());
         let glyph = row.glyph.map(|kind| match kind {
-            Glyph::Icon(kind) | Glyph::Window { icon: Some(kind), .. } => {
+            Glyph::Icon(kind, _) | Glyph::Window { icon: Some(kind), .. } => {
                 let model = self.model.read(cx);
                 let mark = ImageSource::Resource(Resource::Embedded(bar_mark_asset(&model.preferences).into()));
                 render_shelf_glyph(&kind, &model.apps, &model.icons, &mark, p.text, 17.)
@@ -611,7 +620,11 @@ impl Render for DockMenu {
         if focused.is_none() && !self.focus.is_focused(w) {
             w.focus(&self.focus, cx);
         }
-        self.first = layout.reveal(self.first, focused);
+        let first = layout.reveal(self.first, focused);
+        if self.first != first || self.pressed_at.is_some_and(|size| size != viewport) {
+            self.pressed_at = None;
+        }
+        self.first = first;
         let limited = layout.last() > 0;
         if !layout.compact && !matches!(self.target, Target::Window(_)) {
             menu.describe_range(self.first, layout.visible, layout.split);
@@ -624,6 +637,7 @@ impl Render for DockMenu {
         let row_heading = match (&self.target, layout.compact) {
             (Target::App(_), true) if menu.title.is_none() => RowHeading::Window,
             (Target::Window(_), true) if limited => menu.context.map_or(RowHeading::Standard, RowHeading::Shelf),
+            (Target::Overflow, true) if !limited && menu.context.is_some() => RowHeading::SharedWorkspace,
             _ => RowHeading::Standard,
         };
         let actions = menu.rows.split_off(layout.split);
@@ -683,6 +697,9 @@ impl Render for DockMenu {
             .font_family(crowbar_ui::FONT_UI)
             .on_action(cx.listener(|this, _: &Close, w, cx| this.close(w, cx)))
             .on_key_down(cx.listener(Self::key))
+            .capture_any_mouse_down(cx.listener(|this, event: &MouseDownEvent, w, _| {
+                this.pressed_at = (event.button == MouseButton::Left).then(|| w.viewport_size());
+            }))
             .on_mouse_down(MouseButton::Left, cx.listener(|this, _, w, cx| this.close(w, cx)))
             .on_mouse_down(MouseButton::Right, cx.listener(|this, _, w, cx| this.close(w, cx)))
             .on_mouse_down(MouseButton::Middle, cx.listener(|this, _, w, cx| this.close(w, cx)))
@@ -729,6 +746,7 @@ fn toggle(model: Entity<Model>, target: Target, cx: &mut App) {
                 controls,
                 first: 0,
                 wheel_delta: 0.,
+                pressed_at: None,
                 target,
             })
         },
