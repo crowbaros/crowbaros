@@ -246,6 +246,12 @@ fn a_wide_short_shelf_menu_gives_the_pointer_a_way_to_reach_close(cx: &mut TestA
 
 #[gpui::test]
 fn scrolling_during_a_press_does_not_run_a_command_from_the_previous_row(cx: &mut TestAppContext) {
+    for steps in [&[-1.][..], &[-1., 1.]] {
+        scroll_while_holding_minimize(cx, steps);
+    }
+}
+
+fn scroll_while_holding_minimize(cx: &mut TestAppContext, steps: &[f32]) {
     use gpui::{MouseButton, MouseDownEvent, MouseUpEvent, PlatformInput};
     let (model, mut win) = open_app_menu(true, cx);
     resize(&mut win, 213., 133.);
@@ -267,14 +273,16 @@ fn scrolling_during_a_press_does_not_run_a_command_from_the_previous_row(cx: &mu
             }),
             cx,
         );
-        w.dispatch_event(
-            PlatformInput::Scroll(ScrollEvent {
-                position,
-                delta: ScrollDelta::Lines(point(0., -1.)),
-                ..Default::default()
-            }),
-            cx,
-        );
+        for &step in steps {
+            w.dispatch_event(
+                PlatformInput::Scroll(ScrollEvent {
+                    position,
+                    delta: ScrollDelta::Lines(point(0., step)),
+                    ..Default::default()
+                }),
+                cx,
+            );
+        }
         w.dispatch_event(
             PlatformInput::MouseUp(MouseUpEvent {
                 position,
@@ -289,7 +297,9 @@ fn scrolling_during_a_press_does_not_run_a_command_from_the_previous_row(cx: &mu
     model.read_with(cx, |m, _| {
         assert!(m.active_popover.is_some() && !m.snapshot.clients[0].minimized);
     });
-    assert!(visible(&mut win).find(Role::Button, "New Window").is_some());
+    let expected = if steps.len() == 1 { "New Window" } else { "Minimize" };
+    assert!(visible(&mut win).find(Role::Button, expected).is_some());
+    win.simulate_keystrokes("escape");
 }
 
 #[gpui::test]
@@ -423,4 +433,89 @@ fn a_shelf_action_keeps_the_workspace_visible_when_arrows_take_the_heading(cx: &
         assert!(place.left() >= action.right() && place.center().y == action.center().y);
         win.simulate_keystrokes("down");
     }
+}
+
+#[test]
+fn close_sits_beside_distinguishable_window_titles_on_the_smallest_desktop() {
+    use gpui::{FontWeight, TestDispatcher, TextRun, font};
+    let platform = gpui_platform::current_platform(true);
+    let mut cx = TestAppContext::build_with_text_system(TestDispatcher::new(0), None, platform.text_system());
+    cx.update(crowbar_ui::load_fonts);
+    let model = test_model(LauncherClient::default(), &mut cx);
+    model.update(&mut cx, |m, _| {
+        m.snapshot.clients = (0..7)
+            .map(|i| {
+                let mut c = minimized(&i.to_string());
+                c.title = format!("Document {i}");
+                c
+            })
+            .collect();
+    });
+    cx.update(|cx| {
+        crate::ui::bind_keys(cx);
+        super::super::toggle_minimized_overflow(model.clone(), cx);
+    });
+    let mut win = open_menu_window(&model, &mut cx);
+    resize(&mut win, 213., 133.);
+    for (title, selector) in [
+        ("Document 5", "Dock item Document 5"),
+        ("Document 6", "Dock item Document 6"),
+    ] {
+        win.simulate_keystrokes("right");
+        assert_focused(&mut win, &format!("Close {title} · Workspace 1"));
+        let width = win.debug_bounds(selector).unwrap().size.width;
+        let needed = win.update(|w, _| {
+            let mut face = font(crowbar_ui::FONT_UI);
+            face.weight = FontWeight::SEMIBOLD;
+            let run = TextRun {
+                font: face,
+                len: title.len(),
+                ..Default::default()
+            };
+            w.text_system().shape_line(title.into(), px(13.), &[run], None).width()
+        });
+        assert!(width >= needed, "{title} needs {needed:?}, has {width:?}");
+        assert!(win.debug_bounds("W1").is_some());
+        win.simulate_keystrokes("down");
+    }
+    resize(&mut win, 320., 200.);
+    let report = visible(&mut win);
+    assert!(report.find(Role::Heading, "Minimized · Workspace 1").is_some());
+    assert!(win.debug_bounds("Workspace 1").is_none() && win.debug_bounds("W1").is_none());
+    win.update(|_, cx| {
+        model.update(cx, |m, _| m.snapshot.clients[6].workspace.id = 3);
+        cx.refresh_windows();
+    });
+    win.run_until_parked();
+    for ws in ["W1", "W3"] {
+        assert!(win.debug_bounds(ws).is_some());
+    }
+    assert!(
+        visible(&mut win)
+            .find(Role::Button, "Document 6 · Workspace 3")
+            .is_some()
+    );
+}
+
+#[gpui::test]
+fn resizing_while_holding_minimize_cancels_the_press_even_at_the_original_size(cx: &mut TestAppContext) {
+    use gpui::MouseButton;
+    let (model, mut win) = open_app_menu(true, cx);
+    resize(&mut win, 213., 133.);
+    let at = visible(&mut win)
+        .find(Role::Button, "Minimize")
+        .unwrap()
+        .center_logical(win.update(|w, _| w.scale_factor()))
+        .unwrap();
+    win.simulate_mouse_move(at, None, Default::default());
+    win.simulate_mouse_down(at, MouseButton::Left, Default::default());
+    resize(&mut win, 214., 134.);
+    resize(&mut win, 213., 133.);
+    win.simulate_mouse_up(at, MouseButton::Left, Default::default());
+    win.run_until_parked();
+    assert!(model.read_with(cx, |m, _| m.active_popover.is_some()
+        && !m.snapshot.clients[0].minimized));
+    win.simulate_click(at, Default::default());
+    win.run_until_parked();
+    assert!(model.read_with(cx, |m, _| m.active_popover.is_none()));
 }
