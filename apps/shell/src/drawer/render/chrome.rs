@@ -131,6 +131,8 @@ pub(super) fn bar_offers_new_thread(view: View, layout: Layout) -> bool {
 }
 
 pub(super) struct HeaderContext {
+    pub(super) beside: bool,
+    pub(super) width: f32,
     pub(super) layout: Layout,
     pub(super) view: View,
     pub(super) mark: ImageSource,
@@ -242,6 +244,8 @@ impl AgentSurface {
         cx: &mut Context<Self>,
     ) -> Div {
         let HeaderContext {
+            beside,
+            width,
             layout,
             view,
             mark,
@@ -255,15 +259,13 @@ impl AgentSurface {
             .map(|link| link.thread.clone());
         let split = layout == Layout::Split && back_to.is_none();
         let titled = matches!(view, View::Thread | View::Form);
-        // Beside the list, the title starts at the thread column's edge.
-        let main_width = f32::from(window.viewport_size().width) - style::SIDEBAR_WIDTH;
-        let title_inset = ((main_width - style::COLUMN_MAX) / 2.).max(0.) + style::GUTTER;
+        let title_inset = ((width - style::COLUMN_MAX) / 2.).max(0.) + style::GUTTER;
         let popped = self.popped;
         let client_frame = matches!(window.window_decorations(), Decorations::Client { .. });
         let mut bar = div()
             .flex_none()
             .h(px(AGENT_HEADER_HEIGHT))
-            .pl(px(if split {
+            .pl(px(if split || beside {
                 title_inset
             } else if titled {
                 8.
@@ -286,7 +288,7 @@ impl AgentSurface {
                 })
             });
         if titled {
-            if !split {
+            if !split && !beside {
                 let fill = style::hover_fill(p);
                 let review = back_to.is_some();
                 let back = if let Some(parent) = back_to {
@@ -366,6 +368,18 @@ impl AgentSurface {
                 .filter(|cwd| !cwd.is_empty())
                 .map(|cwd| display_folder_path(cwd, controller.project.browse_home.as_deref()))
                 .filter(|folder| folder != "~");
+            let origin = state
+                .visible_parent()
+                .filter(|_| !beside && view == View::Thread)
+                .map(|parent| {
+                    let name = state
+                        .threads()
+                        .iter()
+                        .find(|t| t.thread == parent.thread)
+                        .map(|t| rows::row_title_or_untitled(&t.title))
+                        .unwrap_or_else(|| "Parent thread".into());
+                    format!("{name} · Turn {}", parent.turn)
+                });
             bar = bar.child(
                 div()
                     .flex_1()
@@ -379,10 +393,20 @@ impl AgentSurface {
                             .line_height(px(17.))
                             .font_weight(FontWeight::SEMIBOLD)
                             .text_ellipsis()
-                            .when(folder.is_none(), |d| d.line_clamp(2))
+                            .when(origin.is_none() && folder.is_none(), |d| d.line_clamp(2))
                             .child(title),
                     )
-                    .when_some(folder, |d, folder| {
+                    .when_some(origin.clone(), |d, text| {
+                        d.child(
+                            div()
+                                .w_full()
+                                .text_size(px(style::SMALL))
+                                .text_color(rgb(p.muted))
+                                .text_ellipsis()
+                                .child(text),
+                        )
+                    })
+                    .when_some(folder.filter(|_| origin.is_none()), |d, folder| {
                         d.child(
                             div()
                                 .w_full()

@@ -384,37 +384,6 @@ impl Render for AgentSurface {
                 palette: p,
                 sel: &sel_ctx,
             };
-            if let Some(parent) = state.visible_parent().filter(|_| parent.is_none()) {
-                let title = state
-                    .threads()
-                    .iter()
-                    .find(|t| t.thread == parent.thread)
-                    .map(|t| t.title.as_str())
-                    .filter(|title| !title.is_empty())
-                    .unwrap_or(&parent.thread);
-                let label = div()
-                    .flex()
-                    .items_center()
-                    .gap(px(6.))
-                    .pl(px(6.))
-                    .py(px(4.))
-                    .text_size(px(style::SMALL))
-                    .text_color(rgb(p.muted))
-                    .child(div().min_w_0().text_ellipsis().child(format!("From {title}")))
-                    .child(div().flex_none().child(format!("· Turn {}", parent.turn)));
-                body = body.child(
-                    self.task_link(
-                        reviews::ReviewLink::Parent(&parent.task),
-                        &parent.thread,
-                        state,
-                        label,
-                        p,
-                        cx,
-                    )
-                    .rounded(px(style::RADIUS_M))
-                    .aria_label(format!("Back to {title} · Turn {}", parent.turn)),
-                );
-            }
             if let Some(before) = state.earlier_before() {
                 body = body.child(self.button(
                     "earlier-turns",
@@ -637,6 +606,8 @@ impl Render for AgentSurface {
             .child(self.header(
                 &controller,
                 HeaderContext {
+                    beside: parent.is_some(),
+                    width: main_width,
                     layout,
                     view,
                     mark: mark(),

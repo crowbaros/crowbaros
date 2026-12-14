@@ -177,7 +177,6 @@ pub(super) fn task_status(task: &TaskSummary, waiting: bool, online: bool) -> &'
 }
 
 pub(super) enum ReviewLink<'a> {
-    Parent(&'a str),
     Task(&'a str),
     Waiting(&'a str),
 }
@@ -244,7 +243,6 @@ impl AgentSurface {
             style::hover_fill(p)
         };
         let (id, scrolls) = match link {
-            ReviewLink::Parent(task) => (format!("parent:{task}"), true),
             ReviewLink::Task(task) => (format!("task:{task}"), true),
             ReviewLink::Waiting(task) => (format!("review-waiting:{task}"), false),
         };

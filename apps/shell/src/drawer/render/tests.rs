@@ -2356,13 +2356,17 @@ fn review_navigation_keeps_the_child_while_the_drawer_gains_room_for_the_parent_
         assert_eq!(control(win, "thread:parent").is_some(), list);
         if beside {
             let sibling = control(win, "task:other").unwrap();
-            assert!(sibling.right() <= control(win, "review-back").unwrap().left());
+            let reply = control(win, "review-back").unwrap();
+            assert!(reply.top() > sibling.bottom());
+            assert!(reply.left() <= sibling.left() && reply.right() >= sibling.right());
         }
         model.read_with(win, |m, _| {
             assert_eq!(m.agent.state().thread(), Some("child"));
             assert_eq!(m.agent.current_draft(), "Note in this review");
         });
     }
+    win.simulate_resize(size(px(940.), px(900.)));
+    win.run_until_parked();
     let back = control(win, "review-back").unwrap();
     win.simulate_click(back.center(), Default::default());
     win.run_until_parked();

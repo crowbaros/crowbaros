@@ -122,12 +122,25 @@ impl AgentSurface {
             .unwrap_or("Parent thread")
             .to_owned();
         let target = parent.thread().unwrap_or_default().to_owned();
-        let open = target.clone();
+        let label = if controller.draft_threads.contains(&target) {
+            "Continue draft in parent"
+        } else if parent.waiting() {
+            "Answer in parent"
+        } else {
+            "Reply in parent"
+        };
         let subtitle = controller.state.task_parent().map_or_else(
             || "Parent thread".to_owned(),
             |link| format!("Parent thread · Turn {}", link.turn),
         );
         let enabled = controller.state.connected() && !controller.state.is_busy();
+        let reply = move |this: &mut Self, w: &mut Window, cx: &mut Context<Self>| {
+            if enabled {
+                this.action(ThreadAction::Open(target.clone()), w, cx);
+                w.focus(&this.input.focus_handle(cx), cx);
+            }
+        };
+        let click = reply.clone();
         div()
             .w(reading.width())
             .h_full()
@@ -138,11 +151,6 @@ impl AgentSurface {
             .border_color(rgb(style::hairline(p)))
             .child(
                 div()
-                    .id("review-parent-heading")
-                    .role(Role::Button)
-                    .aria_label(format!("Open {title} · {subtitle}"))
-                    .aria_disabled(!enabled)
-                    .when(enabled, |header| header.tab_index(0))
                     .flex_none()
                     .h(px(AGENT_HEADER_HEIGHT))
                     .px(px(style::GUTTER))
@@ -151,37 +159,25 @@ impl AgentSurface {
                     .gap(px(8.))
                     .border_b_1()
                     .border_color(rgb(style::hairline(p)))
-                    .when(enabled, |header| {
-                        header.cursor_pointer().hover(move |s| s.bg(rgb(style::hover_fill(p))))
-                    })
-                    .focus(move |s| s.border_color(rgb(p.focus)))
                     .child(
                         div()
                             .flex_1()
                             .min_w_0()
                             .flex()
                             .flex_col()
-                            .child(div().text_ellipsis().font_weight(FontWeight::SEMIBOLD).child(title))
+                            .child(
+                                div()
+                                    .text_ellipsis()
+                                    .font_weight(FontWeight::SEMIBOLD)
+                                    .child(title.clone()),
+                            )
                             .child(
                                 div()
                                     .text_size(px(style::SMALL))
                                     .text_color(rgb(p.muted))
                                     .child(subtitle),
                             ),
-                    )
-                    .when(enabled, |row| row.child(icon("chevron-right", p.muted, 14.)))
-                    .on_mouse_down(MouseButton::Left, |_, w, _| w.prevent_default())
-                    .on_click(cx.listener(move |this, _, w, cx| {
-                        if enabled {
-                            this.action(ThreadAction::Open(open.clone()), w, cx);
-                        }
-                    }))
-                    .on_action(cx.listener(move |this, _: &SendMessage, w, cx| {
-                        cx.stop_propagation();
-                        if enabled {
-                            this.action(ThreadAction::Open(target.clone()), w, cx);
-                        }
-                    })),
+                    ),
             )
             .children(self.waiting_reviews(&controller.state, parent.thread(), p, cx))
             .child(
@@ -192,6 +188,43 @@ impl AgentSurface {
                     .overflow_y_scroll()
                     .track_scroll(&reading.handle)
                     .child(body),
+            )
+            .child(
+                div().mx(px(style::GUTTER)).mb(px(12.)).mt(px(4.)).flex_none().child(
+                    div()
+                        .id("review-parent-reply")
+                        .relative()
+                        .role(Role::Button)
+                        .aria_label(format!("{label} · {title}"))
+                        .aria_disabled(!enabled)
+                        .tab_index(0)
+                        .h(px(42.))
+                        .rounded(px(style::RADIUS_L))
+                        .px(px(12.))
+                        .flex()
+                        .items_center()
+                        .gap(px(8.))
+                        .text_size(px(style::UI))
+                        .font_weight(FontWeight::MEDIUM)
+                        .bg(rgb(style::block_fill(p)))
+                        .border_1()
+                        .border_color(rgb(style::mix(p.canvas, p.line, 0.58)))
+                        .focus(move |s| s.border_color(rgb(p.focus)))
+                        .when(enabled, |b| {
+                            b.cursor_pointer()
+                                .hover(move |h| h.bg(rgb(style::hover_fill(p))).border_color(rgb(p.muted)))
+                        })
+                        .child(icon("new-thread", p.muted, 16.))
+                        .child(div().flex_1().child(label))
+                        .child(icon("chevron-right", p.muted, 14.))
+                        .child(self.control("review-back".into(), false))
+                        .on_mouse_down(MouseButton::Left, |_, w, _| w.prevent_default())
+                        .on_click(cx.listener(move |this, _, w, cx| click(this, w, cx)))
+                        .on_action(cx.listener(move |this, _: &SendMessage, w, cx| {
+                            cx.stop_propagation();
+                            reply(this, w, cx);
+                        })),
+                ),
             )
     }
 }
