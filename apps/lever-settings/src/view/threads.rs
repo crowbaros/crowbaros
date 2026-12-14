@@ -156,27 +156,31 @@ fn project_limits(
     let enabled =
         !view.checking_folder && state.connected && snapshot.settings_error.is_none() && state.confirm.is_none();
     let focus = view.focus_for("project-limits", cx);
-    let mut rows = page(state, palette).child(
+    let mut rows = page(state, palette).max_w(px(720.)).child(
         div()
             .w_full()
             .flex()
             .items_center()
             .gap(px(12.))
-            .child(named_action(
-                "project-limits",
-                "‹ Threads",
-                "Back to Threads",
-                false,
-                true,
-                WidgetCtx::new(&focus, focus.is_focused(window), palette),
-                view.action_cb(cx, |this, _, cx| {
-                    this.project_limits_open = false;
-                    if matches!(this.state.confirm, Some(PendingConfirm::RemoveProjectLimit(_))) {
-                        this.state.cancel_confirm();
-                    }
-                    cx.notify();
-                }),
-            ))
+            .child(
+                crate::view::widgets::ghost_icon_action(
+                    "project-limits",
+                    "‹ Threads",
+                    "Back to Threads",
+                    false,
+                    true,
+                    WidgetCtx::new(&focus, focus.is_focused(window), palette),
+                    view.action_cb(cx, |this, _, cx| {
+                        this.project_limits_open = false;
+                        if matches!(this.state.confirm, Some(PendingConfirm::RemoveProjectLimit(_))) {
+                            this.state.cancel_confirm();
+                        }
+                        cx.notify();
+                    }),
+                )
+                .h(px(32.))
+                .text_color(rgb(palette.signal_fg())),
+            )
             .child(page_title("Project limits", palette)),
     );
     let add = view.focus_for("limit-folder", cx);
@@ -284,7 +288,7 @@ fn project_limits(
             );
         let mut list = div()
             .w(gpui::relative(0.52))
-            .max_w(px(368.))
+            .max_w(px(340.))
             .flex_none()
             .flex()
             .flex_col()
@@ -312,7 +316,7 @@ fn project_limits(
             let detail = if let Some(reason) = restriction {
                 action.push_str(". ");
                 action.push_str(reason);
-                format!("{id} · {reason}")
+                Some(reason.to_owned())
             } else if !instance.config.enabled
                 || !instance.installed
                 || matches!(
@@ -320,10 +324,24 @@ fn project_limits(
                     InstanceState::NotSignedIn | InstanceState::Locked | InstanceState::UnsupportedVersion
                 )
             {
-                format!("{id} · {}", state.instance_label(&id))
+                Some(state.instance_label(&id))
             } else {
-                id.clone()
+                None
             };
+            let identity = div()
+                .w_full()
+                .flex()
+                .flex_wrap()
+                .items_baseline()
+                .gap_x(px(8.))
+                .child(label.clone())
+                .child(
+                    crate::view::widgets::mono_value(id.clone(), palette)
+                        .font_weight(FontWeight::NORMAL)
+                        .min_w_0()
+                        .truncate()
+                        .text_ellipsis_middle(),
+                );
             let toggle = switch(
                 key,
                 action,
@@ -355,8 +373,8 @@ fn project_limits(
                     ))
                     .child(
                         settings_row(
-                            label.clone(),
-                            Some(&detail),
+                            identity,
+                            detail.as_deref(),
                             div()
                                 .flex()
                                 .items_center()
@@ -370,7 +388,7 @@ fn project_limits(
                         .flex_1()
                         .min_w_0()
                         .pl(px(12.))
-                        .py(px(6.)),
+                        .py(px(8.)),
                     ),
             );
         }

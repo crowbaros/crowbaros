@@ -440,7 +440,7 @@ fn project_switches_stay_beside_the_harnesses_on_wide_windows(cx: &mut TestAppCo
             .find(|row| row.y0 <= bounds.y0 && row.y1 >= bounds.y1)
             .unwrap();
         assert!(
-            (120. ..=330.).contains(&((bounds.x0 - row.x0) / scale)),
+            (120. ..=296.).contains(&((bounds.x0 - row.x0) / scale)),
             "{bounds:?} {row:?}"
         );
         assert!((row.x1 - bounds.x1).abs() < 24. * scale);
