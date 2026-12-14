@@ -98,6 +98,10 @@ impl LockLayout {
         self.field_height < 52.
     }
 
+    fn short(self) -> bool {
+        self.field_height <= 32.
+    }
+
     fn person(self, name: String) -> Div {
         let compact = self.compact();
         let avatar = self.avatar;
@@ -105,7 +109,7 @@ impl LockLayout {
             .flex()
             .items_center()
             .gap(px(if compact { 8. } else { 15. }))
-            .mb(px(if self.field_height <= 32. {
+            .mb(px(if self.short() {
                 5.
             } else if compact {
                 10.
@@ -133,7 +137,7 @@ impl LockLayout {
                     .min_w_0()
                     .truncate()
                     .when(compact, |d| d.line_height(px(18.)))
-                    .text_size(px(if self.field_height <= 32. {
+                    .text_size(px(if self.short() {
                         14.
                     } else if compact {
                         16.
@@ -144,8 +148,9 @@ impl LockLayout {
             )
     }
 
-    fn status(self, password: bool, busy: bool, error: Option<String>, accent: u32) -> Div {
+    fn status(self, password: bool, busy: bool, error: Option<String>, accent: u32) -> Stateful<Div> {
         let compact = self.compact();
+        let failed = error.is_some();
         let (message, color, dot) = match error {
             Some(error) => (error, LOCK_ERROR, Some(LOCK_ERROR)),
             None if busy => ("Checking password…".into(), LOCK_MUTED, Some(accent)),
@@ -154,8 +159,11 @@ impl LockLayout {
             None => ("Press Enter to unlock".into(), LOCK_MUTED, None),
         };
         div()
+            .id("sign-in-status")
             .debug_selector(|| "Sign-in status".into())
-            .mt(px(if self.field_height <= 32. {
+            .role(if failed { Role::Alert } else { Role::Status })
+            .aria_label(message.clone())
+            .mt(px(if self.short() {
                 4.
             } else if compact {
                 8.
@@ -173,9 +181,9 @@ impl LockLayout {
                 div()
                     .min_w_0()
                     .line_clamp(2)
-                    .text_size(px(if !compact && color == LOCK_ERROR { 13. } else { 12. }))
+                    .text_size(px(if !compact && failed { 13. } else { 12. }))
                     .when(compact, |d| d.line_height(px(15.)))
-                    .when(color == LOCK_ERROR, |d| d.font_weight(FontWeight::SEMIBOLD))
+                    .when(failed, |d| d.font_weight(FontWeight::SEMIBOLD))
                     .text_color(rgb(color))
                     .child(message),
             )
@@ -308,9 +316,7 @@ impl LockScreen {
         self.error = result.err();
         cx.notify();
     }
-}
 
-impl LockScreen {
     fn password_field(&self, layout: LockLayout, accent: u32, on_accent: u32, cx: &mut Context<Self>) -> Stateful<Div> {
         let busy = self.busy;
         let has_password = !self.password.is_empty();
@@ -337,7 +343,16 @@ impl LockScreen {
             .flex_none()
             .rounded(px(1.))
             .bg(rgb(accent));
-        let text = div().flex_1().min_w_0().overflow_hidden().flex().items_center();
+        let text = div()
+            .id("password-input")
+            .role(Role::PasswordInput)
+            .aria_label("Password")
+            .aria_disabled(busy)
+            .flex_1()
+            .min_w_0()
+            .overflow_hidden()
+            .flex()
+            .items_center();
         let text = if has_password {
             text.gap(px(step - diameter))
                 .children(
