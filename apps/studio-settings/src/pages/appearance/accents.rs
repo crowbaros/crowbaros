@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MIT
 
+use super::Tools;
 use super::{AppearanceState, Palette, Settings, choice_hover, tab_focus, toggled};
-use crate::pages::common::{PageAction, page_action_button};
 use crowbar_theme::personalization::Accent;
 use gpui::{Context, Div, FocusHandle, KeyDownEvent, Role, Window, div, prelude::*, px, rgb};
 
@@ -114,16 +114,30 @@ impl Controls {
                 .flex()
                 .items_center()
                 .justify_center()
+                .flex_col()
                 .gap_1()
-                .h(px(32.))
+                .h(px(58.))
                 .text_size(px(12.))
                 .border_2()
                 .rounded(px(7.))
-                .border_color(rgb(if focused || selected { p.focus } else { p.line }))
-                .when(focused, gpui::Styled::border_dashed)
+                .border_color(gpui::transparent_black())
+                .when(focused && window.last_input_was_keyboard(), |b| {
+                    b.border_color(rgb(p.focus)).border_dashed()
+                })
                 .bg(rgb(if selected { p.surface_elevated } else { p.surface }))
                 .when(!studio, |b| {
-                    b.child(div().size(px(12.)).rounded_full().bg(rgb(color.rgb())))
+                    b.child(
+                        div()
+                            .size(px(27.))
+                            .rounded_full()
+                            .border_2()
+                            .border_color(gpui::transparent_black())
+                            .when(selected, |d| d.border_color(rgb(p.focus)))
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .child(div().size(px(19.)).rounded_full().bg(rgb(color.rgb()))),
+                    )
                 })
                 .child(div().when(selected, gpui::Styled::underline).child(name))
                 .when(editable, |b| b.cursor_pointer().hover(choice_hover))
@@ -146,35 +160,24 @@ impl Controls {
                 }));
             choices = choices.child(button);
         }
-        let button = |id: &'static str, focus, label: &'static str, enabled, edit| {
-            page_action_button(
-                PageAction {
-                    id: id.into(),
-                    focus,
-                    label: label.into(),
-                    p,
-                    primary: false,
-                    enabled: editable && enabled,
-                },
-                window,
-                cx,
-                move |this, w, cx| Self::activate(this, edit, w, cx),
-            )
-            .px_2()
-            .h(px(32.))
-            .text_size(px(12.))
+        let tools = Tools { palette: p, window, cx };
+        let button = |id, focus, label, enabled, edit| {
+            tools.link(id, focus, label, editable && enabled, move |this, w, cx| {
+                Self::activate(this, edit, w, cx);
+            })
         };
         let local = Accent::adjustment_label(accents.adjustment);
         div()
             .flex()
             .flex_col()
-            .gap_1()
+            .gap_2()
             .child(
                 div()
                     .id("accent-source")
                     .role(Role::Status)
                     .aria_label(label.clone())
-                    .text_size(px(12.))
+                    .text_size(px(13.))
+                    .font_weight(gpui::FontWeight::SEMIBOLD)
                     .text_color(rgb(p.text))
                     .child(label),
             )
@@ -192,7 +195,8 @@ impl Controls {
                 div()
                     .flex()
                     .items_center()
-                    .gap_2()
+                    .gap_1()
+                    .flex_wrap()
                     .child(
                         button(
                             "inherit-accent",
@@ -214,15 +218,17 @@ impl Controls {
                         true,
                         Edit::ToggleLock,
                     ))
-                    .child(
-                        div()
-                            .id("theme-accent-source")
-                            .role(Role::Status)
-                            .aria_label(local.clone())
-                            .text_size(px(12.))
-                            .text_color(rgb(p.muted))
-                            .child(local),
-                    ),
+                    .when(accents.locked.is_some(), |d| {
+                        d.child(
+                            div()
+                                .id("theme-accent-source")
+                                .role(Role::Status)
+                                .aria_label(local.clone())
+                                .text_size(px(12.))
+                                .text_color(rgb(p.muted))
+                                .child(local),
+                        )
+                    }),
             )
     }
 }

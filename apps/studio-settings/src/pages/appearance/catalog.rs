@@ -33,11 +33,14 @@ pub(super) fn ordered(mut catalog: Vec<Design>) -> Vec<Design> {
     ordered
 }
 
-pub(super) fn picture_label(name: &str) -> &str {
+pub(super) fn picture_label(bundled: bool, name: &str) -> String {
+    if !bundled {
+        return name.to_owned();
+    }
     Wallpaper::ALL
         .into_iter()
         .find(|w| w.background_filename() == name)
-        .map_or(name, |w| w.label())
+        .map_or_else(|| crowbar_ui::artwork_title(name), |w| w.label().to_owned())
 }
 
 pub(super) fn origin(design: &Design) -> &'static str {
@@ -214,9 +217,9 @@ impl AppearanceState {
         }
         if self.photo_lock() {
             self.status = if self.has_unsaved_edits() {
-                "Save or undo your draft, then choose Follow theme wallpaper."
+                "Save or undo your draft, then unpin the picture."
             } else {
-                "Choose Follow theme wallpaper to release the pinned picture first."
+                "Unpin your picture to choose a theme wallpaper."
             }
             .into();
             return false;

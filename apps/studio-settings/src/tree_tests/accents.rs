@@ -12,11 +12,14 @@ fn focused(cx: &mut VisualTestContext, role: Role, label: &str) {
     let report = crowbar_ui::audit_tree(Some(&tree)).unwrap();
     let control = report.find(role, label).unwrap();
     assert_eq!(control.id, tree.focus, "{label}");
-    let save = report.find(Role::Button, "Save changes").unwrap().bounds.unwrap();
+    let bottom = report.find(Role::Button, "Save changes").map_or_else(
+        || cx.update(|w, _| f64::from(f32::from(w.viewport_size().height) * w.scale_factor())),
+        |save| save.bounds.unwrap().y0,
+    );
     let bounds = control.bounds.unwrap();
     let scale = cx.update(|w, _| f64::from(w.scale_factor()));
     assert!(
-        bounds.x0 > 0. && bounds.x1 <= 800. * scale && bounds.y0 > 0. && bounds.y1 < save.y0,
+        bounds.x0 > 0. && bounds.x1 <= 800. * scale && bounds.y0 > 0. && bounds.y1 < bottom,
         "{label} {bounds:?}"
     );
 }
@@ -80,7 +83,7 @@ fn the_accent_inspector_follows_the_draft_and_returns_focus_on_escape(cx: &mut T
     focused(cx, Role::Button, "Lock across themes");
     source(cx, "#49d7e8 · Theme default");
     keypress(cx, "escape");
-    focused(cx, Role::Button, "Inspect");
+    focused(cx, Role::Button, "Accent & details");
     keypress(cx, "ctrl-z");
     assert_eq!(appearance::get(&paths).unwrap(), locked);
 }
@@ -520,7 +523,7 @@ fn studio_masks_the_locked_accent_and_preserves_the_local_choice_through_save(cx
     assert_eq!(palette(cx), crate::theme::Palette::studio_neutral());
 
     keypress(cx, "escape");
-    focused(cx, Role::Button, "Inspect");
+    focused(cx, Role::Button, "Accent & details");
     click_control(cx, Role::Switch, "Studio Mode");
     keypress(cx, "ctrl-i");
     source(cx, "#ff8c42 · Locked across themes");

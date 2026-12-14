@@ -33,10 +33,10 @@ is retained as dated evidence.
 
 The desktop preview shows your wallpaper behind two sample windows, the
 bar and the dock. It uses the current draft's palette. The heading names
-the preview and the **Active theme** line names the saved choice. The
-page shows **Unsaved changes** as soon as you edit. A dashed outline
-marks keyboard focus. **Selected** stays with the chosen card when you
-move focus with Tab.
+preview. **Active** marks the saved desktop. After an edit, **Preview**
+and the name of the saved choice appear together. **Undo** and **Save
+changes** appear at the foot of the window. A dashed outline marks
+keyboard focus. The check mark stays with the selected card as you Tab.
 
 **Super+Shift+A** opens Appearance. From the shell's
 [Quick Theme Switcher](../shell/README.md#quick-theme-switcher), choose
@@ -53,22 +53,24 @@ tone or source. For example, try `personal dark` or `mocha`. Enter tries
 the first match. **Clear search** reveals your choice again, even after
 a search with no results. Filtering leaves your draft alone.
 
-Browse six themes or three wallpapers at a time with **Previous** and
-**Next**. Turning the page leaves the draft alone. Choose a theme to try
-its colors in Settings. Choose a wallpaper to remember it for that
+Browse six themes or three wallpapers at a time. Use the arrows beside
+the range or Page Up and Page Down on a tile. Scroll over the gallery
+to browse by row. In a short window the wheel scrolls the page first.
+These gestures leave the draft alone. Choose a theme to try its colors
+in Settings. Choose a wallpaper to remember it for that
 design when you save. Studio Mode covers the colors and pictures with
 a neutral preview. The names and selection marks stay visible. Turn it
 off to see the underlying choice again.
 
 The Wallpapers section shows the saved source and pin, just as in Files
 and Viewer. **Pin a picture…** opens the file chooser. Choosing a
-picture immediately saves a private copy of its pixels. **Follow theme
-wallpaper** releases the pin and restores the theme's last background.
-Save or undo any draft before either action. While pinned, you can
+picture immediately saves a private copy of its pixels. **Replace…**
+chooses another picture. **Unpin** restores the theme's last background.
+Save or undo any draft before changing a pin. While pinned, you can
 browse wallpaper cards without changing the photo. Missing pictures,
 unreadable files and a newer selection leave the saved choice alone.
 
-**Inspect** shows the variant, source and ID, the wallpaper choice and
+**Accent & details** shows the variant, source and ID, the wallpaper choice and
 whether you edited either global switch. From a switch or a wallpaper,
 **Ctrl+I** moves focus to **Hide details** so the next keypress reaches
 a visible control. **Reset theme** clears the selected design's local
@@ -102,7 +104,7 @@ draft after a successful read.
 
 ### Personal accents
 
-Choose **Inspect** or press **Ctrl+I**. The **Accent** line names the
+Choose **Accent & details** or press **Ctrl+I**. The **Accent** line names the
 color on screen and what sets it. **This theme** shows the local choice
 even under a lock. Try Blue, Orange, Green, Violet or Rose. Tab enters
 the group at the selected swatch or at Blue if none matches. Use the
@@ -133,7 +135,8 @@ against the latest saved appearance and save.
 
 Choose **History** or press **Ctrl+H** on Appearance after saving or
 undoing your draft. The left card shows the current revision. The right
-card starts on the preceding one when available. Each shows local time,
+card starts on the preceding one when available. The current choice
+appears just once at the head of the list. Each card shows local time,
 the theme, the source of the change, its pin and any Agent attribution.
 Each card explains its accent and shows any local choice beneath a lock.
 If a save also changed other themes, the card names the affected theme,
@@ -213,6 +216,7 @@ Older shared-home images can display storage usage but cannot stage a restore.
 | Left / Right | Try the previous or next design or wallpaper, wrapping at either end |
 | Home / End | Try the first or last choice in the focused group |
 | Down / Up | Move from a theme to its wallpapers or back to the theme |
+| Page Down / Page Up | Browse another page of themes or wallpapers without selecting one |
 | Ctrl+S | Save or apply draft changes on the active page (Appearance or Displays) |
 | Ctrl+Z | Undo draft changes on the active page (Appearance or Displays) |
 | Ctrl+Q | Close with unsaved-change protection |

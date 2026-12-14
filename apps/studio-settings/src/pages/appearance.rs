@@ -25,7 +25,7 @@ use crowbar_theme::{
     personalization::{Accent, Accents, Resolved},
     store::Personalization,
 };
-use crowbar_ui::{divider, toggle_pill};
+use crowbar_ui::{ButtonVariant, action_button, toggle_pill};
 use gpui::{Context, Div, FocusHandle, FontWeight, Role, Stateful, Window, div, prelude::*, px, rgb};
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -33,6 +33,12 @@ enum ReadState {
     Ready,
     Loading,
     ChangedDuringLoad,
+}
+
+pub(crate) fn content_width(window: &Window) -> f32 {
+    let viewport = window.viewport_size();
+    let limit = (756. + (f32::from(viewport.height) - 720.) * 1.35).clamp(756., 1056.);
+    (f32::from(viewport.width) - crowbar_ui::SIDEBAR_WIDTH - 48.).min(limit)
 }
 
 /// Pure, GPUI-independent state machine for Appearance preferences and live theme previewing.
@@ -107,6 +113,41 @@ impl From<appearance::SaveResult> for SavedAppearance {
             theme_sync_warning: saved.theme_sync_warning,
             restart_notice: saved.applications.and_then(appearance::AppReport::restart_notice),
         }
+    }
+}
+
+struct Tools<'a, 'b> {
+    palette: Palette,
+    window: &'a Window,
+    cx: &'a Context<'b, Settings>,
+}
+
+impl Tools<'_, '_> {
+    fn link(
+        &self,
+        id: &'static str,
+        focus: &FocusHandle,
+        title: &'static str,
+        enabled: bool,
+        activate: impl Fn(&mut Settings, &mut Window, &mut Context<Settings>) + 'static,
+    ) -> Stateful<Div> {
+        let view = self.cx.weak_entity();
+        action_button(
+            id,
+            focus,
+            title,
+            self.palette,
+            self.window,
+            ButtonVariant::Ghost,
+            enabled,
+            move |window, cx| {
+                let _ = view.update(cx, |this, cx| activate(this, window, cx));
+            },
+        )
+        .h(px(32.))
+        .px(px(7.))
+        .text_size(px(13.))
+        .whitespace_nowrap()
     }
 }
 
@@ -827,7 +868,7 @@ impl AppearancePage {
         }
         .into();
         self.wallpaper.focus(window, cx);
-        self.scroll.scroll_to_item(2);
+        self.scroll.scroll_to_item(0);
         cx.notify();
         wallpaper::save(paths, shown, follow, cx);
     }
@@ -908,6 +949,16 @@ impl AppearancePage {
         }
     }
 
+    pub(crate) fn needs_footer(&self) -> bool {
+        if let Some(history) = &self.history {
+            return !history.confirming();
+        }
+        self.state.read != ReadState::Ready
+            || self.state.has_unsaved_edits()
+            || self.state.busy
+            || !self.state.status.is_empty()
+    }
+
     fn toggle_row(
         &self,
         spec: ToggleRowSpec<'_>,
@@ -927,16 +978,18 @@ impl AppearancePage {
             .track_focus(spec.handle)
             .flex()
             .items_center()
-            .gap_5()
-            .py_2()
-            .px_3()
-            .rounded(px(10.))
+            .gap_2()
+            .flex_1()
+            .min_w_0()
+            .py_1()
+            .px_2()
+            .rounded(px(8.))
             .border_2()
-            .border_color(rgb(if spec.handle.is_focused(window) {
-                p.focus
-            } else {
-                p.canvas
-            }))
+            .border_color(gpui::transparent_black())
+            .when(
+                spec.handle.is_focused(window) && window.last_input_was_keyboard(),
+                |d| d.border_color(rgb(p.focus)).border_dashed(),
+            )
             .cursor_pointer()
             .hover(|s| s.bg(rgb(p.surface)))
             .child(
@@ -950,7 +1003,10 @@ impl AppearancePage {
                         div()
                             .text_size(px(14.))
                             .font_weight(FontWeight::SEMIBOLD)
-                            .child(spec.title),
+                            .child(match spec.toggle {
+                                AppearanceToggle::Studio => "Studio Mode",
+                                AppearanceToggle::ReducedMotion => "Reduced motion",
+                            }),
                     )
                     .child(
                         div()
@@ -1113,12 +1169,17 @@ impl SettingsPage for AppearancePage {
     }
 
     fn footer_status(&self) -> String {
-        if self.browsing_history() {
+        if let Some(history) = &self.history {
             if self.state.busy {
                 "Saving…".into()
             } else {
-                "← → Browse   P Pin   Del Remove   Enter Restore   U Undo   Esc Back".into()
+                history.shortcuts()
             }
+        } else if self.state.status.is_empty()
+            && self.state.dirty()
+            && (self.state.targets_theme() || self.state.selection.personalization.is_some())
+        {
+            "Preview · Some apps may need reopening after saving.".into()
         } else {
             self.state.footer_status()
         }
@@ -1141,29 +1202,31 @@ impl SettingsPage for AppearancePage {
             return history.render(self.state.busy, p, window, cx);
         }
         let displayed = self.state.displayed();
-        self.gallery(p, window, cx)
+        div()
+            .flex()
+            .flex_col()
+            .gap_3()
+            .child(self.inspector(p, window, cx).flex_shrink_0())
+            .child(self.themes(p, window, cx).flex_shrink_0())
             .child(
                 div()
                     .flex()
-                    .flex_col()
                     .flex_shrink_0()
-                    .border_t_1()
-                    .border_b_1()
-                    .border_color(rgb(p.line))
+                    .pt_1()
+                    .gap_2()
                     .child(self.toggle_row(
                         ToggleRowSpec {
                             id: "toggle-studio",
                             handle: &self.studio_handle,
                             toggle: AppearanceToggle::Studio,
                             title: "Studio Mode",
-                            description: "Use neutral grays for visual work. This does not calibrate your display.",
+                            description: "Neutral grays. No calibration.",
                             value: displayed.studio,
                         },
                         p,
                         window,
                         cx,
                     ))
-                    .child(divider(p))
                     .child(self.toggle_row(
                         ToggleRowSpec {
                             id: "toggle-reduced-motion",
@@ -1177,12 +1240,6 @@ impl SettingsPage for AppearancePage {
                         window,
                         cx,
                     )),
-            )
-            .child(
-                div()
-                    .text_size(px(12.))
-                    .text_color(rgb(p.muted))
-                    .child("Some applications need to reopen to use new colors."),
             )
     }
 }

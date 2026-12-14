@@ -1,10 +1,8 @@
 // SPDX-License-Identifier: MIT
 
+use super::Tools;
 use super::{AppearancePage, AppearanceState, Palette, ReadState, Settings, accents, catalog, desktop, tab_focus};
-use crate::pages::{
-    AppStarter,
-    common::{PageAction, page_action_button},
-};
+use crate::pages::AppStarter;
 use crowbar_actions::apps::AppsStartArgs;
 use gpui::{Context, Div, FocusHandle, FontWeight, Role, Window, div, prelude::*, px, rgb};
 
@@ -14,7 +12,8 @@ pub(super) struct Inspector {
     reset: FocusHandle,
     studio: FocusHandle,
     history: FocusHandle,
-    expanded: bool,
+    pub(super) expanded: bool,
+    from_gallery: bool,
     opening: bool,
     notice: Option<&'static str>,
     start_app: AppStarter,
@@ -44,6 +43,7 @@ impl Inspector {
             studio: tab_focus(cx),
             history: tab_focus(cx),
             expanded: false,
+            from_gallery: false,
             opening: false,
             notice: None,
             start_app,
@@ -64,7 +64,7 @@ fn status(id: &'static str, text: impl Into<String>, color: u32) -> gpui::Statef
         .child(text)
 }
 
-fn picture_description(state: &AppearanceState) -> (&str, &'static str) {
+fn picture_description(state: &AppearanceState) -> (String, &'static str) {
     if state.photo_lock() && !state.selection.wallpaper {
         let name = if state
             .wallpaper_status()
@@ -74,7 +74,7 @@ fn picture_description(state: &AppearanceState) -> (&str, &'static str) {
         } else {
             "Personal picture"
         };
-        return (name, "Locked across themes");
+        return (name.into(), "Locked across themes");
     }
     if let Some(name) = state.selected_picture() {
         let source = if !state.selection.wallpaper {
@@ -88,7 +88,10 @@ fn picture_description(state: &AppearanceState) -> (&str, &'static str) {
         } else {
             "Unsaved choice"
         };
-        return (catalog::picture_label(name), source);
+        return (
+            catalog::picture_label(state.chosen_design().is_some_and(|d| d.builtin), name),
+            source,
+        );
     }
     if !state.selection.wallpaper
         && state.catalog_draft.is_none()
@@ -96,9 +99,9 @@ fn picture_description(state: &AppearanceState) -> (&str, &'static str) {
             .latest_revision()
             .is_some_and(|saved| saved.choice().wallpaper_info().is_some())
     {
-        ("Saved artwork", "Outside this collection")
+        ("Saved artwork".into(), "Outside this collection")
     } else {
-        (state.displayed().wallpaper.label(), "Built-in")
+        (state.displayed().wallpaper.label().into(), "Built-in")
     }
 }
 
@@ -119,7 +122,7 @@ fn variant(state: &AppearanceState) -> String {
     )
 }
 
-fn details(state: &AppearanceState, accents: Div, p: Palette) -> Div {
+fn details(state: &AppearanceState, accents: Div, tools: Div, p: Palette) -> Div {
     let (name, source) = picture_description(state);
     let prefs = state.displayed();
     let switch = |value, changed| {
@@ -131,51 +134,70 @@ fn details(state: &AppearanceState, accents: Div, p: Palette) -> Div {
         };
         format!("{value} · {source}")
     };
-    div()
+    let item = |id, label: &'static str, value: String| {
+        div()
+            .flex()
+            .gap_2()
+            .items_center()
+            .child(
+                div()
+                    .w(px(96.))
+                    .flex_shrink_0()
+                    .text_size(px(12.))
+                    .text_color(rgb(p.muted))
+                    .child(label),
+            )
+            .child(
+                status(id, value.clone(), p.text)
+                    .aria_label(format!("{label}: {value}"))
+                    .flex_1(),
+            )
+    };
+    let sources = div()
+        .flex_1()
+        .min_w_0()
         .flex()
         .flex_col()
         .gap_1()
-        .px_3()
-        .py_2()
-        .bg(rgb(p.surface))
-        .rounded(px(8.))
-        .child(accents)
-        .child(status("variant-source", format!("Variant: {}", variant(state)), p.text))
-        .child(status(
-            "wallpaper-source",
-            format!("Wallpaper: {name} · {source}"),
-            p.text,
-        ))
-        .child(status(
+        .child(item("variant-source", "Variant", variant(state)))
+        .child(item("wallpaper-source", "Wallpaper", format!("{name} · {source}")))
+        .child(item(
             "studio-source",
-            format!("Studio Mode: {}", switch(prefs.studio, state.selection.studio)),
-            p.text,
+            "Studio Mode",
+            switch(prefs.studio, state.selection.studio),
         ))
-        .child(status(
+        .child(item(
             "motion-source",
-            format!(
-                "Reduced motion: {}",
-                switch(prefs.reduced_motion, state.selection.reduced_motion)
-            ),
-            p.text,
+            "Reduced motion",
+            switch(prefs.reduced_motion, state.selection.reduced_motion),
         ))
+        .child(tools)
         .child(
             div()
                 .text_size(px(12.))
                 .text_color(rgb(p.muted))
-                .child("Reset theme keeps locks and global settings. Save to apply."),
-        )
+                .child("Reset keeps locks and global settings. Save to apply."),
+        );
+    div()
+        .flex()
+        .gap_4()
+        .p_3()
+        .bg(rgb(p.surface))
+        .rounded(px(10.))
+        .child(accents.min_w(px(272.)).flex_1())
+        .child(sources)
 }
 
 impl AppearancePage {
     pub(crate) fn inspect(&mut self, window: &mut Window, cx: &mut Context<Settings>) {
         self.inspector.expanded = !self.inspector.expanded;
         if self.inspector.expanded {
-            if !self.gallery.themes_focused(window) {
-                window.focus(&self.inspector.details, cx);
-            }
+            self.inspector.from_gallery = self.gallery.themes_focused(window);
+            window.focus(&self.inspector.details, cx);
             self.scroll.scroll_to_item(0);
-        } else if self.inspector.accents.focused(window) {
+        } else if self.inspector.from_gallery && self.inspector.details.is_focused(window) {
+            self.focus_choice(window, cx);
+        } else if self.inspector.focused(window) {
             window.focus(&self.inspector.details, cx);
         }
         cx.notify();
@@ -230,53 +252,74 @@ impl AppearancePage {
 
     fn inspection_controls(&self, p: Palette, window: &Window, cx: &Context<Settings>) -> Div {
         let inspector = &self.inspector;
-        let action = |id: &'static str, focus, label: &'static str, enabled| PageAction {
-            id: id.into(),
-            focus,
-            label: label.into(),
-            p,
-            primary: false,
-            enabled,
-        };
+        let tools = Tools { palette: p, window, cx };
         div()
             .flex()
             .items_center()
-            .gap_2()
+            .gap_1()
             .child(
-                page_action_button(
-                    action(
+                tools
+                    .link(
                         "inspect-theme",
                         &inspector.details,
-                        if inspector.expanded { "Hide details" } else { "Inspect" },
+                        if inspector.expanded {
+                            "Hide details"
+                        } else {
+                            "Accent & details"
+                        },
                         true,
-                    ),
-                    window,
-                    cx,
-                    |this, window, cx| this.pages.appearance.inspect(window, cx),
-                )
-                .px_2()
-                .h(px(32.))
-                .text_size(px(12.))
-                .aria_description("Show sources and locks. Ctrl I"),
+                        |this, window, cx| this.pages.appearance.inspect(window, cx),
+                    )
+                    .aria_expanded(inspector.expanded)
+                    .on_key_down(cx.listener(|this, event: &gpui::KeyDownEvent, window, cx| {
+                        if !event.keystroke.modifiers.modified() && event.keystroke.key == "down" {
+                            cx.stop_propagation();
+                            this.pages.appearance.focus_wallpaper(window, cx);
+                        }
+                    }))
+                    .aria_description("Personal accent, theme sources, reset and Theme Studio. Ctrl I"),
             )
             .child(
-                page_action_button(
-                    action("reset-theme", &inspector.reset, "Reset theme", self.state.can_reset()),
-                    window,
-                    cx,
-                    |this, _, cx| {
-                        this.close_guard.keep_editing();
-                        this.pages.appearance.reset_theme(cx);
-                    },
-                )
-                .px_2()
-                .h(px(32.))
-                .text_size(px(12.))
-                .aria_description("Reset this theme's accent and wallpaper. Keep locks and global settings. Alt R"),
+                tools
+                    .link(
+                        "appearance-history",
+                        &inspector.history,
+                        "History",
+                        !self.state.in_flight(),
+                        |this, window, cx| {
+                            if !this.close_guard.confirming_close && !this.pages.any_save_busy() {
+                                this.pages.appearance.toggle_history(window, cx);
+                            }
+                        },
+                    )
+                    .aria_description("Compare and restore saved appearances. Ctrl H"),
+            )
+    }
+
+    fn theme_tools(&self, p: Palette, window: &Window, cx: &Context<Settings>) -> Div {
+        let inspector = &self.inspector;
+        let tools = Tools { palette: p, window, cx };
+        div()
+            .flex()
+            .items_center()
+            .gap_1()
+            .child(
+                tools
+                    .link(
+                        "reset-theme",
+                        &inspector.reset,
+                        "Reset theme",
+                        self.state.can_reset(),
+                        |this, _, cx| {
+                            this.close_guard.keep_editing();
+                            this.pages.appearance.reset_theme(cx);
+                        },
+                    )
+                    .aria_description("Reset this theme's accent and wallpaper. Keep locks and global settings. Alt R"),
             )
             .child(
-                page_action_button(
-                    action(
+                tools
+                    .link(
                         "open-theme-studio",
                         &inspector.studio,
                         if inspector.opening {
@@ -285,36 +328,9 @@ impl AppearancePage {
                             "Theme Studio"
                         },
                         !inspector.opening,
-                    ),
-                    window,
-                    cx,
-                    |this, _, cx| this.pages.appearance.open_studio(cx),
-                )
-                .px_2()
-                .h(px(32.))
-                .text_size(px(12.))
-                .aria_description("Open Theme Studio in another window. Ctrl Shift E"),
-            )
-            .child(
-                page_action_button(
-                    action(
-                        "appearance-history",
-                        &inspector.history,
-                        "History",
-                        !self.state.in_flight(),
-                    ),
-                    window,
-                    cx,
-                    |this, window, cx| {
-                        if !this.close_guard.confirming_close && !this.pages.any_save_busy() {
-                            this.pages.appearance.toggle_history(window, cx);
-                        }
-                    },
-                )
-                .px_2()
-                .h(px(32.))
-                .text_size(px(12.))
-                .aria_description("Compare and restore saved appearances. Ctrl H"),
+                        |this, _, cx| this.pages.appearance.open_studio(cx),
+                    )
+                    .aria_description("Open Theme Studio in another window. Ctrl Shift E"),
             )
     }
 
@@ -343,22 +359,30 @@ impl AppearancePage {
             .and_then(Option::as_ref)
             .filter(|_| !neutral && ready && !state.load_error);
         let label = if neutral {
-            "Neutral canvas"
+            "Neutral canvas".into()
         } else if !ready {
-            "Loading appearance"
+            "Loading appearance".into()
         } else if state.load_error || picture.is_some_and(Option::is_none) {
-            "Wallpaper unavailable"
+            "Wallpaper unavailable".into()
         } else if image.is_none() {
-            "Loading wallpaper"
+            "Loading wallpaper".into()
         } else {
             picture_description(state).0
         };
         let context = if neutral {
             format!("{variant} · Studio Mode · {label}")
         } else if state.photo_lock() && !state.selection.wallpaper && image.is_some() {
-            format!("{variant} · {label} locked")
+            format!("{variant} · {label} across themes")
         } else {
             format!("{variant} · {label}")
+        };
+        let changed = state.has_unsaved_edits();
+        let detail = if !ready || state.load_error {
+            saved.clone()
+        } else if changed {
+            format!("{context}  ·  Saved: {active}")
+        } else {
+            format!("{context}  ·  Active")
         };
         let summary = div()
             .min_w_0()
@@ -370,31 +394,31 @@ impl AppearancePage {
                 div()
                     .flex()
                     .items_center()
-                    .gap_2()
+                    .gap_1()
                     .child(
                         div()
                             .min_w_0()
                             .flex_1()
                             .truncate()
-                            .text_size(px(21.))
+                            .text_size(px(23.))
                             .font_weight(FontWeight::BOLD)
                             .child(title.clone()),
                     )
-                    .when(state.has_unsaved_edits(), |d| {
-                        d.child(status("appearance-unsaved", "Unsaved changes", p.focus))
-                    }),
+                    .child(self.inspection_controls(p, window, cx)),
             )
-            .child(status("active-design", saved, p.muted))
-            .when(ready, |d| {
-                d.child(
-                    div()
-                        .truncate()
-                        .text_size(px(12.))
-                        .text_color(rgb(p.muted))
-                        .child(context),
-                )
-            })
-            .child(self.inspection_controls(p, window, cx));
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap_2()
+                    .when(changed, |d| {
+                        d.child(status("appearance-unsaved", "Preview", p.focus).aria_label("Unsaved changes"))
+                    })
+                    .child(status("active-design", detail, p.muted).aria_label(saved)),
+            )
+            .child(self.wallpapers(p, window, cx));
+        let available = super::content_width(window);
+        let width = (available * 0.44).min(available - 376.).clamp(200., 464.);
         div()
             .flex()
             .flex_col()
@@ -403,15 +427,20 @@ impl AppearancePage {
                 div()
                     .flex()
                     .items_center()
-                    .gap_3()
-                    .child(desktop::preview(&title, label, image, p))
+                    .gap_4()
+                    .child(desktop::preview(&title, &label, image, p, width))
                     .child(summary),
             )
             .when_some(self.inspector.notice, |d, message| {
                 d.child(status("studio-launch", message, p.text))
             })
             .when(self.inspector.expanded, |d| {
-                d.child(details(state, self.inspector.accents.render(state, p, window, cx), p))
+                d.child(details(
+                    state,
+                    self.inspector.accents.render(state, p, window, cx),
+                    self.theme_tools(p, window, cx),
+                    p,
+                ))
             })
     }
 }

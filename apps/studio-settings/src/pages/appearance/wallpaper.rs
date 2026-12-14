@@ -1,10 +1,10 @@
 // SPDX-License-Identifier: MIT
 
+use super::Tools;
 use super::{AppearanceState, Palette, SavedAppearance, Settings, SettingsPage, tab_focus};
-use crate::pages::common::{PageAction, page_action_button};
 use crowbar_actions::appearance;
 use crowbar_theme::wallpaper::Status;
-use gpui::{Context, Div, FocusHandle, PathPromptOptions, Role, Window, div, prelude::*, px, rgb};
+use gpui::{Context, Div, FocusHandle, FontWeight, PathPromptOptions, Role, Window, div, prelude::*, px};
 
 enum Choice {
     Pin(std::path::PathBuf),
@@ -48,47 +48,52 @@ impl Controls {
 
     pub(super) fn render(&self, state: &AppearanceState, p: Palette, window: &Window, cx: &Context<Settings>) -> Div {
         let source = crowbar_ui::wallpaper_label(state.wallpaper_status());
-        let button = |id: &'static str, label: &'static str, focus, follow| {
-            page_action_button(
-                PageAction {
-                    id: id.into(),
-                    focus,
-                    label: label.into(),
-                    p,
-                    primary: false,
-                    enabled: state.can_change_picture(),
-                },
-                window,
-                cx,
-                move |this, window, cx| this.pages.appearance.change_picture(follow, window, cx),
-            )
-            .px_2()
-            .h(px(30.))
-            .text_size(px(12.))
-        };
+        let tools = Tools { palette: p, window, cx };
+        let enabled = state.can_change_picture();
         div()
             .flex()
             .items_center()
-            .gap_2()
+            .gap_1()
             .child(
                 div()
                     .id("saved-picture-source")
                     .role(Role::Status)
                     .aria_label(source)
-                    .flex_1()
-                    .min_w_0()
-                    .truncate()
-                    .text_size(px(12.))
-                    .text_color(rgb(p.muted))
-                    .child(source),
+                    .text_size(px(13.))
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .child(if state.photo_lock() { "Pinned" } else { "Wallpapers" }),
             )
             .child(
-                button("pin-wallpaper", "Pin a picture…", &self.pin, false)
+                tools
+                    .link(
+                        "pin-wallpaper",
+                        &self.pin,
+                        if state.photo_lock() {
+                            "Replace…"
+                        } else {
+                            "Pin a picture…"
+                        },
+                        enabled,
+                        |this, window, cx| this.pages.appearance.change_picture(false, window, cx),
+                    )
+                    .aria_label(if state.photo_lock() {
+                        "Replace pinned picture…"
+                    } else {
+                        "Pin a picture…"
+                    })
                     .aria_description("Pin a personal picture immediately across themes. Ctrl Shift W"),
             )
             .when(state.photo_lock(), |d| {
                 d.child(
-                    button("follow-wallpaper", "Follow theme wallpaper", &self.follow, true)
+                    tools
+                        .link(
+                            "follow-wallpaper",
+                            &self.follow,
+                            "Unpin",
+                            enabled,
+                            |this, window, cx| this.pages.appearance.change_picture(true, window, cx),
+                        )
+                        .aria_label("Unpin and follow theme wallpaper")
                         .aria_description("Release the pin and restore the saved theme background. Ctrl Alt W"),
                 )
             })

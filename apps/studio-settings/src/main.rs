@@ -217,7 +217,10 @@ impl Settings {
 
     pub(crate) fn dismiss_close_confirmation(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.close_guard.keep_editing();
-        let target = if self.pages.active(self.page).footer_mode() == FooterMode::SaveUndo {
+        let active = self.pages.active(self.page);
+        let target = if active.footer_mode() == FooterMode::SaveUndo
+            && (self.page != PageId::Appearance || active.has_unsaved_edits())
+        {
             &self.save_focus
         } else {
             &self.sidebar_focus[self.page.index()]
@@ -239,8 +242,13 @@ impl Settings {
         if self.pages.any_save_busy() {
             return;
         }
-        if self.pages.active_mut(self.page).undo(cx) && self.close_guard.confirming_close {
-            self.dismiss_close_confirmation(window, cx);
+        if self.pages.active_mut(self.page).undo(cx) {
+            if self.close_guard.confirming_close {
+                self.dismiss_close_confirmation(window, cx);
+            }
+            if self.page == PageId::Appearance {
+                self.pages.appearance.reveal_saved(window, cx);
+            }
         }
     }
 
@@ -282,7 +290,15 @@ impl Settings {
 impl Render for Settings {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         if self.page == PageId::Appearance {
-            self.pages.appearance.prepare_gallery(window, cx);
+            let page = &mut self.pages.appearance;
+            if !page.browsing_history()
+                && !page.has_unsaved_edits()
+                && !page.blocks_close()
+                && (self.save_focus.is_focused(window) || self.undo_focus.is_focused(window))
+            {
+                page.focus_choice(window, cx);
+            }
+            page.prepare_gallery(window, cx);
         }
         let p = self.pages.appearance.active_palette();
         self.pages.active_mut(self.page).prepare_render(p, cx);
@@ -297,6 +313,15 @@ impl Render for Settings {
         let reload_label = active.reload_label();
         let active_error = active.error();
         let status = active.footer_status();
+        let show_footer = self.page != PageId::Appearance
+            || self.close_guard.confirming_close
+            || self.pages.appearance.needs_footer();
+        let inset = if self.page == PageId::Appearance {
+            ((f32::from(window.viewport_size().width) - SIDEBAR_WIDTH - pages::appearance::content_width(window)) * 0.5)
+                .max(24.)
+        } else {
+            24.
+        };
         let content = active.render(p, window, cx);
         let content = if self.page == PageId::Appearance {
             content
@@ -307,6 +332,8 @@ impl Render for Settings {
         };
 
         let mut nav = sidebar(SIDEBAR_WIDTH, p)
+            .border_r_0()
+            .gap_1()
             .id("settings-sidebar")
             .role(Role::TabList)
             .aria_label("Settings pages");
@@ -326,7 +353,18 @@ impl Render for Settings {
                     move |this, w, cx| this.select_page(page_id, w, cx),
                 )
                 .role(Role::Tab)
-                .aria_selected(self.page == page_id),
+                .h(px(34.))
+                .px_3()
+                .rounded(px(7.))
+                .aria_selected(self.page == page_id)
+                .justify_start()
+                .when(self.page != page_id, |tab| {
+                    tab.border_color(if self.sidebar_focus[page_id.index()].is_focused(window) {
+                        rgb(p.focus).into()
+                    } else {
+                        gpui::transparent_black()
+                    })
+                }),
             );
         }
         nav = nav
@@ -385,34 +423,50 @@ impl Render for Settings {
                         |this, w, cx| this.reload(&Reload, w, cx),
                     ))
                 })
-                .when(footer_mode == FooterMode::SaveUndo, |d| {
-                    d.child(page_action_button(
-                        PageAction {
-                            id: "footer-undo".into(),
-                            focus: &self.undo_focus,
-                            label: "Undo".into(),
-                            p,
-                            primary: false,
-                            enabled: active_dirty && !save_busy,
-                        },
-                        window,
-                        cx,
-                        |this, w, cx| this.undo(&Undo, w, cx),
-                    ))
-                    .child(page_action_button(
-                        PageAction {
-                            id: "footer-save".into(),
-                            focus: &self.save_focus,
-                            label: primary_label.into(),
-                            p,
-                            primary: true,
-                            enabled: can_primary && !save_busy,
-                        },
-                        window,
-                        cx,
-                        |this, w, cx| this.save(&Save, w, cx),
-                    ))
-                })
+                .when(
+                    footer_mode == FooterMode::SaveUndo
+                        && (self.page != PageId::Appearance || active_dirty || save_busy || active.has_unsaved_edits()),
+                    |d| {
+                        d.child(
+                            page_action_button(
+                                PageAction {
+                                    id: "footer-undo".into(),
+                                    focus: &self.undo_focus,
+                                    label: "Undo".into(),
+                                    p,
+                                    primary: false,
+                                    enabled: active_dirty && !save_busy,
+                                },
+                                window,
+                                cx,
+                                |this, w, cx| this.undo(&Undo, w, cx),
+                            )
+                            .h(px(34.))
+                            .px_3()
+                            .when(!self.undo_focus.is_focused(window), |b| {
+                                b.border_color(gpui::transparent_black())
+                            }),
+                        )
+                        .child(
+                            page_action_button(
+                                PageAction {
+                                    id: "footer-save".into(),
+                                    focus: &self.save_focus,
+                                    label: primary_label.into(),
+                                    p,
+                                    primary: true,
+                                    enabled: can_primary && !save_busy,
+                                },
+                                window,
+                                cx,
+                                |this, w, cx| this.save(&Save, w, cx),
+                            )
+                            .h(px(34.))
+                            .px_3()
+                            .rounded(px(8.)),
+                        )
+                    },
+                )
         };
 
         div()
@@ -501,11 +555,11 @@ impl Render for Settings {
                         .min_w(px(0.))
                         .flex()
                         .flex_col()
-                        .child(content.flex_1().min_h(px(0.)).overflow_y_scroll().p_6())
+                        .child(content.flex_1().min_h(px(0.)).overflow_y_scroll().py_6().px(px(inset)))
                         .when_some(active_error, |d, error_msg| {
                             d.child(
                                 div()
-                                    .px_6()
+                                    .px(px(inset))
                                     .py_3()
                                     .border_t_1()
                                     .border_color(rgb(p.line))
@@ -538,7 +592,9 @@ impl Render for Settings {
                                     ),
                             )
                         })
-                        .child(footer),
+                        .when(show_footer, |d| {
+                            d.child(footer.px(px(inset)).py_2().border_t_0().bg(rgb(p.surface)))
+                        }),
                 ),
             )
     }

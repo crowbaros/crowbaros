@@ -147,11 +147,45 @@ impl Browser {
             ]
             .into_iter()
             .any(|handle| handle.is_focused(window));
+        let lost_action = self.comparison.as_ref().is_some_and(|page| {
+            let at_head = page.current.entry.revision == page.selected.entry.revision;
+            controls.remove.is_focused(window) && page.action(Change::Remove).is_none()
+                || at_head
+                    && (controls.restore.is_focused(window)
+                        || page.step(&page.position, Step::Older).is_none()
+                            && (controls.older.is_focused(window) || controls.newer.is_focused(window)))
+        });
         let lost_accent = controls.next_accent.is_focused(window)
             && self.comparison.as_ref().is_none_or(|page| page.accent_count() < 2);
-        if lost_prompt || lost_undo || lost_page || lost_accent {
+        if lost_prompt || lost_undo || lost_page || lost_accent || lost_action {
             window.focus(&controls.compare, cx);
         }
+    }
+
+    pub(super) fn confirming(&self) -> bool {
+        self.prompt.is_some()
+    }
+
+    pub(super) fn shortcuts(&self) -> String {
+        let Some(page) = &self.comparison else {
+            return "Esc Back".into();
+        };
+        let mut hints = Vec::new();
+        if page.step(&page.position, Step::Older).is_some() || page.step(&page.position, Step::Newer).is_some() {
+            hints.push("← → Browse");
+        }
+        hints.push(if page.selected.entry.pinned { "P Unpin" } else { "P Pin" });
+        for (change, label) in [
+            (Change::Remove, "Del Remove"),
+            (Change::Restore, "Enter Restore"),
+            (Change::Undo, "U Undo"),
+        ] {
+            if page.action(change).is_some() {
+                hints.push(label);
+            }
+        }
+        hints.push("Esc Back");
+        hints.join("   ")
     }
 
     pub(super) fn can_refresh(&self) -> bool {

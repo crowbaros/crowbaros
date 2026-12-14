@@ -37,6 +37,27 @@ fn status(cx: &mut VisualTestContext, text: &str) {
 }
 
 #[gpui::test]
+fn a_single_saved_desktop_is_shown_once_without_unavailable_history_actions(cx: &mut TestAppContext) {
+    let root = tempfile::tempdir().unwrap();
+    let (paths, backends) = fake_backends(&root);
+    let store = paths.theme_store();
+    let saved = store.display_appearance().unwrap();
+    assert_eq!(store.appearance_history().unwrap().len(), 1);
+    let cx = open(paths, backends, cx);
+    status(cx, "Current · 1 · Nullkeel Dark");
+    let report = assert_window_tree(cx);
+    assert!(report.find(Role::Status, "Selected · 1 · Nullkeel Dark").is_none());
+    assert!(report.find(Role::Status, "No earlier appearances yet").is_some());
+    for name in ["Newer", "Older", "Restore", "Remove", "Undo restore"] {
+        assert!(report.find(Role::Button, name).is_none(), "{name}");
+    }
+    assert!(report.find(Role::Button, "Pin").is_some());
+    cx.simulate_keystrokes("right enter delete");
+    cx.run_until_parked();
+    assert_eq!(store.display_appearance().unwrap(), saved);
+}
+
+#[gpui::test]
 fn compare_cancel_restore_and_undo_use_only_reviewed_revisions(cx: &mut TestAppContext) {
     let root = tempfile::tempdir().unwrap();
     let (paths, backends) = setup(&root);
@@ -58,6 +79,7 @@ fn compare_cancel_restore_and_undo_use_only_reviewed_revisions(cx: &mut TestAppC
     );
     keypress(cx, "enter");
     status(cx, "Restore revision 2 as a new appearance?");
+    assert!(assert_window_tree(cx).find(Role::Button, "Refresh").is_none());
     keypress(cx, "escape");
     assert_eq!(fs::read(store.active_path()).unwrap(), bytes);
     keypress(cx, "enter");
@@ -102,7 +124,7 @@ fn keyboard_pins_survive_reopening_and_removal_respects_the_pin_and_the_head(cx:
     click_control(cx, Role::Button, "History");
     let tree = assert_window_tree(cx);
     assert!(tree.find(Role::Button, "Unpin").is_some());
-    assert!(tree.find(Role::Button, "Remove").unwrap().disabled);
+    assert!(tree.find(Role::Button, "Remove").is_none());
     keypress(cx, "delete");
     keypress(cx, "p");
     status(cx, "Unpin revision 2?");
@@ -124,8 +146,8 @@ fn keyboard_pins_survive_reopening_and_removal_respects_the_pin_and_the_head(cx:
     keypress(cx, "enter");
     assert!(store.history_choice(2).is_err());
     keypress(cx, "home");
-    status(cx, "Selected · 3 · Nullkeel Dark");
-    assert!(assert_window_tree(cx).find(Role::Button, "Remove").unwrap().disabled);
+    status(cx, "This is your current appearance");
+    assert!(assert_window_tree(cx).find(Role::Button, "Remove").is_none());
     keypress(cx, "delete");
     assert_eq!(store.appearance_history().unwrap().len(), 2);
     assert_eq!(store.display_appearance().unwrap(), last);
@@ -429,7 +451,7 @@ fn repeated_navigation_never_turns_into_a_restore(cx: &mut TestAppContext) {
     keypress(cx, "ctrl-h");
     for (tabs, label, destination) in [
         ("tab tab", "Older", "Selected · 1 · Nullkeel Dark"),
-        ("shift-tab", "Newer", "Selected · 6 · Nullkeel Dark"),
+        ("shift-tab", "Newer", "This is your current appearance"),
     ] {
         cx.simulate_keystrokes(tabs);
         cx.run_until_parked();

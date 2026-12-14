@@ -457,6 +457,142 @@ mod tests {
     }
 
     #[gpui::test]
+    fn undo_reveals_the_saved_design_after_searching_for_a_different_one(cx: &mut TestAppContext) {
+        let dir = tempfile::tempdir().unwrap();
+        let (paths, backends) = fake_backends(&dir);
+        super::add_harbor(&paths);
+        cx.update(crate::bind_settings_keys);
+        cx.update(bind_text_input_keys);
+        let (_, cx) = cx.add_window_view(|window, cx| Settings::new(paths, backends, window, cx));
+        cx.simulate_resize(size(px(800.), px(640.)));
+        cx.run_until_parked();
+        cx.simulate_keystrokes("ctrl-f");
+        cx.simulate_input("harbor");
+        keypress(cx, "enter");
+        focused_radio(cx, "Theme: Harbor");
+        cx.simulate_keystrokes("down right ctrl-z");
+        cx.run_until_parked();
+        focused_radio(cx, "Theme: Nullkeel Dark");
+        let report = assert_window_tree(cx);
+        assert!(report.find(Role::Button, "Clear search").is_none());
+        assert!(report.find(Role::Status, "Unsaved changes").is_none());
+    }
+
+    #[gpui::test]
+    fn scrolling_the_theme_grid_browses_more_artwork_without_making_an_edit(cx: &mut TestAppContext) {
+        use gpui::{ScrollDelta, ScrollEvent, ScrollSource, TouchPhase, point};
+        let dir = tempfile::tempdir().unwrap();
+        let (paths, backends) = fake_backends(&dir);
+        let store = paths.theme_store();
+        let saved = store.display_appearance().unwrap();
+        cx.update(crate::bind_settings_keys);
+        let (_, cx) = cx.add_window_view(|window, cx| Settings::new(paths, backends, window, cx));
+        cx.simulate_resize(size(px(980.), px(720.)));
+        cx.run_until_parked();
+        let report = assert_window_tree(cx);
+        let scale = cx.update(|window, _| window.scale_factor());
+        let position = report
+            .find(Role::RadioButton, "Theme: Nullkeel Dark")
+            .unwrap()
+            .center_logical(scale)
+            .unwrap();
+        let scroll = |cx: &mut VisualTestContext, delta| {
+            cx.simulate_event(ScrollEvent {
+                position,
+                delta: ScrollDelta::Lines(point(0., delta)),
+                modifiers: Default::default(),
+                touch_phase: TouchPhase::Moved,
+                source: ScrollSource::Pointer,
+            });
+            cx.run_until_parked();
+            let report = assert_window_tree(cx);
+            assert!(report.find(Role::Status, "Active theme: Nullkeel Dark").is_some());
+            assert!(report.find(Role::Status, "Unsaved changes").is_none());
+            assert!(report.find(Role::Button, "Save changes").is_none());
+            assert_eq!(store.display_appearance().unwrap(), saved);
+            report.find(Role::RadioButton, "Theme: Nullkeel Dark").is_some()
+        };
+        assert!(!scroll(cx, -1.));
+        assert!(scroll(cx, 1.));
+        focused_radio(cx, "Theme: Nullkeel Dark");
+        keypress(cx, "pagedown");
+        assert!(
+            assert_window_tree(cx)
+                .find(Role::RadioButton, "Theme: Nullkeel Dark")
+                .is_none()
+        );
+        keypress(cx, "pageup");
+        focused_radio(cx, "Theme: Nullkeel Dark");
+        keypress(cx, "ctrl-f");
+        assert!(!scroll(cx, -1.));
+        let tree = capture_window_tree(cx).unwrap();
+        let report = crowbar_ui::audit_tree(Some(&tree)).unwrap();
+        assert_eq!(report.find(Role::TextInput, "Search themes").unwrap().id, tree.focus);
+        assert_eq!(store.display_appearance().unwrap(), saved);
+    }
+
+    #[gpui::test]
+    fn maximized_appearance_keeps_the_desktop_and_theme_grid_in_proportion(cx: &mut TestAppContext) {
+        let dir = tempfile::tempdir().unwrap();
+        let (paths, backends) = fake_backends(&dir);
+        let (_, cx) = cx.add_window_view(|window, cx| Settings::new(paths, backends, window, cx));
+        cx.simulate_resize(size(px(1920.), px(1080.)));
+        cx.run_until_parked();
+        let report = assert_window_tree(cx);
+        let scale = cx.update(|window, _| f64::from(window.scale_factor()));
+        let tile = report
+            .find(Role::RadioButton, "Theme: Nullkeel Dark")
+            .unwrap()
+            .bounds
+            .unwrap();
+        assert!(tile.width() <= tile.height() * 2.2, "{tile:?}");
+        let preview = report
+            .controls
+            .iter()
+            .find(|c| c.name.starts_with("Desktop preview:"))
+            .unwrap()
+            .bounds
+            .unwrap();
+        assert!(preview.width() >= 390. * scale, "{preview:?}");
+        assert!((tile.x0 - preview.x0).abs() < 2. * scale);
+    }
+
+    #[gpui::test]
+    fn a_saved_desktop_puts_the_artwork_before_editing_commands(cx: &mut TestAppContext) {
+        let dir = tempfile::tempdir().unwrap();
+        let (paths, backends) = fake_backends(&dir);
+        cx.update(crate::bind_settings_keys);
+        let (_, cx) = cx.add_window_view(|window, cx| Settings::new(paths, backends, window, cx));
+        cx.simulate_resize(size(px(980.), px(720.)));
+        cx.run_until_parked();
+        let report = assert_window_tree(cx);
+        let scale = cx.update(|window, _| f64::from(window.scale_factor()));
+        let preview = report
+            .controls
+            .iter()
+            .find(|c| c.name.starts_with("Desktop preview:"))
+            .unwrap()
+            .bounds
+            .unwrap();
+        assert!(
+            preview.width() >= 280. * scale && preview.height() >= 150. * scale,
+            "{preview:?}"
+        );
+        for name in ["Reset theme", "Theme Studio", "Undo", "Save changes"] {
+            assert!(report.find(Role::Button, name).is_none(), "{name}");
+        }
+        keypress(cx, "right");
+        let report = assert_window_tree(cx);
+        for name in ["Undo", "Save changes"] {
+            assert!(!report.find(Role::Button, name).unwrap().disabled, "{name}");
+        }
+        keypress(cx, "ctrl-i");
+        let report = assert_window_tree(cx);
+        assert!(report.find(Role::Button, "Reset theme").is_some());
+        assert!(report.find(Role::Button, "Theme Studio").is_some());
+    }
+
+    #[gpui::test]
     fn search_filters_without_editing_and_escape_keeps_the_selected_second_picture(cx: &mut TestAppContext) {
         let dir = tempfile::tempdir().unwrap();
         let (paths, backends) = fake_backends(&dir);
@@ -479,7 +615,7 @@ mod tests {
             report.find(Role::RadioButton, "Theme: Harbor").unwrap().toggled,
             Some(Toggled::False)
         );
-        assert!(report.find(Role::Button, "Save changes").unwrap().disabled);
+        assert!(report.find(Role::Button, "Save changes").is_none());
         keypress(cx, "enter");
         focused_radio(cx, "Theme: Harbor");
         cx.simulate_keystrokes("down right");
@@ -659,6 +795,50 @@ mod tests {
     }
 
     #[gpui::test]
+    fn a_pinned_picture_leaves_the_wallpaper_pager_inside_the_compact_window(cx: &mut TestAppContext) {
+        use crowbar_actions::appearance;
+        let dir = tempfile::tempdir().unwrap();
+        let (paths, backends) = fake_backends(&dir);
+        let store = paths.theme_store();
+        let pictures = (1..=5)
+            .map(|i| {
+                let path = dir.path().join(format!("mist-{i}.png"));
+                image::RgbaImage::from_pixel(3, 2, image::Rgba([i, 40, 75, 255]))
+                    .save(&path)
+                    .unwrap();
+                path
+            })
+            .collect::<Vec<_>>();
+        let theme = store
+            .save_custom_theme(
+                "Mist",
+                crowbar_theme::builtin::nord().colors,
+                crowbar_theme::Appearance::Dark,
+                &pictures,
+            )
+            .unwrap();
+        appearance::apply_theme(&paths, &theme.id, None).unwrap();
+        let (revision, _) = appearance::load_for_edit(&paths).unwrap();
+        appearance::pin_wallpaper(&paths, &revision, &pictures[4]).unwrap();
+        let before = store.display_appearance().unwrap();
+        cx.update(crate::bind_settings_keys);
+        let (_, cx) = cx.add_window_view(|window, cx| Settings::new(paths, backends, window, cx));
+        cx.simulate_resize(size(px(800.), px(640.)));
+        cx.run_until_parked();
+        let report = assert_window_tree(cx);
+        let right = cx.update(|window, _| f64::from(window.scale_factor()) * 778.);
+        let pager = report.find(Role::Button, "Next wallpapers").unwrap().bounds.unwrap();
+        assert!(pager.x1 < right, "{pager:?} beyond {right}");
+        click_control(cx, Role::Button, "Next wallpapers");
+        assert!(
+            assert_window_tree(cx)
+                .find(Role::RadioButton, "Wallpaper: mist-5.png")
+                .is_some()
+        );
+        assert_eq!(store.display_appearance().unwrap(), before);
+    }
+
+    #[gpui::test]
     fn settings_pins_one_picture_and_follows_the_last_collection_choice(cx: &mut TestAppContext) {
         use crowbar_actions::appearance;
         let dir = tempfile::tempdir().unwrap();
@@ -698,7 +878,7 @@ mod tests {
         );
         let tree = assert_window_tree(cx);
         assert!(tree.find(Role::Status, "Personal picture · Pinned").is_some());
-        assert!(tree.find(Role::Button, "Follow theme wallpaper").is_some());
+        assert!(tree.find(Role::Button, "Unpin and follow theme wallpaper").is_some());
         fs::remove_file(&picture).unwrap();
         click_control(cx, Role::RadioButton, "Wallpaper: harbor-east.png");
         cx.simulate_keystrokes("ctrl-s");
@@ -711,7 +891,7 @@ mod tests {
         assert_eq!(restored.identity(&store).selected_background(), Some("harbor-west.png"));
         assert!(!restored.wallpaper_pinned());
         let tree = assert_window_tree(cx);
-        assert!(tree.find(Role::Button, "Follow theme wallpaper").is_none());
+        assert!(tree.find(Role::Button, "Unpin and follow theme wallpaper").is_none());
         assert_eq!(
             tree.find(Role::RadioButton, "Wallpaper: harbor-west.png")
                 .unwrap()
@@ -836,6 +1016,7 @@ mod tests {
                 )
                 .is_some()
         );
+        click_control(cx, Role::Button, "Accent & details");
         click_control(cx, Role::Button, "Theme Studio");
         let report = assert_window_tree(cx);
         assert!(
@@ -914,8 +1095,15 @@ mod tests {
         cx.run_until_parked();
         cx.simulate_keystrokes("end ctrl-i");
         cx.run_until_parked();
-        focused_radio(cx, "Theme: Zenith");
         let report = assert_window_tree(cx);
+        assert_eq!(
+            capture_window_tree(cx).unwrap().focus,
+            report.find(Role::Button, "Hide details").unwrap().id
+        );
+        assert_eq!(
+            report.find(Role::RadioButton, "Theme: Zenith").unwrap().toggled,
+            Some(Toggled::True)
+        );
         assert!(
             report
                 .find(Role::Status, &format!("Desktop preview: Zenith · {label}"))
@@ -995,7 +1183,7 @@ mod tests {
         let (_, cx) = cx.add_window_view(|window, cx| Settings::new(paths, backends, window, cx));
         cx.simulate_resize(size(px(800.), px(640.)));
         cx.run_until_parked();
-        cx.simulate_keystrokes("down tab tab tab tab");
+        cx.simulate_keystrokes("tab tab tab tab tab tab tab");
         cx.run_until_parked();
         let name = "Reduced motion preference";
         for expected in [Toggled::True, Toggled::False] {
@@ -1024,7 +1212,7 @@ mod tests {
         let (_, cx) = cx.add_window_view(|window, cx| Settings::new(paths, backends, window, cx));
         cx.simulate_resize(size(px(800.), px(640.)));
         cx.run_until_parked();
-        cx.simulate_keystrokes("down tab tab tab");
+        cx.simulate_keystrokes("tab tab tab tab tab tab");
         cx.run_until_parked();
         let tree = capture_window_tree(cx).unwrap();
         let report = crowbar_ui::audit_tree(Some(&tree)).unwrap();
@@ -1034,17 +1222,18 @@ mod tests {
         let tree = capture_window_tree(cx).unwrap();
         let report = crowbar_ui::audit_tree(Some(&tree)).unwrap();
         let focus = report.controls.iter().find(|entry| entry.id == tree.focus).unwrap();
-        let save = report.find(Role::Button, "Save changes").unwrap().bounds.unwrap();
+        assert!(report.find(Role::Button, "Save changes").is_none());
+        let bottom = cx.update(|window, _| f64::from(f32::from(window.viewport_size().height) * window.scale_factor()));
         assert!(
-            focus.bounds.is_some_and(|rect| rect.y0 > 0. && rect.y1 < save.y0),
-            "focus {} {:?}, footer {save:?}",
+            focus.bounds.is_some_and(|rect| rect.y0 > 0. && rect.y1 < bottom),
+            "focus {} {:?}, bottom {bottom:?}",
             focus.name,
             focus.bounds
         );
         assert_eq!(focus.name, "Hide details");
         keypress(cx, "space");
         let closed = assert_window_tree(cx);
-        assert!(closed.find(Role::Button, "Inspect").is_some());
+        assert!(closed.find(Role::Button, "Accent & details").is_some());
         assert!(closed.find(Role::Status, "Unsaved changes").is_none());
     }
 
@@ -1061,13 +1250,14 @@ mod tests {
         let tree = capture_window_tree(cx).unwrap();
         let report = crowbar_ui::audit_tree(Some(&tree)).unwrap();
         let focus = report.controls.iter().find(|entry| entry.id == tree.focus).unwrap();
-        let save = report.find(Role::Button, "Save changes").unwrap().bounds.unwrap();
+        assert!(report.find(Role::Button, "Save changes").is_none());
+        let bottom = cx.update(|window, _| f64::from(f32::from(window.viewport_size().height) * window.scale_factor()));
         let scale = cx.update(|window, _| f64::from(window.scale_factor()));
         assert!(
             focus
                 .bounds
-                .is_some_and(|rect| rect.y0 > 0. && rect.y1 < save.y0 && rect.y1 - rect.y0 > 28. * scale),
-            "focus {} {:?}, footer {save:?}",
+                .is_some_and(|rect| rect.y0 > 0. && rect.y1 < bottom && rect.y1 - rect.y0 > 28. * scale),
+            "focus {} {:?}, bottom {bottom:?}",
             focus.name,
             focus.bounds
         );
@@ -1096,7 +1286,7 @@ mod tests {
         assert!(open.find(Role::Button, "Clear search").is_none());
         focused_radio(cx, "Theme: Nullkeel Dark");
         keypress(cx, "escape");
-        assert!(assert_window_tree(cx).find(Role::Button, "Inspect").is_some());
+        assert!(assert_window_tree(cx).find(Role::Button, "Accent & details").is_some());
         cx.simulate_keystrokes("ctrl-f");
         cx.simulate_input("harbor");
         keypress(cx, "enter");
@@ -1104,7 +1294,7 @@ mod tests {
     }
 
     #[gpui::test]
-    fn navigation_keeps_wallpaper_focus_visible_below_the_expanded_inspector(cx: &mut TestAppContext) {
+    fn navigation_keeps_wallpaper_and_switch_focus_visible_while_inspecting(cx: &mut TestAppContext) {
         let dir = tempfile::tempdir().unwrap();
         let (paths, backends) = fake_backends(&dir);
         cx.update(crate::bind_settings_keys);
@@ -1118,13 +1308,14 @@ mod tests {
         let choice = report.controls.iter().find(|entry| entry.id == tree.focus).unwrap();
         assert!(choice.name.starts_with("Wallpaper: "));
         let bounds = choice.bounds.unwrap();
-        let save = report.find(Role::Button, "Save changes").unwrap().bounds.unwrap();
+        assert!(report.find(Role::Button, "Save changes").is_none());
+        let bottom = cx.update(|window, _| f64::from(f32::from(window.viewport_size().height) * window.scale_factor()));
         let scale = cx.update(|window, _| f64::from(window.scale_factor()));
         assert!(
-            bounds.y1 < save.y0 && bounds.y1 - bounds.y0 > 85. * scale,
-            "focus {bounds:?}, footer {save:?}"
+            bounds.y1 < bottom && bounds.y1 - bounds.y0 > 85. * scale,
+            "focus {bounds:?}, bottom {bottom:?}"
         );
-        cx.simulate_keystrokes("tab tab tab");
+        cx.simulate_keystrokes("up tab tab tab tab tab tab");
         cx.run_until_parked();
         let tree = capture_window_tree(cx).unwrap();
         let report = crowbar_ui::audit_tree(Some(&tree)).unwrap();
@@ -1133,7 +1324,9 @@ mod tests {
         assert!(
             studio
                 .bounds
-                .is_some_and(|rect| rect.y1 < save.y0 && rect.y1 - rect.y0 > 38. * scale)
+                .is_some_and(|rect| rect.y1 < bottom && rect.y1 - rect.y0 > 38. * scale),
+            "Studio Mode {:?}, bottom {bottom} at {scale}",
+            studio.bounds
         );
         assert!(
             report
@@ -1149,7 +1342,7 @@ mod tests {
             .unwrap()
             .bounds
             .unwrap();
-        assert!(search.y0 > 0. && search.y1 < save.y0);
+        assert!(search.y0 > 0. && search.y1 < bottom);
     }
 
     #[gpui::test]
@@ -1404,7 +1597,7 @@ mod tests {
         click_control(cx, Role::Button, "Previous themes");
         let report = assert_window_tree(cx);
         assert!(report.find(Role::RadioButton, "Theme: Nullkeel Dark").is_some());
-        assert!(report.find(Role::Button, "Save changes").unwrap().disabled);
+        assert!(report.find(Role::Button, "Save changes").is_none());
         assert!(report.find(Role::Status, "Active theme: Harbor").is_some());
         click_control(cx, Role::Button, "Next themes");
         click_control(cx, Role::RadioButton, "Wallpaper: harbor-east.png");
@@ -1448,7 +1641,7 @@ mod tests {
                 let label = Wallpaper::ALL
                     .into_iter()
                     .find(|w| w.background_filename() == name)
-                    .map_or(name.as_str(), |w| w.label());
+                    .map_or_else(|| crowbar_ui::artwork_title(name), |w| w.label().to_owned());
                 focused_radio(cx, &format!("Wallpaper: {label}"));
             }
             cx.simulate_keystrokes("up");
@@ -1548,15 +1741,13 @@ mod tests {
         cx.simulate_resize(size(px(800.), px(640.)));
         cx.run_until_parked();
         cx.simulate_keystrokes("right down home");
-        focused_radio(cx, "Wallpaper: hoarfrost.png");
+        focused_radio(cx, "Wallpaper: Hoarfrost");
         cx.simulate_keystrokes("up");
         focused_radio(cx, "Theme: Nullkeel Light");
         keypress(cx, "space");
         let tree = assert_window_tree(cx);
         assert_eq!(
-            tree.find(Role::RadioButton, "Wallpaper: hoarfrost.png")
-                .unwrap()
-                .toggled,
+            tree.find(Role::RadioButton, "Wallpaper: Hoarfrost").unwrap().toggled,
             Some(Toggled::True)
         );
         assert_eq!(store.display_appearance().unwrap(), before);
@@ -1573,7 +1764,7 @@ mod tests {
         });
         cx.run_until_parked();
         let tree = assert_window_tree(cx);
-        for name in ["Theme: Nullkeel Light", "Wallpaper: hoarfrost.png"] {
+        for name in ["Theme: Nullkeel Light", "Wallpaper: Hoarfrost"] {
             assert_eq!(tree.find(Role::RadioButton, name).unwrap().toggled, Some(Toggled::True));
         }
         assert_eq!(store.display_appearance().unwrap(), saved);
@@ -1668,12 +1859,7 @@ mod tests {
         let snapshot = watcher.wait_change(std::time::Duration::from_secs(2)).unwrap();
         deliver(cx, &view, &paths, snapshot);
         assert_eq!(focused_name(cx), before);
-        assert!(
-            assert_window_tree(cx)
-                .find(Role::Button, "Save changes")
-                .unwrap()
-                .disabled
-        );
+        assert!(assert_window_tree(cx).find(Role::Button, "Save changes").is_none());
         keypress(cx, "space");
         focused_radio(cx, &before);
         assert_eq!(paths.theme_store().appearance_history().unwrap().len(), 2);
@@ -1815,8 +2001,8 @@ mod tests {
             report.find(Role::Switch, "Studio Mode").and_then(|n| n.toggled),
             Some(Toggled::False)
         );
-        assert!(report.find(Role::Button, "Undo").unwrap().disabled);
-        assert!(report.find(Role::Button, "Save changes").unwrap().disabled);
+        assert!(report.find(Role::Button, "Undo").is_none());
+        assert!(report.find(Role::Button, "Save changes").is_none());
         for label in ["Minimize", "Maximize", "Close"] {
             assert!(report.find(Role::Button, label).is_none());
         }
@@ -1862,7 +2048,7 @@ mod tests {
                 .and_then(|n| n.toggled),
             Some(Toggled::True)
         );
-        assert!(reverted.find(Role::Button, "Undo").unwrap().disabled);
+        assert!(reverted.find(Role::Button, "Undo").is_none());
 
         click_control(cx, Role::Tab, "Displays");
         assert_eq!(cx.read(|cx| view.read(cx).page), PageId::Displays);
