@@ -85,20 +85,18 @@ impl Settings {
                 })
                 .transpose();
             let mut state = pages::appearance::AppearanceState::load(open_paths);
-            if let Some(key) = invitation {
-                state.accept_preview(&key);
-            }
-            (handle, state)
+            let preview_end = invitation.and_then(|key| state.accept_preview(&key));
+            (handle, state, preview_end)
         });
         cx.spawn(async move |this, cx| {
-            let (handle, state) = open.await;
+            let (handle, state, preview_end) = open.await;
             if this
                 .update(cx, |this, cx| {
                     match handle {
                         Ok(handle) => this.appearance_watch = handle,
                         Err(err) => log::warn!("STUDIO event=appearance-watch-failed {err}"),
                     }
-                    this.pages.appearance.finish_open(state);
+                    this.pages.appearance.finish_open(state, preview_end, cx);
                     cx.notify();
                 })
                 .is_err()

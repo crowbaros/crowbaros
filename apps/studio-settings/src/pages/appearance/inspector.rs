@@ -431,9 +431,22 @@ impl AppearancePage {
                     .items_center()
                     .gap_2()
                     .when(changed, |d| {
+                        let scope = if state.trial.is_some() {
+                            "Desktop preview"
+                        } else {
+                            "Settings preview"
+                        };
+                        let signal = crowbar_ui::compact::signal(p);
                         d.child(
-                            status("appearance-unsaved", "Preview", crowbar_ui::compact::signal(p))
-                                .aria_label("Unsaved changes"),
+                            status("appearance-unsaved", scope, signal)
+                                .bg(gpui::rgba((signal << 8) | 0x16))
+                                .rounded(px(6.))
+                                .px_2()
+                                .py(px(2.))
+                                .flex_shrink_0()
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .aria_label("Unsaved changes")
+                                .aria_description(scope),
                         )
                     })
                     .child(status("active-design", detail, p.muted).aria_label(saved)),

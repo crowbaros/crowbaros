@@ -690,7 +690,7 @@ mod tests {
     }
 
     #[gpui::test]
-    fn customize_opens_the_reviewed_picture_as_a_draft_and_releases_the_preview_on_save_or_undo(
+    async fn customize_opens_the_reviewed_picture_as_a_draft_and_releases_the_preview_on_save_or_undo(
         cx: &mut TestAppContext,
     ) {
         use crowbar_actions::appearance;
@@ -698,8 +698,9 @@ mod tests {
         use std::os::unix::net::UnixListener;
         use std::time::Duration;
 
+        cx.executor().allow_parking();
         cx.update(crate::bind_settings_keys);
-        for finish in ["ctrl-z", "ctrl-s", "alt-r"] {
+        for finish in ["ctrl-z", "ctrl-s", "alt-r", "expire"] {
             let dir = tempfile::tempdir().unwrap();
             let (paths, mut backends) = fake_backends(&dir);
             let harbor = super::add_harbor(&paths);
@@ -713,6 +714,7 @@ mod tests {
             let listener = UnixListener::bind(&path).unwrap();
             let paths = paths.with_launcher_socket(path);
             backends.trial_invitation = Some("a".repeat(32));
+            let (end, expire) = std::sync::mpsc::channel();
             let peer = std::thread::spawn(move || {
                 let (mut owner, _) = listener.accept().unwrap();
                 owner.set_read_timeout(Some(Duration::from_secs(20))).unwrap();
@@ -732,13 +734,19 @@ mod tests {
                     })
                 )
                 .unwrap();
-                assert_eq!(owner.read(&mut [0]).unwrap(), 0);
+                if finish == "expire" {
+                    expire.recv_timeout(Duration::from_secs(5)).unwrap();
+                } else {
+                    assert_eq!(owner.read(&mut [0]).unwrap(), 0);
+                }
             });
-            let (_, cx) = cx.add_window_view(|window, cx| Settings::new(paths, backends, window, cx));
+            let (view, cx) = cx.add_window_view(|window, cx| Settings::new(paths, backends, window, cx));
             cx.simulate_resize(size(px(800.), px(640.)));
             cx.run_until_parked();
             focused_radio(cx, "Theme: Harbor");
             let tree = assert_window_tree(cx);
+            let footer = |cx: &VisualTestContext| cx.read(|cx| view.read(cx).pages.appearance.footer_status());
+            assert_eq!(footer(cx), "Previewing on your desktop. Undo returns to Nullkeel Dark.");
             assert!(tree.find(Role::Status, "Unsaved changes").is_some());
             assert_eq!(
                 tree.find(Role::RadioButton, "Wallpaper: harbor-west.png")
@@ -746,16 +754,38 @@ mod tests {
                     .toggled,
                 Some(Toggled::True)
             );
-            keypress(cx, "ctrl-h");
+            if finish != "expire" {
+                keypress(cx, "ctrl-h");
+            }
             focused_radio(cx, "Theme: Harbor");
             assert!(assert_window_tree(cx).find(Role::Status, "Unsaved changes").is_some());
             assert_eq!(store.display_appearance().unwrap(), baseline);
             assert!(!peer.is_finished());
-            keypress(cx, finish);
-            cx.run_until_parked();
-            peer.join().unwrap();
+            if finish == "expire" {
+                end.send(()).unwrap();
+                peer.join().unwrap();
+                cx.condition(&view, |settings, _| {
+                    settings
+                        .pages
+                        .appearance
+                        .footer_status()
+                        .starts_with("Desktop preview ended")
+                })
+                .await;
+                cx.run_until_parked();
+                assert_eq!(footer(cx), "Desktop preview ended. Your changes are still in Settings.");
+                assert!(assert_window_tree(cx).find(Role::Button, "Save changes").is_some());
+                focused_radio(cx, "Theme: Harbor");
+                assert_eq!(store.display_appearance().unwrap(), baseline);
+                keypress(cx, "ctrl-s");
+                cx.run_until_parked();
+            } else {
+                keypress(cx, finish);
+                cx.run_until_parked();
+                peer.join().unwrap();
+            }
             let saved = store.display_appearance().unwrap();
-            if finish == "ctrl-s" {
+            if matches!(finish, "ctrl-s" | "expire") {
                 assert!(saved.matches_theme(&harbor));
                 assert_eq!(saved.background(), Some(picture));
                 assert_eq!(saved.revision(), revision + 1);

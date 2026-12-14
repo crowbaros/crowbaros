@@ -57,7 +57,7 @@ pub(crate) struct AppearanceState {
     catalog: Vec<crowbar_theme::Theme>,
     results: Option<Vec<usize>>,
     catalog_draft: Option<catalog::Draft>,
-    trial: Option<appearance::ConnectedTrial>,
+    trial: Option<appearance::TrialWatch>,
     pub(crate) previewing: bool,
     pub(crate) load_error: bool,
     pub(crate) error: Option<String>,
@@ -880,7 +880,12 @@ impl AppearancePage {
         wallpaper::save(paths, shown, follow, cx);
     }
 
-    pub(crate) fn finish_open(&mut self, state: AppearanceState) {
+    pub(crate) fn finish_open(
+        &mut self,
+        state: AppearanceState,
+        preview_end: Option<async_channel::Receiver<()>>,
+        cx: &mut Context<Settings>,
+    ) {
         log::info!(
             "STUDIO event=opened theme={:?} studio={} reduced_motion={} wallpaper={:?}",
             state.draft.theme,
@@ -889,6 +894,22 @@ impl AppearancePage {
             state.draft.wallpaper
         );
         self.state = state;
+        if let Some(end) = preview_end {
+            cx.spawn(async move |this, cx| {
+                if end.recv().await.is_ok() {
+                    let _ = this.update(cx, |this, cx| {
+                        let state = &mut this.pages.appearance.state;
+                        if state.trial.take().is_some() {
+                            if !state.in_flight() && state.status.is_empty() && !state.load_error {
+                                state.status = "Desktop preview ended. Your changes are still in Settings.".into();
+                            }
+                            cx.notify();
+                        }
+                    });
+                }
+            })
+            .detach();
+        }
     }
 
     pub(crate) fn initial_focus(&self) -> &FocusHandle {
@@ -1193,14 +1214,14 @@ impl SettingsPage for AppearancePage {
     }
 
     fn footer_status(&self) -> String {
-        if self.state.status.is_empty()
-            && self.state.dirty()
-            && (self.state.targets_theme() || self.state.selection.personalization.is_some())
-        {
-            "Preview in Settings. Save to apply it to your desktop.".into()
-        } else {
-            self.state.footer_status()
+        let state = &self.state;
+        if !state.status.is_empty() || state.in_flight() || state.load_error || !state.has_unsaved_edits() {
+            return state.footer_status();
         }
+        if state.trial.is_some() {
+            return format!("Previewing on your desktop. Undo returns to {}.", state.saved_name());
+        }
+        "Preview in Settings. Save to apply it to your desktop.".into()
     }
 
     fn error(&self) -> Option<String> {

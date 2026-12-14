@@ -12,7 +12,12 @@ use crowbar_protocol::launcher::{
 };
 use crowbar_theme::{validate_filename, validate_slug, wallpaper};
 use serde::de::DeserializeOwned;
-use std::{io, os::unix::net::UnixStream, time::Duration};
+use std::{
+    io::{self, Read},
+    net::Shutdown,
+    os::unix::net::UnixStream,
+    time::Duration,
+};
 
 /// The committed choice and the application settings projected from the same revision.
 pub type ThemeApplied = TrialApplied<Appearance, AppReport>;
@@ -20,7 +25,16 @@ pub type ThemeApplied = TrialApplied<Appearance, AppReport>;
 /// A desktop preview that ends when its owner drops this handle.
 pub struct ConnectedTrial {
     info: TrialInfo,
-    _owner: UnixStream,
+    owner: UnixStream,
+}
+
+/// Keeps a desktop preview open until the editor releases it or the launcher ends it.
+pub struct TrialWatch(UnixStream);
+
+impl Drop for TrialWatch {
+    fn drop(&mut self) {
+        let _ = self.0.shutdown(Shutdown::Both);
+    }
 }
 
 impl ConnectedTrial {
@@ -49,6 +63,20 @@ impl ConnectedTrial {
     /// The receipt needed to keep or cancel this exact choice.
     pub fn info(&self) -> &TrialInfo {
         &self.info
+    }
+
+    /// Notify an editor once when the preview connection closes, including lock and expiry.
+    pub fn watch_end(self, ended: impl FnOnce() + Send + 'static) -> io::Result<TrialWatch> {
+        let mut socket = self.owner;
+        socket.set_read_timeout(Some(Duration::from_secs(self.info.expires_in_seconds)))?;
+        let watch = TrialWatch(socket.try_clone()?);
+        std::thread::Builder::new()
+            .name("appearance-preview".into())
+            .spawn(move || {
+                let _ = socket.read_exact(&mut [0]);
+                ended();
+            })?;
+        Ok(watch)
     }
 }
 
@@ -89,7 +117,7 @@ pub fn accept_trial(paths: &AppearancePaths, invitation: &str, base_revision: u6
         return Err(changed());
     }
     Ok(EditorTrial {
-        owner: ConnectedTrial { info, _owner: socket },
+        owner: ConnectedTrial { info, owner: socket },
         design,
         digest,
     })
@@ -198,7 +226,7 @@ fn stage_on(
     {
         return Err(invalid_reply());
     }
-    Ok(ConnectedTrial { info, _owner: socket })
+    Ok(ConnectedTrial { info, owner: socket })
 }
 
 /// Stage a short-lived preview for the calling terminal or Agent thread.

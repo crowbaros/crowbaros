@@ -45,8 +45,8 @@ pub use themes::{
     theme_catalog,
 };
 pub use trials::{
-    ConnectedTrial, EditorTrial, ThemeApplied, accept_trial, apply_named_theme, cancel_trial, connected_trial,
-    current_trial, preview_theme,
+    ConnectedTrial, EditorTrial, ThemeApplied, TrialWatch, accept_trial, apply_named_theme, cancel_trial,
+    connected_trial, current_trial, preview_theme,
 };
 pub use types::{
     APPEARANCE_SCHEMA_VERSION, AccentEdit, Appearance, AppearanceEdits, AppearanceGetArgs, AppearancePaths,

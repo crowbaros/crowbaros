@@ -54,8 +54,8 @@ pub(super) fn origin(design: &Design) -> &'static str {
 }
 
 impl AppearanceState {
-    pub(crate) fn accept_preview(&mut self, invitation: &str) {
-        let Some(revision) = self.latest_revision() else { return };
+    pub(crate) fn accept_preview(&mut self, invitation: &str) -> Option<async_channel::Receiver<()>> {
+        let revision = self.latest_revision()?;
         let received = appearance::accept_trial(&self.paths, invitation, revision.choice().revision());
         let draft = match received {
             Ok(draft)
@@ -65,7 +65,7 @@ impl AppearanceState {
             }
             _ => {
                 self.error = Some("Could not open that preview. Choose the theme again.".into());
-                return;
+                return None;
             }
         };
         let info = draft.owner.info();
@@ -76,7 +76,15 @@ impl AppearanceState {
         };
         self.stage_design(draft.design, background, draft.digest);
         self.mark_changed();
-        self.trial = Some(draft.owner);
+        let (tx, rx) = async_channel::bounded(1);
+        self.trial = draft
+            .owner
+            .watch_end(move || {
+                let _ = tx.try_send(());
+            })
+            .ok();
+        self.trial.as_ref()?;
+        Some(rx)
     }
 
     pub(super) fn design_name(&self, design: &Design) -> String {
