@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MIT
 use super::{LockLayout, LockScreen, MAX_VISIBLE_DOTS, set_lock_screen};
 use crate::{launcher_client::LauncherClient, tests::test_model, unlock::UnlockClient};
-use gpui::{Bounds, Entity, Pixels, TestAppContext, TestDispatcher, VisualTestContext, px, size};
+use gpui::{Bounds, Entity, Pixels, Role, TestAppContext, TestDispatcher, VisualTestContext, px, size};
 
 fn screen(password: bool, cx: &mut TestAppContext) -> (Entity<LockScreen>, VisualTestContext) {
     let model = test_model(LauncherClient::default(), cx);
@@ -86,7 +86,7 @@ fn desktop() -> TestAppContext {
     cx
 }
 
-const SIZES: [(f32, f32); 12] = [
+const SIZES: [(f32, f32); 16] = [
     (213., 133.),
     (232., 145.),
     (256., 160.),
@@ -98,6 +98,10 @@ const SIZES: [(f32, f32); 12] = [
     (1280., 960.),
     (1600., 900.),
     (360., 740.),
+    (320., 320.),
+    (250., 500.),
+    (213., 500.),
+    (213., 256.),
     (213., 133.),
 ];
 
@@ -129,7 +133,13 @@ fn a_full_row_of_masked_characters_leaves_the_caret_and_submit_button_in_view() 
     for (width, height) in SIZES {
         fits(&mut view, width, height, true);
         let caret = bounds(&mut view, "Password caret");
+        let tree = crowbar_ui::assert_window_tree(&mut view);
+        let field = tree.find(Role::PasswordInput, "Password").unwrap();
+        let text = field.bounds.unwrap();
+        assert!(field.value.is_none());
+        assert!(text.x0 <= f64::from(f32::from(caret.left())) && f64::from(f32::from(caret.right())) <= text.x1);
         assert!(caret.size.width >= px(1.));
+        assert!(!tree.find(Role::Button, "Unlock").unwrap().disabled);
     }
     view.simulate_keystrokes("backspace");
     assert_eq!(lock.read_with(&cx, |v, _| v.password.len()), MAX_VISIBLE_DOTS + 4);
@@ -185,4 +195,31 @@ fn a_long_message_stays_clear_of_the_logo_at_every_height_change() {
             fits(&mut view, width, height, true);
         }
     }
+}
+
+#[test]
+fn sign_in_announces_progress_and_errors_without_exposing_the_input() {
+    let mut cx = desktop();
+    let (lock, mut view) = screen(true, &mut cx);
+    fits(&mut view, 213., 133., true);
+    let idle = crowbar_ui::assert_window_tree(&mut view);
+    assert!(idle.find(Role::Status, "Enter to sign in").is_some());
+    assert!(idle.find(Role::Button, "Unlock").unwrap().disabled);
+    lock.update(&mut cx, |v, cx| {
+        v.busy = true;
+        cx.notify();
+    });
+    view.run_until_parked();
+    let busy = crowbar_ui::assert_window_tree(&mut view);
+    assert!(busy.find(Role::Status, "Checking password…").is_some());
+    assert!(busy.find(Role::PasswordInput, "Password").unwrap().disabled);
+    lock.update(&mut cx, |v, cx| v.answered(Err("Wrong password".into()), cx));
+    view.run_until_parked();
+    let error = crowbar_ui::assert_window_tree(&mut view);
+    assert!(error.find(Role::Alert, "Wrong password").is_some());
+    view.simulate_input("abc");
+    let typed = crowbar_ui::assert_window_tree(&mut view);
+    assert!(typed.find(Role::Alert, "Wrong password").is_none());
+    assert!(typed.find(Role::PasswordInput, "Password").unwrap().value.is_none());
+    assert!(typed.controls.iter().all(|c| !c.name.contains("abc")));
 }
