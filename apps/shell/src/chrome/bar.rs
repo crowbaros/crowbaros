@@ -9,7 +9,7 @@ use crate::{
     quick_settings,
     quick_timer::{Phase, QuickTimer},
     theme::Palette,
-    ui::{hint, icon},
+    ui::icon,
     yolo,
 };
 
@@ -58,7 +58,7 @@ fn timer_button(timer: QuickTimer, p: Palette) -> Option<Stateful<Div>> {
         Phase::Ready => return None,
         Phase::Running(_) => ("Timer running", timer.formatted()),
         Phase::Paused => ("Timer paused", timer.formatted()),
-        Phase::Finished => ("Timer complete", "Done".to_owned()),
+        Phase::Finished => ("Timer complete", "Timer done".to_owned()),
     };
     let finished = timer.phase == Phase::Finished;
     let color = crowbar_ui::compact::signal(p.ui);
@@ -70,7 +70,7 @@ fn timer_button(timer: QuickTimer, p: Palette) -> Option<Stateful<Div>> {
     let button = div()
         .id("bar-timer")
         .role(Role::Button)
-        .aria_label(name.clone())
+        .aria_label(name)
         .flex()
         .items_center()
         .h(px(19.))
@@ -102,7 +102,7 @@ fn timer_button(timer: QuickTimer, p: Palette) -> Option<Stateful<Div>> {
                 .when(!finished, |d| d.font_family(crowbar_ui::FONT_MONO))
                 .child(value),
         );
-    Some(hint(button, name, p))
+    Some(button)
 }
 
 impl Render for Bar {

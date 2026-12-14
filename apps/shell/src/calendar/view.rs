@@ -8,6 +8,7 @@ use crate::{
     theme::Palette,
     ui::{BAR_HEIGHT, Close, NextMonth, PrevMonth, hint, icon, layer},
 };
+use chrono::Datelike;
 use crowbar_ui::{
     FocusPool, bind_activate,
     compact::{focus_ring, signal},
@@ -250,10 +251,14 @@ impl CalendarPopover {
             .child(self.control(Control::Next, "Next month", w, cx))
     }
 
-    fn calendar(&self, p: Palette) -> Div {
+    fn calendar(&self, p: Palette) -> Stateful<Div> {
         let today = chrono::Local::now().date_naive();
         let cells = month_grid(self.month.year, self.month.month, today);
+        let adjacent = crowbar_theme::ensure_contrast(crowbar_theme::mix(p.canvas, p.text, 0.60), p.canvas, 4.5);
         div()
+            .id("calendar-grid")
+            .role(Role::Table)
+            .aria_label(self.month.title())
             .flex_none()
             .flex()
             .flex_col()
@@ -270,24 +275,40 @@ impl CalendarPopover {
                     .text_color(rgb(p.muted))
                     .child(day)
             })))
-            .children(cells.chunks(7).map(|week| {
-                div().flex().children(week.iter().map(|cell| {
-                    div().flex_1().flex().justify_center().child(
+            .children(cells.chunks(7).enumerate().map(|(index, week)| {
+                div()
+                    .id(("calendar-week", index))
+                    .role(Role::Row)
+                    .aria_label(format!("Week {}", index + 1))
+                    .flex()
+                    .children(week.iter().map(|cell| {
+                        let prefix = if cell.is_today { "Today, " } else { "" };
                         div()
-                            .size(px(28.))
+                            .id(("date", cell.date.day() as usize))
+                            .role(Role::Cell)
+                            .aria_label(format!("{prefix}{}", cell.date.format("%A, %B %-d, %Y")))
+                            .flex_1()
                             .flex()
-                            .items_center()
                             .justify_center()
-                            .when(cell.is_today, |d| {
-                                d.rounded_full()
-                                    .bg(rgb(p.accent))
-                                    .text_color(rgb(p.on_accent))
-                                    .font_weight(FontWeight::BOLD)
-                            })
-                            .when(!cell.is_today && !cell.in_month, |d| d.text_color(rgb(p.muted)))
-                            .child(cell.day.to_string()),
-                    )
-                }))
+                            .child(
+                                div()
+                                    .size(px(28.))
+                                    .flex()
+                                    .items_center()
+                                    .justify_center()
+                                    .when(cell.is_today, |d| {
+                                        d.rounded_full()
+                                            .bg(rgb(p.accent))
+                                            .text_color(rgb(p.on_accent))
+                                            .font_weight(FontWeight::BOLD)
+                                    })
+                                    .when(!cell.is_today && cell.in_month, |d| d.font_weight(FontWeight::MEDIUM))
+                                    .when(!cell.is_today && !cell.in_month, |d| {
+                                        d.text_size(px(11.5)).text_color(rgb(adjacent))
+                                    })
+                                    .child(cell.date.day().to_string()),
+                            )
+                    }))
             }))
     }
 

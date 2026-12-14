@@ -15,7 +15,7 @@ pub(crate) const TIMER_PRESETS_SECS: [u32; 4] = [60, 300, 600, 1500];
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct CalendarCell {
-    pub(crate) day: u32,
+    pub(crate) date: NaiveDate,
     pub(crate) in_month: bool,
     pub(crate) is_today: bool,
 }
@@ -83,58 +83,24 @@ impl CalendarMonth {
     }
 }
 
-pub(crate) fn days_in_month(year: i32, month: u32) -> u32 {
-    let (next_year, next_month) = if month == 12 { (year + 1, 1) } else { (year, month + 1) };
-    let (Some(first), Some(next)) = (
-        NaiveDate::from_ymd_opt(year, month, 1),
-        NaiveDate::from_ymd_opt(next_year, next_month, 1),
-    ) else {
-        return 0;
-    };
-    (next - first).num_days() as u32
-}
-
-/// Builds a 42-cell (6×7) Sunday-first month calendar grid, filling leading
-/// days from the previous month and trailing days from the next month.
+/// Builds a Sunday-first month calendar with six complete weeks.
 pub(crate) fn month_grid(year: i32, month: u32, today: NaiveDate) -> Vec<CalendarCell> {
     let Some(first) = NaiveDate::from_ymd_opt(year, month, 1) else {
         return Vec::new();
     };
-    let leading = first.weekday().num_days_from_sunday() as usize;
-    let total_days = days_in_month(year, month);
-    let prev = CalendarMonth { year, month }.prev();
-    let prev_days = days_in_month(prev.year, prev.month);
-
-    let mut cells = Vec::with_capacity(42);
-    for offset in (0..leading).rev() {
-        let day = prev_days - offset as u32;
-        let date = NaiveDate::from_ymd_opt(prev.year, prev.month, day);
-        cells.push(CalendarCell {
-            day,
-            in_month: false,
-            is_today: date == Some(today),
-        });
-    }
-    for day in 1..=total_days {
-        let date = NaiveDate::from_ymd_opt(year, month, day);
-        cells.push(CalendarCell {
-            day,
-            in_month: true,
-            is_today: date == Some(today),
-        });
-    }
-    let next = CalendarMonth { year, month }.next();
-    let mut next_day = 1u32;
-    while cells.len() < 42 {
-        let date = NaiveDate::from_ymd_opt(next.year, next.month, next_day);
-        cells.push(CalendarCell {
-            day: next_day,
-            in_month: false,
-            is_today: date == Some(today),
-        });
-        next_day += 1;
-    }
-    cells
+    let leading = first.weekday().num_days_from_sunday();
+    let Some(start) = first.checked_sub_days(chrono::Days::new(leading.into())) else {
+        return Vec::new();
+    };
+    start
+        .iter_days()
+        .take(42)
+        .map(|date| CalendarCell {
+            date,
+            in_month: date.month() == month,
+            is_today: date == today,
+        })
+        .collect()
 }
 
 #[cfg(test)]
@@ -152,19 +118,22 @@ mod tests {
 
     #[test]
     fn leap_year_and_month_grid_highlight_today() {
-        assert_eq!(days_in_month(2024, 2), 29);
-        assert_eq!(days_in_month(2026, 2), 28);
-
         let today = NaiveDate::from_ymd_opt(2026, 11, 25).unwrap();
+        for (year, count) in [(2024, 29), (2026, 28)] {
+            assert_eq!(
+                month_grid(year, 2, today).iter().filter(|cell| cell.in_month).count(),
+                count
+            );
+        }
         let grid = month_grid(2026, 11, today);
         assert_eq!(grid.len(), 42);
         assert!(grid[0].in_month);
-        assert_eq!(grid[0].day, 1);
+        assert_eq!(grid[0].date.day(), 1);
         let today_cells: Vec<_> = grid.iter().filter(|c| c.is_today).collect();
         assert_eq!(today_cells.len(), 1);
-        assert_eq!(today_cells[0].day, 25);
+        assert_eq!(today_cells[0].date.day(), 25);
         assert!(today_cells[0].in_month);
         assert!(!grid[30].in_month);
-        assert_eq!(grid[30].day, 1);
+        assert_eq!(grid[30].date.day(), 1);
     }
 }
