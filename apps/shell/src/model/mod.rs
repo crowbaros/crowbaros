@@ -156,6 +156,7 @@ pub(crate) struct Model {
     pub(crate) agent_window: Option<AnyWindowHandle>,
     /// Where the Agent's surface shows, and how wide.
     pub(crate) drawer_place: drawer_place::DrawerPlace,
+    pub(crate) drawer_columns: drawer_place::DrawerColumns,
     /// What follows the Agent's surface when it moves or changes its width.
     pub(crate) agent_surface_moved: fn(&Entity<Model>, &mut App),
     /// Where the place is kept between one summon and the next.
@@ -242,6 +243,7 @@ impl Model {
             lock: None,
             agent_window: None,
             drawer_place: drawer_place::DrawerPlace::default(),
+            drawer_columns: drawer_place::DrawerColumns::default(),
             agent_surface_moved: init.agent_surface_moved,
             drawer_place_keeper: drawer_place::Keeper::Nowhere,
             drawer_place_polling: Arc::new(std::sync::atomic::AtomicBool::new(false)),

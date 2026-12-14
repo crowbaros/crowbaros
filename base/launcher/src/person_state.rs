@@ -17,7 +17,7 @@ use crowbar_protocol::launcher::{
     AppearanceSnapshot, MAX_APPEARANCE_REPLY_BYTES, MAX_DOCK_PINS, OriginalArtwork, Reply, ThemeApplied, Themes,
     WallpaperData, is_dock_pin_id,
 };
-use crowbar_protocol::lever::DrawerPlace;
+use crowbar_protocol::lever::{DrawerColumns, DrawerPlace};
 use crowbar_theme::{
     ActiveTheme, Theme, ThemeStore, preferences::AppearancePreferences, store::SavedAppearance, wallpaper,
 };
@@ -91,11 +91,17 @@ pub(super) fn save_drawer_place(person: &Account, fraction: Option<f64>, popped:
     if place.validate().is_err() {
         return Err("The width must be a part of the display's from 0.05 to 1".into());
     }
-    save(
-        person,
-        DrawerPlace::FILE_NAME,
-        &json!({"fraction": place.fraction, "popped": place.popped}),
-    )
+    let columns = DrawerColumns::from_value(&saved_drawer(person));
+    save(person, DrawerPlace::FILE_NAME, &place.with_columns(columns))
+}
+
+pub(super) fn save_drawer_columns(person: &Account, columns: DrawerColumns) -> Result<Value, String> {
+    let place = DrawerPlace::from_value(&saved_drawer(person));
+    save(person, DrawerPlace::FILE_NAME, &place.with_columns(columns))
+}
+
+fn saved_drawer(person: &Account) -> Value {
+    drawer_place(&person.dir, person.uid).ok().flatten().unwrap_or_default()
 }
 
 /// The name the person's dock pins are saved under.

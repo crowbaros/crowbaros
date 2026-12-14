@@ -4,7 +4,7 @@
 //! keeps both with the person's other preferences, so they outlast a restart
 //! of the machine, and it alone writes them.
 
-pub(crate) use crowbar_protocol::lever::DrawerPlace;
+pub(crate) use crowbar_protocol::lever::{DrawerColumns, DrawerPlace};
 
 use crate::launcher_client::LauncherClient;
 
@@ -72,31 +72,38 @@ pub(crate) enum Keeper {
     Launcher(LauncherClient, Saver),
 }
 
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+struct Update {
+    place: Option<DrawerPlace>,
+    columns: Option<DrawerColumns>,
+}
+
 /// Saves places off the thread that draws, one at a time and in the order
 /// they were asked for. Of the places that wait while one is being saved
 /// only the newest is saved, so what is kept in the end is always the place
 /// the person left last.
 #[derive(Clone)]
 pub(crate) struct Saver {
-    places: std::sync::mpsc::Sender<DrawerPlace>,
+    places: std::sync::mpsc::Sender<Update>,
     in_flight: std::sync::Arc<std::sync::atomic::AtomicUsize>,
     generation: std::sync::Arc<std::sync::atomic::AtomicU64>,
 }
 
 impl Saver {
-    pub(crate) fn new(mut save: impl FnMut(DrawerPlace) + Send + 'static) -> Self {
-        let (places, waiting) = std::sync::mpsc::channel::<DrawerPlace>();
+    fn new(mut save: impl FnMut(Update) + Send + 'static) -> Self {
+        let (places, waiting) = std::sync::mpsc::channel::<Update>();
         let in_flight = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
         let generation = std::sync::Arc::new(std::sync::atomic::AtomicU64::new(0));
         let worker_counter = std::sync::Arc::clone(&in_flight);
         std::thread::spawn(move || {
-            while let Ok(mut place) = waiting.recv() {
+            while let Ok(mut update) = waiting.recv() {
                 let mut drained = 1usize;
                 while let Ok(newer) = waiting.try_recv() {
-                    place = newer;
+                    update.place = newer.place.or(update.place);
+                    update.columns = newer.columns.or(update.columns);
                     drained += 1;
                 }
-                save(place);
+                save(update);
                 worker_counter.fetch_sub(drained, std::sync::atomic::Ordering::Release);
             }
         });
@@ -107,10 +114,10 @@ impl Saver {
         }
     }
 
-    pub(crate) fn save(&self, place: DrawerPlace) {
+    fn save(&self, update: Update) {
         self.generation.fetch_add(1, std::sync::atomic::Ordering::AcqRel);
         self.in_flight.fetch_add(1, std::sync::atomic::Ordering::AcqRel);
-        if self.places.send(place).is_err() {
+        if self.places.send(update).is_err() {
             self.in_flight.fetch_sub(1, std::sync::atomic::Ordering::Release);
         }
     }
@@ -128,26 +135,36 @@ impl Keeper {
     /// Where the shell keeps the place: with the launcher service.
     pub(crate) fn for_shell(launcher: &LauncherClient) -> Self {
         let saving = launcher.clone();
-        let saver = Saver::new(move |place| {
-            if let Err(error) = saving.save_drawer_place(place.fraction, place.popped) {
+        let saver = Saver::new(move |update| {
+            if let Some(place) = update.place
+                && let Err(error) = saving.save_drawer_place(place.fraction, place.popped)
+            {
                 log::warn!("SHELL agent-surface place not kept: {error}");
+            }
+            if let Some(columns) = update.columns
+                && let Err(error) = saving.save_drawer_columns(columns)
+            {
+                log::warn!("SHELL agent-surface columns not kept: {error}");
             }
         });
         Keeper::Launcher(launcher.clone(), saver)
     }
 
     /// The place as it was last kept, or the default.
-    pub(crate) fn read(&self) -> DrawerPlace {
+    pub(crate) fn read(&self) -> (DrawerPlace, DrawerColumns) {
         self.try_read().unwrap_or_default()
     }
 
     /// Re-reads the kept place, returning `None` when there is no backing store
     /// or the launcher service cannot be reached. Unlike [`Self::read`], a
     /// transient launcher error does not masquerade as the default place.
-    pub(crate) fn try_read(&self) -> Option<DrawerPlace> {
+    pub(crate) fn try_read(&self) -> Option<(DrawerPlace, DrawerColumns)> {
         match self {
             Keeper::Nowhere => None,
-            Keeper::Launcher(launcher, _) => launcher.drawer_place().ok().map(|value| from_value(&value)),
+            Keeper::Launcher(launcher, _) => launcher
+                .drawer_place()
+                .ok()
+                .map(|value| (from_value(&value), DrawerColumns::from_value(&value))),
         }
     }
 
@@ -174,7 +191,19 @@ impl Keeper {
     pub(crate) fn keep(&self, place: DrawerPlace) {
         match self {
             Keeper::Nowhere => {}
-            Keeper::Launcher(_, saver) => saver.save(place),
+            Keeper::Launcher(_, saver) => saver.save(Update {
+                place: Some(place),
+                columns: None,
+            }),
+        }
+    }
+
+    pub(crate) fn keep_columns(&self, columns: DrawerColumns) {
+        if let Keeper::Launcher(_, saver) = self {
+            saver.save(Update {
+                place: None,
+                columns: Some(columns),
+            });
         }
     }
 }
@@ -256,16 +285,19 @@ mod tests {
         );
         let nowhere = Keeper::Nowhere;
         nowhere.keep(place);
-        assert_eq!(nowhere.read(), DrawerPlace::default());
+        assert_eq!(nowhere.read(), Default::default());
         assert_eq!(nowhere.try_read(), None);
     }
 
     #[test]
     fn places_are_saved_in_order_and_the_last_one_left_is_the_one_kept() {
         use std::{sync::mpsc, time::Duration};
-        let wide = |fraction: f64| DrawerPlace {
-            fraction: Some(fraction),
-            popped: false,
+        let wide = |fraction: f64| Update {
+            place: Some(DrawerPlace {
+                fraction: Some(fraction),
+                popped: false,
+            }),
+            columns: None,
         };
         let (saving, saved) = mpsc::channel();
         let (go, gate) = mpsc::channel::<()>();
@@ -279,12 +311,26 @@ mod tests {
         assert_eq!(saver.generation(), 1);
         assert_eq!(saved.recv_timeout(Duration::from_secs(5)), Ok(wide(0.3)));
         saver.save(wide(0.4));
+        let columns = DrawerColumns {
+            threads: std::num::NonZeroU16::new(314),
+            review: None,
+        };
+        saver.save(Update {
+            place: None,
+            columns: Some(columns),
+        });
         saver.save(wide(0.5));
         saver.save(wide(0.6));
-        assert_eq!(saver.generation(), 4);
+        assert_eq!(saver.generation(), 5);
         go.send(()).unwrap();
 
-        assert_eq!(saved.recv_timeout(Duration::from_secs(5)), Ok(wide(0.6)));
+        assert_eq!(
+            saved.recv_timeout(Duration::from_secs(5)),
+            Ok(Update {
+                columns: Some(columns),
+                ..wide(0.6)
+            })
+        );
         go.send(()).unwrap();
         assert!(saved.recv_timeout(Duration::from_millis(150)).is_err());
     }
@@ -294,7 +340,7 @@ mod tests {
         let keeper = Keeper::for_shell(&LauncherClient::default());
         assert!(matches!(keeper, Keeper::Launcher(..)));
         assert_eq!(keeper.try_read(), None);
-        assert_eq!(keeper.read(), DrawerPlace::default());
+        assert_eq!(keeper.read(), Default::default());
         keeper.keep(DrawerPlace {
             fraction: Some(0.5),
             popped: true,
@@ -305,6 +351,6 @@ mod tests {
             std::thread::yield_now();
         }
         assert!(!keeper.is_saving());
-        assert_eq!(keeper.read(), DrawerPlace::default());
+        assert_eq!(keeper.read(), Default::default());
     }
 }

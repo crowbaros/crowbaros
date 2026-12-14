@@ -420,6 +420,10 @@ impl LauncherClient {
         self.done(&Request::SaveDrawerPlace { fraction, popped })
     }
 
+    pub(crate) fn save_drawer_columns(&self, columns: crowbar_protocol::lever::DrawerColumns) -> Result<()> {
+        self.done(&Request::SaveDrawerColumns { columns })
+    }
+
     /// The apps the person keeps in the dock, as the launcher service has
     /// them saved: `{"pins": [...]}`, or none when nothing is.
     pub(crate) fn dock_pins(&self) -> Result<Option<Value>> {

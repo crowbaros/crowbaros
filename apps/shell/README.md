@@ -274,8 +274,21 @@ historical behavior evidence, not a current Fedora workflow.
   machine. The launcher service is the one writer of that file: while it
   does not answer, where the person leaves the surface is not kept.
   Summoned again, the surface
-  comes up as it was left: the drawer at that width, or the window. From 760
-  pixels wide, in either, the list of threads shows beside the thread. The compositor tells the shell of
+  comes up as it was left, with that drawer width or in the separate window.
+  From 760 pixels wide, the thread list fits beside the conversation. An
+  open review takes that space for the parent. At 1,024 pixels the list
+  fits alongside both.
+- Drag either column edge to make room for thread names or a longer review.
+  Escape cancels a drag. Double-click the edge to reset that width. With
+  the keyboard, Tab to the edge, move it with Left or Right, and hold
+  Shift for one pixel at a time. Home and End move the edge to its
+  limits. Enter resets it. The thread list starts at 288 pixels and the
+  conversations divide the remaining room evenly.
+  The launcher keeps chosen widths in logical
+  pixels, separately from the drawer width and placement. Smaller windows
+  fit the columns without erasing those choices. See the
+  [column walkthrough](../../docs/development/lever-columns-2026-12-14.md).
+- The compositor tells the shell of
   each gesture, with the display and whether the keyboard is in the drawer,
   and the shell holds whether the drawer is up. A gesture brings the drawer
   up with the keyboard; with the drawer up and the keyboard in a window, it
@@ -560,7 +573,7 @@ historical behavior evidence, not a current Fedora workflow.
   **Back** (`review-back`) returns to the parent. At 760 pixels wide the
   drawer shows the parent conversation beside the child. Read replies as
   they arrive or open a sibling. **Reply in parent** returns to the parent
-  composer. **Hide review** returns without stopping the work. At 1,048
+  composer. **Hide review** returns without stopping the work. At 1,024
   pixels the list fits too. If the parent is archived or unavailable,
   the child still opens on its own. See the [desktop walkthrough](../../docs/development/lever-drawer-2026-12-14.md).
 - Changing width keeps the selected thread. Switching threads, closing the
@@ -620,7 +633,7 @@ historical behavior evidence, not a current Fedora workflow.
   A thread's header holds its root allowance beside **Make a project**:
   **Act as root**, which asks Fulcrum for its ask (`ask_root_allowance`), or,
   while the thread holds one, an amber **Root ✕** chip that ends it at once
-  (`end_root_allowance`). Where the surface is a narrow drawer the two sit
+  (`end_root_allowance`). When the thread is narrow the two sit
   in one menu (`thread-more`), and the amber chip stays in the header. Fulcrum's ask for a thread's act also offers
   **Allow this thread…**. The shell tells Fulcrum the title of each thread
   whose ask waits, and of a thread before its allowance is asked for

@@ -309,6 +309,10 @@ fn dispatch(
             let _guard = WriteLocks::lock(&writes.drawer_place);
             person_state::save_drawer_place(person, fraction, popped)
         }
+        Request::SaveDrawerColumns { columns } => {
+            let _guard = WriteLocks::lock(&writes.drawer_place);
+            person_state::save_drawer_columns(person, columns)
+        }
         Request::DockPins {} => {
             let pins = person_state::dock_pins(&person.dir, person.uid)?;
             Ok(Reply::Accepted(SavedDockPins { pins }).to_value())
@@ -2174,6 +2178,74 @@ mod tests {
         assert!(runner.launched.is_empty(), "{request}");
         assert!(runner.outputs_ran.is_empty(), "{request}");
         reply
+    }
+
+    #[test]
+    fn a_drawer_save_replaces_unreadable_preferences_without_changing_another_link() {
+        let home = Home::new();
+        let alex = person(home.path());
+        let file = home.folder().join("drawer.json");
+        let read = || ask(b"{\"op\":\"drawer_place\"}\n", SHELL_UID, &alex).0;
+        std::fs::write(&file, vec![b' '; 65537]).unwrap();
+        assert_eq!(read()["ok"], false);
+        let place = json!({"op":"save_drawer_place","fraction":0.5,"popped":true});
+        assert_eq!(ask_as_person(&place, alex.uid, &alex)["ok"], true);
+        let saved = json!({"fraction":0.5,"popped":true});
+        assert_eq!(read()["place"], saved);
+        let link = home.folder().join("other.json");
+        std::fs::hard_link(&file, &link).unwrap();
+        assert_eq!(read()["ok"], false);
+        let resize = json!({"op":"save_drawer_columns","columns":{"threads":240}});
+        assert_eq!(ask(format!("{resize}\n").as_bytes(), SHELL_UID, &alex).0["ok"], true);
+        assert_eq!(
+            read()["place"],
+            json!({"fraction":null,"popped":false,"columns":{"threads":240}})
+        );
+        assert_eq!(
+            serde_json::from_slice::<Value>(&std::fs::read(link).unwrap()).unwrap(),
+            saved
+        );
+    }
+
+    #[test]
+    fn column_choices_and_the_drawers_place_survive_each_other_on_both_sockets() {
+        let home = Home::new();
+        let alex = person(home.path());
+        let shell = |request: Value| ask(format!("{request}\n").as_bytes(), SHELL_UID, &alex).0;
+        let read = || shell(json!({"op":"drawer_place"}))["place"].clone();
+        let columns = json!({"threads":252,"review":518});
+        let resize = json!({"op":"save_drawer_columns","columns":columns});
+        assert_eq!(ask_as_person(&resize, alex.uid, &alex)["ok"], false);
+        assert_eq!(shell(resize), json!({"ok":true}));
+        assert_eq!(read(), json!({"fraction":null,"popped":false,"columns":columns}));
+        let change = json!({"op":"save_drawer_place","fraction":0.5,"popped":true});
+        assert_eq!(ask_as_person(&change, alex.uid, &alex)["ok"], true);
+        assert_eq!(read(), json!({"fraction":0.5,"popped":true,"columns":columns}));
+        assert_eq!(
+            shell(json!({"op":"save_drawer_place","fraction":0.6,"popped":false}))["ok"],
+            true
+        );
+        let expected = json!({"fraction":0.6,"popped":false,"columns":columns});
+        assert_eq!(read(), expected);
+        for bad in [
+            json!({"review":-4}),
+            json!({"threads":65536}),
+            json!({"threads":0}),
+            json!({"review":true}),
+            json!({"path":"example"}),
+            json!(null),
+        ] {
+            let reply = shell(json!({"op":"save_drawer_columns","columns":bad}));
+            assert_eq!(reply["ok"], false, "{bad}");
+            assert_eq!(read(), expected);
+        }
+        assert_eq!(
+            shell(json!({"op":"save_drawer_columns","columns":{"review":428}}))["ok"],
+            true
+        );
+        assert_eq!(read(), json!({"fraction":0.6,"popped":false,"columns":{"review":428}}));
+        assert_eq!(shell(json!({"op":"save_drawer_columns","columns":{}}))["ok"], true);
+        assert_eq!(read(), json!({"fraction":0.6,"popped":false}));
     }
 
     #[test]

@@ -196,7 +196,7 @@ pub(crate) fn spawn_sync_external_drawer_place(model: &Entity<Model>, cx: &mut A
     cx.spawn(async move |cx| {
         let latest = cx.background_executor().spawn(async move { keeper.try_read() }).await;
         polling.store(false, Ordering::Release);
-        let Some(latest) = latest else {
+        let Some((latest, columns)) = latest else {
             return;
         };
         cx.update(|cx| {
@@ -210,16 +210,28 @@ pub(crate) fn spawn_sync_external_drawer_place(model: &Entity<Model>, cx: &mut A
                     m.agent.project_form_open(),
                 )
             };
-            if is_saving || current_gen != start_gen || latest == current {
+            if is_saving || current_gen != start_gen {
+                return;
+            }
+            let columns_changed = model.read(cx).drawer_columns != columns;
+            if latest == current && !columns_changed {
+                return;
+            }
+            if window.is_some_and(|handle| {
+                handle
+                    .read_with(cx, |surface, _| surface.resize_grab.is_some())
+                    .unwrap_or(false)
+            }) {
+                return;
+            }
+            if columns_changed {
+                model.update(cx, |m, _| m.drawer_columns = columns);
+                cx.refresh_windows();
+            }
+            if latest == current {
                 return;
             }
             if let Some(handle) = window {
-                let dragging = handle
-                    .read_with(cx, |surface, _| surface.resize_grab.is_some())
-                    .unwrap_or(false);
-                if dragging {
-                    return;
-                }
                 if latest.popped != current.popped {
                     // Leave drawer_place unchanged while project form is open so a later poll applies the pop/dock transition.
                     if project_form_open {

@@ -7,7 +7,7 @@
 pub(super) use gpui::{prelude::*, *};
 
 pub(super) use super::{
-    AGENT_HEADER_HEIGHT, AgentSurface, ControlFrame, ProjectStep, bar_mark_asset, code, controls_on_display,
+    AGENT_HEADER_HEIGHT, AgentSurface, ControlFrame, ProjectStep, bar_mark_asset, code, columns, controls_on_display,
     project_sources, rows, should_answer_with_alt_digit, should_take_composer_enter,
     style::{self, Layout},
     thread_list, tracked,
@@ -81,13 +81,14 @@ impl Render for AgentSurface {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         *self.frame.borrow_mut() = ControlFrame::default();
         self.clear_selection_frame_for_render();
-        let (p, mark_asset, controller, agent_view) = {
+        let (p, mark_asset, controller, agent_view, mut widths) = {
             let m = self.model.read(cx);
             (
                 m.palette(),
                 bar_mark_asset(&m.preferences),
                 m.agent.render_snapshot(),
                 m.agent_view.clone(),
+                m.drawer_columns,
             )
         };
         let mark = || ImageSource::Resource(Resource::Embedded(mark_asset.into()));
@@ -165,16 +166,18 @@ impl Render for AgentSurface {
             .review_parent
             .as_deref()
             .filter(|_| in_thread && viewport_width >= style::WIDE_FROM);
-        let layout = style::layout_for(viewport_width);
-        let split = if parent.is_some() {
-            viewport_width >= style::SIDEBAR_WIDTH + style::WIDE_FROM
+        if let Some(grab) = self.resize_grab {
+            grab.preview(&mut widths);
+        }
+        let columns = columns::Columns::fit(viewport_width, parent.is_some(), widths);
+        let split = columns.threads.is_some();
+        let parent_width = columns.parent_width;
+        let main_width = columns.main_width;
+        let layout = if parent.is_some() {
+            Layout::Single
         } else {
-            layout == Layout::Split
+            style::layout_for(viewport_width)
         };
-        let room = viewport_width - if split { style::SIDEBAR_WIDTH } else { 0. };
-        let parent_width = if parent.is_some() { (room * 0.5).floor() } else { 0. };
-        let main_width = room - parent_width;
-        let layout = if parent.is_some() { Layout::Single } else { layout };
         let column = main_width.min(style::COLUMN_MAX);
         self.scroll.active.prepare(
             in_thread.then_some(state),
@@ -379,7 +382,7 @@ impl Render for AgentSurface {
             };
             let sel_ctx = self.selection_render_ctx(sel_bg, cx);
             let turn_view = TurnView {
-                compact: layout == Layout::Single,
+                compact: layout == Layout::Single || column < 520.,
                 now,
                 palette: p,
                 sel: &sel_ctx,
@@ -593,7 +596,6 @@ impl Render for AgentSurface {
         };
         let composer_focused = self.input.focus_handle(cx).is_focused(window);
         self.scroll.composer_focused = composer_focused;
-        let resizing = self.resize_grab.is_some();
         let this = cx.entity().downgrade();
 
         let main = div()
@@ -820,6 +822,9 @@ impl Render for AgentSurface {
                 }
             }))
             .on_action(cx.listener(|this, _: &composer::Dismiss, w, cx| {
+                if this.cancel_column_drag(cx) {
+                    return;
+                }
                 if this.input.read(cx).has_context_menu() {
                     this.input.update(cx, crate::composer::Composer::close_context_menu);
                 } else if this.quote_comment_entity().read(cx).has_context_menu() {
@@ -846,6 +851,10 @@ impl Render for AgentSurface {
             .on_key_down(cx.listener(|this, event: &KeyDownEvent, w, cx| {
                 let key = event.keystroke.key.as_str();
                 let modifiers = &event.keystroke.modifiers;
+                if key == "escape" && this.cancel_column_drag(cx) {
+                    cx.stop_propagation();
+                    return;
+                }
                 if key == "escape" && this.input.read(cx).has_context_menu() {
                     cx.stop_propagation();
                     this.input.update(cx, crate::composer::Composer::close_context_menu);
@@ -1096,8 +1105,8 @@ impl Render for AgentSurface {
             .text_color(rgb(p.text))
             .bg(rgb(p.canvas))
             .when(!self.popped, |root| root.border_l_1().border_color(rgb(p.line)))
-            .when(split, |root| {
-                root.child(self.sidebar(&controller, mark(), p, window, cx))
+            .when_some(columns.threads, |root, list| {
+                root.child(self.sidebar(&controller, mark(), list.width, p, window, cx))
             })
             .when_some(parent, |root, parent| {
                 let pane = beside::ParentPane {
@@ -1108,6 +1117,12 @@ impl Render for AgentSurface {
                 root.child(self.beside(&controller, pane, p, now, cx))
             })
             .child(main)
+            .children(
+                [columns.threads, columns.review]
+                    .into_iter()
+                    .flatten()
+                    .map(|divider| self.column_handle(divider, parent_width, state, p, cx)),
+            )
             .children(self.selection_pill(p, window, cx))
             .children(self.quote_popover_layer(p, window, cx))
             .children(self.header_menu_layer(&controller, p, cx))
@@ -1122,26 +1137,44 @@ impl Render for AgentSurface {
             .when(!self.popped, |root| {
                 root.child(self.resize_handle(controller.share_menu.is_some() || self.picker_open, p, cx))
             })
+            .when(matches!(self.resize_grab, Some(columns::Grab::Column { .. })), |root| {
+                root.child(
+                    div()
+                        .absolute()
+                        .top_0()
+                        .left_0()
+                        .size_full()
+                        .occlude()
+                        .cursor_col_resize(),
+                )
+            })
             .child({
                 let surface = this.clone();
                 canvas(
                     |_, _, _| {},
                     move |_, (), window, _| {
                         let moved = surface.clone();
-                        window.on_mouse_event(move |event: &MouseMoveEvent, phase, _, cx| {
+                        window.on_mouse_event(move |event: &MouseMoveEvent, phase, window, cx| {
                             if phase == DispatchPhase::Capture {
                                 let _ = moved.update(cx, |this, cx| {
-                                    if this.is_selecting() {
+                                    if this.resize_grab.is_some() {
+                                        this.drag_width(event.position.x, event.pressed_button, window, cx);
+                                    } else if this.is_selecting() {
                                         this.drag_text_selection(event.position, event.pressed_button, cx);
                                     }
                                 });
                             }
                         });
                         let released = surface.clone();
-                        window.on_mouse_event(move |event: &MouseUpEvent, phase, _, cx| {
+                        window.on_mouse_event(move |event: &MouseUpEvent, phase, window, cx| {
                             if phase == DispatchPhase::Capture {
                                 let _ = released.update(cx, |this, cx| {
-                                    if this.is_selecting() {
+                                    if event.button == MouseButton::Left && this.resize_grab.is_some() {
+                                        if matches!(this.resize_grab, Some(columns::Grab::Column { .. })) {
+                                            this.drag_width(event.position.x, Some(MouseButton::Left), window, cx);
+                                        }
+                                        this.end_resize(cx);
+                                    } else if this.is_selecting() {
                                         this.end_text_selection(Some(event.position), cx);
                                     }
                                 });
@@ -1153,35 +1186,6 @@ impl Render for AgentSurface {
                 .top_0()
                 .left_0()
                 .size_0()
-            })
-            .when(resizing, |root| {
-                // Capture window-wide mouse moves while resizing so drags off the thin handle keep tracking.
-                let resize_surface = this.clone();
-                root.child(
-                    canvas(
-                        |_, _, _| {},
-                        move |_, (), window, _| {
-                            let moved = resize_surface.clone();
-                            window.on_mouse_event(move |event: &MouseMoveEvent, phase, window, cx| {
-                                if phase == DispatchPhase::Capture {
-                                    let _ = moved.update(cx, |this, cx| {
-                                        this.drag_width(event.position.x, event.pressed_button, window, cx);
-                                    });
-                                }
-                            });
-                            let released = resize_surface.clone();
-                            window.on_mouse_event(move |_: &MouseUpEvent, phase, _, cx| {
-                                if phase == DispatchPhase::Capture {
-                                    let _ = released.update(cx, super::AgentSurface::end_resize);
-                                }
-                            });
-                        },
-                    )
-                    .absolute()
-                    .top_0()
-                    .left_0()
-                    .size_0(),
-                )
             })
             .child({
                 let frame = self.frame.clone();

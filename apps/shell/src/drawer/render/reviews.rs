@@ -256,12 +256,14 @@ impl AgentSurface {
         let mut identity = model
             .as_ref()
             .map_or_else(|| mark.name.clone(), |m| state.model_label(m));
-        let full = format!("{} · {identity}", mark.name);
+        let mut full = format!("{} · {identity}", mark.name);
         identity = picker::short_model_name(&identity).to_string();
         if let Some(effort) = state.shown_effort().filter(|e| e != "default") {
-            identity.push_str(" · ");
-            identity.push_str(&state.effort_label(model.as_deref(), &effort));
+            let effort = state.effort_label(model.as_deref(), &effort);
+            let _ = write!(identity, " · {effort}");
+            let _ = write!(full, " · {effort}");
         }
+        let compact = column < 390.;
         div()
             .flex_none()
             .w(px(column))
@@ -270,13 +272,15 @@ impl AgentSurface {
             .pt(px(10.))
             .flex()
             .items_center()
-            .gap(px(7.))
+            .gap(px(if compact { 4. } else { 7. }))
             .text_size(px(style::SMALL))
             .text_color(rgb(p.muted))
             .child(thread_list::harness_icon(&mark, 15., p.canvas, p))
             .child(
                 div()
                     .id("review-model")
+                    .role(Role::Label)
+                    .aria_label(full.clone())
                     .flex_shrink(1.)
                     .min_w_0()
                     .text_ellipsis()
@@ -291,7 +295,7 @@ impl AgentSurface {
                         .flex()
                         .items_center()
                         .gap(px(5.))
-                        .px(px(4.))
+                        .when(!compact, |d| d.px(px(4.)))
                         .h(px(22.))
                         .child(icon("shield", p.muted, 13.))
                         .child(agent::mode_name(&mode, state.modes()))

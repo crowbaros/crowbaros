@@ -188,7 +188,7 @@ impl AgentSurface {
     fn brand(&self, name: &'static str, state: &agent::AgentState, mark: ImageSource, p: Palette) -> Div {
         let waiting = state.threads().iter().filter(|t| t.waiting && !t.archived).count();
         let trouble = if !state.configured() || !state.connected() {
-            Some("Not reachable")
+            Some(if name == "Threads" { "Offline" } else { "Not reachable" })
         } else if state.no_harness() {
             Some("No harness")
         } else {
@@ -208,10 +208,15 @@ impl AgentSurface {
                     .font_weight(FontWeight::SEMIBOLD)
                     .child(name),
             )
-            .when(name == "Threads" && waiting > 0, |d| {
+            .when(name == "Threads" && waiting > 0 && trouble.is_none(), |d| {
+                let label = format!("{waiting} waiting");
                 d.child(
                     div()
-                        .flex_none()
+                        .id("waiting-count")
+                        .role(Role::Status)
+                        .aria_label(label.clone())
+                        .min_w_0()
+                        .text_ellipsis()
                         .px(px(6.))
                         .py(px(1.))
                         .rounded(px(style::RADIUS_S))
@@ -219,12 +224,15 @@ impl AgentSurface {
                         .text_size(px(style::META))
                         .font_weight(FontWeight::SEMIBOLD)
                         .text_color(rgb(p.warning()))
-                        .child(format!("{waiting} waiting")),
+                        .child(label),
                 )
             })
             .when_some(trouble, |d, trouble| {
                 d.child(
                     div()
+                        .id("thread-connection")
+                        .role(Role::Status)
+                        .aria_label(trouble)
                         .flex_none()
                         .px(px(6.))
                         .py(px(1.))
@@ -507,7 +515,8 @@ impl AgentSurface {
         if in_thread && state.thread_has_root_allowance() {
             bar = bar.child(self.root_allowance_control(state, p, cx));
         }
-        if in_thread && split {
+        let show_actions = split && width >= 520.;
+        if in_thread && show_actions {
             let can_root = state.connected();
             let why_not = header_action_off(state.connected());
             let labelled = move |id: &'static str, glyph: &'static str, label: &'static str, enabled: bool| {
@@ -561,7 +570,7 @@ impl AgentSurface {
                     })),
             );
         }
-        if in_thread && !split {
+        if in_thread && !show_actions {
             bar = bar.child(
                 style::icon_button("agent-thread-more", "more", "More for this thread", true, p)
                     .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
@@ -824,6 +833,7 @@ impl AgentSurface {
         &self,
         controller: &AgentRenderSnapshot,
         mark: ImageSource,
+        width: f32,
         p: Palette,
         window: &Window,
         cx: &mut Context<Self>,
@@ -848,7 +858,7 @@ impl AgentSurface {
         list = list.child(self.thread_rows(controller, false, p, cx));
         div()
             .flex_none()
-            .w(px(style::SIDEBAR_WIDTH))
+            .w(px(width))
             .h_full()
             .flex()
             .flex_col()
@@ -2166,10 +2176,115 @@ impl AgentSurface {
         Some(container)
     }
 
-    /// Moves the highlighted row in the open Share popover up or down, and
-    /// scrolls the visual target list so the highlighted row stays in view.
+    pub(super) fn column_handle(
+        &self,
+        edge: columns::Divider,
+        parent_width: f32,
+        state: &agent::AgentState,
+        p: Palette,
+        cx: &mut Context<Self>,
+    ) -> Stateful<Div> {
+        use columns::{Column, Grab, STEP};
+        use crowbar_protocol::lever::TaskKind;
+        let (id, label, value) = match edge.column {
+            Column::Threads => ("resize-threads", "Thread list width", edge.width),
+            Column::Review => (
+                "resize-review",
+                match state.task_parent().map(|parent| &parent.kind) {
+                    Some(TaskKind::Review) => "Parent width beside review",
+                    Some(TaskKind::Research) => "Parent width beside research",
+                    _ => "Parent width beside task",
+                },
+                parent_width,
+            ),
+        };
+        let grabbed = matches!(self.resize_grab, Some(Grab::Column { divider,.. }) if divider.column == edge.column);
+        div()
+            .id(id)
+            .group(id)
+            .role(Role::Splitter)
+            .aria_label(label)
+            .aria_orientation(Orientation::Vertical)
+            .aria_numeric_value(f64::from(value))
+            .aria_min_numeric_value(f64::from(edge.min))
+            .aria_max_numeric_value(f64::from(edge.max))
+            .aria_numeric_value_step(f64::from(STEP))
+            .aria_description("Left and Right move the divider. Enter resets the width.")
+            .tab_index(0)
+            .absolute()
+            .top_0()
+            .left(px(edge.x - 5.))
+            .h_full()
+            .w(px(10.))
+            .occlude()
+            .cursor_col_resize()
+            .flex()
+            .justify_center()
+            .focus_visible(move |s| {
+                s.bg(rgb(p.focus))
+                    .border_l_4()
+                    .border_r_4()
+                    .border_color(rgb(style::mix(p.canvas, p.focus, 0.10)))
+            })
+            .child(
+                div()
+                    .h_full()
+                    .w(px(2.))
+                    .when(grabbed, |line| line.bg(rgb(p.focus)))
+                    .group_hover(id, move |line| line.bg(rgb(p.focus))),
+            )
+            .child(tracked(&self.frame, id.into(), false))
+            .when(!grabbed, |handle| {
+                handle.tooltip(move |_, cx| {
+                    cx.new(|_| style::Tip::new(format!("{label} · Drag to resize · Double-click to reset"), p))
+                        .into()
+                })
+            })
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(move |this, event: &MouseDownEvent, w, cx| {
+                    cx.stop_propagation();
+                    w.prevent_default();
+                    if event.click_count >= 2 {
+                        this.resize_grab = None;
+                        this.keep_column(edge.column, None, cx);
+                    } else {
+                        this.resize_grab = Some(Grab::Column {
+                            start: event.position.x,
+                            divider: edge,
+                            width: edge.width,
+                        });
+                        cx.notify();
+                    }
+                }),
+            )
+            .on_action(cx.listener(move |this, _: &SendMessage, _, cx| {
+                cx.stop_propagation();
+                this.keep_column(edge.column, None, cx);
+            }))
+            .on_key_down(cx.listener(move |this, event: &KeyDownEvent, _, cx| {
+                let mods = &event.keystroke.modifiers;
+                if mods.control || mods.platform || mods.alt {
+                    return;
+                }
+                let step = if mods.shift { 1. } else { STEP };
+                let right = match event.keystroke.key.as_str() {
+                    "left" => -step,
+                    "right" => step,
+                    "home" => -edge.max,
+                    "end" => edge.max,
+                    _ => return,
+                };
+                cx.stop_propagation();
+                let width = edge.moved(right);
+                if (width - edge.width).abs() >= 0.5 {
+                    this.keep_column(edge.column, Some(width), cx);
+                }
+            }))
+    }
+
     pub(super) fn resize_handle(&self, recessed: bool, p: Palette, cx: &mut Context<Self>) -> Stateful<Div> {
-        let grabbed = self.resize_grab.is_some();
+        let grabbed = matches!(self.resize_grab, Some(columns::Grab::Drawer { .. }));
         div()
             .id("agent-resize")
             .group("agent-resize")
@@ -2205,7 +2320,10 @@ impl AgentSurface {
                         this.set_width(drawer_place::agent_surface_width(this.display_width), w, cx);
                         this.keep_width(cx);
                     } else {
-                        this.resize_grab = Some((event.position.x, w.viewport_size().width.into()));
+                        this.resize_grab = Some(columns::Grab::Drawer {
+                            start: event.position.x,
+                            width: w.viewport_size().width.into(),
+                        });
                     }
                     cx.notify();
                 }),

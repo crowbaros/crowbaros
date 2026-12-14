@@ -298,6 +298,8 @@ pub enum Request {
         /// Whether the surface is a window of its own.
         popped: bool,
     },
+    /// Save the widths inside the Agent's surface. Replies with [`Done`].
+    SaveDrawerColumns { columns: crate::lever::DrawerColumns },
     /// The apps the person keeps in the dock. Replies with
     /// [`SavedDockPins`].
     DockPins {},
@@ -1024,7 +1026,7 @@ mod tests {
     use serde_json::json;
     use std::collections::BTreeSet;
 
-    const REQUEST_VARIANTS: usize = 37;
+    const REQUEST_VARIANTS: usize = 38;
 
     fn variant(request: &Request) -> usize {
         match request {
@@ -1064,6 +1066,7 @@ mod tests {
             Request::BrowseThemes {} => 34,
             Request::ThemeThumbnail { .. } => 35,
             Request::FavoriteTheme { .. } => 36,
+            Request::SaveDrawerColumns { .. } => 37,
             Request::OpenTerminal {} => 0,
         }
     }
@@ -1144,6 +1147,21 @@ mod tests {
             (Request::InputPreferences {}, json!({"op": "input_preferences"})),
             (Request::PowerPreferences {}, json!({"op": "power_preferences"})),
             (Request::DrawerPlace {}, json!({"op": "drawer_place"})),
+            (
+                Request::SaveDrawerColumns {
+                    columns: crate::lever::DrawerColumns {
+                        threads: std::num::NonZeroU16::new(280),
+                        review: std::num::NonZeroU16::new(432),
+                    },
+                },
+                json!({"op":"save_drawer_columns","columns":{"threads":280,"review":432}}),
+            ),
+            (
+                Request::SaveDrawerColumns {
+                    columns: Default::default(),
+                },
+                json!({"op":"save_drawer_columns","columns":{}}),
+            ),
             (
                 Request::SaveDrawerPlace {
                     fraction: Some(0.5),
