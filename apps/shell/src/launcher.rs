@@ -107,6 +107,10 @@ impl Launcher {
         };
     }
 
+    fn can_choose(&self, cx: &App) -> bool {
+        !self.busy && self.menu.is_none() && !self.input.read(cx).is_composing()
+    }
+
     fn selected_app(&self) -> Option<&AppEntry> {
         self.matches.get(self.selected).map(|&index| &self.apps[index])
     }
@@ -140,7 +144,7 @@ impl Launcher {
 
     fn scroll(&mut self, event: &ScrollEvent, cx: &mut Context<Self>) {
         let total = self.matches.len();
-        if self.busy || self.menu.is_some() || event.modifiers.modified() || total <= self.page_size {
+        if !self.can_choose(cx) || event.modifiers.modified() || total <= self.page_size {
             self.scroll_rows = self.offset() as f32;
             return;
         }
@@ -156,7 +160,7 @@ impl Launcher {
     }
 
     fn page(&mut self, forward: bool, cx: &mut Context<Self>) {
-        if self.busy || self.menu.is_some() || self.matches.is_empty() {
+        if !self.can_choose(cx) || self.matches.is_empty() {
             return;
         }
         let move_by_page = |i: usize| {
@@ -174,7 +178,7 @@ impl Launcher {
 
     fn step(&mut self, delta: i32, cx: &mut Context<Self>) {
         let len = self.matches.len();
-        if !self.busy && self.menu.is_none() && len > 0 {
+        if self.can_choose(cx) && len > 0 {
             self.selected = (self.selected as i32 + delta).rem_euclid(len as i32) as usize;
             self.reveal();
             cx.notify();
@@ -182,7 +186,7 @@ impl Launcher {
     }
 
     fn show_menu(&mut self, w: &mut Window, cx: &mut Context<Self>) {
-        if self.busy || self.menu.is_some() {
+        if !self.can_choose(cx) {
             return;
         }
         if let Some(app) = self.selected_app().filter(|app| pinnable(app)) {
@@ -239,6 +243,12 @@ impl Launcher {
             return;
         }
         let key = &event.keystroke;
+        if self.input.read(cx).is_composing() {
+            if matches!(key.key.as_str(), "enter" | "tab") {
+                cx.stop_propagation();
+            }
+            return;
+        }
         let mods = key.modifiers;
         if mods.alt || mods.platform || mods.control || mods.function {
             return;
@@ -254,7 +264,7 @@ impl Launcher {
     }
 
     fn open(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.busy || self.menu.is_some() {
+        if !self.can_choose(cx) {
             return;
         }
         if let Some(result) = crowbar_calc::launcher_result(&self.query) {

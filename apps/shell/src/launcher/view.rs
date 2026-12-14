@@ -5,7 +5,7 @@ use crate::{
     icons::app_icon,
     model::Popover,
     theme::Palette,
-    ui::{Close, Next, Previous, hint, icon},
+    ui::{BAR_HEIGHT, Close, DOCK_HEIGHT, Next, Previous, hint, icon},
 };
 use crowbar_ui::{
     TextInput, bind_activate,
@@ -25,12 +25,11 @@ struct Page {
 }
 
 impl Page {
-    fn can_select(self, view: &Launcher) -> bool {
+    fn can_select(self, view: &Launcher, cx: &App) -> bool {
         view.results_revision == self.revision
             && view.offset() == self.offset
             && view.page_size == self.rows
-            && !view.busy
-            && view.menu.is_none()
+            && view.can_choose(cx)
     }
 }
 
@@ -124,6 +123,7 @@ impl Launcher {
     fn row(&self, i: usize, page: Page, p: Palette, cx: &mut Context<Self>) -> Stateful<Div> {
         let app = &self.apps[self.matches[i]];
         let selected = self.selected == i;
+        let enabled = self.can_choose(cx);
         let dock = pinnable(app);
         let m = self.model.read(cx);
         let color = signal(p.ui);
@@ -135,7 +135,7 @@ impl Launcher {
             .role(Role::ListBoxOption)
             .aria_label(name.clone())
             .aria_selected(selected)
-            .aria_disabled(self.busy)
+            .aria_disabled(!enabled)
             .h(px(ROW_HEIGHT))
             .flex_none()
             .pl(px(10.))
@@ -146,7 +146,7 @@ impl Launcher {
             .rounded(px(8.))
             .overflow_hidden()
             .when(selected, |d| d.bg(rgb(bg)))
-            .when(!self.busy, gpui::Styled::cursor_pointer)
+            .when(enabled, gpui::Styled::cursor_pointer)
             .child(app_details(app, m, ink, p))
             .when(selected && m.dock.is_pinned(&app.id), |d| {
                 d.child(
@@ -157,7 +157,7 @@ impl Launcher {
                         .child("In Dock"),
                 )
             })
-            .when(selected && dock && !self.busy && self.menu.is_none(), |d| {
+            .when(selected && dock && enabled, |d| {
                 let more = div()
                     .id("launcher-actions")
                     .role(Role::Button)
@@ -172,27 +172,27 @@ impl Launcher {
                     .child(icon("more", ink, 17.))
                     .on_click(cx.listener(move |this, event: &ClickEvent, w, cx| {
                         cx.stop_propagation();
-                        if event.click_count() == 1 && page.can_select(this) && this.selected == i {
+                        if event.click_count() == 1 && page.can_select(this, cx) && this.selected == i {
                             this.show_menu(w, cx);
                         }
                     }));
                 d.child(hint(more, "Dock actions · Shift+F10".into(), p))
             })
             .on_mouse_move(cx.listener(move |this, _, _, cx| {
-                if page.can_select(this) && this.selected != i {
+                if page.can_select(this, cx) && this.selected != i {
                     this.selected = i;
                     cx.notify();
                 }
             }))
             .on_click(cx.listener(move |this, event: &ClickEvent, w, cx| {
-                if page.can_select(this) && event.click_count() == 1 {
+                if page.can_select(this, cx) && event.click_count() == 1 {
                     this.selected = i;
                     this.open(w, cx);
                 }
             }))
             .when(dock, |d| {
                 d.on_aux_click(cx.listener(move |this, event: &ClickEvent, w, cx| {
-                    if event.is_right_click() && page.can_select(this) {
+                    if event.is_right_click() && page.can_select(this, cx) {
                         this.selected = i;
                         this.show_menu(w, cx);
                     }
@@ -242,6 +242,12 @@ impl Launcher {
             .child(
                 div()
                     .id("launcher-menu-row")
+                    .on_mouse_down_out(cx.listener(|this, event: &MouseDownEvent, w, cx| {
+                        if event.button == MouseButton::Right {
+                            cx.stop_propagation();
+                            this.close_menu(w, cx);
+                        }
+                    }))
                     .role(Role::Menu)
                     .aria_label(format!("Dock actions for {name}"))
                     .absolute()
@@ -316,7 +322,7 @@ impl Launcher {
                 d.child(icon("copy", signal(p.ui), 17.))
                     .cursor_pointer()
                     .on_click(cx.listener(move |this, _, w, cx| {
-                        if page.can_select(this) {
+                        if page.can_select(this, cx) {
                             this.open(w, cx);
                         }
                     }))
@@ -344,6 +350,7 @@ impl Launcher {
             return bar.child(
                 div()
                     .id("launch-error")
+                    .min_w_0()
                     .role(Role::Alert)
                     .aria_label(error.clone())
                     .text_color(rgb(p.text))
@@ -353,6 +360,9 @@ impl Launcher {
         }
         if self.busy {
             return bar.child("Opening application…");
+        }
+        if self.input.read(cx).is_composing() {
+            return bar.child("Finish typing to choose");
         }
         if math.is_some() || total == 0 {
             let prompt = match math {
@@ -405,8 +415,10 @@ impl Render for Launcher {
         let size = w.viewport_size();
         let width = (f32::from(size.width) - 24.).clamp(1., 520.);
         let height = f32::from(size.height);
-        let top = ((height - HEADER - FOOTER - PAGE_SIZE as f32 * STRIDE) / 2.).clamp(8., 56.);
-        let rows = (((height - top - HEADER - FOOTER - 8.) / STRIDE) as usize).clamp(1, PAGE_SIZE);
+        let available = height - HEADER - FOOTER - BAR_HEIGHT - DOCK_HEIGHT - 16.;
+        let rows = ((available / STRIDE) as usize).clamp(1, PAGE_SIZE);
+        let space = height - HEADER - FOOTER - rows as f32 * STRIDE;
+        let top = (space / 2.).min(space - DOCK_HEIGHT - 8.).clamp(8., 56.);
         if self.page_size != rows {
             self.page_size = rows;
             self.reveal();
