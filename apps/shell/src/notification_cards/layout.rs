@@ -2,7 +2,7 @@
 
 use super::{Beside, Card, Place};
 use crate::ui::{BAR_HEIGHT, DOCK_HEIGHT};
-use gpui::{App, FontWeight, IndentAdjustment, LineFragment, LineWrapper, Pixels, Size, font, px};
+use gpui::{App, FontWeight, Pixels, Size, TextRun, WindowTextSystem, font, px};
 
 pub(super) const WIDTH: f32 = 320.;
 pub(super) const EDGE: f32 = 12.;
@@ -39,6 +39,8 @@ const COMPACT: Spacing = Spacing {
 pub(super) struct Lines {
     pub summary: usize,
     pub body: usize,
+    pub more_summary: bool,
+    pub more_body: bool,
 }
 
 impl Lines {
@@ -56,28 +58,37 @@ impl Lines {
     fn shorten(&mut self) {
         if self.body > 1 || self.summary <= 1 {
             self.body -= 1;
+            self.more_body = true;
         } else {
             self.summary -= 1;
+            self.more_summary = true;
         }
     }
 }
 
-pub(super) fn lines(wrapper: &mut LineWrapper, text: &str, width: Pixels, max: usize) -> usize {
+fn line_count(
+    system: &WindowTextSystem,
+    text: &str,
+    size: f32,
+    weight: FontWeight,
+    width: Pixels,
+    max: usize,
+) -> usize {
     if text.is_empty() {
         return 0;
     }
-    let mut count = 0;
-    for paragraph in text.split('\n') {
-        let fragments = [LineFragment::text(paragraph)];
-        count += 1 + wrapper
-            .wrap_line(&fragments, width, IndentAdjustment::NoIndent)
-            .take(max - count - 1)
-            .count();
-        if count >= max {
-            break;
-        }
-    }
-    count
+    let mut face = font(crowbar_ui::FONT_UI);
+    face.weight = weight;
+    let run = TextRun {
+        len: text.len(),
+        font: face,
+        ..Default::default()
+    };
+    system
+        .shape_text(text.to_owned().into(), px(size), &[run], Some(width), Some(max + 1))
+        .map_or(max + 1, |lines| {
+            lines.iter().map(|line| line.wrap_boundaries().len() + 1).sum()
+        })
 }
 
 pub(super) struct Layout {
@@ -95,16 +106,26 @@ pub(super) fn right(agent: Option<Beside>) -> f32 {
 
 impl Layout {
     pub(super) fn fit(cards: &[Card], display: Size<Pixels>, cx: &App) -> Self {
-        let mut summary_font = font(crowbar_ui::FONT_UI);
-        summary_font.weight = FontWeight::SEMIBOLD;
-        let mut summary = cx.text_system().line_wrapper(summary_font, px(SUMMARY_SIZE));
-        let mut body = cx.text_system().line_wrapper(font(crowbar_ui::FONT_UI), px(BODY_SIZE));
+        let system = WindowTextSystem::new(cx.text_system().clone());
         let width = px((Self::width(display) - 2. * (PAD_X + BORDER)).max(1.));
         let rows = cards
             .iter()
-            .map(|card| Lines {
-                summary: lines(&mut summary, &card.summary, width, SUMMARY_LINES),
-                body: lines(&mut body, &card.body, width, BODY_LINES),
+            .map(|card| {
+                let summary = line_count(
+                    &system,
+                    &card.summary,
+                    SUMMARY_SIZE,
+                    FontWeight::SEMIBOLD,
+                    width,
+                    SUMMARY_LINES,
+                );
+                let body = line_count(&system, &card.body, BODY_SIZE, FontWeight::NORMAL, width, BODY_LINES);
+                Lines {
+                    summary: summary.min(SUMMARY_LINES),
+                    body: body.min(BODY_LINES),
+                    more_summary: summary > SUMMARY_LINES,
+                    more_body: body > BODY_LINES,
+                }
             })
             .collect();
         let mut layout = Self {

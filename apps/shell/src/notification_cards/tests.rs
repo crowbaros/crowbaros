@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: MIT
 
-use super::{Beside, Card, EDGE, Layout, WIDTH, body_text, layout::lines, word_for_lever};
+use super::{Beside, Card, EDGE, Layout, WIDTH, body_text, word_for_lever};
 use crate::agent::types::AgentCommand;
 use crowbar_protocol::notifications::Urgency;
 
@@ -19,8 +19,7 @@ fn card(summary: &str, body: &str) -> Card {
 #[gpui::test]
 fn text_takes_lines_up_to_its_bound(cx: &mut TestAppContext) {
     cx.read(|cx| {
-        let mut wrapper = cx.text_system().line_wrapper(gpui::font(crowbar_ui::FONT_UI), px(12.5));
-        let mut count = |s: &str| lines(&mut wrapper, s, px(290.), 4);
+        let count = |s: &str| Layout::fit(&[card("", s)], size(px(1280.), px(800.)), cx).rows[0].body;
         assert_eq!(count(""), 0);
         assert_eq!(count("short"), 1);
         assert_eq!(count("a\nb\n\nc"), 4);

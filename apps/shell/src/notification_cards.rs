@@ -44,7 +44,10 @@ fn source(card: &Card, inline: bool, p: Palette) -> Div {
         } else {
             &card.summary
         };
-        format!("{name}  ·  {}", text.lines().next().unwrap_or_default())
+        match text.lines().next() {
+            Some(line) if !line.is_empty() => format!("{name} · {line}"),
+            _ => name.to_owned(),
+        }
     } else {
         name.to_owned()
     };
@@ -126,7 +129,7 @@ impl CardsView {
                         .line_height(px(SUMMARY_LINE))
                         .font_weight(FontWeight::SEMIBOLD)
                         .text_color(rgb(p.text))
-                        .text_ellipsis()
+                        .when(lines.more_summary, Styled::text_ellipsis)
                         .line_clamp(lines.summary)
                         .child(card.summary.clone()),
                 )
@@ -139,7 +142,7 @@ impl CardsView {
                         .text_size(px(BODY_SIZE))
                         .line_height(px(BODY_LINE))
                         .text_color(rgb(p.muted))
-                        .text_ellipsis()
+                        .when(lines.more_body, Styled::text_ellipsis)
                         .line_clamp(lines.body)
                         .child(body_text(&card.body, lines.body)),
                 )
