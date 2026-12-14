@@ -156,7 +156,7 @@ fn project_limits(
     let enabled =
         !view.checking_folder && state.connected && snapshot.settings_error.is_none() && state.confirm.is_none();
     let focus = view.focus_for("project-limits", cx);
-    let mut rows = page(state, palette).max_w(px(720.)).child(
+    let mut rows = page(state, palette).child(
         div()
             .w_full()
             .flex()
@@ -302,21 +302,25 @@ fn project_limits(
             let key = format!("project-{i}-harness-{id}");
             let focus = view.focus_for(&key, cx);
             let path = std::path::Path::new(&folder);
-            let restriction = if blocked {
-                Some("Delegation off in Setup")
-            } else if rules.iter().any(|rule| {
-                let parent = std::path::Path::new(&rule.folder);
-                path != parent && path.starts_with(parent) && !rule.allowed.contains(&id)
-            }) {
-                Some("Blocked by a parent folder")
-            } else {
-                None
-            };
+            let parent = rules
+                .iter()
+                .filter_map(|rule| {
+                    let parent = std::path::Path::new(&rule.folder);
+                    (!blocked && path != parent && path.starts_with(parent) && !rule.allowed.contains(&id))
+                        .then_some(parent)
+                })
+                .max_by_key(|parent| parent.components().count())
+                .map(|parent| format!("Blocked by {}", parent.display()));
             let mut action = format!("Allow {label} ({id}) in {folder}");
-            let detail = if let Some(reason) = restriction {
+            let detail = if blocked {
+                let reason = "Delegation off in Setup";
                 action.push_str(". ");
                 action.push_str(reason);
                 Some(reason.to_owned())
+            } else if let Some(reason) = &parent {
+                let scope = "This switch changes only this limit.";
+                action = format!("{action}. {reason}. {scope}");
+                Some(scope.to_owned())
             } else if !instance.config.enabled
                 || !instance.installed
                 || matches!(
@@ -342,6 +346,24 @@ fn project_limits(
                         .truncate()
                         .text_ellipsis_middle(),
                 );
+            let identity = div()
+                .flex()
+                .flex_col()
+                .child(identity)
+                .when_some(parent.as_ref(), |d, reason| {
+                    d.child(
+                        div()
+                            .id(format!("{key}-parent"))
+                            .tooltip(crate::view::widgets::tip(reason.clone(), palette))
+                            .text_size(px(TEXT_SUPPORTING))
+                            .font_weight(FontWeight::NORMAL)
+                            .text_color(rgb(palette.warning))
+                            .w_full()
+                            .truncate()
+                            .text_ellipsis_middle()
+                            .child(reason.clone()),
+                    )
+                });
             let toggle = switch(
                 key,
                 action,
@@ -379,7 +401,7 @@ fn project_limits(
                                 .flex()
                                 .items_center()
                                 .gap(px(8.))
-                                .when(restriction.is_some(), |d| {
+                                .when(blocked || parent.is_some(), |d| {
                                     d.child(crate::view::icons::Icon::Lock.draw(14., palette.warning))
                                 })
                                 .child(toggle),
@@ -388,6 +410,7 @@ fn project_limits(
                         .flex_1()
                         .min_w_0()
                         .pl(px(12.))
+                        .gap(px(6.))
                         .py(px(8.)),
                     ),
             );
@@ -974,7 +997,7 @@ pub(crate) fn render_threads(
     titles_group = titles_group.child(thread_row(
         "Model",
         Some(if title_instance_id.is_none() {
-            "Pick a harness above to choose the Model that writes titles."
+            "Choose a specific harness to override its default Model."
         } else {
             "Used to write the title."
         }),

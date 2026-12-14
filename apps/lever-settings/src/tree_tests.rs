@@ -439,8 +439,15 @@ fn project_switches_stay_beside_the_harnesses_on_wide_windows(cx: &mut TestAppCo
     let (_, window) = open("project-limits", cx);
     window.simulate_resize(size(px(1320.), px(864.)));
     window.run_until_parked();
+    let origin = assert_window_tree(window)
+        .find(Role::Heading, "Threads")
+        .unwrap()
+        .bounds
+        .unwrap();
     click(window, Role::Button, "Manage");
     let tree = assert_window_tree(window);
+    let folder = tree.find(Role::TextInput, "Project folder").unwrap().bounds.unwrap();
+    assert!((folder.x0 - origin.x0).abs() < 1., "{origin:?} {folder:?}");
     let scale = f64::from(window.update(|w, _| w.scale_factor()));
     let toggles = tree.controls.iter().filter(|c| c.role == Role::Switch);
     assert_eq!(toggles.clone().count(), 6);
@@ -479,7 +486,7 @@ fn a_folder_switch_shows_the_local_rule_and_any_known_broader_block(cx: &mut Tes
     });
     click(window, Role::Button, "Manage");
     let tree = assert_window_tree(window);
-    let local = "Allow OpenCode (opencode) in /home/crowbar/Projects/tide/release. Blocked by a parent folder";
+    let local = "Allow OpenCode (opencode) in /home/crowbar/Projects/tide/release. Blocked by /home/crowbar/Projects/tide. This switch changes only this limit.";
     let parent = tree.find(Role::Switch, local).unwrap();
     assert!(!parent.disabled);
     assert_eq!(parent.toggled, Some(gpui::Toggled::True));
@@ -498,6 +505,21 @@ fn a_folder_switch_shows_the_local_rule_and_any_known_broader_block(cx: &mut Tes
         assert!(!rules[1].allowed.contains("opencode"));
         assert!(rules[2].allowed.contains("opencode"));
     });
+    window.update(|_, cx| {
+        view.update(cx, |v, cx| {
+            let mut snapshot = v.state.snapshot().clone();
+            let mut ancestor = snapshot.project_delegation[0].clone();
+            ancestor.folder = "/home/crowbar/Projects".into();
+            snapshot.project_delegation.insert(0, ancestor);
+            v.state.apply_snapshot(snapshot);
+            cx.notify();
+        });
+    });
+    window.run_until_parked();
+    assert_eq!(
+        assert_window_tree(window).find(Role::Switch, local).unwrap().toggled,
+        Some(gpui::Toggled::False)
+    );
 }
 
 #[gpui::test]
