@@ -373,3 +373,46 @@ fn a_second_click_does_not_close_the_next_minimized_window(cx: &mut TestAppConte
     win.run_until_parked();
     assert!(model.read_with(cx, |m, _| m.active_popover.is_none()));
 }
+
+#[gpui::test]
+fn the_heading_names_the_app_and_the_row_says_what_happens(cx: &mut TestAppContext) {
+    let (model, mut win) = open_app_menu(true, cx);
+    resize(&mut win, 213., 133.);
+    for (minimized, caption) in [(false, "Dock item Show window"), (true, "Dock item Restore")] {
+        win.update(|_, cx| {
+            model.update(cx, |m, _| {
+                m.snapshot.clients[0].minimized = minimized;
+            });
+            cx.refresh_windows();
+        });
+        win.run_until_parked();
+        let report = visible(&mut win);
+        assert!(
+            report
+                .controls
+                .iter()
+                .any(|c| c.role == Role::Heading && c.name.starts_with("Terminal"))
+        );
+        assert!(win.debug_bounds(caption).is_some(), "{caption}");
+        assert!(win.debug_bounds("Dock item Terminal").is_none());
+    }
+    win.update(|_, cx| {
+        model.update(cx, |m, _| m.snapshot.clients[0].title = "Notes".into());
+        cx.refresh_windows();
+    });
+    win.run_until_parked();
+    assert!(win.debug_bounds("Dock item Notes").is_some());
+    assert!(win.debug_bounds("Minimized").is_some());
+}
+
+#[gpui::test]
+fn a_shelf_action_keeps_the_workspace_visible_when_arrows_take_the_heading(cx: &mut TestAppContext) {
+    let (_, mut win) = shelf_menu(cx);
+    resize(&mut win, 213., 133.);
+    for name in ["Dock item Restore", "Dock item Close"] {
+        let action = win.debug_bounds(name).unwrap();
+        let place = win.debug_bounds("Workspace 1").unwrap();
+        assert!(place.left() >= action.right() && place.center().y == action.center().y);
+        win.simulate_keystrokes("down");
+    }
+}

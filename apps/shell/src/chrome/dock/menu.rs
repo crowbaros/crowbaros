@@ -503,7 +503,12 @@ impl DockMenu {
                     .min_w_0()
                     .flex()
                     .flex_col()
-                    .child(div().truncate().child(label))
+                    .child(
+                        div()
+                            .debug_selector(|| format!("Dock item {label}"))
+                            .truncate()
+                            .child(label),
+                    )
                     .when_some(row.detail.filter(|_| height > ROW_HEIGHT), |d, detail| {
                         d.child(
                             div()
