@@ -355,7 +355,7 @@ impl Launcher {
                     .gap(px(if layout.compact { 4. } else { 8. }))
                     .pl(px(if layout.compact { 2. } else { 10. }))
                     .pr(px(if layout.compact { 2. } else { 8. }))
-                    .when(layout.menu_heading(), |d| d.justify_between())
+                    .when(layout.menu_heading(), gpui::Styled::justify_between)
                     .when_some(
                         self.selected_app()
                             .filter(|_| !layout.menu_heading() && action != DockAction::Unavailable),
