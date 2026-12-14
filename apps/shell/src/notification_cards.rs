@@ -60,6 +60,7 @@ fn source(card: &Card, inline: bool, p: Palette) -> Div {
         .line_height(px(APP_LINE))
         .child(
             div()
+                .debug_selector(|| format!("notification-source-{}", card.id))
                 .flex_1()
                 .min_w_0()
                 .truncate()

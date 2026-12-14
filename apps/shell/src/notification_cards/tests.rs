@@ -265,3 +265,24 @@ fn a_click_near_the_bottom_of_a_short_stack_dismisses_only_the_oldest_card(cx: &
         assert_eq!(shown, [3, 2]);
     });
 }
+
+#[gpui::test]
+fn a_long_app_name_leaves_room_for_the_message_on_a_single_line(cx: &mut TestAppContext) {
+    let model = test_model(LauncherClient::default(), cx);
+    resize(320, 196, cx);
+    model.update(cx, |m, _| {
+        for id in 1..=3 {
+            m.notifications
+                .show(id, &"W".repeat(64), "Ready", "", Urgency::Critical, None)
+                .unwrap();
+        }
+    });
+    cx.update(|cx| sync(&model, cx));
+    cx.run_until_parked();
+    let mut view = window(&model, cx);
+    let app = view.debug_bounds("notification-source-1").unwrap();
+    assert!(app.size.width > px(24.) && app.size.width <= px(74.), "{app:?}");
+    let message = view.debug_bounds("notification-text-1").unwrap();
+    assert!(app.right() < message.left());
+    assert!(message.size.width >= px(70.), "{message:?}");
+}
