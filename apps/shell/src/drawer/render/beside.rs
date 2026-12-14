@@ -202,7 +202,8 @@ impl AgentSurface {
                                         .child(path),
                                 )
                             }),
-                    ),
+                    )
+                    .when(!sidebar, |bar| bar.child(self.new_thread_button(enabled, p, cx))),
             )
             .children(self.waiting_reviews(&controller.state, parent.thread(), p, cx))
             .child(

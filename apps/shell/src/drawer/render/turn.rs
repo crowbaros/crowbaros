@@ -421,8 +421,12 @@ impl AgentSurface {
                 .child(
                     div()
                         .flex_none()
-                        .w(px(60.))
-                        .text_size(px(style::META))
+                        .w(px(if review && act.display_kind_label().len() <= 5 {
+                            48.
+                        } else {
+                            60.
+                        }))
+                        .text_size(px(if review { style::SMALL } else { style::META }))
                         .font_weight(FontWeight::SEMIBOLD)
                         .text_color(rgb(p.muted))
                         .child(act.display_kind_label()),
@@ -907,6 +911,29 @@ impl AgentSurface {
                     .text_color(rgb(p.muted))
                     .child(div().flex_none().child(icon("clock", p.muted, 13.)))
                     .child(div().min_w_0().text_ellipsis().child(wait_came_line(&turn.message))),
+            );
+        } else if turn.turn == 1
+            && let Some(parent) = controller.state.task_parent()
+        {
+            turn_col = turn_col.child(
+                div()
+                    .w_full()
+                    .rounded(px(style::RADIUS_M))
+                    .bg(rgb(style::block_fill(p)))
+                    .px(px(12.))
+                    .py(px(10.))
+                    .flex()
+                    .flex_col()
+                    .gap(px(4.))
+                    .child(
+                        div()
+                            .text_size(px(style::SMALL))
+                            .line_height(px(16.))
+                            .text_color(rgb(p.muted))
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .child(format!("{} brief", parent.kind.label())),
+                    )
+                    .child(sel.selectable_plain("assignment", turn.message.clone(), "")),
             );
         } else {
             let thread_id = controller.state.thread().map(str::to_string);

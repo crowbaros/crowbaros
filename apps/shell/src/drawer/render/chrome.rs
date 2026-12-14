@@ -163,7 +163,7 @@ impl AgentSurface {
 
     /// The control that starts a thread: in the header, and at the head of
     /// the list where it is beside a thread.
-    fn new_thread_button(&self, enabled: bool, p: Palette, cx: &mut Context<Self>) -> Stateful<Div> {
+    pub(super) fn new_thread_button(&self, enabled: bool, p: Palette, cx: &mut Context<Self>) -> Stateful<Div> {
         style::icon_button("new-agent-thread", "new-thread", "New thread (Ctrl+N)", enabled, p)
             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
             .child(tracked(&self.frame, "new-thread".into(), false))
@@ -313,7 +313,9 @@ impl AgentSurface {
         let mut bar = div()
             .flex_none()
             .h(px(AGENT_HEADER_HEIGHT))
-            .pl(px(if split || beside {
+            .pl(px(if beside {
+                style::GUTTER
+            } else if split {
                 title_inset
             } else if titled {
                 8.
@@ -428,7 +430,56 @@ impl AgentSurface {
             let name = if view == View::List { "Threads" } else { "Agent" };
             bar = bar.child(self.brand(name, state, mark, p));
         }
-        if bar_offers_new_thread(view, layout) {
+        if beside && let Some(parent) = state.visible_parent() {
+            let action = ThreadAction::Open(parent.thread.clone());
+            let click = action.clone();
+            let label = if parent.kind.is_review() {
+                "Hide review"
+            } else {
+                "Hide task"
+            };
+            let enabled = state.connected() && !state.is_busy();
+            bar = bar.child(
+                div()
+                    .id("hide-review")
+                    .relative()
+                    .flex_none()
+                    .role(Role::Button)
+                    .aria_label(label)
+                    .aria_disabled(!enabled)
+                    .text_size(px(style::SMALL))
+                    .text_color(rgb(p.muted))
+                    .h(px(style::CONTROL))
+                    .px(px(8.))
+                    .flex()
+                    .items_center()
+                    .rounded(px(style::RADIUS_S))
+                    .border_1()
+                    .border_color(transparent_black())
+                    .focus(move |s| s.border_color(rgb(p.focus)))
+                    .child(label)
+                    .child(self.control("review-hide".into(), false))
+                    .tooltip(move |_, cx| {
+                        cx.new(|_| style::Tip::new("Return to the parent without stopping work", p))
+                            .into()
+                    })
+                    .when(enabled, |b| {
+                        b.tab_index(0)
+                            .cursor_pointer()
+                            .hover(move |s| s.bg(rgb(style::hover_fill(p))).text_color(rgb(p.text)))
+                            .on_mouse_down(MouseButton::Left, |_, w, cx| {
+                                w.prevent_default();
+                                cx.stop_propagation();
+                            })
+                            .on_click(cx.listener(move |this, _, w, cx| this.action(click.clone(), w, cx)))
+                            .on_action(cx.listener(move |this, _: &SendMessage, w, cx| {
+                                cx.stop_propagation();
+                                this.action(action.clone(), w, cx);
+                            }))
+                    }),
+            );
+        }
+        if !beside && bar_offers_new_thread(view, layout) {
             bar = bar.child(self.new_thread_button(free, p, cx));
         }
         let workspace_thread = state

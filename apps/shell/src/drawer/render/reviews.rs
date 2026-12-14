@@ -249,10 +249,8 @@ impl AgentSurface {
                         .flex()
                         .items_center()
                         .gap(px(5.))
-                        .rounded(px(style::RADIUS_S))
-                        .px(px(7.))
+                        .px(px(4.))
                         .h(px(22.))
-                        .bg(rgb(style::block_fill(p)))
                         .child(icon("shield", p.muted, 13.))
                         .child(agent::mode_name(&mode, state.modes()))
                         .tooltip(move |_, cx| cx.new(|_| style::Tip::new("Access to this folder", p)).into()),
