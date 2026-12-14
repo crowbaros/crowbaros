@@ -72,7 +72,7 @@ fn status(id: &'static str, text: impl Into<String>, color: u32) -> Stateful<Div
 
 fn switches(entry: &HistoryEntry) -> String {
     format!(
-        "Studio {} · Reduced motion {}",
+        "Studio Mode {} · Reduced motion {}",
         if entry.after.studio { "on" } else { "off" },
         if entry.after.reduced_motion { "on" } else { "off" }
     )
@@ -383,8 +383,13 @@ impl Browser {
                 cards.child(card(&page.selected, false, p, self.accent_index, width, focus, shared))
             }));
             if shared {
-                let text = format!("Both · {}", switches(&page.current.entry));
-                panel = panel.child(status("history-common", text, p.muted));
+                let text = format!("Shared settings · {}", switches(&page.current.entry));
+                panel = panel.child(
+                    status("history-common", text, p.muted)
+                        .w_full()
+                        .text_center()
+                        .text_size(px(13.)),
+                );
             }
             if let Some(prompt) = self.prompt {
                 let label = match prompt.change {
@@ -463,16 +468,10 @@ impl Browser {
             } else {
                 let edit = |change| self.loading.is_none() && page.action(change).is_some();
                 let pin = self.toggle_pin();
-                let content = super::super::content_width(window);
-                let action_width = if page.current.entry.source == ChangeSource::Restore {
-                    410.
-                } else {
-                    282.
-                };
-                let start = (content * 0.5 + 6.).min((content - action_width).max(0.));
+                let pin_hint = "A pinned appearance stays in history until you unpin it.";
                 let mut actions = row()
                     .flex_wrap()
-                    .when(!same, |d| d.ml(px(start)))
+                    .when(!same, gpui::Styled::justify_end)
                     .when(page.action(Change::Remove).is_some(), |row| {
                         row.child(
                             button(
@@ -483,10 +482,15 @@ impl Browser {
                                 edit(Change::Remove),
                                 false,
                             )
+                            .when(
+                                [p.surface, crowbar_theme::mix(p.canvas, p.text, 17. / 255.)]
+                                    .into_iter()
+                                    .all(|bg| crowbar_theme::contrast_ratio(p.danger, bg) >= 4.5),
+                                |b| b.text_color(rgb(p.danger)),
+                            )
                             .aria_description("Review removing this saved appearance from history."),
                         )
                     })
-                    .when(!same, |d| d.child(div().flex_1()))
                     .child(
                         button(
                             "history-pin",
@@ -496,7 +500,8 @@ impl Browser {
                             edit(pin),
                             false,
                         )
-                        .aria_description("A pinned appearance stays in history until you unpin it."),
+                        .aria_description(pin_hint)
+                        .tooltip(move |_, cx| cx.new(|_| super::super::Hint(pin_hint.into(), p)).into()),
                     );
                 if page.current.entry.source == ChangeSource::Restore {
                     actions = actions.child(button(

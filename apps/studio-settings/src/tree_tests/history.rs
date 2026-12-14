@@ -89,7 +89,12 @@ fn a_live_comparison_shares_matching_settings_and_only_offers_refresh_for_recove
         .unwrap()
         .bounds
         .unwrap();
+    let pin = report.find(Role::Button, "Pin").unwrap().bounds.unwrap();
+    let scale = cx.update(|w, _| f64::from(w.scale_factor()));
     assert!(remove.x0 >= selected.x0 - 32. && remove.x1 + 80. < restore.x0);
+    assert!(remove.x1 < pin.x0 && pin.x0 - remove.x1 <= 16. * scale);
+    assert!(pin.x1 < restore.x0 && restore.x0 - pin.x1 <= 16. * scale);
+    status(cx, "Shared settings · Studio Mode off · Reduced motion on");
     fs::remove_dir_all(paths.theme_store().user_themes_dir().join("harbor")).unwrap();
     keypress(cx, "f5");
     status(cx, "Design unavailable · saved colors");
@@ -413,8 +418,8 @@ fn a_personal_picture_stays_out_of_the_comparison_and_studio_uses_neutral_colors
     let store = paths.theme_store();
     let cx = open(paths, backends, cx);
     status(cx, "Personal picture · Locked");
-    status(cx, "Studio on · Reduced motion on");
-    status(cx, "Studio off · Reduced motion on");
+    status(cx, "Studio Mode on · Reduced motion on");
+    status(cx, "Studio Mode off · Reduced motion on");
     let report = assert_window_tree(cx);
     for side in ["Current", "Selected"] {
         assert!(
