@@ -304,3 +304,84 @@ fn a_long_app_menu_keeps_its_actions_in_reach_and_shows_complete_windows(cx: &mu
     win.simulate_keystrokes("up up up");
     assert_focused(&mut win, "Log 19 · Minimized");
 }
+
+#[gpui::test]
+fn a_shelf_menu_tracks_its_icon_as_other_windows_are_minimized(cx: &mut TestAppContext) {
+    let (model, mut win) = shelf_menu(cx);
+    let position = |win: &mut gpui::VisualTestContext| {
+        let scale = win.update(|w, _| w.scale_factor());
+        crowbar_ui::assert_window_tree(win)
+            .find(gpui::Role::Button, "Restore")
+            .unwrap()
+            .center_logical(scale)
+            .unwrap()
+            .x
+    };
+    let before = position(&mut win);
+    win.update(|_, cx| {
+        model.update(cx, |m, _| m.snapshot.clients.push(minimized("editor")));
+        cx.refresh_windows();
+    });
+    win.run_until_parked();
+    assert_eq!(position(&mut win), before - px(20.));
+    assert_focused(&mut win, "Restore");
+}
+
+#[gpui::test]
+fn scrolling_moves_by_whole_windows_and_cannot_activate_a_hidden_choice(cx: &mut TestAppContext) {
+    use gpui::{Role, ScrollDelta, ScrollEvent, ScrollSource, TouchPhase};
+    let model = test_model(LauncherClient::default(), cx);
+    model.update(cx, |m, _| {
+        m.snapshot.clients = (0..24)
+            .map(|i| {
+                let mut window = minimized(&i.to_string());
+                window.title = format!("Document {i}");
+                window
+            })
+            .collect();
+    });
+    cx.update(|cx| {
+        crate::ui::bind_keys(cx);
+        super::toggle_minimized_overflow(model.clone(), 0., cx);
+    });
+    let mut win = open_menu_window(&model, cx);
+    let top = |win: &mut gpui::VisualTestContext| {
+        let report = crowbar_ui::assert_window_tree(win);
+        let item = report
+            .controls
+            .iter()
+            .find(|item| !item.hidden && item.role == Role::Button && item.name.starts_with("Document "))
+            .unwrap();
+        (
+            item.name.clone(),
+            item.center_logical(win.update(|w, _| w.scale_factor())).unwrap(),
+        )
+    };
+    let (title, position) = top(&mut win);
+    let scroll = |win: &mut gpui::VisualTestContext, delta, control| {
+        win.simulate_event(ScrollEvent {
+            position,
+            delta: ScrollDelta::Lines(point(0., delta)),
+            modifiers: gpui::Modifiers {
+                control,
+                ..Default::default()
+            },
+            touch_phase: TouchPhase::Moved,
+            source: ScrollSource::Pointer,
+        });
+        win.run_until_parked();
+    };
+    scroll(&mut win, -0.5, false);
+    assert_eq!(top(&mut win), (title.clone(), position));
+    scroll(&mut win, -2., true);
+    scroll(&mut win, -0.5, false);
+    assert_eq!(top(&mut win), (title, position));
+    scroll(&mut win, -1.5, false);
+    assert_eq!(top(&mut win), ("Document 7 · Workspace 1".into(), position));
+    win.simulate_keystrokes("enter");
+    assert!(model.read_with(cx, |m, _| m.active_popover.is_some()));
+    win.simulate_keystrokes("down");
+    assert_focused(&mut win, "Document 7 · Workspace 1");
+    win.simulate_keystrokes("home");
+    assert_focused(&mut win, "Document 5 · Workspace 1");
+}
