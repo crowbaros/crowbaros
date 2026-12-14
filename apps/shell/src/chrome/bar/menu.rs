@@ -149,6 +149,13 @@ impl Render for Menu {
                     cx.notify();
                 }
             }));
+        if !self.focus.is_focused(w)
+            && !rows
+                .iter()
+                .any(|r| self.controls.get(&r.action).is_some_and(|h| h.is_focused(w)))
+        {
+            w.focus(&self.focus, cx);
+        }
         self.controls.retain(|id| rows.iter().any(|r| &r.action == id));
         for (i, row) in rows.into_iter().enumerate() {
             let action = row.action;

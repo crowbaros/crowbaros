@@ -220,7 +220,7 @@ impl Workspaces {
                 })
                 .on_click(move |_, _, _| show.show_agent_workspace(thread.clone()))
                 .on_mouse_down(MouseButton::Right, move |event, _, cx| {
-                    agent_workspaces::toggle_menu(model.clone(), menu_thread.clone(), f32::from(event.position.x), cx)
+                    agent_workspaces::toggle_menu(model.clone(), menu_thread.clone(), f32::from(event.position.x), cx);
                 })
         });
         div()
@@ -371,6 +371,11 @@ fn status(item: Stateful<Div>, width: f32) -> Stateful<Div> {
 }
 
 impl Bar {
+    pub(crate) fn shield_center(m: &Model, width: Pixels) -> Pixels {
+        let fit = Workspaces::read(m).layout(m, f32::from(width));
+        px(fit.pad + fit.left - SHIELD / 2.)
+    }
+
     fn tools(m: &Model, fit: Layout, bar_w: f32, p: Palette, after: Option<Stateful<Div>>, cx: &Context<Self>) -> Div {
         let state = m.agent.state();
         let mark = state.mark();
@@ -476,11 +481,8 @@ impl Render for Bar {
         let stacked = below.is_some();
         let launcher = m.popover::<launcher::Launcher>().is_some();
         let yolo_open = m.popover::<yolo::YoloPopover>().is_some();
-        let shield =
-            yolo::switch(m.agent.state().yolo_mode(), yolo_open, p).on_click(cx.listener(move |this, _, _, cx| {
-                let offset = fit.pad + fit.left - SHIELD / 2. - width / 2.;
-                yolo::press_switch(this.model.clone(), px(offset), cx);
-            }));
+        let shield = yolo::switch(m.agent.state().yolo_mode(), yolo_open, p)
+            .on_click(cx.listener(|this, _, _, cx| yolo::press_switch(this.model.clone(), cx)));
         let strip = if fit.group == Group::None {
             workspaces.inline(&self.model, p, fit.space, cx)
         } else {
