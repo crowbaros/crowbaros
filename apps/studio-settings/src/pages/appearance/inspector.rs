@@ -472,8 +472,8 @@ impl AppearancePage {
                             .items_center()
                             .gap_3()
                             .min_w_0()
-                            .when(stack, |row| row.w_full())
-                            .when(!stack, |row| row.flex_1())
+                            .when(stack, gpui::Styled::w_full)
+                            .when(!stack, gpui::Styled::flex_1)
                             .when(changed && ready && !state.load_error, |row| {
                                 row.child(
                                     status("preview-context", context.clone(), p.muted)
