@@ -305,11 +305,7 @@ impl Service {
     fn evidence_target(&self, child: &str) -> Option<(crowbar_protocol::lever::TaskSummary, String)> {
         let record = self.recorded();
         let (parent, task) = record.task_for_child(child).ok()??;
-        if record.being_deleted(child)
-            || record.being_deleted(&parent)
-            || record.archived(child).ok()?
-            || record.archived(&parent).ok()?
-        {
+        if !record.review_available(&parent, child) {
             return None;
         }
         let session = record.review_session(child, &task.instance).ok()??;
@@ -572,6 +568,59 @@ impl Service {
 #[cfg(test)]
 mod tests {
     use super::{HarnessKind, access_covers_review};
+
+    #[test]
+    fn review_evidence_and_rechecks_require_both_threads_to_remain_available() {
+        use crate::service::{
+            HarnessKey,
+            journal::WriteBehindJournal,
+            record::Recorded,
+            turns::{PendingDelete, TurnTracker},
+        };
+        use crate::store::{NewThread, Store, TurnAttachments};
+        let path = std::env::temp_dir().join(format!("crowbar-review-{}.sqlite", crate::sys::random_hex(8)));
+        let store = Store::open(&path, 1).unwrap();
+        for id in ["parent", "child"] {
+            store
+                .begin_turn_with_attachments(
+                    id,
+                    Some(NewThread {
+                        title: id,
+                        cwd: "/project",
+                        harness_instance: None,
+                        harness_name: None,
+                        mode: "ask-first",
+                    }),
+                    "Check the project",
+                    None,
+                    TurnAttachments::default(),
+                    2,
+                )
+                .unwrap();
+        }
+        let journal = WriteBehindJournal::default();
+        let mut turns = TurnTracker::default();
+        let available =
+            |turns: &TurnTracker| Recorded::new(&store, &journal, turns).review_available("parent", "child");
+        assert!(available(&turns));
+        let during_delete = ["parent", "child"].map(|thread| {
+            turns.push_pending_delete(PendingDelete {
+                peer_id: 1,
+                thread: thread.into(),
+                harness_key: HarnessKey::Thread(thread.into()),
+                remaining: Default::default(),
+                in_flight: None,
+                warning: None,
+            });
+            let during_delete = available(&turns);
+            turns.remove_pending_delete(0);
+            assert!(available(&turns));
+            during_delete
+        });
+        store.close().unwrap();
+        std::fs::remove_file(path).unwrap();
+        assert_eq!(during_delete, [false, false]);
+    }
 
     #[test]
     fn a_mode_name_only_grants_the_access_its_harness_defines() {

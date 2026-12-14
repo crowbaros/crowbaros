@@ -769,10 +769,7 @@ impl Service {
             };
             if let Some(expected) = &request.recheck {
                 if assignment.as_ref().is_none_or(|(parent, task)| {
-                    &task.id != expected
-                        || self.recorded().archived(parent) != Ok(false)
-                        || self.recorded().being_deleted(parent)
-                        || self.recorded().archived(thread) != Ok(false)
+                    &task.id != expected || !self.recorded().review_available(parent, thread)
                 }) {
                     return error_outcome(ErrorCode::Refused, "This assignment is no longer available.");
                 }

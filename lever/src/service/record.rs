@@ -145,6 +145,12 @@ impl<'a> Recorded<'a> {
         self.turns.deleting(thread_id)
     }
 
+    pub(super) fn review_available(&self, parent: &str, child: &str) -> bool {
+        [parent, child]
+            .into_iter()
+            .all(|thread| !self.being_deleted(thread) && self.archived(thread) == Ok(false))
+    }
+
     /// Whether something of a thread waits or is on its way besides a turn:
     /// a queued message, a steered message the harness has yet to answer, a
     /// request, or a subagent that works.
