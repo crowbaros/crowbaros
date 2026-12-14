@@ -519,3 +519,55 @@ fn scrolling_after_a_choice_disappears_waits_for_an_explicit_selection(cx: &mut 
     panel.win.simulate_keystrokes("down enter");
     assert_eq!(copied(cx).as_deref(), Some("c"));
 }
+
+#[gpui::test]
+fn refreshing_a_scrolled_list_keeps_the_chosen_text_in_its_visible_slot(cx: &mut TestAppContext) {
+    let (mut panel, peer) = history(
+        cx,
+        vec![
+            (
+                READ,
+                &[r#"{"reply":"clipboard_history","items":["a","b","c","d","e","f","g","h","i","j","k","l","m"]}"#],
+            ),
+            (
+                READ,
+                &[
+                    r#"{"reply":"clipboard_history","items":["new","a","b","c","d","e","f","g","h","i","j","k","l","m"]}"#,
+                ],
+            ),
+        ],
+    );
+    let slot = |win: &mut VisualTestContext| {
+        crowbar_ui::assert_window_tree(win)
+            .controls
+            .into_iter()
+            .filter(|item| item.role == Role::ListBoxOption)
+            .position(|item| item.selected == Some(true))
+    };
+    panel.win.simulate_keystrokes("pagedown down");
+    assert_eq!(slot(&mut panel.win), Some(1));
+    refresh(&mut panel, cx);
+    peer.join().unwrap();
+    assert_eq!(slot(&mut panel.win), Some(1));
+    panel.win.simulate_keystrokes("enter");
+    assert_eq!(copied(cx).as_deref(), Some("h"));
+}
+
+#[gpui::test]
+fn clicking_the_search_icon_takes_focus_off_clear(cx: &mut TestAppContext) {
+    let (mut panel, peer) = history(cx, vec![(READ, HISTORY)]);
+    peer.join().unwrap();
+    panel.win.simulate_keystrokes("tab");
+    let icon = point(px(168.), px(136.));
+    panel.win.simulate_mouse_move(icon, None, Default::default());
+    panel.win.simulate_click(icon, Default::default());
+    let tree = crowbar_ui::capture_window_tree(&mut panel.win).unwrap();
+    let report = crowbar_ui::audit_tree(Some(&tree)).unwrap();
+    assert_eq!(
+        tree.focus,
+        report.find(Role::TextInput, "Search copied text").unwrap().id
+    );
+    panel.win.simulate_input("third");
+    panel.win.simulate_keystrokes("enter");
+    assert_eq!(copied(cx).as_deref(), Some("third"));
+}
