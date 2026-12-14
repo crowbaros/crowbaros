@@ -1090,9 +1090,12 @@ the menu first and a second Escape leaves the switcher.
 On a small desktop, the arrows frame one choice. Use the picture button
 beside search for **Wallpapers** and **‹ Themes** to return. On the
 shortest screens the name and check mark take the place of the thumbnail.
-Open **•••** for **Customize**. If a search hides the preview, clear
+Open **•••** for **Customize**. In a short menu, **Edit** names the
+preview or saved theme that opens in Appearance. The favorites action
+names the search result it affects. If a search hides the preview, clear
 the search to bring back **Keep**, or choose **Cancel** to go back to
-the saved desktop.
+the saved desktop. **Keep** stays hidden for a wallpaper the desktop
+could not preview, even when you return to **Themes**.
 
 ![Browsing wallpapers at 200% scale](docs/assets/quick-themes-wallpaper.webp)
 
@@ -1147,8 +1150,10 @@ A warning about an app that needs attention stays visible when the save
 arrives. When the saved design matches the catalog, choosing a wallpaper
 changes only the picture. A pinned picture stays visible across themes.
 On a small desktop, open **Wallpapers** to see which saved theme will
-supply the picture. **Follow theme wallpaper** checks the saved revision,
-design ID and picture revision before releasing the pin.
+supply the picture. While a different theme is hidden behind this choice,
+return to **Themes** to change its favorite status. **Follow theme wallpaper**
+checks the saved revision, design ID and picture revision before releasing
+the pin.
 
 The launcher supplies catalog details and bounded pixels without giving
 the shell access to the person's home. The switcher requests one
