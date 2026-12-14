@@ -30,7 +30,7 @@ impl Layout {
         let width = if width > 0. { width } else { 800. };
         let height = f32::from(w.viewport_size().height);
         let height = if height > 0. { height } else { 640. };
-        let compact = width < 600. || height < 368.;
+        let compact = super::compact(w);
         let limit = if compact {
             1
         } else {
@@ -54,7 +54,7 @@ impl Layout {
             },
             compact,
             height: if compact {
-                (height - 8.).clamp(1., 248.)
+                (height * 0.76).floor().clamp(101., 228.).min((height - 4.).max(1.))
             } else {
                 height - 32.
             },
@@ -77,7 +77,8 @@ impl Layout {
 
     fn tile_height(&self) -> f32 {
         if self.compact {
-            (self.height - 96.).clamp(24., 152.)
+            let available = (self.height - 76.).clamp(25., 152.);
+            if available < 70. { available.min(34.) } else { available }
         } else {
             152.
         }
@@ -438,7 +439,7 @@ impl ThemeSwitcher {
             ))
             .aria_description(name)
             .when_some(layout.scene_width(), |tile, width| {
-                tile.child(picture.w(px(width)).h(px(width * 9. / 16.)))
+                tile.child(picture.when(layout.compact, |picture| picture.w(px(width)).h(px(width * 9. / 16.))))
             })
             .child(
                 row()
@@ -452,6 +453,18 @@ impl ThemeSwitcher {
             )
     }
 
+    fn empty_message(&self) -> &'static str {
+        if self.browser.themes.is_empty() {
+            "Loading installed themes…"
+        } else if self.browser.query.is_empty() && self.browser.filter == Filter::Favorites {
+            "No favorite themes yet"
+        } else if self.browser.query.is_empty() && self.browser.filter == Filter::Recent {
+            "No recent themes yet"
+        } else {
+            "No matching themes"
+        }
+    }
+
     fn strip(&mut self, layout: &Layout, w: &Window, cx: &mut Context<Self>) -> Div {
         let mut content = row()
             .justify_center()
@@ -462,15 +475,7 @@ impl ThemeSwitcher {
             return content.child(self.small_action(Control::Follow, "Follow theme wallpaper", true, w, cx));
         }
         if layout.results == 0 {
-            let empty = if self.browser.themes.is_empty() {
-                "Loading installed themes…"
-            } else if self.browser.query.is_empty() && self.browser.filter == Filter::Favorites {
-                "No favorite themes yet"
-            } else if self.browser.query.is_empty() && self.browser.filter == Filter::Recent {
-                "No recent themes yet"
-            } else {
-                "No matching themes"
-            };
+            let empty = self.empty_message();
             if layout.compact {
                 return content.when(!self.browser.themes.is_empty(), |row| {
                     row.child(self.small_action(Control::ShowAll, "Show all themes", true, w, cx))
@@ -915,7 +920,7 @@ impl Render for ThemeSwitcher {
             .on_action(cx.listener(|s, _: &Close, w, cx| s.escape(w, cx)))
             .on_key_down(cx.listener(Self::key))
             .on_mouse_down(MouseButton::Left, cx.listener(|s, _, w, cx| s.close(w, cx)))
-            .child(panel)
+            .children((!layout.compact || !self.menu_open).then_some(panel))
             .children(menu)
     }
 }

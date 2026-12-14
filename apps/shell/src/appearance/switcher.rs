@@ -177,6 +177,11 @@ impl Popover for ThemeSwitcher {
     }
 }
 
+fn compact(w: &Window) -> bool {
+    let size = w.viewport_size();
+    (size.width > px(0.) && size.width < px(600.)) || (size.height > px(0.) && size.height < px(368.))
+}
+
 impl ThemeSwitcher {
     fn restore_desktop(&self, cx: &mut Context<Self>) {
         self.model.update(cx, |m, cx| {

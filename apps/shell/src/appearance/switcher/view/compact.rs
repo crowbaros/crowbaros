@@ -75,7 +75,7 @@ impl ThemeSwitcher {
         )
     }
 
-    fn small_status(&self, layout: &Layout, cx: &App) -> String {
+    fn small_status(&self, layout: &Layout, ready: bool, cx: &App) -> String {
         if let Some((_, warning)) = &self.warning {
             return warning.clone();
         }
@@ -83,16 +83,7 @@ impl ThemeSwitcher {
             return message.clone();
         }
         if layout.results == 0 {
-            return if self.browser.themes.is_empty() {
-                "Loading installed themes…"
-            } else if self.browser.query.is_empty() && self.browser.filter == Filter::Favorites {
-                "No favorite themes yet"
-            } else if self.browser.query.is_empty() && self.browser.filter == Filter::Recent {
-                "No recent themes yet"
-            } else {
-                "No matching themes"
-            }
-            .into();
+            return self.empty_message().into();
         }
         if self.pending.is_some() || self.live.is_some() && self.displayed(cx).is_none() {
             return "Loading preview…".into();
@@ -100,22 +91,28 @@ impl ThemeSwitcher {
         if self.browser.wallpapers && self.can_follow() {
             return "Unpins your picture".into();
         }
-        if let Some(live) = self.displayed(cx) {
+        if let Some(live) = self.displayed(cx)
+            && !ready
+        {
             return format!("Preview · {}", self.browser.themes[live.choice.index].name);
         }
         if self.browser.defaults {
-            return "Showing original designs".into();
+            return "Theme defaults".into();
         }
         if self.model.read(cx).preferences.studio {
-            return "Studio Mode · Neutral desktop".into();
+            return "Studio Mode".into();
         }
         if self.browser.pin.is_some() {
             return "Picture pinned".into();
         }
-        self.browser
-            .saved_name
-            .as_ref()
-            .map_or_else(|| "Browsing themes".into(), |name| format!("Saved · {name}"))
+        let count = format!("{}/{}", layout.position + 1, layout.results);
+        if ready {
+            format!("Preview · {count}")
+        } else if self.browser.active.is_some() && self.browser.active == self.browser.index() {
+            format!("Saved · {count}")
+        } else {
+            count
+        }
     }
 
     pub(super) fn compact_panel(
@@ -126,40 +123,36 @@ impl ThemeSwitcher {
         cx: &mut Context<Self>,
     ) -> Stateful<Div> {
         let p = self.model.read(cx).palette();
-        let message = self.small_status(layout, cx);
+        let ready = self.displayed(cx).is_some_and(|live| {
+            let index = live.choice.index;
+            self.browser.index() == Some(index)
+                && (!layout.wallpapers || self.browser.background(index) == live.owner.info().background.as_deref())
+        });
+        let message = self.small_status(layout, ready, cx);
         let status = label(message.clone())
             .id("theme-status")
             .role(Role::Status)
             .aria_label(message.clone())
-            .flex_none()
+            .flex_1()
             .h(px(16.))
             .line_height(px(16.))
             .text_size(px(11.5))
-            .text_color(rgb(p.muted))
-            .text_center();
-        let ready = self.displayed(cx).is_some();
+            .text_color(rgb(p.muted));
         let trial = self.live.is_some() || self.pending.is_some();
-        let mut actions = row().flex_none().gap(px(5.)).justify_end();
-        if ready {
-            actions = actions.child(self.small_action(Control::Keep, "Keep", true, w, cx).w(px(46.)));
-        } else if layout.results > 0 && self.browser.pin.is_none() {
-            actions = actions.child(
-                label(format!("{} of {}", layout.position + 1, layout.results))
-                    .flex_1()
-                    .text_size(px(11.5))
-                    .text_color(rgb(p.muted)),
-            );
-        }
         let dismiss = if trial { "Cancel" } else { "Close" };
-        actions = actions
-            .child(self.small_action(Control::Customize, "Customize", ready || !trial, w, cx))
+        let actions = row()
+            .flex_none()
+            .gap(px(5.))
+            .child(hint(status, message, p))
+            .when(ready, |row| {
+                row.child(self.small_action(Control::Keep, "Keep", true, w, cx).w(px(46.)))
+            })
             .child(self.small_action(Control::Cancel, dismiss, true, w, cx).w(px(54.)));
         panel
             .p(px(6.))
             .gap(px(4.))
             .child(self.small_heading(layout, w, cx))
             .child(self.strip(layout, w, cx))
-            .child(hint(status, message, p))
             .child(actions)
     }
 }

@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: MIT
 
-use super::{Browser, Filter, SwitcherControl as Control, ThemeSwitcher};
+use super::{Filter, SwitcherControl as Control, ThemeSwitcher};
 use crowbar_ui::{UiPalette, bind_activate};
 use gpui::{prelude::*, *};
 
@@ -10,7 +10,8 @@ pub(super) struct Item {
     shortcut: &'static str,
 }
 
-pub(super) fn items(browser: &Browser) -> Vec<Item> {
+pub(super) fn items(view: &ThemeSwitcher, w: &Window, cx: &App) -> Vec<Item> {
+    let browser = &view.browser;
     let favorite = browser.index().and_then(|i| browser.hint(i)).and_then(|h| h.favorite);
     let mut items = vec![
         Item {
@@ -49,6 +50,13 @@ pub(super) fn items(browser: &Browser) -> Vec<Item> {
         },
         shortcut: "",
     });
+    if super::compact(w) && (view.live.is_none() && view.pending.is_none() || view.displayed(cx).is_some()) {
+        items.push(Item {
+            control: Control::Customize,
+            title: "Customize",
+            shortcut: "Ctrl+E",
+        });
+    }
     items.push(Item {
         control: Control::CreateTheme,
         title: "Create theme…",
@@ -65,7 +73,7 @@ pub(super) fn render(
     cx: &mut Context<ThemeSwitcher>,
 ) -> (Div, bool) {
     let height = f32::from(w.viewport_size().height);
-    let compact = width < 300. || height < 300.;
+    let compact = super::compact(w);
     let narrow = width < 260.;
     let mut has_focus = view.menu_focus.is_focused(w);
     let menu = div()
@@ -97,7 +105,7 @@ pub(super) fn render(
             }
             cx.stop_propagation();
         }));
-    for (i, item) in items(&view.browser).into_iter().enumerate() {
+    for (i, item) in items(view, w, cx).into_iter().enumerate() {
         let control = item.control;
         let handle = view.controls.handle(control.clone(), cx);
         let focused = handle.is_focused(w);

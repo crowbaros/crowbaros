@@ -232,7 +232,7 @@ impl ThemeSwitcher {
     }
 
     fn menu_key(&mut self, key: &str, shift: bool, w: &mut Window, cx: &mut Context<Self>) {
-        let items = super::menu::items(&self.browser);
+        let items = super::menu::items(self, w, cx);
         let index = items
             .iter()
             .position(|item| self.controls.get(&item.control).is_some_and(|h| h.is_focused(w)));
