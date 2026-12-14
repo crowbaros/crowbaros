@@ -96,6 +96,7 @@ pub(crate) struct ThreadRow {
     pub(crate) model: String,
     /// How many subagents and waits the thread has.
     pub(crate) notes: Option<String>,
+    pub(crate) reviews: Vec<String>,
     pub(crate) harness: HarnessMark,
     /// A turn ended that the person has not looked at.
     pub(crate) unread: bool,
@@ -311,6 +312,7 @@ pub(crate) fn thread_row(
         stand,
         model,
         notes: (!notes.is_empty()).then(|| notes.join("  ·  ")),
+        reviews: Vec::new(),
         harness,
         unread,
         titling: thread.titling,
@@ -355,6 +357,7 @@ pub(crate) fn draft_row(
         stand: Stand::Draft,
         model,
         notes: None,
+        reviews: Vec::new(),
         harness,
         unread: false,
         titling: false,
@@ -421,8 +424,7 @@ impl ThreadRow {
             let draft = if a.drafts == 1 { "draft" } else { "drafts" };
             notes.push(format!("{} {noun} {draft}", a.drafts));
         }
-        notes.extend(self.notes);
-        self.notes = (!notes.is_empty()).then(|| notes.join("  ·  "));
+        self.reviews = notes;
         self
     }
 
@@ -473,6 +475,7 @@ impl ThreadRow {
         if self.titling {
             parts.push("a title is being written".into());
         }
+        parts.extend(self.reviews.iter().cloned());
         if let Some(notes) = &self.notes {
             parts.push(notes.replace("  ·  ", ", "));
         }
@@ -694,6 +697,7 @@ mod tests {
         let activity = review_activity(&entries, &drafts);
         let view = row(&parent).with_reviews(activity.get("t-1"), parent.updated, NOW);
         assert_eq!(view.stand, Stand::Waiting);
+        assert_eq!(view.reviews.len(), 4);
         for label in [
             "1 review waiting",
             "1 review working",

@@ -4,7 +4,7 @@ use std::borrow::Cow;
 use super::super::selection::{BlockKind, DisplaySpan, SelectableSegmentSpec, SelectionRenderCtx};
 use super::*;
 
-fn bubble_fill(p: Palette) -> u32 {
+pub(super) fn bubble_fill(p: Palette) -> u32 {
     if p.is_dark() {
         p.surface
     } else {

@@ -1650,16 +1650,47 @@ fn reviews(name: &str) -> Scene {
                 work.answer =
                     "The tests cover a successful retry and a permanent failure. One case needs a decision.".into();
                 work.requests.push(coverage_question());
+            } else {
+                work.acts = after(
+                    &work.answer,
+                    vec![
+                        act("a1", "read", "worker/retry.py", ActState::Done, None),
+                        act("a2", "read", "worker/store.py", ActState::Done, None),
+                    ],
+                );
+                work.answer.push_str("\n\nThe worker saves the next retry time in `next_attempt`. The count stays in memory. A job that has failed twice can get three more attempts after a restart.\n\nI’ll check how the recovery test sets up that job.");
+                work.acts.extend(after(
+                    &work.answer,
+                    vec![act("a3", "read", "tests/test_recovery.py", ActState::Working, None)],
+                ));
             }
+            work.mode.clone_from(&row.mode);
             work.context = None;
             let mut child = resumed(id, purpose, cwd, vec![work]);
             child.parent = Some(Box::new(parent));
-            child.effort = row.effort.clone();
-            child.mode = row.mode.clone();
+            child.effort.clone_from(&row.effort);
+            child.mode.clone_from(&row.mode);
             front = Some(child);
         }
         threads.push(row);
     }
+    threads.extend([
+        summary("timeouts", "Measure timeouts in the worker", cwd, "done", 3800, 0),
+        summary("deploys", "Check the queue after deploys", cwd, "done", 9250, 0),
+        on(
+            summary(
+                "import",
+                "Import yesterday’s jobs",
+                "/home/crowbar/checkouts/logbook",
+                "done",
+                91000,
+                0,
+            ),
+            "claude-code",
+            "Claude Code",
+            "Claude Opus 5.5",
+        ),
+    ]);
     let mut intro = turn(
         1,
         "Summarize the current retry policy.",

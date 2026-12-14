@@ -380,6 +380,19 @@ impl AgentSurface {
             .child(first)
             .child(second)
             .child(third)
+            .when(!row.reviews.is_empty(), |item| {
+                item.child(
+                    div()
+                        .w_full()
+                        .flex()
+                        .flex_wrap()
+                        .gap_x(px(10.))
+                        .text_color(rgb(p.muted))
+                        .text_size(px(style::SMALL))
+                        .line_height(px(18.))
+                        .children(row.reviews.into_iter().map(|note| div().child(note))),
+                )
+            })
             .child(tracked(&self.frame, format!("thread:{id}"), in_thread_area))
             .on_click(cx.listener(move |this, _, w, cx| {
                 if enabled && this.renaming.is_none() {
@@ -656,7 +669,8 @@ impl AgentSurface {
         }
         let reviews = rows::review_activity(state.threads(), &controller.draft_threads);
         for (thread, folder) in listed {
-            let current = state.thread() == Some(thread.thread.as_str()) && !state.list_view();
+            let parent = state.visible_parent().is_some_and(|link| thread.thread == link.thread);
+            let current = !state.list_view() && (parent || state.thread() == Some(thread.thread.as_str()));
             let model_name = thread
                 .model
                 .as_deref()
@@ -680,7 +694,9 @@ impl AgentSurface {
                 in_thread_area,
                 folder,
             };
-            list = list.child(self.thread_row(thread, row, place, p, cx));
+            list = list.child(self.thread_row(thread, row, place, p, cx).when(parent, |item| {
+                item.on_mouse_down(MouseButton::Left, |_, w, _| w.prevent_default())
+            }));
         }
         list.into_any_element()
     }

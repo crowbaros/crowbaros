@@ -332,7 +332,10 @@ impl AgentSurface {
                         .text_color(rgb(p.muted))
                         .hover(move |s| s.bg(rgb(fill)).text_color(rgb(p.text)))
                         .child(icon("chevron-left", p.muted, 16.))
-                        .child(label)
+                        .when(
+                            review || view == View::Form || window.viewport_size().width >= px(400.),
+                            |b| b.child(label),
+                        )
                         .child(tracked(&self.frame, action.into(), false))
                         .on_mouse_down(MouseButton::Left, |_, w, cx| {
                             w.prevent_default();

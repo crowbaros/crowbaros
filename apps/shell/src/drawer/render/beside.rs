@@ -2,13 +2,15 @@
 use super::*;
 
 fn message(text: String, p: Palette) -> Div {
-    div()
-        .w_full()
-        .px(px(12.))
-        .py(px(8.))
-        .rounded(px(style::RADIUS_M))
-        .bg(rgb(style::block_fill(p)))
-        .child(text)
+    div().w_full().flex().justify_end().child(
+        div()
+            .max_w(relative(0.86))
+            .px(px(14.))
+            .py(px(9.))
+            .rounded(px(style::RADIUS_L))
+            .bg(rgb(markdown_view::bubble_fill(p)))
+            .child(text),
+    )
 }
 
 fn answer(text: &str, p: Palette) -> Div {
@@ -139,13 +141,14 @@ impl AgentSurface {
                     .id("review-parent-heading")
                     .role(Role::Button)
                     .aria_label(format!("Open {title} · {subtitle}"))
-                    .tab_index(0)
+                    .aria_disabled(!enabled)
+                    .when(enabled, |header| header.tab_index(0))
                     .flex_none()
                     .h(px(AGENT_HEADER_HEIGHT))
                     .px(px(style::GUTTER))
                     .flex()
-                    .flex_col()
-                    .justify_center()
+                    .items_center()
+                    .gap(px(8.))
                     .border_b_1()
                     .border_color(rgb(style::hairline(p)))
                     .when(enabled, |header| {
@@ -154,17 +157,19 @@ impl AgentSurface {
                     .focus(move |s| s.border_color(rgb(p.focus)))
                     .child(
                         div()
-                            .w_full()
-                            .text_ellipsis()
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .child(title),
+                            .flex_1()
+                            .min_w_0()
+                            .flex()
+                            .flex_col()
+                            .child(div().text_ellipsis().font_weight(FontWeight::SEMIBOLD).child(title))
+                            .child(
+                                div()
+                                    .text_size(px(style::SMALL))
+                                    .text_color(rgb(p.muted))
+                                    .child(subtitle),
+                            ),
                     )
-                    .child(
-                        div()
-                            .text_size(px(style::META))
-                            .text_color(rgb(p.muted))
-                            .child(subtitle),
-                    )
+                    .when(enabled, |row| row.child(icon("chevron-right", p.muted, 14.)))
                     .on_mouse_down(MouseButton::Left, |_, w, _| w.prevent_default())
                     .on_click(cx.listener(move |this, _, w, cx| {
                         if enabled {

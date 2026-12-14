@@ -384,7 +384,7 @@ impl Render for AgentSurface {
                 palette: p,
                 sel: &sel_ctx,
             };
-            if let Some(parent) = state.visible_parent() {
+            if let Some(parent) = state.visible_parent().filter(|_| parent.is_none()) {
                 let title = state
                     .threads()
                     .iter()
@@ -393,11 +393,15 @@ impl Render for AgentSurface {
                     .filter(|title| !title.is_empty())
                     .unwrap_or(&parent.thread);
                 let label = div()
-                    .pl(px(12.))
-                    .py(px(8.))
+                    .flex()
+                    .items_center()
+                    .gap(px(6.))
+                    .pl(px(6.))
+                    .py(px(4.))
                     .text_size(px(style::SMALL))
-                    .text_ellipsis()
-                    .child(format!("From {title} · Turn {}", parent.turn));
+                    .text_color(rgb(p.muted))
+                    .child(div().min_w_0().text_ellipsis().child(format!("From {title}")))
+                    .child(div().flex_none().child(format!("· Turn {}", parent.turn)));
                 body = body.child(
                     self.task_link(
                         reviews::ReviewLink::Parent(&parent.task),

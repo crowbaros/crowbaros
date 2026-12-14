@@ -47,7 +47,7 @@ impl Activity {
     fn colour(self, p: Palette) -> u32 {
         match self {
             Self::Waiting => p.warning(),
-            Self::Working => p.focus,
+            Self::Working => style::accent_ink(p),
             Self::Done | Self::Offline | Self::Stopped | Self::Unavailable => p.muted,
             _ => p.danger(),
         }
@@ -57,6 +57,26 @@ impl Activity {
 fn linked<'a>(task: &TaskSummary, threads: &'a [ThreadSummary]) -> Option<&'a ThreadSummary> {
     let link = task.child.as_ref()?;
     threads.iter().find(|t| t.thread == link.thread)
+}
+
+fn harness(task: &TaskSummary, state: &agent::AgentState) -> rows::HarnessMark {
+    state
+        .instances()
+        .iter()
+        .find(|i| i.config.id == task.instance)
+        .map_or_else(
+            || rows::removed_mark(&task.instance),
+            |i| rows::instance_mark(i, state.instances()),
+        )
+}
+
+fn duration(elapsed: String, p: Palette) -> Div {
+    div()
+        .flex_none()
+        .text_size(px(style::SMALL))
+        .line_height(px(18.))
+        .text_color(rgb(p.muted))
+        .child(elapsed)
 }
 
 pub(super) struct ReviewGroup {
@@ -182,15 +202,27 @@ impl AgentSurface {
             let title = rows::row_title_or_untitled(&child.title);
             let label = format!("Waiting for you · {title}");
             let text = div()
-                .pl(px(style::GUTTER))
-                .py(px(6.))
+                .pl(px(style::GUTTER - 1.))
+                .py(px(8.))
+                .flex()
+                .items_center()
+                .gap(px(8.))
                 .text_size(px(style::SMALL))
-                .text_color(rgb(p.warning()))
-                .text_ellipsis()
-                .child(label.clone());
+                .line_height(px(18.))
+                .child(style::state_dot(p.warning()))
+                .child(
+                    div()
+                        .flex_none()
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .text_color(rgb(p.warning()))
+                        .child("Waiting for you"),
+                )
+                .child(div().min_w_0().text_ellipsis().child(title.clone()));
             links.push(
                 self.task_link(ReviewLink::Waiting(&link.task), &child.thread, state, text, p, cx)
                     .flex_none()
+                    .bg(rgb(style::mix(p.canvas, p.warning(), 0.09)))
+                    .tooltip(move |_, cx| cx.new(|_| style::Tip::new(title.clone(), p)).into())
                     .aria_label(label),
             );
         }
@@ -206,6 +238,11 @@ impl AgentSurface {
         p: Palette,
         cx: &mut Context<Self>,
     ) -> Stateful<Div> {
+        let hover = if matches!(link, ReviewLink::Waiting(_)) {
+            style::mix(p.canvas, p.warning(), 0.16)
+        } else {
+            style::hover_fill(p)
+        };
         let (id, scrolls) = match link {
             ReviewLink::Parent(task) => (format!("parent:{task}"), true),
             ReviewLink::Task(task) => (format!("task:{task}"), true),
@@ -220,22 +257,32 @@ impl AgentSurface {
             .role(Role::Button)
             .relative()
             .w_full()
-            .tab_index(0)
+            .aria_disabled(!enabled)
+            .when(selected, |row| row.aria_description("Open in the adjacent pane"))
+            .when(enabled, |row| row.tab_index(0))
             .border_1()
-            .border_color(rgb(style::hairline(p)))
+            .border_color(transparent_black())
             .focus(move |s| s.border_color(rgb(p.focus)))
             .flex()
             .items_center()
             .gap(px(8.))
             .pr(px(12.))
             .when(selected, |row| {
-                row.bg(rgb(style::hover_fill(p))).border_color(rgb(p.focus))
+                row.bg(rgb(style::mix(p.canvas, p.focus, 0.09))).child(
+                    div()
+                        .absolute()
+                        .left_0()
+                        .top(px(6.))
+                        .bottom(px(6.))
+                        .w(px(3.))
+                        .rounded_full()
+                        .bg(rgb(p.focus)),
+                )
             })
-            .when(enabled, |row| {
-                row.cursor_pointer().hover(move |s| s.bg(rgb(style::hover_fill(p))))
-            })
+            .when(enabled, |row| row.cursor_pointer().hover(move |s| s.bg(rgb(hover))))
             .child(body.flex_1().min_w_0())
             .when(enabled, |row| row.child(icon("chevron-right", p.muted, 14.)))
+            .when(selected, |row| row.child(div().flex_none().w(px(14.))))
             .child(self.control(id, scrolls))
             .on_mouse_down(MouseButton::Left, |_, w, _| w.prevent_default())
             .on_click(cx.listener(move |this, _, w, cx| {
@@ -322,18 +369,16 @@ impl AgentSurface {
         });
         let summary = ReviewGroup::new(tasks, state.threads(), state.connected(), choice, now);
         let tone = summary.tone.colour(p);
-        let colour = if summary.tone == Activity::Waiting {
-            p.warning()
-        } else {
-            style::hairline(p)
-        };
         let mut group = div()
             .w_full()
             .min_w_0()
             .flex()
             .flex_col()
-            .border_1()
-            .border_color(rgb(colour))
+            .bg(rgb(style::mix(
+                p.canvas,
+                p.text,
+                if p.is_dark() { 0.035 } else { 0.028 },
+            )))
             .rounded(px(style::RADIUS_M))
             .overflow_hidden();
         let action = ThreadAction::ReviewGroup {
@@ -342,18 +387,31 @@ impl AgentSurface {
         };
         let control = controls::control_id(&action);
         let title = format!("{} · {} · {}", summary.purpose, summary.progress, summary.elapsed);
+        let mut marks = div().flex_none().flex().items_center().gap(px(4.));
+        for (i, task) in tasks.iter().enumerate().filter(|_| !summary.open) {
+            if !tasks[..i].iter().any(|t| t.instance == task.instance) {
+                marks = marks.child(thread_list::harness_icon(
+                    &harness(task, state),
+                    16.,
+                    style::block_fill(p),
+                    p,
+                ));
+            }
+        }
         let header = div()
             .relative()
             .w_full()
             .px(px(11.))
-            .py(px(7.))
+            .py(px(9.))
             .bg(rgb(style::block_fill(p)))
+            .rounded_t(px(style::RADIUS_M))
+            .when(!summary.open, |head| head.rounded_b(px(style::RADIUS_M)))
             .border_1()
-            .border_color(rgb(style::block_fill(p)))
+            .border_color(transparent_black())
             .flex()
             .items_center()
             .gap(px(10.))
-            .child(style::state_dot(tone))
+            .when(!summary.open, |head| head.child(marks))
             .child(
                 div()
                     .flex_1()
@@ -363,29 +421,23 @@ impl AgentSurface {
                     .gap(px(2.))
                     .child(
                         div()
-                            .text_ellipsis()
-                            .text_size(px(style::UI))
-                            .line_height(px(18.))
+                            .text_size(px(style::BODY))
+                            .line_height(px(19.))
                             .font_weight(FontWeight::SEMIBOLD)
                             .text_color(rgb(p.text))
                             .child(summary.purpose),
                     )
                     .child(
                         div()
-                            .text_size(px(style::META))
+                            .text_size(px(style::SMALL))
                             .line_height(px(16.))
                             .font_weight(FontWeight::MEDIUM)
-                            .text_color(rgb(tone))
+                            .text_color(rgb(if summary.open { p.muted } else { tone }))
                             .child(summary.progress),
                     ),
             )
-            .child(
-                div()
-                    .flex_none()
-                    .text_size(px(style::SMALL))
-                    .text_color(rgb(p.muted))
-                    .child(summary.elapsed),
-            );
+            .child(duration(summary.elapsed, p))
+            .when(summary.attention, |head| head.child(div().flex_none().w(px(14.))));
         group = if summary.attention {
             group.child(header)
         } else {
@@ -395,6 +447,7 @@ impl AgentSurface {
                     .id(SharedString::from(control.clone()))
                     .role(Role::Button)
                     .aria_label(title)
+                    .aria_expanded(summary.open)
                     .tab_index(0)
                     .cursor_pointer()
                     .focus(move |s| s.border_color(rgb(p.focus)))
@@ -415,7 +468,9 @@ impl AgentSurface {
         };
         if summary.open {
             for task in tasks {
-                group = group.child(self.task_row(controller, task, p, now, cx));
+                group = group
+                    .child(div().mx(px(12.)).h(px(1.)).bg(rgb(style::mix(p.canvas, p.line, 0.35))))
+                    .child(self.task_row(controller, task, p, now, cx));
             }
         }
         group
@@ -430,19 +485,12 @@ impl AgentSurface {
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let state = &controller.state;
-        let mark = state
-            .instances()
-            .iter()
-            .find(|i| i.config.id == task.instance)
-            .map_or_else(
-                || rows::removed_mark(&task.instance),
-                |i| rows::instance_mark(i, state.instances()),
-            );
+        let mark = harness(task, state);
         let model = state.model_label_for(Some(&task.instance), &task.model);
-        let mut identity = format!("{} · {model}", mark.name);
+        let mut identity = model.clone();
         if let Some(effort) = &task.effort {
             identity.push_str(" · ");
-            identity.push_str(effort);
+            identity.push_str(&state.effort_label(Some(&task.model), effort));
         }
         let child = linked(task, state.threads());
         if let Some(access) = child
@@ -454,15 +502,12 @@ impl AgentSurface {
         }
         let activity = Activity::of(task, child, state.connected());
         let status = task_status(task, child.is_some_and(|c| c.waiting), state.connected());
-        let mut info = vec![
-            status.to_owned(),
-            agent::format_elapsed(task.ended.unwrap_or(now).saturating_sub(task.started)),
-        ];
-        if let Some(link) = &task.child {
-            info.push(format!("Turn {}", link.turn));
-            if controller.draft_threads.contains(&link.thread) {
-                info.push("Draft".to_owned());
-            }
+        let elapsed = agent::format_elapsed(task.ended.unwrap_or(now).saturating_sub(task.started));
+        let mut info = vec![status.to_owned()];
+        if let Some(link) = &task.child
+            && controller.draft_threads.contains(&link.thread)
+        {
+            info.push("Draft".to_owned());
         }
         if !task.state.is_active() {
             let follow = match activity {
@@ -484,18 +529,31 @@ impl AgentSurface {
             }
         });
         let info = info.join(" · ");
-        let label = format!("{title} · {info} · {identity}");
+        let turn = task.child.as_ref().map(|link| format!("Turn {}", link.turn));
+        let mut label = format!("{title} · {info} · {elapsed} · {} · {identity}", mark.name);
+        if let Some(turn) = &turn {
+            label.push_str(" · ");
+            label.push_str(turn);
+        }
+        let identity = picker::short_model_name(&identity).to_owned();
         let body = div()
             .flex()
             .items_start()
             .pl(px(11.))
-            .py(px(9.))
+            .py(px(7.))
             .gap(px(9.))
+            .text_size(px(style::SMALL))
+            .line_height(px(16.))
             .child(
                 div()
+                    .id(SharedString::from(format!("review-harness:{}", task.id)))
                     .flex_none()
-                    .pt(px(2.))
-                    .child(thread_list::harness_icon(&mark, 16., p.canvas, p)),
+                    .pt(px(1.))
+                    .child(thread_list::harness_icon(&mark, 16., p.canvas, p))
+                    .tooltip(move |_, cx| {
+                        cx.new(|_| style::Tip::new(format!("{} · {model}", mark.name), p))
+                            .into()
+                    }),
             )
             .child(
                 div()
@@ -506,30 +564,49 @@ impl AgentSurface {
                     .gap(px(3.))
                     .child(
                         div()
-                            .text_size(px(style::UI))
-                            .font_weight(FontWeight::MEDIUM)
-                            .child(title),
+                            .w_full()
+                            .flex()
+                            .items_start()
+                            .gap(px(8.))
+                            .child(
+                                div()
+                                    .flex_1()
+                                    .min_w_0()
+                                    .text_size(px(style::UI))
+                                    .line_height(px(18.))
+                                    .font_weight(FontWeight::SEMIBOLD)
+                                    .child(title),
+                            )
+                            .child(duration(elapsed, p)),
                     )
                     .child(
                         div()
-                            .text_size(px(style::SMALL))
-                            .text_color(rgb(activity.colour(p)))
-                            .child(info),
-                    )
-                    .child(
-                        div()
-                            .text_size(px(style::META))
-                            .text_ellipsis()
-                            .text_color(rgb(p.muted))
-                            .child(identity),
+                            .w_full()
+                            .flex()
+                            .items_start()
+                            .gap(px(6.))
+                            .child(
+                                div()
+                                    .flex_1()
+                                    .min_w_0()
+                                    .flex()
+                                    .flex_wrap()
+                                    .gap_x(px(10.))
+                                    .gap_y(px(2.))
+                                    .child(
+                                        div()
+                                            .font_weight(FontWeight::SEMIBOLD)
+                                            .text_color(rgb(activity.colour(p)))
+                                            .child(info),
+                                    )
+                                    .child(div().text_color(rgb(p.muted)).child(identity)),
+                            )
+                            .when_some(turn, |row, text| {
+                                row.child(div().flex_none().text_color(rgb(p.muted)).child(text))
+                            }),
                     )
                     .when_some(task.error.as_ref().filter(|s| !s.is_empty()), |row, error| {
-                        row.child(
-                            div()
-                                .text_size(px(style::SMALL))
-                                .text_color(rgb(p.danger()))
-                                .child(error.clone()),
-                        )
+                        row.child(div().text_color(rgb(p.danger())).child(error.clone()))
                     }),
             );
         if let Some(link) = &task.child {
@@ -537,10 +614,7 @@ impl AgentSurface {
                 .aria_label(label)
                 .into_any_element()
         } else {
-            body.pr(px(12.))
-                .border_t_1()
-                .border_color(rgb(style::hairline(p)))
-                .into_any_element()
+            body.pr(px(12.)).into_any_element()
         }
     }
 }
