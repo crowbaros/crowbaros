@@ -153,7 +153,7 @@ fn progress_and_an_error_leave_the_field_in_place() {
         assert_eq!(before, bounds(&mut view, "Password field"));
         assert!(view.debug_bounds("Password caret").is_none());
         lock.update(&mut cx, |v, cx| {
-            v.answered(Err("The unlock helper did not answer".into()), cx)
+            v.answered(Err("The unlock helper did not answer".into()), cx);
         });
         fits(&mut view, width, height, true);
         assert_eq!(before, bounds(&mut view, "Password field"));
