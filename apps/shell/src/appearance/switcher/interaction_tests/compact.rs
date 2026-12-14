@@ -135,3 +135,35 @@ fn a_search_that_returns_no_choices_still_offers_recovery_and_cancel(cx: &mut Te
     ui.assert_disconnected();
     assert_eq!(ui.trials().len(), 1);
 }
+
+#[gpui::test]
+fn small_choosers_leave_the_bar_and_some_of_the_desktop_visible(cx: &mut TestAppContext) {
+    let mut ui = Switcher::open(false, cx);
+    for (width, height) in [(213., 133.), (256., 160.), (320., 200.), (480., 280.)] {
+        resize(&mut ui, width, height);
+        let panel = visible(&mut ui, Role::Dialog, "Quick Theme Switcher", 190., 84.)
+            .bounds
+            .unwrap();
+        let scale = f64::from(ui.window.update(|w, _| w.scale_factor()));
+        assert!(panel.y0 / scale >= 28., "{width} {panel:?}");
+        assert!(panel.y0 / scale >= f64::from(height) * 0.21, "{width} {panel:?}");
+    }
+    ui.keys("escape");
+}
+
+#[gpui::test]
+fn an_empty_search_does_not_offer_to_keep_an_unidentified_preview(cx: &mut TestAppContext) {
+    let mut ui = Switcher::open(false, cx);
+    resize(&mut ui, 213., 133.);
+    ui.keys("right");
+    ui.observe(1);
+    ui.keys("z z z");
+    visible(&mut ui, Role::Status, "No matching themes", 80., 12.);
+    assert!(assert_window_tree(&mut ui.window).find(Role::Button, "Keep").is_none());
+    ui.keys("enter");
+    assert_eq!(ui.trials().len(), 1);
+    ui.click_button("Show all themes");
+    visible(&mut ui, Role::Button, "Keep", 38., 22.);
+    ui.keys("escape");
+    assert_eq!(ui.trials().len(), 1);
+}
