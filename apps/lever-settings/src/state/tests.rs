@@ -1472,7 +1472,7 @@ fn antigravity_offers_terminal_sign_in_without_claiming_an_account() {
     assert_eq!(state_label(added), "Installed");
     assert_eq!(
         state.empty_models_hint(added),
-        "No Models listed yet. Sign in if needed, then choose Refresh."
+        "Sign in if needed, then choose Refresh."
     );
     assert!(can_sign_in(added));
     assert!(!can_install(added));
@@ -1492,7 +1492,7 @@ fn an_empty_model_list_only_suggests_choices_this_harness_offers() {
     let mut inst = state.instance("opencode").unwrap().clone();
     assert_eq!(
         state.empty_models_hint(&inst),
-        "No Models listed yet. Switch on free hosted Models in Setup or add a Model."
+        "Add a Model or enable free hosted Models in Setup."
     );
     inst.state = InstanceState::NotSignedIn;
     assert!(state.empty_models_hint(&inst).contains("free hosted Models"));
@@ -1501,10 +1501,7 @@ fn an_empty_model_list_only_suggests_choices_this_harness_offers() {
     inst.config.free_hosted_models = false;
     inst.config.kind = HarnessKind::Acp;
     inst.state = InstanceState::Ready;
-    assert_eq!(
-        state.empty_models_hint(&inst),
-        "No Models listed yet. Choose Refresh or add a Model."
-    );
+    assert_eq!(state.empty_models_hint(&inst), "Choose Refresh or add a Model.");
     inst.state = InstanceState::Locked;
     assert!(state.empty_models_hint(&inst).contains("Unlock"));
     assert!(state.toggle_instance_enabled(ANTIGRAVITY_INSTANCE_ID, true, &backend));

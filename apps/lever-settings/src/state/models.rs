@@ -27,14 +27,14 @@ impl LeverSettingsState {
             "Update this harness, then choose Check again."
         } else if kind.supports_free_hosted_models() && !inst.config.free_hosted_models {
             if inst.state == InstanceState::SignedIn {
-                "No Models listed yet. Switch on free hosted Models in Setup or add a Model."
+                "Add a Model or enable free hosted Models in Setup."
             } else {
-                "No Models listed yet. Sign in, switch on free hosted Models in Setup, or add a Model."
+                "Sign in, enable free hosted Models in Setup, or add a Model."
             }
         } else if kind.offers_signin() && inst.state != InstanceState::SignedIn {
-            "No Models listed yet. Sign in if needed, then choose Refresh."
+            "Sign in if needed, then choose Refresh."
         } else {
-            "No Models listed yet. Choose Refresh or add a Model."
+            "Choose Refresh or add a Model."
         }
     }
 

@@ -121,7 +121,7 @@ directly to Lever over the person socket (`$XDG_RUNTIME_DIR/crowbar-lever/person
   instance for every thread.
 - **Project limits** under **Threads → Delegation** lets you restrict a
   folder and its subfolders. Choose **Manage**, enter the full path and
-  choose **Limit folder**. Delegation there starts off for every harness.
+  choose **Add limit**. Delegation there starts off for every harness.
   Switch on the instances you want. All enclosing limits and each
   harness's **Allow delegation** switch still apply. Choose **Remove**
   and confirm to lift a limit. If a folder is unavailable, restore it or

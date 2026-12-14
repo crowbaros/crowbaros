@@ -88,7 +88,7 @@ pub(crate) fn render_harnesses(
             .child(subtle_button(
                 "harnesses-add-top",
                 "Add harness",
-                true,
+                false,
                 false,
                 connected,
                 WidgetCtx::new(&add_top_focus, add_top_focused, palette),

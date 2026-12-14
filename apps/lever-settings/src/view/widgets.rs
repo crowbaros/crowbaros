@@ -399,7 +399,6 @@ pub(crate) fn switch(
     attach_activation_custom_border(el, ctx.focus, ctx.focused, enabled, true, on_toggle)
 }
 
-/// Quiet borderless ghost action (no heavy box around secondary/utility controls).
 pub(crate) fn ghost_action(
     id: impl Into<SharedString>,
     label: impl Into<SharedString>,
@@ -410,6 +409,13 @@ pub(crate) fn ghost_action(
 ) -> Stateful<Div> {
     let label = label.into();
     ghost_icon_action(id, label.clone(), label, danger, enabled, ctx, on_click)
+        .text_color(rgb(if danger { ctx.palette.danger } else { ctx.palette.text }))
+        .font_weight(FontWeight::SEMIBOLD)
+        .border_color(if ctx.focused && enabled {
+            rgb(ctx.palette.focus)
+        } else {
+            rgb(ctx.palette.line).opacity(0.65)
+        })
 }
 
 /// Quiet borderless ghost action with an explicit AccessKit `aria_label` (used
@@ -453,7 +459,7 @@ pub(crate) fn ghost_icon_action(
                     .text_color(rgb(if danger { palette.danger } else { palette.text }))
             })
         })
-        .when(!enabled, |d| d.opacity(0.62))
+        .when(!enabled, |d| d.opacity(0.38))
         .child(glyph);
     attach_activation_custom_border(el, ctx.focus, ctx.focused, enabled, false, on_click)
 }
@@ -544,6 +550,7 @@ pub(crate) fn subtle_button(
             d.bg(rgb(palette.surface_elevated))
                 .border_color(rgb(palette.line))
                 .text_color(rgb(palette.muted))
+                .opacity(0.47)
         })
         .child(label);
     attach_activation_custom_border(el, ctx.focus, ctx.focused, enabled, false, on_click)

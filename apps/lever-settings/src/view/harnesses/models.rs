@@ -46,7 +46,7 @@ pub(super) fn render_models_section(
                     .font_weight(FontWeight::SEMIBOLD)
                     .text_color(rgb(palette.text))
                     .child(if total == 0 {
-                        "Model picker".into()
+                        "No Models listed".into()
                     } else if hidden_count > 0 {
                         format!("{} shown · {hidden_count} hidden", total - hidden_count)
                     } else {
@@ -71,13 +71,14 @@ pub(super) fn render_models_section(
                             this.spawn_refresh_models(id_refresh.clone(), true, cx);
                         }),
                     ))
-                    .child(ghost_action(
+                    .child(subtle_button(
                         "models-toggle-add",
                         if view.editor() == Some(&Editor::Model) {
                             "Cancel"
                         } else {
                             "+ Add Model"
                         },
+                        total == 0 && view.editor() != Some(&Editor::Model) && !state.draft_is_dirty(),
                         false,
                         connected,
                         WidgetCtx::new(&toggle_add_focus, toggle_add_focused, palette),
@@ -105,7 +106,7 @@ pub(super) fn render_models_section(
                 .child(subtle_button(
                     "models-add-submit",
                     "Add",
-                    false,
+                    true,
                     false,
                     connected,
                     WidgetCtx::new(&submit_focus, submit_focused, palette),

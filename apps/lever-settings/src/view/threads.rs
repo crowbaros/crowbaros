@@ -195,7 +195,7 @@ fn project_limits(
                         if view.checking_folder {
                             "Checking…"
                         } else {
-                            "Limit folder"
+                            "Add limit"
                         },
                         true,
                         false,
