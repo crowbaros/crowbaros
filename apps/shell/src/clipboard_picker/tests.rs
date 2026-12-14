@@ -183,8 +183,14 @@ fn composing_text_cannot_move_or_copy_a_choice(cx: &mut TestAppContext) {
             .unwrap()
             .name
     };
+    let composing = |win: &mut VisualTestContext| {
+        crowbar_ui::assert_window_tree(win)
+            .find(Role::Status, "Finish typing to choose")
+            .is_some()
+    };
     let before = selected(&mut panel.win);
     assert_eq!(before, "Grinning face");
+    assert!(composing(&mut panel.win));
     panel.win.simulate_keystrokes("pagedown down tab enter");
     assert!(copied(cx).is_none());
     assert_eq!(selected(&mut panel.win), before);
@@ -197,6 +203,8 @@ fn composing_text_cannot_move_or_copy_a_choice(cx: &mut TestAppContext) {
             });
         })
         .unwrap();
+    panel.win.run_until_parked();
+    assert!(!composing(&mut panel.win));
     panel.win.simulate_keystrokes("enter");
     assert_eq!(copied(cx).as_deref(), Some("😀"));
 }
