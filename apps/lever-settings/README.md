@@ -64,7 +64,9 @@ directly to Lever over the person socket (`$XDG_RUNTIME_DIR/crowbar-lever/person
   removal. OpenCode also has a **Free hosted Models** switch.
 - **Models** lists names and IDs. Choose which Models appear in the picker,
   star favourites, change their order, or add a Model by ID. **Refresh**
-  checks the selected instance.
+  checks the selected instance. When a harness chooses its own Model,
+  **Harness default** lets you clear a saved Model for new threads or titles.
+  The harness can still take work.
 - **Environment** lists plain values and the state of each sensitive
   variable. Turn on **Store in keyring** before entering a secret. The masked
   field exposes a password input to AccessKit. Lever stores the value in
@@ -74,7 +76,9 @@ directly to Lever over the person socket (`$XDG_RUNTIME_DIR/crowbar-lever/person
 - **Add harness** guides you through choosing a harness, giving the instance
   a name, ID and accent, then checking the runtime settings. In the last
   step, choose **Add variable** for each variable, then **Add harness** to save the
-  instance. Cancel leaves the instance list unchanged.
+  instance. Visiting another page keeps the unfinished variable name, storage
+  choice and any plain value. Re-enter a masked value on return. Cancel leaves
+  the instance list unchanged.
 - **Antigravity** starts off. Settings and the drawer show the same
   multicolour mark. With two Antigravity instances, Settings shows an
   accent bar below each mark. Choose different accents to tell them apart.

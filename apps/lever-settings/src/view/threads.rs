@@ -36,7 +36,9 @@ fn harness_choice(state: &LeverSettingsState, instance: &HarnessInstanceStatus) 
 }
 
 fn model_choices(state: &LeverSettingsState, instance: Option<&str>) -> Vec<(String, Choice)> {
-    let Some(id) = instance else { return Vec::new() };
+    let Some(id) = instance.filter(|id| !state.chooses_own_model(id)) else {
+        return Vec::new();
+    };
     let mut models = state.resolved_models_for(id);
     models.retain(|model| !model.hidden);
     let mut counts = std::collections::BTreeMap::new();
@@ -74,7 +76,8 @@ fn last_pick_note(state: &LeverSettingsState) -> Option<String> {
     let snapshot = state.snapshot();
     let pinned = snapshot.new_thread.instance.as_deref();
     if let Some(id) = pinned
-        && (snapshot.new_thread.model.is_some()
+        && (state.chooses_own_model(id)
+            || snapshot.new_thread.model.is_some()
             || state
                 .instance(id)
                 .is_none_or(|i| !i.config.enabled || i.state == InstanceState::Off))
@@ -536,7 +539,9 @@ pub(crate) fn render_threads(
     };
 
     let models = model_choices(state, chosen_instance.as_deref());
-    let model_label = model_choice(&models, chosen_model.as_deref(), "Last picked");
+    let automatic = chosen_instance.as_deref().is_some_and(|id| state.chooses_own_model(id));
+    let default_model = if automatic { "Harness default" } else { "Last picked" };
+    let model_label = model_choice(&models, chosen_model.as_deref(), default_model);
 
     let efforts = chosen_instance
         .as_ref()
@@ -633,7 +638,7 @@ pub(crate) fn render_threads(
         window,
     ));
 
-    let model_enabled = enabled && chosen_instance.is_some();
+    let model_enabled = enabled && chosen_instance.is_some() && (!automatic || chosen_model.is_some());
     let model_focus = view.focus_for(Dropdown::ThreadsModel.trigger(), cx);
     let model_focused = model_focus.is_focused(window);
     let menu = if open == Some(Dropdown::ThreadsModel) && model_enabled {
@@ -641,7 +646,7 @@ pub(crate) fn render_threads(
         let last_focused = last_focus.is_focused(window);
         let mut opts = dropdown_box().child(select_option(
             "threads-model-opt-last",
-            "Last picked",
+            default_model,
             chosen_model.is_none(),
             WidgetCtx::new(&last_focus, last_focused, palette),
             view.action_cb(cx, |this, window, cx| {
@@ -682,6 +687,8 @@ pub(crate) fn render_threads(
         "Model",
         Some(if chosen_instance.is_none() {
             "Pick a harness above to pin a starting Model."
+        } else if automatic {
+            "This harness chooses its own Model."
         } else {
             "Used for the first message."
         }),
@@ -707,7 +714,8 @@ pub(crate) fn render_threads(
         window,
     ));
 
-    let effort_enabled = enabled && chosen_instance.is_some() && chosen_model.is_some() && !efforts.is_empty();
+    let effort_enabled =
+        enabled && !automatic && chosen_instance.is_some() && chosen_model.is_some() && !efforts.is_empty();
     let effort_focus = view.focus_for(Dropdown::ThreadsEffort.trigger(), cx);
     let effort_focused = effort_focus.is_focused(window);
     let menu = if open == Some(Dropdown::ThreadsEffort) && effort_enabled {
@@ -750,9 +758,9 @@ pub(crate) fn render_threads(
     };
     group = group.child(thread_row(
         "Effort",
-        Some(if chosen_model.is_none() {
+        Some(if !automatic && chosen_model.is_none() {
             "Pick a Model above to pin an effort level."
-        } else if efforts.is_empty() {
+        } else if automatic || efforts.is_empty() {
             "No effort choices available."
         } else {
             "How hard the Model thinks."
@@ -861,7 +869,12 @@ pub(crate) fn render_threads(
 
     let title_harness_label = title_instance.map_or_else(|| TITLES_OWN_HARNESS.into(), |i| harness_choice(state, i));
 
-    let title_default_model_label = if title_instance.is_some_and(|i| i.config.kind.has_small_title_model()) {
+    let automatic_title = title_instance_id
+        .as_deref()
+        .is_some_and(|id| state.chooses_own_model(id));
+    let title_default_model_label = if automatic_title {
+        "Harness default"
+    } else if title_instance.is_some_and(|i| i.config.kind.has_small_title_model()) {
         "Its small Model"
     } else {
         "Its default Model"
@@ -954,7 +967,7 @@ pub(crate) fn render_threads(
         window,
     ));
 
-    let title_model_enabled = enabled && title_instance_id.is_some();
+    let title_model_enabled = enabled && title_instance_id.is_some() && (!automatic_title || title_model.is_some());
     let title_model_focus = view.focus_for(Dropdown::TitlesModel.trigger(), cx);
     let title_model_focused = title_model_focus.is_focused(window);
     let menu = if open == Some(Dropdown::TitlesModel) && title_model_enabled {
@@ -998,6 +1011,8 @@ pub(crate) fn render_threads(
         "Model",
         Some(if title_instance_id.is_none() {
             "Choose a specific harness to override its default Model."
+        } else if automatic_title {
+            "This harness chooses its own Model."
         } else {
             "Used to write the title."
         }),

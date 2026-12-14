@@ -11,6 +11,10 @@ pub(crate) struct ResolvedModel {
 }
 
 impl LeverSettingsState {
+    pub(crate) fn chooses_own_model(&self, id: &str) -> bool {
+        self.offers.get(id).is_some_and(|offer| !offer.supported)
+    }
+
     pub(crate) fn empty_models_hint(&self, inst: &HarnessInstanceStatus) -> &'static str {
         let kind = inst.config.kind;
         if !self.connected {
@@ -25,6 +29,8 @@ impl LeverSettingsState {
             "Switch on this harness to check its Models."
         } else if inst.state == InstanceState::UnsupportedVersion {
             "Update this harness, then choose Check harnesses."
+        } else if self.chooses_own_model(&inst.config.id) {
+            "This harness chooses its own Model."
         } else if kind.supports_free_hosted_models() && !inst.config.free_hosted_models {
             if inst.state == InstanceState::SignedIn {
                 "Add a Model or enable free hosted Models in Setup."
@@ -63,7 +69,7 @@ impl LeverSettingsState {
         };
         let cfg = &inst.config.models;
         let mut rows: Vec<ResolvedModel> = Vec::new();
-        if let Some(offer) = self.offers.get(id) {
+        if let Some(offer) = self.offers.get(id).filter(|offer| offer.supported) {
             for m in &offer.models {
                 if m.added && !cfg.added.iter().any(|a| a.id == m.id) {
                     continue;

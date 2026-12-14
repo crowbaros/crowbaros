@@ -974,6 +974,51 @@ fn sign_in_and_the_list_of_available_models_are_independent(cx: &mut TestAppCont
 }
 
 #[gpui::test]
+fn a_harness_that_chooses_its_own_model_does_not_prompt_for_one(cx: &mut TestAppContext) {
+    use crowbar_protocol::lever::{HarnessKind, InstanceState, Offer};
+    let (view, window) = open("sensitive-set", cx);
+    click(window, Role::Tab, "Models");
+    for supported in [true, false, true] {
+        window.update(|_, cx| {
+            view.update(cx, |v, cx| {
+                let mut snapshot = v.state.snapshot().clone();
+                let instance = snapshot
+                    .instances
+                    .iter_mut()
+                    .find(|i| i.config.id == "opencode-work")
+                    .unwrap();
+                instance.config.kind = HarnessKind::Acp;
+                instance.state = InstanceState::Ready;
+                v.state.apply_snapshot(snapshot);
+                v.state.apply_offer(Offer {
+                    instance: Some("opencode-work".into()),
+                    supported,
+                    ..Offer::default()
+                });
+                cx.notify();
+            });
+        });
+        window.run_until_parked();
+        let tree = assert_window_tree(window);
+        let label = &tree
+            .controls
+            .iter()
+            .find(|c| c.role == Role::ListItem && c.name.starts_with("Work,"))
+            .unwrap()
+            .name;
+        assert_eq!(label.contains("No Models listed"), supported, "{label}");
+        assert!(label.contains("Ready"), "{label}");
+        assert!(tree.find(Role::Status, label).is_some());
+        assert_eq!(tree.find(Role::Button, "Add Model").is_some(), supported);
+        assert!(tree.find(Role::Button, "Refresh").is_some());
+        view.read_with(window, |v, _| {
+            let hint = v.state.empty_models_hint(v.state.selected_instance().unwrap());
+            assert_eq!(hint.contains("chooses its own Model"), !supported, "{hint}");
+        });
+    }
+}
+
+#[gpui::test]
 fn model_entry_groups_its_actions_and_returns_to_the_add_button(cx: &mut TestAppContext) {
     let (_, window) = open("harnesses", cx);
     click(window, Role::Tab, "Models");
@@ -1374,6 +1419,49 @@ fn an_uninstalled_harness_keeps_its_delegation_preference_separate_from_availabi
                 .any(|id| id == "claude-work")
         );
         assert!(!v.state.selected_instance().unwrap().installed);
+    });
+}
+
+#[gpui::test]
+fn a_harness_without_model_selection_can_clear_both_pins(cx: &mut TestAppContext) {
+    use crowbar_protocol::lever::{HarnessKind, Offer};
+    let (view, window) = open("threads-titles", cx);
+    window.update(|_, cx| {
+        view.update(cx, |v, cx| {
+            let mut snapshot = v.state.snapshot().clone();
+            let harness = &mut snapshot.instances[0];
+            harness.config.kind = HarnessKind::Acp;
+            snapshot.titles.instance = Some(harness.config.id.clone());
+            v.state.apply_snapshot(snapshot);
+            v.state.apply_offer(Offer {
+                instance: Some("opencode".into()),
+                supported: false,
+                ..Offer::default()
+            });
+            cx.notify();
+        });
+    });
+    window.run_until_parked();
+    let thread_model = "Default Model for new threads";
+    let title_model = "Model that writes thread titles";
+    for label in [thread_model, title_model] {
+        click(window, Role::ComboBox, label);
+        let tree = assert_window_tree(window);
+        assert_eq!(
+            tree.controls.iter().filter(|c| c.role == Role::ListBoxOption).count(),
+            1
+        );
+        click(window, Role::ListBoxOption, "Harness default");
+        let tree = assert_window_tree(window);
+        let control = tree.find(Role::ComboBox, label).unwrap();
+        assert_eq!(control.value.as_deref(), Some("Harness default"));
+        assert!(control.disabled);
+    }
+    view.read_with(window, |v, _| {
+        let snapshot = v.state.snapshot();
+        assert!(snapshot.titles.model.is_none());
+        assert!(snapshot.new_thread.model.is_none());
+        assert!(snapshot.new_thread.effort.is_none());
     });
 }
 

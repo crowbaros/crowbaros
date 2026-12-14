@@ -468,7 +468,7 @@ impl LeverSettingsState {
         }
         match self.offers.get(&cfg.id) {
             None => Some("Check Models"),
-            Some(offer) if offer.models.iter().all(|m| m.added) => Some("No Models listed"),
+            Some(offer) if offer.supported && offer.models.iter().all(|m| m.added) => Some("No Models listed"),
             Some(_) => None,
         }
     }

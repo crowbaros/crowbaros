@@ -18,6 +18,8 @@ pub(super) fn render_models_section(
     let connected = state.connected;
     let id = inst.config.id.clone();
     let rows = state.resolved_models_for(&id);
+    let automatic = state.chooses_own_model(&id);
+    let can_choose = connected && !automatic;
 
     let hidden_count = rows.iter().filter(|r| r.hidden).count();
     let total = rows.len();
@@ -61,7 +63,9 @@ pub(super) fn render_models_section(
                     .text_size(px(TEXT_SECTION))
                     .font_weight(FontWeight::SEMIBOLD)
                     .text_color(rgb(palette.text))
-                    .child(if total == 0 {
+                    .child(if automatic {
+                        "Harness default".into()
+                    } else if total == 0 {
                         "No Models listed".into()
                     } else if hidden_count > 0 {
                         format!("{} shown · {hidden_count} hidden", total - hidden_count)
@@ -87,7 +91,7 @@ pub(super) fn render_models_section(
                             this.spawn_refresh_models(id_refresh.clone(), true, cx);
                         }),
                     ))
-                    .when(!adding, |row| row.child(edit_action(cx))),
+                    .when(!adding && !automatic, |row| row.child(edit_action(cx))),
             ),
     );
 
@@ -144,7 +148,8 @@ pub(super) fn render_models_section(
                     !adding
                         && connected
                         && (!inst.installed
-                            || (inst.config.kind.supports_free_hosted_models()
+                            || (!automatic
+                                && inst.config.kind.supports_free_hosted_models()
                                 && !inst.config.free_hosted_models
                                 && inst.state != crowbar_protocol::lever::InstanceState::Locked)),
                     |d| {
@@ -172,7 +177,11 @@ pub(super) fn render_models_section(
             .pb(px(8.))
             .text_size(px(TEXT_SUPPORTING))
             .text_color(rgb(palette.muted))
-            .child("Star favourites and choose which Models appear in the picker."),
+            .child(if automatic {
+                "This harness chooses its own Model. You can remove saved entries here."
+            } else {
+                "Star favourites and choose which Models appear in the picker."
+            }),
     );
     for (idx, row) in rows.into_iter().enumerate() {
         let mid = row.id.clone();
@@ -224,13 +233,13 @@ pub(super) fn render_models_section(
                 .flex()
                 .items_center()
                 .justify_center()
-                .when(connected, |d| {
+                .when(can_choose, |d| {
                     d.cursor_pointer().hover(move |s| s.bg(rgb(palette.canvas)))
                 })
                 .child(Icon::Star(row.starred).draw(17., if row.starred { palette.accent } else { palette.muted })),
             &star_focus,
             star_focused,
-            connected,
+            can_choose,
             false,
             palette,
             view.action_cb(cx, move |this, _, cx| {
@@ -336,12 +345,12 @@ pub(super) fn render_models_section(
                                         up_id,
                                         Icon::Earlier
                                             .draw(15., if up_focused { palette.text } else { palette.muted })
-                                            .when(connected && idx > 0, |icon| {
+                                            .when(can_choose && idx > 0, |icon| {
                                                 icon.group_hover("earlier", |s| s.text_color(rgb(palette.text)))
                                             }),
                                         format!("Move Model {mid} up"),
                                         false,
-                                        connected && idx > 0,
+                                        can_choose && idx > 0,
                                         WidgetCtx::new(&up_focus, up_focused, palette),
                                         view.action_cb(cx, move |this, window, cx| {
                                             if this.state.move_model(&inst_up, &mid_up, -1, this.backend.as_ref())
@@ -361,12 +370,12 @@ pub(super) fn render_models_section(
                                         down_id,
                                         Icon::Later
                                             .draw(15., if down_focused { palette.text } else { palette.muted })
-                                            .when(connected && idx + 1 < total, |icon| {
+                                            .when(can_choose && idx + 1 < total, |icon| {
                                                 icon.group_hover("later", |s| s.text_color(rgb(palette.text)))
                                             }),
                                         format!("Move Model {mid} down"),
                                         false,
-                                        connected && idx + 1 < total,
+                                        can_choose && idx + 1 < total,
                                         WidgetCtx::new(&down_focus, down_focused, palette),
                                         view.action_cb(cx, move |this, window, cx| {
                                             if this.state.move_model(&inst_down, &mid_down, 1, this.backend.as_ref())
@@ -386,7 +395,7 @@ pub(super) fn render_models_section(
                             vis_id,
                             format!("Show Model {mid_hide}"),
                             !row.hidden,
-                            connected,
+                            can_choose,
                             WidgetCtx::new(&vis_focus, vis_focused, palette),
                             view.action_cb(cx, move |this, _, cx| {
                                 this.state

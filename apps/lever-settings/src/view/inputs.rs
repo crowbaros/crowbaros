@@ -142,6 +142,7 @@ impl LeverSettingsView {
             && self.state.selected_instance().is_some_and(|inst| {
                 active.instance == inst.config.id
                     && match &active.editor {
+                        Editor::Model => !self.state.chooses_own_model(&inst.config.id),
                         Editor::Replace(key) => {
                             inst.config.sensitive_env.contains(key)
                                 && crate::state::sensitive_var_state(inst, key)
