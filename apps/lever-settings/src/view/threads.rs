@@ -5,8 +5,8 @@
 
 use crate::state::{LeverSettingsState, PendingConfirm, STARTING_MODES};
 use crate::view::widgets::{
-    WidgetCtx, disconnected_notice, dropdown_box, dropdown_wrap, ghost_action, ghost_icon_action, hairline,
-    select_option, select_trigger, settings_group, settings_row, subtle_button, switch,
+    WidgetCtx, dropdown_box, dropdown_wrap, ghost_icon_action, page, page_title, select_option, select_trigger,
+    settings_group, settings_row, subtle_button, switch,
 };
 use crate::view::{Dropdown, LeverSettingsView};
 use crowbar_protocol::lever::{DelegationWhen, InstanceState};
@@ -14,8 +14,41 @@ use crowbar_ui::{TEXT_SECTION, TEXT_SUPPORTING, UiPalette};
 use gpui::{Context, FontWeight, IntoElement, Window, div, prelude::*, px, rgb};
 
 const TITLES_OWN_HARNESS: &str = "The thread's own harness";
-const TITLES_SUPPORTING: &str = "The harness and Model that write a thread's title: a new thread's first title where \
-                                 its harness writes none, and any thread's when you pick Regenerate title.";
+const TITLES_SUPPORTING: &str =
+    "Use these choices when a harness skips the first title or you choose Regenerate title.";
+
+fn manage_limits(
+    view: &LeverSettingsView,
+    state: &LeverSettingsState,
+    palette: UiPalette,
+    window: &Window,
+    cx: &mut Context<LeverSettingsView>,
+) -> gpui::Div {
+    let focus = view.focus_for("project-limits", cx);
+    let summary = match state.snapshot().project_delegation.len() {
+        0 => "Choose which harnesses can take tasks in a folder and its subfolders.".into(),
+        1 => "One folder has a limit. It also applies to subfolders.".into(),
+        n => format!("{n} folders have limits. All matching limits apply."),
+    };
+    settings_row(
+        "Project limits",
+        Some(&summary),
+        subtle_button(
+            "project-limits",
+            "Manage",
+            false,
+            false,
+            true,
+            WidgetCtx::new(&focus, focus.is_focused(window), palette),
+            view.action_cb(cx, |this, _, cx| {
+                this.project_limits_open = true;
+                this.open_dropdown = None;
+                cx.notify();
+            }),
+        ),
+        palette,
+    )
+}
 
 fn project_limits(
     view: &LeverSettingsView,
@@ -29,39 +62,45 @@ fn project_limits(
     let enabled =
         !view.checking_folder && state.connected && snapshot.settings_error.is_none() && state.confirm.is_none();
     let focus = view.focus_for("project-limits", cx);
-    let summary = match rules.len() {
-        0 => "Choose which harnesses may take tasks in a project.".into(),
-        1 => "One folder has a limit. It also applies to subfolders.".into(),
-        n => format!("{n} folders have limits. All matching limits apply."),
-    };
-    let mut rows = div().flex().flex_col().child(settings_row(
-        "Project limits",
-        Some(&summary),
-        ghost_action(
-            "project-limits",
-            if view.project_limits_open { "Done" } else { "Manage" },
-            false,
-            true,
-            WidgetCtx::new(&focus, focus.is_focused(window), palette),
-            view.action_cb(cx, |this, _, cx| {
-                this.project_limits_open = !this.project_limits_open;
-                this.open_dropdown = None;
-                cx.notify();
-            }),
-        ),
-        palette,
-    ));
-    if !view.project_limits_open {
-        return rows;
-    }
+    let mut rows = page(state, palette).child(
+        div()
+            .w_full()
+            .flex()
+            .items_center()
+            .justify_between()
+            .gap(px(12.))
+            .child(page_title("Project limits", palette))
+            .child(subtle_button(
+                "project-limits",
+                "Done",
+                false,
+                false,
+                true,
+                WidgetCtx::new(&focus, focus.is_focused(window), palette),
+                view.action_cb(cx, |this, _, cx| {
+                    this.project_limits_open = false;
+                    if matches!(this.state.confirm, Some(PendingConfirm::RemoveProjectLimit(_))) {
+                        this.state.cancel_confirm();
+                    }
+                    cx.notify();
+                }),
+            )),
+    );
     let add = view.focus_for("limit-folder", cx);
     rows = rows.child(
         div()
-            .px(px(16.0))
-            .pb(px(12.0))
+            .w_full()
             .flex()
             .flex_col()
-            .gap(px(6.0))
+            .gap(px(8.))
+            .child(
+                div()
+                    .text_size(px(TEXT_SUPPORTING))
+                    .text_color(rgb(palette.muted))
+                    .child(
+                        "Limits apply to a folder and all its subfolders. Every matching limit must allow the harness.",
+                    ),
+            )
             .child(
                 div()
                     .flex()
@@ -75,7 +114,7 @@ fn project_limits(
                         } else {
                             "Limit folder"
                         },
-                        false,
+                        true,
                         false,
                         enabled,
                         WidgetCtx::new(&add, add.is_focused(window), palette),
@@ -86,7 +125,7 @@ fn project_limits(
                 div()
                     .text_size(px(TEXT_SUPPORTING))
                     .text_color(rgb(palette.muted))
-                    .child("Enter a full folder path. No harness can take tasks there until you choose one."),
+                    .child("Enter a full path. New limits block delegation until you choose a harness."),
             ),
     );
     for (i, project) in rules.iter().enumerate() {
@@ -98,7 +137,7 @@ fn project_limits(
         } else {
             "Harness settings and limits on parent folders still apply."
         };
-        rows = rows.child(hairline(palette)).child(settings_row(
+        let mut group = settings_group(palette).child(settings_row(
             project.folder.clone(),
             Some(hint),
             ghost_icon_action(
@@ -130,7 +169,7 @@ fn project_limits(
             } else {
                 &instance.config.id
             };
-            rows = rows.child(
+            group = group.child(
                 settings_row(
                     label.clone(),
                     Some(detail),
@@ -152,6 +191,7 @@ fn project_limits(
                 .py(px(6.0)),
             );
         }
+        rows = rows.child(group);
     }
     rows
 }
@@ -169,9 +209,9 @@ fn delegation_group(
     let when = state.snapshot().delegation.when;
     let detail = match when {
         DelegationWhen::WheneverUseful => {
-            "The Agent can give another thread a task. Each harness still applies its own permissions."
+            "The Agent can assign tasks to other threads. Each harness still checks permissions."
         }
-        DelegationWhen::AskBeforeDelegating => "The Agent asks before giving another thread a task.",
+        DelegationWhen::AskBeforeDelegating => "The Agent asks before assigning a task to another thread.",
         DelegationWhen::OnlyWhenIAsk => {
             "The Agent delegates only when you ask it to. If your intent is unclear, it asks you to confirm."
         }
@@ -227,11 +267,7 @@ fn delegation_group(
                 .text_color(rgb(palette.text))
                 .child("Delegation"),
         )
-        .child(
-            group
-                .child(hairline(palette))
-                .child(project_limits(view, state, palette, window, cx)),
-        )
+        .child(group.child(manage_limits(view, state, palette, window, cx)))
 }
 
 pub(crate) fn render_threads(
@@ -241,6 +277,9 @@ pub(crate) fn render_threads(
     window: &mut Window,
     cx: &mut Context<LeverSettingsView>,
 ) -> impl IntoElement {
+    if view.project_limits_open {
+        return project_limits(view, state, palette, window, cx);
+    }
     let enabled = state.connected;
     let snapshot = state.snapshot();
     let enabled_instances: Vec<_> = snapshot.instances.iter().filter(|i| i.config.enabled).collect();
@@ -302,10 +341,10 @@ pub(crate) fn render_threads(
         .map(|id| state.instance(id).map_or(id, |i| i.config.name.as_str()));
     let last_pick_note = match (last_pick_inst_name, snapshot.last_pick.model.as_deref()) {
         (Some(inst), Some(model)) => {
-            format!("When left on Last picked, new threads currently start on {inst} · {model}.")
+            format!("Last picked uses {inst} · {model}.")
         }
-        (Some(inst), None) => format!("When left on Last picked, new threads currently start on {inst}."),
-        _ => "When left on Last picked, a new thread starts on what you picked last.".into(),
+        (Some(inst), None) => format!("Last picked uses {inst}."),
+        _ => "Last picked follows your most recent choice.".into(),
     };
 
     let open = view.open_dropdown;
@@ -325,7 +364,7 @@ pub(crate) fn render_threads(
     let harness_focused = harness_focus.is_focused(window);
     let mut group = settings_group(palette).child(settings_row(
         "Harness",
-        Some("Which harness a new thread starts on."),
+        Some("Starts each new thread."),
         select_trigger(
             "threads-harness-select",
             "Default harness for new threads",
@@ -385,12 +424,12 @@ pub(crate) fn render_threads(
     let model_enabled = enabled && chosen_instance.is_some();
     let model_focus = view.focus_for("threads-model-select", cx);
     let model_focused = model_focus.is_focused(window);
-    group = group.child(hairline(palette)).child(settings_row(
+    group = group.child(settings_row(
         "Model",
         Some(if chosen_instance.is_none() {
             "Pick a harness above to pin a starting Model."
         } else {
-            "Which Model a new thread starts with."
+            "Used for the first message."
         }),
         select_trigger(
             "threads-model-select",
@@ -457,14 +496,14 @@ pub(crate) fn render_threads(
     let effort_enabled = enabled && chosen_instance.is_some() && chosen_model.is_some() && !efforts.is_empty();
     let effort_focus = view.focus_for("threads-effort-select", cx);
     let effort_focused = effort_focus.is_focused(window);
-    group = group.child(hairline(palette)).child(settings_row(
+    group = group.child(settings_row(
         "Effort",
         Some(if chosen_model.is_none() {
             "Pick a Model above to pin an effort level."
         } else if efforts.is_empty() {
             "This Model has one effort level."
         } else {
-            "How hard the Model thinks on new threads."
+            "How hard the Model thinks."
         }),
         select_trigger(
             "threads-effort-select",
@@ -541,7 +580,7 @@ pub(crate) fn render_threads(
 
     let mode_focus = view.focus_for("threads-mode-select", cx);
     let mode_focused = mode_focus.is_focused(window);
-    group = group.child(hairline(palette)).child(settings_row(
+    group = group.child(settings_row(
         "Mode",
         Some(&description),
         select_trigger(
@@ -631,7 +670,7 @@ pub(crate) fn render_threads(
     let title_harness_focused = title_harness_focus.is_focused(window);
     let mut titles_group = settings_group(palette).child(settings_row(
         "Harness",
-        Some("Which harness writes thread titles."),
+        Some("Chooses who writes the title."),
         select_trigger(
             "titles-harness-select",
             "Harness that writes thread titles",
@@ -697,12 +736,12 @@ pub(crate) fn render_threads(
     let title_model_enabled = enabled && title_instance_id.is_some();
     let title_model_focus = view.focus_for("titles-model-select", cx);
     let title_model_focused = title_model_focus.is_focused(window);
-    titles_group = titles_group.child(hairline(palette)).child(settings_row(
+    titles_group = titles_group.child(settings_row(
         "Model",
         Some(if title_instance_id.is_none() {
             "Pick a harness above to choose the Model that writes titles."
         } else {
-            "Which Model writes thread titles."
+            "Used to write the title."
         }),
         select_trigger(
             "titles-model-select",
@@ -761,41 +800,23 @@ pub(crate) fn render_threads(
         titles_group = titles_group.child(dropdown_wrap(opts));
     }
 
-    div()
-        .w_full()
-        .max_w(px(680.0))
-        .flex()
-        .flex_col()
-        .gap(px(16.0))
-        .when(!state.connected, |d| {
-            d.child(disconnected_notice(
-                state
-                    .connection_error
-                    .as_deref()
-                    .unwrap_or("Lever is not running. Changes are disabled until Lever starts."),
-                palette,
-            ))
-        })
+    page(state, palette)
         .child(
             div()
                 .flex()
                 .flex_col()
                 .gap(px(8.0))
-                .child(
-                    div()
-                        .text_size(px(TEXT_SECTION))
-                        .font_weight(FontWeight::SEMIBOLD)
-                        .text_color(rgb(palette.text))
-                        .child("New threads"),
-                )
+                .child(page_title("New threads", palette))
                 .child(group)
-                .child(
-                    div()
-                        .px(px(4.0))
-                        .text_size(px(TEXT_SUPPORTING))
-                        .text_color(rgb(palette.muted))
-                        .child(last_pick_note),
-                ),
+                .when(chosen_instance.is_none() || chosen_model.is_none(), |d| {
+                    d.child(
+                        div()
+                            .px(px(4.))
+                            .text_size(px(TEXT_SUPPORTING))
+                            .text_color(rgb(palette.muted))
+                            .child(last_pick_note),
+                    )
+                }),
         )
         .child(delegation_group(view, state, palette, window, cx))
         .child(

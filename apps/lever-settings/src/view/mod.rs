@@ -818,12 +818,15 @@ impl Render for LeverSettingsView {
                             .child(page_content)
                     } else {
                         div()
-                            .id("lever-settings-scroll")
+                            .id(format!("lever-settings-{page_title}-{}", self.project_limits_open))
                             .flex_1()
                             .min_w_0()
                             .h_full()
                             .overflow_y_scroll()
-                            .p(px(24.0))
+                            .flex()
+                            .flex_col()
+                            .items_center()
+                            .p(px(20.0))
                             .child(page_content)
                     }),
             )

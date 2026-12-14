@@ -5,6 +5,7 @@
 //! labels for Fulcrum.
 
 use super::icons::Icon;
+use crate::state::LeverSettingsState;
 use crowbar_protocol::lever::{HarnessInstanceStatus, HarnessKind, InstanceState};
 use crowbar_ui::{
     FONT_MONO, RADIUS_CARD, RADIUS_CONTROL, TEXT_BODY, TEXT_LABEL, TEXT_SUPPORTING, TEXT_TECHNICAL, UiPalette,
@@ -141,21 +142,34 @@ pub(crate) fn status_line(status: &HarnessInstanceStatus, label: String, palette
         )
 }
 
-/// Single quiet container with rounded outer border and hairline row dividers inside.
+pub(crate) fn page(state: &LeverSettingsState, palette: UiPalette) -> Div {
+    div()
+        .w_full()
+        .max_w(px(820.))
+        .flex()
+        .flex_col()
+        .gap(px(20.))
+        .when(!state.connected, |d| {
+            d.child(disconnected_notice(state.connection_error.as_deref(), palette))
+        })
+}
+
+pub(crate) fn page_title(title: &'static str, palette: UiPalette) -> Div {
+    div()
+        .text_size(px(20.))
+        .font_weight(FontWeight::BOLD)
+        .text_color(rgb(palette.text))
+        .child(title)
+}
+
 pub(crate) fn settings_group(palette: UiPalette) -> Div {
     div()
         .w_full()
         .rounded(px(RADIUS_CARD))
         .bg(rgb(palette.surface))
-        .border_1()
-        .border_color(rgb(palette.line))
+        .py(px(6.))
         .flex()
         .flex_col()
-}
-
-/// Subtle 1px horizontal hairline separating rows or flat sections.
-pub(crate) fn hairline(palette: UiPalette) -> Div {
-    div().w_full().h(px(1.0)).bg(rgb(palette.line)).opacity(0.45)
 }
 
 /// Horizontal settings row: title + optional description on the left, control on the right.
@@ -168,7 +182,7 @@ pub(crate) fn settings_row(
     div()
         .w_full()
         .px(px(16.0))
-        .py(px(12.0))
+        .py(px(8.0))
         .flex()
         .items_center()
         .justify_between()
@@ -183,7 +197,7 @@ pub(crate) fn settings_row(
                 .child(
                     div()
                         .text_size(px(TEXT_BODY))
-                        .font_weight(FontWeight::MEDIUM)
+                        .font_weight(FontWeight::SEMIBOLD)
                         .text_color(rgb(palette.text))
                         .child(title.into()),
                 )
@@ -277,6 +291,7 @@ pub(crate) fn ghost_icon_action(
         .role(Role::Button)
         .aria_label(aria_label.into())
         .h(px(28.0))
+        .flex_none()
         .px(px(8.0))
         .rounded(px(6.0))
         .border_1()
@@ -305,8 +320,8 @@ pub(crate) fn ghost_icon_action(
 /// Container for an inline dropdown menu below a `select_trigger`.
 pub(crate) fn dropdown_box(palette: UiPalette) -> Div {
     div()
-        .min_w(px(220.0))
-        .max_w(px(340.0))
+        .min_w(px(228.0))
+        .max_w(px(352.0))
         .p(px(4.0))
         .rounded(px(RADIUS_CONTROL))
         .bg(rgb(palette.canvas))
@@ -351,7 +366,8 @@ pub(crate) fn subtle_button(
         .id(id.into())
         .role(Role::Button)
         .aria_label(label.clone())
-        .h(px(30.0))
+        .h(px(32.0))
+        .flex_none()
         .px(px(12.0))
         .rounded(px(8.0))
         .bg(rgb(bg))
@@ -387,7 +403,7 @@ pub(crate) fn select_trigger(
         .aria_label(aria_label.into())
         .aria_value(value_label.clone())
         .aria_expanded(open)
-        .min_w(px(196.0))
+        .w(px(228.0))
         .h(px(32.0))
         .px(px(10.0))
         .rounded(px(8.0))
@@ -441,7 +457,7 @@ pub(crate) fn select_option(
         } else {
             gpui::transparent_black().into()
         })
-        .when(selected, |d| d.bg(rgb(palette.surface_elevated)))
+        .when(selected, |d| d.bg(gpui::rgba(palette.selection_bg())))
         .cursor_pointer()
         .hover(move |s| s.bg(rgb(palette.surface)))
         .flex()
@@ -476,45 +492,50 @@ pub(crate) fn mono_value(value: impl Into<SharedString>, palette: UiPalette) -> 
         .child(value.into())
 }
 
-pub(crate) fn disconnected_notice(message: &str, palette: UiPalette) -> Div {
+pub(crate) fn disconnected_notice(message: Option<&str>, palette: UiPalette) -> Div {
+    let Some(message) = message else {
+        return div()
+            .text_size(px(TEXT_BODY))
+            .text_color(rgb(palette.muted))
+            .child("Connecting to Lever…");
+    };
+    let detail = match message {
+        "Lever is not running. Changes are disabled until Lever starts."
+        | "Lever stopped. Changes are disabled until Lever starts again." => {
+            "Start Lever to make changes. Settings reconnects automatically."
+        }
+        other => other,
+    };
     div()
         .w_full()
-        .px(px(14.0))
-        .py(px(10.0))
+        .flex_none()
+        .px(px(16.))
+        .py(px(12.))
         .rounded(px(RADIUS_CONTROL))
         .bg(rgb(palette.surface))
-        .border_1()
-        .border_color(rgb(palette.warning))
         .flex()
         .items_center()
-        .gap(px(10.0))
-        .child(
-            div()
-                .flex_none()
-                .w(px(8.0))
-                .h(px(8.0))
-                .rounded_full()
-                .bg(rgb(palette.warning)),
-        )
+        .gap(px(12.))
+        .child(div().flex_none().size(px(8.)).rounded_full().bg(rgb(palette.warning)))
         .child(
             div()
                 .flex_1()
                 .min_w_0()
                 .flex()
                 .flex_col()
-                .gap(px(2.0))
+                .gap(px(4.))
                 .child(
                     div()
                         .text_size(px(TEXT_LABEL))
                         .font_weight(FontWeight::SEMIBOLD)
                         .text_color(rgb(palette.text))
-                        .child("Lever is not running"),
+                        .child("Lever is unavailable"),
                 )
                 .child(
                     div()
                         .text_size(px(TEXT_SUPPORTING))
                         .text_color(rgb(palette.muted))
-                        .child(message.to_string()),
+                        .child(detail.to_string()),
                 ),
         )
 }

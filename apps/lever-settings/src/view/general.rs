@@ -5,7 +5,7 @@
 use crate::drawer_place::{WIDTH_PRESETS, preset_matches};
 use crate::state::LeverSettingsState;
 use crate::view::widgets::{
-    WidgetCtx, disconnected_notice, dropdown_box, dropdown_wrap, hairline, mono_value, select_option, select_trigger,
+    WidgetCtx, dropdown_box, dropdown_wrap, mono_value, page, page_title, select_option, select_trigger,
     settings_group, settings_row,
 };
 use crate::view::{Dropdown, LeverSettingsView};
@@ -39,7 +39,7 @@ pub(crate) fn render_general(
     let surface_focused = surface_focus.is_focused(window);
     let mut surface_group = settings_group(palette).child(settings_row(
         "Open as",
-        Some("Show the Agent's surface as a docked drawer or a window of its own."),
+        Some("Choose a drawer or a separate window for the Agent."),
         select_trigger(
             "general-surface-select",
             "How the Agent's surface opens",
@@ -88,9 +88,9 @@ pub(crate) fn render_general(
 
     let width_focus = view.focus_for("general-width-select", cx);
     let width_focused = width_focus.is_focused(window);
-    surface_group = surface_group.child(hairline(palette)).child(settings_row(
+    surface_group = surface_group.child(settings_row(
         "Drawer width",
-        Some("How much of the display the docked drawer takes."),
+        Some("Share of the display used when docked."),
         select_trigger(
             "general-width-select",
             "Agent's surface drawer width",
@@ -156,41 +156,20 @@ pub(crate) fn render_general(
             mono_value(version.to_string(), palette),
             palette,
         ))
-        .child(hairline(palette))
         .child(settings_row(
             "Settings file",
-            Some("Watched live; edits apply without a restart."),
+            Some("Changes take effect without restarting Lever."),
             mono_value(settings_path, palette),
             palette,
         ));
 
-    div()
-        .w_full()
-        .max_w(px(680.0))
-        .flex()
-        .flex_col()
-        .gap(px(20.0))
-        .when(!state.connected, |d| {
-            d.child(disconnected_notice(
-                state
-                    .connection_error
-                    .as_deref()
-                    .unwrap_or("Lever is not running. Changes are disabled until Lever starts."),
-                palette,
-            ))
-        })
+    page(state, palette)
         .child(
             div()
                 .flex()
                 .flex_col()
                 .gap(px(8.0))
-                .child(
-                    div()
-                        .text_size(px(TEXT_SECTION))
-                        .font_weight(FontWeight::SEMIBOLD)
-                        .text_color(rgb(palette.text))
-                        .child("Agent's surface"),
-                )
+                .child(page_title("Agent’s surface", palette))
                 .child(surface_group),
         )
         .child(

@@ -23,6 +23,7 @@ pub(crate) const SCENES: &[&str] = &[
     "add-step-3",
     "threads",
     "threads-titles",
+    "project-limits",
     "general",
     "stopped",
     "install-confirm",
@@ -524,10 +525,23 @@ pub(crate) fn state_for_scene(scene: &str) -> Result<LeverSettingsState, String>
             s.set_page(PageId::Threads, &backend);
             Ok(s)
         }
-        "threads-titles" => {
+        "threads-titles" | "project-limits" => {
             let mut s = LeverSettingsState::new(PageId::Threads);
             s.load_initial(&backend);
-            s.apply_snapshot(titles_snapshot());
+            let mut snapshot = titles_snapshot();
+            if scene == "project-limits" {
+                snapshot.project_delegation = vec![
+                    ProjectDelegation {
+                        folder: "/home/crowbar/Projects/tide".into(),
+                        allowed: ["opencode".into(), "opencode-work".into()].into(),
+                    },
+                    ProjectDelegation {
+                        folder: "/home/crowbar/Projects/tide/release".into(),
+                        allowed: Default::default(),
+                    },
+                ];
+            }
+            s.apply_snapshot(snapshot);
             s.set_page(PageId::Threads, &backend);
             Ok(s)
         }

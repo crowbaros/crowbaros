@@ -198,3 +198,54 @@ fn models_can_be_reordered_and_shown_without_changing_the_chosen_harness(cx: &mu
         assert!(rows.iter().all(|row| !row.hidden));
     });
 }
+
+#[gpui::test]
+fn manage_keeps_folder_rules_in_view_and_requires_confirmation_to_remove_one(cx: &mut TestAppContext) {
+    let (view, window) = open("project-limits", cx);
+    click(window, Role::Button, "Manage");
+    let tree = assert_window_tree(window);
+    let folder = tree.find(Role::TextInput, "Project folder").unwrap();
+    assert!(!folder.hidden);
+    let rule = "Allow Work (opencode-work) in /home/crowbar/Projects/tide";
+    let allow = tree.find(Role::Switch, rule).unwrap();
+    assert!(!allow.hidden && !allow.disabled);
+    assert_eq!(allow.toggled, Some(gpui::Toggled::True));
+    click(window, Role::Switch, rule);
+    view.read_with(window, |v, _| {
+        let limits = &v.state.snapshot().project_delegation;
+        assert!(!limits[0].allowed.contains("opencode-work"));
+        assert!(limits[1].allowed.is_empty());
+    });
+    let remove = "Remove delegation limit on /home/crowbar/Projects/tide";
+    click(window, Role::Button, remove);
+    click(window, Role::Button, "Cancel");
+    view.read_with(window, |v, _| {
+        assert_eq!(v.state.snapshot().project_delegation.len(), 2)
+    });
+    click(window, Role::Button, remove);
+    click(window, Role::Button, "Remove limit");
+    view.read_with(window, |v, _| {
+        assert_eq!(v.state.snapshot().project_delegation.len(), 1)
+    });
+    click(window, Role::Button, "Done");
+    assert!(assert_window_tree(window).find(Role::Button, "Manage").is_some());
+}
+
+#[gpui::test]
+fn general_changes_placement_and_width_independently(cx: &mut TestAppContext) {
+    let (view, window) = open("general", cx);
+    click(window, Role::ComboBox, "How the Agent's surface opens");
+    click(window, Role::ListBoxOption, "Popped-out window");
+    click(window, Role::ComboBox, "Agent's surface drawer width");
+    click(window, Role::ListBoxOption, "Wide (48%)");
+    view.read_with(window, |v, _| {
+        assert!(v.state.drawer_place.popped);
+        assert_eq!(v.state.drawer_place.fraction, Some(0.48));
+    });
+    click(window, Role::ComboBox, "How the Agent's surface opens");
+    click(window, Role::ListBoxOption, "Docked drawer");
+    view.read_with(window, |v, _| {
+        assert!(!v.state.drawer_place.popped);
+        assert_eq!(v.state.drawer_place.fraction, Some(0.48));
+    });
+}

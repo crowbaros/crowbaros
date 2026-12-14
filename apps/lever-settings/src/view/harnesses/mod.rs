@@ -41,13 +41,7 @@ pub(crate) fn render_harnesses(
             .flex_col()
             .gap(px(12.))
             .when(!connected, |d| {
-                d.child(disconnected_notice(
-                    state
-                        .connection_error
-                        .as_deref()
-                        .unwrap_or("Lever is not running. Changes are disabled until Lever starts."),
-                    palette,
-                ))
+                d.child(disconnected_notice(state.connection_error.as_deref(), palette))
             })
             .child(render_add_wizard(view, wizard, connected, palette, window, cx));
     }
@@ -93,13 +87,7 @@ pub(crate) fn render_harnesses(
             )),
     );
     if !connected {
-        content = content.child(disconnected_notice(
-            state
-                .connection_error
-                .as_deref()
-                .unwrap_or("Changes are disabled until Lever starts."),
-            palette,
-        ));
+        content = content.child(disconnected_notice(state.connection_error.as_deref(), palette));
     }
     if state.snapshot().instances.is_empty() {
         return content.when(connected, |d| {
