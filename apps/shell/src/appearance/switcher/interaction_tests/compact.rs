@@ -357,3 +357,29 @@ fn the_menu_keeps_focus_when_customize_moves_back_to_the_footer(cx: &mut TestApp
     assert!(ui.calls("customize_theme").is_empty());
     ui.keys("escape");
 }
+
+#[gpui::test]
+fn following_a_theme_names_the_saved_design_even_during_a_filtered_search(cx: &mut TestAppContext) {
+    let mut ui = Switcher::open(true, cx);
+    resize(&mut ui, 213., 133.);
+    ui.keys("ctrl-2");
+    focus(&mut ui, "Nord");
+    ui.keys("down");
+    focus(&mut ui, "Follow theme wallpaper");
+    visible(&mut ui, Role::Heading, "Wallpapers for Nullkeel Dark", 60., 14.);
+    ui.keys("enter");
+    assert_eq!(ui.calls("follow_theme_wallpaper")[0]["id"], "nullkeel-dark");
+    assert!(ui.trials().is_empty());
+}
+
+#[gpui::test]
+fn down_on_an_untried_result_keeps_the_search_field_visible(cx: &mut TestAppContext) {
+    let mut ui = Switcher::open(false, cx);
+    resize(&mut ui, 213., 133.);
+    ui.keys("n o r d down down");
+    focus(&mut ui, "Nord");
+    visible(&mut ui, Role::TextInput, "Search themes", 56., 16.);
+    assert!(assert_window_tree(&mut ui.window).find(Role::Button, "Themes").is_none());
+    ui.keys("escape");
+    assert!(ui.trials().is_empty());
+}
