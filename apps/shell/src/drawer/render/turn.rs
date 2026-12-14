@@ -371,13 +371,12 @@ pub(super) fn result_heading(message: &str, p: Palette) -> Div {
                 .child(title.to_owned()),
         )
         .when_some(turn, |row, n| {
-            row.child(div().text_size(px(style::SMALL)).text_color(rgb(p.muted)).child("·"))
-                .child(
-                    div()
-                        .text_size(px(style::SMALL))
-                        .text_color(rgb(p.muted))
-                        .child(format!("From turn {n}")),
-                )
+            row.child(
+                div()
+                    .text_size(px(style::SMALL))
+                    .text_color(rgb(p.muted))
+                    .child(format!("·  From turn {n}")),
+            )
         })
 }
 
@@ -936,28 +935,28 @@ impl AgentSurface {
                     .gap(px(4.))
                     .child(
                         div()
+                            .w_full()
+                            .flex()
+                            .flex_wrap()
+                            .justify_between()
+                            .gap_x(px(8.))
                             .text_size(px(style::SMALL))
-                            .line_height(px(16.))
+                            .line_height(px(17.))
                             .text_color(rgb(p.muted))
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .child(format!("{} brief", parent.kind.label())),
-                    )
-                    .child(sel.selectable_plain("assignment", turn.message.clone(), ""))
-                    .when(
-                        controller
-                            .review_evidence
-                            .as_ref()
-                            .is_some_and(|record| record.assigned.source.is_some()),
-                        |b| {
-                            b.child(
+                            .child(
                                 div()
-                                    .text_size(px(style::SMALL))
-                                    .line_height(px(17.))
-                                    .text_color(rgb(p.muted))
-                                    .child("The brief sent to the Model can’t be recalled."),
+                                    .font_weight(FontWeight::SEMIBOLD)
+                                    .child(format!("{} brief", parent.kind.label())),
                             )
-                        },
-                    ),
+                            .when(
+                                controller
+                                    .review_evidence
+                                    .as_deref()
+                                    .is_some_and(|record| record.assigned.source.is_some()),
+                                |row| row.child(div().child("Can’t be recalled once sent")),
+                            ),
+                    )
+                    .child(sel.selectable_plain("assignment", turn.message.clone(), "")),
             );
         } else {
             let thread_id = controller.state.thread().map(str::to_string);

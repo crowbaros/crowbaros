@@ -28,6 +28,20 @@ pub(super) fn link_ink(p: Palette) -> u32 {
     crowbar_theme::ensure_contrast(p.accent, style::block_fill(p), 4.5)
 }
 
+pub(super) fn stale_note(p: Palette) -> Div {
+    let fill = style::mix(style::block_fill(p), p.warning(), if p.is_dark() { 0.08 } else { 0.12 });
+    div()
+        .flex_none()
+        .rounded(px(style::RADIUS_S))
+        .px(px(6.))
+        .bg(rgb(fill))
+        .text_color(rgb(crowbar_theme::ensure_contrast(p.warning(), fill, 4.5)))
+        .text_size(px(style::SMALL))
+        .line_height(px(18.))
+        .font_weight(FontWeight::SEMIBOLD)
+        .child("May be stale")
+}
+
 pub(super) fn stale(record: &ReviewEvidence) -> bool {
     record
         .assigned
@@ -239,9 +253,10 @@ impl AgentSurface {
             let path = path.to_owned();
             block = block.child(
                 row()
-                    .mb(px(6.))
+                    .mb(px(7.))
                     .child(
                         line(path.clone(), p)
+                            .text_size(px(style::UI))
                             .font_family("IBM Plex Mono")
                             .text_color(rgb(p.text))
                             .font_weight(FontWeight::SEMIBOLD)
@@ -249,20 +264,20 @@ impl AgentSurface {
                             .id("evidence-path")
                             .tooltip(move |_, cx| cx.new(|_| style::Tip::new(path.clone(), p)).into()),
                     )
-                    .child(line("Read here, edited in parent", p).flex_none()),
+                    .child(
+                        line("Read here, edited in parent", p)
+                            .text_color(rgb(p.text))
+                            .flex_none(),
+                    ),
             );
         }
-        block = block.child(line(
-            format!("Observed by Lever · {} · {access}", when(source.observed)),
-            p,
-        ));
-        let mut revision = row();
+        let mut revision = row().child(line("Lever observed", p).flex_none());
         if let Some(id) = &source.revision {
             let full = id.clone();
             revision = revision.child(
                 self.evidence_action(
                     ThreadAction::CopyRevision(child.into()),
-                    format!("Reviewed at {}", short(id)),
+                    short(id).to_string(),
                     true,
                     p,
                     cx,
@@ -270,17 +285,20 @@ impl AgentSurface {
                 .ml(px(-4.))
                 .flex_none()
                 .text_color(rgb(p.text))
+                .font_family("IBM Plex Mono")
                 .font_weight(FontWeight::NORMAL)
                 .child(icon("copy", p.muted, 13.))
                 .aria_label(format!("Copy the observed revision {id}"))
                 .tooltip(move |_, cx| cx.new(|_| style::Tip::new(format!("Copy {full}"), p)).into()),
             );
         } else {
-            revision = revision.child(line("Revision unavailable", p).flex_none());
+            revision = row().child(line("Revision unavailable", p));
         }
+        block = block.child(revision.child(line(format!("·  {}", when(source.observed)), p)));
+        let mut folder = row().child(line(format!("{access}  ·"), p).flex_none());
         if let Some(path) = state.cwd() {
             let path = display_folder_path(path, controller.project.browse_home.as_deref());
-            revision = revision.child(
+            folder = folder.child(
                 line(path.clone(), p)
                     .flex_1()
                     .font_family("IBM Plex Mono")
@@ -289,7 +307,7 @@ impl AgentSurface {
                     .tooltip(move |_, cx| cx.new(|_| style::Tip::new(path.clone(), p)).into()),
             );
         }
-        block = block.child(revision);
+        block = block.child(folder);
         if record.revision != source.revision {
             let current = record.revision.as_deref().map_or_else(
                 || "Current revision unknown".into(),
@@ -367,7 +385,14 @@ impl AgentSurface {
             detail = detail.child(line(format!("Follow-up {} · {text}", follow.turn), p));
         }
         let assigned = state.turns().iter().find(|t| t.turn == turn);
-        let mut links = div().w_full().mt(px(4.)).mb(px(4.)).flex().flex_col();
+        let mut links = div()
+            .w_full()
+            .mt(px(8.))
+            .mb(px(4.))
+            .flex()
+            .flex_col()
+            .rounded(px(style::RADIUS_S))
+            .bg(rgb(style::mix(style::block_fill(p), p.canvas, 0.78)));
         for (is_parent, label, source) in [
             (false, format!("Turn {turn} · {result}"), assigned),
             (true, format!("Parent turn {}", link.turn), parent),
@@ -396,14 +421,13 @@ impl AgentSurface {
                     cx,
                 )
                 .w_full()
-                .ml(px(-4.))
+                .px(px(8.))
                 .min_h(px(28.))
                 .aria_description(format!("{description} · {summary}"))
                 .when(!summary.is_empty(), |d| {
-                    d.child(line(summary, p).ml(px(8.)).font_weight(FontWeight::NORMAL))
+                    d.child(line(format!("·  {summary}"), p).font_weight(FontWeight::NORMAL))
                 })
-                .child(div().flex_1())
-                .child(div().flex_none().child(icon("chevron-right", tone, 13.))),
+                .child(div().flex_none().ml(px(3.)).child(icon("chevron-right", tone, 13.))),
             );
         }
         detail = detail.child(links);
@@ -500,7 +524,7 @@ impl AgentSurface {
                                     child: child.into(),
                                     target: agent::ReviewTarget::Answer,
                                 },
-                                "Full answer".into(),
+                                "Jump to answer".into(),
                                 enabled,
                                 p,
                                 cx,
@@ -572,6 +596,7 @@ impl AgentSurface {
                     .when(caution && enabled && state.can_send(), |b| {
                         let fill = style::mix(style::block_fill(p), p.accent, 0.14);
                         b.bg(rgb(fill))
+                            .border_color(rgb(style::mix(fill, p.accent, 0.38)))
                             .text_color(rgb(crowbar_theme::ensure_contrast(p.accent, fill, 4.5)))
                     })
                     .tooltip(move |_, cx| cx.new(|_| style::Tip::new(tip, p)).into()),

@@ -812,15 +812,7 @@ impl AgentSurface {
                                     .child(div().min_w_0().child(info)),
                             )
                             .child(div().text_color(rgb(p.muted)).child(identity))
-                            .when(stale, |row| {
-                                row.child(
-                                    div()
-                                        .flex_none()
-                                        .text_color(rgb(p.warning()))
-                                        .font_weight(FontWeight::SEMIBOLD)
-                                        .child("May be stale"),
-                                )
-                            })
+                            .when(stale, |row| row.child(evidence::stale_note(p)))
                             .when_some(turn.filter(|_| child.is_some_and(|t| t.turns > 1)), |row, turn| {
                                 row.child(div().text_color(rgb(p.muted)).child(turn))
                             }),

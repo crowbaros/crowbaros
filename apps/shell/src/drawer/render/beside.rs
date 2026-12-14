@@ -103,13 +103,7 @@ impl AgentSurface {
                             && crowbar_protocol::lever::task_result_heading(&turn.message)
                                 == format!("{} results for turn {}", link.kind.label(), link.turn)
                         {
-                            heading = heading.flex_wrap().child(
-                                div()
-                                    .text_size(px(style::SMALL))
-                                    .font_weight(FontWeight::SEMIBOLD)
-                                    .text_color(rgb(p.warning()))
-                                    .child("May be stale"),
-                            );
+                            heading = heading.flex_wrap().child(evidence::stale_note(p));
                         }
                         heading
                     });
