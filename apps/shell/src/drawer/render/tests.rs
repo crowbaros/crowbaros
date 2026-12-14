@@ -2098,7 +2098,7 @@ fn research_in_a_plain_thread_shows_the_parent_and_opens_the_brief_and_answer(cx
 
 #[gpui::test]
 fn review_group_controls_expand_collapse_and_open_the_selected_child(cx: &mut gpui::TestAppContext) {
-    use gpui::{px, size};
+    use gpui::{Focusable, px, size};
     let model = review_drawer(cx);
     let surface_model = model.clone();
     let (view, win) =
@@ -2121,14 +2121,95 @@ fn review_group_controls_expand_collapse_and_open_the_selected_child(cx: &mut gp
         win.simulate_click(bounds.center(), Default::default());
         win.run_until_parked();
     };
+    win.update(|w, cx| w.focus(&view.read(cx).input.focus_handle(cx), cx));
     assert!(control(win, "task:test").is_none());
     click(win, "reviews:check");
+    win.update(|w, cx| assert!(view.read(cx).input.focus_handle(cx).is_focused(w)));
     assert!(control(win, "task:test").is_some());
     click(win, "reviews:check");
     assert!(control(win, "task:test").is_none());
     click(win, "reviews:check");
     click(win, "task:test");
     assert!(model.read_with(win, |m, _| m.agent.state().thread() == Some("child")));
+    model.update(win, |m, _| {
+        m.agent.handle_event(
+            crate::agent::wire::parse_agent_event(&serde_json::json!({
+                "reply":"resumed","thread":"child","title":"Check the tests",
+                "parent":{"thread":"parent","turn":1,"group":"check","task":"test"},
+                "turns":[{"turn":1,"message":"Review brief","state":"done","answer":"Checked the tests."}]
+            }))
+            .unwrap(),
+        );
+    });
+    win.update(|w, _| w.refresh());
+    win.run_until_parked();
+    click(win, "review-back");
+    win.update(|w, cx| {
+        assert_eq!(model.read(cx).agent.state().thread(), Some("parent"));
+        assert!(model.read(cx).agent.render_snapshot().place.unwrap().composer);
+        assert!(view.read(cx).input.focus_handle(cx).is_focused(w));
+    });
+}
+
+#[gpui::test]
+fn the_narrow_review_composer_leaves_room_for_the_model_and_only_offers_possible_actions(
+    cx: &mut gpui::TestAppContext,
+) {
+    use crate::agent::wire::parse_agent_event;
+    use gpui::{px, size};
+    use serde_json::json;
+    let model = review_drawer(cx);
+    let surface = model.clone();
+    let (view, win) =
+        cx.add_window_view(|_, cx| super::AgentSurface::new(surface, "Virtual-1".into(), 0., 1280., false, cx));
+    win.simulate_resize(size(px(360.), px(840.)));
+    let control = |win: &mut gpui::VisualTestContext, id: &str| {
+        view.read_with(win, |v, _| {
+            v.frame
+                .borrow()
+                .controls
+                .iter()
+                .find(|(name, _, _)| name == id)
+                .map(|(_, bounds, _)| *bounds)
+        })
+    };
+    for assigned in [false, true] {
+        model.update(win, |m, _| {
+            let thread = if assigned { "child" } else { "parent" };
+            let parent = assigned.then(|| json!({"thread":"parent","turn":1,"group":"check","task":"test"}));
+            m.agent
+                .handle_intent(crate::agent::AgentIntent::Action(crate::agent::ThreadAction::Open(
+                    thread.into(),
+                )));
+            m.agent.handle_event(
+                parse_agent_event(&json!({"reply":"resumed","thread":thread,
+                "parent":parent,"instance":"work","model":"GPT 6.3 Astra","effort":"high",
+                "mode":if assigned {"read-only"} else {"full-access"},
+                "turns":[{"turn":1,"message":"Check","state":"done","answer":"Done"}]}))
+                .unwrap(),
+            );
+        });
+        win.update(|w, _| w.refresh());
+        win.run_until_parked();
+        if !assigned {
+            let picker = control(win, "picker").unwrap();
+            assert!(picker.size.width > px(100.), "{picker:?}");
+            let mode = control(win, "mode").unwrap();
+            let clip = control(win, "attach-files").unwrap();
+            assert!(mode.right() <= clip.left() || mode.bottom() <= clip.top());
+        }
+        for id in [
+            "picker",
+            "mode",
+            "attach-files",
+            "share-clipboard",
+            "share-window",
+            "share-use",
+        ] {
+            assert_eq!(control(win, id).is_some(), !assigned, "{id}");
+        }
+        assert!(control(win, "reference-files").is_some());
+    }
 }
 
 fn earlier_review_drawer(cx: &mut gpui::TestAppContext) -> gpui::Entity<crate::model::Model> {

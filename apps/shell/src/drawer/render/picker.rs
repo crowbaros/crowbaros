@@ -705,6 +705,27 @@ impl AgentSurface {
             .active_instance()
             .and_then(|id| state.instances().iter().find(|inst| inst.config.id == id))
             .map(|inst| rows::instance_mark(inst, state.instances()));
+        if state.task_parent().is_some() {
+            return div()
+                .flex_1()
+                .min_w_0()
+                .flex()
+                .items_center()
+                .gap(px(6.))
+                .text_size(px(style::SMALL))
+                .text_color(rgb(p.muted))
+                .when_some(harness, |row, mark| {
+                    row.child(thread_list::harness_icon(&mark, 14., field_fill(p), p))
+                })
+                .child(div().min_w_0().text_ellipsis().child(runs_on))
+                .when_some(mode, |row, mode| {
+                    row.child(
+                        div()
+                            .flex_none()
+                            .child(format!("· {}", agent::mode_name(&mode, state.modes()))),
+                    )
+                });
+        }
         let chip = |id: &'static str, control: &'static str| {
             div()
                 .id(id)

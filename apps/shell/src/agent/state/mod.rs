@@ -1131,7 +1131,11 @@ impl AgentState {
     }
 
     pub(crate) fn can_share(&self) -> bool {
-        self.connected && !self.no_harness && !self.needs_model_choice() && self.instance_unusable().is_none()
+        self.connected
+            && !self.no_harness
+            && !self.needs_model_choice()
+            && self.instance_unusable().is_none()
+            && self.task_parent().is_none()
     }
 
     pub(crate) fn missing_model(&self) -> Option<&str> {

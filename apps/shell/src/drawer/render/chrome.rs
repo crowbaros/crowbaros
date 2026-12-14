@@ -334,7 +334,10 @@ impl AgentSurface {
                         .child(icon("chevron-left", p.muted, 16.))
                         .child(label)
                         .child(tracked(&self.frame, action.into(), false))
-                        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                        .on_mouse_down(MouseButton::Left, |_, w, cx| {
+                            w.prevent_default();
+                            cx.stop_propagation();
+                        })
                         .on_click(cx.listener(move |this, _, w, cx| this.action(click.clone(), w, cx)))
                         .on_action(cx.listener(move |this, _: &SendMessage, w, cx| {
                             cx.stop_propagation();
@@ -413,7 +416,7 @@ impl AgentSurface {
                     })),
             );
         }
-        let in_thread = view == View::Thread && state.thread().is_some();
+        let in_thread = view == View::Thread && state.thread().is_some() && state.task_parent().is_none();
         let can_project = state.connected() && !state.mode_locked();
         if in_thread && state.thread_has_root_allowance() {
             bar = bar.child(self.root_allowance_control(state, p, cx));
@@ -1554,6 +1557,45 @@ impl AgentSurface {
                 send_btn.into_any_element()
             }
         };
+        let compact = column < 520.;
+        let stacked = if state.task_parent().is_some() {
+            column < 440. && controller.pending_question.is_some()
+        } else {
+            compact || controller.pending_question.is_some()
+        };
+        let settings = self.settings(state, compact, p, cx);
+        let buttons = self.composer_action_buttons(controller, p, cx);
+        let mut toolbar = div().w_full().pl(px(12.)).pr(px(8.)).pb(px(8.)).flex();
+        toolbar = if stacked {
+            toolbar
+                .flex_col()
+                .gap(px(6.))
+                .child(div().flex().child(settings))
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .justify_between()
+                        .child(buttons.unwrap_or_else(div))
+                        .child(send),
+                )
+        } else {
+            toolbar
+                .items_center()
+                .gap(px(4.))
+                .child(settings)
+                .when_some(buttons, |row, btns| {
+                    row.child(btns).child(
+                        div()
+                            .flex_none()
+                            .w(px(1.))
+                            .h(px(14.))
+                            .mx(px(2.))
+                            .bg(rgb(style::hairline(p))),
+                    )
+                })
+                .child(send)
+        };
         div().flex_none().w_full().pt(px(4.)).pb(px(12.)).child(
             div()
                 .w(px(column - 2. * style::GUTTER))
@@ -1637,28 +1679,7 @@ impl AgentSurface {
                                 .min_h(px(40.))
                                 .child(self.input.clone()),
                         )
-                        .child(
-                            div()
-                                .w_full()
-                                .pl(px(12.))
-                                .pr(px(8.))
-                                .pb(px(8.))
-                                .flex()
-                                .items_center()
-                                .gap(px(if column < 520. { 2. } else { 4. }))
-                                .child(self.settings(state, column < 520., p, cx))
-                                .when_some(self.composer_action_buttons(controller, p, cx), |row, btns| {
-                                    row.child(btns).child(
-                                        div()
-                                            .flex_none()
-                                            .w(px(1.))
-                                            .h(px(14.))
-                                            .mx(px(2.))
-                                            .bg(rgb(style::hairline(p))),
-                                    )
-                                })
-                                .child(send),
-                        ),
+                        .child(toolbar),
                 ),
         )
     }
@@ -1693,6 +1714,9 @@ impl AgentSurface {
                     "reference-files",
                 ),
             ] {
+                if !reference && state.task_parent().is_some() {
+                    continue;
+                }
                 row = row.child(
                     div()
                         .id(id)

@@ -237,6 +237,7 @@ impl AgentSurface {
             .child(body.flex_1().min_w_0())
             .when(enabled, |row| row.child(icon("chevron-right", p.muted, 14.)))
             .child(self.control(id, scrolls))
+            .on_mouse_down(MouseButton::Left, |_, w, _| w.prevent_default())
             .on_click(cx.listener(move |this, _, w, cx| {
                 if enabled {
                     this.action(click.clone(), w, cx);
@@ -404,6 +405,7 @@ impl AgentSurface {
                         14.,
                     ))
                     .child(self.thread_control(control))
+                    .on_mouse_down(MouseButton::Left, |_, w, _| w.prevent_default())
                     .on_click(cx.listener(move |this, _, w, cx| this.action(click.clone(), w, cx)))
                     .on_action(cx.listener(move |this, _: &SendMessage, w, cx| {
                         cx.stop_propagation();

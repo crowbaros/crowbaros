@@ -165,6 +165,7 @@ impl AgentSurface {
                             .text_color(rgb(p.muted))
                             .child(subtitle),
                     )
+                    .on_mouse_down(MouseButton::Left, |_, w, _| w.prevent_default())
                     .on_click(cx.listener(move |this, _, w, cx| {
                         if enabled {
                             this.action(ThreadAction::Open(open.clone()), w, cx);
