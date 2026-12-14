@@ -38,18 +38,41 @@ fn source(card: &Card, inline: bool, p: Palette) -> Div {
     } else {
         card.app.as_str()
     };
-    let label = if inline {
-        let text = if card.summary.is_empty() {
-            &card.body
-        } else {
-            &card.summary
-        };
-        match text.lines().next() {
-            Some(line) if !line.is_empty() => format!("{name} · {line}"),
-            _ => name.to_owned(),
-        }
+    let message = if !inline {
+        None
+    } else if card.summary.is_empty() {
+        card.body.lines().next()
     } else {
-        name.to_owned()
+        Some(card.summary.as_str())
+    };
+    let label = div()
+        .debug_selector(|| format!("notification-source-{}", card.id))
+        .min_w_0()
+        .truncate()
+        .text_size(px(12.))
+        .font_weight(FontWeight::SEMIBOLD)
+        .text_color(rgb(signal(p.ui)))
+        .child(name.to_owned());
+    let source = if let Some(message) = message {
+        div()
+            .flex_1()
+            .min_w_0()
+            .flex()
+            .items_center()
+            .gap(px(6.))
+            .child(label.flex_none().max_w(relative(0.4)))
+            .child(
+                div()
+                    .debug_selector(|| format!("notification-text-{}", card.id))
+                    .flex_1()
+                    .min_w_0()
+                    .truncate()
+                    .text_size(px(12.))
+                    .text_color(rgb(p.text))
+                    .child(message.to_owned()),
+            )
+    } else {
+        label.flex_1()
     };
     div()
         .h(px(APP_LINE))
@@ -58,17 +81,7 @@ fn source(card: &Card, inline: bool, p: Palette) -> Div {
         .items_center()
         .gap(px(8.))
         .line_height(px(APP_LINE))
-        .child(
-            div()
-                .debug_selector(|| format!("notification-source-{}", card.id))
-                .flex_1()
-                .min_w_0()
-                .truncate()
-                .text_size(px(12.))
-                .font_weight(FontWeight::SEMIBOLD)
-                .text_color(rgb(if inline { p.text } else { signal(p.ui) }))
-                .child(label),
-        )
+        .child(source)
         .when(card.timeout.is_none(), |d| {
             d.child(
                 div()

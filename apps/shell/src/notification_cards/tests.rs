@@ -201,11 +201,26 @@ fn the_card_reserves_only_the_lines_shaped_by_the_bundled_font() {
     let cx = TestAppContext::build_with_text_system(gpui::TestDispatcher::new(0), None, platform.text_system());
     cx.update(crowbar_ui::load_fonts);
     cx.read(|cx| {
-        let body = "There is not enough room for the remaining photos. Make room or choose another destination and try again. The files you already copied are safe.";
+        let body = concat!(
+            "There is not enough room for the remaining photos. Make room or choose another ",
+            "destination and try again. The files you already copied are safe."
+        );
         let layout = Layout::fit(&[card("Copy paused", body)], size(px(1280.), px(800.)), cx);
         let system = gpui::WindowTextSystem::new(cx.text_system().clone());
-        let run = gpui::TextRun { font: gpui::font(crowbar_ui::FONT_UI), len: body.len(), ..Default::default() };
-        let shaped = system.shape_text(body.into(), px(super::BODY_SIZE), &[run], Some(px(WIDTH - 2. * (super::PAD_X + 1.))), None).unwrap();
+        let run = gpui::TextRun {
+            font: gpui::font(crowbar_ui::FONT_UI),
+            len: body.len(),
+            ..Default::default()
+        };
+        let shaped = system
+            .shape_text(
+                body.into(),
+                px(super::BODY_SIZE),
+                &[run],
+                Some(px(WIDTH - 2. * (super::PAD_X + 1.))),
+                None,
+            )
+            .unwrap();
         let expected = shaped[0].wrap_boundaries().len() + 1;
         assert_eq!(layout.rows[0].body, expected);
     });
