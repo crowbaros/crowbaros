@@ -710,6 +710,27 @@ fn dismissing_or_choosing_an_option_returns_to_its_menu(cx: &mut TestAppContext)
 }
 
 #[gpui::test]
+fn closing_with_unsaved_fields_moves_keyboard_navigation_out_of_an_open_menu(cx: &mut TestAppContext) {
+    cx.update(crate::bind_settings_keys);
+    let (_, window) = open("unsaved", cx);
+    click(window, Role::Tab, "General");
+    click(window, Role::ComboBox, "How the Agent's surface opens");
+    window.simulate_keystrokes("tab");
+    assert_eq!(focus_name(window), "Docked drawer");
+    window.simulate_keystrokes("ctrl-q");
+    assert_eq!(focus_name(window), "Keep editing");
+    assert!(
+        assert_window_tree(window)
+            .find(Role::ListBoxOption, "Docked drawer")
+            .is_none()
+    );
+    window.simulate_keystrokes("tab");
+    assert_eq!(focus_name(window), "Discard & close");
+    window.simulate_keystrokes("escape");
+    assert_eq!(focus_name(window), "How the Agent's surface opens");
+}
+
+#[gpui::test]
 fn a_picker_leaves_rows_in_place_and_closes_when_focus_leaves_it(cx: &mut TestAppContext) {
     cx.update(crate::bind_settings_keys);
     let (_, window) = open("general", cx);
@@ -1116,6 +1137,48 @@ fn secret_values_are_masked_and_cannot_become_plain_text(cx: &mut TestAppContext
             .unwrap()
             .disabled
     );
+}
+
+#[gpui::test]
+fn a_page_visit_preserves_an_unfinished_wizard_variable_and_clears_only_its_masked_value(cx: &mut TestAppContext) {
+    for sensitive in [false, true] {
+        let (view, window) = open("add-step-3", cx);
+        if sensitive {
+            click(window, Role::Switch, "Mark new wizard variable sensitive");
+        }
+        window.update(|_, cx| {
+            view.update(cx, |v, cx| {
+                v.wiz_new_env_key_input
+                    .update(cx, |i, cx| i.set_text("EXAMPLE_NAME", cx));
+                let field = if sensitive {
+                    &v.wiz_new_env_secret_input
+                } else {
+                    &v.wiz_new_env_val_input
+                };
+                field.update(cx, |i, cx| i.set_text("example text", cx));
+            });
+        });
+        click(window, Role::Tab, "Threads");
+        click(window, Role::Tab, "Harnesses");
+        view.read_with(window, |v, cx| {
+            assert_eq!(v.wiz_new_env_sensitive, sensitive);
+            assert_eq!(v.wiz_new_env_key_input.read(cx).text(), "EXAMPLE_NAME");
+            assert!(v.wiz_new_env_secret_input.read(cx).text().is_empty());
+            assert_eq!(
+                v.wiz_new_env_val_input.read(cx).text(),
+                if sensitive { "" } else { "example text" }
+            );
+        });
+        click(window, Role::Button, "Add harness");
+        view.read_with(window, |v, _| {
+            assert!(v.state.add_wizard.as_ref().unwrap().error.is_some())
+        });
+        assert_eq!(
+            focus_name(window),
+            if sensitive { "Secret value" } else { "Add variable" }
+        );
+        window.update(|w, _| w.remove_window());
+    }
 }
 
 #[gpui::test]

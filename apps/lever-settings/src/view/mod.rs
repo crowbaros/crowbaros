@@ -392,8 +392,9 @@ impl LeverSettingsView {
     fn focus_confirmation(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if let Some(confirm) = self.state.confirm.as_ref() {
             if self.before_confirm.is_none() {
-                self.before_confirm = Some(match confirm {
-                    PendingConfirm::Install { expected, .. } => {
+                self.before_confirm = Some(match (confirm, self.open_dropdown.take()) {
+                    (_, Some(menu)) => self.focus_for(menu.trigger(), cx),
+                    (PendingConfirm::Install { expected, .. }, None) => {
                         self.focus_for(&format!("harness-install-{}", expected.id), cx)
                     }
                     _ => window.focused(cx).unwrap_or_else(|| self.root_focus.clone()),
@@ -603,7 +604,7 @@ impl LeverSettingsView {
                     }
                     this.open_dropdown = None;
                     this.discard_editor(cx);
-                    this.clear_wizard_entry(cx);
+                    inputs::clear_entry(&this.wiz_new_env_secret_input, cx);
                     this.state.set_page_local(page, this.backend.as_ref());
                     if page == PageId::Threads {
                         this.spawn_preload_threads_page(cx);
