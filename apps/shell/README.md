@@ -865,6 +865,13 @@ historical behavior evidence, not a current Fedora workflow.
   compositor to unlock; a wrong one shows "Wrong password" after a pause.
   Without a helper, as in the nested experiment, its Unlock button or Enter
   asks the compositor to unlock.
+  The time, name and sign-in controls stay together as the display changes
+  size or scale. The date, logo and avatar appear when space allows.
+  Progress and errors have a place below the field. The password field
+  shows up to 22 dots and keeps its value out of the accessibility tree.
+  Backspace removes the last character and Escape clears the field.
+
+  ![The sign-in field and arrow beside the Nightwatch wing at 300% scale](docs/assets/sign-in-compact.webp)
 - The shell asks Base's launcher service to start an app, and the launcher
   starts it as the person's account. The shell follows the person's
   [saved appearance](#following-the-saved-appearance) through that service.

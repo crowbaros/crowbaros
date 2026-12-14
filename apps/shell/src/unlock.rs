@@ -26,6 +26,11 @@ impl UnlockClient {
         }
     }
 
+    #[cfg(test)]
+    pub(crate) fn with_socket(socket: PathBuf) -> Self {
+        Self { socket: Some(socket) }
+    }
+
     /// Whether an unlock helper checks the person's password. Where one does,
     /// the compositor takes its word to unlock, and not the shell's.
     pub(crate) fn unlocks_with_password(&self) -> bool {

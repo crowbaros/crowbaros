@@ -300,6 +300,12 @@ Unsaved close replaces the footer actions with Keep editing and Discard & close,
 
 The Rookslash vector masters, engraved crow, palette and font commitments remain unchanged. The gallery pairs schematic color previews with thumbnails of the actual wallpapers. Any later placement of the logo or crow follows the [brand-kit geometry, clear-space and artwork rules](docs/branding/crowbaros-brand-kit/DESIGN.md). The detailed crow remains brand artwork, never a functional assistant or notification icon.
 
+### Lock screen
+
+Keep the time and sign-in controls together on the dark side of Nightwatch. Anchor the illustration at the lower right and leave space between the wing and the field. Use the desktop accent for the caret and the enabled submit button. Give the status its own space below the field so an error leaves the controls in place.
+
+On a small desktop, keep the time on one line and reserve space for the name, masked input and submit button. Omit the horizontal logo if its 160px minimum or clear space would crowd the controls. Let the date and avatar drop away when space is tighter still.
+
 ## Trusted surfaces
 
 ### The ask card

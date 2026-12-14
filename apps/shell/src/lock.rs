@@ -32,6 +32,9 @@ struct LockLayout {
     date_size: f32,
     login_gap: f32,
     field_width: f32,
+    field_height: f32,
+    avatar: f32,
+    art_height: f32,
     logo_width: f32,
     logo_height: f32,
 }
@@ -40,14 +43,42 @@ impl LockLayout {
     fn for_viewport(width: f32, height: f32) -> Self {
         let w = if width > 0. { width } else { 1600. };
         let h = if height > 0. { height } else { 900. };
-        let left_pad = (w * 0.082).clamp(48., 156.);
-        let top_pad = (h * 0.145).clamp(40., 160.);
-        let bottom_pad = (h * 0.042).clamp(24., 48.);
-        let clock_size = (h * 0.138).clamp(64., 140.);
-        let date_size = (h * 0.025).clamp(16., 25.);
-        let login_gap = (h * 0.115).clamp(36., 120.);
-        let field_width = (w - left_pad * 2.0).clamp(260.0, 370.0);
-        let logo_width = (w * 0.145).clamp(186., 236.);
+        let compact = w < 640. || h < 500.;
+        let short = h < 256.;
+        let tight = h < 180.;
+        let left_pad = (w * if short { 0.055 } else { 0.082 }).clamp(8., 156.);
+        let available = (w - 2. * left_pad).max(1.);
+        let background = h.min(w * 0.78);
+        let field_width = (w - left_pad - background * 0.72).clamp(136., 370.).min(available);
+        let art_height = background.min((w - left_pad - field_width).max(1.) / 0.66);
+        let clock_size = if compact {
+            (h * 0.16).clamp(24., 64.)
+        } else {
+            (h * 0.138).clamp(64., 140.)
+        }
+        .min(w * 0.14);
+        let date_size = if tight || field_width < 166. {
+            0.
+        } else if compact {
+            (h * 0.04).clamp(12., 16.)
+        } else {
+            (h * 0.025).clamp(16., 25.)
+        };
+        let (top_pad, bottom_pad, login_gap, avatar, field_height, logo_width) = if short {
+            (h * 0.055, 4., h * 0.05, if tight { 0. } else { 24. }, 32., 0.)
+        } else if compact {
+            let logo = if h >= 300. && field_width >= 166. { 160. } else { 0. };
+            (h * 0.09, h * 0.04, h * 0.072, 32., 40., logo)
+        } else {
+            (
+                (h * 0.145).clamp(40., 160.),
+                (h * 0.042).clamp(24., 48.),
+                (h * 0.115).clamp(36., 120.),
+                44.,
+                52.,
+                (w * 0.145).clamp(186., 236.),
+            )
+        };
         Self {
             left_pad,
             top_pad,
@@ -56,9 +87,107 @@ impl LockLayout {
             date_size,
             login_gap,
             field_width,
+            field_height,
+            avatar,
+            art_height,
             logo_width,
             logo_height: logo_width * LOGO_RATIO,
         }
+    }
+
+    fn compact(self) -> bool {
+        self.field_height < 52.
+    }
+
+    fn short(self) -> bool {
+        self.field_height <= 32.
+    }
+
+    fn person(self, name: String) -> Div {
+        let compact = self.compact();
+        let avatar = self.avatar;
+        div()
+            .flex()
+            .items_center()
+            .gap(px(if compact { 8. } else { 15. }))
+            .mb(px(if self.short() {
+                5.
+            } else if compact {
+                10.
+            } else {
+                22.
+            }))
+            .when(avatar > 0., |row| {
+                row.child(
+                    div()
+                        .size(px(avatar))
+                        .flex_none()
+                        .rounded_full()
+                        .bg(rgb(LOCK_ABYSS))
+                        .border_1()
+                        .border_color(rgb(LOCK_LINE))
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .child(icon("user", LOCK_FROST, (avatar * 0.5).min(20.))),
+                )
+            })
+            .child(
+                div()
+                    .debug_selector(|| "Sign-in name".into())
+                    .min_w_0()
+                    .truncate()
+                    .when(compact, |d| d.line_height(px(18.)))
+                    .text_size(px(if self.short() {
+                        14.
+                    } else if compact {
+                        16.
+                    } else {
+                        20.
+                    }))
+                    .child(name),
+            )
+    }
+
+    fn status(self, password: bool, busy: bool, error: Option<String>, accent: u32) -> Stateful<Div> {
+        let compact = self.compact();
+        let failed = error.is_some();
+        let (message, color, dot) = match error {
+            Some(error) => (error, LOCK_ERROR, Some(LOCK_ERROR)),
+            None if busy => ("Checking password…".into(), LOCK_MUTED, Some(accent)),
+            None if password && self.field_width < 166. => ("Enter to sign in".into(), LOCK_MUTED, None),
+            None if password => ("Sign in to your workspace".into(), LOCK_MUTED, None),
+            None => ("Press Enter to unlock".into(), LOCK_MUTED, None),
+        };
+        div()
+            .id("sign-in-status")
+            .debug_selector(|| "Sign-in status".into())
+            .role(if failed { Role::Alert } else { Role::Status })
+            .aria_label(message.clone())
+            .mt(px(if self.short() {
+                4.
+            } else if compact {
+                8.
+            } else {
+                14.
+            }))
+            .min_h(px(if compact { 15. } else { 20. }))
+            .flex()
+            .items_center()
+            .gap(px(if compact { 5. } else { 8. }))
+            .when_some(dot, |row, fill| {
+                row.child(div().size(px(6.)).flex_none().rounded_full().bg(rgb(fill)))
+            })
+            .child(
+                div()
+                    .min_w_0()
+                    .line_clamp(2)
+                    .text_size(px(if !compact && failed { 13. } else { 12. }))
+                    .when(compact, |d| d.line_height(px(15.)))
+                    .when(failed, |d| d.font_weight(FontWeight::SEMIBOLD))
+                    .text_color(rgb(color))
+                    .child(message),
+            )
     }
 }
 
@@ -188,6 +317,105 @@ impl LockScreen {
         self.error = result.err();
         cx.notify();
     }
+
+    fn password_field(&self, layout: LockLayout, accent: u32, on_accent: u32, cx: &mut Context<Self>) -> Stateful<Div> {
+        let busy = self.busy;
+        let has_password = !self.password.is_empty();
+        let can_submit = has_password && !busy;
+        let border = if self.error.is_some() {
+            LOCK_ERROR
+        } else if busy {
+            LOCK_LINE
+        } else {
+            accent
+        };
+        let compact = layout.compact();
+        let button = (layout.field_height - 8.).min(36.);
+        let left = if compact { 10. } else { 17. };
+        let right = if compact { 4. } else { 8. };
+        let gap = if compact { 6. } else { 10. };
+        let dots_width = layout.field_width - left - right - button - gap - 6.;
+        let step = (dots_width / MAX_VISIBLE_DOTS as f32).clamp(3., 13.);
+        let diameter = (step * 0.63).clamp(2., 7.);
+        let caret = div()
+            .debug_selector(|| "Password caret".into())
+            .w(px(2.))
+            .h(px(if compact { 16. } else { 19. }))
+            .flex_none()
+            .rounded(px(1.))
+            .bg(rgb(accent));
+        let text = div()
+            .id("password-input")
+            .role(Role::PasswordInput)
+            .aria_label("Password")
+            .aria_disabled(busy)
+            .flex_1()
+            .min_w_0()
+            .overflow_hidden()
+            .flex()
+            .items_center();
+        let text = if has_password {
+            let count = visible_password_dots(&self.password);
+            let dots = div()
+                .flex()
+                .justify_around()
+                .min_w_0()
+                .w(px(count as f32 * step))
+                .children((0..count).map(|_| div().size(px(diameter)).flex_none().rounded_full().bg(rgb(LOCK_FROST))));
+            text.child(dots).when(!busy, |field| field.child(caret.ml(px(2.))))
+        } else {
+            text.when(!busy, |field| field.child(caret.mr(px(6.)))).child(
+                div()
+                    .text_size(px(if compact { 13. } else { 14. }))
+                    .text_color(rgb(LOCK_MUTED))
+                    .whitespace_nowrap()
+                    .child(if busy { "Checking…" } else { "Password" }),
+            )
+        };
+        div()
+            .id("password")
+            .debug_selector(|| "Password field".into())
+            .w_full()
+            .h(px(layout.field_height))
+            .flex_none()
+            .pl(px(left))
+            .pr(px(right))
+            .flex()
+            .items_center()
+            .gap(px(gap))
+            .rounded(px(if compact { 8. } else { 10. }))
+            .bg(rgb(LOCK_VOID))
+            .border_1()
+            .border_color(rgb(border))
+            .child(text)
+            .child(
+                div()
+                    .id("unlock")
+                    .debug_selector(|| "Unlock".into())
+                    .role(Role::Button)
+                    .aria_label("Unlock")
+                    .aria_disabled(!can_submit)
+                    .size(px(button))
+                    .flex_none()
+                    .rounded(px(if compact { 6. } else { 8. }))
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .when(can_submit, |btn| {
+                        btn.bg(rgb(accent))
+                            .cursor_pointer()
+                            .border_1()
+                            .border_color(rgb(accent))
+                            .hover(move |s| s.border_color(rgb(on_accent)))
+                    })
+                    .child(icon(
+                        "arrow",
+                        if can_submit { on_accent } else { LOCK_STEEL },
+                        if compact { 16. } else { 18. },
+                    ))
+                    .on_click(cx.listener(|this, _, _, cx| this.submit(cx))),
+            )
+    }
 }
 
 impl Render for LockScreen {
@@ -200,18 +428,14 @@ impl Render for LockScreen {
         let lock_date = m.lock_date.clone();
         let person = m.person.clone();
         let with_password = m.unlock_client.unlocks_with_password();
-        let has_password = !self.password.is_empty();
-        let dot_count = visible_password_dots(&self.password);
-        let busy = self.busy;
-        let error = self.error.clone();
         let vp = window.viewport_size();
         let vp_w: f32 = vp.width.into();
         let vp_h: f32 = vp.height.into();
         let layout = LockLayout::for_viewport(vp_w, vp_h);
-        let background = match nightwatch_size(vp_w, vp_h) {
+        let background = match nightwatch_size(vp_w, layout.art_height) {
             Some((bg_w, bg_h)) => img(asset("nightwatch.png"))
                 .absolute()
-                .top_0()
+                .bottom_0()
                 .right_0()
                 .w(px(bg_w))
                 .h(px(bg_h))
@@ -226,6 +450,72 @@ impl Render for LockScreen {
             }
             .into(),
         ));
+        let sign_in = div()
+            .mt(px(layout.login_gap))
+            .w(px(layout.field_width))
+            .flex()
+            .flex_col()
+            .child(layout.person(person))
+            .when(with_password, |d| {
+                d.child(self.password_field(layout, accent, on_accent, cx))
+            })
+            .when(!with_password, |d| {
+                d.child(
+                    div()
+                        .id("unlock")
+                        .debug_selector(|| "Unlock".into())
+                        .role(Role::Button)
+                        .aria_label("Unlock")
+                        .w_full()
+                        .h(px(layout.field_height.min(48.)))
+                        .flex_none()
+                        .px(px(if layout.compact() { 12. } else { 18. }))
+                        .flex()
+                        .items_center()
+                        .justify_between()
+                        .rounded(px(10.))
+                        .bg(rgb(accent))
+                        .text_color(rgb(on_accent))
+                        .cursor_pointer()
+                        .border_1()
+                        .border_color(rgb(accent))
+                        .hover(move |s| s.border_color(rgb(on_accent)))
+                        .child(
+                            div()
+                                .text_size(px(14.))
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .child("Unlock"),
+                        )
+                        .child(icon("arrow", on_accent, 18.))
+                        .on_click(cx.listener(|this, _, _, cx| this.submit(cx))),
+                )
+            })
+            .child(layout.status(with_password, self.busy, self.error.clone(), accent));
+        let content = div()
+            .flex()
+            .flex_col()
+            .flex_none()
+            .child(
+                div()
+                    .debug_selector(|| "Lock time".into())
+                    .text_size(px(layout.clock_size))
+                    .font_weight(FontWeight::NORMAL)
+                    .line_height(relative(1.))
+                    .whitespace_nowrap()
+                    .child(lock_time),
+            )
+            .when(layout.date_size > 0., |d| {
+                d.child(
+                    div()
+                        .mt(px(if layout.compact() { 4. } else { 16. }))
+                        .debug_selector(|| "Lock date".into())
+                        .text_size(px(layout.date_size))
+                        .text_color(rgb(LOCK_MUTED))
+                        .whitespace_nowrap()
+                        .child(lock_date),
+                )
+            })
+            .child(sign_in);
         div()
             .relative()
             .size_full()
@@ -236,7 +526,7 @@ impl Render for LockScreen {
             .on_key_down(cx.listener(|this, event: &KeyDownEvent, _, cx| this.typed(event, cx)))
             .bg(rgb(LOCK_GROUND))
             .text_color(rgb(LOCK_FROST))
-            .font_family("Manrope")
+            .font_family(crowbar_ui::FONT_UI)
             .child(div().absolute().inset_0().overflow_hidden().child(background))
             .child(
                 div()
@@ -245,236 +535,20 @@ impl Render for LockScreen {
                     .flex()
                     .flex_col()
                     .justify_between()
-                    .pl(px(layout.left_pad))
-                    .pr(px(layout.left_pad))
+                    .px(px(layout.left_pad))
                     .pt(px(layout.top_pad))
                     .pb(px(layout.bottom_pad))
-                    .child(
-                        div()
-                            .flex()
-                            .flex_col()
-                            .child(
-                                div()
-                                    .flex()
-                                    .flex_col()
-                                    .child(
-                                        div()
-                                            .text_size(px(layout.clock_size))
-                                            .font_weight(FontWeight::NORMAL)
-                                            .line_height(relative(1.0))
-                                            .text_color(rgb(LOCK_FROST))
-                                            .child(lock_time),
-                                    )
-                                    .child(
-                                        div()
-                                            .mt(px(16.))
-                                            .text_size(px(layout.date_size))
-                                            .text_color(rgb(LOCK_MUTED))
-                                            .child(lock_date),
-                                    ),
-                            )
-                            .child(
-                                div()
-                                    .mt(px(layout.login_gap))
-                                    .w(px(layout.field_width))
-                                    .flex()
-                                    .flex_col()
-                                    .child(
-                                        div()
-                                            .flex()
-                                            .items_center()
-                                            .gap(px(15.))
-                                            .mb(px(22.))
-                                            .child(
-                                                div()
-                                                    .size(px(44.))
-                                                    .rounded_full()
-                                                    .bg(rgb(LOCK_ABYSS))
-                                                    .border_1()
-                                                    .border_color(rgb(LOCK_LINE))
-                                                    .flex()
-                                                    .items_center()
-                                                    .justify_center()
-                                                    .child(icon("user", LOCK_FROST, 20.)),
-                                            )
-                                            .child(div().text_size(px(20.)).text_color(rgb(LOCK_FROST)).child(person)),
-                                    )
-                                    .when(with_password, |d| {
-                                        let border = if error.is_some() {
-                                            LOCK_ERROR
-                                        } else if busy {
-                                            LOCK_LINE
-                                        } else {
-                                            accent
-                                        };
-                                        let can_submit = has_password && !busy;
-                                        d.child(
-                                            div()
-                                                .id("password")
-                                                .w_full()
-                                                .h(px(52.))
-                                                .pl(px(17.))
-                                                .pr(px(8.))
-                                                .flex()
-                                                .items_center()
-                                                .justify_between()
-                                                .gap(px(10.))
-                                                .rounded(px(10.))
-                                                .bg(rgb(LOCK_VOID))
-                                                .border_1()
-                                                .border_color(rgb(border))
-                                                .child(
-                                                    div()
-                                                        .flex_1()
-                                                        .min_w_0()
-                                                        .overflow_hidden()
-                                                        .flex()
-                                                        .items_center()
-                                                        .when(!has_password, |field| {
-                                                            field
-                                                                .when(!busy, |f| {
-                                                                    f.child(
-                                                                        div()
-                                                                            .w(px(2.))
-                                                                            .h(px(19.))
-                                                                            .mr(px(6.))
-                                                                            .rounded(px(1.))
-                                                                            .bg(rgb(accent)),
-                                                                    )
-                                                                })
-                                                                .child(
-                                                                    div()
-                                                                        .text_size(px(14.))
-                                                                        .text_color(rgb(LOCK_MUTED))
-                                                                        .child(if busy {
-                                                                            "Checking…"
-                                                                        } else {
-                                                                            "Password"
-                                                                        }),
-                                                                )
-                                                        })
-                                                        .when(has_password, |field| {
-                                                            field
-                                                                .gap(px(6.))
-                                                                .children((0..dot_count).map(|_| {
-                                                                    div()
-                                                                        .size(px(7.))
-                                                                        .rounded_full()
-                                                                        .bg(rgb(LOCK_FROST))
-                                                                }))
-                                                                .when(!busy, |f| {
-                                                                    f.child(
-                                                                        div()
-                                                                            .w(px(2.))
-                                                                            .h(px(19.))
-                                                                            .ml(px(2.))
-                                                                            .rounded(px(1.))
-                                                                            .bg(rgb(accent)),
-                                                                    )
-                                                                })
-                                                        }),
-                                                )
-                                                .child(
-                                                    div()
-                                                        .id("unlock")
-                                                        .size(px(36.))
-                                                        .rounded(px(8.))
-                                                        .flex()
-                                                        .items_center()
-                                                        .justify_center()
-                                                        .when(can_submit, |btn| {
-                                                            btn.bg(rgb(accent))
-                                                                .cursor_pointer()
-                                                                .border_1()
-                                                                .border_color(rgb(accent))
-                                                                .hover(move |s| s.border_color(rgb(on_accent)))
-                                                                .child(icon("arrow", on_accent, 18.))
-                                                        })
-                                                        .when(!can_submit, |btn| {
-                                                            btn.child(icon("arrow", LOCK_STEEL, 18.))
-                                                        })
-                                                        .on_click(cx.listener(|this, _, _, cx| this.submit(cx))),
-                                                ),
-                                        )
-                                        .child(
-                                            div()
-                                                .mt(px(14.))
-                                                .min_h(px(20.))
-                                                .flex()
-                                                .items_center()
-                                                .gap(px(8.))
-                                                .when_some(error.clone(), |row, message| {
-                                                    row.child(div().size(px(6.)).rounded_full().bg(rgb(LOCK_ERROR)))
-                                                        .child(
-                                                            div()
-                                                                .text_size(px(13.))
-                                                                .font_weight(FontWeight::SEMIBOLD)
-                                                                .text_color(rgb(LOCK_ERROR))
-                                                                .child(message),
-                                                        )
-                                                })
-                                                .when(error.is_none() && busy, |row| {
-                                                    row.child(div().size(px(6.)).rounded_full().bg(rgb(accent))).child(
-                                                        div()
-                                                            .text_size(px(12.))
-                                                            .text_color(rgb(LOCK_MUTED))
-                                                            .child("Checking password…"),
-                                                    )
-                                                })
-                                                .when(error.is_none() && !busy, |row| {
-                                                    row.child(
-                                                        div()
-                                                            .text_size(px(12.))
-                                                            .text_color(rgb(LOCK_MUTED))
-                                                            .child("Sign in to your workspace"),
-                                                    )
-                                                }),
-                                        )
-                                    })
-                                    .when(!with_password, |d| {
-                                        d.child(
-                                            div()
-                                                .id("unlock")
-                                                .w_full()
-                                                .h(px(48.))
-                                                .px(px(18.))
-                                                .flex()
-                                                .items_center()
-                                                .justify_between()
-                                                .rounded(px(10.))
-                                                .bg(rgb(accent))
-                                                .text_color(rgb(on_accent))
-                                                .cursor_pointer()
-                                                .border_1()
-                                                .border_color(rgb(accent))
-                                                .hover(move |s| s.border_color(rgb(on_accent)))
-                                                .child(
-                                                    div()
-                                                        .text_size(px(14.))
-                                                        .font_weight(FontWeight::SEMIBOLD)
-                                                        .child("Unlock"),
-                                                )
-                                                .child(icon("arrow", on_accent, 18.))
-                                                .on_click(cx.listener(|this, _, _, cx| this.submit(cx))),
-                                        )
-                                        .child(
-                                            div()
-                                                .mt(px(14.))
-                                                .text_size(px(12.))
-                                                .text_color(rgb(LOCK_MUTED))
-                                                .child("Press Enter to unlock"),
-                                        )
-                                    }),
+                    .child(content)
+                    .when(layout.logo_width > 0., |d| {
+                        d.child(
+                            div().debug_selector(|| "Lock logo".into()).child(
+                                img(logo)
+                                    .w(px(layout.logo_width))
+                                    .h(px(layout.logo_height))
+                                    .object_fit(ObjectFit::Contain),
                             ),
-                    )
-                    .child(
-                        div().child(
-                            img(logo)
-                                .w(px(layout.logo_width))
-                                .h(px(layout.logo_height))
-                                .object_fit(ObjectFit::Contain),
-                        ),
-                    ),
+                        )
+                    }),
             )
     }
 }
@@ -535,6 +609,9 @@ pub(crate) fn set_lock_screen(model: &Entity<Model>, locked: bool, cx: &mut App)
         Err(e) => log::error!("Opening the lock screen: {e}"),
     }
 }
+
+#[cfg(test)]
+mod layout_tests;
 
 #[cfg(test)]
 mod tests {
