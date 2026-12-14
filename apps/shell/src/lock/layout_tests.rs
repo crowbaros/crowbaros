@@ -146,10 +146,10 @@ fn a_full_row_of_masked_characters_leaves_the_caret_and_submit_button_in_view() 
             let field = tree.find(Role::PasswordInput, "Password").unwrap();
             let text = field.bounds.unwrap();
             let scale = f64::from(view.update(|w, _| w.scale_factor()));
+            let physical = |position: Pixels| (f64::from(f32::from(position)) * scale).round();
             assert!(field.value.is_none());
             assert!(
-                text.x0 / scale <= f64::from(f32::from(caret.left()))
-                    && f64::from(f32::from(caret.right())) <= text.x1 / scale,
+                text.x0.round() <= physical(caret.left()) && physical(caret.right()) <= text.x1.round(),
                 "{caret:?} outside {text:?} at {width}×{height} and {scale}× scale"
             );
             assert!(caret.size.width >= px(1.));

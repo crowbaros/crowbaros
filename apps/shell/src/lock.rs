@@ -355,12 +355,14 @@ impl LockScreen {
             .flex()
             .items_center();
         let text = if has_password {
-            text.gap(px(step - diameter))
-                .children(
-                    (0..visible_password_dots(&self.password))
-                        .map(|_| div().size(px(diameter)).flex_none().rounded_full().bg(rgb(LOCK_FROST))),
-                )
-                .when(!busy, |field| field.child(caret.ml(px(2.))))
+            let count = visible_password_dots(&self.password);
+            let dots = div()
+                .flex()
+                .justify_around()
+                .min_w_0()
+                .w(px(count as f32 * step))
+                .children((0..count).map(|_| div().size(px(diameter)).flex_none().rounded_full().bg(rgb(LOCK_FROST))));
+            text.child(dots).when(!busy, |field| field.child(caret.ml(px(2.))))
         } else {
             text.when(!busy, |field| field.child(caret.mr(px(6.)))).child(
                 div()
