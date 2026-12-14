@@ -1,0 +1,164 @@
+// SPDX-License-Identifier: MIT
+
+use super::{LauncherClient, Overlay, Screen, click, drag, editing, show, test_model};
+use gpui::{
+    KeyDownEvent, Keystroke, MouseButton, MouseDownEvent, MouseUpEvent, Pixels, PlatformInput, Point, TestAppContext,
+    VisualTestContext, point, px, size,
+};
+
+fn key(name: &'static str, held: bool) -> KeyDownEvent {
+    KeyDownEvent {
+        keystroke: Keystroke::parse(name).unwrap(),
+        is_held: held,
+        prefer_character_input: false,
+    }
+}
+
+fn press(position: Point<Pixels>, count: usize) -> MouseDownEvent {
+    MouseDownEvent {
+        position,
+        button: MouseButton::Left,
+        modifiers: Default::default(),
+        click_count: count,
+        first_mouse: false,
+    }
+}
+
+fn release(position: Point<Pixels>, count: usize) -> MouseUpEvent {
+    MouseUpEvent {
+        position,
+        button: MouseButton::Left,
+        modifiers: Default::default(),
+        click_count: count,
+    }
+}
+
+fn editor(cx: &mut TestAppContext) -> VisualTestContext {
+    let model = test_model(LauncherClient::default(), cx);
+    let mut win = show(&model, cx);
+    win.simulate_resize(size(px(1280.), px(800.)));
+    win.simulate_keystrokes("e");
+    drag(&mut win, (400., 240.), (840., 560.));
+    win
+}
+
+#[gpui::test]
+fn dismissing_editor_shortcuts_does_not_arm_a_held_export_key(cx: &mut TestAppContext) {
+    let mut win = editor(cx);
+    let view = editing(&mut win);
+    for shortcut in ["ctrl-c", "ctrl-s"] {
+        win.simulate_keystrokes("shift-/");
+        win.simulate_event(key(shortcut, false));
+        win.run_until_parked();
+        click(&mut win, "Hide shortcuts");
+        win.simulate_event(key(shortcut, true));
+        win.run_until_parked();
+        assert!(cx.read_from_clipboard().is_none(), "{shortcut}");
+        view.read_with(cx, |v, _| {
+            assert!(!v.busy && v.error.is_none() && v.sheet.is_none(), "{shortcut}")
+        });
+    }
+}
+
+#[gpui::test]
+fn an_arrow_held_while_reading_shortcuts_cannot_move_a_mark(cx: &mut TestAppContext) {
+    let mut win = editor(cx);
+    win.simulate_keystrokes("d");
+    drag(&mut win, (580., 364.), (700., 436.));
+    win.simulate_keystrokes("v");
+    win.simulate_click(point(px(640.), px(400.)), Default::default());
+    win.run_until_parked();
+    let view = editing(&mut win);
+    let start = |cx: &TestAppContext| {
+        view.read_with(cx, |v, _| {
+            let Screen::Edit(e) = &v.screen else {
+                panic!("not editing")
+            };
+            assert_eq!(e.selected, Some(0));
+            e.picture().layers[0].start
+        })
+    };
+    let before = start(cx);
+    win.simulate_keystrokes("shift-/");
+    win.simulate_event(key("down", false));
+    click(&mut win, "Hide shortcuts");
+    win.simulate_event(key("down", true));
+    assert_eq!(start(cx), before);
+    win.simulate_keystrokes("down");
+    assert!(start(cx).y > before.y);
+}
+
+#[gpui::test]
+fn a_second_click_outside_shortcuts_never_edits_discards_or_exports(cx: &mut TestAppContext) {
+    let mut win = editor(cx);
+    let view = editing(&mut win);
+    for label in ["Copy", "Save", "Copy and save", "Cancel"] {
+        let at = win.debug_bounds(label).unwrap().center();
+        win.simulate_keystrokes("shift-/");
+        win.simulate_click(at, Default::default());
+        win.run_until_parked();
+        assert!(win.debug_bounds("Hide shortcuts").is_none());
+        win.simulate_event(press(at, 2));
+        win.simulate_event(release(at, 2));
+        win.run_until_parked();
+        assert!(cx.read_from_clipboard().is_none(), "{label}");
+        view.read_with(cx, |v, _| assert!(!v.busy && v.error.is_none(), "{label}"));
+        assert!(win.debug_bounds("Cancel").is_some());
+    }
+    win.simulate_keystrokes("c shift-/");
+    let at = point(px(432.), px(355.));
+    win.simulate_click(at, Default::default());
+    win.run_until_parked();
+    win.simulate_event(press(at, 2));
+    win.simulate_event(release(at, 2));
+    win.run_until_parked();
+    view.read_with(cx, |v, _| {
+        let Screen::Edit(e) = &v.screen else {
+            panic!("not editing")
+        };
+        assert!(e.picture().layers.is_empty());
+    });
+}
+
+#[gpui::test]
+fn a_guide_press_before_the_card_redraw_cannot_leave_a_drag_armed(cx: &mut TestAppContext) {
+    let model = test_model(LauncherClient::default(), cx);
+    let mut win = show(&model, cx);
+    let at = point(px(360.), win.debug_bounds("Region aspect ratio").unwrap().center().y);
+    win.simulate_mouse_move(at, None, Default::default());
+    win.update(|w, cx| {
+        w.dispatch_event(PlatformInput::KeyDown(key("shift-/", false)), cx);
+        w.dispatch_event(PlatformInput::MouseDown(press(at, 1)), cx);
+    });
+    win.run_until_parked();
+    win.simulate_event(release(at, 1));
+    win.run_until_parked();
+    assert!(win.debug_bounds("Hide shortcuts").is_some());
+    win.simulate_keystrokes("escape");
+    win.update(|w, cx| {
+        let view = w.root::<Overlay>().unwrap().unwrap();
+        let Screen::Pick(picker, _) = &view.read(cx).screen else {
+            panic!("unexpected capture")
+        };
+        assert!(!picker.dragging());
+    });
+    assert!(win.debug_bounds("Cancel").is_some());
+}
+
+#[gpui::test]
+fn a_window_capture_press_does_not_transfer_to_the_display(cx: &mut TestAppContext) {
+    let model = test_model(LauncherClient::default(), cx);
+    let mut win = show(&model, cx);
+    win.simulate_keystrokes("e w");
+    win.run_until_parked();
+    let at = win.debug_bounds("Capture").unwrap().center();
+    win.simulate_mouse_move(at, None, Default::default());
+    win.run_until_parked();
+    win.simulate_mouse_down(at, MouseButton::Left, Default::default());
+    win.simulate_keystrokes("d");
+    win.run_until_parked();
+    win.simulate_mouse_up(at, MouseButton::Left, Default::default());
+    win.run_until_parked();
+    assert!(model.read_with(cx, |m, _| m.screenshot_editor.is_none()));
+    assert!(win.debug_bounds("Capture").is_some());
+}
