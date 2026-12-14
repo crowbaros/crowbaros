@@ -11,6 +11,8 @@ pub(super) enum Icon {
     Later,
     Expand(bool),
     Check,
+    Warning,
+    Progress,
     Close,
 }
 
@@ -28,6 +30,8 @@ impl Icon {
             Self::Expand(true) => "M5 15 12 8 19 15",
             Self::Expand(false) => "M5 9 12 16 19 9",
             Self::Check => "M4 12 10 18 20 6",
+            Self::Warning => "M12 3 22 20H2Z M12 9V13 M12 16.5V17",
+            Self::Progress => "M12 3a9 9 0 1 1-9 9",
             Self::Close => "M6 6 18 18 M18 6 6 18",
         };
         let fill = if matches!(self, Self::Star(true)) {

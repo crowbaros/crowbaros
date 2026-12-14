@@ -26,7 +26,7 @@ use crowbar_vendor_apps::RecipeRevision;
 use std::collections::BTreeMap;
 
 pub(crate) use draft::{InstanceDraft, format_shell_args, parse_shell_args};
-pub(crate) use install::{InstallRun, can_install, can_sign_in};
+pub(crate) use install::{InstallFailure, InstallRun, can_install, can_sign_in};
 pub(crate) use wizard::{AddHarnessWizard, AddStep};
 
 pub(crate) const ACCENT_SWATCHES: &[(&str, &str)] = &[
@@ -180,6 +180,7 @@ pub(crate) struct LeverSettingsState {
     pub(crate) add_wizard: Option<AddHarnessWizard>,
     pub(crate) confirm: Option<PendingConfirm>,
     pub(crate) install: Option<InstallRun>,
+    pub(crate) install_failure: Option<InstallFailure>,
     /// Whether a look was asked for while another ran.
     pub(crate) queued_look: bool,
     install_lookup: Option<Box<HarnessInstanceConfig>>,
@@ -213,6 +214,7 @@ impl LeverSettingsState {
             add_wizard: None,
             confirm: None,
             install: None,
+            install_failure: None,
             queued_look: false,
             install_lookup: None,
         }

@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT
-use crate::state::PendingConfirm;
+use crate::state::{InstallFailure, PendingConfirm};
 use crate::view::LeverSettingsView;
 use crate::view::widgets::{WidgetCtx, message, subtle_button};
 use crowbar_ui::{RADIUS_CONTROL, TEXT_BODY, UiPalette};
@@ -88,4 +88,55 @@ pub(super) fn confirmation(
                     )),
             ),
     )
+}
+
+pub(super) fn failure(
+    view: &LeverSettingsView,
+    failure: &InstallFailure,
+    palette: UiPalette,
+    window: &Window,
+    cx: &mut Context<LeverSettingsView>,
+) -> Div {
+    let dismiss = view.focus_for("install-dismiss", cx);
+    div()
+        .flex_none()
+        .mx(px(16.))
+        .mt(px(12.))
+        .px(px(12.))
+        .py(px(8.))
+        .rounded(px(RADIUS_CONTROL))
+        .bg(rgb(palette.danger).opacity(0.08))
+        .flex()
+        .flex_col()
+        .gap(px(4.))
+        .child(
+            div()
+                .flex()
+                .items_center()
+                .gap(px(8.))
+                .child(crate::view::icons::Icon::Warning.draw(16., palette.danger))
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .text_size(px(TEXT_BODY))
+                        .text_color(rgb(palette.text))
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .line_clamp(2)
+                        .child(format!("{} was not installed", failure.name)),
+                )
+                .child(crate::view::widgets::ghost_action(
+                    "install-dismiss",
+                    "Dismiss",
+                    false,
+                    true,
+                    WidgetCtx::new(&dismiss, dismiss.is_focused(window), palette),
+                    view.action_cb(cx, |this, w, cx| {
+                        this.state.install_failure = None;
+                        this.focus_detail(w, cx);
+                        cx.notify();
+                    }),
+                )),
+        )
+        .child(message("install-failure", failure.detail.clone(), palette.text))
 }

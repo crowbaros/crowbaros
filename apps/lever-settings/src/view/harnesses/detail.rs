@@ -28,6 +28,7 @@ pub(super) fn render_instance_detail(
     let can_sign_in = connected && crate::state::can_sign_in(inst);
     let installing = state.install.as_ref().filter(|run| run.expected.id == inst.config.id);
     let offer_install = installing.is_some() || crate::state::can_install(inst);
+    let failure = state.selected_install_failure();
     let prompt = super::install::confirmation(view, palette, window, cx);
     let install_enabled =
         connected && state.install.is_none() && state.confirm.is_none() && !state.install_lookup_pending();
@@ -91,6 +92,14 @@ pub(super) fn render_instance_detail(
                 )
                 .child(status_line(inst, state.instance_label(&id), palette)),
         )
+        .when(installing.is_some(), |d| {
+            d.child(
+                Icon::Progress.draw(20., palette.signal_fg()).with_timed_transformation(
+                    gpui::TimedTransformation::new(std::time::Duration::from_secs(1))
+                        .to(gpui::Transformation::rotate(gpui::radians(std::f32::consts::TAU))),
+                ),
+            )
+        })
         .when(offer_install && installing.is_none() && prompt.is_none(), |d| {
             let install_id = format!("harness-install-{id}");
             let install_focus = view.focus_for(&install_id, cx);
@@ -98,7 +107,7 @@ pub(super) fn render_instance_detail(
             let id_install = id.clone();
             d.child(subtle_button(
                 install_id,
-                "Install",
+                if failure.is_some() { "Retry install" } else { "Install" },
                 !dirty,
                 false,
                 install_enabled,
@@ -202,6 +211,9 @@ pub(super) fn render_instance_detail(
         .flex_col()
         .child(title)
         .when_some(prompt, gpui::ParentElement::child)
+        .when_some(failure, |d, f| {
+            d.child(super::install::failure(view, f, palette, window, cx))
+        })
         .when_some(note, |d, text| {
             d.child(
                 crate::view::widgets::message("instance-details", text.to_string(), palette.muted)

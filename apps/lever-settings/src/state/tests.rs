@@ -738,10 +738,12 @@ fn a_failed_download_says_what_went_wrong_and_switches_nothing_on() {
     assert_eq!(state.install, None);
     let seq = state.begin_look(true).unwrap();
     state.apply_check_result(seq, backend.check_instances(None), true);
-    let error = state.refusal_error.clone().expect("the window says what went wrong");
-    assert!(error.contains("Claude Code was not installed"), "{error}");
-    assert!(error.contains("HTTP status 503"), "{error}");
-    assert!(error.contains("Choose Install"), "{error}");
+    let error = state
+        .selected_install_failure()
+        .expect("the window says what went wrong");
+    assert_eq!(error.name, "Claude Code");
+    assert_eq!(error.instance, "claude-code");
+    assert!(error.detail.contains("HTTP status 503"), "{error:?}");
 
     let inner = backend.inner.lock().unwrap();
     assert_eq!(inner.installs, vec!["claude-code"]);
@@ -925,7 +927,9 @@ fn antigravity_install_failure_preserves_the_program_and_can_be_retried() {
     assert!(state.execute_confirm(&backend));
     install_failing(&backend, "Checksum mismatch");
     assert!(run_install(&mut state, &backend));
-    assert!(state.refusal_error.as_deref().unwrap().contains("Checksum mismatch"));
+    let failure = state.install_failure.as_ref().unwrap();
+    assert_eq!(failure.instance, id);
+    assert!(failure.detail.contains("Checksum mismatch"));
     assert_eq!(state.instance(id).unwrap().config, before);
     assert_eq!(backend.inner.lock().unwrap().writes, 0);
     assert!(state.toggle_instance_enabled(id, true, &backend));

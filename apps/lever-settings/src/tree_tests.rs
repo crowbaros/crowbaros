@@ -172,6 +172,41 @@ fn install_shows_one_decision_next_to_the_source_and_cancels_back_to_the_trigger
 }
 
 #[gpui::test]
+fn retrying_a_failed_install_asks_again_and_keeps_the_download_reason_with_the_instance(cx: &mut TestAppContext) {
+    cx.update(crate::bind_settings_keys);
+    let (view, window) = open("install-failed", cx);
+    let tree = assert_window_tree(window);
+    let reason = tree
+        .controls
+        .iter()
+        .find(|c| c.role == Role::Status && c.name.contains("HTTP status 503"))
+        .unwrap();
+    assert!(reason.bounds.unwrap().y1 <= tree.find(Role::Tab, "Setup").unwrap().bounds.unwrap().y0);
+    let other = tree
+        .controls
+        .iter()
+        .find(|c| c.role == Role::ListItem && c.name.starts_with("Work,"))
+        .unwrap();
+    let failed = tree
+        .controls
+        .iter()
+        .find(|c| c.role == Role::ListItem && c.name.starts_with("Claude Code,"))
+        .unwrap();
+    click(window, Role::ListItem, &other.name);
+    let elsewhere = assert_window_tree(window);
+    assert!(elsewhere.find(Role::Button, "Retry install").is_none());
+    assert!(elsewhere.controls.iter().any(|c| c.role == Role::Status
+        && c.name.contains("Claude Code was not installed.")
+        && c.name.contains("HTTP status 503")));
+    click(window, Role::ListItem, &failed.name);
+    click(window, Role::Button, "Retry install");
+    assert_eq!(focus_name(window), "Cancel");
+    view.read_with(window, |v, _| {
+        assert!(v.state.install.is_none() && v.state.install_failure.is_none())
+    });
+}
+
+#[gpui::test]
 fn the_locked_keyring_keeps_variable_names_and_disables_removal(cx: &mut TestAppContext) {
     let (_, window) = open("sensitive-locked", cx);
     click(window, Role::Tab, "Environment");

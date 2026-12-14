@@ -551,9 +551,15 @@ impl LeverSettingsView {
     fn render_error_band(&self, palette: UiPalette, window: &Window, cx: &mut Context<Self>) -> Option<gpui::Div> {
         let (label, dismissible) = if let Some(err) = self.state.snapshot().settings_error.as_deref() {
             (format!("Settings file error: {err}"), false)
+        } else if let Some(err) = &self.state.refusal_error {
+            (err.clone(), true)
         } else {
-            let err = self.state.refusal_error.as_deref()?;
-            (err.to_string(), true)
+            let failure = self
+                .state
+                .install_failure
+                .as_ref()
+                .filter(|_| self.state.selected_install_failure().is_none())?;
+            (format!("{} was not installed.\n{}", failure.name, failure.detail), true)
         };
         let dismiss_focus = self.focus_for("error-band-dismiss", cx);
         let dismiss_focused = dismiss_focus.is_focused(window);
@@ -571,6 +577,7 @@ impl LeverSettingsView {
                 .items_center()
                 .justify_between()
                 .gap(px(12.0))
+                .child(icons::Icon::Warning.draw(18., palette.danger))
                 .child(widgets::message("error-detail", label, palette.text).flex_1())
                 .when(dismissible, |d| {
                     d.child(ghost_action(
@@ -580,7 +587,9 @@ impl LeverSettingsView {
                         true,
                         WidgetCtx::new(&dismiss_focus, dismiss_focused, palette),
                         self.action_cb(cx, |this, _, cx| {
-                            this.state.refusal_error = None;
+                            if this.state.refusal_error.take().is_none() {
+                                this.state.install_failure = None;
+                            }
                             cx.notify();
                         }),
                     ))

@@ -17,6 +17,13 @@ pub(crate) struct InstallRun {
     pub(crate) partial: String,
 }
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct InstallFailure {
+    pub(crate) instance: String,
+    pub(crate) name: String,
+    pub(crate) detail: String,
+}
+
 struct InstallTarget {
     recipe: &'static str,
     command: &'static str,
@@ -210,6 +217,7 @@ impl LeverSettingsState {
         let inst = self.instance(instance_id)?;
         let target = missing_target(inst)?;
         self.install_lookup = Some(Box::new(inst.config.clone()));
+        self.install_failure = None;
         self.refusal_error = None;
         Some(target.recipe.to_string())
     }
@@ -299,6 +307,16 @@ impl LeverSettingsState {
         run.partial = rest;
     }
 
+    pub(crate) fn selected_install_failure(&self) -> Option<&InstallFailure> {
+        self.install_failure.as_ref().filter(|failure| {
+            self.page == PageId::Harnesses
+                && self.add_wizard.is_none()
+                && self
+                    .selected_instance()
+                    .is_some_and(|i| i.config.id == failure.instance)
+        })
+    }
+
     pub(crate) fn apply_install_result(&mut self, res: Result<(), BackendError>, backend: &dyn LeverBackend) -> bool {
         let Some(run) = self.install.take() else {
             return false;
@@ -308,12 +326,11 @@ impl LeverSettingsState {
         }
         let name = run.expected.name.clone();
         if let Err(err) = res {
-            let retry = if self.connected && self.instance(&run.expected.id).is_some_and(can_install) {
-                " Choose Install to try again."
-            } else {
-                ""
-            };
-            self.refusal_error = Some(format!("{name} was not installed.{retry}\n{}", err.message()));
+            self.install_failure = Some(InstallFailure {
+                instance: run.expected.id,
+                name,
+                detail: err.message().to_owned(),
+            });
             // Re-check after failure because rollback may have removed the binary.
             return self.connected;
         }

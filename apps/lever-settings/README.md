@@ -101,6 +101,7 @@ directly to Lever over the person socket (`$XDG_RUNTIME_DIR/crowbar-lever/person
   you need to review it again. Settings runs the `vendor-apps install`
   action as the person on a separate thread and shows the latest line of
   output. A failure says what went wrong and switches nothing on.
+  **Retry install** checks the source and asks again before downloading.
   A successful install switches the instance on if its settings still
   match the ones you confirmed. Edits and a switch off during the download
   take precedence. Lever checks the harnesses again, so an installed,
