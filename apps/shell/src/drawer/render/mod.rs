@@ -194,13 +194,10 @@ impl Render for AgentSurface {
             style::layout_for(viewport_width)
         };
         let column = main_width.min(style::COLUMN_MAX);
-        self.scroll.active.prepare(
-            in_thread.then_some(state),
-            column,
-            controller.place,
-            std::mem::take(&mut self.scroll_to_bottom),
-            window,
-        );
+        let to_bottom = std::mem::take(&mut self.scroll_to_bottom);
+        self.scroll
+            .active
+            .prepare(in_thread.then_some(state), column, controller.place, to_bottom, window);
         if let Some(parent) = parent {
             let follow = self.scroll.beside.near_bottom();
             self.scroll
@@ -600,7 +597,7 @@ impl Render for AgentSurface {
             );
         }
 
-        let show_newest = in_thread && !state.turns().is_empty() && !self.near_bottom();
+        let show_newest = in_thread && !to_bottom && !state.turns().is_empty() && !self.near_bottom();
         let error = if showing_project_form {
             None
         } else {

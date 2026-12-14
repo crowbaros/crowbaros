@@ -3407,6 +3407,38 @@ fn review_evidence_keeps_the_actions_in_reach_and_the_recheck_in_the_composer(cx
 }
 
 #[gpui::test]
+fn the_review_footer_has_no_newest_overlay_on_the_frame_that_returns_to_the_end(cx: &mut gpui::TestAppContext) {
+    use gpui::{point, px, size};
+    let model = review_with_answer(cx, &"Try a restart after the second failure. ".repeat(180));
+    let (view, win) =
+        cx.add_window_view(|_, cx| super::AgentSurface::new(model, "Virtual-1".into(), 0., 1280., true, cx));
+    win.simulate_resize(size(px(420.), px(480.)));
+    win.run_until_parked();
+    win.update(|w, cx| {
+        let v = view.read(cx);
+        assert!(v.scroll.active.handle.max_offset().y > px(500.));
+        v.scroll.active.handle.set_offset(point(px(0.), px(-420.)));
+        w.refresh();
+    });
+    win.run_until_parked();
+    let newest = |win: &mut gpui::VisualTestContext| {
+        view.read_with(win, |v, _| {
+            v.frame.borrow().controls.iter().any(|(id, _, _)| id == "newest")
+        })
+    };
+    assert!(newest(win));
+    win.update(|w, cx| {
+        view.update(cx, |v, _| {
+            v.scroll_to_bottom = true;
+            w.refresh();
+        })
+    });
+    win.run_until_parked();
+    view.read_with(win, |v, _| assert!(v.near_bottom()));
+    assert!(!newest(win));
+}
+
+#[gpui::test]
 fn a_review_brief_keeps_the_send_warning_without_a_saved_observation(cx: &mut gpui::TestAppContext) {
     use crate::agent::{AgentIntent, ThreadAction};
     let model = review_with_answer(cx, "Check the limits.");
