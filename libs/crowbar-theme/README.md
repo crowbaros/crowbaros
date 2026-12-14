@@ -110,8 +110,9 @@ The [actions](../crowbar-actions/README.md#concurrent-edits) take
 current choice. The writer stages and verifies immutable objects. On
 the first save it renames the prepared directory into place without
 replacing any existing store. Later commits publish the new `active.json`
-with one atomic rename. A reader can finish reading the previous revision
-during a save. Reading a revision checks the wallpaper header. Saving or
+with one atomic rename. A reader that already opened the old `active.json`
+can finish reading it after the rename removes its last link. The reader
+still checks ownership, the record digest and the wallpaper header. Saving or
 transferring pixels also checks the full digest.
 
 Studio Mode shows neutral colors and hides the wallpaper. Turning it off
