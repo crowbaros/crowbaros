@@ -144,6 +144,9 @@ directly to Lever over the person socket (`$XDG_RUNTIME_DIR/crowbar-lever/person
 
 ## Saving and keyboard navigation
 
+The [desktop walkthrough](../../docs/development/lever-settings-2026-12-14.md)
+covers setup, masked input, folder limits and keyboard recovery.
+
 On an existing instance, typing a name, an accent code or a runtime setting
 creates a draft. **Save** and **Discard** stay available across Setup,
 Models and Environment. While connected, switching instances, starting
