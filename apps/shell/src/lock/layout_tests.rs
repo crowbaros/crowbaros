@@ -81,7 +81,7 @@ fn fits(view: &mut VisualTestContext, width: f32, height: f32, password: bool) {
 
 fn desktop() -> TestAppContext {
     let platform = gpui_platform::current_platform(true);
-    let mut cx = TestAppContext::build_with_text_system(TestDispatcher::new(0), None, platform.text_system());
+    let cx = TestAppContext::build_with_text_system(TestDispatcher::new(0), None, platform.text_system());
     cx.update(crowbar_ui::load_fonts);
     cx
 }
