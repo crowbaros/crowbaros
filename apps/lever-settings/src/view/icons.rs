@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT
-use gpui::{Styled, Svg, px, rgb, svg};
+use gpui::{Svg, prelude::*, px, rgb, svg};
 
 #[derive(Clone, Copy)]
 pub(super) enum Icon {
@@ -18,6 +18,13 @@ pub(super) enum Icon {
 }
 
 impl Icon {
+    pub(super) fn progress(size: f32, color: u32) -> impl IntoElement {
+        Self::Progress.draw(size, color).with_timed_transformation(
+            gpui::TimedTransformation::new(std::time::Duration::from_secs(1))
+                .to(gpui::Transformation::rotate(gpui::radians(std::f32::consts::TAU))),
+        )
+    }
+
     pub(super) fn draw(self, size: f32, color: u32) -> Svg {
         let path = match self {
             Self::Harnesses => "M3 7 12 3 21 7 12 11Z M3 12 12 16 21 12 M3 17 12 21 21 17",

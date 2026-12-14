@@ -914,7 +914,18 @@ pub(crate) fn disconnected_notice(detail: Option<&str>, palette: UiPalette) -> D
                         .text_size(px(TEXT_LABEL))
                         .font_weight(FontWeight::SEMIBOLD)
                         .text_color(rgb(palette.text))
-                        .child("Lever is unavailable"),
+                        .flex()
+                        .items_center()
+                        .gap(px(8.))
+                        .child("Lever is unavailable")
+                        .when(detail == crate::backend::RECONNECT_HINT, |d| {
+                            d.child(div().flex_1())
+                                .child(Icon::progress(14., palette.signal_fg()))
+                                .child(
+                                    message("retry-status", "Reconnecting…".into(), palette.muted)
+                                        .font_weight(FontWeight::NORMAL),
+                                )
+                        }),
                 )
                 .child(message("connection-detail", detail.to_string(), palette.muted)),
         )

@@ -146,7 +146,7 @@ impl LeverSettingsState {
 
     /// Starts a look at every instance. While another runs, the look is
     /// queued to follow it, and None is returned. Only silent looks are
-    /// queued: Check again is disabled while a look runs.
+    /// queued: Check harnesses is disabled while a look runs.
     pub(crate) fn begin_look(&mut self, silent: bool) -> Option<u64> {
         if self.connected && self.checking {
             self.queued_look = true;

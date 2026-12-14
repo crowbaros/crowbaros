@@ -92,7 +92,11 @@ pub(crate) fn render_harnesses(
                 )
                 .child(ghost_action(
                     "harnesses-check-again",
-                    if state.checking { "Checking…" } else { "Check again" },
+                    if state.checking {
+                        "Checking…"
+                    } else {
+                        "Check harnesses"
+                    },
                     false,
                     connected && !state.checking,
                     WidgetCtx::new(&check_focus, check_focused, palette),

@@ -69,6 +69,8 @@ fn offline_settings_announce_unavailable_actions_and_keep_navigation(cx: &mut Te
         && c.name.contains("Monitor")
         && c.name.contains("Services & Storage")
         && c.name.contains("crowbar-lever")));
+    assert!(tree.find(Role::Status, "Reconnecting…").is_some());
+    assert!(tree.find(Role::Button, "Check harnesses").unwrap().disabled);
     let add = tree.find(Role::Button, "Add harness").unwrap();
     assert!(add.disabled);
     let scale = window.update(|window, _| window.scale_factor());
@@ -81,6 +83,17 @@ fn offline_settings_announce_unavailable_actions_and_keep_navigation(cx: &mut Te
     window.run_until_parked();
     let tree = assert_window_tree(window);
     assert_eq!(tree.find(Role::Tab, "General").unwrap().selected, Some(true));
+    assert!(tree.find(Role::Status, "Reconnecting…").is_some());
+    window.update(|_, cx| {
+        view.update(cx, |v, cx| {
+            v.state.apply_disconnected("Could not start Lever watcher.".into());
+            cx.notify();
+        })
+    });
+    window.run_until_parked();
+    let tree = assert_window_tree(window);
+    assert!(tree.find(Role::Status, "Reconnecting…").is_none());
+    assert!(tree.find(Role::Status, "Could not start Lever watcher.").is_some());
 }
 
 #[gpui::test]

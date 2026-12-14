@@ -96,12 +96,7 @@ pub(super) fn render_instance_detail(
                 ),
         )
         .when(installing.is_some(), |d| {
-            d.child(
-                Icon::Progress.draw(20., palette.signal_fg()).with_timed_transformation(
-                    gpui::TimedTransformation::new(std::time::Duration::from_secs(1))
-                        .to(gpui::Transformation::rotate(gpui::radians(std::f32::consts::TAU))),
-                ),
-            )
+            d.child(Icon::progress(20., palette.signal_fg()))
         })
         .when(offer_install && installing.is_none() && prompt.is_none(), |d| {
             let install_id = format!("harness-install-{id}");

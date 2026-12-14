@@ -20,11 +20,11 @@ impl LeverSettingsState {
         } else if can_install(inst) {
             "Choose Install or enter the program path in Setup, then check again."
         } else if !inst.installed || inst.state == InstanceState::NotInstalled {
-            "Check the program path in Setup, then choose Check again."
+            "Check the program path in Setup, then choose Check harnesses."
         } else if !inst.config.enabled || inst.state == InstanceState::Off {
             "Switch on this harness to check its Models."
         } else if inst.state == InstanceState::UnsupportedVersion {
-            "Update this harness, then choose Check again."
+            "Update this harness, then choose Check harnesses."
         } else if kind.supports_free_hosted_models() && !inst.config.free_hosted_models {
             if inst.state == InstanceState::SignedIn {
                 "Add a Model or enable free hosted Models in Setup."

@@ -46,7 +46,7 @@ pointer is on (Fulcrum places `com.crowbaros.LeverSettings` centred), and talks
 directly to Lever over the person socket (`$XDG_RUNTIME_DIR/crowbar-lever/person`).
 
 - **Harnesses** lists each instance, its state and an on/off switch. Select
-  one to see its version and sign-in status. **Check again** asks Lever to
+  one to see its version and sign-in status. **Check harnesses** asks Lever to
   check availability. **Sign in** opens the instance's login through Base's
   launcher service (`com.crowbaros.AgentSignIn.desktop` runs
   `crowbar-agent login`). Resetting a built-in instance or removing an
