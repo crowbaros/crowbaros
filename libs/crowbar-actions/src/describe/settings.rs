@@ -286,7 +286,7 @@ pub(super) fn describe(id: ActionId, action: Action) -> ActionDescriptor {
                         ]
                     },
                     "lock_accent": { "type": "boolean", "description": "True keeps the chosen accent across themes. False releases it." },
-                    "expected_revision": { "type": "integer", "minimum": 0, "maximum": u64::MAX, "description": "Optional guard from appearance get. Zero selects an empty account. Include a setting to change." },
+                    "expected_revision": { "type": "integer", "minimum": 0, "maximum": u64::MAX, "description": "Use the revision from appearance get to reject a stale edit. Zero means no saved choice. Include a setting to change." },
                     "studio": {
                         "type": "boolean",
                         "description": "Enable or disable Studio Mode neutral grays."
@@ -296,14 +296,7 @@ pub(super) fn describe(id: ActionId, action: Action) -> ActionDescriptor {
                         "description": "Enable or disable the reduced motion preference."
                     }
                 },
-                "anyOf": [
-                    { "required": ["theme"] },
-                    { "required": ["wallpaper"] },
-                    { "required": ["accent"] },
-                    { "required": ["lock_accent"] },
-                    { "required": ["studio"] },
-                    { "required": ["reduced_motion"] }
-                ],
+                "minProperties": 1,
                 "additionalProperties": false
             }),
             output_schema: appearance_set_output_schema(),

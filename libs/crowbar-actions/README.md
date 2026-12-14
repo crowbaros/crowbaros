@@ -764,8 +764,9 @@ the same ID.
 
 For an edit based on a reviewed appearance, pass the revision from
 `appearance get` as `--expected-revision`. A fresh account uses zero.
-The writer checks it under the lock and refuses a stale edit. The
-equivalent JSON input for a first save is
+Include at least one setting to change. The action rejects a revision
+number by itself. The writer checks the revision under the lock and
+refuses stale edits. The equivalent JSON input for a first save is
 `{"accent":"#ff8c42","lock_accent":true,"expected_revision":0}`.
 Omit settings you want to keep. The fields `accent`, `lock_accent`
 and `expected_revision` reject an explicit `null`.
