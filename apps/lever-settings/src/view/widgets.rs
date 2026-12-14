@@ -407,7 +407,19 @@ pub(crate) fn ghost_action(
     on_click: impl Fn(&mut Window, &mut gpui::App) + 'static,
 ) -> Stateful<Div> {
     let label = label.into();
-    ghost_icon_action(id, label.clone(), label, danger, enabled, ctx, on_click)
+    named_action(id, label.clone(), label, danger, enabled, ctx, on_click)
+}
+
+pub(super) fn named_action(
+    id: impl Into<SharedString>,
+    text: impl Into<SharedString>,
+    label: impl Into<SharedString>,
+    danger: bool,
+    enabled: bool,
+    ctx: WidgetCtx<'_>,
+    on_click: impl Fn(&mut Window, &mut gpui::App) + 'static,
+) -> Stateful<Div> {
+    ghost_icon_action(id, text.into(), label, danger, enabled, ctx, on_click)
         .text_color(rgb(if danger { ctx.palette.danger } else { ctx.palette.text }))
         .font_weight(FontWeight::SEMIBOLD)
         .border_color(if ctx.focused && enabled {

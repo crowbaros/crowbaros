@@ -314,13 +314,62 @@ fn project_switches_stay_beside_the_harnesses_on_wide_windows(cx: &mut TestAppCo
     click(window, Role::Button, "Manage");
     let tree = assert_window_tree(window);
     let scale = f64::from(window.update(|w, _| w.scale_factor()));
-    let field = tree.find(Role::TextInput, "Project folder").unwrap().bounds.unwrap();
     let toggles = tree.controls.iter().filter(|c| c.role == Role::Switch);
     assert_eq!(toggles.clone().count(), 6);
     for toggle in toggles {
         let bounds = toggle.bounds.unwrap();
-        assert!((bounds.x0 - field.x0).abs() < 32. * scale, "{bounds:?} {field:?}");
+        let row = tree
+            .controls
+            .iter()
+            .filter(|c| c.role == Role::ListItem)
+            .filter_map(|c| c.bounds)
+            .find(|row| row.y0 <= bounds.y0 && row.y1 >= bounds.y1)
+            .unwrap();
+        assert!(
+            (120. ..=480.).contains(&((bounds.x0 - row.x0) / scale)),
+            "{bounds:?} {row:?}"
+        );
+        assert!((row.x1 - bounds.x1).abs() < 24. * scale);
     }
+}
+
+#[gpui::test]
+fn a_folder_switch_shows_the_local_rule_and_any_known_broader_block(cx: &mut TestAppContext) {
+    let (view, window) = open("project-limits", cx);
+    window.update(|_, cx| {
+        view.update(cx, |v, cx| {
+            let mut snapshot = v.state.snapshot().clone();
+            snapshot.delegation.disabled.insert("opencode-work".into());
+            snapshot.project_delegation[0].allowed.remove("opencode");
+            snapshot.project_delegation[1].allowed.insert("opencode".into());
+            let mut sibling = snapshot.project_delegation[1].clone();
+            sibling.folder = "/home/crowbar/Projects/tidepool".into();
+            snapshot.project_delegation.push(sibling);
+            v.state.apply_snapshot(snapshot);
+            cx.notify();
+        });
+    });
+    click(window, Role::Button, "Manage");
+    let tree = assert_window_tree(window);
+    let local = "Allow OpenCode (opencode) in /home/crowbar/Projects/tide/release. Blocked by a parent folder";
+    let parent = tree.find(Role::Switch, local).unwrap();
+    assert!(!parent.disabled);
+    assert_eq!(parent.toggled, Some(gpui::Toggled::True));
+    assert!(
+        tree.find(
+            Role::Switch,
+            "Allow OpenCode (opencode) in /home/crowbar/Projects/tidepool"
+        )
+        .is_some()
+    );
+    let setup = "Allow Work (opencode-work) in /home/crowbar/Projects/tide/release. Delegation off in Setup";
+    assert!(tree.find(Role::Switch, setup).unwrap().disabled);
+    click(window, Role::Switch, local);
+    view.read_with(window, |v, _| {
+        let rules = &v.state.snapshot().project_delegation;
+        assert!(!rules[1].allowed.contains("opencode"));
+        assert!(rules[2].allowed.contains("opencode"));
+    });
 }
 
 #[gpui::test]

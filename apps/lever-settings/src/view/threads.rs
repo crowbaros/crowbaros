@@ -5,7 +5,7 @@
 
 use crate::state::{LeverSettingsState, PendingConfirm, STARTING_MODES};
 use crate::view::widgets::{
-    Choice, WidgetCtx, dropdown_box, dropdown_wrap, ghost_icon_action, page, page_title, select_option, select_trigger,
+    Choice, WidgetCtx, dropdown_box, dropdown_wrap, named_action, page, page_title, select_option, select_trigger,
     settings_group, settings_row, subtle_button, switch,
 };
 use crate::view::{Dropdown, LeverSettingsView};
@@ -220,23 +220,51 @@ fn project_limits(
         } else {
             "Harness settings and limits on parent folders still apply."
         };
-        let mut group = settings_group(palette).child(settings_row(
-            project.folder.clone(),
-            Some(hint),
-            ghost_icon_action(
-                remove_id,
-                "Remove",
-                format!("Remove delegation limit on {}", project.folder),
-                true,
-                enabled,
-                WidgetCtx::new(&remove, remove.is_focused(window), palette),
-                view.action_cb(cx, move |this, _, cx| {
-                    this.state.confirm = Some(PendingConfirm::RemoveProjectLimit(expected.clone()));
-                    cx.notify();
-                }),
-            ),
-            palette,
-        ));
+        let heading = div()
+            .flex_1()
+            .min_w_0()
+            .flex()
+            .flex_col()
+            .items_start()
+            .gap(px(6.))
+            .p(px(16.))
+            .child(
+                div()
+                    .id(format!("limit-folder-{i}"))
+                    .tooltip(crate::view::widgets::tip(project.folder.clone(), palette))
+                    .w_full()
+                    .child(
+                        crate::view::widgets::mono_value(project.folder.clone(), palette)
+                            .text_size(px(TEXT_SUPPORTING))
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .text_color(rgb(palette.text))
+                            .truncate()
+                            .text_ellipsis_middle(),
+                    ),
+            )
+            .child(
+                div()
+                    .w_full()
+                    .text_size(px(TEXT_SUPPORTING))
+                    .text_color(rgb(palette.muted))
+                    .child(hint),
+            )
+            .child(
+                named_action(
+                    remove_id,
+                    "Remove",
+                    format!("Remove delegation limit on {}", project.folder),
+                    true,
+                    enabled,
+                    WidgetCtx::new(&remove, remove.is_focused(window), palette),
+                    view.action_cb(cx, move |this, _, cx| {
+                        this.state.confirm = Some(PendingConfirm::RemoveProjectLimit(expected.clone()));
+                        cx.notify();
+                    }),
+                )
+                .mt(px(6.)),
+            );
+        let mut list = div().w(gpui::relative(0.52)).flex_none().flex().flex_col().py(px(4.));
         for instance in &snapshot.instances {
             let id = instance.config.id.clone();
             let folder = project.folder.clone();
@@ -245,49 +273,78 @@ fn project_limits(
             let label = &instance.config.name;
             let key = format!("project-{i}-harness-{id}");
             let focus = view.focus_for(&key, cx);
-            let detail = if blocked {
-                "Delegation is off for this harness."
-            } else if !instance.config.enabled {
-                "Harness switched off."
+            let path = std::path::Path::new(&folder);
+            let restriction = if blocked {
+                Some("Delegation off in Setup")
+            } else if rules.iter().any(|rule| {
+                let parent = std::path::Path::new(&rule.folder);
+                path != parent && path.starts_with(parent) && !rule.allowed.contains(&id)
+            }) {
+                Some("Blocked by a parent folder")
             } else {
-                &instance.config.id
+                None
             };
-            group = group.child(
-                settings_row(
-                    label.clone(),
-                    Some(detail),
-                    div()
-                        .flex()
-                        .items_center()
-                        .gap(px(12.))
-                        .child(switch(
-                            key,
-                            format!("Allow {label} ({id}) in {folder}"),
-                            allowed,
-                            enabled && (allowed || !blocked),
-                            WidgetCtx::new(&focus, focus.is_focused(window), palette),
-                            view.action_cb(cx, move |this, _, cx| {
-                                this.state
-                                    .allow_in_project(&folder, &id, !allowed, this.backend.as_ref());
-                                cx.notify();
-                            }),
-                        ))
-                        .child(crate::view::widgets::harness_icon(
-                            instance.config.kind,
-                            &instance.config.accent,
-                            crate::view::widgets::has_twin(instance, &snapshot.instances),
-                            20.,
-                            palette.surface,
-                            palette,
-                        )),
-                    palette,
+            let mut action = format!("Allow {label} ({id}) in {folder}");
+            let detail = if let Some(reason) = restriction {
+                action.push_str(". ");
+                action.push_str(reason);
+                format!("{id} · {reason}")
+            } else if !instance.config.enabled
+                || !instance.installed
+                || matches!(
+                    instance.state,
+                    InstanceState::NotSignedIn | InstanceState::Locked | InstanceState::UnsupportedVersion
                 )
-                .flex_row_reverse()
-                .gap(px(12.))
-                .py(px(6.0)),
+            {
+                format!("{id} · {}", state.instance_label(&id))
+            } else {
+                id.clone()
+            };
+            let toggle = switch(
+                key,
+                action,
+                allowed,
+                enabled && (allowed || !blocked),
+                WidgetCtx::new(&focus, focus.is_focused(window), palette),
+                view.action_cb(cx, move |this, _, cx| {
+                    this.state
+                        .allow_in_project(&folder, &id, !allowed, this.backend.as_ref());
+                    cx.notify();
+                }),
+            );
+            list = list.child(
+                div()
+                    .id(format!("project-{i}-row-{}", instance.config.id))
+                    .role(gpui::Role::ListItem)
+                    .aria_label(label.clone())
+                    .w_full()
+                    .flex()
+                    .items_center()
+                    .pl(px(16.))
+                    .child(crate::view::widgets::harness_icon(
+                        instance.config.kind,
+                        &instance.config.accent,
+                        crate::view::widgets::has_twin(instance, &snapshot.instances),
+                        20.,
+                        palette.surface,
+                        palette,
+                    ))
+                    .child(
+                        settings_row(label.clone(), Some(&detail), toggle, palette)
+                            .flex_1()
+                            .min_w_0()
+                            .pl(px(12.))
+                            .py(px(6.)),
+                    ),
             );
         }
-        rows = rows.child(group);
+        rows = rows.child(
+            settings_group(palette)
+                .flex_row()
+                .items_start()
+                .child(heading)
+                .child(list),
+        );
     }
     rows
 }
