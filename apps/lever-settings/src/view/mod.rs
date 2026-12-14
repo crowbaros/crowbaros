@@ -158,8 +158,7 @@ impl LeverSettingsView {
         ] {
             subs.push(cx.subscribe(&entity, |this, _, ev: &TextInputEvent, cx| {
                 if matches!(ev, TextInputEvent::Changed) {
-                    this.pull_detail_inputs(cx);
-                    if this.state.draft_is_dirty() {
+                    if this.pull_detail_inputs(cx) {
                         this.state.notice = None;
                     }
                     cx.notify();

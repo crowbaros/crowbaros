@@ -291,19 +291,26 @@ impl LeverSettingsView {
         }
     }
 
-    pub(crate) fn pull_detail_inputs(&mut self, cx: &mut Context<Self>) {
+    pub(crate) fn pull_detail_inputs(&mut self, cx: &mut Context<Self>) -> bool {
         let name = self.name_input.read(cx).text().to_string();
         let accent = self.accent_input.read(cx).text().to_string();
         let program = self.program_input.read(cx).text().to_string();
         let config_dir = self.config_dir_input.read(cx).text().to_string();
         let args = parse_args(self.args_input.read(cx).text());
-        if let Some(d) = self.state.draft.as_mut() {
-            d.name = name;
-            d.accent = accent;
-            d.program = program;
-            d.config_dir = config_dir;
-            d.args = args;
-        }
+        let Some(d) = self.state.draft.as_mut() else {
+            return false;
+        };
+        let changed = d.name != name
+            || d.accent != accent
+            || d.program != program
+            || d.config_dir != config_dir
+            || d.args != args;
+        d.name = name;
+        d.accent = accent;
+        d.program = program;
+        d.config_dir = config_dir;
+        d.args = args;
+        changed
     }
 
     pub(crate) fn sync_wizard_inputs(&self, cx: &mut Context<Self>) {

@@ -333,6 +333,28 @@ fn the_locked_keyring_keeps_variable_names_and_disables_removal(cx: &mut TestApp
 }
 
 #[gpui::test]
+fn saving_a_swatch_keeps_the_notice_and_an_unsaved_name_until_the_next_edit(cx: &mut TestAppContext) {
+    let (view, window) = open("unsaved", cx);
+    click(window, Role::Button, "Choose accent colour");
+    click(window, Role::RadioButton, "Accent colour Mint");
+    let status = "Saved accent colour.";
+    let tree = assert_window_tree(window);
+    assert!(tree.find(Role::Status, status).is_some());
+    assert!(tree.find(Role::Status, "Unsaved fields").is_some());
+    window.update(|_, cx| {
+        view.update(cx, |v, cx| {
+            let saved = &v.state.selected_instance().unwrap().config;
+            assert_eq!(saved.name, "OpenCode");
+            assert_eq!(saved.accent, "#5EC287");
+            assert_eq!(v.name_input.read(cx).text(), "OpenCode Personal");
+            v.name_input.update(cx, |i, cx| i.set_text("OpenCode Home", cx));
+        });
+    });
+    window.run_until_parked();
+    assert!(assert_window_tree(window).find(Role::Status, status).is_none());
+}
+
+#[gpui::test]
 fn the_colour_picker_stays_on_the_name_row_and_fits_the_editor(cx: &mut TestAppContext) {
     let (_, window) = open("harnesses", cx);
     let tree = assert_window_tree(window);
