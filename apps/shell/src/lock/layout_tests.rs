@@ -159,3 +159,30 @@ fn progress_and_an_error_leave_the_field_in_place() {
         assert_eq!(before, bounds(&mut view, "Password field"));
     }
 }
+
+#[test]
+fn the_sign_in_column_stays_on_the_dark_side_of_nightwatch() {
+    for (width, height) in SIZES {
+        let layout = LockLayout::for_viewport(width, height);
+        let wing = width - layout.art_height * 0.64;
+        assert!(
+            layout.left_pad + layout.field_width <= wing,
+            "sign-in ends at {}, wing starts near {wing} at {width}×{height}",
+            layout.left_pad + layout.field_width
+        );
+    }
+}
+
+#[test]
+fn a_long_message_stays_clear_of_the_logo_at_every_height_change() {
+    let mut cx = desktop();
+    let (lock, mut view) = screen(true, &mut cx);
+    lock.update(&mut cx, |v, cx| {
+        v.answered(Err("The unlock helper did not answer".into()), cx);
+    });
+    for height in [133., 179., 180., 181., 255., 256., 257., 499., 500.] {
+        for width in [213., 318., 425., 639., 640., 1024.] {
+            fits(&mut view, width, height, true);
+        }
+    }
+}
