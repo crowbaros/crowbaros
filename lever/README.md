@@ -1920,7 +1920,7 @@ and report cannot authorize a review.
    ```json
    {"reply":"review-accepted","thread":"t-01a2b3c4d5e6","turn":1,"key":"inspect","group":"group-a","tasks":[
      {"task":"task-a","child":"t-abcdef012345"},
-     {"task":"task-b","refusal":"That effort is unavailable for reviews. Check the choices with crowbar-agent reviewers THREAD."}
+     {"task":"task-b","refusal":"That effort is unavailable for this task. Check the choices with crowbar-agent reviewers THREAD."}
    ]}
    ```
 
