@@ -1,0 +1,217 @@
+// SPDX-License-Identifier: MIT
+
+use super::{LauncherClient, Overlay, Screen, click, drag, show, test_model};
+use crate::screenshot::{editor::Tool, picker::Mode};
+use gpui::{MouseButton, TestAppContext, VisualTestContext, point, px, size};
+
+fn resize(win: &mut VisualTestContext, width: f32, height: f32) {
+    win.simulate_resize(size(px(width), px(height)));
+    win.run_until_parked();
+}
+
+fn inside(win: &mut VisualTestContext, label: &'static str) -> gpui::Bounds<gpui::Pixels> {
+    let bounds = win.debug_bounds(label).unwrap_or_else(|| panic!("missing {label}"));
+    let size = win.update(|w, _| w.viewport_size());
+    assert!(
+        bounds.left() >= px(2.) && bounds.right() <= size.width - px(2.),
+        "{label} {bounds:?} on {size:?}"
+    );
+    assert!(
+        bounds.top() >= px(2.) && bounds.bottom() <= size.height - px(2.),
+        "{label} {bounds:?} on {size:?}"
+    );
+    assert!(
+        bounds.size.width >= px(22.) && bounds.size.height >= px(22.),
+        "{label} {bounds:?}"
+    );
+    bounds
+}
+
+fn picking(win: &mut VisualTestContext, mode: Mode, edit: bool) {
+    win.update(|w, cx| {
+        let view = w.root::<Overlay>().unwrap().unwrap();
+        let Screen::Pick(picker, _) = &view.read(cx).screen else {
+            panic!("unexpected capture")
+        };
+        assert!(picker.mode == mode);
+        assert_eq!(picker.annotate, edit);
+        assert!(!picker.dragging());
+    });
+}
+
+#[gpui::test]
+fn the_picker_leaves_room_between_the_tools_and_the_selection_guide(cx: &mut TestAppContext) {
+    let model = test_model(LauncherClient::default(), cx);
+    let mut win = show(&model, cx);
+    for (width, height) in [(213., 133.), (320., 200.), (256., 160.), (640., 400.), (1280., 800.)] {
+        resize(&mut win, width, height);
+        let edit = inside(&mut win, "Edit before saving");
+        let cancel = inside(&mut win, "Cancel");
+        let help = inside(&mut win, "Shortcuts");
+        let mode = inside(&mut win, "Capture mode");
+        let ratio = inside(&mut win, "Region aspect ratio");
+        assert!(mode.right() <= edit.left() && edit.right() <= help.left() && help.right() <= cancel.left());
+        assert!(cancel.bottom() <= px(57.).min(px(height * 0.32)));
+        assert!(ratio.top() >= px(height * 0.68));
+        click(&mut win, "Edit before saving");
+        picking(&mut win, Mode::Smart, true);
+        click(&mut win, "Edit before saving");
+    }
+    click(&mut win, "Cancel");
+    assert!(model.read_with(cx, |m, _| super::super::overlay(m).is_none()));
+    assert!(cx.read_from_clipboard().is_none());
+}
+
+#[gpui::test]
+fn closing_shortcuts_with_a_click_does_not_take_a_screenshot(cx: &mut TestAppContext) {
+    let model = test_model(LauncherClient::default(), cx);
+    let mut win = show(&model, cx);
+    win.simulate_keystrokes("e d shift-/");
+    win.simulate_click(point(px(764.), px(300.)), Default::default());
+    win.run_until_parked();
+    assert!(win.debug_bounds("Hide shortcuts").is_none());
+    picking(&mut win, Mode::Display, true);
+    assert!(cx.read_from_clipboard().is_none());
+}
+
+#[gpui::test]
+fn shortcuts_never_act_on_the_frozen_picture(cx: &mut TestAppContext) {
+    let model = test_model(LauncherClient::default(), cx);
+    let mut win = show(&model, cx);
+    win.simulate_keystrokes("r e");
+    drag(&mut win, (150., 105.), (470., 320.));
+    win.simulate_keystrokes("shift-/ d down enter ctrl-a");
+    win.run_until_parked();
+    picking(&mut win, Mode::Region, true);
+    inside(&mut win, "Hide shortcuts");
+    win.simulate_keystrokes("escape enter");
+    win.update(|w, cx| {
+        let view = w.root::<Overlay>().unwrap().unwrap();
+        let Screen::Edit(editor) = &view.read(cx).screen else {
+            panic!("missing editor")
+        };
+        assert_eq!(editor.picture().source.width(), 480);
+    });
+    assert!(cx.read_from_clipboard().is_none());
+}
+
+#[gpui::test]
+fn reading_editor_shortcuts_does_not_change_or_export_the_picture(cx: &mut TestAppContext) {
+    let model = test_model(LauncherClient::default(), cx);
+    let mut win = show(&model, cx);
+    win.simulate_keystrokes("e ctrl-a");
+    win.simulate_keystrokes("a shift-/ d ctrl-c");
+    win.run_until_parked();
+    assert!(cx.read_from_clipboard().is_none());
+    inside(&mut win, "Hide shortcuts");
+    win.simulate_keystrokes("escape");
+    win.update(|w, cx| {
+        let view = w.root::<Overlay>().unwrap().unwrap();
+        let Screen::Edit(editor) = &view.read(cx).screen else {
+            panic!("missing editor")
+        };
+        assert_eq!(editor.tool, Tool::Arrow);
+        assert!(editor.picture().layers.is_empty());
+    });
+}
+
+#[gpui::test]
+fn shortcuts_keep_the_close_control_and_last_entry_in_view_on_a_short_desktop(cx: &mut TestAppContext) {
+    let model = test_model(LauncherClient::default(), cx);
+    let mut win = show(&model, cx);
+    for keys in ["shift-/", "e ctrl-a shift-/"] {
+        win.simulate_keystrokes(keys);
+        for (width, height) in [(213., 133.), (320., 200.), (800., 600.)] {
+            resize(&mut win, width, height);
+            let close = inside(&mut win, "Hide shortcuts");
+            win.simulate_keystrokes("end");
+            win.run_until_parked();
+            let last = win.debug_bounds("Last shortcut").unwrap();
+            assert!(last.top() >= close.bottom() && last.bottom() <= px(height));
+            win.simulate_keystrokes("home");
+            win.run_until_parked();
+            let first = win.debug_bounds("First shortcut").unwrap();
+            assert!(first.top() >= close.bottom() && first.bottom() <= px(height));
+        }
+        click(&mut win, "Hide shortcuts");
+    }
+}
+
+#[gpui::test]
+fn a_drag_cannot_lose_its_release_to_shortcuts(cx: &mut TestAppContext) {
+    let model = test_model(LauncherClient::default(), cx);
+    let mut win = show(&model, cx);
+    win.simulate_keystrokes("e");
+    win.simulate_mouse_down(point(px(260.), px(200.)), MouseButton::Left, Default::default());
+    win.simulate_keystrokes("shift-/");
+    assert!(win.debug_bounds("Hide shortcuts").is_none());
+    win.simulate_keystrokes("escape");
+    win.simulate_mouse_up(point(px(420.), px(400.)), MouseButton::Left, Default::default());
+    win.run_until_parked();
+    picking(&mut win, Mode::Smart, true);
+}
+
+#[gpui::test]
+fn the_mode_chooser_visits_each_target_without_capturing_on_a_small_display(cx: &mut TestAppContext) {
+    let model = test_model(LauncherClient::default(), cx);
+    let mut win = show(&model, cx);
+    resize(&mut win, 213., 133.);
+    click(&mut win, "Edit before saving");
+    click(&mut win, "Capture mode");
+    for choice in ["Smart", "Region", "Window", "Display", "Close modes"] {
+        inside(&mut win, choice);
+    }
+    click(&mut win, "Region");
+    click(&mut win, "Region aspect ratio");
+    drag(&mut win, (40., 50.), (70., 65.));
+    picking(&mut win, Mode::Region, true);
+    inside(&mut win, "Capture");
+    win.simulate_keystrokes("m end escape");
+    picking(&mut win, Mode::Region, true);
+    win.simulate_keystrokes("m end enter");
+    picking(&mut win, Mode::Display, true);
+    click(&mut win, "Capture");
+    assert!(model.read_with(cx, |m, _| m.screenshot_editor.is_some()));
+    assert!(cx.read_from_clipboard().is_none());
+}
+
+#[gpui::test]
+fn a_held_confirmation_never_captures_the_display(cx: &mut TestAppContext) {
+    let model = test_model(LauncherClient::default(), cx);
+    let mut win = show(&model, cx);
+    win.simulate_keystrokes("e d");
+    for key in ["enter", "ctrl-a"] {
+        win.simulate_event(gpui::KeyDownEvent {
+            keystroke: gpui::Keystroke::parse(key).unwrap(),
+            is_held: true,
+            prefer_character_input: false,
+        });
+        win.run_until_parked();
+        picking(&mut win, Mode::Display, true);
+    }
+}
+
+#[gpui::test]
+fn a_repeat_click_after_dismissing_a_card_never_captures_the_display(cx: &mut TestAppContext) {
+    let model = test_model(LauncherClient::default(), cx);
+    let mut win = show(&model, cx);
+    win.simulate_keystrokes("e d shift-/");
+    let position = inside(&mut win, "Hide shortcuts").center();
+    click(&mut win, "Hide shortcuts");
+    win.simulate_event(gpui::MouseDownEvent {
+        position,
+        button: MouseButton::Left,
+        modifiers: Default::default(),
+        click_count: 2,
+        first_mouse: false,
+    });
+    win.simulate_event(gpui::MouseUpEvent {
+        position,
+        button: MouseButton::Left,
+        modifiers: Default::default(),
+        click_count: 2,
+    });
+    win.run_until_parked();
+    picking(&mut win, Mode::Display, true);
+    assert!(cx.read_from_clipboard().is_none());
+}
