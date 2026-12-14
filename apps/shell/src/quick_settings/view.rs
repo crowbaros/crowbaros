@@ -115,7 +115,7 @@ impl QuickSettingsPopover {
         let Some(drag) = self.drag.take() else { return };
         let value = drag.value_at(event.position.x);
         let status = &self.model.read(cx).quick_status;
-        if self.order(status).contains(&Control::Level(drag.level)) && value != self.percent(drag.level, status) {
+        if self.order(status).contains(&Control::Level(drag.level)) && value != self.percent(drag.level, status, cx) {
             self.change(Change::Level(drag.level, value), cx);
         }
         cx.stop_propagation();
@@ -138,8 +138,8 @@ impl QuickSettingsPopover {
         let model = self.model.read(cx);
         let p = model.palette();
         let status = &model.quick_status;
-        let disabled = self.disabled(id);
-        let percent = self.percent(level, status);
+        let disabled = self.disabled(id, cx);
+        let percent = self.percent(level, status, cx);
         let min = level.minimum();
         let value = (percent.saturating_sub(min) as f32 / (100 - min) as f32).clamp(0., 1.);
         let muted = level == Level::Volume && status.audio.muted;
@@ -224,7 +224,7 @@ impl QuickSettingsPopover {
             Control::Bluetooth => Some(status.bluetooth.powered),
             _ => None,
         };
-        let disabled = self.disabled(id);
+        let disabled = self.disabled(id, cx);
         let name = id.name(status);
         let row = div()
             .id(SharedString::from(format!("quick-{id:?}")))
@@ -262,7 +262,7 @@ impl QuickSettingsPopover {
             .when(id == Control::Mute, |d| hint(d, name.into(), p))
             .when(id != Control::Mute, |d| d.child(div().flex_none().child(name)))
             .when_some(toggle, |d, on| {
-                let pending = self.busy.filter(|change| change.control() == id);
+                let pending = self.pending(cx).filter(|change| change.control() == id);
                 let state = if let Some(change) = pending {
                     change.progress().into()
                 } else if id == Control::Wifi && on {
@@ -304,11 +304,11 @@ impl QuickSettingsPopover {
         let model = self.model.read(cx);
         let status = &model.quick_status;
         let p = model.palette();
-        let percent = self.percent(level, status);
+        let percent = self.percent(level, status, cx);
         let volume = level == Level::Volume;
         let muted = volume && status.audio.muted;
         let pending = self
-            .busy
+            .pending(cx)
             .filter(|change| change.control().row() == Control::Level(level));
         div()
             .flex_none()
@@ -419,7 +419,20 @@ impl QuickSettingsPopover {
                     continue;
                 }
                 Control::Settings => {
-                    rows.extend(Self::unavailable(status, p));
+                    if self.loading {
+                        let message = "Checking devices…";
+                        rows.push(
+                            div().px(px(7.)).text_size(px(12.)).text_color(rgb(p.muted)).child(
+                                div()
+                                    .id("quick-loading")
+                                    .role(Role::Status)
+                                    .aria_label(message)
+                                    .child(message),
+                            ),
+                        );
+                    } else {
+                        rows.extend(Self::unavailable(status, p));
+                    }
                     self.action(id, w, cx)
                         .bg(rgb(p.surface))
                         .child(div().flex_1())

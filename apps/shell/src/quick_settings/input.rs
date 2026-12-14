@@ -1,29 +1,38 @@
 // SPDX-License-Identifier: MIT
-use super::{Control, Level, QuickSettingsPopover};
+use super::{Change, Control, DeviceRequest, Level, QuickSettingsPopover};
 use crate::{
     events::Event,
     launcher_client::LauncherClient,
-    model::{Popover, activate_app},
+    model::{Model, Popover, activate_app},
     quick_status::{AudioQuickState, BluetoothQuickState, BrightnessState, OsdKind, QuickStatus, WifiQuickState},
 };
 use crowbar_actions::power::PowerAct;
 use crowbar_protocol::launcher::power_word;
 use gpui::*;
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(super) enum Change {
-    Level(Level, u32),
-    Mute,
-    Microphone,
-    Wifi(bool),
-    Bluetooth(bool),
-}
-
 enum Update {
+    All(QuickStatus),
     Audio(AudioQuickState, OsdKind),
     Brightness(BrightnessState),
     Wifi(WifiQuickState),
     Bluetooth(BluetoothQuickState),
+}
+
+impl DeviceRequest {
+    fn apply(self, launcher: &LauncherClient) -> Result<Update, String> {
+        match self {
+            Self::Read => Ok(Update::All(launcher.quick_status())),
+            Self::Set(change) => change.apply(launcher),
+            Self::Step(Level::Volume, delta) => launcher
+                .step_volume(delta)
+                .map(|audio| Update::Audio(audio, OsdKind::Volume)),
+            Self::Step(Level::Brightness, delta) => launcher.step_brightness(delta).map(Update::Brightness),
+        }
+    }
+
+    fn superseded_by(self, next: Option<Self>) -> bool {
+        matches!((self, next), (Self::Set(Change::Level(a,_)), Some(Self::Set(Change::Level(b,_)))) if a==b)
+    }
 }
 
 impl Change {
@@ -58,6 +67,10 @@ impl Change {
 impl Update {
     fn publish(self, status: &mut QuickStatus) -> Option<Event> {
         match self {
+            Self::All(current) => {
+                *status = current;
+                None
+            }
             Self::Audio(audio, kind) => {
                 let percent = audio.volume;
                 let muted = if kind == OsdKind::Microphone {
@@ -89,48 +102,70 @@ impl Update {
     }
 }
 
+pub(super) fn dispatch(model: &Entity<Model>, mut request: DeviceRequest, cx: &mut App) {
+    if !model.update(cx, |m, _| m.quick_requests.enqueue(request)) {
+        return;
+    }
+    let model = model.clone();
+    let launcher = model.read(cx).launcher_client.clone();
+    cx.spawn(async move |cx| {
+        loop {
+            let client = launcher.clone();
+            let result = cx
+                .background_executor()
+                .spawn(async move { request.apply(&client) })
+                .await;
+            let next = cx.update(|cx| {
+                let failed = result.is_err();
+                let next = model.update(cx, |m, _| {
+                    let next = m.quick_requests.advance();
+                    if let Ok(update) = result
+                        && let Some(event) = update.publish(&mut m.quick_status)
+                        && !request.superseded_by(next)
+                    {
+                        let _ = m.tx.send(event);
+                    }
+                    next
+                });
+                if let Some(handle) = model.read(cx).popover::<QuickSettingsPopover>() {
+                    let _ = handle.update(cx, |panel, window, cx| {
+                        if request == DeviceRequest::Read {
+                            panel.loading = false;
+                        }
+                        if failed
+                            && let DeviceRequest::Set(change) = request
+                            && !request.superseded_by(next)
+                        {
+                            panel.error = Some(change);
+                            let control = change.control();
+                            if panel
+                                .controls
+                                .get(&control)
+                                .is_some_and(|focus| focus.is_focused(window))
+                            {
+                                panel.reveal = Some(control);
+                            }
+                        }
+                        cx.notify();
+                    });
+                }
+                next
+            });
+            let Some(next) = next else { break };
+            request = next;
+        }
+    })
+    .detach();
+}
+
 impl QuickSettingsPopover {
     pub(super) fn change(&mut self, request: Change, cx: &mut Context<Self>) {
-        if let Some(active) = self.busy {
-            if matches!(request, Change::Level(..)) && request.control() == active.control() {
-                self.queued = (request != active).then_some(request);
-                cx.notify();
-            }
+        if self.loading || self.disabled(request.control(), cx) {
             return;
         }
-        self.busy = Some(request);
         self.error = None;
+        dispatch(&self.model, DeviceRequest::Set(request), cx);
         cx.notify();
-        let launcher = self.model.read(cx).launcher_client.clone();
-        let task = cx.background_executor().spawn(async move { request.apply(&launcher) });
-        let panel = cx.entity();
-        cx.spawn(async move |_, cx| {
-            let result = task.await;
-            panel.update(cx, |this, cx| {
-                this.busy = None;
-                let next = this.queued.take();
-                match result {
-                    Ok(update) => {
-                        this.model.update(cx, |model, _| {
-                            if let Some(event) = update.publish(&mut model.quick_status)
-                                && next.is_none()
-                            {
-                                let _ = model.tx.send(event);
-                            }
-                        });
-                        if let Some(next) = next {
-                            this.change(next, cx);
-                        }
-                    }
-                    Err(_) => {
-                        this.error = Some(request);
-                        this.reveal = Some(request.control());
-                    }
-                }
-                cx.notify();
-            });
-        })
-        .detach();
     }
 
     pub(super) fn switch_page(&mut self, power: bool, window: &mut Window, cx: &mut Context<Self>) {
@@ -200,7 +235,7 @@ impl QuickSettingsPopover {
             .iter()
             .position(|id| self.controls.get(id).is_some_and(|h| h.is_focused(window)));
         if let Some(Control::Level(level)) = focused.map(|index| order[index]) {
-            let current = self.percent(level, status);
+            let current = self.percent(level, status, cx);
             let value = match key.key.as_str() {
                 "left" | "down" => Some(current.saturating_sub(5).max(level.minimum())),
                 "right" | "up" => Some((current + 5).min(100)),
@@ -228,7 +263,7 @@ impl QuickSettingsPopover {
         let step = if backwards { count - 1 } else { 1 };
         let Some(target) = (0..count)
             .map(|i| order[(next + i * step) % count])
-            .find(|item| !self.disabled(*item))
+            .find(|item| !self.disabled(*item, cx))
         else {
             return;
         };

@@ -10,22 +10,14 @@ mod view;
 
 use crowbar_ui::FocusPool;
 use gpui::{layer_shell::Anchor, layer_shell::*, prelude::*, *};
-use input::Change;
 use std::time::Instant;
 
 use crate::{
     compositor::MediaKey,
-    events::Event,
     model::{ActivePopover, Model, Popover, clear_active_popover_if, close_active_popover},
-    quick_status::{OSD_DURATION, OsdKind, OsdState, QuickStatus},
+    quick_status::{Change, DeviceRequest, Level, OSD_DURATION, OsdKind, OsdState, QuickStatus},
     ui::{DOCK_HEIGHT, layer, with_margin},
 };
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-enum Level {
-    Volume,
-    Brightness,
-}
 
 impl Level {
     fn minimum(self) -> u32 {
@@ -72,8 +64,7 @@ pub(crate) struct QuickSettingsPopover {
     controls: FocusPool<Control>,
     power: bool,
     drag: Option<Drag>,
-    busy: Option<Change>,
-    queued: Option<Change>,
+    loading: bool,
     error: Option<Change>,
     scroll: ScrollHandle,
     reveal: Option<Control>,
@@ -95,6 +86,9 @@ impl QuickSettingsPopover {
         if self.power {
             return vec![Control::Back, Control::Suspend, Control::Reboot, Control::Off];
         }
+        if self.loading {
+            return vec![Control::Settings, Control::Lock, Control::Power];
+        }
         let mut order = Vec::new();
         if status.audio.available {
             order.extend([Control::Level(Level::Volume), Control::Mute]);
@@ -115,19 +109,24 @@ impl QuickSettingsPopover {
         order
     }
 
-    fn disabled(&self, id: Control) -> bool {
+    fn pending(&self, cx: &App) -> Option<Change> {
+        self.model.read(cx).quick_requests.pending()
+    }
+
+    fn disabled(&self, id: Control, cx: &App) -> bool {
+        let busy = self.pending(cx);
         match id {
-            Control::Level(_) => self.busy.is_some_and(|request| request.control() != id),
-            Control::Mute | Control::Microphone | Control::Wifi | Control::Bluetooth => self.busy.is_some(),
+            Control::Level(_) => busy.is_some_and(|request| request.control() != id),
+            Control::Mute | Control::Microphone | Control::Wifi | Control::Bluetooth => busy.is_some(),
             _ => false,
         }
     }
 
-    fn percent(&self, level: Level, status: &QuickStatus) -> u32 {
+    fn percent(&self, level: Level, status: &QuickStatus, cx: &App) -> u32 {
         if let Some(drag) = self.drag.filter(|drag| drag.level == level) {
             return drag.value;
         }
-        if let Some(Change::Level(kind, value)) = self.queued.or(self.busy)
+        if let Some(Change::Level(kind, value)) = self.pending(cx)
             && kind == level
         {
             return value;
@@ -146,14 +145,6 @@ pub(crate) fn toggle(model: Entity<Model>, cx: &mut App) {
     }
     close_active_popover(&model, cx);
     log::info!("SHELL quick-settings open=true");
-    let (tx, launcher) = {
-        let m = model.read(cx);
-        (m.tx.clone(), m.launcher_client.clone())
-    };
-    std::thread::spawn(move || {
-        let status = launcher.quick_status();
-        let _ = tx.send(Event::QuickStatus(status));
-    });
     let model2 = model.clone();
     let result = cx.open_window(
         layer(
@@ -174,8 +165,7 @@ pub(crate) fn toggle(model: Entity<Model>, cx: &mut App) {
                 power: false,
                 controls: FocusPool::new(),
                 drag: None,
-                busy: None,
-                queued: None,
+                loading: true,
                 error: None,
                 scroll: ScrollHandle::new(),
                 reveal: None,
@@ -187,6 +177,7 @@ pub(crate) fn toggle(model: Entity<Model>, cx: &mut App) {
             model.update(cx, |m, _| {
                 m.active_popover = Some(ActivePopover::new(w));
             });
+            input::dispatch(&model, DeviceRequest::Read, cx);
             cx.refresh_windows();
         }
         Err(e) => log::error!("Opening quick settings: {e}"),
@@ -321,70 +312,13 @@ pub(crate) fn show_osd(model: &Entity<Model>, kind: OsdKind, percent: u32, muted
 }
 
 pub(crate) fn handle_media_key(model: &Entity<Model>, key: MediaKey, cx: &mut App) {
-    let (tx, launcher) = {
-        let m = model.read(cx);
-        (m.tx.clone(), m.launcher_client.clone())
+    let request = match key {
+        MediaKey::VolumeUp => DeviceRequest::Step(Level::Volume, 5),
+        MediaKey::VolumeDown => DeviceRequest::Step(Level::Volume, -5),
+        MediaKey::VolumeMute => DeviceRequest::Set(Change::Mute),
+        MediaKey::MicMute => DeviceRequest::Set(Change::Microphone),
+        MediaKey::BrightnessUp => DeviceRequest::Step(Level::Brightness, 10),
+        MediaKey::BrightnessDown => DeviceRequest::Step(Level::Brightness, -10),
     };
-    std::thread::spawn(move || match key {
-        MediaKey::VolumeUp => {
-            if let Ok(audio) = launcher.step_volume(5) {
-                let _ = tx.send(Event::Osd {
-                    kind: OsdKind::Volume,
-                    percent: audio.volume,
-                    muted: audio.muted,
-                });
-                let _ = tx.send(Event::QuickStatus(launcher.quick_status()));
-            }
-        }
-        MediaKey::VolumeDown => {
-            if let Ok(audio) = launcher.step_volume(-5) {
-                let _ = tx.send(Event::Osd {
-                    kind: OsdKind::Volume,
-                    percent: audio.volume,
-                    muted: audio.muted,
-                });
-                let _ = tx.send(Event::QuickStatus(launcher.quick_status()));
-            }
-        }
-        MediaKey::VolumeMute => {
-            if let Ok(audio) = launcher.toggle_mute() {
-                let _ = tx.send(Event::Osd {
-                    kind: OsdKind::Volume,
-                    percent: audio.volume,
-                    muted: audio.muted,
-                });
-                let _ = tx.send(Event::QuickStatus(launcher.quick_status()));
-            }
-        }
-        MediaKey::MicMute => {
-            if let Ok(audio) = launcher.toggle_mic_mute() {
-                let _ = tx.send(Event::Osd {
-                    kind: OsdKind::Microphone,
-                    percent: audio.volume,
-                    muted: audio.mic_muted,
-                });
-                let _ = tx.send(Event::QuickStatus(launcher.quick_status()));
-            }
-        }
-        MediaKey::BrightnessUp => {
-            if let Ok(b) = launcher.step_brightness(10) {
-                let _ = tx.send(Event::Osd {
-                    kind: OsdKind::Brightness,
-                    percent: b.percent,
-                    muted: false,
-                });
-                let _ = tx.send(Event::QuickStatus(launcher.quick_status()));
-            }
-        }
-        MediaKey::BrightnessDown => {
-            if let Ok(b) = launcher.step_brightness(-10) {
-                let _ = tx.send(Event::Osd {
-                    kind: OsdKind::Brightness,
-                    percent: b.percent,
-                    muted: false,
-                });
-                let _ = tx.send(Event::QuickStatus(launcher.quick_status()));
-            }
-        }
-    });
+    input::dispatch(model, request, cx);
 }

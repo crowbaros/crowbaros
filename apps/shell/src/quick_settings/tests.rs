@@ -36,12 +36,12 @@ fn devices() -> QuickStatus {
 
 fn open(status: QuickStatus, cx: &mut TestAppContext) -> (Entity<Model>, VisualTestContext) {
     let model = test_model(LauncherClient::default(), cx);
-    model.update(cx, |model, _| model.quick_status = status);
     cx.update(|cx| {
         crate::ui::bind_keys(cx);
         toggle(model.clone(), cx);
     });
     cx.run_until_parked();
+    model.update(cx, |model, _| model.quick_status = status);
     let handle = model.read_with(cx, |m, _| m.popover::<QuickSettingsPopover>().unwrap());
     let win = VisualTestContext::from_window(*handle, cx);
     win.simulate_resize(size(px(800.), px(640.)));
@@ -117,7 +117,7 @@ fn with_devices(cx: &mut TestAppContext, run: impl FnOnce(&mut VisualTestContext
     let socket = home.path().join("devices.sock");
     let server = UnixListener::bind(&socket).unwrap();
     model.update(cx, |m, _| {
-        m.launcher_client = LauncherClient::with_socket(socket.clone())
+        m.launcher_client = LauncherClient::with_socket(socket.clone());
     });
     let task = std::thread::spawn(move || {
         let mut requests = Vec::new();
@@ -326,7 +326,12 @@ fn a_pending_level_keeps_the_shortcut_still_and_skips_disabled_controls(cx: &mut
     win.update(|window, cx| {
         let panel = window.root::<QuickSettingsPopover>().unwrap().unwrap();
         panel.update(cx, |panel, cx| {
-            panel.busy = Some(super::Change::Level(super::Level::Volume, 70));
+            panel.model.update(cx, |m, _| {
+                m.quick_requests.enqueue(super::DeviceRequest::Set(super::Change::Level(
+                    super::Level::Volume,
+                    70,
+                )))
+            });
             cx.notify();
         });
     });

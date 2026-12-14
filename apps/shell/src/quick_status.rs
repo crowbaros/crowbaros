@@ -7,6 +7,64 @@ use std::time::{Duration, Instant};
 
 pub(crate) const OSD_DURATION: Duration = Duration::from_millis(1600);
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub(crate) enum Level {
+    Volume,
+    Brightness,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Change {
+    Level(Level, u32),
+    Mute,
+    Microphone,
+    Wifi(bool),
+    Bluetooth(bool),
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum DeviceRequest {
+    Read,
+    Set(Change),
+    Step(Level, i32),
+}
+
+#[derive(Default)]
+pub(crate) struct DeviceRequests(std::collections::VecDeque<DeviceRequest>);
+
+impl DeviceRequests {
+    pub(crate) fn enqueue(&mut self, request: DeviceRequest) -> bool {
+        let idle = self.0.is_empty();
+        if self.0.len() > 1 {
+            match (self.0.back_mut(), request) {
+                (
+                    Some(DeviceRequest::Set(Change::Level(level, percent))),
+                    DeviceRequest::Set(Change::Level(target, value)),
+                ) if *level == target => {
+                    *percent = value;
+                    return false;
+                }
+                (Some(DeviceRequest::Read), DeviceRequest::Read) => return false,
+                _ => {}
+            }
+        }
+        self.0.push_back(request);
+        idle
+    }
+
+    pub(crate) fn advance(&mut self) -> Option<DeviceRequest> {
+        self.0.pop_front();
+        self.0.front().copied()
+    }
+
+    pub(crate) fn pending(&self) -> Option<Change> {
+        match self.0.back()? {
+            DeviceRequest::Set(change) => Some(*change),
+            _ => None,
+        }
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct AudioQuickState {
     pub(crate) available: bool,

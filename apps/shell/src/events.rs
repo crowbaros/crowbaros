@@ -26,8 +26,6 @@ pub(crate) enum Event {
     PutAgentAway,
     /// A hardware volume, mute, or brightness key was pressed.
     MediaKey(crate::compositor::MediaKey),
-    /// Updated Quick Settings hardware status from the launcher service.
-    QuickStatus(crate::quick_status::QuickStatus),
     /// A transient OSD update triggered by a hardware key or Quick Settings.
     Osd {
         kind: crate::quick_status::OsdKind,
