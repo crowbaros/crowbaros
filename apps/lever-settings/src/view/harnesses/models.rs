@@ -125,13 +125,43 @@ pub(super) fn render_models_section(
     }
 
     if total == 0 {
+        let setup = view.focus_for("models-open-setup", cx);
         return section.child(
             div()
-                .px(px(16.))
-                .py(px(8.0))
+                .mx(px(16.))
+                .mt(px(8.))
+                .p(px(16.))
+                .rounded(px(8.))
+                .bg(rgb(palette.canvas))
+                .flex()
+                .flex_col()
+                .items_start()
+                .gap(px(12.))
                 .text_size(px(TEXT_SUPPORTING))
                 .text_color(rgb(palette.muted))
-                .child(state.empty_models_hint(inst)),
+                .child(state.empty_models_hint(inst))
+                .when(
+                    !adding
+                        && connected
+                        && (!inst.installed
+                            || (inst.config.kind.supports_free_hosted_models()
+                                && !inst.config.free_hosted_models
+                                && inst.state != crowbar_protocol::lever::InstanceState::Locked)),
+                    |d| {
+                        d.child(ghost_action(
+                            "models-open-setup",
+                            "Open Setup",
+                            false,
+                            true,
+                            WidgetCtx::new(&setup, setup.is_focused(window), palette),
+                            view.action_cb(cx, |this, window, cx| {
+                                this.detail = super::Detail::Setup;
+                                this.focus_detail(window, cx);
+                                cx.notify();
+                            }),
+                        ))
+                    },
+                ),
         );
     }
 

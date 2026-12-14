@@ -29,7 +29,10 @@ pub(super) fn render_left_rail(
         let id_toggle = id.clone();
         let next_enabled = !inst.config.enabled;
         let label = state.instance_label(&id);
-        let short = if state.install.running().is_some_and(|run| run.expected.id == id) {
+        let notice = state.model_notice(inst);
+        let short = if let Some(note) = notice {
+            note
+        } else if state.install.running().is_some_and(|run| run.expected.id == id) {
             label.as_str()
         } else {
             match inst.state {
@@ -42,6 +45,7 @@ pub(super) fn render_left_rail(
             .version
             .as_ref()
             .map_or_else(String::new, |v| format!(", version {v}"));
+        let label = notice.map_or_else(|| label.clone(), |note| format!("{label}, {note}"));
         let row_id = format!("harness-row-{id}");
         let row_focus = view.focus_for(&row_id, cx);
         let row_focused = row_focus.is_focused(window);
@@ -120,7 +124,7 @@ pub(super) fn render_left_rail(
                             .flex()
                             .items_center()
                             .gap(px(6.))
-                            .child(status_line(inst, short.to_string(), palette))
+                            .child(status_line(state, inst, short.to_string(), palette))
                             .child(toggle),
                     ),
             );

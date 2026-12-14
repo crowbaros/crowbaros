@@ -71,7 +71,7 @@ pub(super) fn render_instance_detail(
                         .text_color(rgb(palette.text))
                         .child(inst.config.name.clone()),
                 )
-                .child(status_line(inst, state.instance_label(&id), palette).when_some(
+                .child(status_line(state, inst, state.instance_label(&id), palette).when_some(
                     inst.version.as_ref(),
                     |d, v| {
                         d.child(
@@ -82,7 +82,7 @@ pub(super) fn render_instance_detail(
                                 .font_family(FONT_MONO)
                                 .text_size(px(TEXT_TECHNICAL))
                                 .text_color(rgb(palette.muted))
-                                .child(format!("v{v}")),
+                                .child(format!("· v{v}")),
                         )
                     },
                 )),

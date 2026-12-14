@@ -275,8 +275,21 @@ pub(crate) fn state_tone(state: InstanceState, palette: UiPalette) -> u32 {
 }
 
 /// An instance's state, with a dot where it has one, read as `label`.
-pub(crate) fn status_line(status: &HarnessInstanceStatus, label: String, palette: UiPalette) -> Div {
-    let tone = state_tone(status.state, palette);
+pub(crate) fn status_line(
+    state: &LeverSettingsState,
+    status: &HarnessInstanceStatus,
+    label: String,
+    palette: UiPalette,
+) -> Div {
+    let tone = if state.model_notice(status).is_some() {
+        if state.offers.contains_key(&status.config.id) {
+            palette.warning
+        } else {
+            palette.muted
+        }
+    } else {
+        state_tone(status.state, palette)
+    };
     div()
         .flex_1()
         .min_w_0()

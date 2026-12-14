@@ -689,6 +689,47 @@ fn cancelling_an_entry_cannot_carry_its_text_to_another_harness(cx: &mut TestApp
 }
 
 #[gpui::test]
+fn sign_in_and_the_list_of_available_models_are_independent(cx: &mut TestAppContext) {
+    let (view, window) = open("sensitive-set", cx);
+    let work = |window: &mut VisualTestContext| {
+        assert_window_tree(window)
+            .controls
+            .into_iter()
+            .find(|c| c.role == Role::ListItem && c.name.starts_with("Work,"))
+            .unwrap()
+            .name
+    };
+    let label = work(window);
+    assert!(label.contains("Signed in") && label.contains("Check Models"), "{label}");
+    click(window, Role::Tab, "Models");
+    click(window, Role::Button, "Open Setup");
+    assert_eq!(focus_name(window), "Setup");
+    assert_eq!(
+        assert_window_tree(window).find(Role::Tab, "Setup").unwrap().selected,
+        Some(true)
+    );
+    let mut offer = view.read_with(window, |v, _| v.state.offers["opencode"].clone());
+    offer.instance = Some("opencode-work".into());
+    let models = std::mem::take(&mut offer.models);
+    for (rows, empty) in [(vec![], true), (models, false)] {
+        offer.models = rows;
+        window.update(|_, cx| {
+            view.update(cx, |v, cx| {
+                v.state.apply_offer(offer.clone());
+                cx.notify();
+            })
+        });
+        window.run_until_parked();
+        let label = work(window);
+        assert!(
+            label.contains("Signed in") && !label.contains("Check Models"),
+            "{label}"
+        );
+        assert_eq!(label.contains("No Models listed"), empty, "{label}");
+    }
+}
+
+#[gpui::test]
 fn model_entry_groups_its_actions_and_returns_to_the_add_button(cx: &mut TestAppContext) {
     let (_, window) = open("harnesses", cx);
     click(window, Role::Tab, "Models");
