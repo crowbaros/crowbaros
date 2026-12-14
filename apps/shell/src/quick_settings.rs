@@ -74,7 +74,8 @@ pub(crate) struct QuickSettingsPopover {
     devices: DeviceRead,
     error: Option<Change>,
     scroll: ScrollHandle,
-    reveal: Option<Control>,
+    reveal: bool,
+    viewport: Size<Pixels>,
 }
 
 impl Popover for QuickSettingsPopover {
@@ -169,7 +170,8 @@ pub(crate) fn toggle(model: Entity<Model>, cx: &mut App) {
                 devices: DeviceRead::Checking,
                 error: None,
                 scroll: ScrollHandle::new(),
-                reveal: None,
+                reveal: false,
+                viewport: Size::default(),
             })
         },
     );

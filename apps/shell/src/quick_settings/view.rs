@@ -408,8 +408,16 @@ impl QuickSettingsPopover {
 
     fn rows(&mut self, status: &QuickStatus, header: Div, p: Palette, w: &Window, cx: &mut Context<Self>) -> Vec<Div> {
         let mut rows = vec![header];
-        let target = self.reveal.take().map(Control::row);
-        for id in self.order(status) {
+        let order = self.order(status);
+        let target = if std::mem::take(&mut self.reveal) {
+            order
+                .iter()
+                .find(|id| self.controls.get(id).is_some_and(|focus| focus.is_focused(w)))
+                .map(|id| id.row())
+        } else {
+            None
+        };
+        for id in order {
             let row = match id {
                 Control::Lock | Control::Mute => continue,
                 Control::Power | Control::Back => {
@@ -521,6 +529,11 @@ impl Render for QuickSettingsPopover {
             );
         }
         let viewport = window.viewport_size();
+        if self.viewport != viewport {
+            self.viewport = viewport;
+            self.drag = None;
+            self.reveal = true;
+        }
         let rows = self.rows(&status, header, p, window, cx);
         let panel = div()
             .id("quick-settings-panel")

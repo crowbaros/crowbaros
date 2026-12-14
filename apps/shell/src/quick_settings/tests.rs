@@ -526,3 +526,13 @@ fn device_discovery_keeps_the_focused_shortcut_visible(cx: &mut TestAppContext) 
     });
     assert_eq!(requests, [json!({"op":"quick_status"})]);
 }
+
+#[gpui::test]
+fn a_shorter_display_keeps_the_active_control_in_view(cx: &mut TestAppContext) {
+    let (_, mut win) = open(devices(), cx);
+    win.simulate_keystrokes("shift-tab shift-tab shift-tab");
+    focused(&mut win, Role::Button, "Studio Settings");
+    win.simulate_resize(size(px(400.), px(208.)));
+    focused(&mut win, Role::Button, "Studio Settings");
+    assert!(center(&mut win, Role::Button, "Studio Settings").y < px(192.));
+}

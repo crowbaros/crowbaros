@@ -128,7 +128,7 @@ pub(super) fn dispatch(model: &Entity<Model>, mut request: DeviceRequest, cx: &m
                     next
                 });
                 if let Some(handle) = model.read(cx).popover::<QuickSettingsPopover>() {
-                    let _ = handle.update(cx, |panel, window, cx| {
+                    let _ = handle.update(cx, |panel, _, cx| {
                         if request == DeviceRequest::Read && !model.read(cx).quick_requests.reading() {
                             panel.devices = if failed {
                                 DeviceRead::Failed
@@ -144,10 +144,7 @@ pub(super) fn dispatch(model: &Entity<Model>, mut request: DeviceRequest, cx: &m
                         {
                             panel.error = Some(change);
                         }
-                        panel.reveal = panel
-                            .order(&model.read(cx).quick_status)
-                            .into_iter()
-                            .find(|id| panel.controls.get(id).is_some_and(|focus| focus.is_focused(window)));
+                        panel.reveal = true;
                         cx.notify();
                     });
                 }
@@ -174,7 +171,7 @@ impl QuickSettingsPopover {
         self.drag = None;
         self.power = power;
         let first = if power { Control::Back } else { Control::Power };
-        self.reveal = Some(first);
+        self.reveal = true;
         window.focus(&self.controls.handle(first, cx), cx);
         cx.notify();
     }
@@ -269,7 +266,7 @@ impl QuickSettingsPopover {
         else {
             return;
         };
-        self.reveal = Some(target);
+        self.reveal = true;
         window.focus(&self.controls.handle(target, cx), cx);
         cx.stop_propagation();
         cx.notify();
