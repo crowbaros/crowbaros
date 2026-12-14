@@ -1,4 +1,7 @@
 // SPDX-License-Identifier: MIT
+mod header;
+mod layout;
+
 use super::{DockMenuItem, Target, dock_menu_items, dock_menu_window_subtitle, dock_menu_windows, render_shelf_glyph};
 use crate::{
     dock::{self, ShelfIcon},
@@ -16,6 +19,7 @@ use gpui::{
     prelude::*,
     *,
 };
+use layout::Layout;
 
 #[derive(Clone, Debug, Eq, PartialEq, Hash)]
 enum Command {
@@ -202,14 +206,6 @@ impl Menu {
         }
     }
 
-    fn visible_rows(&self, split: usize, height: Pixels) -> usize {
-        let stride = self.row_height(split) + GAP;
-        let actions = self.rows.len() - split;
-        let fixed = DOCK_HEIGHT + 68. + actions as f32 * (ROW_HEIGHT + GAP);
-        let room = (f32::from(height) - fixed).clamp(stride, 360.);
-        ((room / stride).floor() as usize).min(split)
-    }
-
     fn describe_range(&mut self, first: usize, visible: usize, total: usize) {
         let minimized = self.rows[..total]
             .iter()
@@ -297,17 +293,19 @@ impl DockMenu {
             self.wheel_delta = 0.;
         }
         self.wheel_delta += delta;
-        let next = self
-            .first
-            .saturating_add_signed(self.wheel_delta.trunc() as isize)
-            .min(max_first);
+        let steps = self.wheel_delta.trunc() as isize;
         self.wheel_delta = self.wheel_delta.fract();
+        self.move_list(steps, max_first, w, cx);
+        cx.stop_propagation();
+    }
+
+    fn move_list(&mut self, steps: isize, last: usize, w: &mut Window, cx: &mut Context<Self>) {
+        let next = self.first.saturating_add_signed(steps).min(last);
         if next != self.first {
             self.first = next;
             w.focus(&self.focus, cx);
             cx.notify();
         }
-        cx.stop_propagation();
     }
 
     fn key(&mut self, event: &KeyDownEvent, w: &mut Window, cx: &mut Context<Self>) {
@@ -324,7 +322,7 @@ impl DockMenu {
         let next = match (current, key.key.as_str(), mods.shift) {
             (None, "down" | "tab", false) => menu.rows.get(self.first).map(|row| &row.primary),
             (None, "up", false) | (None, "tab", true) => {
-                let rows = menu.visible_rows(menu.actions_start(), w.viewport_size().height);
+                let rows = Layout::fit(&menu, w.viewport_size()).visible;
                 menu.rows
                     .iter()
                     .skip(self.first)
@@ -413,7 +411,19 @@ impl DockMenu {
             .detail
             .as_ref()
             .map_or_else(|| label.clone(), |detail| format!("{label} · {detail}"));
+        let compact = height < ROW_HEIGHT;
         let aside = match &row.glyph {
+            Some(Glyph::Window {
+                workspace: Some(ws), ..
+            }) if compact => Some(format!("W{ws}")),
+            Some(Glyph::Window { .. }) if compact => None,
+            Some(Glyph::Icon(_)) if compact => row.detail.as_deref().and_then(|detail| {
+                if detail.ends_with("Minimized") {
+                    Some("Minimized".into())
+                } else {
+                    detail.strip_prefix("Workspace ").map(|n| format!("W{n}"))
+                }
+            }),
             Some(Glyph::Window {
                 workspace: Some(ws), ..
             }) => Some(format!("Workspace {ws}")),
@@ -446,8 +456,8 @@ impl DockMenu {
             .control(row.primary, name, p, w, cx)
             .flex_1()
             .h(px(height))
-            .px(px(9.))
-            .gap(px(8.))
+            .px(px(if compact { 6. } else { 9. }))
+            .gap(px(if compact { 5. } else { 8. }))
             .when_some(glyph, |d, glyph| {
                 d.child(
                     div()
@@ -514,7 +524,7 @@ impl DockMenu {
                             d.opacity(0.).group_hover("dock-window-row", |s| s.opacity(1.))
                         })
                         .flex_none()
-                        .size(px(28.))
+                        .size(px(height.min(28.)))
                         .justify_center()
                         .child(glyph),
                 )
@@ -532,54 +542,50 @@ impl Render for DockMenu {
         };
         let viewport = w.viewport_size();
         let width = menu.width.min((f32::from(viewport.width) - 16.).max(1.));
-        let split = menu.actions_start();
-        let row_height = menu.row_height(split);
-        let stride = row_height + GAP;
-        let visible = menu.visible_rows(split, viewport.height);
+        let layout = Layout::fit(&menu, viewport);
+        let stride = layout.row + GAP;
         let left = (f32::from(viewport.width) / 2. + menu.offset - width / 2.)
             .clamp(8., (f32::from(viewport.width) - width - 8.).max(8.));
         let focused = self.focused(&menu, w).and_then(|command| menu.row_index(command));
-        if let Some(row) = focused {
-            if row < split {
-                self.first = self.first.min(row).max((row + 1).saturating_sub(visible));
-            }
-        } else if !self.focus.is_focused(w) {
+        if focused.is_none() && !self.focus.is_focused(w) {
             w.focus(&self.focus, cx);
         }
-        self.first = self.first.min(split - visible);
-        let limited = visible < split;
-        if !matches!(self.target, Target::Window(_)) {
-            menu.describe_range(self.first, visible, split);
-        }
-        if limited && self.target == Target::Overflow {
-            menu.title = Some("Minimized".into());
+        self.first = layout.reveal(self.first, focused);
+        let limited = layout.last() > 0;
+        if !layout.compact && !matches!(self.target, Target::Window(_)) {
+            menu.describe_range(self.first, layout.visible, layout.split);
+            if limited && self.target == Target::Overflow {
+                menu.title = Some("Minimized".into());
+            }
         }
         self.controls.retain(|command| menu.row_index(command).is_some());
-        let actions = menu.rows.split_off(split);
-        let mut list = div()
-            .id("dock-menu-rows")
-            .flex()
-            .flex_col()
-            .gap(px(GAP))
-            .when(limited, |d| {
-                d.on_scroll(cx.listener(move |this, event, w, cx| {
-                    this.scroll(event, stride, split - visible, w, cx);
-                }))
-            });
-        for row in menu.rows.into_iter().skip(self.first).take(visible) {
-            list = list.child(self.row(row, row_height, p, w, cx));
+        let heading = self.heading(&menu, layout, p, cx);
+        let actions = menu.rows.split_off(layout.split);
+        let mut list =
+            div()
+                .id("dock-menu-rows")
+                .flex()
+                .flex_col()
+                .gap(px(GAP))
+                .when(limited && !layout.compact, |d| {
+                    d.on_scroll(cx.listener(move |this, event, w, cx| {
+                        this.scroll(event, stride, layout.last(), w, cx);
+                    }))
+                });
+        for row in menu.rows.into_iter().skip(self.first).take(layout.visible) {
+            list = list.child(self.row(row, layout.row, p, w, cx));
         }
         let mut panel = div()
             .id("dock-menu")
             .debug_selector(|| "Dock menu panel".into())
             .absolute()
             .left(px(left))
-            .bottom(px(DOCK_HEIGHT + 6.))
+            .bottom(px(DOCK_HEIGHT + layout.edge))
             .w(px(width))
-            .p(px(6.))
+            .p(px(layout.padding))
             .flex()
             .flex_col()
-            .gap(px(4.))
+            .gap(px(if layout.compact { GAP } else { 4. }))
             .rounded(px(12.))
             .bg(rgb(p.canvas))
             .border_1()
@@ -588,37 +594,12 @@ impl Render for DockMenu {
             .text_size(px(13.))
             .line_height(px(17.))
             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-            .when_some(menu.title, |d, title| {
-                let title = title.replace(['\r', '\n'], " ");
-                let heading = menu
-                    .context
-                    .as_ref()
-                    .map_or_else(|| title.clone(), |detail| format!("{title} · {detail}"));
-                d.child(
-                    div()
-                        .id("dock-menu-title")
-                        .role(Role::Heading)
-                        .aria_label(heading)
-                        .px(px(9.))
-                        .py(px(4.))
-                        .flex()
-                        .gap(px(8.))
-                        .items_center()
-                        .text_size(px(12.))
-                        .text_color(rgb(p.muted))
-                        .child(
-                            div()
-                                .flex_1()
-                                .min_w_0()
-                                .font_weight(FontWeight::SEMIBOLD)
-                                .truncate()
-                                .child(title),
-                        )
-                        .when_some(menu.context, |d, detail| {
-                            d.child(div().flex_none().text_size(px(11.5)).child(detail))
-                        }),
-                )
+            .when(limited && layout.compact, |d| {
+                d.on_scroll(cx.listener(move |this, event, w, cx| {
+                    this.scroll(event, stride, layout.last(), w, cx);
+                }))
             })
+            .when_some(heading, |d, heading| d.child(heading))
             .child(list);
         if !actions.is_empty() {
             let mut group = div().flex_none().mt(px(4.)).flex().flex_col().gap(px(GAP));
