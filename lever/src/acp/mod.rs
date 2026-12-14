@@ -552,13 +552,13 @@ impl AcpHarness {
             };
         if !allowed {
             if checking
-                && let Some(failed) = self
+                && let Some((thread, turn)) = self
                     .session_modes
                     .review
-                    .as_ref()
-                    .and_then(|review| review.probe_failure())
+                    .as_deref()
+                    .and_then(AcpReview::awaiting_prompt)
             {
-                events.push(failed);
+                events.push(review::failed(thread, turn));
             }
             for pending in self.pending.values() {
                 match pending {
@@ -839,7 +839,10 @@ impl Harness for AcpHarness {
     }
 
     fn opening_session(&self) -> bool {
-        self.session_modes.review.is_some() && self.thread_to_session.is_empty()
+        self.session_modes
+            .review
+            .as_ref()
+            .is_some_and(|review| self.thread_to_session.is_empty() || review.awaiting_prompt().is_some())
     }
 
     fn allows_fresh_fallback(&self) -> bool {
@@ -1121,6 +1124,9 @@ impl Harness for AcpHarness {
         }
         self.transport_failures.remove(thread_id);
         let id = self.prompt_request(session_id, context, attachments, text);
+        if let Some(review) = &mut self.session_modes.review {
+            review.prompt_sent();
+        }
         self.pending.insert(
             id,
             PendingRpc::Prompt {
