@@ -86,6 +86,50 @@ fn the_accent_inspector_follows_the_draft_and_returns_focus_on_escape(cx: &mut T
 }
 
 #[gpui::test]
+fn a_newer_motion_notice_during_an_accent_save_preserves_the_gtk_warning(cx: &mut TestAppContext) {
+    use crate::pages::SettingsPage;
+    let root = tempfile::tempdir().unwrap();
+    let (paths, backends) = fake_backends(&root);
+    let css = paths.xdg_config_dir().join("gtk-4.0/colors.css");
+    if css.is_file() {
+        std::fs::remove_file(&css).unwrap();
+    }
+    std::fs::create_dir_all(&css).unwrap();
+    cx.update(crate::bind_settings_keys);
+    let (settings, cx) = cx.add_window_view(|w, cx| Settings::new(paths.clone(), backends, w, cx));
+    cx.simulate_resize(size(px(800.), px(640.)));
+    cx.run_until_parked();
+    keypress(cx, "ctrl-i");
+    click_control(cx, Role::RadioButton, "Accent: Orange");
+    cx.update(|_, cx| settings.update(cx, |this, cx| assert!(this.pages.appearance.save(cx))));
+    while cx.dispatcher.tick(true) {}
+    let saved = appearance::get(&paths).unwrap();
+    assert_eq!(saved.revision, 2);
+    assert_eq!(saved.theme_accent.unwrap().rgb(), 0xff8c42);
+    assert!(saved.reduced_motion);
+    assert!(cx.read(|cx| settings.read(cx).pages.appearance.state.busy));
+    let newer = appearance::set(
+        &paths,
+        &appearance::AppearanceSetArgs {
+            reduced_motion: Some(false),
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    super::tests::notify(cx, &settings, &paths);
+    assert!(!cx.read(|cx| settings.read(cx).pages.appearance.state.draft.reduced_motion));
+    source(cx, &newer.accent.explanation());
+    let warning = cx
+        .read(|cx| settings.read(cx).pages.appearance.error())
+        .expect("GTK warning");
+    assert!(warning.contains("GTK 4") && warning.contains("crowbar appearance sync"));
+    assert!(assert_window_tree(cx).find(Role::Status, &warning).is_some());
+    click_control(cx, Role::Button, "Reload saved");
+    assert!(cx.read(|cx| settings.read(cx).pages.appearance.state.error.is_none()));
+    assert_eq!(appearance::get(&paths).unwrap(), newer);
+}
+
+#[gpui::test]
 fn an_inherited_accent_clears_one_design_and_preserves_the_other(cx: &mut TestAppContext) {
     let root = tempfile::tempdir().unwrap();
     let (paths, backends) = fake_backends(&root);

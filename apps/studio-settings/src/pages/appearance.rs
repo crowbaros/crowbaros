@@ -472,7 +472,9 @@ impl AppearanceState {
         self.busy = false;
         match result {
             Ok(saved) => {
-                let refresh = self.load_error || self.external.as_ref().is_some_and(|rev| rev != &saved.revision);
+                let refresh = self.load_error
+                    || (self.verify_store && saved.theme_sync_warning.is_some())
+                    || self.external.as_ref().is_some_and(|rev| rev != &saved.revision);
                 self.live_theme = saved.live_theme;
                 self.adopt(saved.revision);
                 self.selection = AppearanceEdits::default();

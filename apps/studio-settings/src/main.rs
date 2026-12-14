@@ -513,7 +513,16 @@ impl Render for Settings {
                                     .items_center()
                                     .gap_3()
                                     .flex_shrink_0()
-                                    .child(div().flex_1().min_w(px(0.)).text_size(px(12.)).child(error_msg))
+                                    .child(
+                                        div()
+                                            .id("settings-error")
+                                            .role(Role::Status)
+                                            .aria_label(error_msg.clone())
+                                            .flex_1()
+                                            .min_w(px(0.))
+                                            .text_size(px(12.))
+                                            .child(error_msg),
+                                    )
                                     .child(
                                         page_button(
                                             "error-reload",
