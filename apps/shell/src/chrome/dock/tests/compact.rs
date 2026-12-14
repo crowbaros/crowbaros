@@ -228,3 +228,66 @@ fn a_running_apps_long_list_keeps_both_windows_and_commands_reachable(cx: &mut T
         assert_focused(&mut win, "Minimize Terminal · Current window");
     }
 }
+
+#[gpui::test]
+fn a_wide_short_shelf_menu_gives_the_pointer_a_way_to_reach_close(cx: &mut TestAppContext) {
+    let (_, mut win) = shelf_menu(cx);
+    for h in [160., 170., 180., 190., 200.] {
+        resize(&mut win, 400., h);
+        let report = visible(&mut win);
+        assert!(report.find(Role::Button, "Restore").is_some());
+        assert!(
+            report.find(Role::Button, "Close").is_some()
+                || report.find(Role::Button, "Next item").is_some_and(|c| !c.disabled),
+            "{h}: {report:?}"
+        );
+    }
+}
+
+#[gpui::test]
+fn scrolling_during_a_press_does_not_run_a_command_from_the_previous_row(cx: &mut TestAppContext) {
+    use gpui::{MouseButton, MouseDownEvent, MouseUpEvent, PlatformInput};
+    let (model, mut win) = open_app_menu(true, cx);
+    resize(&mut win, 213., 133.);
+    win.simulate_keystrokes("right");
+    let position = visible(&mut win)
+        .find(Role::Button, "Minimize")
+        .unwrap()
+        .center_logical(win.update(|w, _| w.scale_factor()))
+        .unwrap();
+    win.simulate_mouse_move(position, None, Default::default());
+    win.update(|w, cx| {
+        w.dispatch_event(
+            PlatformInput::MouseDown(MouseDownEvent {
+                position,
+                button: MouseButton::Left,
+                modifiers: Default::default(),
+                click_count: 1,
+                first_mouse: false,
+            }),
+            cx,
+        );
+        w.dispatch_event(
+            PlatformInput::Scroll(ScrollEvent {
+                position,
+                delta: ScrollDelta::Lines(point(0., -1.)),
+                ..Default::default()
+            }),
+            cx,
+        );
+        w.dispatch_event(
+            PlatformInput::MouseUp(MouseUpEvent {
+                position,
+                button: MouseButton::Left,
+                modifiers: Default::default(),
+                click_count: 1,
+            }),
+            cx,
+        );
+    });
+    win.run_until_parked();
+    model.read_with(cx, |m, _| {
+        assert!(m.active_popover.is_some() && !m.snapshot.clients[0].minimized);
+    });
+    assert!(visible(&mut win).find(Role::Button, "New Window").is_some());
+}
