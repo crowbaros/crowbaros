@@ -470,3 +470,105 @@ fn a_folded_bar_announces_attention_and_the_workspace_in_view(cx: &mut TestAppCo
     menu.simulate_mouse_down(point, gpui::MouseButton::Right, Default::default());
     assert!(model.read_with(cx, |m, _| m.popover::<crate::agent_workspaces::WindowMenu>().is_some()));
 }
+
+#[gpui::test]
+fn an_open_menu_picks_up_displaced_shortcuts_and_releases_them_on_resize(cx: &mut TestAppContext) {
+    let (model, mut bar) = bar(cx);
+    model.update(cx, |m, cx| {
+        m.timer.toggle(cx.background_executor().now());
+        m.snapshot.clients.extend((5..9).map(|id| Client {
+            workspace: Workspace { id },
+            ..Default::default()
+        }));
+    });
+    let mut menu = open_menu(&model, &mut bar, cx, 320.);
+    assert!(assert_window_tree(&mut menu).find(Role::MenuItem, "Lock").is_none());
+    menu.simulate_keystrokes("home");
+    for width in [213., 320., 213.] {
+        let strip = resized(&mut bar, width);
+        menu.simulate_resize(size(px(width), px(133.)));
+        menu.run_until_parked();
+        let report = assert_window_tree(&mut menu);
+        for name in ["Quick Themes", "Lock"] {
+            assert_eq!(strip.find(Role::Button, name).is_some(), width == 320.);
+            assert_eq!(
+                report.find(Role::MenuItem, name).is_some_and(|item| !item.hidden),
+                width == 213.,
+                "{name} at {width}"
+            );
+        }
+        focused(&mut menu, "Workspace 1, occupied");
+    }
+    menu.simulate_keystrokes("end");
+    focused(&mut menu, "Lock");
+    resized(&mut bar, 320.);
+    menu.simulate_resize(size(px(320.), px(196.)));
+    menu.run_until_parked();
+    menu.simulate_keystrokes("enter");
+    assert!(model.read_with(cx, |m, _| m.popover::<super::menu::Menu>().is_some()));
+    menu.simulate_keystrokes("tab");
+    focused(&mut menu, "Workspace 1, occupied");
+}
+
+#[gpui::test]
+fn thread_actions_stay_on_screen_from_the_far_edge_of_the_grid(cx: &mut TestAppContext) {
+    let (model, mut bar) = bar(cx);
+    model.update(cx, |m, _| {
+        m.snapshot.clients.push(Client {
+            workspace: Workspace { id: 0 },
+            thread: Some("Notes".into()),
+            address: "0x55".into(),
+            title: "Outline".into(),
+            class: "Editor".into(),
+            ..Default::default()
+        });
+    });
+    let mut menu = open_menu(&model, &mut bar, cx, 213.);
+    let scale = menu.update(|w, _| w.scale_factor());
+    let mut point = assert_window_tree(&mut menu)
+        .controls
+        .iter()
+        .find(|c| c.name == "Agent · Notes")
+        .unwrap()
+        .center_logical(scale)
+        .unwrap();
+    point.x = px(190.);
+    menu.simulate_mouse_move(point, None, Default::default());
+    menu.simulate_mouse_down(point, gpui::MouseButton::Right, Default::default());
+    let handle = model.read_with(cx, |m, _| m.popover::<crate::agent_workspaces::WindowMenu>().unwrap());
+    let mut actions = VisualTestContext::from_window(*handle, cx);
+    for (width, height) in [(213., 133.), (640., 400.), (320., 196.), (213., 133.)] {
+        actions.simulate_resize(size(px(width), px(height)));
+        actions.run_until_parked();
+        actions.update(|w, cx| {
+            let canvas = gpui::rgb(model.read(cx).palette().canvas);
+            let quad = w
+                .painted_quads()
+                .into_iter()
+                .find(|q| q.background.as_solid() == Some(canvas.into()))
+                .unwrap();
+            let rect = quad.bounds;
+            let scale = w.scale_factor();
+            assert!(
+                rect.size.width.0 / scale >= 180. && rect.right().0 / scale <= width - 5.,
+                "{width}: {rect:?} at {scale}x"
+            );
+        });
+        let report = assert_window_tree(&mut actions);
+        for label in ["Minimize Editor — Outline", "Bring here Editor — Outline"] {
+            let button = report.find(Role::Button, label).unwrap();
+            let rect = button.bounds.unwrap();
+            let scale = f64::from(actions.update(|w, _| w.scale_factor()));
+            assert!(
+                !button.hidden && rect.width() / scale >= 57. && rect.height() / scale >= 20.,
+                "{button:?}"
+            );
+            assert!(
+                rect.x1 / scale <= f64::from(width) - 6. && rect.y1 / scale <= f64::from(height) - 6.,
+                "{button:?}"
+            );
+        }
+    }
+    actions.simulate_keystrokes("escape");
+    assert!(model.read_with(cx, |m, _| m.active_popover.is_none()));
+}
