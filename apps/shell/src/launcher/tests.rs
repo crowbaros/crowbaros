@@ -402,3 +402,105 @@ fn paging_and_resizing_keep_the_keyboard_choice_visible(cx: &mut gpui::TestAppCo
     win.simulate_keystrokes("pageup");
     assert!(handle.read_with(cx, |v, _| v.selected < 12 && v.selected > 6).unwrap());
 }
+
+fn control_center(win: &mut gpui::VisualTestContext, role: gpui::Role, label: &str) -> gpui::Point<gpui::Pixels> {
+    let scale = win.update(|w, _| w.scale_factor());
+    let at = crowbar_ui::assert_window_tree(win)
+        .find(role, label)
+        .unwrap()
+        .center_logical(scale)
+        .unwrap();
+    win.simulate_mouse_move(at, None, Default::default());
+    win.run_until_parked();
+    at
+}
+
+fn second_click(win: &mut gpui::VisualTestContext, position: gpui::Point<gpui::Pixels>) {
+    use gpui::{MouseButton, MouseDownEvent, MouseUpEvent};
+    win.simulate_event(MouseDownEvent {
+        position,
+        button: MouseButton::Left,
+        modifiers: Default::default(),
+        click_count: 2,
+        first_mouse: false,
+    });
+    win.simulate_event(MouseUpEvent {
+        position,
+        button: MouseButton::Left,
+        modifiers: Default::default(),
+        click_count: 2,
+    });
+    win.run_until_parked();
+}
+
+#[gpui::test]
+fn repeating_the_dock_menu_click_neither_pins_nor_opens_an_app(cx: &mut gpui::TestAppContext) {
+    let (model, handle, mut win) = opened(cx);
+    let more = control_center(&mut win, gpui::Role::Button, "Dock actions for App 00");
+    win.simulate_click(more, Default::default());
+    win.run_until_parked();
+    assert!(handle.read_with(cx, |v, _| v.menu.is_some()).unwrap());
+    second_click(&mut win, more);
+    assert!(!model.read_with(cx, |m, _| m.dock.is_pinned("0.desktop")));
+    assert!(!handle.read_with(cx, |v, _| v.busy).unwrap());
+}
+
+#[gpui::test]
+fn repeating_a_pin_click_does_not_launch_the_result_under_it(cx: &mut gpui::TestAppContext) {
+    let (model, handle, mut win) = opened(cx);
+    win.simulate_keystrokes("shift-f10");
+    let pin = control_center(&mut win, gpui::Role::MenuItem, "Keep App 00 in Dock");
+    win.simulate_click(pin, Default::default());
+    win.run_until_parked();
+    assert!(model.read_with(cx, |m, _| m.dock.is_pinned("0.desktop")));
+    second_click(&mut win, pin);
+    assert!(handle.read_with(cx, |v, _| !v.busy && v.menu.is_none()).unwrap());
+}
+
+#[gpui::test]
+fn pin_state_changes_do_not_reverse_an_open_action(cx: &mut gpui::TestAppContext) {
+    let (model, handle, mut win) = opened(cx);
+    win.simulate_keystrokes("shift-f10");
+    model.update(cx, |m, _| assert!(m.dock.pin("0.desktop")));
+    win.simulate_keystrokes("enter");
+    assert!(model.read_with(cx, |m, _| m.dock.is_pinned("0.desktop")));
+    let tree = crowbar_ui::assert_window_tree(&mut win);
+    assert!(
+        tree.find(gpui::Role::MenuItem, "Dock action for App 00 unavailable")
+            .unwrap()
+            .disabled
+    );
+    win.simulate_keystrokes("escape");
+    assert!(handle.read_with(cx, |v, _| !v.busy && v.menu.is_none()).unwrap());
+}
+
+#[gpui::test]
+fn empty_search_and_math_errors_can_be_edited_and_only_a_result_copies(cx: &mut gpui::TestAppContext) {
+    let (model, handle, mut win) = opened(cx);
+    win.simulate_input("missing");
+    win.simulate_keystrokes("enter pagedown shift-f10");
+    let empty = crowbar_ui::assert_window_tree(&mut win);
+    assert!(empty.find(gpui::Role::Status, "No applications found").is_some());
+    assert!(empty.controls.iter().all(|c| c.role != gpui::Role::ListBoxOption));
+    let clear = control_center(&mut win, gpui::Role::Button, "Clear search");
+    win.simulate_click(clear, Default::default());
+    win.run_until_parked();
+    assert!(
+        handle
+            .read_with(cx, |v, _| v.query.is_empty() && v.selected == 0)
+            .unwrap()
+    );
+    win.simulate_input("7+");
+    win.simulate_keystrokes("enter");
+    assert!(model.read_with(cx, |m, _| m.popover::<Launcher>().is_some()));
+    assert!(cx.read_from_clipboard().is_none());
+    win.simulate_input("17");
+    let copy = control_center(&mut win, gpui::Role::Button, "Copy 24");
+    win.simulate_click(copy, Default::default());
+    win.run_until_parked();
+    assert_eq!(
+        cx.read_from_clipboard().and_then(|item| item.text()).as_deref(),
+        Some("24")
+    );
+    assert!(model.read_with(cx, |m, _| m.active_popover.is_none()));
+}
