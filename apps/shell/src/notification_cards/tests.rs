@@ -197,3 +197,36 @@ fn three_long_cards_fit_after_a_display_shrinks_and_expand_on_return(cx: &mut Te
     cx.update(|cx| follow_agent(&model, cx));
     assert_eq!(height(cx), full);
 }
+
+#[test]
+fn the_card_reserves_only_the_lines_shaped_by_the_bundled_font() {
+    let platform = gpui_platform::current_platform(true);
+    let cx = TestAppContext::build_with_text_system(gpui::TestDispatcher::new(0), None, platform.text_system());
+    cx.update(crowbar_ui::load_fonts);
+    cx.read(|cx| {
+        let body = "There is not enough room for the remaining photos. Make room or choose another destination and try again. The files you already copied are safe.";
+        let layout = Layout::fit(&[card("Copy paused", body)], size(px(1280.), px(800.)), cx);
+        let system = gpui::WindowTextSystem::new(cx.text_system().clone());
+        let run = gpui::TextRun { font: gpui::font(crowbar_ui::FONT_UI), len: body.len(), ..Default::default() };
+        let shaped = system.shape_text(body.into(), px(super::BODY_SIZE), &[run], Some(px(WIDTH - 2. * (super::PAD_X + 1.))), None).unwrap();
+        let expected = shaped[0].wrap_boundaries().len() + 1;
+        assert_eq!(layout.rows[0].body, expected);
+    });
+}
+
+#[gpui::test]
+fn an_idle_stack_does_not_wake_or_replace_its_window(cx: &mut TestAppContext) {
+    let model = test_model(LauncherClient::default(), cx);
+    show(&model, 9, "Reminder", "Bring your notes.", cx);
+    let handle = model.read_with(cx, |m, _| m.notify_window.unwrap().0);
+    let wakes = cx.frame_wake_count(handle);
+    for _ in 0..5 {
+        cx.update(|cx| follow_agent(&model, cx));
+        cx.run_until_parked();
+    }
+    assert_eq!(
+        Some(handle),
+        model.read_with(cx, |m, _| m.notify_window.map(|(w, _)| w))
+    );
+    assert_eq!(cx.frame_wake_count(handle), wakes);
+}
