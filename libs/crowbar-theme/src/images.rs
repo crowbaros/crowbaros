@@ -14,7 +14,7 @@ pub fn load(path: &Path) -> Result<RgbaImage, String> {
 /// Read one bounded source image for decoding or checking a staged selection.
 pub fn read(path: &Path) -> Result<Vec<u8>, String> {
     crowbar_fs::read_regular_bounded(path, MAX_FILE).map_err(|e| match e {
-        crowbar_fs::ReadError::NotFound(_) => "Image not found. Choose the image again.".to_string(),
+        crowbar_fs::ReadError::NotFound(_) => "Image not found. Check the path or choose the image again.".to_string(),
         crowbar_fs::ReadError::PermissionDenied(_) => {
             "This image cannot be read. Choose a file you can open, then try again.".to_string()
         }
@@ -158,6 +158,7 @@ mod tests {
         assert!(load(&broken).is_err());
         let missing = load(&root.join("missing.png")).unwrap_err();
         assert!(missing.contains("Check the path"));
+        assert!(missing.contains("choose the image again"));
         assert!(!missing.contains("os error"));
         assert!(load(Path::new("/dev/null")).is_err());
         std::fs::remove_dir_all(root).unwrap();
