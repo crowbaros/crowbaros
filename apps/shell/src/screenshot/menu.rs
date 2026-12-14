@@ -1,11 +1,9 @@
 // SPDX-License-Identifier: MIT
 
 use super::{
-    Output, Overlay, Screen, Sheet,
+    Output,
     editor::{COLORS, Editor, TOOLS, Tool},
-    input::Action,
 };
-use gpui::{prelude::*, *};
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) enum EditMenu {
@@ -31,7 +29,7 @@ impl EditMenu {
             Self::Tools => {
                 let mut rows: Vec<_> = TOOLS
                     .chunks(7)
-                    .map(|tools| tools.iter().map(|&(tool, _, _)| Choice::Tool(tool)).collect())
+                    .map(|tools| tools.iter().copied().map(Choice::Tool).collect())
                     .collect();
                 rows.push(vec![Choice::Fit, Choice::Help]);
                 rows
@@ -53,7 +51,7 @@ impl EditMenu {
         }
     }
 
-    fn start(self, editor: &Editor) -> Option<Choice> {
+    pub(super) fn start(self, editor: &Editor) -> Option<Choice> {
         match self {
             Self::Tools => Some(Choice::Tool(editor.tool)),
             Self::Style => Some(Choice::Color(editor.current_color())),
@@ -62,7 +60,7 @@ impl EditMenu {
     }
 }
 
-fn navigate(rows: &[Vec<Choice>], cursor: Option<Choice>, key: &str, reverse: bool) -> Option<Choice> {
+pub(super) fn navigate(rows: &[Vec<Choice>], cursor: Option<Choice>, key: &str, reverse: bool) -> Option<Choice> {
     let prev = matches!(key, "left" | "up" | "end") || (key == "tab" && reverse);
     let first = *rows.first()?.first()?;
     let last = *rows.last()?.last()?;
@@ -100,78 +98,5 @@ fn navigate(rows: &[Vec<Choice>], cursor: Option<Choice>, key: &str, reverse: bo
             .get(col + 1)
             .copied()
             .or_else(|| rows[(row + 1) % rows.len()].first().copied())
-    }
-}
-
-impl Overlay {
-    pub(super) fn close_sheet(&mut self, w: &mut Window, cx: &mut Context<Self>) {
-        self.sheet = None;
-        if let Screen::Edit(editor) = &self.screen
-            && let Some(label) = &editor.label
-        {
-            w.focus(&label.input.focus_handle(cx), cx);
-        }
-        cx.notify();
-    }
-
-    pub(super) fn edit_menu(&mut self, menu: EditMenu, w: &mut Window, cx: &mut Context<Self>) {
-        let Screen::Edit(editor) = &self.screen else { return };
-        if self.busy
-            || self.sheet.is_some()
-            || editor.dragging()
-            || editor
-                .label
-                .as_ref()
-                .is_some_and(|label| menu != EditMenu::Style || label.input.read(cx).is_composing())
-        {
-            return;
-        }
-        self.sheet = Some(Sheet::Edit(menu, menu.start(editor)));
-        w.focus(&self.focus, cx);
-        cx.notify();
-    }
-
-    pub(super) fn edit_menu_key(&mut self, event: &KeyDownEvent, w: &mut Window, cx: &mut Context<Self>) {
-        let (Some(Sheet::Edit(menu, cursor)), Screen::Edit(editor)) = (&mut self.sheet, &self.screen) else {
-            return;
-        };
-        if crowbar_ui::is_activate_key(event) {
-            if let Some(choice) = *cursor {
-                self.use_choice(choice, w, cx);
-            }
-            return;
-        }
-        if let Some(next) = navigate(
-            &menu.rows(editor),
-            *cursor,
-            &event.keystroke.key,
-            event.keystroke.modifiers.shift,
-        ) {
-            *cursor = Some(next);
-            cx.notify();
-        }
-    }
-
-    pub(super) fn use_choice(&mut self, choice: Choice, w: &mut Window, cx: &mut Context<Self>) {
-        let (Some(Sheet::Edit(menu, cursor)), Screen::Edit(editor)) = (&mut self.sheet, &self.screen) else {
-            return;
-        };
-        if self.busy || !menu.rows(editor).iter().any(|row| row.contains(&choice)) {
-            return;
-        }
-        if *menu == EditMenu::Style {
-            *cursor = Some(choice);
-        } else {
-            self.sheet = None;
-        }
-        match choice {
-            Choice::Tool(tool) => self.action(Action::Choose(tool), w, cx),
-            Choice::Fit => self.action(Action::Fit, w, cx),
-            Choice::Help => self.shortcuts(cx),
-            Choice::Color(color) => self.action(Action::Color(color), w, cx),
-            Choice::Size(up) => self.action(Action::Size(up), w, cx),
-            Choice::Export(output) => self.action(Action::Export(output), w, cx),
-            Choice::Discard => self.discard(w, cx),
-        }
     }
 }

@@ -31,22 +31,43 @@ pub(super) enum Tool {
     Sample,
 }
 
-pub(super) const TOOLS: [(Tool, &str, &str); 14] = [
-    (Tool::Select, "Select", "v"),
-    (Tool::Arrow, "Arrow", "a"),
-    (Tool::Line, "Line", "l"),
-    (Tool::Pen, "Pen", "f"),
-    (Tool::Highlighter, "Highlight", "h"),
-    (Tool::Number, "Number", "c"),
-    (Tool::Rectangle, "Rectangle", "r"),
-    (Tool::Ellipse, "Ellipse", "e"),
-    (Tool::Spotlight, "Spotlight", "s"),
-    (Tool::Redact, "Redact", "d"),
-    (Tool::Text, "Text", "t"),
-    (Tool::Crop, "Crop", "k"),
-    (Tool::Cut, "Cut", "x"),
-    (Tool::Sample, "Sample", "i"),
+pub(super) const TOOLS: [Tool; 14] = [
+    Tool::Select,
+    Tool::Arrow,
+    Tool::Line,
+    Tool::Pen,
+    Tool::Highlighter,
+    Tool::Number,
+    Tool::Rectangle,
+    Tool::Ellipse,
+    Tool::Spotlight,
+    Tool::Redact,
+    Tool::Text,
+    Tool::Crop,
+    Tool::Cut,
+    Tool::Sample,
 ];
+
+impl Tool {
+    pub(super) fn details(self) -> (&'static str, &'static str) {
+        match self {
+            Self::Select => ("Select", "v"),
+            Self::Arrow => ("Arrow", "a"),
+            Self::Line => ("Line", "l"),
+            Self::Pen => ("Pen", "f"),
+            Self::Highlighter => ("Highlight", "h"),
+            Self::Number => ("Number", "c"),
+            Self::Rectangle => ("Rectangle", "r"),
+            Self::Ellipse => ("Ellipse", "e"),
+            Self::Spotlight => ("Spotlight", "s"),
+            Self::Redact => ("Redact", "d"),
+            Self::Text => ("Text", "t"),
+            Self::Crop => ("Crop", "k"),
+            Self::Cut => ("Cut", "x"),
+            Self::Sample => ("Sample", "i"),
+        }
+    }
+}
 
 pub(super) struct Label {
     pub input: Entity<TextInput>,

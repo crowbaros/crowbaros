@@ -97,9 +97,10 @@ fn a_short_desktop_can_reach_every_tool_and_style_by_pointer(cx: &mut TestAppCon
     let mut win = open(cx);
     fit(&mut win, 213., 133.);
     let view = editing(&mut win);
-    let mut tools = TOOLS.map(|(_, label, _)| label).to_vec();
+    let mut tools = TOOLS.map(|tool| tool.details().0).to_vec();
     tools.extend(["Fit to screen", "Shortcuts", "Close tools"]);
-    for (tool, label, _) in TOOLS {
+    for tool in TOOLS {
+        let (label, _) = tool.details();
         click(&mut win, "Drawing tools");
         separate(&mut win, &tools);
         click(&mut win, label);

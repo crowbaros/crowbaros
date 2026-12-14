@@ -8,7 +8,7 @@ use super::{
 use crate::screenshot::{
     Output,
     document::{Arrow, Spotlight},
-    editor::{Editor, EditorLayout, TOOLS, Tool},
+    editor::{Editor, EditorLayout, Tool},
     input::Action,
     menu::EditMenu,
 };
@@ -33,13 +33,6 @@ impl Tool {
             Self::Cut => "cut",
             Self::Sample => "sample",
         }
-    }
-
-    pub(super) fn details(self) -> (&'static str, &'static str) {
-        TOOLS
-            .iter()
-            .find_map(|&(tool, name, key)| (self == tool).then_some((name, key)))
-            .expect("Every drawing tool has a shortcut")
     }
 }
 

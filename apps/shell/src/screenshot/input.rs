@@ -8,7 +8,7 @@ use super::{
     document::{Mark, Shape},
     editor::{COLORS, Label, TOOLS, Tool, times},
     lettering,
-    menu::EditMenu,
+    menu::{Choice, EditMenu, navigate},
     picker::Mode,
 };
 use crate::{
@@ -163,6 +163,77 @@ impl Overlay {
         }
     }
 
+    pub(super) fn close_sheet(&mut self, w: &mut Window, cx: &mut Context<Self>) {
+        self.sheet = None;
+        if let Screen::Edit(editor) = &self.screen
+            && let Some(label) = &editor.label
+        {
+            w.focus(&label.input.focus_handle(cx), cx);
+        }
+        cx.notify();
+    }
+
+    pub(super) fn edit_menu(&mut self, menu: EditMenu, w: &mut Window, cx: &mut Context<Self>) {
+        let Screen::Edit(editor) = &self.screen else { return };
+        if self.busy
+            || self.sheet.is_some()
+            || editor.dragging()
+            || editor
+                .label
+                .as_ref()
+                .is_some_and(|label| menu != EditMenu::Style || label.input.read(cx).is_composing())
+        {
+            return;
+        }
+        self.sheet = Some(Sheet::Edit(menu, menu.start(editor)));
+        w.focus(&self.focus, cx);
+        cx.notify();
+    }
+
+    fn edit_menu_key(&mut self, event: &KeyDownEvent, w: &mut Window, cx: &mut Context<Self>) {
+        let (Some(Sheet::Edit(menu, cursor)), Screen::Edit(editor)) = (&mut self.sheet, &self.screen) else {
+            return;
+        };
+        if crowbar_ui::is_activate_key(event) {
+            if let Some(choice) = *cursor {
+                self.use_choice(choice, w, cx);
+            }
+            return;
+        }
+        if let Some(next) = navigate(
+            &menu.rows(editor),
+            *cursor,
+            &event.keystroke.key,
+            event.keystroke.modifiers.shift,
+        ) {
+            *cursor = Some(next);
+            cx.notify();
+        }
+    }
+
+    pub(super) fn use_choice(&mut self, choice: Choice, w: &mut Window, cx: &mut Context<Self>) {
+        let (Some(Sheet::Edit(menu, cursor)), Screen::Edit(editor)) = (&mut self.sheet, &self.screen) else {
+            return;
+        };
+        if self.busy || !menu.rows(editor).iter().any(|row| row.contains(&choice)) {
+            return;
+        }
+        if *menu == EditMenu::Style {
+            *cursor = Some(choice);
+        } else {
+            self.sheet = None;
+        }
+        match choice {
+            Choice::Tool(tool) => self.action(Action::Choose(tool), w, cx),
+            Choice::Fit => self.action(Action::Fit, w, cx),
+            Choice::Help => self.shortcuts(cx),
+            Choice::Color(color) => self.action(Action::Color(color), w, cx),
+            Choice::Size(up) => self.action(Action::Size(up), w, cx),
+            Choice::Export(output) => self.action(Action::Export(output), w, cx),
+            Choice::Discard => self.discard(w, cx),
+        }
+    }
+
     fn sheet_key(&mut self, event: &KeyDownEvent, w: &mut Window, cx: &mut Context<Self>) {
         let key = event.keystroke.key.as_str();
         let mods = event.keystroke.modifiers;
@@ -302,8 +373,8 @@ impl Overlay {
                     "down" => Action::Nudge(Pt::from_xy(0., step), event.is_held),
                     _ if event.is_held => return,
                     _ => {
-                        if let Some((tool, _, _)) = TOOLS.iter().find(|(_, _, shortcut)| key == *shortcut) {
-                            Action::Choose(*tool)
+                        if let Some(tool) = TOOLS.into_iter().find(|tool| key == tool.details().1) {
+                            Action::Choose(tool)
                         } else if let Ok(n @ 1..=8) = key.parse::<usize>() {
                             Action::Color(COLORS[n - 1])
                         } else {
