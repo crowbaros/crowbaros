@@ -1,7 +1,10 @@
 // SPDX-License-Identifier: MIT
 
 use super::{Overlay, Palette, Pt, Screen, Sheet, button, icon, panel};
-use crate::{screenshot::picker::Mode, ui::palette_keycap};
+use crate::{
+    screenshot::{SHORTCUT_HEIGHT, picker::Mode},
+    ui::palette_keycap,
+};
 use gpui::{prelude::*, *};
 
 impl Overlay {
@@ -12,21 +15,39 @@ impl Overlay {
             Sheet::Shortcuts(_) => ("Shortcuts", "Hide shortcuts", 360.),
             Sheet::Modes(_) => ("Capture mode", "Close modes", 252.),
         };
-        let header = button("close-sheet", close, p, false)
-            .w_full()
-            .justify_between()
-            .px(px(6.))
-            .h(px(if compact { 24. } else { 30. }))
-            .child(name)
-            .child(icon("close", p.muted, 14.))
-            .on_click(cx.listener(|s, _, _, cx| {
-                s.sheet = None;
-                cx.notify();
-            }));
-        let content = match sheet {
-            Sheet::Shortcuts(scroll) => shortcuts(matches!(self.screen, Screen::Edit(_)), scroll, narrow, p),
-            Sheet::Modes(highlighted) => self.modes(*highlighted, compact, p, cx),
+        let padding = if compact { 5. } else { 9. };
+        let button_size = if compact { 24. } else { 30. };
+        let available = size.y - 12. - 2. * (padding + 1.) - button_size - 4.;
+        let count = (available / SHORTCUT_HEIGHT).floor().max(1.) as usize;
+        let (content, scrollable) = match sheet {
+            Sheet::Shortcuts(scroll) => {
+                let rows = shortcut_rows(matches!(self.screen, Screen::Edit(_)), narrow);
+                (shortcuts(rows, scroll, count, narrow, p), count < rows.len())
+            }
+            Sheet::Modes(highlighted) => (self.modes(*highlighted, compact, p, cx), false),
         };
+        let header = div()
+            .w_full()
+            .flex()
+            .flex_none()
+            .items_center()
+            .gap(px(6.))
+            .pl(px(5.))
+            .child(div().flex_1().font_weight(FontWeight::SEMIBOLD).child(name))
+            .when(scrollable, |el| {
+                el.child(div().text_size(px(11.5)).text_color(rgb(p.muted)).child("↑↓ Scroll"))
+            })
+            .child(
+                button("close-sheet", close, p, false)
+                    .size(px(button_size))
+                    .px_0()
+                    .aria_keyshortcuts("Escape")
+                    .child(icon("close", p.muted, 14.))
+                    .on_click(cx.listener(|s, _, _, cx| {
+                        s.sheet = None;
+                        cx.notify();
+                    })),
+            );
         let body = panel(p)
             .id("screenshot-sheet")
             .role(Role::Dialog)
@@ -35,7 +56,7 @@ impl Overlay {
             .justify_start()
             .w(px((size.x - 12.).clamp(1., width)))
             .max_h(px((size.y - 12.).max(1.)))
-            .p(px(if compact { 5. } else { 9. }))
+            .p(px(padding))
             .child(header)
             .child(content);
         div()
@@ -86,26 +107,46 @@ impl Overlay {
     }
 }
 
-fn shortcuts(edit: bool, scroll: &ScrollHandle, narrow: bool, p: Palette) -> Stateful<Div> {
-    let rows: &[(&str, &str)] = if edit {
+type Shortcut = (&'static str, &'static str);
+
+fn shortcut_rows(edit: bool, narrow: bool) -> &'static [Shortcut] {
+    if edit {
         &[
             ("V", "Select and move"),
             ("A · L", "Arrow and line"),
-            ("F · H", "Pen and highlighter"),
+            ("F · H", "Pen and highlight"),
             ("C · T", "Number and text"),
             ("R · E", "Rectangle and ellipse"),
             ("S · D", "Spotlight and redact"),
-            ("K · I", "Crop and sample color"),
-            ("X · Ctrl+X", "Cut or insert a strip"),
+            ("K · I", "Crop and sample"),
+            ("X", "Cut a strip"),
+            ("Ctrl+X", "Insert a strip"),
             ("1–8", "Choose color"),
-            ("Repeat tool", "Cycle style or fill"),
-            ("Shift · Alt", "Constrain or draw from center"),
-            ("Alt+D", "Duplicate selected layer"),
-            ("Delete", "Remove selected layer"),
+            ("Repeat tool", "Cycle style"),
+            ("Shift", "Constrain shape"),
+            ("Alt", "Draw from center"),
+            ("Alt+D", "Duplicate mark"),
+            ("Delete", "Remove mark"),
             ("Ctrl+Z · Ctrl+Y", "Undo and redo"),
-            ("+ · − · 0", "Zoom in, out, and fit"),
-            ("Ctrl+C · Ctrl+S", "Copy or save"),
-            ("Enter", "Copy and save or edit text"),
+            ("+ · − · 0", "Zoom and fit"),
+            ("Ctrl+C", "Copy"),
+            ("Ctrl+S", "Save"),
+            ("Enter", "Export or edit text"),
+        ]
+    } else if narrow {
+        &[
+            ("Drag", "Select a region"),
+            ("Space", "Move controls"),
+            ("M", "Capture mode"),
+            ("Click", "Window or display"),
+            ("E · A", "Edit first"),
+            ("Tab", "Change ratio"),
+            ("R", "Recall region"),
+            ("W", "Choose window"),
+            ("D", "Select display"),
+            ("Ctrl+A", "Capture display"),
+            ("Enter", "Capture selection"),
+            ("Esc", "Cancel"),
         ]
     } else {
         &[
@@ -122,11 +163,21 @@ fn shortcuts(edit: bool, scroll: &ScrollHandle, narrow: bool, p: Palette) -> Sta
             ("Enter", "Capture the selection"),
             ("Esc", "Cancel"),
         ]
-    };
+    }
+}
+
+fn shortcuts(
+    rows: &'static [Shortcut],
+    scroll: &ScrollHandle,
+    count: usize,
+    narrow: bool,
+    p: Palette,
+) -> Stateful<Div> {
     div()
         .id("shortcut-list")
         .debug_selector(|| "Shortcut rows".to_owned())
         .w_full()
+        .h(px(SHORTCUT_HEIGHT * count.min(rows.len()) as f32))
         .min_h_0()
         .overflow_y_scroll()
         .track_scroll(scroll)
@@ -135,6 +186,9 @@ fn shortcuts(edit: bool, scroll: &ScrollHandle, narrow: bool, p: Palette) -> Sta
             div()
                 .id(("shortcut", index))
                 .debug_selector(move || key.to_owned())
+                .role(Role::ListItem)
+                .aria_label(format!("{key}, {text}"))
+                .h(px(SHORTCUT_HEIGHT))
                 .flex()
                 .items_center()
                 .justify_between()
@@ -142,8 +196,7 @@ fn shortcuts(edit: bool, scroll: &ScrollHandle, narrow: bool, p: Palette) -> Sta
                 .px(px(5.))
                 .py(px(3.))
                 .text_size(px(if narrow { 12. } else { 13. }))
-                .when(narrow && key.len() > 5, |el| el.flex_col().items_start().gap(px(2.)))
                 .child(palette_keycap(key, p).flex_none())
-                .child(div().min_w_0().child(text))
+                .child(div().min_w_0().truncate().child(text))
         }))
 }

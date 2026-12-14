@@ -4,7 +4,7 @@ use gpui::{prelude::*, *};
 use tiny_skia::Point as Pt;
 
 use super::{
-    Output, Overlay, Screen, Sheet, coords,
+    Output, Overlay, SHORTCUT_HEIGHT, Screen, Sheet, coords,
     document::{Mark, Shape},
     editor::{COLORS, Label, TOOLS, Tool, times},
     lettering,
@@ -170,13 +170,14 @@ impl Overlay {
         match &mut self.sheet {
             Some(Sheet::Shortcuts(scroll)) => {
                 let max = scroll.max_offset().y;
-                let page = (scroll.bounds().size.height - px(20.)).max(px(24.));
+                let step = px(SHORTCUT_HEIGHT);
+                let page = (scroll.bounds().size.height - step).max(step);
                 let offset = scroll.offset().y;
                 let next = match key {
                     "home" => px(0.),
                     "end" => -max,
-                    "up" => offset + px(24.),
-                    "down" => offset - px(24.),
+                    "up" => offset + step,
+                    "down" => offset - step,
                     "pageup" => offset + page,
                     "pagedown" => offset - page,
                     _ => return,

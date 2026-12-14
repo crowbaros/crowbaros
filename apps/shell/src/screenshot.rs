@@ -138,6 +138,8 @@ enum Screen {
     Edit(Box<Editor>),
 }
 
+const SHORTCUT_HEIGHT: f32 = 26.;
+
 enum Sheet {
     Shortcuts(ScrollHandle),
     Modes(picker::Mode),

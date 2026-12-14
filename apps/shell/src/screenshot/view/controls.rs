@@ -62,7 +62,8 @@ impl Overlay {
                     cx.notify();
                 }
             }));
-        let edit = button("annotate", "Edit before saving", p, picker.annotate)
+        let edit = button("annotate", "Edit before saving", p, false)
+            .role(Role::CheckBox)
             .aria_toggled(picker.annotate.into())
             .aria_keyshortcuts("E")
             .w(px(102.))
@@ -70,11 +71,20 @@ impl Overlay {
             .gap(px(4.))
             .px(px(if small { 2. } else { 8. }))
             .when(small, |el| el.w(px(70.)).whitespace_nowrap())
-            .child(icon(
-                if picker.annotate { "check" } else { "pencil" },
-                if picker.annotate { p.on_accent } else { p.muted },
-                if small { 12. } else { 15. },
-            ))
+            .child(
+                div()
+                    .size(px(if small { 13. } else { 15. }))
+                    .flex_none()
+                    .rounded(px(4.))
+                    .border_1()
+                    .border_color(rgb(if picker.annotate { p.accent } else { p.muted }))
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .when(picker.annotate, |el| {
+                        el.bg(rgb(p.accent)).child(icon("check", p.on_accent, 12.))
+                    }),
+            )
             .child("Edit first")
             .on_click(cx.listener(|s, event, _, cx| {
                 if fresh(event)
@@ -107,7 +117,7 @@ impl Overlay {
             .child(hint(edit, "Edit first · E".into(), p))
             .child(hint(help_button(p, cx).size(height).px_0(), "Shortcuts".into(), p))
             .child(cancel);
-        let inset = px(if small { 5. } else { 8. });
+        let inset = px(4.);
         strip(picker.tools_at_top)
             .when(picker.tools_at_top, |el| el.top(inset))
             .when(!picker.tools_at_top, |el| el.bottom(inset))
@@ -145,7 +155,7 @@ impl Overlay {
     ) -> Div {
         let height = px(if small { 24. } else { 28. });
         let prompt = match picker.mode {
-            Mode::Smart if small => "Drag or click".into(),
+            Mode::Smart if small && !picker.annotate => "Drag or click to save".into(),
             Mode::Smart if picker.annotate => "Drag or click to edit".into(),
             Mode::Smart => "Drag or click to save and copy".into(),
             Mode::Region if pixels.is_none() => "Drag a region".into(),
