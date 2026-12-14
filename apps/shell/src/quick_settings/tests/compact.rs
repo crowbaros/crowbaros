@@ -339,3 +339,34 @@ fn each_unavailable_message_and_the_settings_shortcut_fit_together() {
     assert_eq!(alert.size.height, px(16.));
     row(&mut win, Role::Button, "Studio Settings");
 }
+
+#[gpui::test]
+fn a_pointer_without_a_wheel_can_scroll_without_changing_a_level(cx: &mut TestAppContext) {
+    let requests = with_devices(cx, |win| {
+        resize(win, 213., 133.);
+        win.simulate_keystrokes("tab");
+        let track = win.debug_bounds("Quick Settings scroll track").unwrap();
+        let start = point(track.center().x, track.top() + px(6.));
+        let end = point(track.center().x, track.bottom() - px(4.));
+        let volume = row(win, Role::Slider, "Volume");
+        assert!(track.left() >= volume.right() + px(4.));
+        win.simulate_mouse_move(start, None, Default::default());
+        win.simulate_mouse_down(start, MouseButton::Left, Default::default());
+        win.simulate_mouse_move(end, MouseButton::Left, Default::default());
+        win.simulate_mouse_up(end, MouseButton::Left, Default::default());
+        win.run_until_parked();
+        row(win, Role::Button, "Studio Settings");
+        win.simulate_keystrokes("left enter");
+        win.run_until_parked();
+        assert_eq!(level(win, "Volume"), 65.);
+        win.simulate_click(start, Default::default());
+        win.run_until_parked();
+        row(win, Role::Switch, "Wi-Fi");
+        win.simulate_keystrokes("tab");
+        focused(win, Role::Slider, "Volume");
+        assert_eq!(row(win, Role::Slider, "Volume"), volume);
+        resize(win, 800., 600.);
+        assert!(win.debug_bounds("Quick Settings scroll track").is_none());
+    });
+    assert!(requests.is_empty());
+}
