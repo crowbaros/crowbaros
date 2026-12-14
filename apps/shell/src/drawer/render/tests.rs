@@ -3431,7 +3431,7 @@ fn the_review_footer_has_no_newest_overlay_on_the_frame_that_returns_to_the_end(
         view.update(cx, |v, _| {
             v.scroll_to_bottom = true;
             w.refresh();
-        })
+        });
     });
     win.run_until_parked();
     view.read_with(win, |v, _| assert!(v.near_bottom()));

@@ -231,6 +231,8 @@ harnesses in a graphical guest. The live provider trial is separate.
 
 The [desktop walkthrough](lever-evidence-2026-12-14.md) checks a finding
 in a Git project and a folder without Git using scripted harnesses.
+The [recheck walkthrough](lever-recheck-2026-12-14.md) follows the draft
+through a window change and a reconnect.
 
 Show the source task, effective access and outcome behind a finding. Link the
 assigned turn, observed revision, changes, tests and permitted captures. Mark
