@@ -2,6 +2,8 @@
 mod layout;
 mod menu;
 
+use std::fmt::Write as _;
+
 use gpui::{prelude::*, *};
 use layout::{APP, CHIP, Group, Layout, SHIELD, THREAD, TOOL};
 
@@ -503,7 +505,7 @@ impl Render for Bar {
             };
             for ws in &workspaces.numbered {
                 if ws.attention && !ws.selected {
-                    label.push_str(&format!(", Workspace {} needs attention", ws.id));
+                    let _ = write!(label, ", Workspace {} needs attention", ws.id);
                 }
             }
             current.attention = workspaces.numbered.iter().any(|ws| ws.attention);
