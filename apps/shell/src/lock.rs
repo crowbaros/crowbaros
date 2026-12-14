@@ -46,10 +46,11 @@ impl LockLayout {
         let compact = w < 640. || h < 500.;
         let short = h < 256.;
         let tight = h < 180.;
-        let art_height = h.min(w * 0.78);
-        let left_pad = (w * 0.082).clamp(8., 156.);
+        let left_pad = (w * if short { 0.055 } else { 0.082 }).clamp(8., 156.);
         let available = (w - 2. * left_pad).max(1.);
-        let field_width = (w - left_pad - art_height * 0.72).clamp(156., 370.).min(available);
+        let background = h.min(w * 0.78);
+        let field_width = (w - left_pad - background * 0.72).clamp(136., 370.).min(available);
+        let art_height = background.min((w - left_pad - field_width).max(1.) / 0.66);
         let clock_size = if compact {
             (h * 0.16).clamp(24., 64.)
         } else {
@@ -148,6 +149,7 @@ impl LockLayout {
         let (message, color, dot) = match error {
             Some(error) => (error, LOCK_ERROR, Some(LOCK_ERROR)),
             None if busy => ("Checking password…".into(), LOCK_MUTED, Some(accent)),
+            None if password && self.field_width < 166. => ("Enter to sign in".into(), LOCK_MUTED, None),
             None if password => ("Sign in to your workspace".into(), LOCK_MUTED, None),
             None => ("Press Enter to unlock".into(), LOCK_MUTED, None),
         };
@@ -326,8 +328,8 @@ impl LockScreen {
         let right = if compact { 4. } else { 8. };
         let gap = if compact { 6. } else { 10. };
         let dots_width = layout.field_width - left - right - button - gap - 6.;
-        let step = (dots_width / MAX_VISIBLE_DOTS as f32).clamp(4., 13.);
-        let diameter = (step * 0.63).clamp(3., 7.);
+        let step = (dots_width / MAX_VISIBLE_DOTS as f32).clamp(3., 13.);
+        let diameter = (step * 0.63).clamp(2., 7.);
         let caret = div()
             .debug_selector(|| "Password caret".into())
             .w(px(2.))
