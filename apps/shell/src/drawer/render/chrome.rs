@@ -1394,19 +1394,43 @@ impl AgentSurface {
     }
 
     pub(super) fn stop_control(&self, state: &agent::AgentState, p: Palette, cx: &mut Context<Self>) -> Stateful<Div> {
-        let review = state.task_parent().is_some();
         let label = match state.task_parent().map(|task| &task.kind) {
             Some(crowbar_protocol::lever::TaskKind::Review) => "Stop review",
             Some(crowbar_protocol::lever::TaskKind::Research) => "Stop research",
             Some(_) => "Stop task",
             None => "Stop",
         };
+        self.stop_button(label, AgentIntent::StopTurn, p, cx)
+    }
+
+    pub(super) fn stop_button(
+        &self,
+        label: &'static str,
+        intent: AgentIntent,
+        p: Palette,
+        cx: &mut Context<Self>,
+    ) -> Stateful<Div> {
+        let parent = matches!(intent, AgentIntent::StopParent { .. });
+        let id = if parent { "stop-parent" } else { "stop" };
+        let tip = if parent {
+            "Stop the parent and its attached work"
+        } else {
+            label
+        };
+        let review = label != "Stop";
+        let click = intent.clone();
         div()
-            .id("stop-agent-turn")
+            .id(if parent {
+                "stop-review-parent"
+            } else {
+                "stop-agent-turn"
+            })
             .relative()
             .flex_none()
             .role(Role::Button)
-            .aria_label(label)
+            .aria_label(tip)
+            .tab_index(0)
+            .focus(move |s| s.border_color(rgb(p.focus)))
             .h(px(style::CONTROL))
             .when(!review, |b| b.w(px(style::CONTROL)))
             .when(review, |b| {
@@ -1426,10 +1450,16 @@ impl AgentSurface {
             .hover(move |s| s.border_color(rgb(p.text)))
             .child(div().size(px(9.)).rounded(px(2.)).bg(rgb(p.danger())))
             .when(review, |b| b.child(label))
-            .tooltip(move |_, cx| cx.new(|_| style::Tip::new(label, p)).into())
-            .child(tracked(&self.frame, "stop".into(), false))
-            .on_click(cx.listener(|this, _, w, cx| {
-                this.dispatch_intent(AgentIntent::StopTurn, w, cx);
+            .tooltip(move |_, cx| cx.new(|_| style::Tip::new(tip, p)).into())
+            .child(tracked(&self.frame, id.into(), false))
+            .on_mouse_down(MouseButton::Left, |_, w, _| w.prevent_default())
+            .on_click(cx.listener(move |this, _, w, cx| {
+                this.dispatch_intent(click.clone(), w, cx);
+                w.focus(&this.input.focus_handle(cx), cx);
+            }))
+            .on_action(cx.listener(move |this, _: &SendMessage, w, cx| {
+                cx.stop_propagation();
+                this.dispatch_intent(intent.clone(), w, cx);
                 w.focus(&this.input.focus_handle(cx), cx);
             }))
     }

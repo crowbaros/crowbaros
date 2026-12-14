@@ -136,6 +136,21 @@ impl AgentSurface {
             .map(|path| display_folder_path(path, controller.project.browse_home.as_deref()))
             .filter(|path| path != "~");
         let enabled = controller.state.connected() && !controller.state.is_busy();
+        let stop = controller
+            .state
+            .thread()
+            .filter(|_| controller.state.can_stop_parent(parent))
+            .map(|child| {
+                self.stop_button(
+                    "Stop parent",
+                    AgentIntent::StopParent {
+                        child: child.to_owned(),
+                        parent: target.clone(),
+                    },
+                    p,
+                    cx,
+                )
+            });
         let reply = move |this: &mut Self, w: &mut Window, cx: &mut Context<Self>| {
             if enabled {
                 this.action(ThreadAction::Open(target.clone()), w, cx);
@@ -200,40 +215,51 @@ impl AgentSurface {
                     .child(body),
             )
             .child(
-                div().mx(px(style::GUTTER)).mb(px(12.)).mt(px(4.)).flex_none().child(
-                    div()
-                        .id("review-parent-reply")
-                        .relative()
-                        .role(Role::Button)
-                        .aria_label(format!("{label} · {title}"))
-                        .aria_disabled(!enabled)
-                        .tab_index(0)
-                        .h(px(42.))
-                        .rounded(px(style::RADIUS_L))
-                        .px(px(12.))
-                        .flex()
-                        .items_center()
-                        .gap(px(8.))
-                        .text_size(px(style::UI))
-                        .font_weight(FontWeight::MEDIUM)
-                        .bg(rgb(style::block_fill(p)))
-                        .border_1()
-                        .border_color(rgb(style::mix(p.canvas, p.line, 0.58)))
-                        .focus(move |s| s.border_color(rgb(p.focus)))
-                        .when(enabled, |b| {
-                            b.cursor_pointer()
-                                .hover(move |h| h.bg(rgb(style::hover_fill(p))).border_color(rgb(p.muted)))
-                        })
-                        .child(icon("chevron-left", p.muted, 16.))
-                        .child(label)
-                        .child(self.control("review-back".into(), false))
-                        .on_mouse_down(MouseButton::Left, |_, w, _| w.prevent_default())
-                        .on_click(cx.listener(move |this, _, w, cx| click(this, w, cx)))
-                        .on_action(cx.listener(move |this, _: &SendMessage, w, cx| {
-                            cx.stop_propagation();
-                            reply(this, w, cx);
-                        })),
-                ),
+                div()
+                    .mx(px(style::GUTTER))
+                    .mb(px(12.))
+                    .mt(px(4.))
+                    .flex_none()
+                    .flex()
+                    .items_center()
+                    .gap(px(8.))
+                    .child(
+                        div()
+                            .id("review-parent-reply")
+                            .flex_1()
+                            .min_w_0()
+                            .relative()
+                            .role(Role::Button)
+                            .aria_label(format!("{label} · {title}"))
+                            .aria_disabled(!enabled)
+                            .tab_index(0)
+                            .h(px(42.))
+                            .rounded(px(style::RADIUS_L))
+                            .px(px(12.))
+                            .flex()
+                            .items_center()
+                            .gap(px(8.))
+                            .text_size(px(style::UI))
+                            .font_weight(FontWeight::MEDIUM)
+                            .bg(rgb(style::block_fill(p)))
+                            .border_1()
+                            .border_color(rgb(style::mix(p.canvas, p.line, 0.58)))
+                            .focus(move |s| s.border_color(rgb(p.focus)))
+                            .when(enabled, |b| {
+                                b.cursor_pointer()
+                                    .hover(move |h| h.bg(rgb(style::hover_fill(p))).border_color(rgb(p.muted)))
+                            })
+                            .child(icon("reply", p.muted, 16.))
+                            .child(label)
+                            .child(self.control("review-back".into(), false))
+                            .on_mouse_down(MouseButton::Left, |_, w, _| w.prevent_default())
+                            .on_click(cx.listener(move |this, _, w, cx| click(this, w, cx)))
+                            .on_action(cx.listener(move |this, _: &SendMessage, w, cx| {
+                                cx.stop_propagation();
+                                reply(this, w, cx);
+                            })),
+                    )
+                    .children(stop),
             )
     }
 }

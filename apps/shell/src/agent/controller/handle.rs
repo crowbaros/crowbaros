@@ -460,6 +460,18 @@ impl AgentController {
             AgentIntent::StopTurn => {
                 self.stop_turn(&mut effects);
             }
+            AgentIntent::StopParent { child, parent } => {
+                if self.state.thread() == Some(child.as_str())
+                    && let Some(record) = self.in_hand.review.parent(&self.state)
+                    && record.thread() == Some(parent.as_str())
+                    && self.state.can_stop_parent(&record)
+                {
+                    effects.push(AgentEffect::SendLeverCommand(AgentCommand::Stop {
+                        thread: parent,
+                        turn: None,
+                    }));
+                }
+            }
             // Re-send stop even on `StopAllFromCompositor` so it queues behind any in-flight share-worker resume.
             AgentIntent::StopAllFromMark | AgentIntent::StopAllFromCompositor => {
                 self.stop_all_hands(&mut effects);

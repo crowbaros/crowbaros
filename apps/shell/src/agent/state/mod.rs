@@ -465,15 +465,28 @@ impl AgentState {
         self.working() || self.active_task()
     }
 
+    fn child_work(&self, owner: Option<&str>) -> bool {
+        self.threads.iter().any(|child| {
+            (child.working || child.waiting)
+                && child
+                    .parent
+                    .as_ref()
+                    .is_some_and(|parent| Some(parent.thread.as_str()) == owner)
+        })
+    }
+
     fn attached_work(&self) -> bool {
-        self.active_task()
-            || self.threads.iter().any(|child| {
-                (child.working || child.waiting)
-                    && child
-                        .parent
-                        .as_ref()
-                        .is_some_and(|parent| Some(parent.thread.as_str()) == self.thread())
-            })
+        self.active_task() || self.child_work(self.thread())
+    }
+
+    pub(crate) fn can_stop_parent(&self, parent: &Self) -> bool {
+        self.connected
+            && !self.list_view()
+            && !self.loading()
+            && self
+                .visible_parent()
+                .is_some_and(|p| Some(p.thread.as_str()) == parent.thread())
+            && (parent.working() || parent.waiting() || parent.active_task() || self.child_work(parent.thread()))
     }
 
     pub(crate) fn turn_to_stop(&self) -> Option<u64> {

@@ -8383,6 +8383,43 @@ fn review_parent_reply(child: &str, parent: &str) -> AgentEvent {
 }
 
 #[test]
+fn stop_beside_a_review_only_targets_its_displayed_parent_and_keeps_the_answer() {
+    let mut ctrl = connected_controller();
+    ctrl.handle_intent(AgentIntent::DrawerOpened);
+    ctrl.handle_intent(AgentIntent::Action(ThreadAction::Open("child".into())));
+    ctrl.handle_event(waiting_review("child"));
+    ctrl.handle_intent(AgentIntent::DraftChanged("Unfinished answer".into()));
+    let stop = |ctrl: &mut AgentController, child: &str, parent: &str| {
+        let effects = ctrl.handle_intent(AgentIntent::StopParent {
+            child: child.into(),
+            parent: parent.into(),
+        });
+        effects
+            .into_iter()
+            .filter_map(|effect| match effect {
+                AgentEffect::SendLeverCommand(cmd) => Some(cmd),
+                _ => None,
+            })
+            .collect::<Vec<_>>()
+    };
+    assert!(stop(&mut ctrl, "child", "parent").is_empty());
+    ctrl.handle_event(review_parent_reply("child", "parent"));
+    assert!(stop(&mut ctrl, "child", "other").is_empty());
+    assert!(stop(&mut ctrl, "other", "parent").is_empty());
+    assert_eq!(
+        stop(&mut ctrl, "child", "parent"),
+        vec![AgentCommand::Stop {
+            thread: "parent".into(),
+            turn: None
+        }]
+    );
+    assert_eq!(ctrl.state().thread(), Some("child"));
+    assert_eq!(ctrl.pending_question().unwrap().custom_answer, "Unfinished answer");
+    ctrl.handle_event(AgentEvent::Disconnected);
+    assert!(stop(&mut ctrl, "child", "parent").is_empty());
+}
+
+#[test]
 fn only_the_open_reviews_parent_is_shown_and_the_live_records_stay_separate() {
     let mut ctrl = connected_controller();
     ctrl.handle_intent(AgentIntent::DrawerOpened);
