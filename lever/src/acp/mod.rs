@@ -158,6 +158,7 @@ pub(crate) fn discoverer(
 }
 
 pub(super) struct LoadSessionContext {
+    pub(super) commands: Option<Vec<crate::harness::HarnessCommand>>,
     pub(super) thread_id: String,
     pub(super) turn: u64,
     pub(super) session_id: String,
@@ -202,6 +203,7 @@ pub(super) enum PendingRpc {
     /// Loads an externally-started session via `session/load` and captures its
     /// replayed updates into a [`SessionHistory`](crate::harness::SessionHistory).
     LoadHistory {
+        commands: Option<Vec<crate::harness::HarnessCommand>>,
         thread_id: String,
         session_id: String,
     },
@@ -459,6 +461,11 @@ impl AcpHarness {
     ) -> Result<Self, HarnessSpawnError> {
         let transport = AcpTransport::new(HarnessProcess::launch(&config.name, cmd, cgroup_dir)?);
         let mut capabilities = ClientCapabilities::new().subagents(SubagentCapabilities::new());
+        if review.is_none() {
+            use agent_client_protocol_schema::v1::{ClientSessionCapabilities, CompactionCapabilities};
+            capabilities =
+                capabilities.session(ClientSessionCapabilities::new().compaction(CompactionCapabilities::new()));
+        }
         if dialect.question_forms().is_some() {
             capabilities =
                 capabilities.elicitation(ElicitationCapabilities::new().form(ElicitationFormCapabilities::new()));
@@ -1058,6 +1065,7 @@ impl Harness for AcpHarness {
         self.pending.insert(
             id,
             PendingRpc::LoadSession(LoadSessionContext {
+                commands: None,
                 thread_id: thread_id.to_string(),
                 turn,
                 session_id: sid.to_string(),
@@ -1095,6 +1103,7 @@ impl Harness for AcpHarness {
         self.pending.insert(
             id,
             PendingRpc::LoadHistory {
+                commands: None,
                 thread_id: thread_id.to_string(),
                 session_id: session_id.to_string(),
             },

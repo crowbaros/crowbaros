@@ -14,6 +14,7 @@ const STOP_UNSAVED: &str = "Lever asked the work to stop but could not save the 
 
 impl Service {
     pub(super) fn handle_stop_all(&mut self, log: &mut Log) -> RequestOutcome {
+        self.cancel_idle_compactions(None);
         self.cancel_reviews(None, None);
         let threads = self.threads_to_stop();
         let mut broadcasts = Vec::new();
@@ -160,6 +161,7 @@ impl Service {
     }
 
     fn stop_thread(&mut self, thread_id: &str, requested_turn: Option<u64>, log: &mut Log) -> Vec<Broadcast> {
+        self.cancel_compaction(&super::HarnessKey::Thread(thread_id.to_owned()));
         let mut broadcasts = self.withdraw_stopped_work(thread_id, requested_turn, true, log);
         broadcasts.extend(self.stop_turn(thread_id, requested_turn, true, log));
         broadcasts.extend(self.drop_stopped_queue(thread_id, log));

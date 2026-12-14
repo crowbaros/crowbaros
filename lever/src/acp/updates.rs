@@ -933,41 +933,30 @@ impl AcpHarness {
         let Some(raw_update) = params.get("update") else {
             return;
         };
-        // Route replayed updates into HistoryBuilder during external session import instead of dropping or emitting live.
-        if self.history_loads.contains_key(session_id) {
+        let loading = self.loading_sessions.contains(session_id) || self.history_loads.contains_key(session_id);
+        if loading || self.probe_sessions.iter().any(|s| s == session_id) {
             if let Ok(SessionUpdate::AvailableCommandsUpdate(update)) =
                 serde_json::from_value::<SessionUpdate>(raw_update.clone())
             {
-                let thread_id = self.pending.values().find_map(|p| match p {
-                    PendingRpc::LoadHistory {
-                        thread_id,
-                        session_id: loading,
-                    } if loading == session_id => Some(thread_id.clone()),
-                    _ => None,
-                });
-                if let Some(thread_id) = thread_id {
+                let commands = harness_commands(update.available_commands);
+                if !loading {
                     events.push(HarnessEvent::Commands {
-                        thread_id: Some(thread_id),
-                        commands: harness_commands(update.available_commands),
+                        thread_id: None,
+                        commands,
                     });
+                } else if let Some(buffer) = self.pending.values_mut().find_map(|rpc| match rpc {
+                    PendingRpc::LoadSession(ctx) if ctx.session_id == session_id => Some(&mut ctx.commands),
+                    PendingRpc::LoadHistory {
+                        session_id: id,
+                        commands,
+                        ..
+                    } if id == session_id => Some(commands),
+                    _ => None,
+                }) {
+                    *buffer = Some(commands);
                 }
             } else if let Some(builder) = self.history_loads.get_mut(session_id) {
                 builder.push_update(raw_update, self.dialect.as_ref());
-            }
-            return;
-        }
-        // Ignore replayed updates during session/load (SQLite is authoritative), keeping only AvailableCommandsUpdate.
-        let loading = self.loading_sessions.contains(session_id);
-        if loading || self.probe_sessions.iter().any(|s| s == session_id) {
-            let thread_id = if loading { self.loading_thread(session_id) } else { None };
-            if (thread_id.is_some() || !loading)
-                && let Ok(SessionUpdate::AvailableCommandsUpdate(update)) =
-                    serde_json::from_value::<SessionUpdate>(raw_update.clone())
-            {
-                events.push(HarnessEvent::Commands {
-                    thread_id,
-                    commands: harness_commands(update.available_commands),
-                });
             }
             return;
         }
@@ -1287,16 +1276,40 @@ impl AcpHarness {
                     self.invalidate_mode(session_id);
                 }
             }
+            Ok(SessionUpdate::UsageUpdate(update)) => {
+                events.push(HarnessEvent::ContextUsage {
+                    session_id: session_id.to_string(),
+                    usage: (update.size > 0).then_some(crate::harness::ContextUsage {
+                        used: update.used,
+                        window: update.size,
+                        compact_at: Some(update.size),
+                    }),
+                });
+            }
+            Ok(SessionUpdate::CompactionUpdate(update)) => {
+                use crate::harness::CompactionStatus;
+                use agent_client_protocol_schema::v1::CompactionStatus as AcpStatus;
+                let status = match update.status {
+                    AcpStatus::InProgress => CompactionStatus::InProgress,
+                    AcpStatus::Completed => CompactionStatus::Completed,
+                    AcpStatus::Failed => CompactionStatus::Failed,
+                    AcpStatus::Cancelled => CompactionStatus::Cancelled,
+                    _ => return,
+                };
+                events.push(HarnessEvent::Compaction {
+                    id: Some(update.compaction_id.0.to_string()),
+                    session_id: session_id.into(),
+                    status,
+                });
+            }
             // Intentionally omit streaming thoughts and updates handled elsewhere or ignored.
             Ok(
                 SessionUpdate::UserMessageChunk(_)
                 | SessionUpdate::AgentThoughtChunk(_)
-                | SessionUpdate::UsageUpdate(_)
                 | SessionUpdate::Plan(_)
                 | SessionUpdate::PlanUpdate(_)
                 | SessionUpdate::PlanRemoved(_)
                 | SessionUpdate::Notice(_)
-                | SessionUpdate::CompactionUpdate(_)
                 | SessionUpdate::CompactionSummaryChunk(_)
                 | SessionUpdate::SessionMessageChunk(_),
             ) => {}

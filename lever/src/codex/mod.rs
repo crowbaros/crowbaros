@@ -79,6 +79,7 @@ fn spawn(config: &HarnessConfig, options: HarnessLaunchOptions) -> Result<Box<dy
         in_cgroup: options.cgroup_dir.is_some(),
         unsaved: options.unsaved,
         protocol: Protocol {
+            background_compaction: options.background_compaction,
             review: options.review.map(review::Review::new),
             instance: config.id.clone(),
             store,
@@ -97,6 +98,7 @@ struct Codex {
 
 #[derive(Default)]
 struct Protocol {
+    background_compaction: Option<bool>,
     review: Option<review::Review>,
     initialized: bool,
     instance: String,
@@ -284,7 +286,7 @@ impl Protocol {
             }
             true
         });
-        self.turn_id = None;
+        self.extras.last_usage_turn = self.turn_id.take().filter(|_| matches!(outcome, TurnOutcome::Done));
         self.work = None;
         self.stopping = false;
         self.withdraw_parent();
@@ -509,6 +511,7 @@ impl Harness for Codex {
         let p = &mut self.protocol;
         p.turn = Some(turn);
         p.turn_id = None;
+        p.extras.last_usage_turn = None;
         p.stopping = false;
         p.streamed.clear();
         p.completed.clear();

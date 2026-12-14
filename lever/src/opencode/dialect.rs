@@ -96,6 +96,7 @@ impl AcpDialect for OpenCodeAcpDialect {
             existing_config.as_deref(),
             &person,
             options.free_hosted_models,
+            options.background_compaction,
             options.mcp_server.as_ref(),
         )
     }

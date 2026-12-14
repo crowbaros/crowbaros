@@ -139,6 +139,7 @@ pub(super) struct Extras {
     skills: BTreeMap<String, Skill>,
     limits: Option<String>,
     context: Option<String>,
+    pub(super) last_usage_turn: Option<String>,
     fast_tiers: HashMap<String, String>,
     model: Option<String>,
     tier: Option<String>,
@@ -156,7 +157,15 @@ impl Extras {
         self.limits = None;
     }
 
+    pub(super) fn clear_context(&mut self) {
+        self.context = None;
+    }
+
     pub(super) fn select_model(&mut self, model: Option<&str>) {
+        if self.model.as_deref() != model {
+            self.clear_context();
+            self.last_usage_turn = None;
+        }
         self.model = model.map(str::to_owned);
     }
 
@@ -167,14 +176,14 @@ impl Extras {
                 if (thread_id.is_none() || self.model.is_none())
                     && let Some(model) = config["model"].as_str()
                 {
-                    self.model = Some(model.to_owned());
+                    self.select_model(Some(model));
                 }
                 self.tier = config["service_tier"].as_str().map(str::to_owned);
             }
             "thread/start" | "thread/resume" | "thread/settings/updated" => {
                 let settings = payload.get("threadSettings").unwrap_or(payload);
                 if let Some(model) = settings["model"].as_str() {
-                    self.model = Some(model.to_owned());
+                    self.select_model(Some(model));
                 }
                 if let Some(mode) = settings["collaborationMode"]["mode"].as_str() {
                     self.planning = Some(mode == "plan");
@@ -268,7 +277,12 @@ impl Extras {
                 let tokens = &payload["tokenUsage"];
                 let used = tokens["last"]["totalTokens"].as_u64()?;
                 self.context = Some(match tokens["modelContextWindow"].as_u64().filter(|n| *n > 0) {
-                    Some(max) => format!("{used} of {max} tokens used"),
+                    Some(window) => crate::harness::ContextUsage {
+                        used,
+                        window,
+                        compact_at: None,
+                    }
+                    .description(),
                     None => format!("{used} tokens used"),
                 });
             }
@@ -377,7 +391,7 @@ impl Extras {
 
     pub(super) fn prepare(&mut self, message: &str, params: &mut Value) -> Result<Control, String> {
         if let Some(model) = params["model"].as_str() {
-            self.model = Some(model.to_owned());
+            self.select_model(Some(model));
         }
         let text = message.trim();
         if !text.contains('\n') && text.starts_with('/') {
@@ -541,7 +555,7 @@ mod tests {
         assert!(
             commands
                 .iter()
-                .any(|cmd| cmd.kind == CommandKind::Context && cmd.description == "150 of 500 tokens used")
+                .any(|cmd| cmd.kind == CommandKind::Context && cmd.description == "150 of 500 tokens used · 350 left")
         );
         assert!(!format!("{commands:?}").contains("private"));
         let HarnessEvent::Commands { commands, .. } = extras.commands(None) else {

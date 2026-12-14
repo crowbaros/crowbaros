@@ -1,5 +1,6 @@
 //! Active turn state, dispatch, Stop handling, update routing, and activity tracking.
 
+use super::compaction::{COMPACT, Candidate};
 use super::share_ledger::ShareLedger;
 use super::shares::{AttachedShareImage, WaitingShare};
 use super::wire::{
@@ -132,6 +133,36 @@ pub(super) struct WorkingTurn {
     /// The harness said something in this turn before its prompt went out:
     /// the person's message took over what it was doing.
     pub(super) heard_before_prompt: bool,
+}
+
+impl WorkingTurn {
+    pub(super) fn harness(turn: u64, meta: ThreadMeta, dispatch: TurnDispatch) -> Self {
+        Self {
+            turn,
+            message: String::new(),
+            from_surface: false,
+            handoff_prompt: None,
+            handoff_pending: false,
+            move_commit: None,
+            share_prompt: None,
+            share_images: Vec::new(),
+            share_audits: Vec::new(),
+            user_images: Vec::new(),
+            user_documents: Vec::new(),
+            cwd: meta.cwd,
+            existing_session_id: meta.harness_session_id,
+            desired_model: None,
+            model_inherited: false,
+            model_before_switch: None,
+            desired_effort: None,
+            mode: meta.mode,
+            access: None,
+            dispatch,
+            unsaved: false,
+            stop_asked: None,
+            heard_before_prompt: false,
+        }
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -999,6 +1030,90 @@ impl TurnTracker {
 }
 
 impl Service {
+    pub(super) fn compact_idle_threads(&mut self, now: Instant, log: &mut Log) -> Vec<Broadcast> {
+        self.due_compactions(now)
+            .into_iter()
+            .filter_map(|(key, candidate)| self.compact_idle(&key, candidate, log))
+            .collect()
+    }
+
+    fn compact_idle(&mut self, key: &HarnessKey, candidate: Candidate, log: &mut Log) -> Option<Broadcast> {
+        let thread = key.thread_id()?;
+        if self.slot_has_active_work(key)
+            || self.session_change_pending(thread)
+            || self.turns.session_reset_pending(thread)
+            || !self.is_thread_instance_runnable(thread)
+            || self.review_slot(thread).is_some()
+        {
+            return None;
+        }
+        let instance = self.slot_instance_id(key)?;
+        let harness = self.thread_harness(thread)?;
+        let session = candidate.session;
+        if harness.session_for_thread(thread) != Some(&session)
+            || harness.session_current_model(&session) != candidate.model.as_deref()
+            || self.session_disputed(&instance, &session)
+        {
+            return None;
+        }
+        let record = self.recorded();
+        if record.holds_work(thread)
+            || record.stop_stands(thread)
+            || record.stop_pending(Some(thread))
+            || record.end_unsaved(thread)
+            || record.being_deleted(thread)
+            || record.archived(thread) != Ok(false)
+            || record.latest_turn(thread) != Ok(Some((candidate.turn, TurnState::Done, None)))
+            || record.task_for_child(thread).ok()?.is_some()
+            || !record.attached_children(thread, None).ok()?.is_empty()
+        {
+            return None;
+        }
+        let meta = record.meta(thread).ok()??;
+        if meta.harness_session_id.as_deref() != Some(&session)
+            || meta.session_instance.as_deref() != Some(instance.as_str())
+            || meta.harness_instance.as_deref() != Some(instance.as_str())
+            || meta.needs_handoff
+            || meta.needs_history
+            || meta.has_pending_move()
+        {
+            return None;
+        }
+        let turn = self
+            .record()
+            .idle_compaction(thread, &session, unix_now())
+            .map_err(|err| store_failed(log, &err))
+            .ok()??;
+        self.context_prompt(thread, &session, turn, COMPACT, true);
+        self.clear_idle_since(key);
+        let dispatch = TurnDispatch::PromptInFlight {
+            session_id: session.clone(),
+        };
+        self.turns.begin_working_turn(
+            thread.into(),
+            WorkingTurn {
+                message: COMPACT.into(),
+                ..WorkingTurn::harness(turn, meta, dispatch)
+            },
+        );
+        if let Some(harness) = self.thread_harness_mut(thread) {
+            harness.send_prompt(thread, turn, &session, None, Default::default(), COMPACT);
+        }
+        Some(Broadcast {
+            thread_id: thread.into(),
+            message: WireEvent::Message {
+                thread: thread.into(),
+                turn,
+                text: COMPACT.into(),
+                context: None,
+                origin: Some(TurnOrigin::Harness),
+                images: Vec::new(),
+                documents: Vec::new(),
+            }
+            .into(),
+        })
+    }
+
     /// Whether Lever is still setting a thread's session to what the thread
     /// asks: until it has, what the harness says the session is at is not
     /// the thread's.
@@ -1612,7 +1727,6 @@ impl Service {
         }
 
         self.catalog.forget_pending_effort(thread_id);
-        let ambient = self.ambient_desktop_context(from_surface, thread_id, Some(&session_id));
         let mut share_audits = share_audits;
         let (mut resolved_images, mut image_fallback_blocks) =
             self.resolve_share_images(thread_id, share_images, &mut share_audits);
@@ -1659,6 +1773,13 @@ impl Service {
                 }
             }
         }
+        let standalone = handoff_prompt.is_none()
+            && share_prompt.is_none()
+            && image_fallback_blocks.is_empty()
+            && resolved_images.is_empty()
+            && resolved_documents.is_empty();
+        let compact = self.context_prompt(thread_id, &session_id, turn, &message, standalone);
+        let ambient = self.ambient_desktop_context(from_surface && !compact, thread_id, Some(&session_id));
         let mut context_parts = Vec::new();
         if let Some(handoff) = &handoff_prompt {
             context_parts.push(handoff.as_str());
@@ -1983,39 +2104,14 @@ impl Service {
         if held && let Some(harness) = self.thread_harness_mut(thread_id) {
             harness.cancel_session(&session_id);
         }
-        self.turns.begin_working_turn(
-            thread_id.to_string(),
-            WorkingTurn {
-                turn,
-                message: String::new(),
-                from_surface: false,
-                handoff_prompt: None,
-                handoff_pending: false,
-                move_commit: None,
-                share_prompt: None,
-                share_images: Vec::new(),
-                share_audits: Vec::new(),
-                user_images: Vec::new(),
-                user_documents: Vec::new(),
-                cwd: meta.cwd,
-                existing_session_id: meta.harness_session_id,
-                desired_model: None,
-                model_inherited: false,
-                model_before_switch: None,
-                desired_effort: None,
-                mode: meta.mode,
-                access: None,
-                dispatch: TurnDispatch::HarnessStarted {
-                    session_id,
-                    last_heard: Instant::now(),
-                    open_acts: HashSet::new(),
-                },
-                unsaved: false,
-                // Stamp stop_asked after last_heard so a quiet turn caught by held_stops stops cleanly without killing the harness.
-                stop_asked: held.then(Instant::now),
-                heard_before_prompt: false,
-            },
-        );
+        let dispatch = TurnDispatch::HarnessStarted {
+            session_id,
+            last_heard: Instant::now(),
+            open_acts: HashSet::new(),
+        };
+        let mut active = WorkingTurn::harness(turn, meta, dispatch);
+        active.stop_asked = held.then(Instant::now);
+        self.turns.begin_working_turn(thread_id.to_string(), active);
         broadcasts.push(Broadcast {
             thread_id: thread_id.to_string(),
             message: WireEvent::Message {

@@ -349,7 +349,7 @@ impl Codex {
                 return;
             }
         }
-        if !child && matches!(method, "thread/tokenUsage/updated" | "thread/settings/updated") {
+        if !child && method == "thread/settings/updated" {
             self.observe(method, params);
             return;
         }
@@ -374,6 +374,17 @@ impl Codex {
             return;
         }
         let turn_id = params["turnId"].as_str().or_else(|| params["turn"]["id"].as_str());
+        if !child && method == "thread/tokenUsage/updated" {
+            let expected = if p.turn.is_some() {
+                p.turn_id.as_deref()
+            } else {
+                p.extras.last_usage_turn.as_deref()
+            };
+            if expected.is_some() && expected == turn_id {
+                self.observe(method, params);
+            }
+            return;
+        }
         if child && (turn_id.is_none() || p.child_turns.get(sid).map(String::as_str) != turn_id) {
             return;
         }
@@ -541,6 +552,15 @@ impl Protocol {
         } else {
             "done"
         };
+        if ty == "contextCompaction" && !child && state == "done" {
+            self.extras.clear_context();
+            self.events.push(Event::Compaction {
+                status: crate::harness::CompactionStatus::Completed,
+                session_id: sid.into(),
+                id: Some(id.into()),
+            });
+            self.events.push(self.extras.commands(Some(&self.thread)));
+        }
         let thread_id = self.thread.clone();
         self.events.push(if child {
             Event::SubagentAct {
@@ -690,6 +710,9 @@ impl Codex {
         } else if self.unsaved {
             params["config"] = json!({"mcp_servers":{},"features.hooks":false});
         } else {
+            if let Some(enabled) = p.background_compaction {
+                params["config"]["features.async_compaction"] = json!(enabled);
+            }
             for server in servers {
                 let mut env: BTreeMap<_, _> = server.env.iter().cloned().collect();
                 if server.name == mcp::MCP_SERVER_NAME {
@@ -751,14 +774,15 @@ impl Codex {
         p.loading = None;
         let afresh = matches!(p.work.take(), Some(Work::Open { recovered: true, .. }));
         p.report_model_efforts();
-        p.events.push(Event::SessionReady {
+        let ready = Event::SessionReady {
             thread_id: p.thread.clone(),
             session_id: sid.into(),
             afresh,
             catalog: Some(p.catalog()),
             current_model: p.model.clone(),
-        });
+        };
         self.observe(method, result);
+        self.protocol.events.push(ready);
         Ok(())
     }
 

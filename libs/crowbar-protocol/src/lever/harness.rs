@@ -203,6 +203,29 @@ impl HarnessKind {
         }
     }
 
+    pub const fn native_background_compaction(self) -> bool {
+        matches!(self, Self::OpenCode | Self::Codex)
+    }
+
+    pub const fn background_compaction_hint(self) -> Option<&'static str> {
+        match self {
+            Self::ClaudeCode | Self::Antigravity => {
+                Some("Run /compact after 30 seconds idle at 80% of the limit. Can use tokens and delay a reply.")
+            }
+            Self::OpenCode => Some("Requires OpenCode 2.3.1 or later. Default follows OpenCode. Can use extra tokens."),
+            Self::Codex => Some("Experimental. Default follows Codex. Preparing summaries can use extra tokens."),
+            Self::Acp => None,
+        }
+    }
+
+    pub const fn may_omit_compaction_boundary(self) -> bool {
+        matches!(self, Self::OpenCode | Self::Antigravity | Self::Acp)
+    }
+
+    pub const fn idle_compaction(self) -> bool {
+        matches!(self, Self::ClaudeCode | Self::Antigravity)
+    }
+
     /// Whether instances of this kind offer free hosted Models.
     pub const fn supports_free_hosted_models(self) -> bool {
         match self {
@@ -355,6 +378,8 @@ pub struct HarnessInstanceConfig {
     /// Whether OpenCode's free hosted Models are enabled for this instance.
     #[serde(default, skip_serializing_if = "is_false")]
     pub free_hosted_models: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub background_compaction: Option<bool>,
     #[serde(default, skip_serializing_if = "InstanceModelsConfig::is_empty")]
     pub models: InstanceModelsConfig,
     /// Optional on-disk store paths watched for sessions started outside Lever

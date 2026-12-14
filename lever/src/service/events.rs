@@ -2,6 +2,7 @@
 //! updates, SQLite writes, and outbound [`Effects`], and sends a thread's
 //! harness what waited for it to start or for the one before it to end.
 
+use super::compaction::shows_usage;
 use super::slots::Held;
 use super::turns::TurnDispatch;
 use super::wire::{
@@ -11,7 +12,9 @@ use super::wire::{
 };
 use super::{HarnessKey, Service};
 use crate::handoff;
-use crate::harness::{EffortOption, HarnessCommand, HarnessEvent, ModelCatalog, TurnOutcome};
+use crate::harness::{
+    CompactionStatus, ContextUsage, EffortOption, HarnessCommand, HarnessEvent, ModelCatalog, TurnOutcome,
+};
 use crate::log::{Event, Log};
 use crate::store::{ActPatch, CommitThreadMove, HandoffKind, NewThreadMove, RetiredSession, SubagentActPatch};
 use crowbar_protocol::lever::{
@@ -21,6 +24,22 @@ use crowbar_protocol::lever::{
 impl Service {
     pub(super) fn apply_harness_event(&mut self, key: &HarnessKey, event: HarnessEvent, log: &mut Log) -> Effects {
         match event {
+            HarnessEvent::Compaction { session_id, id, status } => self.on_compaction(key, &session_id, id, status),
+            HarnessEvent::ContextUsage { session_id, usage } => {
+                if let Some(thread) = key.thread_id()
+                    && usage.is_some_and(ContextUsage::below_limit)
+                    && self.thread_harness(thread).and_then(|h| h.session_for_thread(thread)) == Some(&session_id)
+                    && self
+                        .harnesses
+                        .instance_of(key)
+                        .and_then(|id| self.instance_config(id))
+                        .is_some_and(|inst| inst.kind.idle_compaction())
+                    && self.review_slot(thread).is_none()
+                {
+                    self.record().rearm_idle_compaction(thread, &session_id, log);
+                }
+                self.on_context(key, &session_id, usage)
+            }
             HarnessEvent::TurnBound {
                 thread_id,
                 turn,
@@ -430,6 +449,9 @@ impl Service {
     ) -> Effects {
         let mut effects = Effects::default();
         let thread_key = HarnessKey::Thread(thread_id.to_string());
+        if let Some(context) = self.harnesses.context_mut(&thread_key) {
+            context.bind(session_id);
+        }
         self.sync_fallback_pid(&thread_key);
         let instance_id = self.slot_instance_id(&thread_key);
         if let Some(ref inst_id) = instance_id
@@ -891,6 +913,7 @@ impl Service {
                 return effects;
             }
         }
+        effects.extend(self.context_model_changed(thread_id));
         let (changes, saved) = self.save_model(thread_id, model);
         if let Err(err) = saved {
             store_failed(log, &err);
@@ -1067,6 +1090,7 @@ impl Service {
                 }
             }
             if model_changed {
+                effects.extend(self.context_model_changed(thread_id));
                 self.catalog.forget_pending_effort(thread_id);
                 effects.broadcasts.extend(self.mirror_effort(thread_id, log));
             } else if effort_changed && !self.catalog.has_pending_effort(thread_id) {
@@ -1204,18 +1228,93 @@ impl Service {
         effects
     }
 
+    fn context_model_changed(&mut self, thread: &str) -> Effects {
+        let key = HarnessKey::Thread(thread.to_owned());
+        self.cancel_compaction(&key);
+        let Some(session) = self
+            .thread_harness(thread)
+            .and_then(|h| h.session_for_thread(thread))
+            .map(str::to_owned)
+        else {
+            return Effects::default();
+        };
+        self.on_context(&key, &session, None)
+    }
+
+    fn on_compaction(
+        &mut self,
+        key: &HarnessKey,
+        session: &str,
+        id: Option<String>,
+        status: CompactionStatus,
+    ) -> Effects {
+        if let Some(thread) = key.thread_id()
+            && self.thread_harness(thread).and_then(|h| h.session_for_thread(thread)) == Some(session)
+        {
+            if let Some(context) = self.harnesses.context_mut(key)
+                && !context.compaction(session, id, status)
+            {
+                return Effects::default();
+            }
+            self.turns.forget_desktop_context(thread);
+            self.drop_thread_capture_sessions(thread);
+        }
+        self.on_context(key, session, None)
+    }
+
+    fn on_context(&mut self, key: &HarnessKey, session: &str, usage: Option<ContextUsage>) -> Effects {
+        let mut effects = Effects::default();
+        let Some(thread) = key.thread_id() else { return effects };
+        let Some(harness) = self.thread_harness(thread) else {
+            return effects;
+        };
+        if harness.session_for_thread(thread) != Some(session) || self.review_slot(thread).is_some() {
+            return effects;
+        }
+        let Some(context) = self.harnesses.context_mut(key) else {
+            return effects;
+        };
+        if context.update(session, usage)
+            && let Some(commands) = self.catalog.commands_for(thread)
+            && commands.iter().any(shows_usage)
+        {
+            effects.broadcasts.push(Broadcast {
+                thread_id: thread.into(),
+                message: WireEvent::Commands {
+                    thread: Some(thread.into()),
+                    instance: self.slot_instance_id(key),
+                    commands: self.commands_with_context(thread, commands),
+                }
+                .into(),
+            });
+        }
+        effects
+    }
+
     fn on_commands(&mut self, key: &HarnessKey, thread_id: Option<String>, commands: Vec<HarnessCommand>) -> Effects {
         let mut effects = Effects::default();
         let instance_id = self.slot_instance_id(key);
         match thread_id {
             Some(thread_id) => {
-                if let Some(commands) = self.catalog.note_thread_commands(&thread_id, commands) {
+                let session = self
+                    .thread_harness(&thread_id)
+                    .and_then(|h| h.session_for_thread(&thread_id))
+                    .map(str::to_owned);
+                if key.thread_id() == Some(&thread_id)
+                    && let Some(context) = self.harnesses.context_mut(key)
+                {
+                    context.advertised(session.as_deref(), &commands);
+                }
+                if self.catalog.note_thread_commands(&thread_id, commands).is_some() {
                     effects.broadcasts.push(Broadcast {
                         thread_id: thread_id.clone(),
                         message: WireEvent::Commands {
                             thread: Some(thread_id.clone()),
                             instance: instance_id.clone(),
-                            commands: commands_wire(commands),
+                            commands: self.commands_with_context(
+                                &thread_id,
+                                self.catalog.commands_for(&thread_id).unwrap_or_default(),
+                            ),
                         }
                         .into(),
                     });
@@ -1457,8 +1556,39 @@ impl Service {
             self.request_kill_for_thread(thread_id, "after the review stopped");
         }
         let mut handoff_broadcasts = Vec::new();
+        let key = HarnessKey::Thread(thread_id.into());
+        let mut outcome = outcome;
+        let implicit_compaction = self
+            .harnesses
+            .context_mut(&key)
+            .is_some_and(|ctx| ctx.finish(turn, &mut outcome));
         if matches!(outcome, TurnOutcome::Done) {
             handoff_broadcasts = self.record().handoff_delivered(thread_id, log);
+            if implicit_compaction
+                && self
+                    .harnesses
+                    .instance_of(&key)
+                    .and_then(|id| self.instance_config(id))
+                    .is_some_and(|inst| inst.kind.may_omit_compaction_boundary())
+                && let Some(active) = self.turns.working_turn(thread_id)
+                && let TurnDispatch::PromptInFlight { session_id } = &active.dispatch
+                && self
+                    .thread_harness(thread_id)
+                    .and_then(|h| h.session_for_thread(thread_id))
+                    == Some(session_id)
+            {
+                let session = session_id.clone();
+                let usage = self
+                    .harnesses
+                    .context(&key)
+                    .and_then(super::compaction::LiveContext::usage_after_compact);
+                self.turns.forget_desktop_context(thread_id);
+                self.drop_thread_capture_sessions(thread_id);
+                handoff_broadcasts.extend(self.on_context(&key, &session, usage).broadcasts);
+            }
+        }
+        if !matches!(outcome, TurnOutcome::Done) || self.recorded().stop_stands(thread_id) {
+            self.cancel_compaction(&key);
         }
         let taken = self.turns.take_working_turn(thread_id);
         let unsaved = taken.as_ref().is_some_and(|active| active.unsaved);

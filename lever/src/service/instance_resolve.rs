@@ -32,6 +32,14 @@ impl Service {
             .is_some_and(|i| factory::describe(i.kind).supports_free_hosted_models && i.free_hosted_models)
     }
 
+    pub(super) fn background_compaction_for(&self, instance_id: &str) -> Option<bool> {
+        let version = self
+            .instances
+            .probe_of(instance_id)
+            .and_then(|probe| probe.version.as_deref());
+        factory::background_compaction(self.instance_config(instance_id)?, version)
+    }
+
     pub(super) fn instances_broadcast(&self) -> Broadcast {
         Broadcast {
             thread_id: ACTIVITY.to_string(),

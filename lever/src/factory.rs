@@ -72,6 +72,48 @@ pub(crate) fn describe(kind: HarnessKind) -> &'static HarnessKindSpec {
     registration(kind).spec
 }
 
+pub(crate) fn unsupported_version(instance: &HarnessInstanceConfig, version: Option<&str>) -> Option<String> {
+    let spec = describe(instance.kind);
+    let min = spec.min_version?;
+    let parsed = version.and_then(crate::version::parse_semver);
+    if spec.require_same_minor {
+        if parsed.is_some_and(|v| v >= min && (v.0, v.1) == (min.0, min.1)) {
+            return None;
+        }
+        let remedy = if parsed.is_some_and(|v| v < min) {
+            "Update the program in Packages or select a compatible program in Lever Settings."
+        } else {
+            "Select a compatible program in Lever Settings."
+        };
+        return Some(format!(
+            "{} needs {} {}.{}.x. {remedy}",
+            instance.name,
+            instance.kind.label(),
+            min.0,
+            min.1
+        ));
+    }
+    (parsed? < min).then(|| {
+        format!(
+            "Version {} is older than Lever supports (requires {}.{}.{} or newer).",
+            version.unwrap_or_default(),
+            min.0,
+            min.1,
+            min.2
+        )
+    })
+}
+
+pub(crate) fn background_compaction(instance: &HarnessInstanceConfig, version: Option<&str>) -> Option<bool> {
+    match instance.kind {
+        HarnessKind::Codex if unsupported_version(instance, version).is_none() => instance.background_compaction,
+        HarnessKind::OpenCode if version.and_then(crate::version::parse_semver)? >= (2, 3, 1) => {
+            instance.background_compaction
+        }
+        _ => None,
+    }
+}
+
 pub(crate) fn private_review_store(key: &str) -> bool {
     key.starts_with("opencode:") || key.starts_with("antigravity:")
 }
@@ -211,6 +253,28 @@ mod tests {
     use std::path::{Path, PathBuf};
 
     #[test]
+    fn codex_background_compaction_needs_a_verified_cli() {
+        let mut instance = builtin_codex();
+        instance.background_compaction = Some(true);
+        for version in [None, Some("unknown"), Some("0.176.0")] {
+            assert_eq!(background_compaction(&instance, version), None);
+        }
+        assert_eq!(background_compaction(&instance, Some("0.177.1")), Some(true));
+    }
+
+    #[test]
+    fn opencode_background_compaction_requires_a_supported_version() {
+        let mut instance = builtin_opencode();
+        instance.background_compaction = Some(false);
+        for version in [None, Some("unknown"), Some("2.3.0")] {
+            assert_eq!(background_compaction(&instance, version), None);
+        }
+        for version in ["2.3.1", "2.4.5"] {
+            assert_eq!(background_compaction(&instance, Some(version)), Some(false));
+        }
+    }
+
+    #[test]
     fn antigravity_reviews_require_the_checked_cli_model_effort_and_default_sign_in() {
         let mut instance = (antigravity::HARNESS_SPEC.builtin_instance.unwrap())();
         instance.enabled = true;
@@ -299,6 +363,7 @@ mod tests {
             env: BTreeMap::new(),
             sensitive_env: Vec::new(),
             free_hosted_models: false,
+            background_compaction: None,
             models: InstanceModelsConfig::default(),
             watch_paths: Vec::new(),
         }

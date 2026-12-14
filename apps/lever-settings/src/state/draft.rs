@@ -163,6 +163,30 @@ pub(crate) fn parse_shell_args(raw: &str) -> Vec<String> {
 }
 
 impl LeverSettingsState {
+    pub(crate) fn set_compaction(&mut self, id: &str, enabled: Option<bool>, backend: &dyn LeverBackend) -> bool {
+        if !self.require_connected() {
+            return false;
+        }
+        let Some(mut config) = self.instance(id).map(|inst| inst.config.clone()) else {
+            return false;
+        };
+        if !config.kind.native_background_compaction() && !config.kind.idle_compaction() {
+            return false;
+        }
+        config.background_compaction = enabled;
+        self.refusal_error = None;
+        match backend.update_instance(config) {
+            Ok(updated) => {
+                self.upsert_status(updated, false);
+                true
+            }
+            Err(err) => {
+                self.handle_backend_error(err);
+                false
+            }
+        }
+    }
+
     pub(crate) fn discard_draft(&mut self) {
         self.reset_draft_from_selected();
         self.refusal_error = None;

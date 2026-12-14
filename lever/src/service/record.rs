@@ -679,6 +679,17 @@ impl<'a> Recorder<'a> {
             .begin_turn_with_attachments(thread_id, new_thread, message, mode, attachments, now)
     }
 
+    pub(super) fn idle_compaction(&mut self, thread: &str, session: &str, now: i64) -> Result<Option<u64>, String> {
+        self.store
+            .begin_idle_compaction(thread, session, super::compaction::COMPACT, now)
+    }
+
+    pub(super) fn rearm_idle_compaction(&mut self, thread: &str, session: &str, log: &mut Log) {
+        if let Err(err) = self.store.rearm_idle_compaction(thread, session) {
+            store_failed(log, &err);
+        }
+    }
+
     pub(super) fn wait_turn_begun(&mut self, wait: &WaitRecord, message: &str, now: i64) -> Result<u64, String> {
         self.turns
             .remember_parent(&wait.thread_id, self.store.task_for_child(&wait.thread_id)?.as_ref());

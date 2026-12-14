@@ -213,6 +213,7 @@ impl Service {
                 env: cfg.env.into_iter().collect(),
                 sensitive_env: Vec::new(),
                 free_hosted_models: legacy_free && factory::describe(kind).supports_free_hosted_models,
+                background_compaction: None,
                 models: InstanceModelsConfig::default(),
                 watch_paths: cfg
                     .watch_paths
@@ -355,5 +356,13 @@ impl Service {
     /// As [`Service::frames_on_capture_ready`].
     pub fn on_capture_ready(&mut self, log: &mut Log) -> Effects {
         self.capture_ready(log).into()
+    }
+
+    pub fn thread_harness_stale(&self, thread: &str) -> bool {
+        self.slot_is_stale(&HarnessKey::Thread(thread.into()))
+    }
+
+    pub fn compact_after_idle(&mut self, elapsed: Duration, log: &mut Log) -> Vec<Broadcast> {
+        broadcasts(self.compact_idle_threads(std::time::Instant::now() + elapsed, log))
     }
 }

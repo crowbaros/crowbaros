@@ -1006,3 +1006,123 @@ fn review_sessions_cannot_list_or_change_ordinary_sessions_and_stop_at_a_violati
     assert!(harness.transport.inbox.is_empty());
     Box::new(harness).kill_tree(&[]);
 }
+
+fn compaction_harness() -> AcpHarness {
+    let cfg = HarnessConfig {
+        id: "cat-test".into(),
+        name: "cat-test".into(),
+        program: "/bin/cat".into(),
+        args: Vec::new(),
+        env: Vec::new(),
+        watch_paths: Vec::new(),
+        kind: HarnessKind::Acp,
+    };
+    AcpHarness::spawn_with_dialect(&cfg, HarnessLaunchOptions::default(), Box::new(GenericAcpDialect)).unwrap()
+}
+
+#[test]
+fn commands_received_during_acp_resume_belong_only_to_a_successfully_loaded_session() {
+    for (history, success) in [(false, true), (false, false), (true, true), (true, false)] {
+        let mut harness = compaction_harness();
+        harness.caps.load_session = true;
+        if history {
+            assert!(harness.load_session_history("t", "main", "/tmp", &[]));
+        } else {
+            harness.ensure_session("t", 1, "/tmp", Some("main"), &[]);
+        }
+        let id = *harness
+            .pending
+            .iter()
+            .find(|(_, rpc)| matches!(rpc, PendingRpc::LoadSession(_) | PendingRpc::LoadHistory { .. }))
+            .unwrap()
+            .0;
+        let mut events = Vec::new();
+        harness.handle_message(json!({"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"main","update":{
+            "sessionUpdate":"available_commands_update","availableCommands":[{"name":"compact","description":"Compact"}]
+        }}}), &mut events);
+        assert!(events.is_empty(), "{events:?}");
+        let response = if success {
+            json!({"jsonrpc":"2.0","id":id,"result":{}})
+        } else {
+            json!({"jsonrpc":"2.0","id":id,"error":{"code":-32000,"message":"gone"}})
+        };
+        harness.handle_message(response, &mut events);
+        if success {
+            assert_eq!(harness.session_for_thread("t"), Some("main"));
+            let [
+                HarnessEvent::Commands {
+                    thread_id: Some(thread),
+                    commands,
+                },
+                ready,
+            ] = events.as_slice()
+            else {
+                panic!("{events:?}");
+            };
+            assert_eq!(thread, "t");
+            assert_eq!(commands[0].name, "compact");
+            if history {
+                assert!(matches!(ready, HarnessEvent::HistoryLoaded { .. }));
+            } else {
+                assert!(matches!(ready, HarnessEvent::SessionReady { .. }));
+            }
+        } else if history {
+            assert!(matches!(events.as_slice(), [HarnessEvent::HistoryLoadFailed { .. }]));
+        } else {
+            assert!(events.is_empty(), "{events:?}");
+        }
+    }
+}
+
+#[test]
+fn compaction_and_usage_belong_to_the_live_main_session() {
+    let mut harness = compaction_harness();
+    assert!(harness.bind_session("t", "main"));
+    harness.child_to_thread.insert("child".into(), "t".into());
+    let mut events = Vec::new();
+    let update = |harness: &mut AcpHarness, session: &str, value: Value, events: &mut Vec<HarnessEvent>| {
+        harness.handle_message(
+            json!({"jsonrpc":"2.0","method":"session/update","params":{"sessionId":session,"update":value}}),
+            events,
+        );
+    };
+    let usage = json!({"sessionUpdate":"usage_update","size":1000,"used":850});
+    let boundary = json!({"sessionUpdate":"compaction_update","compactionId":"one","status":"completed","summary":[{"type":"text","text":"private summary"}]});
+    update(&mut harness, "child", usage.clone(), &mut events);
+    update(&mut harness, "child", boundary.clone(), &mut events);
+    harness.loading_sessions.insert("main".into());
+    update(&mut harness, "main", usage.clone(), &mut events);
+    update(&mut harness, "main", boundary.clone(), &mut events);
+    harness.loading_sessions.clear();
+    assert!(events.is_empty(), "{events:?}");
+    update(&mut harness, "main", usage, &mut events);
+    update(&mut harness, "main", boundary, &mut events);
+    assert!(
+        matches!(
+            events.as_slice(),
+            [HarnessEvent::ContextUsage { usage: Some(u), .. },
+             HarnessEvent::Compaction { session_id, id: Some(id), status:crate::harness::CompactionStatus::Completed }]
+            if u.used == 850 && u.window == 1000 && u.near_limit() && session_id == "main" && id == "one"
+        ),
+        "{events:?}"
+    );
+    use crate::harness::CompactionStatus;
+    for (name, expected) in [
+        ("in_progress", CompactionStatus::InProgress),
+        ("failed", CompactionStatus::Failed),
+        ("cancelled", CompactionStatus::Cancelled),
+    ] {
+        events.clear();
+        update(
+            &mut harness,
+            "main",
+            json!({"sessionUpdate":"compaction_update","compactionId":"next","status":name}),
+            &mut events,
+        );
+        assert!(
+            matches!(events.as_slice(),[HarnessEvent::Compaction{id:Some(id),status,..}] if id=="next" && *status==expected),
+            "{events:?}"
+        );
+    }
+    Box::new(harness).kill_tree(&[]);
+}

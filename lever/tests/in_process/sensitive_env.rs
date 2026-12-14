@@ -373,6 +373,7 @@ fn locked_state_refusals_and_automatic_recovery_at_unlock_without_a_bus() {
         env: BTreeMap::new(),
         sensitive_env: vec!["API_KEY".into()],
         free_hosted_models: false,
+        background_compaction: None,
         models: Default::default(),
         watch_paths: Vec::new(),
     });
@@ -388,6 +389,7 @@ fn locked_state_refusals_and_automatic_recovery_at_unlock_without_a_bus() {
         env: BTreeMap::new(),
         sensitive_env: Vec::new(),
         free_hosted_models: false,
+        background_compaction: None,
         models: Default::default(),
         watch_paths: Vec::new(),
     });
@@ -1000,6 +1002,7 @@ fn keyring_wake_refreshes_keyring_only_without_running_full_harness_probes() {
         env: BTreeMap::new(),
         sensitive_env: vec!["API_KEY".into()],
         free_hosted_models: false,
+        background_compaction: None,
         models: Default::default(),
         watch_paths: Vec::new(),
     });
@@ -1056,6 +1059,7 @@ fn send_succeeds_during_initial_quick_probe_when_unlocked_and_leaves_no_thread_i
         env: BTreeMap::new(),
         sensitive_env: vec!["API_KEY".into()],
         free_hosted_models: false,
+        background_compaction: None,
         models: Default::default(),
         watch_paths: Vec::new(),
     });
@@ -1105,4 +1109,46 @@ fn send_succeeds_during_initial_quick_probe_when_unlocked_and_leaves_no_thread_i
         1,
         "locked launch refusal must not create a second thread in SQLite"
     );
+}
+
+#[test]
+fn learning_the_opencode_version_marks_an_early_turn_for_refresh_after_it_finishes() {
+    let dir = TempDir::new();
+    let keyring = MemoryKeyring::unlocked();
+    keyring.seed("early", "API_KEY", "fixture");
+    let mut cfg = LeverSettings::default();
+    let mut instance = cfg
+        .instances
+        .iter()
+        .find(|inst| inst.kind == HarnessKind::OpenCode)
+        .unwrap()
+        .clone();
+    instance.id = "early".into();
+    instance.name = "Early".into();
+    instance.sensitive_env = vec!["API_KEY".into()];
+    instance.background_compaction = Some(true);
+    cfg.instances.push(instance);
+    let prober = Box::new(QuickLockedProber {
+        inner: FakeProber {
+            keyring: keyring.clone(),
+        },
+    });
+    let (mut svc, mut log, factory, ..) = make_service_with_prober(&dir, Some(cfg), keyring, prober);
+    let sent = svc
+        .handle_request(
+            1,
+            true,
+            false,
+            &json!({"op":"send","instance":"early","text":"early"}),
+            &mut log,
+        )
+        .reply
+        .unwrap();
+    assert_eq!(sent["reply"], "sent", "{sent}");
+    let thread = sent["thread"].as_str().unwrap();
+    assert!(!svc.thread_harness_stale(thread));
+    let status = instances_reply(&mut svc, &mut log, 1, true);
+    assert_eq!(find_instance(&status, "early")["version"], "2.4.1");
+    assert!(svc.thread_harness_stale(thread));
+    assert_eq!(factory.lock().unwrap().len(), 1);
 }

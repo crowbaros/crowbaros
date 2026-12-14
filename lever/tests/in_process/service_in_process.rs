@@ -16803,3 +16803,5 @@ fn attached_work_waits_to_retry_an_unreadable_queue_without_spinning() {
     );
     svc.shutdown(&mut log).unwrap();
 }
+
+mod compaction;
