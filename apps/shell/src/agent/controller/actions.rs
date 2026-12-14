@@ -386,7 +386,7 @@ impl AgentController {
                 let review = &mut self.in_hand.review;
                 review.details = !review.details;
                 if review.details {
-                    effects.push(AgentEffect::ScrollToBottomIfNearBottom);
+                    effects.push(AgentEffect::ScrollToBottom);
                     if !review.checking {
                         review.check(&self.state, effects);
                     }
@@ -427,7 +427,23 @@ impl AgentController {
                 let Some(turn) = self.in_hand.review.evidence.as_ref().map(|e| e.assigned.turn) else {
                     return false;
                 };
-                self.set_composer_text(format!("Recheck the finding from turn {turn} against the current files. What changed and what still holds?"), effects);
+                self.set_composer_text(review::recheck_message(turn), effects);
+                effects.push(AgentEffect::ScrollToBottom);
+                effects.push(AgentEffect::Focus(FocusTarget::Composer));
+            }
+            ThreadAction::ClearRecheck(thread) => {
+                if !self.open_assignment(&thread)
+                    || !active_ask_queue(&self.state).is_empty()
+                    || !self
+                        .in_hand
+                        .review
+                        .evidence
+                        .as_ref()
+                        .is_some_and(|e| self.composer.current_draft == review::recheck_message(e.assigned.turn))
+                {
+                    return false;
+                }
+                self.set_composer_text("", effects);
                 effects.push(AgentEffect::Focus(FocusTarget::Composer));
             }
             ThreadAction::ReviewSource { child, parent } => {

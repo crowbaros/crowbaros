@@ -226,12 +226,18 @@ impl AgentSurface {
             .children(self.waiting_reviews(&controller.state, parent.thread(), reading.width().into(), p, cx))
             .child(
                 div()
-                    .id("review-parent")
+                    .relative()
                     .flex_1()
                     .min_h_0()
-                    .overflow_y_scroll()
-                    .track_scroll(&reading.handle)
-                    .child(body),
+                    .child(
+                        div()
+                            .id("review-parent")
+                            .size_full()
+                            .overflow_y_scroll()
+                            .track_scroll(&reading.handle)
+                            .child(body),
+                    )
+                    .when(reading.handle.offset().y < px(-1.), |area| area.child(top_fade(p))),
             )
             .child(
                 div()

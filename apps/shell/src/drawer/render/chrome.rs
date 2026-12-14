@@ -390,10 +390,10 @@ impl AgentSurface {
                     .iter()
                     .find(|t| t.thread == parent.thread)
                     .map_or_else(|| "Parent thread".into(), |t| rows::row_title_or_untitled(&t.title));
-                if width < 400. {
-                    format!("From {name}")
+                if beside && width < 440. {
+                    format!("Parent turn {}", parent.turn)
                 } else {
-                    format!("From {name} · Turn {}", parent.turn)
+                    format!("Parent turn {} · {name}", parent.turn)
                 }
             });
             bar = bar.child(
@@ -1858,7 +1858,11 @@ impl AgentSurface {
                                         && !self.picker_open
                                         && controller.share_menu.is_none()
                                     {
-                                        style::mix(p.canvas, p.line, 0.52)
+                                        if state.task_parent().is_some() && !controller.draft.is_empty() {
+                                            evidence::link_ink(p)
+                                        } else {
+                                            style::mix(p.canvas, p.line, 0.52)
+                                        }
                                     } else {
                                         style::mix(p.canvas, p.line, 0.2)
                                     },
@@ -1885,6 +1889,38 @@ impl AgentSurface {
                                     .when_some(self.staged_attachments_strip(controller, p, cx), |box_div, strip| {
                                         box_div.child(strip)
                                     })
+                                })
+                                .when(ask.is_none() && controller.prepared_recheck(), |b| {
+                                    let Some(child) = state.thread() else {
+                                        return b;
+                                    };
+                                    b.child(
+                                        div()
+                                            .w_full()
+                                            .flex()
+                                            .items_center()
+                                            .justify_between()
+                                            .px(px(12.))
+                                            .pt(px(5.))
+                                            .mb(px(-6.))
+                                            .child(
+                                                div()
+                                                    .text_size(px(style::SMALL))
+                                                    .text_color(rgb(evidence::link_ink(p)))
+                                                    .font_weight(FontWeight::SEMIBOLD)
+                                                    .child("Recheck draft"),
+                                            )
+                                            .child(
+                                                self.evidence_action(
+                                                    ThreadAction::ClearRecheck(child.into()),
+                                                    "Clear".into(),
+                                                    true,
+                                                    p,
+                                                    cx,
+                                                )
+                                                .aria_label("Clear the prepared recheck draft"),
+                                            ),
+                                    )
                                 })
                                 .child(if let Some(q) = question {
                                     Self::answer_field(self.input.clone(), q, focused && self.reachable, p, cx)

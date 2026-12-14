@@ -24,12 +24,29 @@ fn changed(source: &ReviewSource, evidence: &ReviewEvidence) -> Option<&'static 
     }
 }
 
+pub(super) fn link_ink(p: Palette) -> u32 {
+    crowbar_theme::ensure_contrast(p.accent, style::block_fill(p), 4.5)
+}
+
+pub(super) fn stale(record: &ReviewEvidence) -> bool {
+    record
+        .assigned
+        .source
+        .as_ref()
+        .is_some_and(|s| changed(s, record).is_some())
+}
+
 fn headline(evidence: &ReviewEvidence) -> (String, bool) {
     let Some(source) = evidence.assigned.source.as_ref() else {
         return ("No observation for this turn".into(), false);
     };
     if let Some(reason) = changed(source, evidence) {
-        return (format!("{reason} · Turn {} may be stale", evidence.assigned.turn), true);
+        let subject = if evidence.latest.is_some() {
+            format!("Turn {}", evidence.assigned.turn)
+        } else {
+            "This answer".into()
+        };
+        return (format!("{reason} · {subject} may be stale"), true);
     }
     if source.revision != evidence.revision || source.folder_changed.is_none() {
         return ("Couldn’t verify the folder".into(), true);
@@ -39,7 +56,7 @@ fn headline(evidence: &ReviewEvidence) -> (String, bool) {
     }
     (
         source.revision.as_deref().map_or_else(
-            || "Revision unknown · This folder can change".into(),
+            || "Revision unknown · Comparing folder metadata".into(),
             |id| format!("Revision {} · No change detected", short(id)),
         ),
         false,
@@ -48,6 +65,21 @@ fn headline(evidence: &ReviewEvidence) -> (String, bool) {
 
 fn short(id: &str) -> &str {
     &id[..id.floor_char_boundary(8)]
+}
+
+fn finding_lead(turn: &agent::Turn) -> Option<String> {
+    let answer = turn.parts().answer.into_iter().find_map(|part| match part {
+        agent::AnswerPart::Text(text) => Some(text),
+        agent::AnswerPart::Steered(_) => None,
+    })?;
+    let first = answer.trim_start().lines().next()?;
+    let parsed = crate::markdown::line(&first[..first.floor_char_boundary(256)]);
+    let lead = parsed
+        .spans
+        .first()
+        .filter(|s| s.look.strong && s.range.start == 0)
+        .map_or(parsed.text.as_str(), |s| &parsed.text[s.range.clone()]);
+    (!lead.is_empty()).then(|| quotes::preview_snippet(lead, 96))
 }
 
 fn work_summary(turn: &agent::Turn) -> String {
@@ -117,6 +149,11 @@ impl AgentSurface {
     ) -> Stateful<Div> {
         let id = controls::control_id(&action);
         let click = action.clone();
+        let hover = if matches!(action, ThreadAction::DraftRecheck(_)) {
+            style::mix(style::block_fill(p), p.accent, 0.21)
+        } else {
+            style::hover_fill(p)
+        };
         div()
             .id(SharedString::from(id.clone()))
             .role(Role::Button)
@@ -131,14 +168,14 @@ impl AgentSurface {
             .text_size(px(style::SMALL))
             .line_height(px(18.))
             .font_weight(FontWeight::SEMIBOLD)
-            .text_color(rgb(if enabled { style::accent_ink(p) } else { p.muted }))
+            .text_color(rgb(if enabled { link_ink(p) } else { p.muted }))
             .rounded(px(style::RADIUS_S))
             .border_1()
             .border_color(transparent_black())
             .when(enabled, |b| {
                 b.tab_index(0)
                     .cursor_pointer()
-                    .hover(move |s| s.bg(rgb(style::hover_fill(p))))
+                    .hover(move |s| s.bg(rgb(hover)))
                     .focus(move |s| s.border_color(rgb(p.focus)))
                     .on_mouse_down(MouseButton::Left, |_, w, _| w.prevent_default())
                     .on_click(cx.listener(move |this, _, w, cx| this.action(click.clone(), w, cx)))
@@ -162,36 +199,27 @@ impl AgentSurface {
         let child = state.thread()?;
         let source = record.assigned.source.as_ref()?;
         let access = access_label(&source.access).unwrap_or("Access unknown");
-        let mut block = div()
-            .w_full()
-            .flex()
-            .flex_col()
-            .child(line(format!("Lever observed {} · {access}", when(source.observed)), p));
+        let mut block = div().w_full().flex().flex_col().child(line(
+            format!("Observed by Lever · {} · {access}", when(source.observed)),
+            p,
+        ));
         let mut revision = row();
         if let Some(id) = &source.revision {
             let full = id.clone();
             revision = revision.child(
                 self.evidence_action(
                     ThreadAction::CopyRevision(child.into()),
-                    format!("Revision {}", short(id)),
+                    format!("Reviewed at {}", short(id)),
                     true,
                     p,
                     cx,
                 )
                 .ml(px(-4.))
                 .flex_none()
-                .text_color(rgb(p.text))
-                .child(icon("copy", p.muted, 13.))
+                .child(icon("copy", link_ink(p), 13.))
                 .aria_label(format!("Copy the observed revision {id}"))
                 .tooltip(move |_, cx| cx.new(|_| style::Tip::new(format!("Copy {full}"), p)).into()),
             );
-            if record.revision != source.revision {
-                let current = record.revision.as_deref().map_or_else(
-                    || "Current revision unknown".into(),
-                    |now| format!("Current revision {}", short(now)),
-                );
-                block = block.child(line(current, p));
-            }
         } else {
             revision = revision.child(line("No Git revision recorded", p).flex_none());
         }
@@ -207,6 +235,14 @@ impl AgentSurface {
             );
         }
         block = block.child(revision);
+        if record.revision != source.revision {
+            let current = record.revision.as_deref().map_or_else(
+                || "Current revision unknown".into(),
+                |now| format!("Current revision {}", short(now)),
+            );
+            block = block.child(line(current, p));
+        }
+
         if source.folder_changed.is_none() {
             block = block.child(line("Folder comparison unavailable", p));
         }
@@ -285,38 +321,39 @@ impl AgentSurface {
         ] {
             let available = enabled && (!is_parent || controller.review_parent.is_some());
             let summary = source.map_or_default(work_summary);
+            let tone = if available { link_ink(p) } else { p.muted };
+            let description = if is_parent {
+                "Inspect work in the parent thread"
+            } else {
+                "Inspect the assignment and its work"
+            };
             detail = detail.child(
-                row()
-                    .ml(px(-4.))
-                    .flex_wrap()
-                    .child(
-                        self.evidence_action(
-                            ThreadAction::ReviewSource {
-                                child: child.into(),
-                                parent: is_parent,
-                            },
-                            label,
-                            available,
-                            p,
-                            cx,
-                        )
-                        .child(icon(
-                            "chevron-right",
-                            if available { style::accent_ink(p) } else { p.muted },
-                            12.,
-                        )),
-                    )
-                    .when(!summary.is_empty(), |d| d.child(line(summary, p))),
+                self.evidence_action(
+                    ThreadAction::ReviewSource {
+                        child: child.into(),
+                        parent: is_parent,
+                    },
+                    label,
+                    available,
+                    p,
+                    cx,
+                )
+                .w_full()
+                .ml(px(-4.))
+                .min_h(px(28.))
+                .aria_description(format!("{description} · {summary}"))
+                .child(div().flex_1())
+                .when(!summary.is_empty(), |d| {
+                    d.child(line(summary, p).font_weight(FontWeight::NORMAL).text_right())
+                })
+                .child(div().flex_none().child(icon("chevron-right", tone, 13.))),
             );
         }
         if record.assigned.answer_bytes > REVIEW_EXCERPT_BYTES as u64 && record.outcome == TaskState::Done {
             detail = detail.child(line("Only an excerpt of this answer fits in the parent.", p));
         }
-        if record.assigned.source.is_some() {
-            detail = detail.child(line("Messages and files sent to a Model can’t be recalled.", p));
-        }
         let text = match record.checked {
-            Some(at) => format!("Checked {}", when(at)),
+            Some(at) => format!("Last checked {}", when(at)),
             None => "Comparison unavailable".into(),
         };
         let caption = if controller.checking_review {
@@ -330,7 +367,7 @@ impl AgentSurface {
         };
         Some(
             detail.child(
-                row().child(line(text, p)).child(
+                row().justify_between().child(line(text, p)).child(
                     self.evidence_action(
                         ThreadAction::CheckReview(child.into()),
                         caption.into(),
@@ -348,6 +385,7 @@ impl AgentSurface {
     pub(super) fn review_evidence(
         &self,
         controller: &AgentRenderSnapshot,
+        short_window: bool,
         p: Palette,
         cx: &mut Context<Self>,
     ) -> Option<Div> {
@@ -363,8 +401,22 @@ impl AgentSurface {
         } else {
             evidence.map_or_else(|| ("Evidence unavailable".into(), false), headline)
         };
-        let color = if caution { p.warning() } else { p.muted };
+        let observed = evidence.and_then(|e| e.assigned.source.as_ref());
+        let (symbol, color) = if caution {
+            ("alert", p.warning())
+        } else if observed.is_some_and(|s| s.revision.is_some()) {
+            ("check", p.success())
+        } else if observed.is_some() {
+            ("folder", p.muted)
+        } else {
+            ("clock", p.muted)
+        };
         let expanded = controller.review_details;
+        let lead = evidence
+            .filter(|_| short_window && expanded)
+            .and_then(|e| state.turns().iter().find(|t| t.turn == e.assigned.turn))
+            .filter(|t| t.answer.len() > 96)
+            .and_then(finding_lead);
         let mut panel = div()
             .w_full()
             .rounded(px(style::RADIUS_M))
@@ -374,6 +426,14 @@ impl AgentSurface {
             .flex()
             .flex_col()
             .gap(px(3.))
+            .when_some(lead, |d, lead| {
+                d.child(
+                    line(format!("“{lead}”"), p)
+                        .text_color(rgb(p.text))
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .text_ellipsis(),
+                )
+            })
             .child(
                 div()
                     .id("review-freshness")
@@ -386,11 +446,7 @@ impl AgentSurface {
                     .line_height(px(19.))
                     .font_weight(FontWeight::SEMIBOLD)
                     .text_color(rgb(color))
-                    .child(
-                        div()
-                            .flex_none()
-                            .child(icon(if caution { "alert" } else { "clock" }, color, 14.)),
-                    )
+                    .child(div().flex_none().child(icon(symbol, color, 15.)))
                     .child(div().flex_1().min_w_0().child(title)),
             );
         if expanded
@@ -401,7 +457,7 @@ impl AgentSurface {
         }
         let clear =
             controller.draft.is_empty() && controller.staged_quotes.is_empty() && controller.pending_ask.is_none();
-        let mut actions = row().ml(px(-4.)).justify_between().flex_wrap();
+        let mut actions = row().ml(px(-4.)).justify_between().flex_wrap().mt(px(2.));
         if evidence.is_some() {
             actions = actions.child(
                 self.evidence_action(
@@ -414,7 +470,7 @@ impl AgentSurface {
                 .aria_expanded(expanded)
                 .child(icon(
                     if expanded { "chevron-up" } else { "chevron-down" },
-                    style::accent_ink(p),
+                    link_ink(p),
                     12.,
                 )),
             );
@@ -429,8 +485,17 @@ impl AgentSurface {
                         cx,
                     )
                     .aria_description(tip)
+                    .min_h(px(28.))
+                    .px(px(10.))
+                    .when(caution && enabled && state.can_send(), |b| {
+                        let fill = style::mix(style::block_fill(p), p.accent, 0.14);
+                        b.bg(rgb(fill))
+                            .text_color(rgb(crowbar_theme::ensure_contrast(p.accent, fill, 4.5)))
+                    })
                     .tooltip(move |_, cx| cx.new(|_| style::Tip::new(tip, p)).into()),
                 );
+            } else if !controller.draft.is_empty() && controller.pending_ask.is_none() {
+                actions = actions.child(line("Draft in composer", p).text_color(rgb(link_ink(p))));
             }
         } else if enabled && !controller.checking_review {
             actions = actions.child(self.evidence_action(

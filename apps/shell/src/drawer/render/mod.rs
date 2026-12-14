@@ -78,6 +78,20 @@ use turn::{
     turn_contexts, turn_header_context_label, work_shown,
 };
 
+fn top_fade(p: Palette) -> Div {
+    div()
+        .absolute()
+        .top_0()
+        .left_0()
+        .w_full()
+        .h(px(20.))
+        .bg(linear_gradient(
+            180.,
+            linear_color_stop(rgb(p.canvas), 0.),
+            linear_color_stop(rgba(p.canvas << 8), 1.),
+        ))
+}
+
 impl Render for AgentSurface {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         *self.frame.borrow_mut() = ControlFrame::default();
@@ -383,6 +397,7 @@ impl Render for AgentSurface {
             };
             let sel_ctx = self.selection_render_ctx(sel_bg, cx);
             let turn_view = TurnView {
+                short: window.viewport_size().height < px(560.),
                 compact: layout == Layout::Single || column < 520.,
                 now,
                 palette: p,
@@ -657,19 +672,7 @@ impl Render for AgentSurface {
                         .size_full(),
                     )
                     .when(self.scroll.active.handle.offset().y < px(-1.), |area| {
-                        area.child(
-                            div()
-                                .absolute()
-                                .top_0()
-                                .left_0()
-                                .w_full()
-                                .h(px(20.))
-                                .bg(linear_gradient(
-                                    180.,
-                                    linear_color_stop(rgb(p.canvas), 0.),
-                                    linear_color_stop(rgba(p.canvas << 8), 1.),
-                                )),
-                        )
+                        area.child(top_fade(p))
                     })
                     .when(show_newest, |area| {
                         area.child(

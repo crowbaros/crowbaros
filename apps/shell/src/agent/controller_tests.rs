@@ -8770,8 +8770,17 @@ fn review_evidence_stays_with_its_assignment_and_a_recheck_begins_as_an_editable
     assert!(!has_command(&draft, |cmd| matches!(cmd, AgentCommand::Send { .. })));
     assert!(ctrl.current_draft().contains("turn 1"));
     assert_eq!(ctrl.state().turns().len(), 1);
+    assert!(ctrl.render_snapshot().prepared_recheck());
+    act(&mut ctrl, ThreadAction::ClearRecheck("other".into()));
+    assert!(ctrl.render_snapshot().prepared_recheck());
+    act(&mut ctrl, ThreadAction::ClearRecheck("child".into()));
+    assert_eq!(ctrl.current_draft(), "");
+    act(&mut ctrl, ThreadAction::DraftRecheck("child".into()));
     let focus = "Recheck only the updated retry count.";
     ctrl.handle_intent(AgentIntent::DraftChanged(focus.into()));
+    assert!(!ctrl.render_snapshot().prepared_recheck());
+    act(&mut ctrl, ThreadAction::ClearRecheck("child".into()));
+    assert_eq!(ctrl.current_draft(), focus);
     let send = ctrl.handle_intent(AgentIntent::Enter);
     assert!(
         send.iter().any(|e| matches!(e,

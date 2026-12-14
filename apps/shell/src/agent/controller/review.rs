@@ -4,6 +4,10 @@ use crate::agent::types::{AgentCommand, AgentEvent, ResumedThread};
 use crowbar_protocol::lever::ReviewEvidence;
 use std::sync::Arc;
 
+pub(super) fn recheck_message(turn: u64) -> String {
+    format!("Recheck the finding from turn {turn} against the current files. What changed and what still holds?")
+}
+
 #[derive(Debug, Default)]
 pub(super) struct Review {
     waiting: Option<(String, String)>,

@@ -575,11 +575,11 @@ impl AgentSurface {
                                         .flex()
                                         .items_center()
                                         .gap(px(3.))
-                                        .text_color(rgb(style::accent_ink(p)))
+                                        .text_color(rgb(evidence::link_ink(p)))
                                         .child(if summary.open { "Hide details" } else { "Show details" })
                                         .child(icon(
                                             if summary.open { "chevron-up" } else { "chevron-down" },
-                                            style::accent_ink(p),
+                                            evidence::link_ink(p),
                                             13.,
                                         )),
                                 )
@@ -693,11 +693,14 @@ impl AgentSurface {
         let status = task_status(task, child.is_some_and(|c| c.waiting), state.connected());
         let elapsed = agent::format_elapsed(task.ended.unwrap_or(now).saturating_sub(task.started));
         let mut info = vec![status.to_owned()];
-        if let Some(link) = &task.child
-            && controller.draft_threads.contains(&link.thread)
-        {
-            info.push("Draft".to_owned());
-        }
+        let has_draft = task
+            .child
+            .as_ref()
+            .is_some_and(|link| controller.draft_threads.contains(&link.thread));
+        let stale = controller
+            .review_evidence
+            .as_ref()
+            .is_some_and(|e| e.task == task.id && evidence::stale(e));
         if !task.state.is_active() {
             let follow = match activity {
                 Activity::Waiting => Some("Waiting for you"),
@@ -720,6 +723,12 @@ impl AgentSurface {
         let info = info.join(" · ");
         let turn = task.child.as_ref().map(|link| format!("Assigned turn {}", link.turn));
         let mut label = format!("{title} · {info} · {elapsed} · {} · {identity}", mark.name);
+        if has_draft {
+            label.push_str(" · Draft");
+        }
+        if stale {
+            label.push_str(" · May be stale");
+        }
         if let Some(turn) = &turn {
             label.push_str(" · ");
             label.push_str(turn);
@@ -773,6 +782,15 @@ impl AgentSurface {
                                     .font_weight(FontWeight::SEMIBOLD)
                                     .child(title),
                             )
+                            .when(has_draft, |row| {
+                                row.child(
+                                    div()
+                                        .flex_none()
+                                        .text_color(rgb(evidence::link_ink(p)))
+                                        .font_weight(FontWeight::SEMIBOLD)
+                                        .child("Draft"),
+                                )
+                            })
                             .child(duration(elapsed, p)),
                     )
                     .child(
@@ -794,6 +812,15 @@ impl AgentSurface {
                                     .child(div().min_w_0().child(info)),
                             )
                             .child(div().text_color(rgb(p.muted)).child(identity))
+                            .when(stale, |row| {
+                                row.child(
+                                    div()
+                                        .flex_none()
+                                        .text_color(rgb(p.warning()))
+                                        .font_weight(FontWeight::SEMIBOLD)
+                                        .child("May be stale"),
+                                )
+                            })
                             .when_some(turn.filter(|_| child.is_some_and(|t| t.turns > 1)), |row, turn| {
                                 row.child(div().text_color(rgb(p.muted)).child(turn))
                             }),

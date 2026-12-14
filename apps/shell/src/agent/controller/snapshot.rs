@@ -73,6 +73,16 @@ pub(crate) struct AgentRenderSnapshot {
     pub(crate) pending_ask: Option<PendingAskSnapshot>,
 }
 
+impl AgentRenderSnapshot {
+    pub(crate) fn prepared_recheck(&self) -> bool {
+        !self.draft.is_empty()
+            && self
+                .review_evidence
+                .as_ref()
+                .is_some_and(|e| self.draft == review::recheck_message(e.assigned.turn))
+    }
+}
+
 impl AgentController {
     /// Builds a narrow read-only snapshot for a single `AgentSurface::render`
     /// frame without cloning saved drafts, submission tracking, or fetch guards.

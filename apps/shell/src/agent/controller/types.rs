@@ -192,6 +192,7 @@ pub(crate) enum ThreadAction {
     CheckReview(String),
     CopyRevision(String),
     DraftRecheck(String),
+    ClearRecheck(String),
     ReviewSource {
         child: String,
         parent: bool,

@@ -3344,7 +3344,21 @@ fn review_evidence_keeps_the_actions_in_reach_and_the_recheck_in_the_composer(cx
             .any(|(_, n)| n.label().is_some_and(|s| s.contains("can’t be recalled")))
     );
     assert!(control(win, "draft-recheck").is_none());
+    assert!(control(win, "clear-recheck").is_some());
     let parent = control(win, "review-origin").unwrap();
+    view.read_with(win, |v, _| {
+        let frame = v.frame.borrow();
+        let area = frame.thread_area.unwrap();
+        assert!(
+            parent.top() >= area.top()
+                && parent.bottom() <= area.bottom()
+                && !frame
+                    .controls
+                    .iter()
+                    .any(|(id, rect, _)| id == "newest" && rect.contains(&parent.center())),
+            "{parent:?} inside {area:?}"
+        );
+    });
     win.simulate_click(parent.center(), Default::default());
     win.run_until_parked();
     model.read_with(win, |m, _| {
@@ -3353,4 +3367,47 @@ fn review_evidence_keeps_the_actions_in_reach_and_the_recheck_in_the_composer(cx
         assert!(m.agent.draft_for("child").unwrap().contains("turn 1"));
         assert_eq!(m.agent.render_snapshot().place.unwrap().turn, 1);
     });
+}
+
+#[gpui::test]
+fn the_review_confirmation_and_its_history_explain_what_cannot_be_recalled(cx: &mut gpui::TestAppContext) {
+    use crate::agent::wire::parse_agent_event;
+    use gpui::{px, size};
+    use serde_json::json;
+    let model = review_drawer(cx);
+    let panel = model.clone();
+    let (view, win) =
+        cx.add_window_view(|_, cx| super::AgentSurface::new(panel, "Virtual-1".into(), 0., 1280., true, cx));
+    win.simulate_resize(size(px(420.), px(480.)));
+    for waiting in [true, false] {
+        model.update(win, |m, _| {
+            m.agent.handle_event(
+                parse_agent_event(&json!({
+                    "reply":"resumed","thread":"parent","title":"Review the work","working":waiting,
+                    "turns":[{"turn":1,"state":if waiting {"working"} else {"done"},"message":"Check the limit",
+                    "requests":[{"request":"assign","title":"delegate","kind":"other","detail":"Review the retry limit",
+                        "state":if waiting {"waiting"} else {"answered"},"answer":if waiting {None} else {Some("once")},
+                        "answers":[{"answer":"once","name":"Allow once"},{"answer":"no","name":"Decline"}]}]}]
+                }))
+                .unwrap(),
+            );
+        });
+        win.update(|w, _| w.refresh());
+        win.run_until_parked();
+        let tree = win.activate_a11y().unwrap();
+        assert!(
+            tree.nodes
+                .iter()
+                .any(|(_, n)| n.label().is_some_and(|s| s.contains("You can’t recall"))),
+            "{waiting}"
+        );
+        view.read_with(win, |view, _| {
+            let frame = view.frame.borrow();
+            let confirm = frame.controls.iter().find(|(name, _, _)| name == "answer:assign:once");
+            assert_eq!(confirm.is_some(), waiting);
+            if let Some((_, rect, _)) = confirm {
+                assert!(rect.bottom() < px(480.), "{rect:?}");
+            }
+        });
+    }
 }

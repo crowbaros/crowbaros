@@ -346,6 +346,7 @@ fn failure_card_body(content: AnyElement, action: Option<Stateful<Div>>, p: Pale
 
 /// Per-frame rendering parameters passed into [`AgentSurface::turn`].
 pub(super) struct TurnView<'a> {
+    pub(super) short: bool,
     pub(super) compact: bool,
     pub(super) now: i64,
     pub(super) palette: Palette,
@@ -885,6 +886,7 @@ impl AgentSurface {
         cx: &mut Context<Self>,
     ) -> Div {
         let TurnView {
+            short,
             compact,
             now,
             palette: p,
@@ -940,7 +942,22 @@ impl AgentSurface {
                             .font_weight(FontWeight::SEMIBOLD)
                             .child(format!("{} brief", parent.kind.label())),
                     )
-                    .child(sel.selectable_plain("assignment", turn.message.clone(), "")),
+                    .child(sel.selectable_plain("assignment", turn.message.clone(), ""))
+                    .when(
+                        controller
+                            .review_evidence
+                            .as_ref()
+                            .is_some_and(|record| record.assigned.source.is_some()),
+                        |b| {
+                            b.child(
+                                div()
+                                    .text_size(px(style::SMALL))
+                                    .line_height(px(17.))
+                                    .text_color(rgb(p.muted))
+                                    .child("Messages and files sent to a Model can’t be recalled."),
+                            )
+                        },
+                    ),
             );
         } else {
             let thread_id = controller.state.thread().map(str::to_string);
@@ -1467,7 +1484,7 @@ impl AgentSurface {
                 .turns()
                 .last()
                 .is_some_and(|last| last.turn == turn.turn)
-            && let Some(detail) = self.review_evidence(controller, p, cx)
+            && let Some(detail) = self.review_evidence(controller, short, p, cx)
         {
             turn_col = turn_col.child(detail);
         }

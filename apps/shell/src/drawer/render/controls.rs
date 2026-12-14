@@ -81,6 +81,7 @@ pub(super) fn control_id(action: &ThreadAction) -> String {
         ThreadAction::CopyRevision(_) => "copy-revision".into(),
         ThreadAction::CheckReview(_) => "check-review".into(),
         ThreadAction::DraftRecheck(_) => "draft-recheck".into(),
+        ThreadAction::ClearRecheck(_) => "clear-recheck".into(),
         ThreadAction::ReviewSource { parent: true, .. } => "review-origin".into(),
         ThreadAction::ReviewSource { parent: false, .. } => "review-assigned".into(),
         ThreadAction::ReadAnswer { turn, .. } => format!("read-answer:{turn}"),
