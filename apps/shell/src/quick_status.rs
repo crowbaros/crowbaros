@@ -57,6 +57,24 @@ impl DeviceRequests {
         self.0.front().copied()
     }
 
+    pub(crate) fn level(&self, level: Level, status: &QuickStatus) -> u32 {
+        let current = match level {
+            Level::Volume => status.audio.volume,
+            Level::Brightness => status.brightness.percent,
+        };
+        self.0.iter().fold(current, |value, request| match *request {
+            DeviceRequest::Set(Change::Level(target, percent)) if target == level => percent,
+            DeviceRequest::Step(target, delta) if target == level => {
+                let next = value.saturating_add_signed(delta);
+                match level {
+                    Level::Volume => clamp_volume_percent(next),
+                    Level::Brightness => clamp_brightness_percent(next),
+                }
+            }
+            _ => value,
+        })
+    }
+
     pub(crate) fn reading(&self) -> bool {
         self.0.contains(&DeviceRequest::Read)
     }

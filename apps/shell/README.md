@@ -162,7 +162,8 @@ historical behavior evidence, not a current Fedora workflow.
   Escape returns to the main panel, then dismisses it. Press Enter or Space
   on a button or switch to use it. Suspend, Reboot and Power Off go through
   Base's launcher to the root helper as `power sleep`, `power restart` or
-  `power off`. Fulcrum shows the exact act and waits for the person's answer.
+  `power off`. With YOLO mode off, Fulcrum shows the exact act and waits for
+  the person's answer.
 - The shell applies panel adjustments and media keys in order. The on-screen
   display shows a level, mute state or microphone state above the dock and
   dismisses itself without taking focus.

@@ -130,7 +130,12 @@ pub(super) fn dispatch(model: &Entity<Model>, mut request: DeviceRequest, cx: &m
                 if let Some(handle) = model.read(cx).popover::<QuickSettingsPopover>() {
                     let _ = handle.update(cx, |panel, window, cx| {
                         if request == DeviceRequest::Read && !model.read(cx).quick_requests.reading() {
-                            panel.devices = if failed { DeviceRead::Failed } else { DeviceRead::Ready };
+                            panel.devices = if failed {
+                                DeviceRead::Failed
+                            } else {
+                                log::info!("SHELL quick-settings devices=ready");
+                                DeviceRead::Ready
+                            };
                             panel.error = None;
                         }
                         if failed
@@ -138,15 +143,11 @@ pub(super) fn dispatch(model: &Entity<Model>, mut request: DeviceRequest, cx: &m
                             && !request.superseded_by(next)
                         {
                             panel.error = Some(change);
-                            let control = change.control();
-                            if panel
-                                .controls
-                                .get(&control)
-                                .is_some_and(|focus| focus.is_focused(window))
-                            {
-                                panel.reveal = Some(control);
-                            }
                         }
+                        panel.reveal = panel
+                            .order(&model.read(cx).quick_status)
+                            .into_iter()
+                            .find(|id| panel.controls.get(id).is_some_and(|focus| focus.is_focused(window)));
                         cx.notify();
                     });
                 }

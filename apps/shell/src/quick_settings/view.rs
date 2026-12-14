@@ -324,7 +324,7 @@ impl QuickSettingsPopover {
                     .child(div().flex_none().font_weight(FontWeight::SEMIBOLD).child(level.name()))
                     .child(
                         div()
-                            .id("quick-level-status")
+                            .id(SharedString::from(format!("quick-level-status-{level:?}")))
                             .flex_1()
                             .min_w_0()
                             .truncate()

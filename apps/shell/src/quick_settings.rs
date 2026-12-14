@@ -123,7 +123,9 @@ impl QuickSettingsPopover {
     fn disabled(&self, id: Control, cx: &App) -> bool {
         let busy = self.pending(cx);
         match id {
-            Control::Level(_) => busy.is_some_and(|request| request.control() != id),
+            Control::Level(_) => busy.is_some_and(|request| {
+                !matches!(request, Change::Mute | Change::Microphone) && request.control() != id
+            }),
             Control::Mute | Control::Microphone | Control::Wifi | Control::Bluetooth => busy.is_some(),
             _ => false,
         }
@@ -133,15 +135,7 @@ impl QuickSettingsPopover {
         if let Some(drag) = self.drag.filter(|drag| drag.level == level) {
             return drag.value;
         }
-        if let Some(Change::Level(kind, value)) = self.pending(cx)
-            && kind == level
-        {
-            return value;
-        }
-        match level {
-            Level::Volume => status.audio.volume,
-            Level::Brightness => status.brightness.percent,
-        }
+        self.model.read(cx).quick_requests.level(level, status)
     }
 }
 

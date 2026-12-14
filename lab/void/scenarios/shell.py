@@ -385,10 +385,12 @@ for name, original in {original_files!r}.items():
     session.check("the file in the person's home survives the reboot",
                   session.run(f'cat {kept}').strip() == token)
     qs_light = session.shell_log().count('SHELL quick-settings open=true')
+    qs_ready = session.shell_log().count('SHELL quick-settings devices=ready')
     session.click(1259, 12)
     session.wait('Quick Settings opens in Light theme',
                  lambda: session.shell_log().count('SHELL quick-settings open=true') > qs_light)
-    time.sleep(0.5)
+    session.wait('Quick Settings finishes checking devices',
+                 lambda: session.shell_log().count('SHELL quick-settings devices=ready') > qs_ready)
     session.capture('04a-quick-settings-light')
     osd_before = session.shell_log().count('SHELL osd show=true')
     osd_off_before = session.shell_log().count('SHELL osd show=false')
