@@ -89,7 +89,7 @@ impl Picker {
                     Operation::Clear => "Clear history",
                     Operation::Read => "Retry",
                 };
-                let enabled = self.history.pending.is_none();
+                let enabled = self.history.pending.is_none() && !self.input.read(cx).is_composing();
                 let focused = self.action_focus.is_focused(w);
                 d.child(
                     div()
@@ -286,7 +286,7 @@ impl Picker {
             .child(label)
     }
 
-    fn footer(&self, layout: &Layout, p: Palette, w: &Window) -> Div {
+    fn footer(&self, layout: &Layout, p: Palette, w: &Window, cx: &App) -> Div {
         let total = self.rows.len();
         let bar = div()
             .h(px(FOOTER))
@@ -297,6 +297,16 @@ impl Picker {
             .gap(px(8.))
             .text_size(px(12.))
             .text_color(rgb(p.muted));
+        if self.input.read(cx).is_composing() {
+            let hint = "Finish typing to choose";
+            return bar.child(
+                div()
+                    .id("picker-composing")
+                    .role(Role::Status)
+                    .aria_label(hint)
+                    .child(hint),
+            );
+        }
         if self.action_focus.is_focused(w) && self.history.pending.is_none() {
             let action = if self.history.failed.is_some() {
                 "retry"
@@ -412,7 +422,7 @@ impl Render for Picker {
             .child(self.header(&layout, p, w, cx))
             .child(self.search(&layout, p, cx))
             .child(body)
-            .child(self.footer(&layout, p, w));
+            .child(self.footer(&layout, p, w, cx));
         div()
             .id("picker-backdrop")
             .size_full()
