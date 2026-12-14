@@ -135,11 +135,10 @@ fn a_small_shelf_menu_names_the_window_and_keeps_close_reachable(cx: &mut TestAp
     assert!(model.read_with(cx, |m, _| m.active_popover.is_none() && m.snapshot.clients[0].minimized));
 }
 
-#[gpui::test]
-fn a_minimized_window_and_its_own_close_action_stay_together_while_resizing(cx: &mut TestAppContext) {
+fn documents(count: usize, cx: &mut TestAppContext) -> (gpui::Entity<crate::model::Model>, VisualTestContext) {
     let model = test_model(LauncherClient::default(), cx);
     model.update(cx, |m, _| {
-        m.snapshot.clients = (0..16)
+        m.snapshot.clients = (0..count)
             .map(|i| {
                 let mut c = minimized(&i.to_string());
                 c.title = format!("Document {i}");
@@ -151,7 +150,13 @@ fn a_minimized_window_and_its_own_close_action_stay_together_while_resizing(cx: 
         crate::ui::bind_keys(cx);
         super::super::toggle_minimized_overflow(model.clone(), cx);
     });
-    let mut win = open_menu_window(&model, cx);
+    let win = open_menu_window(&model, cx);
+    (model, win)
+}
+
+#[gpui::test]
+fn a_minimized_window_and_its_own_close_action_stay_together_while_resizing(cx: &mut TestAppContext) {
+    let (_, mut win) = documents(16, cx);
     win.simulate_keystrokes("end right");
     for (w, h) in [(213., 133.), (256., 160.), (320., 200.), (640., 400.), (213., 133.)] {
         resize(&mut win, w, h);
@@ -329,21 +334,7 @@ fn the_only_window_keeps_its_workspace_when_minimized_on_another_desktop(cx: &mu
 #[gpui::test]
 fn a_second_click_does_not_close_the_next_minimized_window(cx: &mut TestAppContext) {
     use gpui::{MouseButton, MouseDownEvent, MouseUpEvent};
-    let model = test_model(LauncherClient::default(), cx);
-    model.update(cx, |m, _| {
-        m.snapshot.clients = (0..7)
-            .map(|i| {
-                let mut c = minimized(&i.to_string());
-                c.title = format!("Document {i}");
-                c
-            })
-            .collect();
-    });
-    cx.update(|cx| {
-        crate::ui::bind_keys(cx);
-        super::super::toggle_minimized_overflow(model.clone(), cx);
-    });
-    let mut win = open_menu_window(&model, cx);
+    let (model, mut win) = documents(7, cx);
     resize(&mut win, 213., 133.);
     let position = visible(&mut win)
         .find(Role::Button, "Close Document 5 · Workspace 1")
@@ -441,21 +432,7 @@ fn close_sits_beside_distinguishable_window_titles_on_the_smallest_desktop() {
     let platform = gpui_platform::current_platform(true);
     let mut cx = TestAppContext::build_with_text_system(TestDispatcher::new(0), None, platform.text_system());
     cx.update(crowbar_ui::load_fonts);
-    let model = test_model(LauncherClient::default(), &mut cx);
-    model.update(&mut cx, |m, _| {
-        m.snapshot.clients = (0..7)
-            .map(|i| {
-                let mut c = minimized(&i.to_string());
-                c.title = format!("Document {i}");
-                c
-            })
-            .collect();
-    });
-    cx.update(|cx| {
-        crate::ui::bind_keys(cx);
-        super::super::toggle_minimized_overflow(model.clone(), cx);
-    });
-    let mut win = open_menu_window(&model, &mut cx);
+    let (model, mut win) = documents(7, &mut cx);
     resize(&mut win, 213., 133.);
     for (title, selector) in [
         ("Document 5", "Dock item Document 5"),
@@ -518,4 +495,35 @@ fn resizing_while_holding_minimize_cancels_the_press_even_at_the_original_size(c
     win.simulate_click(at, Default::default());
     win.run_until_parked();
     assert!(model.read_with(cx, |m, _| m.active_popover.is_none()));
+}
+
+#[gpui::test]
+fn an_arrow_still_reaches_a_window_when_other_windows_close_before_redraw(cx: &mut TestAppContext) {
+    let (model, mut win) = documents(9, cx);
+    resize(&mut win, 213., 133.);
+    let position = visible(&mut win)
+        .find(Role::Button, "Document 5 · Workspace 1")
+        .unwrap()
+        .center_logical(win.update(|w, _| w.scale_factor()))
+        .unwrap();
+    win.simulate_mouse_move(position, None, Default::default());
+    win.simulate_event(ScrollEvent {
+        position,
+        delta: ScrollDelta::Lines(point(0., -3.)),
+        ..Default::default()
+    });
+    win.run_until_parked();
+    assert!(
+        visible(&mut win)
+            .find(Role::Button, "Document 8 · Workspace 1")
+            .is_some()
+    );
+    win.simulate_keystrokes("left");
+    win.update(|w, cx| {
+        model.update(cx, |m, _| m.snapshot.clients.truncate(7));
+        w.dispatch_keystroke(gpui::Keystroke::parse("down").unwrap(), cx);
+        cx.refresh_windows();
+    });
+    win.run_until_parked();
+    assert_focused(&mut win, "Document 6 · Workspace 1");
 }
