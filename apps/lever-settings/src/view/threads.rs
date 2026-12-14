@@ -546,7 +546,7 @@ pub(crate) fn render_threads(
     let efforts = chosen_instance
         .as_ref()
         .zip(chosen_model.as_ref())
-        .and_then(|(inst, model)| state.efforts.get(&(inst.clone(), model.clone())))
+        .and_then(|(inst, model)| state.offers.get(inst)?.efforts.get(model))
         .map_or_default(Vec::as_slice);
 
     let effort_label = chosen_effort.as_deref().map_or_else(
@@ -790,7 +790,7 @@ pub(crate) fn render_threads(
     let mut options = Vec::new();
     let description = if configured_access {
         options.push(("", "Use harness settings"));
-        if let Some(offer) = chosen_instance.as_ref().and_then(|id| state.offers.get(id)) {
+        if let Some(offer) = chosen_instance.as_ref().and_then(|id| state.model_offer(id)) {
             options.extend(offer.modes.iter().map(|mode| (mode.id.as_str(), mode.name.as_str())));
         }
         if effective_mode.is_empty() {

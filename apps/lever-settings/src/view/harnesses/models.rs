@@ -23,9 +23,8 @@ pub(super) fn render_models_section(
 
     let hidden_count = rows.iter().filter(|r| r.hidden).count();
     let total = rows.len();
-    let refreshing = state.refreshing_models.contains(&id);
-    let can_refresh =
-        connected && !refreshing && inst.config.enabled && inst.state != crowbar_protocol::lever::InstanceState::Locked;
+    let refreshing = state.offers.get(&id).is_some_and(|o| o.refreshing);
+    let can_refresh = !refreshing && state.offers.contains_key(&id);
     let id_refresh = id.clone();
     let id_add = id.clone();
     let refresh_id = format!("models-refresh-{id}");

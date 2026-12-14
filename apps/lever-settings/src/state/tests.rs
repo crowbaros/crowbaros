@@ -1623,6 +1623,7 @@ fn harnesses_page_edits_models_toggles_sign_in_and_check_again() {
     assert!(state.save_draft(&backend));
     assert!(!state.draft_is_dirty());
     assert_eq!(state.instance("opencode").unwrap().config.name, "Personal OpenCode");
+    state.preload_selected_models(&backend);
 
     assert!(state.toggle_model_starred("opencode", "openai/gpt-5", &backend));
     assert_eq!(
@@ -1707,7 +1708,7 @@ fn threads_and_general_pages_update_state_and_persist() {
     assert!(state.set_new_thread_instance(Some("opencode".into()), &backend));
     assert!(state.set_new_thread_model(Some("openai/gpt-5".into()), &backend));
     assert!(
-        !state.efforts.contains_key(&("opencode".into(), "openai/gpt-5".into())),
+        !state.offers["opencode"].efforts.contains_key("openai/gpt-5"),
         "efforts must load asynchronously, not during model selection"
     );
     state.preload_threads_data(&backend);
@@ -1718,10 +1719,7 @@ fn threads_and_general_pages_update_state_and_persist() {
     assert_eq!(state.snapshot().new_thread.effort.as_deref(), Some("high"));
     assert_eq!(state.snapshot().new_thread.mode.as_deref(), Some("full-access"));
     assert_eq!(
-        state
-            .efforts
-            .get(&("opencode".into(), "openai/gpt-5".into()))
-            .map(Vec::len),
+        state.offers["opencode"].efforts.get("openai/gpt-5").map(Vec::len),
         Some(2)
     );
 
@@ -1749,7 +1747,7 @@ fn snapshot_titles_reach_the_state() {
     assert_eq!(state.snapshot().titles.instance.as_deref(), Some("opencode"));
     assert_eq!(state.snapshot().titles.model.as_deref(), Some("openai/gpt-5"));
     assert_eq!(state.effective_titles(), state.snapshot().titles);
-    assert!(state.offers.contains_key("opencode"));
+    assert!(state.model_offer("opencode").is_some());
 
     let mut snap = backend.instances().unwrap();
     snap.titles = TitleModel {
@@ -1926,6 +1924,60 @@ fn title_refusals_and_a_stopped_lever_change_nothing() {
     assert!(!state.set_titles_model(Some("openai/gpt-5".into()), &backend));
     assert!(backend.inner.lock().unwrap().titles_sent.is_empty());
     assert_eq!(backend.inner.lock().unwrap().writes, 0);
+}
+
+#[test]
+fn model_offers_and_efforts_expire_on_launch_changes_but_survive_a_rename() {
+    let backend = FakeBackend::with_defaults();
+    let mut state = LeverSettingsState::new(PageId::Threads);
+    state.load_initial(&backend);
+    let id = "opencode";
+    let model = "openai/gpt-5";
+    let query = state.model_query(id).unwrap();
+    state.apply_efforts_result(&query, model, backend.efforts(id, model));
+    let mut snapshot = state.snapshot().clone();
+    snapshot.instances[0].config.name = "Personal".into();
+    assert!(!state.apply_snapshot(snapshot.clone()).selected_offer_stale);
+    assert!(!state.resolved_models_for(id).is_empty());
+    assert!(state.offers[id].efforts.contains_key(model));
+    snapshot.instances[0].config.sensitive_env.push("EXAMPLE".into());
+    assert!(state.apply_snapshot(snapshot).selected_offer_stale);
+    assert!(state.resolved_models_for(id).is_empty());
+    state.apply_efforts_result(&query, model, backend.efforts(id, model));
+    assert!(!state.offers[id].efforts.contains_key(model));
+    state.preload_selected_models(&backend);
+    assert!(!state.resolved_models_for(id).is_empty());
+    assert!(state.toggle_free_hosted_models(id, true, &backend));
+    assert!(state.resolved_models_for(id).is_empty());
+    state.preload_selected_models(&backend);
+    state.draft.as_mut().unwrap().program = "opencode-work".into();
+    assert!(state.save_draft(&backend));
+    assert!(state.resolved_models_for(id).is_empty());
+}
+
+#[test]
+fn a_removed_instance_cannot_regain_offers_from_an_old_broadcast_or_reply() {
+    let backend = FakeBackend::with_defaults();
+    let mut state = LeverSettingsState::new(PageId::Harnesses);
+    state.load_initial(&backend);
+    let id = "opencode";
+    let query = state.begin_model_refresh(id, true).unwrap();
+    let original = state.snapshot().clone();
+    let mut without = original.clone();
+    without.instances.retain(|i| i.config.id != id);
+    state.apply_snapshot(without);
+    state.apply_offer(backend.models(id, false, true).unwrap());
+    state.apply_snapshot(original);
+    assert!(state.resolved_models_for(id).is_empty());
+    let current = state.begin_model_refresh(id, true).unwrap();
+    assert!(!state.apply_models_result(&query, backend.models(id, true, true), true));
+    assert!(!state.apply_models_result(&query, Err(BackendError::Transport("Old failure".into())), true));
+    assert!(state.notice.is_none() && state.refusal_error.is_none());
+    assert!(state.offers[id].refreshing);
+    assert!(state.resolved_models_for(id).is_empty());
+    assert!(state.apply_models_result(&current, backend.models(id, true, true), true));
+    assert!(!state.offers[id].refreshing);
+    assert!(!state.resolved_models_for(id).is_empty());
 }
 
 #[test]
@@ -2291,7 +2343,8 @@ fn model_refresh_timeout_keeps_connected_and_launch_edits_mark_offer_stale() {
     let mut state = LeverSettingsState::new(PageId::Harnesses);
     state.load_initial(&backend);
 
-    assert!(!state.apply_models_result("opencode", Err(BackendError::Disconnected("timed out".into())), true));
+    let query = state.begin_model_refresh("opencode", true).unwrap();
+    assert!(!state.apply_models_result(&query, Err(BackendError::Disconnected("timed out".into())), true));
     assert!(state.connected);
     assert_eq!(state.refusal_error.as_deref(), Some("timed out"));
 
@@ -2302,7 +2355,7 @@ fn model_refresh_timeout_keeps_connected_and_launch_edits_mark_offer_stale() {
 
     state.request_reset_selected();
     assert!(state.execute_confirm(&backend));
-    assert!(!state.offers.contains_key("opencode"));
+    assert!(state.model_offer("opencode").is_none());
 }
 
 #[test]
@@ -2404,7 +2457,7 @@ fn models_queries_preserve_hidden_models() {
         ("preload_threads_data", LeverSettingsState::preload_threads_data),
         ("preload_title_models", LeverSettingsState::preload_title_models),
     ] {
-        state.offers.clear();
+        state.offers.get_mut("opencode").unwrap().models = None;
         action(&mut state, &backend);
         assert!(
             state
@@ -2415,7 +2468,7 @@ fn models_queries_preserve_hidden_models() {
         );
     }
 
-    state.offers.clear();
+    state.offers.get_mut("opencode").unwrap().models = None;
     assert!(state.refresh_models_for("opencode", &backend));
     assert!(
         state

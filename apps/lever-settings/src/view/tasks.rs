@@ -37,18 +37,18 @@ impl LeverSettingsView {
     }
 
     pub(crate) fn spawn_preload_selected_models(&self, cx: &mut Context<Self>) {
-        let Some(id) = self.state.selected_models_fetch_target() else {
+        let Some(query) = self.state.selected_models_fetch_target() else {
             return;
         };
         let backend = Arc::clone(&self.backend);
         cx.spawn(async move |this, cx| {
-            let id_bg = id.clone();
+            let id_bg = query.instance.clone();
             let res = cx
                 .background_executor()
                 .spawn(async move { backend.models(&id_bg, false, true) })
                 .await;
             let _ = this.update(cx, |this, cx| {
-                this.state.apply_models_result(&id, res, false);
+                this.state.apply_models_result(&query, res, false);
                 cx.notify();
             });
         })
@@ -56,12 +56,12 @@ impl LeverSettingsView {
     }
 
     pub(crate) fn spawn_preload_threads_data(&self, cx: &mut Context<Self>) {
-        let Some((id, model)) = self.state.threads_fetch_target() else {
+        let Some((query, model)) = self.state.threads_fetch_target() else {
             return;
         };
         let backend = Arc::clone(&self.backend);
         cx.spawn(async move |this, cx| {
-            let id_bg = id.clone();
+            let id_bg = query.instance.clone();
             let model_bg = model.clone();
             let (offer_res, efforts_res) = cx
                 .background_executor()
@@ -72,9 +72,9 @@ impl LeverSettingsView {
                 })
                 .await;
             let _ = this.update(cx, |this, cx| {
-                this.state.apply_models_result(&id, offer_res, false);
+                this.state.apply_models_result(&query, offer_res, false);
                 if let (Some(m), Some(eff)) = (model, efforts_res) {
-                    this.state.apply_efforts_result(&id, &m, eff);
+                    this.state.apply_efforts_result(&query, &m, eff);
                 }
                 cx.notify();
             });
@@ -84,18 +84,18 @@ impl LeverSettingsView {
 
     /// Loads the Models the Titles group lists for its chosen instance.
     pub(crate) fn spawn_preload_title_models(&self, cx: &mut Context<Self>) {
-        let Some(id) = self.state.titles_fetch_target() else {
+        let Some(query) = self.state.titles_fetch_target() else {
             return;
         };
         let backend = Arc::clone(&self.backend);
         cx.spawn(async move |this, cx| {
-            let id_bg = id.clone();
+            let id_bg = query.instance.clone();
             let res = cx
                 .background_executor()
                 .spawn(async move { backend.models(&id_bg, false, true) })
                 .await;
             let _ = this.update(cx, |this, cx| {
-                this.state.apply_models_result(&id, res, false);
+                this.state.apply_models_result(&query, res, false);
                 cx.notify();
             });
         })
@@ -107,23 +107,25 @@ impl LeverSettingsView {
     /// instance.
     pub(crate) fn spawn_preload_threads_page(&self, cx: &mut Context<Self>) {
         self.spawn_preload_threads_data(cx);
-        let threads_target = self.state.threads_fetch_target().map(|(id, _)| id);
+        let threads_target = self.state.threads_fetch_target().map(|(query, _)| query);
         if self.state.titles_fetch_target() != threads_target {
             self.spawn_preload_title_models(cx);
         }
     }
 
     pub(crate) fn spawn_fetch_efforts(&self, inst: String, model: String, cx: &mut Context<Self>) {
+        let Some(query) = self.state.model_query(&inst) else {
+            return;
+        };
         let backend = Arc::clone(&self.backend);
         cx.spawn(async move |this, cx| {
-            let inst_bg = inst.clone();
             let model_bg = model.clone();
             let res = cx
                 .background_executor()
-                .spawn(async move { backend.efforts(&inst_bg, &model_bg) })
+                .spawn(async move { backend.efforts(&inst, &model_bg) })
                 .await;
             let _ = this.update(cx, |this, cx| {
-                this.state.apply_efforts_result(&inst, &model, res);
+                this.state.apply_efforts_result(&query, &model, res);
                 cx.notify();
             });
         })
@@ -131,25 +133,19 @@ impl LeverSettingsView {
     }
 
     pub(crate) fn spawn_refresh_models(&mut self, id: String, notify_on_ok: bool, cx: &mut Context<Self>) {
-        if !self.state.connected || (notify_on_ok && !self.state.refreshing_models.insert(id.clone())) {
+        let Some(query) = self.state.begin_model_refresh(&id, notify_on_ok) else {
             return;
-        }
-        self.state.refusal_error = None;
+        };
         cx.notify();
         let backend = Arc::clone(&self.backend);
         cx.spawn(async move |this, cx| {
-            let id_bg = id.clone();
+            let id_bg = query.instance.clone();
             let res = cx
                 .background_executor()
                 .spawn(async move { backend.models(&id_bg, true, true) })
                 .await;
             let _ = this.update(cx, |this, cx| {
-                if notify_on_ok {
-                    this.state.refreshing_models.remove(&id);
-                }
-                if this.state.connected && this.state.instance(&id).is_some() {
-                    this.state.apply_models_result(&id, res, notify_on_ok);
-                }
+                this.state.apply_models_result(&query, res, notify_on_ok);
                 cx.notify();
             });
         })

@@ -806,7 +806,7 @@ fn tab_scrolls_an_open_model_menu_and_selects_the_last_choice(cx: &mut TestAppCo
     window.update(|_, cx| {
         view.update(cx, |v, cx| {
             let many = state_for_scene("many-models").unwrap();
-            v.state.apply_offer(many.offers["opencode"].clone());
+            v.state.apply_offer(many.model_offer("opencode").unwrap().clone());
             cx.notify();
         });
     });
@@ -975,7 +975,7 @@ fn sign_in_and_the_list_of_available_models_are_independent(cx: &mut TestAppCont
         assert_window_tree(window).find(Role::Tab, "Setup").unwrap().selected,
         Some(true)
     );
-    let mut offer = view.read_with(window, |v, _| v.state.offers["opencode"].clone());
+    let mut offer = view.read_with(window, |v, _| v.state.model_offer("opencode").unwrap().clone());
     offer.instance = Some("opencode-work".into());
     let models = std::mem::take(&mut offer.models);
     for (rows, empty) in [(vec![], true), (models, false)] {
@@ -1064,6 +1064,37 @@ fn a_harness_that_chooses_its_own_model_does_not_prompt_for_one(cx: &mut TestApp
             assert_eq!(hint.contains("chooses its own Model"), !supported, "{hint}");
         });
     }
+}
+
+#[gpui::test]
+fn a_replacement_harness_starts_without_the_previous_model_restriction(cx: &mut TestAppContext) {
+    let (view, window) = open("harness-default", cx);
+    click(window, Role::Tab, "Models");
+    assert!(assert_window_tree(window).find(Role::Button, "Add Model").is_none());
+    window.update(|_, cx| {
+        view.update(cx, |v, cx| {
+            let mut snapshot = v.state.snapshot().clone();
+            let mut replacement = v.state.instance("claude-code").unwrap().clone();
+            replacement.config.id = "example-acp".into();
+            replacement.builtin = false;
+            assert!(!replacement.installed);
+            *snapshot
+                .instances
+                .iter_mut()
+                .find(|i| i.config.id == "example-acp")
+                .unwrap() = replacement;
+            v.state.apply_snapshot(snapshot);
+            cx.notify();
+        });
+    });
+    window.run_until_parked();
+    let tree = assert_window_tree(window);
+    assert!(
+        !tree
+            .find(Role::Button, "Add Model")
+            .expect("Claude Code can add Models before installation")
+            .disabled
+    );
 }
 
 #[gpui::test]
@@ -1672,7 +1703,7 @@ fn a_model_picker_distinguishes_providers_and_skips_hidden_models(cx: &mut TestA
     let (view, window) = open("threads", cx);
     window.update(|_, cx| {
         view.update(cx, |v, cx| {
-            let offer = v.state.offers.get_mut("opencode").unwrap();
+            let offer = v.state.offers.get_mut("opencode").unwrap().models.as_mut().unwrap();
             for model in &mut offer.models {
                 model.name = "Example".into();
             }
@@ -1856,7 +1887,7 @@ fn model_refresh_only_marks_the_requested_instance_busy(cx: &mut TestAppContext)
     click(window, Role::Tab, "Models");
     window.update(|_, cx| {
         view.update(cx, |v, cx| {
-            v.state.refreshing_models.insert("opencode".into());
+            assert!(v.state.begin_model_refresh("opencode", true).is_some());
             cx.notify();
         });
     });
@@ -1876,8 +1907,8 @@ fn model_refresh_only_marks_the_requested_instance_busy(cx: &mut TestAppContext)
     );
     click(window, Role::Button, "Refresh");
     view.read_with(window, |v, _| {
-        assert!(v.state.refreshing_models.contains("opencode"));
-        assert!(!v.state.refreshing_models.contains("opencode-work"));
+        assert!(v.state.offers["opencode"].refreshing);
+        assert!(!v.state.offers["opencode-work"].refreshing);
         assert_eq!(v.state.notice.as_deref(), Some("Refreshed Models for Work."));
     });
     window.update(|_, cx| {

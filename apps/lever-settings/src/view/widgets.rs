@@ -338,7 +338,7 @@ impl HarnessStatus {
         let id = &inst.config.id;
         let label = state.instance_label(id);
         let (summary, full, tone, models_need_attention) = if let Some(notice) = state.model_notice(inst) {
-            let refreshing = state.refreshing_models.contains(id);
+            let refreshing = state.offers.get(id).is_some_and(|o| o.refreshing);
             let note = if refreshing { "Refreshing…" } else { notice };
             (
                 note.to_string(),
