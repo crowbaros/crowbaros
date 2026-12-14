@@ -2,36 +2,17 @@
 
 use super::{
     AppearanceError, AppearanceField, AppearancePaths, AppearanceRevision, PreparedTheme, SaveResult, Selection, Theme,
-    finish, images, revision,
+    finish, revision,
 };
 use crate::{
     ActionError,
-    appearance::{Motion, store::with_motion},
+    appearance::{BackgroundPreview, Motion, store::with_motion},
 };
 use crowbar_theme::preferences::Theme as Preset;
-use sha2::{Digest, Sha256};
 
 /// All designs available to a local editor, including personal overrides.
 pub fn theme_catalog(paths: &AppearancePaths) -> Vec<Theme> {
     paths.theme_store().list_themes()
-}
-
-/// A bounded local preview and the fingerprint of its source file.
-#[derive(Clone, PartialEq, Eq)]
-pub struct BackgroundPreview {
-    pub width: u32,
-    pub height: u32,
-    pub rgba: Vec<u8>,
-    pub digest: [u8; 32],
-}
-
-impl std::fmt::Debug for BackgroundPreview {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("BackgroundPreview")
-            .field("width", &self.width)
-            .field("height", &self.height)
-            .finish_non_exhaustive()
-    }
 }
 
 fn explicit_preset(theme: &Theme) -> bool {
@@ -56,30 +37,6 @@ pub fn preview_background(
         .resolve_background_path(theme, Some(name))
         .ok_or_else(|| ActionError::invalid_input("Theme background is missing."))?;
     BackgroundPreview::file(&source)
-}
-
-impl BackgroundPreview {
-    pub(in crate::appearance) fn file(source: &std::path::Path) -> Result<Self, ActionError> {
-        let bytes = images::read(source).map_err(ActionError::io)?;
-        let digest = Sha256::digest(&bytes).into();
-        let picture = images::thumbnail(bytes).map_err(ActionError::invalid_input)?;
-        Ok(Self {
-            width: picture.width(),
-            height: picture.height(),
-            rgba: picture.into_raw(),
-            digest,
-        })
-    }
-
-    pub(in crate::appearance) fn stored(bytes: &[u8]) -> Result<Self, ActionError> {
-        let picture = images::wallpaper_thumbnail(bytes).map_err(ActionError::corrupt_state)?;
-        Ok(Self {
-            width: picture.width(),
-            height: picture.height(),
-            rgba: picture.into_raw(),
-            digest: Sha256::digest(bytes).into(),
-        })
-    }
 }
 
 /// Preview committed pixels or an explicit built-in wallpaper, independently of the catalog.

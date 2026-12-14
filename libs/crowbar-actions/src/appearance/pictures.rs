@@ -5,8 +5,51 @@ use super::{
     AppearanceError, AppearanceField, AppearancePaths, AppearanceRevision, SaveResult, WallpaperOrigin, store::saved,
 };
 use crate::ActionError;
-use crowbar_theme::store::WallpaperEdit;
+use crowbar_theme::{images, store::WallpaperEdit};
+use sha2::{Digest, Sha256};
 use std::{fs, io::Read, path::Path};
+
+/// A bounded local preview and the fingerprint of its source file.
+#[derive(Clone, PartialEq, Eq)]
+pub struct BackgroundPreview {
+    pub width: u32,
+    pub height: u32,
+    pub rgba: Vec<u8>,
+    pub digest: [u8; 32],
+}
+
+impl std::fmt::Debug for BackgroundPreview {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("BackgroundPreview")
+            .field("width", &self.width)
+            .field("height", &self.height)
+            .finish_non_exhaustive()
+    }
+}
+
+impl BackgroundPreview {
+    pub(super) fn file(source: &Path) -> Result<Self, ActionError> {
+        let bytes = images::read(source).map_err(ActionError::io)?;
+        let digest = Sha256::digest(&bytes).into();
+        let picture = images::thumbnail(bytes).map_err(ActionError::invalid_input)?;
+        Ok(Self {
+            width: picture.width(),
+            height: picture.height(),
+            rgba: picture.into_raw(),
+            digest,
+        })
+    }
+
+    pub(super) fn stored(bytes: &[u8]) -> Result<Self, ActionError> {
+        let picture = images::wallpaper_thumbnail(bytes).map_err(ActionError::corrupt_state)?;
+        Ok(Self {
+            width: picture.width(),
+            height: picture.height(),
+            rgba: picture.into_raw(),
+            digest: Sha256::digest(bytes).into(),
+        })
+    }
+}
 
 pub(super) fn encode(origin: WallpaperOrigin, width: u32, height: u32, pixels: &[u8]) -> Result<Vec<u8>, ActionError> {
     let mut revision = [0; 16];
@@ -27,9 +70,9 @@ pub fn pin_wallpaper(
     if !path.is_absolute() {
         return Err(ActionError::invalid_input("Choose an absolute local image path.").into());
     }
-    let source = crowbar_theme::images::read(path)
+    let source = images::read(path)
         .map_err(|_| ActionError::invalid_input("Choose a readable image file of at most 64 MiB."))?;
-    let image = crowbar_theme::images::wallpaper_pixels(source)
+    let image = images::wallpaper_pixels(source)
         .map_err(|_| ActionError::invalid_input("This image is damaged, too large or unsupported."))?;
     let bytes = encode(WallpaperOrigin::Personal, image.width(), image.height(), image.as_raw())?;
     replace_checked(paths, expected, Some(&bytes), &[AppearanceField::Wallpaper])
@@ -57,7 +100,6 @@ pub(super) fn follow_builtin(
     expected: &AppearanceRevision,
     asset: &Path,
 ) -> Result<SaveResult, AppearanceError> {
-    use crowbar_theme::images;
     let unavailable =
         || ActionError::unavailable("The built-in wallpaper is missing or damaged. Your picture is still pinned.");
     let bytes = images::read(asset).map_err(|_| unavailable())?;

@@ -28,7 +28,7 @@ pub use history::{
     HistoryStatus, HistoryTargetArgs, Overlap, PinResult, RemovalResult, ThemeUndoArgs, history, history_scene, pin,
     remove_history, restore, undo,
 };
-pub use pictures::{pin_wallpaper, restore_wallpaper, set_personal_wallpaper};
+pub use pictures::{BackgroundPreview, pin_wallpaper, restore_wallpaper, set_personal_wallpaper};
 pub use preferences::{save_checked, set, set_with_motion};
 pub use projection::{AppearanceSyncArgs, sync_apps};
 pub use report::{AppReport, AppStatus};
@@ -39,10 +39,9 @@ pub use revision::{
 pub use store::{SaveResult, get, load_active_theme, reset};
 pub(crate) use themes::THEME_PAGE_LIMIT;
 pub use themes::{
-    BackgroundPreview, CatalogEdit, ThemeTrial, apply_theme, apply_theme_result, cycle_background,
-    cycle_background_result, delete_custom_theme, follow_theme_wallpaper, list_themes, load_identity,
-    preview_background, preview_wallpaper, save_catalog_checked, save_custom_theme, set_background, set_background_for,
-    theme_catalog,
+    CatalogEdit, ThemeTrial, apply_theme, apply_theme_result, cycle_background, cycle_background_result,
+    delete_custom_theme, follow_theme_wallpaper, list_themes, load_identity, preview_background, preview_wallpaper,
+    save_catalog_checked, save_custom_theme, set_background, set_background_for, theme_catalog,
 };
 pub use trials::{
     ConnectedTrial, EditorTrial, ThemeApplied, TrialWatch, accept_trial, apply_named_theme, cancel_trial,
