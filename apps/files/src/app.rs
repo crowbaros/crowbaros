@@ -42,7 +42,7 @@ struct PendingFileDrag {
 pub(crate) struct FilesApp {
     pub(crate) picker: Option<crowbar_protocol::picker::Picker>,
     pub(crate) picker_output: Option<std::io::Stdout>,
-    pub(crate) save_form: Option<crate::picker::SaveForm>,
+    pub(crate) save_form: Option<crate::save::SaveForm>,
     pending_drag: Option<PendingFileDrag>,
     focus: FocusHandle,
     pub(crate) window_controls_focus: WindowControlFocus,
@@ -123,7 +123,7 @@ impl FilesApp {
             save_form: picker
                 .as_ref()
                 .and_then(|spec| spec.save_name.as_deref())
-                .map(|name| crate::picker::SaveForm::new(name, palette, window, cx)),
+                .map(|name| crate::save::SaveForm::for_picker(name, palette, window, cx)),
             picker_output: picker.as_ref().map(|_| std::io::stdout()),
             picker,
             pending_drag: None,

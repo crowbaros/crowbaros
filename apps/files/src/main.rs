@@ -7,6 +7,7 @@ mod fs_model;
 mod launcher;
 mod layout;
 mod picker;
+mod save;
 mod state;
 mod transfer;
 mod views;
