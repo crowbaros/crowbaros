@@ -62,7 +62,8 @@ a search with no results. Filtering leaves your draft alone.
 
 Scroll by row, drag the theme scrollbar, or click above or below its
 thumb. The gallery fits one to three rows to the window and keeps the
-search field in place. **Accent & details** leaves one row in view.
+search field in place. **Accent & details** leaves a complete row in
+view and shows more rows when the window is tall enough.
 Use the arrows beside the wallpapers to see more pictures. Page Up
 and Page Down work on both sets of tiles. In a short window the wheel
 scrolls the page first. These gestures leave the draft alone. Choose a theme to try its colors
@@ -118,8 +119,8 @@ color on screen and what sets it. **This theme** shows the local choice
 even under a lock. Choose Default, Blue, Orange, Green, Violet or Rose. Tab enters
 the group at the selected swatch or at Default if none matches. Use the
 arrow keys to change the color, Home or End to reach the first or last swatch,
-or Enter or Space to select the focused swatch. A line under the name
-marks the selection. The [command line](../../libs/crowbar-actions/README.md#personal-accents)
+or Enter or Space to select the focused swatch. The selected name is
+bold. The [command line](../../libs/crowbar-actions/README.md#personal-accents)
 accepts any six-digit hex color.
 
 **Lock across themes** keeps the color you chose. If a theme needs a
