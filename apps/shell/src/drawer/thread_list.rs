@@ -321,6 +321,18 @@ impl AgentSurface {
             .text_color(rgb(p.muted))
             .child(
                 div()
+                    .id(SharedString::from(format!("thread-harness-{id}")))
+                    .flex_none()
+                    .child(harness_icon(
+                        &row.harness,
+                        14.,
+                        if current || menu_open { fill } else { p.canvas },
+                        p,
+                    ))
+                    .tooltip(move |_, cx| cx.new(|_| style::Tip::new(harness_says.clone(), p)).into()),
+            )
+            .child(
+                div()
                     .flex_none()
                     .max_w(relative(0.62))
                     .text_ellipsis()
@@ -333,18 +345,6 @@ impl AgentSurface {
                     .text_ellipsis()
                     .text_color(rgb(quiet))
                     .when_some(row.notes.clone(), |notes, text| notes.child(format!("·  {text}"))),
-            )
-            .child(
-                div()
-                    .id(SharedString::from(format!("thread-harness-{id}")))
-                    .flex_none()
-                    .child(harness_icon(
-                        &row.harness,
-                        16.,
-                        if current || menu_open { fill } else { p.canvas },
-                        p,
-                    ))
-                    .tooltip(move |_, cx| cx.new(|_| style::Tip::new(harness_says.clone(), p)).into()),
             );
 
         let menu_thread = id.clone();
@@ -395,12 +395,17 @@ impl AgentSurface {
                         .text_color(rgb(p.muted))
                         .text_size(px(style::SMALL))
                         .line_height(px(18.))
-                        .children(
-                            row.reviews
-                                .into_iter()
-                                .enumerate()
-                                .map(|(i, note)| div().child(if i == 0 { note } else { format!("·  {note}") })),
-                        ),
+                        .children(row.reviews.into_iter().enumerate().map(|(i, (stand, note))| {
+                            div().flex().gap(px(6.)).when(i != 0, |d| d.child("·")).child(
+                                div()
+                                    .text_color(rgb(match stand {
+                                        Stand::Waiting => p.warning(),
+                                        Stand::Failed => p.danger(),
+                                        _ => p.muted,
+                                    }))
+                                    .child(note),
+                            )
+                        })),
                 )
             })
             .child(tracked(&self.frame, format!("thread:{id}"), in_thread_area))
@@ -526,19 +531,19 @@ impl AgentSurface {
             .gap(px(6.))
             .text_size(px(style::SMALL))
             .text_color(rgb(p.muted))
-            .child(div().flex_1().min_w_0().text_ellipsis().child(row.model.clone()))
             .child(
                 div()
                     .id(SharedString::from(format!("thread-harness-{id}")))
                     .flex_none()
                     .child(harness_icon(
                         &row.harness,
-                        16.,
+                        14.,
                         if current || menu_open { fill } else { p.canvas },
                         p,
                     ))
                     .tooltip(move |_, cx| cx.new(|_| style::Tip::new(harness_says.clone(), p)).into()),
-            );
+            )
+            .child(div().flex_1().min_w_0().text_ellipsis().child(row.model.clone()));
 
         let menu_draft = id.clone();
         let key_draft = id.clone();
