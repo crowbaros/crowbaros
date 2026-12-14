@@ -49,22 +49,111 @@ fn parse_args(raw: &str) -> Vec<String> {
     parse_shell_args(raw)
 }
 
+#[derive(PartialEq, Eq)]
+pub(super) enum Editor {
+    Accent,
+    Model,
+    Variable,
+    Replace(String),
+}
+
+pub(super) struct Editing {
+    instance: String,
+    editor: Editor,
+    trigger: FocusHandle,
+}
+
+pub(super) fn clear_entry(input: &Entity<TextInput>, cx: &mut Context<LeverSettingsView>) {
+    if !input.read(cx).text().is_empty() {
+        drop(crowbar_protocol::lever::SecretValue::new(
+            input.update(cx, TextInput::take_text),
+        ));
+    }
+}
+
 impl LeverSettingsView {
-    pub(crate) fn clear_edit_secret_input(&mut self, cx: &mut Context<Self>) {
-        self.edit_secret_input.update(cx, |i, cx| {
-            drop(crowbar_protocol::lever::SecretValue::new(i.take_text(cx)));
-        });
+    pub(super) fn editor(&self) -> Option<&Editor> {
+        self.editing.as_ref().map(|active| &active.editor)
     }
 
-    pub(crate) fn clear_secret_inputs(&mut self, cx: &mut Context<Self>) {
-        self.new_env_secret_input.update(cx, |i, cx| {
-            drop(crowbar_protocol::lever::SecretValue::new(i.take_text(cx)));
+    pub(super) fn toggle_editor(&mut self, editor: Editor, window: &mut Window, cx: &mut Context<Self>) {
+        if self.editor() == Some(&editor) {
+            self.finish_editor(window, cx);
+            return;
+        }
+        self.discard_editor(cx);
+        let Some(instance) = self.state.selected_id.clone() else {
+            return;
+        };
+        let input = match &editor {
+            Editor::Accent => &self.accent_input,
+            Editor::Variable => &self.new_env_key_input,
+            Editor::Model => &self.new_model_id_input,
+            Editor::Replace(_) => &self.edit_secret_input,
+        };
+        self.editing = Some(Editing {
+            instance,
+            editor,
+            trigger: window.focused(cx).unwrap_or_else(|| self.root_focus.clone()),
         });
-        self.clear_edit_secret_input(cx);
-        self.wiz_new_env_secret_input.update(cx, |i, cx| {
-            drop(crowbar_protocol::lever::SecretValue::new(i.take_text(cx)));
-        });
-        self.editing_secret_var = None;
+        window.focus(&input.focus_handle(cx), cx);
+    }
+
+    pub(super) fn reconcile_editor(&mut self, cx: &mut Context<Self>) {
+        if !self.state.connected {
+            self.clear_wizard_entry(cx);
+        }
+        let Some(active) = self.editing.as_ref() else { return };
+        let valid = self.state.connected
+            && self.state.selected_instance().is_some_and(|inst| {
+                active.instance == inst.config.id
+                    && match &active.editor {
+                        Editor::Replace(key) => {
+                            inst.config.sensitive_env.contains(key)
+                                && crate::state::sensitive_var_state(inst, key)
+                                    != crate::state::SensitiveVarState::Locked
+                        }
+                        Editor::Variable if self.new_env_sensitive => {
+                            !inst.keyring_locked && inst.state != crowbar_protocol::lever::InstanceState::Locked
+                        }
+                        _ => true,
+                    }
+            });
+        if !valid {
+            self.discard_editor(cx);
+        }
+    }
+
+    pub(super) fn finish_editor(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(active) = self.editing.as_ref() {
+            window.focus(&active.trigger, cx);
+        }
+        self.discard_editor(cx);
+    }
+
+    pub(super) fn discard_editor(&mut self, cx: &mut Context<Self>) {
+        let Some(active) = self.editing.take() else { return };
+        match active.editor {
+            Editor::Accent => {}
+            Editor::Model => {
+                clear_entry(&self.new_model_id_input, cx);
+                clear_entry(&self.new_model_name_input, cx);
+            }
+            Editor::Variable => {
+                clear_entry(&self.new_env_key_input, cx);
+                clear_entry(&self.new_env_val_input, cx);
+                clear_entry(&self.new_env_secret_input, cx);
+                self.new_env_sensitive = false;
+            }
+            Editor::Replace(_) => clear_entry(&self.edit_secret_input, cx),
+        }
+    }
+
+    pub(super) fn clear_wizard_entry(&mut self, cx: &mut Context<Self>) {
+        self.wiz_new_env_sensitive = false;
+        clear_entry(&self.wiz_new_env_key_input, cx);
+        clear_entry(&self.wiz_new_env_val_input, cx);
+        clear_entry(&self.wiz_new_env_secret_input, cx);
     }
 
     fn all_inputs(&self) -> [&Entity<TextInput>; 21] {

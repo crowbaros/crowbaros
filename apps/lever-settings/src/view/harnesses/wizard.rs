@@ -5,12 +5,10 @@ use crate::state::{AddHarnessWizard, AddStep};
 use crate::view::LeverSettingsView;
 use crate::view::icons::Icon;
 use crate::view::widgets::{
-    WidgetCtx, attach_activation_custom_border, ghost_action, ghost_icon_action, harness_icon, subtle_button, switch,
+    WidgetCtx, attach_activation_custom_border, ghost_action, ghost_icon_action, harness_icon, subtle_button,
 };
-use crowbar_protocol::lever::{HarnessKind, SecretValue};
-use crowbar_ui::{
-    FONT_MONO, RADIUS_CONTROL, TEXT_BODY, TEXT_LABEL, TEXT_SUPPORTING, TEXT_TECHNICAL, TextInput, UiPalette,
-};
+use crowbar_protocol::lever::HarnessKind;
+use crowbar_ui::{FONT_MONO, RADIUS_CONTROL, TEXT_BODY, TEXT_LABEL, TEXT_SUPPORTING, TEXT_TECHNICAL, UiPalette};
 use gpui::{Context, Div, FontWeight, Role, Window, div, prelude::*, px, rgb};
 
 pub(super) fn render_add_wizard(
@@ -276,7 +274,7 @@ pub(super) fn render_add_wizard(
                         palette,
                         window,
                         cx,
-                        |this, hex, cx| {
+                        |this, hex, _, cx| {
                             if let Some(w) = this.state.add_wizard.as_mut() {
                                 w.set_accent(hex.to_string());
                             }
@@ -380,11 +378,6 @@ pub(super) fn render_add_wizard(
                 );
             }
 
-            let wiz_add_env_focus = view.focus_for("wiz-add-env", cx);
-            let wiz_add_env_focused = wiz_add_env_focus.is_focused(window);
-            let wiz_sens_focus = view.focus_for("wiz-add-env-sensitive", cx);
-            let wiz_sens_focused = wiz_sens_focus.is_focused(window);
-            let wiz_sensitive = view.wiz_new_env_sensitive;
             body = body.child(
                 div()
                     .w_full()
@@ -422,107 +415,13 @@ pub(super) fn render_add_wizard(
                     .when(!wizard.env.is_empty() || !wizard.sensitive_env.is_empty(), |d| {
                         d.child(env_list)
                     })
-                    .child(
-                        div()
-                            .w_full()
-                            .px(px(16.0))
-                            .py(px(6.0))
-                            .flex()
-                            .flex_col()
-                            .gap(px(6.0))
-                            .child(
-                                div()
-                                    .w_full()
-                                    .flex()
-                                    .items_center()
-                                    .gap(px(8.0))
-                                    .child(
-                                        crate::view::widgets::input_field(view.wiz_new_env_key_input.clone())
-                                            .w(px(150.0)),
-                                    )
-                                    .child(
-                                        crate::view::widgets::input_field(if wiz_sensitive {
-                                            view.wiz_new_env_secret_input.clone()
-                                        } else {
-                                            view.wiz_new_env_val_input.clone()
-                                        })
-                                        .flex_1(),
-                                    )
-                                    .child(ghost_action(
-                                        "wiz-add-env",
-                                        "+ Add",
-                                        false,
-                                        connected,
-                                        WidgetCtx::new(&wiz_add_env_focus, wiz_add_env_focused, palette),
-                                        view.action_cb(cx, |this, _, cx| {
-                                            let k = this.wiz_new_env_key_input.read(cx).text().to_string();
-                                            let key = k.trim();
-                                            if key.is_empty() {
-                                                return;
-                                            }
-                                            if this.wiz_new_env_sensitive {
-                                                if this.wiz_new_env_secret_input.read(cx).text().is_empty() {
-                                                    if let Some(w) = this.state.add_wizard.as_mut() {
-                                                        w.error = Some(format!("Enter a secret value for {key}."));
-                                                    }
-                                                    cx.notify();
-                                                    return;
-                                                }
-                                                let _ = this.wiz_new_env_key_input.update(cx, TextInput::take_text);
-                                                let v = SecretValue::new(
-                                                    this.wiz_new_env_secret_input.update(cx, TextInput::take_text),
-                                                );
-                                                if let Some(w) = this.state.add_wizard.as_mut() {
-                                                    w.error = None;
-                                                    w.env.retain(|(ek, _)| ek != key);
-                                                    w.sensitive_env.retain(|(ek, _)| ek != key);
-                                                    w.sensitive_env.push((key.to_string(), v));
-                                                }
-                                            } else {
-                                                let _ = this.wiz_new_env_key_input.update(cx, TextInput::take_text);
-                                                let v = this.wiz_new_env_val_input.update(cx, TextInput::take_text);
-                                                if let Some(w) = this.state.add_wizard.as_mut() {
-                                                    w.error = None;
-                                                    w.sensitive_env.retain(|(ek, _)| ek != key);
-                                                    w.env.retain(|(ek, _)| ek != key);
-                                                    w.env.push((key.to_string(), v));
-                                                }
-                                            }
-                                            cx.notify();
-                                        }),
-                                    )),
-                            )
-                            .child(
-                                div()
-                                    .w_full()
-                                    .flex()
-                                    .items_center()
-                                    .justify_between()
-                                    .child(
-                                        div()
-                                            .text_size(px(TEXT_SUPPORTING))
-                                            .text_color(rgb(palette.muted))
-                                            .child("Sensitive · Keep this value in the keyring"),
-                                    )
-                                    .child(switch(
-                                        "wiz-add-env-sensitive",
-                                        "Mark new wizard variable sensitive",
-                                        wiz_sensitive,
-                                        connected,
-                                        WidgetCtx::new(&wiz_sens_focus, wiz_sens_focused, palette),
-                                        view.action_cb(cx, |this, _, cx| {
-                                            this.wiz_new_env_sensitive = !this.wiz_new_env_sensitive;
-                                            this.wiz_new_env_val_input.update(cx, |i, cx| {
-                                                drop(SecretValue::new(i.take_text(cx)));
-                                            });
-                                            this.wiz_new_env_secret_input.update(cx, |i, cx| {
-                                                drop(SecretValue::new(i.take_text(cx)));
-                                            });
-                                            cx.notify();
-                                        }),
-                                    )),
-                            ),
-                    ),
+                    .child(super::variables::entry(
+                        view,
+                        super::variables::Target::Wizard,
+                        palette,
+                        window,
+                        cx,
+                    )),
             );
         }
     }
@@ -595,9 +494,17 @@ pub(super) fn render_add_wizard(
                 WidgetCtx::new(&create_focus, create_focused, palette),
                 view.action_cb(cx, |this, window, cx| {
                     this.pull_wizard_inputs(cx);
-                    if this.state.finish_add_wizard(this.backend.as_ref()) {
-                        this.wiz_new_env_sensitive = false;
-                        this.clear_secret_inputs(cx);
+                    if !this.wiz_new_env_key_input.read(cx).is_empty()
+                        || !this.wiz_new_env_val_input.read(cx).is_empty()
+                        || !this.wiz_new_env_secret_input.read(cx).is_empty()
+                    {
+                        if let Some(wizard) = this.state.add_wizard.as_mut() {
+                            wizard.error =
+                                Some("Choose Add to include the variable, or clear its name and value.".into());
+                        }
+                        window.focus(&this.focus_for("wiz-add-env", cx), cx);
+                    } else if this.state.finish_add_wizard(this.backend.as_ref()) {
+                        this.clear_wizard_entry(cx);
                         this.detail = super::Detail::Setup;
                         this.sync_detail_inputs(cx);
                         this.spawn_preload_selected_models(cx);

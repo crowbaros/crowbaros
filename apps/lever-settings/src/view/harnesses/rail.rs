@@ -127,11 +127,7 @@ pub(super) fn render_left_rail(
             view.action_cb(cx, move |this, _, cx| {
                 if this.state.select_instance_local(&id_select) {
                     this.spawn_preload_selected_models(cx);
-                    this.color_picker_open = false;
-                    this.adding_env = false;
-                    this.new_env_sensitive = false;
-                    this.adding_model = false;
-                    this.clear_secret_inputs(cx);
+                    this.discard_editor(cx);
                     this.sync_detail_inputs(cx);
                 }
                 cx.notify();

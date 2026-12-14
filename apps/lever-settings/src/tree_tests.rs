@@ -363,3 +363,141 @@ fn tab_scrolls_both_ways_in_the_model_list(cx: &mut TestAppContext) {
         assert!(seen, "{target}");
     }
 }
+
+#[gpui::test]
+fn cancelling_an_entry_cannot_carry_its_text_to_another_harness(cx: &mut TestAppContext) {
+    cx.update(crate::bind_settings_keys);
+    let (view, window) = open("harnesses", cx);
+    click(window, Role::Tab, "Environment");
+    click(window, Role::Button, "+ Add variable");
+    window.update(|_, cx| {
+        view.update(cx, |v, cx| {
+            v.new_env_key_input.update(cx, |i, cx| i.set_text("EXAMPLE_NAME", cx));
+            v.new_env_val_input.update(cx, |i, cx| i.set_text("example text", cx));
+        });
+    });
+    window.simulate_keystrokes("escape");
+    view.read_with(window, |v, cx| {
+        assert!(v.new_env_key_input.read(cx).text().is_empty());
+        assert!(v.new_env_val_input.read(cx).text().is_empty());
+    });
+    assert_eq!(focus_name(window), "+ Add variable");
+    click(window, Role::Tab, "Models");
+    click(window, Role::Button, "+ Add Model");
+    window.update(|_, cx| {
+        view.update(cx, |v, cx| {
+            v.new_model_id_input.update(cx, |i, cx| i.set_text("example/unit", cx));
+            v.new_model_name_input.update(cx, |i, cx| i.set_text("Example", cx));
+        });
+    });
+    let work = assert_window_tree(window)
+        .controls
+        .into_iter()
+        .find(|x| x.role == Role::ListItem && x.name.starts_with("Work,"))
+        .unwrap();
+    click(window, Role::ListItem, &work.name);
+    click(window, Role::Button, "+ Add Model");
+    view.read_with(window, |v, cx| {
+        assert_eq!(v.state.selected_id.as_deref(), Some("opencode-work"));
+        assert!(v.new_model_id_input.read(cx).text().is_empty());
+        assert!(v.new_model_name_input.read(cx).text().is_empty());
+    });
+    assert_eq!(focus_name(window), "Model ID");
+}
+
+#[gpui::test]
+fn replacing_a_secret_is_cancelled_on_keyring_lock_or_disconnect(cx: &mut TestAppContext) {
+    for scene in ["sensitive-locked", "stopped"] {
+        let (view, window) = open("sensitive-set", cx);
+        click(window, Role::Tab, "Environment");
+        click(window, Role::Button, "Replace");
+        window.update(|_, cx| {
+            view.update(cx, |v, cx| {
+                v.edit_secret_input.update(cx, |i, cx| i.set_text("example text", cx));
+                if scene == "stopped" {
+                    v.state.apply_disconnected("Lever stopped.".into());
+                } else {
+                    v.state
+                        .apply_snapshot(state_for_scene(scene).unwrap().snapshot().clone());
+                }
+                cx.notify();
+            });
+        });
+        window.run_until_parked();
+        let tree = assert_window_tree(window);
+        assert!(tree.find(Role::PasswordInput, "New secret value").is_none());
+        view.read_with(window, |v, cx| {
+            assert!(v.edit_secret_input.read(cx).text().is_empty());
+        });
+        window.update(|w, _| w.remove_window());
+    }
+}
+
+#[gpui::test]
+fn secret_values_are_masked_and_cannot_become_plain_text(cx: &mut TestAppContext) {
+    cx.update(crate::bind_settings_keys);
+    let (view, window) = open("sensitive-set", cx);
+    click(window, Role::Tab, "Environment");
+    click(window, Role::Button, "+ Add variable");
+    let sensitive = "Mark environment variable sensitive";
+    click(window, Role::Switch, sensitive);
+    window.update(|_, cx| {
+        view.update(cx, |v, cx| {
+            v.new_env_secret_input
+                .update(cx, |i, cx| i.set_text("example value", cx));
+        });
+    });
+    let tree = assert_window_tree(window);
+    let input = tree.find(Role::PasswordInput, "Secret value").unwrap();
+    assert!(input.value.is_none());
+    click(window, Role::Switch, sensitive);
+    view.read_with(window, |v, cx| {
+        assert!(v.new_env_secret_input.read(cx).text().is_empty());
+        assert!(v.new_env_val_input.read(cx).text().is_empty());
+    });
+    window.update(|w, _| w.remove_window());
+    let (_, window) = open("sensitive-locked", cx);
+    click(window, Role::Tab, "Environment");
+    click(window, Role::Button, "+ Add variable");
+    assert!(
+        assert_window_tree(window)
+            .find(Role::Switch, sensitive)
+            .unwrap()
+            .disabled
+    );
+}
+
+#[gpui::test]
+fn a_wizard_variable_is_neither_dropped_nor_saved_until_added(cx: &mut TestAppContext) {
+    let (view, window) = open("add-step-3", cx);
+    click(window, Role::Switch, "Mark new wizard variable sensitive");
+    window.update(|_, cx| {
+        view.update(cx, |v, cx| {
+            v.wiz_new_env_key_input
+                .update(cx, |i, cx| i.set_text("EXAMPLE_NAME", cx));
+            v.wiz_new_env_secret_input
+                .update(cx, |i, cx| i.set_text("example text", cx));
+        });
+    });
+    click(window, Role::Button, "Add harness");
+    view.read_with(window, |v, cx| {
+        let wizard = v.state.add_wizard.as_ref().unwrap();
+        assert!(wizard.error.is_some());
+        assert!(wizard.sensitive_env.is_empty());
+        assert!(!v.wiz_new_env_secret_input.read(cx).text().is_empty());
+    });
+    click(window, Role::Button, "Add");
+    view.read_with(window, |v, cx| {
+        let wizard = v.state.add_wizard.as_ref().unwrap();
+        assert!(wizard.error.is_none());
+        assert_eq!(wizard.sensitive_env[0].0, "EXAMPLE_NAME");
+        assert!(v.wiz_new_env_secret_input.read(cx).text().is_empty());
+    });
+    click(window, Role::Button, "Add harness");
+    view.read_with(window, |v, _| {
+        let created = v.state.selected_instance().unwrap();
+        assert_eq!(created.config.id, "claude-work");
+        assert_eq!(created.sensitive_env_set, ["EXAMPLE_NAME"]);
+        assert!(!created.config.env.contains_key("EXAMPLE_NAME"));
+    });
+}

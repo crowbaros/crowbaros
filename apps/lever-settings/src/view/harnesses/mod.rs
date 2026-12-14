@@ -3,6 +3,7 @@
 mod detail;
 mod models;
 mod rail;
+mod variables;
 mod wizard;
 
 use crate::state::{ACCENT_SWATCHES, LeverSettingsState, parse_hex_color};
@@ -135,7 +136,7 @@ pub(super) fn render_inline_color_strip(
     palette: UiPalette,
     window: &Window,
     cx: &mut Context<LeverSettingsView>,
-    on_pick: impl Fn(&mut LeverSettingsView, &'static str, &mut Context<LeverSettingsView>) + Copy + 'static,
+    on_pick: impl Fn(&mut LeverSettingsView, &'static str, &mut Window, &mut Context<LeverSettingsView>) + Copy + 'static,
 ) -> Div {
     let mut swatches = div().flex().items_center().gap(px(8.0));
     for (name, hex) in ACCENT_SWATCHES {
@@ -169,7 +170,7 @@ pub(super) fn render_inline_color_strip(
             sw_focused,
             strip.enabled,
             false,
-            view.action_cb(cx, move |this, _, cx| on_pick(this, hex_val, cx)),
+            view.action_cb(cx, move |this, window, cx| on_pick(this, hex_val, window, cx)),
         ));
     }
 

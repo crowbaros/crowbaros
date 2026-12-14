@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: MIT
 use crate::state::LeverSettingsState;
-use crate::view::LeverSettingsView;
 use crate::view::icons::Icon;
 use crate::view::widgets::{WidgetCtx, attach_activation, ghost_action, ghost_icon_action, subtle_button, switch};
+use crate::view::{Editor, LeverSettingsView};
 use crowbar_protocol::lever::HarnessInstanceStatus;
 use crowbar_ui::{FONT_MONO, TEXT_BODY, TEXT_SECTION, TEXT_SUPPORTING, TEXT_TECHNICAL, UiPalette};
 use gpui::{Context, Div, FontWeight, Role, Window, div, prelude::*, px, rgb};
@@ -71,19 +71,23 @@ pub(super) fn render_models_section(
                     ))
                     .child(ghost_action(
                         "models-toggle-add",
-                        if view.adding_model { "Cancel" } else { "+ Add Model" },
+                        if view.editor() == Some(&Editor::Model) {
+                            "Cancel"
+                        } else {
+                            "+ Add Model"
+                        },
                         false,
                         connected,
                         WidgetCtx::new(&toggle_add_focus, toggle_add_focused, palette),
-                        view.action_cb(cx, |this, _, cx| {
-                            this.adding_model = !this.adding_model;
+                        view.action_cb(cx, |this, window, cx| {
+                            this.toggle_editor(Editor::Model, window, cx);
                             cx.notify();
                         }),
                     )),
             ),
     );
 
-    if view.adding_model {
+    if view.editor() == Some(&Editor::Model) {
         let submit_focus = view.focus_for("models-add-submit", cx);
         let submit_focused = submit_focus.is_focused(window);
         section = section.child(
@@ -103,17 +107,11 @@ pub(super) fn render_models_section(
                     false,
                     connected,
                     WidgetCtx::new(&submit_focus, submit_focused, palette),
-                    view.action_cb(cx, move |this, _, cx| {
+                    view.action_cb(cx, move |this, window, cx| {
                         let mid = this.new_model_id_input.read(cx).text().to_string();
                         let name = this.new_model_name_input.read(cx).text().to_string();
                         if this.state.add_custom_model(&id_add, &mid, &name, this.backend.as_ref()) {
-                            this.new_model_id_input.update(cx, |i, cx| {
-                                let _ = i.take_text(cx);
-                            });
-                            this.new_model_name_input.update(cx, |i, cx| {
-                                let _ = i.take_text(cx);
-                            });
-                            this.adding_model = false;
+                            this.finish_editor(window, cx);
                         }
                         cx.notify();
                     }),

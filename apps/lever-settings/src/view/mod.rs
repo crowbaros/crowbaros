@@ -21,7 +21,7 @@ use gpui::{
     Context, Entity, FocusHandle, Focusable, FontWeight, IntoElement, Role, Subscription, Window, actions, div,
     prelude::*, px, rgb,
 };
-use inputs::{make_input, make_masked_input};
+use inputs::{Editing, Editor, make_input, make_masked_input};
 use std::cell::RefCell;
 use std::sync::Arc;
 use widgets::{WidgetCtx, attach_activation_custom_border, ghost_action, subtle_button};
@@ -63,11 +63,8 @@ pub(crate) struct LeverSettingsView {
     pub(crate) palette: UiPalette,
     pub(crate) open_dropdown: Option<Dropdown>,
     pub(crate) detail: harnesses::Detail,
-    pub(crate) color_picker_open: bool,
-    pub(crate) adding_env: bool,
-    pub(crate) new_env_sensitive: bool,
-    pub(crate) editing_secret_var: Option<(String, String)>,
-    pub(crate) adding_model: bool,
+    editing: Option<Editing>,
+    new_env_sensitive: bool,
     pub(crate) wiz_new_env_sensitive: bool,
     root_focus: FocusHandle,
     before_confirm: Option<FocusHandle>,
@@ -260,13 +257,7 @@ impl LeverSettingsView {
                                 this.sync_input_disabled(cx);
                             }
                             LiveEvent::Instances(snapshot) => {
-                                let prev_selected = this.state.selected_id.clone();
                                 let diff = this.state.apply_snapshot(*snapshot);
-                                if this.state.selected_id != prev_selected {
-                                    this.adding_env = false;
-                                    this.new_env_sensitive = false;
-                                    this.clear_secret_inputs(cx);
-                                }
                                 if diff.selected_offer_stale {
                                     this.spawn_preload_selected_models(cx);
                                 }
@@ -301,11 +292,8 @@ impl LeverSettingsView {
             palette,
             open_dropdown: None,
             detail: harnesses::Detail::Setup,
-            color_picker_open: false,
-            adding_env: false,
+            editing: None,
             new_env_sensitive: false,
-            editing_secret_var: None,
-            adding_model: false,
             wiz_new_env_sensitive: false,
             root_focus,
             before_confirm: None,
@@ -397,12 +385,8 @@ impl LeverSettingsView {
     fn open_add_wizard(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.state.request_start_add_wizard() {
             self.open_dropdown = None;
-            self.color_picker_open = false;
-            self.adding_env = false;
-            self.new_env_sensitive = false;
-            self.adding_model = false;
-            self.wiz_new_env_sensitive = false;
-            self.clear_secret_inputs(cx);
+            self.discard_editor(cx);
+            self.clear_wizard_entry(cx);
             self.sync_wizard_inputs(cx);
             self.focus_wizard(window, cx);
         }
@@ -417,8 +401,7 @@ impl LeverSettingsView {
                 window.focus(&self.sidebar_focus[0], cx);
             }
         }
-        self.wiz_new_env_sensitive = false;
-        self.clear_secret_inputs(cx);
+        self.clear_wizard_entry(cx);
         cx.notify();
     }
 
@@ -454,18 +437,8 @@ impl LeverSettingsView {
             cx.notify();
             return;
         }
-        if self.editing_secret_var.take().is_some() {
-            self.clear_edit_secret_input(cx);
-            cx.notify();
-            return;
-        }
-        if std::mem::take(&mut self.adding_env) {
-            self.new_env_sensitive = false;
-            self.clear_secret_inputs(cx);
-            cx.notify();
-            return;
-        }
-        if std::mem::take(&mut self.color_picker_open) || std::mem::take(&mut self.adding_model) {
+        if self.editing.is_some() {
+            self.finish_editor(window, cx);
             cx.notify();
             return;
         }
@@ -479,7 +452,7 @@ impl LeverSettingsView {
             return;
         }
         if self.state.handle_escape() {
-            self.clear_secret_inputs(cx);
+            self.clear_wizard_entry(cx);
             window.remove_window();
             cx.quit();
         } else {
@@ -560,10 +533,8 @@ impl LeverSettingsView {
                 false,
                 self.action_cb(cx, move |this, _, cx| {
                     this.open_dropdown = None;
-                    this.color_picker_open = false;
-                    this.adding_env = false;
-                    this.new_env_sensitive = false;
-                    this.clear_secret_inputs(cx);
+                    this.discard_editor(cx);
+                    this.clear_wizard_entry(cx);
                     this.state.set_page_local(page, this.backend.as_ref());
                     if page == PageId::Threads {
                         this.spawn_preload_threads_page(cx);
@@ -759,12 +730,7 @@ impl LeverSettingsView {
                                             return;
                                         }
                                         this.open_dropdown = None;
-                                        this.color_picker_open = false;
-                                        this.adding_env = false;
-                                        this.new_env_sensitive = false;
-                                        this.wiz_new_env_sensitive = false;
-                                        this.adding_model = false;
-                                        this.clear_secret_inputs(cx);
+                                        this.discard_editor(cx);
                                         if is_project_limit {
                                             w.focus(&this.focus_for("project-limits", cx), cx);
                                         } else if is_install {
@@ -813,6 +779,7 @@ impl LeverSettingsView {
 impl Render for LeverSettingsView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let palette = self.palette;
+        self.reconcile_editor(cx);
         self.focus_confirmation(window, cx);
         let page_title = self.state.page.label();
         let min_focus = self.focus_for("titlebar-minimize", cx);

@@ -2,12 +2,12 @@
 use super::models::render_models_section;
 use super::{ColorStripSpec, Detail, render_inline_color_strip};
 use crate::state::{LeverSettingsState, SensitiveVarState, sensitive_var_state};
-use crate::view::LeverSettingsView;
 use crate::view::icons::Icon;
 use crate::view::widgets::{
     WidgetCtx, accent_u32, attach_activation_custom_border, ghost_action, ghost_icon_action, harness_icon, has_twin,
     settings_row, status_line, subtle_button, switch,
 };
+use crate::view::{Editor, LeverSettingsView};
 use crowbar_protocol::lever::{HarnessInstanceStatus, SecretValue};
 use crowbar_ui::{FONT_MONO, TEXT_BODY, TEXT_SECTION, TEXT_SUPPORTING, TEXT_TECHNICAL, UiPalette};
 use gpui::{Context, Div, FontWeight, Role, Window, div, prelude::*, px, rgb};
@@ -176,11 +176,7 @@ pub(super) fn render_instance_detail(
             view.action_cb(cx, move |this, _, cx| {
                 if this.detail != detail {
                     this.detail = detail;
-                    this.color_picker_open = false;
-                    this.adding_env = false;
-                    this.new_env_sensitive = false;
-                    this.adding_model = false;
-                    this.clear_secret_inputs(cx);
+                    this.discard_editor(cx);
                     cx.notify();
                 }
             }),
@@ -304,18 +300,20 @@ fn render_setup(
             .rounded_full()
             .bg(rgb(accent_color))
             .border_1()
-            .border_color(rgb(if view.color_picker_open || (accent_trig_focused && connected) {
-                palette.focus
-            } else {
-                palette.line
-            }))
+            .border_color(rgb(
+                if view.editor() == Some(&Editor::Accent) || (accent_trig_focused && connected) {
+                    palette.focus
+                } else {
+                    palette.line
+                },
+            ))
             .when(connected, |d| d.cursor_pointer().hover(|s| s.opacity(0.85))),
         &accent_trig_focus,
         accent_trig_focused,
         connected,
         false,
-        view.action_cb(cx, |this, _, cx| {
-            this.color_picker_open = !this.color_picker_open;
+        view.action_cb(cx, |this, window, cx| {
+            this.toggle_editor(Editor::Accent, window, cx);
             cx.notify();
         }),
     );
@@ -341,7 +339,7 @@ fn render_setup(
                 .child(accent_trigger)
                 .child(field_column(view.name_input.clone())),
         )
-        .when(view.color_picker_open, |d| {
+        .when(view.editor() == Some(&Editor::Accent), |d| {
             d.child(render_inline_color_strip(
                 view,
                 ColorStripSpec {
@@ -353,14 +351,14 @@ fn render_setup(
                 palette,
                 window,
                 cx,
-                |this, hex, cx| {
+                |this, hex, window, cx| {
                     if this.state.set_draft_accent_and_save(hex, this.backend.as_ref()) {
                         this.accent_input.update(cx, |i, cx| {
                             if i.text() != hex {
                                 i.set_text(hex.to_string(), cx);
                             }
                         });
-                        this.color_picker_open = false;
+                        this.finish_editor(window, cx);
                     }
                     cx.notify();
                 },
@@ -528,7 +526,6 @@ fn render_environment(
     window: &Window,
     cx: &mut Context<LeverSettingsView>,
 ) -> Div {
-    let id = inst.config.id.clone();
     let connected = state.connected;
     let draft = state.draft.as_ref();
     let mut pane = div().w_full().flex().flex_col();
@@ -559,23 +556,23 @@ fn render_environment(
                     let toggle_env_focused = toggle_env_focus.is_focused(window);
                     ghost_action(
                         "detail-toggle-add-env",
-                        if view.adding_env { "Cancel" } else { "+ Add variable" },
+                        if view.editor() == Some(&Editor::Variable) {
+                            "Cancel"
+                        } else {
+                            "+ Add variable"
+                        },
                         false,
                         connected,
                         WidgetCtx::new(&toggle_env_focus, toggle_env_focused, palette),
-                        view.action_cb(cx, |this, _, cx| {
-                            this.adding_env = !this.adding_env;
-                            if !this.adding_env {
-                                this.new_env_sensitive = false;
-                                this.clear_secret_inputs(cx);
-                            }
+                        view.action_cb(cx, |this, window, cx| {
+                            this.toggle_editor(Editor::Variable, window, cx);
                             cx.notify();
                         }),
                     )
                 }),
         )
         .when(
-            draft_env.is_empty() && sensitive_env.is_empty() && !view.adding_env,
+            draft_env.is_empty() && sensitive_env.is_empty() && view.editor() != Some(&Editor::Variable),
             |d| {
                 d.child(
                     div()
@@ -587,6 +584,16 @@ fn render_environment(
                 )
             },
         );
+
+    if view.editor() == Some(&Editor::Variable) {
+        pane = pane.child(super::variables::entry(
+            view,
+            super::variables::Target::Instance,
+            palette,
+            window,
+            cx,
+        ));
+    }
 
     for (idx, (k, v)) in draft_env.iter().enumerate() {
         let rm_env_id = format!("detail-rm-env-{idx}");
@@ -630,11 +637,7 @@ fn render_environment(
     for (idx, key) in sensitive_env.iter().enumerate() {
         let var_state = sensitive_var_state(inst, key);
         let is_locked = var_state == SensitiveVarState::Locked;
-        let is_editing = !is_locked
-            && view
-                .editing_secret_var
-                .as_ref()
-                .is_some_and(|(eid, evar)| eid == &id && evar == key);
+        let is_editing = matches!(view.editor(),Some(Editor::Replace(k)) if k==key);
         let dot_color = match var_state {
             SensitiveVarState::Set => palette.success,
             SensitiveVarState::NotSet => palette.muted,
@@ -652,8 +655,6 @@ fn render_environment(
         let rm_sec_focused = rm_sec_focus.is_focused(window);
         let key_for_edit = key.clone();
         let key_for_remove = key.clone();
-        let id_for_edit = id.clone();
-        let id_for_remove = id.clone();
 
         pane = pane.child(
             div()
@@ -713,14 +714,8 @@ fn render_environment(
                                 false,
                                 connected,
                                 WidgetCtx::new(&edit_btn_focus, edit_btn_focused, palette),
-                                view.action_cb(cx, move |this, _, cx| {
-                                    let target = (id_for_edit.clone(), key_for_edit.clone());
-                                    if this.editing_secret_var.as_ref() == Some(&target) {
-                                        this.editing_secret_var = None;
-                                    } else {
-                                        this.editing_secret_var = Some(target);
-                                    }
-                                    this.clear_edit_secret_input(cx);
+                                view.action_cb(cx, move |this, window, cx| {
+                                    this.toggle_editor(Editor::Replace(key_for_edit.clone()), window, cx);
                                     cx.notify();
                                 }),
                             ))
@@ -733,13 +728,8 @@ fn render_environment(
                             connected && !is_locked,
                             WidgetCtx::new(&rm_sec_focus, rm_sec_focused, palette),
                             view.action_cb(cx, move |this, _, cx| {
-                                if this
-                                    .editing_secret_var
-                                    .as_ref()
-                                    .is_some_and(|(eid, evar)| eid == &id_for_remove && evar == &key_for_remove)
-                                {
-                                    this.editing_secret_var = None;
-                                    this.clear_edit_secret_input(cx);
+                                if is_editing {
+                                    this.discard_editor(cx);
                                 }
                                 this.state.remove_sensitive_env(&key_for_remove, this.backend.as_ref());
                                 cx.notify();
@@ -769,109 +759,16 @@ fn render_environment(
                         false,
                         connected,
                         WidgetCtx::new(&save_sec_focus, save_sec_focused, palette),
-                        view.action_cb(cx, move |this, _, cx| {
+                        view.action_cb(cx, move |this, window, cx| {
                             let val = SecretValue::new(this.edit_secret_input.read(cx).text().to_string());
                             if this.state.set_sensitive_env(&key_for_save, val, this.backend.as_ref()) {
-                                this.clear_edit_secret_input(cx);
-                                this.editing_secret_var = None;
+                                this.finish_editor(window, cx);
                             }
                             cx.notify();
                         }),
                     )),
             );
         }
-    }
-
-    if view.adding_env {
-        let add_env_focus = view.focus_for("detail-add-env", cx);
-        let add_env_focused = add_env_focus.is_focused(window);
-        let sens_sw_focus = view.focus_for("detail-add-env-sensitive", cx);
-        let sens_sw_focused = sens_sw_focus.is_focused(window);
-        let is_sensitive = view.new_env_sensitive;
-        pane = pane.child(
-            div()
-                .w_full()
-                .px(px(16.0))
-                .py(px(6.0))
-                .flex()
-                .flex_col()
-                .gap(px(8.0))
-                .child(
-                    div()
-                        .w_full()
-                        .flex()
-                        .items_center()
-                        .gap(px(8.0))
-                        .child(crate::view::widgets::input_field(view.new_env_key_input.clone()).w(px(150.0)))
-                        .child(div().flex_1().child(if is_sensitive {
-                            view.new_env_secret_input.clone()
-                        } else {
-                            view.new_env_val_input.clone()
-                        }))
-                        .child(subtle_button(
-                            "detail-add-env",
-                            "Add",
-                            false,
-                            false,
-                            connected,
-                            WidgetCtx::new(&add_env_focus, add_env_focused, palette),
-                            view.action_cb(cx, |this, _, cx| {
-                                let k = this.new_env_key_input.read(cx).text().to_string();
-                                let ok = if this.new_env_sensitive {
-                                    let v = SecretValue::new(this.new_env_secret_input.read(cx).text().to_string());
-                                    this.state.set_sensitive_env(&k, v, this.backend.as_ref())
-                                } else {
-                                    let v = this.new_env_val_input.read(cx).text().to_string();
-                                    this.state.add_env_var(&k, v, this.backend.as_ref())
-                                };
-                                if ok {
-                                    this.new_env_key_input.update(cx, |i, cx| {
-                                        let _ = i.take_text(cx);
-                                    });
-                                    this.new_env_val_input.update(cx, |i, cx| {
-                                        let _ = i.take_text(cx);
-                                    });
-                                    this.new_env_secret_input.update(cx, |i, cx| {
-                                        drop(SecretValue::new(i.take_text(cx)));
-                                    });
-                                    this.new_env_sensitive = false;
-                                    this.adding_env = false;
-                                }
-                                cx.notify();
-                            }),
-                        )),
-                )
-                .child(
-                    div()
-                        .w_full()
-                        .flex()
-                        .items_center()
-                        .justify_between()
-                        .child(
-                            div()
-                                .text_size(px(TEXT_SUPPORTING))
-                                .text_color(rgb(palette.muted))
-                                .child("Sensitive — keep value in the keyring, never in the file"),
-                        )
-                        .child(switch(
-                            "detail-add-env-sensitive",
-                            "Mark environment variable sensitive",
-                            is_sensitive,
-                            connected,
-                            WidgetCtx::new(&sens_sw_focus, sens_sw_focused, palette),
-                            view.action_cb(cx, |this, _, cx| {
-                                this.new_env_sensitive = !this.new_env_sensitive;
-                                this.new_env_val_input.update(cx, |i, cx| {
-                                    drop(SecretValue::new(i.take_text(cx)));
-                                });
-                                this.new_env_secret_input.update(cx, |i, cx| {
-                                    drop(SecretValue::new(i.take_text(cx)));
-                                });
-                                cx.notify();
-                            }),
-                        )),
-                ),
-        );
     }
 
     pane
