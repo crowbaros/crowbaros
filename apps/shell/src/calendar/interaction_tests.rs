@@ -249,3 +249,72 @@ fn calendar_names_the_dates_on_both_sides_of_a_month_boundary(cx: &mut TestAppCo
         assert!(tree.find(Role::Cell, &name).is_some(), "{name}");
     }
 }
+
+#[gpui::test]
+fn compact_bar_reserves_the_timer_and_stop_button_while_working(cx: &mut TestAppContext) {
+    use crate::agent::{AgentEvent, Mark};
+    cx.update(crowbar_ui::load_fonts);
+    let (model, mut win) = calendar(cx);
+    model.update(cx, |m, _| {
+        m.clock = "Wed, Sep 30 · 23:59".into();
+        let _ = m.agent.handle_event(AgentEvent::Activity {
+            working: vec!["notes".into()],
+            waiting: Vec::new(),
+        });
+        assert_eq!(m.agent.state().mark(), Mark::Working);
+        assert!(m.agent.state().mark_shows_stop());
+    });
+    let handle = cx.add_window(|_, _| crate::chrome::Bar { model: model.clone() });
+    let mut bar = VisualTestContext::from_window(*handle, cx);
+    bar.simulate_resize(size(px(640.), px(24.)));
+    win.simulate_keystrokes("shift-tab enter escape");
+    for (label, minimum) in [("Timer running, 05:00", 52.), ("Timer complete", 42.)] {
+        let scale = f64::from(bar.update(|w, _| w.scale_factor()));
+        let report = crowbar_ui::assert_window_tree(&mut bar);
+        let clock = report
+            .find(Role::Button, "Calendar, Wed, Sep 30 · 23:59")
+            .unwrap()
+            .bounds
+            .unwrap();
+        assert!(((clock.x0 + clock.x1) / 2. / scale - 320.).abs() < 1.);
+        let timer = report.find(Role::Button, label).unwrap();
+        assert!(!timer.hidden, "{timer:?}");
+        let rect = timer.bounds.unwrap();
+        assert!(
+            rect.width() / scale >= minimum,
+            "{label} clipped to {}px",
+            rect.width() / scale
+        );
+        assert!(rect.x1 <= clock.x0 || rect.x0 >= clock.x1);
+        let stop = model
+            .read_with(cx, |m, _| m.agent_view.lock().unwrap().mark_stop.clone())
+            .unwrap();
+        assert!(
+            stop.w >= 35. && f64::from(stop.x) > rect.x1 / scale && stop.x + stop.w <= 640.,
+            "{stop:?}"
+        );
+        cx.executor().advance_clock(std::time::Duration::from_secs(301));
+        cx.update(|cx| crate::tick(&model, handle, cx));
+        model.update(cx, |m, _| m.clock = "Wed, Sep 30 · 23:59".into());
+    }
+    click(&mut bar, Role::Button, "Timer complete");
+    assert!(model.read_with(cx, |m, _| m.popover::<CalendarPopover>().is_some()));
+}
+
+#[gpui::test]
+fn a_month_shortcut_shows_the_browsed_month_in_a_short_panel(cx: &mut TestAppContext) {
+    let (_, mut win) = calendar(cx);
+    win.simulate_resize(size(px(320.), px(196.)));
+    win.simulate_keystrokes("shift-tab");
+    focused(&mut win, Role::Button, "Start");
+    win.simulate_keystrokes("right");
+    let report = crowbar_ui::assert_window_tree(&mut win);
+    assert!(
+        !report
+            .find(Role::Heading, &CalendarMonth::current().next().title())
+            .unwrap()
+            .hidden
+    );
+    win.simulate_keystrokes("left tab");
+    focused(&mut win, Role::Button, "Previous month");
+}
