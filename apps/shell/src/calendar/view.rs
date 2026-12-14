@@ -50,6 +50,10 @@ impl CalendarPopover {
         self.viewport.width < px(320.) || self.viewport.height < px(166.)
     }
 
+    fn short(&self) -> bool {
+        self.viewport.height < px(440.)
+    }
+
     fn order(&self, timer: QuickTimer) -> Vec<Control> {
         let mut order = Vec::new();
         if self.month != CalendarMonth::current() {
@@ -244,6 +248,8 @@ impl CalendarPopover {
             .flex()
             .items_center()
             .gap(px(if compact { 2. } else { 6. }))
+            .pt(px(4.))
+            .pr(px(4.))
             .pl(px(if compact { 4. } else { 8. }))
             .child(
                 div()
@@ -266,6 +272,7 @@ impl CalendarPopover {
     }
 
     fn calendar(&self, p: Palette) -> Stateful<Div> {
+        let tight = self.compact() || self.short();
         let today = chrono::Local::now().date_naive();
         let cells = month_grid(self.month.year, self.month.month, today);
         let adjacent = crowbar_theme::ensure_contrast(crowbar_theme::mix(p.canvas, p.text, 0.60), p.canvas, 4.5);
@@ -276,7 +283,7 @@ impl CalendarPopover {
             .flex_none()
             .flex()
             .flex_col()
-            .gap(px(if self.compact() { 2. } else { 4. }))
+            .gap(px(if tight { 2. } else { 4. }))
             .child(div().flex().children(WEEKDAY_HEADERS.into_iter().map(|day| {
                 div()
                     .flex_1()
@@ -306,7 +313,7 @@ impl CalendarPopover {
                             .justify_center()
                             .child(
                                 div()
-                                    .size(px(if self.compact() { 24. } else { 28. }))
+                                    .size(px(if tight { 24. } else { 28. }))
                                     .flex()
                                     .items_center()
                                     .justify_center()
@@ -446,11 +453,20 @@ impl Render for CalendarPopover {
         }
         let compact = self.compact();
         let margin = if compact { 4. } else { 8. };
+        let (top, bottom, gap) = if compact {
+            (6., 6., 7.)
+        } else if self.short() {
+            (8., 8., 9.)
+        } else {
+            (8., 12., 10.)
+        };
         let panel = div()
             .id("calendar-panel")
             .w((viewport.width - px(if compact { 12. } else { 24. })).clamp(px(1.), px(336.)))
             .max_h((viewport.height - px(BAR_HEIGHT + 2. * margin)).max(px(40.)))
-            .p(px(if compact { 6. } else { 12. }))
+            .px(px(if compact { 6. } else { 12. }))
+            .pt(px(top))
+            .pb(px(bottom))
             .flex()
             .flex_col()
             .rounded(px(12.))
@@ -467,7 +483,7 @@ impl Render for CalendarPopover {
             .aria_label("Calendar and Quick Timer")
             .flex()
             .flex_col()
-            .gap(px(10.))
+            .gap(px(gap))
             .overflow_y_scroll()
             .track_scroll(&self.scroll)
             .on_scroll(cx.listener(|this, _: &ScrollEvent, w, cx| {
