@@ -263,7 +263,10 @@ and the draft stays open. A catalog selection checks both the design and
 the displayed picture. An explicit preset can keep the current picture.
 Reload to pick up the saved choice. If a newer choice arrives while
 Settings is saving, Settings checks the saved values again and keeps
-any warning about the save visible.
+any warning about the save visible. If a notification reports an empty
+account after a save or during a write, Settings checks the store in the
+background before it returns to the defaults. A delayed notification
+cannot clear a draft that conflicts with the first saved choice.
 
 **Reduced motion preference** is on by default. Leave it on to switch
 wallpapers immediately. Turn it off and save to allow a brief

@@ -129,6 +129,7 @@ pub(super) fn save(paths: appearance::AppearancePaths, shown: Status, follow: bo
             if page.state.finish_picture(result) {
                 page.refresh(cx);
             }
+            page.check_store(cx);
             cx.notify();
         });
     })

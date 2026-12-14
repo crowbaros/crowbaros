@@ -107,7 +107,7 @@ impl Settings {
             }
             while let Ok((snapshot, themes)) = rx.recv().await {
                 let updated = this.update(cx, |this, cx| {
-                    this.pages.appearance.observe(snapshot, themes);
+                    this.pages.appearance.observe(snapshot, themes, cx);
                     cx.notify();
                 });
                 if updated.is_err() {

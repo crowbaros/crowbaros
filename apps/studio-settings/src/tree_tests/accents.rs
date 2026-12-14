@@ -209,6 +209,73 @@ fn a_failed_save_shows_both_accents_before_the_watcher_and_preserves_inheritance
 }
 
 #[gpui::test]
+fn a_delayed_empty_account_notice_keeps_the_first_accent_conflict_visible(cx: &mut TestAppContext) {
+    use super::tests::{capture, deliver, notify};
+    let root = tempfile::tempdir().unwrap();
+    let (_, backends) = fake_backends(&root);
+    let paths = appearance::AppearancePaths::in_dir(root.path().join("new-account"), root.path().join("themes"));
+    let empty = capture(&paths);
+    assert_eq!(empty.revision.as_ref().unwrap().choice().revision(), 0);
+    cx.update(crate::bind_settings_keys);
+    let (settings, cx) = cx.add_window_view(|w, cx| Settings::new(paths.clone(), backends, w, cx));
+    cx.simulate_resize(size(px(800.), px(640.)));
+    cx.run_until_parked();
+    keypress(cx, "ctrl-i");
+    click_control(cx, Role::RadioButton, "Accent: Orange");
+    let green = appearance::set(
+        &paths,
+        &appearance::AppearanceSetArgs {
+            accent: Some(appearance::AccentEdit::Set("#46c992".parse().unwrap())),
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    assert_eq!(green.revision, 1);
+    keypress(cx, "ctrl-s");
+    click_control(cx, Role::Button, "Use inherited value");
+    let conflict = "Accent for nullkeel-dark · Saved #46c992 · Draft inherited";
+    assert!(assert_window_tree(cx).find(Role::Status, conflict).is_some());
+    deliver(cx, &settings, &paths, empty);
+    assert!(assert_window_tree(cx).find(Role::Status, conflict).is_some());
+    notify(cx, &settings, &paths);
+    keypress(cx, "ctrl-s");
+    assert_eq!(appearance::get(&paths).unwrap(), green);
+    assert!(assert_window_tree(cx).find(Role::Status, conflict).is_some());
+    keypress(cx, "ctrl-z");
+    source(cx, &green.accent.explanation());
+}
+
+#[gpui::test]
+fn the_accent_inspector_follows_a_removed_store_and_a_new_first_revision(cx: &mut TestAppContext) {
+    use super::tests::notify;
+    let root = tempfile::tempdir().unwrap();
+    let (paths, backends) = fake_backends(&root);
+    let publish = |color: &str| {
+        appearance::set(
+            &paths,
+            &appearance::AppearanceSetArgs {
+                accent: Some(appearance::AccentEdit::Set(color.parse().unwrap())),
+                ..Default::default()
+            },
+        )
+        .unwrap()
+    };
+    assert_eq!(publish("#ff8c42").revision, 2);
+    cx.update(crate::bind_settings_keys);
+    let (settings, cx) = cx.add_window_view(|w, cx| Settings::new(paths.clone(), backends, w, cx));
+    cx.simulate_resize(size(px(800.), px(640.)));
+    cx.run_until_parked();
+    keypress(cx, "ctrl-i");
+    source(cx, "#ff8c42 · This theme");
+    std::fs::rename(paths.theme_store().appearance_directory(), root.path().join("prior")).unwrap();
+    notify(cx, &settings, &paths);
+    source(cx, "#49d7e8 · Theme default");
+    assert_eq!(publish("#46c992").revision, 1);
+    notify(cx, &settings, &paths);
+    source(cx, "#46c992 · This theme");
+}
+
+#[gpui::test]
 fn unlocking_a_contested_accent_keeps_the_draft_and_the_saved_lock_visible(cx: &mut TestAppContext) {
     let root = tempfile::tempdir().unwrap();
     let (paths, backends) = fake_backends(&root);
