@@ -1192,9 +1192,6 @@ impl AgentSurface {
         if !turn.subagents.is_empty() {
             turn_col = turn_col.child(self.subagents_group(controller, turn, view, cx));
         }
-        for group in turn.tasks.chunk_by(|a, b| a.group == b.group) {
-            turn_col = turn_col.child(self.review_group(controller, group, p, now, cx));
-        }
         // Active requests dock above the composer; only unattached finished ones render inline here.
         let is_active_req = |req: &agent::Request| {
             matches!(
@@ -1242,6 +1239,9 @@ impl AgentSurface {
                     cx,
                 ),
             });
+        }
+        for group in turn.tasks.chunk_by(|a, b| a.group == b.group) {
+            turn_col = turn_col.child(self.review_group(controller, group, p, now, cx));
         }
         let ended = match &turn.state {
             agent::TurnState::Stopped if acts.is_none() => Some("Stopped."),

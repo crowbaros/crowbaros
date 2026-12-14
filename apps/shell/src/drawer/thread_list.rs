@@ -386,11 +386,16 @@ impl AgentSurface {
                         .w_full()
                         .flex()
                         .flex_wrap()
-                        .gap_x(px(10.))
+                        .gap_x(px(6.))
                         .text_color(rgb(p.muted))
                         .text_size(px(style::SMALL))
                         .line_height(px(18.))
-                        .children(row.reviews.into_iter().map(|note| div().child(note))),
+                        .children(
+                            row.reviews
+                                .into_iter()
+                                .enumerate()
+                                .map(|(i, note)| div().child(if i == 0 { note } else { format!("·  {note}") })),
+                        ),
                 )
             })
             .child(tracked(&self.frame, format!("thread:{id}"), in_thread_area))

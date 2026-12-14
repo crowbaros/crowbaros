@@ -105,14 +105,14 @@ impl AgentSurface {
             if let Some((label, tone)) = activity {
                 record = record.child(div().text_size(px(style::SMALL)).text_color(rgb(tone)).child(label));
             }
-            for group in turn.tasks.chunk_by(|a, b| a.group == b.group) {
-                record = record.child(self.review_group(controller, group, p, now, cx));
-            }
             for part in turn.answer_parts() {
                 record = record.child(match part {
                     agent::AnswerPart::Text(text) => answer(text, p),
                     agent::AnswerPart::Steered(steer) => message(steer.text.clone(), p),
                 });
+            }
+            for group in turn.tasks.chunk_by(|a, b| a.group == b.group) {
+                record = record.child(self.review_group(controller, group, p, now, cx));
             }
             body = body.child(reading.track(turn.turn, record));
         }

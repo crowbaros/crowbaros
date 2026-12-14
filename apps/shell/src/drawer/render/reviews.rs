@@ -48,7 +48,8 @@ impl Activity {
         match self {
             Self::Waiting => p.warning(),
             Self::Working => style::accent_ink(p),
-            Self::Done | Self::Offline | Self::Stopped | Self::Unavailable => p.muted,
+            Self::Done => p.success(),
+            Self::Offline | Self::Stopped | Self::Unavailable => p.muted,
             _ => p.danger(),
         }
     }
@@ -431,7 +432,10 @@ impl AgentSurface {
             .then_some(true)
         });
         let summary = ReviewGroup::new(tasks, state.threads(), state.connected(), choice, now);
-        let tone = summary.tone.colour(p);
+        let tone = match summary.tone {
+            Activity::Waiting | Activity::Working if summary.open => p.muted,
+            _ => summary.tone.colour(p),
+        };
         let mut group = div()
             .w_full()
             .min_w_0()
@@ -473,7 +477,7 @@ impl AgentSurface {
             .border_color(transparent_black())
             .flex()
             .items_center()
-            .gap(px(10.))
+            .gap(px(8.))
             .when(!summary.open, |head| head.child(marks))
             .child(
                 div()
@@ -495,7 +499,7 @@ impl AgentSurface {
                             .text_size(px(style::SMALL))
                             .line_height(px(16.))
                             .font_weight(FontWeight::MEDIUM)
-                            .text_color(rgb(if summary.open { p.muted } else { tone }))
+                            .text_color(rgb(tone))
                             .child(summary.progress),
                     ),
             )
@@ -530,10 +534,10 @@ impl AgentSurface {
             )
         };
         if summary.open {
-            for task in tasks {
+            for (index, task) in tasks.iter().enumerate() {
                 group = group
                     .child(div().mx(px(12.)).h(px(1.)).bg(rgb(style::mix(p.canvas, p.line, 0.35))))
-                    .child(self.task_row(controller, task, p, now, cx));
+                    .child(self.task_row(controller, task, index + 1 == tasks.len(), p, now, cx));
             }
         }
         group
@@ -543,6 +547,7 @@ impl AgentSurface {
         &self,
         controller: &AgentRenderSnapshot,
         task: &TaskSummary,
+        last: bool,
         p: Palette,
         now: i64,
         cx: &mut Context<Self>,
@@ -599,6 +604,7 @@ impl AgentSurface {
             label.push_str(turn);
         }
         let identity = picker::short_model_name(&identity).to_owned();
+        let failed = matches!(activity, Activity::Failed | Activity::Interrupted) && task.child.is_some();
         let body = div()
             .flex()
             .items_start()
@@ -627,53 +633,57 @@ impl AgentSurface {
                     .gap(px(3.))
                     .child(
                         div()
-                            .w_full()
-                            .flex()
-                            .items_start()
-                            .gap(px(8.))
-                            .child(
-                                div()
-                                    .flex_1()
-                                    .min_w_0()
-                                    .text_size(px(style::UI))
-                                    .line_height(px(18.))
-                                    .font_weight(FontWeight::SEMIBOLD)
-                                    .child(title),
-                            )
-                            .child(duration(elapsed, p)),
+                            .text_size(px(style::UI))
+                            .line_height(px(18.))
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .child(title),
                     )
                     .child(
                         div()
                             .w_full()
                             .flex()
-                            .items_start()
-                            .gap(px(6.))
+                            .flex_wrap()
+                            .gap_x(px(10.))
+                            .gap_y(px(2.))
                             .child(
                                 div()
-                                    .flex_1()
-                                    .min_w_0()
-                                    .flex()
-                                    .flex_wrap()
-                                    .gap_x(px(10.))
-                                    .gap_y(px(2.))
-                                    .child(
-                                        div()
-                                            .font_weight(FontWeight::SEMIBOLD)
-                                            .text_color(rgb(activity.colour(p)))
-                                            .child(info),
-                                    )
-                                    .child(div().text_color(rgb(p.muted)).child(identity)),
+                                    .font_weight(FontWeight::SEMIBOLD)
+                                    .text_color(rgb(activity.colour(p)))
+                                    .child(info),
                             )
-                            .when_some(turn, |row, text| {
-                                row.child(div().flex_none().text_color(rgb(p.muted)).child(text))
-                            }),
+                            .child(div().text_color(rgb(p.muted)).child(identity)),
                     )
                     .when_some(task.error.as_ref().filter(|s| !s.is_empty()), |row, error| {
-                        row.child(div().text_color(rgb(p.danger())).child(error.clone()))
-                    }),
+                        row.child(div().pt(px(3.)).text_color(rgb(p.text)).child(error.clone()))
+                    })
+                    .when(
+                        failed
+                            && state.connected()
+                            && task.child.as_ref().is_some_and(|c| state.thread() != Some(&c.thread)),
+                        |row| {
+                            row.child(
+                                div()
+                                    .pt(px(3.))
+                                    .font_weight(FontWeight::SEMIBOLD)
+                                    .text_color(rgb(style::accent_ink(p)))
+                                    .child("Open review to follow up"),
+                            )
+                        },
+                    ),
+            )
+            .child(
+                div()
+                    .flex_none()
+                    .flex()
+                    .flex_col()
+                    .items_end()
+                    .gap(px(3.))
+                    .child(duration(elapsed, p))
+                    .when_some(turn, |col, text| col.child(div().text_color(rgb(p.muted)).child(text))),
             );
         if let Some(link) = &task.child {
             self.task_link(ReviewLink::Task(&task.id), &link.thread, state, body, p, cx)
+                .when(last, |row| row.rounded_b(px(style::RADIUS_M)))
                 .aria_label(label)
                 .into_any_element()
         } else {

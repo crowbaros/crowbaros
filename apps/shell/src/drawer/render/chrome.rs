@@ -376,8 +376,7 @@ impl AgentSurface {
                         .threads()
                         .iter()
                         .find(|t| t.thread == parent.thread)
-                        .map(|t| rows::row_title_or_untitled(&t.title))
-                        .unwrap_or_else(|| "Parent thread".into());
+                        .map_or_else(|| "Parent thread".into(), |t| rows::row_title_or_untitled(&t.title));
                     format!("{name} · Turn {}", parent.turn)
                 });
             bar = bar.child(
