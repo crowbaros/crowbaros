@@ -40,7 +40,7 @@ fn picking(win: &mut VisualTestContext, mode: Mode, edit: bool) {
 }
 
 #[gpui::test]
-fn the_picker_leaves_room_between_the_tools_and_the_selection_guide(cx: &mut TestAppContext) {
+fn the_picker_keeps_the_tools_and_guide_at_one_edge(cx: &mut TestAppContext) {
     let model = test_model(LauncherClient::default(), cx);
     let mut win = show(&model, cx);
     for (width, height) in [(213., 133.), (320., 200.), (256., 160.), (640., 400.), (1280., 800.)] {
@@ -51,8 +51,14 @@ fn the_picker_leaves_room_between_the_tools_and_the_selection_guide(cx: &mut Tes
         let mode = inside(&mut win, "Capture mode");
         let ratio = inside(&mut win, "Region aspect ratio");
         assert!(mode.right() <= edit.left() && edit.right() <= help.left() && help.right() <= cancel.left());
-        assert!(cancel.bottom() <= px(57.).min(px(height * 0.32)));
-        assert!(ratio.top() >= px(height * 0.68));
+        assert!(cancel.top() >= px(height * 0.5), "{cancel:?}");
+        assert!(ratio.top() >= cancel.bottom());
+        win.simulate_keystrokes("space");
+        win.run_until_parked();
+        assert!(inside(&mut win, "Region aspect ratio").bottom() <= px(height * 0.5));
+        win.simulate_keystrokes("space");
+        win.run_until_parked();
+        assert_eq!(inside(&mut win, "Cancel"), cancel);
         click(&mut win, "Edit before saving");
         picking(&mut win, Mode::Smart, true);
         click(&mut win, "Edit before saving");
@@ -220,4 +226,49 @@ fn a_repeat_click_after_dismissing_a_card_never_captures_the_display(cx: &mut Te
     win.run_until_parked();
     picking(&mut win, Mode::Display, true);
     assert!(cx.read_from_clipboard().is_none());
+}
+
+#[gpui::test]
+fn moving_the_strip_frees_the_original_button_position_for_a_region(cx: &mut TestAppContext) {
+    let model = test_model(LauncherClient::default(), cx);
+    let mut win = show(&model, cx);
+    resize(&mut win, 213., 133.);
+    win.simulate_keystrokes("e");
+    let at = inside(&mut win, "Edit before saving").center();
+    win.simulate_keystrokes("space");
+    win.run_until_parked();
+    drag(&mut win, (at.x.into(), at.y.into()), (160., 115.));
+    assert!(model.read_with(cx, |m, _| m.screenshot_editor.is_some() && m.last_region.is_some()));
+    assert!(cx.read_from_clipboard().is_none());
+}
+
+#[gpui::test]
+fn a_click_on_the_guide_does_not_capture_the_display(cx: &mut TestAppContext) {
+    let model = test_model(LauncherClient::default(), cx);
+    let mut win = show(&model, cx);
+    win.simulate_keystrokes("e");
+    let y = inside(&mut win, "Region aspect ratio").center().y;
+    win.simulate_click(point(px(360.), y), Default::default());
+    win.run_until_parked();
+    picking(&mut win, Mode::Smart, true);
+    drag(&mut win, (360., y.into()), (540., 490.));
+    assert!(model.read_with(cx, |m, _| m.screenshot_editor.is_some() && m.last_region.is_some()));
+    assert!(cx.read_from_clipboard().is_none());
+}
+
+#[gpui::test]
+fn a_mode_change_does_not_move_edit_first_or_cancel(cx: &mut TestAppContext) {
+    let model = test_model(LauncherClient::default(), cx);
+    let mut win = show(&model, cx);
+    for (width, height) in [(800., 600.), (213., 133.)] {
+        resize(&mut win, width, height);
+        let edit = inside(&mut win, "Edit before saving");
+        let cancel = inside(&mut win, "Cancel");
+        for key in ["w", "d", "r", "m home enter"] {
+            win.simulate_keystrokes(key);
+            win.run_until_parked();
+            assert_eq!(inside(&mut win, "Edit before saving"), edit);
+            assert_eq!(inside(&mut win, "Cancel"), cancel);
+        }
+    }
 }
