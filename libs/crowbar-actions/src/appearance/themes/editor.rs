@@ -110,6 +110,7 @@ pub fn save_catalog_checked(
     edit: CatalogEdit<'_>,
     motion: &(impl Motion + ?Sized),
 ) -> Result<SaveResult, AppearanceError> {
+    revision::check_revision(expected.choice(), edit.expected_revision)?;
     let store = paths.theme_store();
     let preset = edit.background.is_some() && explicit_preset(edit.theme);
     if !preset && store.get_theme(&edit.theme.id).as_ref() != Some(edit.theme) {

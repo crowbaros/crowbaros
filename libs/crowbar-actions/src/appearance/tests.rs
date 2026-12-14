@@ -3327,6 +3327,10 @@ fn a_remembered_picture_and_an_accent_use_one_reviewed_preset_save() {
     let earlier = revision(&fx);
     let edit = |expected| run(json!({"theme":"light","accent":"#2255aa","expected_revision":expected}));
     assert_eq!(edit(1).unwrap_err().kind, ErrorKind::Conflict);
+    fs::write(pictures.join("hoarfrost.png"), b"unreadable").unwrap();
+    assert_eq!(edit(1).unwrap_err().kind, ErrorKind::Conflict);
+    assert_eq!(edit(2).unwrap_err().kind, ErrorKind::InvalidInput);
+    fs::write(pictures.join("hoarfrost.png"), ONE_ORANGE_PIXEL_PNG).unwrap();
     assert_eq!(revision(&fx), earlier);
     let saved = edit(2).unwrap().1;
     assert_eq!(saved["revision"], 3);

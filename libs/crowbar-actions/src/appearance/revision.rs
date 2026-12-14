@@ -45,13 +45,18 @@ pub(super) fn lock(paths: &AppearancePaths) -> Result<AppearanceLock, ActionErro
 
 pub(super) fn lock_at(paths: &AppearancePaths, expected: Option<u64>) -> Result<AppearanceLock, ActionError> {
     let lock = lock(paths)?;
-    if expected.is_some_and(|number| number != lock.current().revision()) {
+    check_revision(lock.current(), expected)?;
+    Ok(lock)
+}
+
+pub(super) fn check_revision(current: &SavedAppearance, expected: Option<u64>) -> Result<(), ActionError> {
+    if expected.is_some_and(|number| number != current.revision()) {
         return Err(ActionError::conflict(format!(
             "The appearance changed. Review revision {} before choosing again.",
-            lock.current().revision()
+            current.revision()
         )));
     }
-    Ok(lock)
+    Ok(())
 }
 
 /// A path-free snapshot of the values a draft started from, including the
