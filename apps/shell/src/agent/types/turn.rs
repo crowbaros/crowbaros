@@ -516,8 +516,13 @@ impl Turn {
         })?;
         let line = answer.lines().next()?.trim();
         let line = line
-            .split_once(". ")
-            .filter(|(prefix, _)| !prefix.is_empty() && prefix.bytes().all(|b| b.is_ascii_digit()))
+            .split_once(' ')
+            .filter(|(prefix, _)| {
+                matches!(*prefix, "-" | "*" | "+")
+                    || prefix
+                        .strip_suffix(['.', ')'])
+                        .is_some_and(|n| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit()))
+            })
             .map_or(line, |(_, text)| text.trim_start());
         let lead = line
             .strip_prefix("**")

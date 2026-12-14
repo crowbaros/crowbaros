@@ -295,7 +295,7 @@ impl AgentController {
             AgentIntent::DrawerOpened => {
                 self.drawer_up = true;
                 self.reset_ephemeral_drawer_ui();
-                if !self.state.working() && !self.in_hand.review.checking {
+                if !self.state.working() {
                     self.in_hand.review.check(&self.state, &mut effects);
                 }
                 let prev_mark = self.state.mark();

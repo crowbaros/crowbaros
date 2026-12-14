@@ -392,7 +392,7 @@ impl AgentController {
                 );
                 return;
             }
-            if !staged_images.is_empty() || !staged_documents.is_empty() || !staged_quotes.is_empty() {
+            if staged_image_count > 0 || !staged_documents.is_empty() {
                 self.refuse("Send text only for a recheck.".into(), effects);
                 return;
             }

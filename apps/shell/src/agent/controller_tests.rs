@@ -9063,3 +9063,187 @@ fn review_evidence_reads_a_cut_answer_in_order_and_ignores_stale_and_duplicate_s
         AgentCommand::ReadAnswer { .. }
     )));
 }
+
+#[test]
+fn review_evidence_rechecks_on_reopening_the_drawer_during_a_check() {
+    let mut ctrl = connected_controller();
+    ctrl.handle_intent(AgentIntent::DrawerOpened);
+    act(&mut ctrl, ThreadAction::Open("child".into()));
+    ctrl.handle_event(completed_assignment("child"));
+    assert!(ctrl.render_snapshot().checking_review);
+    ctrl.handle_intent(AgentIntent::DrawerClosed);
+    ctrl.handle_intent(AgentIntent::DrawerOpened);
+    let mut early = finding("child", "retry");
+    if let AgentEvent::ReviewEvidence {
+        evidence: Some(record), ..
+    } = &mut early
+    {
+        record.assigned.source.as_mut().unwrap().folder_changed = Some(false);
+    }
+    assert!(has_command(
+        &ctrl.handle_event(early),
+        |cmd| matches!(cmd, AgentCommand::ReviewEvidence {thread} if thread=="child")
+    ));
+    let pending = ctrl.render_snapshot();
+    assert!(pending.checking_review && pending.review_evidence.is_none());
+    ctrl.handle_event(finding("child", "retry"));
+    let checked = ctrl.render_snapshot();
+    assert!(!checked.checking_review);
+    assert_eq!(
+        checked
+            .review_evidence
+            .unwrap()
+            .assigned
+            .source
+            .as_ref()
+            .unwrap()
+            .folder_changed,
+        Some(true)
+    );
+}
+
+#[test]
+fn review_evidence_rechecks_the_turn_in_the_warning_and_jumps_to_its_answer() {
+    for (original, follow_up, target, quote) in [
+        (false, true, 2, "The count survives."),
+        (true, true, 1, "The count resets."),
+        (false, false, 1, "The count resets."),
+    ] {
+        let mut ctrl = connected_controller();
+        ctrl.handle_intent(AgentIntent::DrawerOpened);
+        act(&mut ctrl, ThreadAction::Open("child".into()));
+        ctrl.handle_event(super::wire::parse_agent_event(&serde_json::json!({
+            "reply":"resumed","thread":"child","parent":{"thread":"parent","turn":2,"task":"retry","group":"retry-group"},
+            "turns":[{"turn":1,"message":"Check retry","state":"done","answer":"The count resets."},
+                     {"turn":2,"message":"Check again","state":"done","answer":"The count survives."}]
+        })).unwrap());
+        let mut event = finding("child", "retry");
+        if let AgentEvent::ReviewEvidence {
+            evidence: Some(record), ..
+        } = &mut event
+        {
+            record.assigned.source.as_mut().unwrap().folder_changed = Some(original);
+            let mut latest = record.assigned.clone();
+            latest.turn = 2;
+            latest.source.as_mut().unwrap().folder_changed = Some(follow_up);
+            record.latest = Some(latest);
+        }
+        ctrl.handle_event(event);
+        act(&mut ctrl, ThreadAction::DraftRecheck("child".into()));
+        assert!(
+            ctrl.current_draft()
+                .starts_with(&format!("In turn {target} you wrote “{quote}”")),
+            "{}",
+            ctrl.current_draft()
+        );
+        act(
+            &mut ctrl,
+            ThreadAction::ReviewSource {
+                child: "child".into(),
+                target: super::ReviewTarget::Answer,
+            },
+        );
+        assert_eq!(ctrl.render_snapshot().place.unwrap().turn, target);
+        act(
+            &mut ctrl,
+            ThreadAction::ReviewSource {
+                child: "child".into(),
+                target: super::ReviewTarget::Assignment,
+            },
+        );
+        assert_eq!(ctrl.render_snapshot().place.unwrap().turn, 1);
+    }
+}
+
+#[test]
+fn review_evidence_omits_list_markers_from_the_finding() {
+    let AgentEvent::Resumed(mut record) = completed_assignment("child") else {
+        unreachable!()
+    };
+    let answer = &mut record.turns[0];
+    answer.cut_answer = None;
+    for prefix in ["- ", "* ", "+ ", "1) ", "23. ", ""] {
+        answer.answer = format!("{prefix}**The retry count resets.** Persist it.");
+        assert_eq!(answer.finding_excerpt(), Some("The retry count resets."), "{prefix}");
+    }
+}
+
+fn prepared_recheck() -> AgentController {
+    let mut ctrl = connected_controller();
+    ctrl.handle_intent(AgentIntent::DrawerOpened);
+    act(&mut ctrl, ThreadAction::Open("child".into()));
+    ctrl.handle_event(completed_assignment("child"));
+    ctrl.handle_event(finding("child", "retry"));
+    act(&mut ctrl, ThreadAction::DraftRecheck("child".into()));
+    assert!(ctrl.render_snapshot().unedited_recheck);
+    ctrl
+}
+
+#[test]
+fn review_evidence_a_recheck_includes_a_text_quote_without_attaching_images() {
+    use super::controller::{GlobalQuoteInput, QuoteTarget, StagedImage};
+    let mut ctrl = prepared_recheck();
+    let original = ctrl.current_draft().to_owned();
+    ctrl.handle_intent(AgentIntent::AddGlobalQuote(Box::new(GlobalQuoteInput {
+        target: QuoteTarget::Thread("child".into()),
+        preview: "picture".into(),
+        markdown: "picture".into(),
+        is_code: false,
+        code_language: None,
+        comment: String::new(),
+        source: None,
+        images: vec![StagedImage {
+            id: 0,
+            mime_type: "image/png".into(),
+            width: 5,
+            height: 5,
+            label: None,
+            data_base64: "iVBORw0KGgo=".into(),
+            source_path: None,
+        }],
+    })));
+    assert!(ctrl.render_snapshot().staged_quotes.is_empty());
+    ctrl.handle_intent(AgentIntent::AddQuote {
+        preview: "Just the second attempt".into(),
+        markdown: "Just the **second** attempt".into(),
+        is_code: false,
+        code_language: None,
+        comment: String::new(),
+    });
+    let snapshot = ctrl.render_snapshot();
+    assert_eq!(snapshot.staged_quotes.len(), 1);
+    let expected = super::controller::compose_message_with_quotes(&snapshot.staged_quotes, &original);
+    let send = ctrl.handle_intent(AgentIntent::Enter);
+    assert!(
+        send.iter().any(|e| matches!(e,
+            AgentEffect::SendLeverCommand(AgentCommand::Recheck {thread,task,text}) |
+            AgentEffect::ResumeAndSend{command:AgentCommand::Recheck {thread,task,text},..}
+            if thread=="child" && task=="retry" && text==&expected && text.contains("**second**")
+        )),
+        "{send:?}"
+    );
+}
+
+#[test]
+fn review_evidence_an_orphaned_draft_can_be_cleared_but_never_sent_as_a_plain_message() {
+    let mut ctrl = prepared_recheck();
+    ctrl.handle_event(AgentEvent::Lifecycle {
+        thread: "parent".into(),
+        deleted: true,
+        warning: None,
+        announced: true,
+    });
+    let AgentEvent::Resumed(mut child) = completed_assignment("child") else {
+        unreachable!()
+    };
+    child.parent = None;
+    ctrl.handle_event(AgentEvent::Resumed(child));
+    assert!(ctrl.state().task_parent().is_none());
+    assert!(ctrl.render_snapshot().unedited_recheck);
+    ctrl.handle_intent(AgentIntent::Enter);
+    assert_eq!(ctrl.state().error(), Some("This assignment is no longer available."));
+    assert!(ctrl.render_snapshot().unedited_recheck);
+    act(&mut ctrl, ThreadAction::ClearRecheck("child".into()));
+    assert!(!ctrl.render_snapshot().recheck);
+    assert!(ctrl.current_draft().is_empty());
+}

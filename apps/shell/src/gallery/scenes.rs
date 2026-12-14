@@ -1797,6 +1797,7 @@ fn reviews(name: &str) -> Scene {
                 latest: None,
             })),
         };
+        events.push(report.clone());
         let mut then = vec![Then::Event(Box::new(report.clone()))];
         if matches!(name, "review-proof" | "review-recheck") {
             then.push(Then::Intent(AgentIntent::Action(ThreadAction::ReviewDetails(

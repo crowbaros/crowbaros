@@ -1,37 +1,14 @@
 // SPDX-License-Identifier: MIT
 use super::*;
+use crate::agent::controller::review::{changed, metadata_change, recheck_target, revision_changed};
 use chrono::TimeZone;
-use crowbar_protocol::lever::{REVIEW_EXCERPT_BYTES, ReviewEvidence, ReviewSource, TaskState, access_label};
+use crowbar_protocol::lever::{REVIEW_EXCERPT_BYTES, ReviewEvidence, TaskState, access_label};
 
 fn when(at: i64) -> String {
     chrono::Local
         .timestamp_opt(at, 0)
         .single()
         .map_or_else(|| "Time unknown".into(), |t| t.format("%b %-d, %H:%M").to_string())
-}
-
-fn changed(source: &ReviewSource, evidence: &ReviewEvidence) -> Option<&'static str> {
-    if revision_changed(source, evidence) {
-        Some("Revision changed")
-    } else {
-        metadata_change(source)
-    }
-}
-
-fn revision_changed(source: &ReviewSource, evidence: &ReviewEvidence) -> bool {
-    source.revision.is_some() && evidence.revision.is_some() && source.revision != evidence.revision
-}
-
-fn metadata_change(source: &ReviewSource) -> Option<&'static str> {
-    if source.folder_changed == Some(true) && source.settings_changed == Some(true) {
-        Some("Files and settings changed")
-    } else if source.folder_changed == Some(true) {
-        Some("Files changed")
-    } else if source.settings_changed == Some(true) {
-        Some("Lever settings changed")
-    } else {
-        None
-    }
 }
 
 pub(super) fn link_ink(p: Palette) -> u32 {
@@ -64,17 +41,15 @@ fn headline(evidence: &ReviewEvidence) -> (String, bool) {
     if evidence.checked.is_none() && evidence.assigned.source.is_some() {
         return ("Check unavailable · Try Refresh".into(), false);
     }
-    for turn in std::iter::once(&evidence.assigned).chain(evidence.latest.as_ref()) {
-        if let Some(reason) = turn.source.as_ref().and_then(|source| changed(source, evidence)) {
-            let subject = if evidence.latest.is_some() {
-                format!("Turn {}", turn.turn)
-            } else {
-                "This answer".into()
-            };
-            return (format!("{reason} · {subject} may be stale"), true);
-        }
+    let turn = recheck_target(evidence);
+    if let Some(reason) = turn.source.as_ref().and_then(|source| changed(source, evidence)) {
+        let subject = if evidence.latest.is_some() {
+            format!("Turn {}", turn.turn)
+        } else {
+            "This answer".into()
+        };
+        return (format!("{reason} · {subject} may be stale"), true);
     }
-    let turn = &evidence.assigned;
     let prefix = if evidence.latest.is_some() {
         format!("Turn {} · ", turn.turn)
     } else {
@@ -561,7 +536,8 @@ impl AgentSurface {
         let expanded = controller.review_details;
         let lead = evidence
             .filter(|_| short_window && expanded)
-            .and_then(|e| state.turns().iter().find(|t| t.turn == e.assigned.turn))
+            .map(recheck_target)
+            .and_then(|target| state.turns().iter().find(|t| t.turn == target.turn))
             .filter(|t| t.answer.len() > 96)
             .and_then(|t| t.finding_excerpt().map(|text| (t.turn, text)));
         let mut panel = div()
@@ -627,7 +603,7 @@ impl AgentSurface {
         let clear =
             controller.draft.is_empty() && controller.staged_quotes.is_empty() && controller.pending_ask.is_none();
         let mut actions = row().ml(px(-4.)).justify_between().flex_wrap().mt(px(2.));
-        if evidence.is_some() {
+        if let Some(record) = evidence {
             actions = actions.child(
                 self.evidence_action(
                     ThreadAction::ReviewDetails(child.into()),
@@ -644,7 +620,10 @@ impl AgentSurface {
                 )),
             );
             if !state.can_stop() && clear {
-                let tip = "Edit a new message to this reviewer before sending";
+                let tip = format!(
+                    "Edit a message to this reviewer about turn {} before sending",
+                    recheck_target(record).turn
+                );
                 actions = actions.child(
                     self.evidence_action(
                         ThreadAction::DraftRecheck(child.into()),
@@ -653,7 +632,7 @@ impl AgentSurface {
                         p,
                         cx,
                     )
-                    .aria_description(tip)
+                    .aria_description(tip.clone())
                     .min_h(px(28.))
                     .px(px(10.))
                     .when(caution && enabled && state.can_send(), |b| {
@@ -662,7 +641,7 @@ impl AgentSurface {
                             .border_color(rgb(style::mix(fill, p.accent, 0.38)))
                             .text_color(rgb(crowbar_theme::ensure_contrast(p.accent, fill, 4.5)))
                     })
-                    .tooltip(move |_, cx| cx.new(|_| style::Tip::new(tip, p)).into()),
+                    .tooltip(move |_, cx| cx.new(|_| style::Tip::new(tip.clone(), p)).into()),
                 );
             } else if !controller.draft.is_empty() && controller.pending_ask.is_none() {
                 actions = actions.child(

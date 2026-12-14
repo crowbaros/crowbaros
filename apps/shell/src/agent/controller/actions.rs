@@ -429,7 +429,7 @@ impl AgentController {
                 };
                 let draft = super::composer::RecheckDraft {
                     task: record.task.clone(),
-                    original: review::recheck_message(&self.state, record.assigned.turn),
+                    original: review::recheck_message(&self.state, review::recheck_target(record).turn),
                 };
                 self.set_composer_text(draft.original.clone(), effects);
                 self.composer.rechecks.insert(thread, draft);
@@ -438,7 +438,8 @@ impl AgentController {
             }
             ThreadAction::ClearRecheck(thread) => {
                 if self.state.sending()
-                    || !self.open_assignment(&thread)
+                    || self.state.thread() != Some(thread.as_str())
+                    || self.state.list_view()
                     || !active_ask_queue(&self.state).is_empty()
                     || !self
                         .composer
@@ -465,8 +466,13 @@ impl AgentController {
                     }
                     target
                 } else {
-                    let Some(turn) = self.in_hand.review.evidence.as_ref().map(|e| e.assigned.turn) else {
+                    let Some(record) = self.in_hand.review.evidence.as_ref() else {
                         return false;
+                    };
+                    let turn = if target == ReviewTarget::Answer {
+                        review::recheck_target(record).turn
+                    } else {
+                        record.assigned.turn
                     };
                     effects.push(AgentEffect::ResetScroll);
                     (child, turn)

@@ -582,7 +582,8 @@ historical behavior evidence, not a current Fedora workflow.
   Model. A missing observation stays unknown. Choose the revision to copy
   it, or a turn to inspect its work. The parent marks the open assignment
   and its group’s return when that comparison shows a change. Switching
-  reviews mid-check discards the old result and checks the open review.
+  reviews or reopening the drawer mid-check discards the old result
+  and checks the open review.
   A matching project-relative path means the reviewer reported reading
   it and the assigning turn reported an edit. The comparison cannot
   identify the changed file or tell when an edit happened. Capture counts
@@ -590,7 +591,9 @@ historical behavior evidence, not a current Fedora workflow.
   the next part of a long answer from Lever.
 - **Draft recheck** prepares an editable follow-up in the same thread when
   its composer is empty. It can quote a short finding from the assigned
-  answer. The person chooses what to send. **Clear** removes an unedited
+  answer. When only the latest follow-up shows a change, the warning,
+  answer link and draft refer to that follow-up. The person can add
+  text quotes and choose what to send. **Clear** removes an unedited
   suggestion, even after reading more of the answer. If another message
   reaches the reviewer first, the draft stays ready to retry. An accepted
   [recheck](../../lever/README.md#recheck) gets its own turn and leaves

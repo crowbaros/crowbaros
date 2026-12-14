@@ -1,8 +1,43 @@
 // SPDX-License-Identifier: MIT
 use super::{AgentEffect, AgentState};
 use crate::agent::types::{AgentCommand, AgentEvent, ResumedThread};
-use crowbar_protocol::lever::{ReviewEvidence, TaskSummary};
+use crowbar_protocol::lever::{ReviewEvidence, ReviewSource, ReviewTurn, TaskSummary};
 use std::sync::Arc;
+
+pub(crate) fn changed(source: &ReviewSource, evidence: &ReviewEvidence) -> Option<&'static str> {
+    if revision_changed(source, evidence) {
+        Some("Revision changed")
+    } else {
+        metadata_change(source)
+    }
+}
+
+pub(crate) fn revision_changed(source: &ReviewSource, evidence: &ReviewEvidence) -> bool {
+    source.revision.is_some() && evidence.revision.is_some() && source.revision != evidence.revision
+}
+
+pub(crate) fn metadata_change(source: &ReviewSource) -> Option<&'static str> {
+    if source.folder_changed == Some(true) && source.settings_changed == Some(true) {
+        Some("Files and settings changed")
+    } else if source.folder_changed == Some(true) {
+        Some("Files changed")
+    } else if source.settings_changed == Some(true) {
+        Some("Lever settings changed")
+    } else {
+        None
+    }
+}
+
+pub(crate) fn recheck_target(record: &ReviewEvidence) -> &ReviewTurn {
+    std::iter::once(&record.assigned)
+        .chain(record.latest.as_ref())
+        .find(|turn| {
+            turn.source
+                .as_ref()
+                .is_some_and(|source| changed(source, record).is_some())
+        })
+        .unwrap_or(&record.assigned)
+}
 
 pub(super) fn recheck_message(state: &AgentState, turn: u64) -> String {
     let finding = state
