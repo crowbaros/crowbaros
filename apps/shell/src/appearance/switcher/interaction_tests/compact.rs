@@ -329,3 +329,31 @@ fn all_theme_options_fit_at_three_times_scale(cx: &mut TestAppContext) {
     assert!(ui.calls("launch").is_empty());
     assert!(ui.trials().is_empty());
 }
+
+#[gpui::test]
+fn compact_search_names_the_active_filter_until_it_is_cleared(cx: &mut TestAppContext) {
+    let mut ui = Switcher::open(false, cx);
+    resize(&mut ui, 213., 133.);
+    ui.keys("ctrl-2");
+    visible(&mut ui, Role::Status, "Favorites · 1/1", 92., 14.);
+    ui.keys("ctrl-3");
+    visible(&mut ui, Role::Status, "Recent · 2/3", 92., 14.);
+    ui.click_button("Clear search");
+    visible(&mut ui, Role::Status, "Saved · 1/3", 92., 14.);
+    ui.keys("escape");
+    assert!(ui.trials().is_empty());
+}
+
+#[gpui::test]
+fn the_menu_keeps_focus_when_customize_moves_back_to_the_footer(cx: &mut TestAppContext) {
+    let mut ui = Switcher::open(false, cx);
+    resize(&mut ui, 213., 133.);
+    ui.keys("shift-tab left");
+    focus(&mut ui, "Customize");
+    resize(&mut ui, 800., 600.);
+    focus(&mut ui, "All themes");
+    ui.keys("enter");
+    focus(&mut ui, "Nullkeel Dark");
+    assert!(ui.calls("customize_theme").is_empty());
+    ui.keys("escape");
+}
