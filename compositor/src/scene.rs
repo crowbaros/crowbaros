@@ -51,6 +51,19 @@ const AGENT_POINTER_OUTLINE: u32 = 0xff08_0d12;
 const AGENT_POINTER_RIM: u32 = 0xfff5_fafc;
 
 impl State {
+    pub(crate) fn ask_tone(&self) -> crate::model::ask::AskTone {
+        use crate::model::ask::AskTone;
+        let canvas = self.theme_colors[2];
+        let [_, red, green, blue] = canvas.to_be_bytes();
+        if crate::image::light_canvas(canvas) {
+            AskTone::Light
+        } else if red == green && green == blue {
+            AskTone::Neutral
+        } else {
+            AskTone::Dark
+        }
+    }
+
     pub(crate) fn frame_palette(&self) -> crate::model::frame::Palette {
         crate::model::frame::Palette::from_canvas(self.theme_colors[2])
     }

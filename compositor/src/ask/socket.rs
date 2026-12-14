@@ -232,6 +232,7 @@ impl State {
                     return Some(error_reply("too many asks are waiting"));
                 }
                 let pending = PendingAsk {
+                    tone: None,
                     conn_id,
                     id,
                     act: AskAct::Sent(act),

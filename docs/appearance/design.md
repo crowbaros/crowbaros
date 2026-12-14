@@ -74,7 +74,9 @@ for complexity, contrast and placement. A static result costs no idle frames.
 - **Agent drawer.** Theme its elevation, text, spacing, code, messages
   and action results. Keep activity, Stop and requests for attention
   recognizable. Fulcrum draws [trusted asks](../../DESIGN.md#trusted-surfaces)
-  with their own fixed palette, geometry, mark and fonts in every variant.
+  with its own light, dark or neutral palette. The palette stays with the
+  question until it ends. Geometry, mark and fonts stay the same in every
+  variant.
 
 | Typography preset | Interface | Technical text |
 | --- | --- | --- |

@@ -78,7 +78,15 @@ pub(crate) struct RootHelperConnection {
     pub(crate) writing: bool,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum AskTone {
+    Dark,
+    Light,
+    Neutral,
+}
+
 pub(crate) struct PendingAsk {
+    pub(crate) tone: Option<AskTone>,
     pub(crate) conn_id: u64,
     pub(crate) id: String,
     pub(crate) act: AskAct,
@@ -142,6 +150,7 @@ pub(crate) struct CardLayout {
 }
 
 pub(crate) struct ActiveAsk {
+    pub(crate) tone: AskTone,
     pub(crate) conn_id: u64,
     pub(crate) id: String,
     pub(crate) act: AskAct,

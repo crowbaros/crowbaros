@@ -7,6 +7,7 @@ impl State {
     pub(super) fn activate_ask(&mut self, pending: PendingAsk) {
         let serial = self.asks.next_serial();
         self.asks.show(ActiveAsk {
+            tone: pending.tone.unwrap_or_else(|| self.ask_tone()),
             conn_id: pending.conn_id,
             id: pending.id,
             act: pending.act,
@@ -98,6 +99,7 @@ impl State {
             return;
         };
         self.asks.thread_ask_waits_first(PendingAsk {
+            tone: Some(active.tone),
             conn_id: active.conn_id,
             id: active.id,
             act: active.act,
