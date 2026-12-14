@@ -13,7 +13,7 @@ use crate::{
     theme::Palette,
     ui::{Close, DOCK_HEIGHT, icon, layer},
 };
-use crowbar_ui::{FocusPool, bind_activate, compact::signal};
+use crowbar_ui::{FocusPool, compact::signal, is_activate_key};
 use gpui::{
     layer_shell::{Anchor, KeyboardInteractivity, Layer},
     prelude::*,
@@ -33,6 +33,7 @@ enum Command {
 enum Glyph {
     Icon(ShelfIcon),
     Window {
+        icon: Option<ShelfIcon>,
         minimized: bool,
         focused: bool,
         workspace: Option<i32>,
@@ -55,6 +56,38 @@ impl Row {
             glyph: None,
             primary: command,
             secondary: None,
+        }
+    }
+
+    fn listed_window(&self) -> bool {
+        matches!(self.glyph, Some(Glyph::Window { icon: None, .. }))
+    }
+
+    fn aside(&self, compact: bool) -> Option<String> {
+        match &self.glyph {
+            Some(Glyph::Window {
+                icon,
+                workspace,
+                minimized,
+                focused,
+            }) => {
+                if compact {
+                    return match (workspace, *minimized && icon.is_some()) {
+                        (Some(ws), true) => Some(format!("W{ws} · Minimized")),
+                        (Some(ws), false) => Some(format!("W{ws}")),
+                        (None, true) => Some("Minimized".into()),
+                        (None, false) => None,
+                    };
+                }
+                if icon.is_some() {
+                    return None;
+                }
+                workspace
+                    .map(|ws| format!("Workspace {ws}"))
+                    .or_else(|| focused.then(|| "Current".into()))
+            }
+            Some(Glyph::Icon(_)) if compact => self.detail.clone(),
+            _ => None,
         }
     }
 
@@ -152,14 +185,11 @@ impl Menu {
             rows.push(Row {
                 label: win.title,
                 detail,
-                glyph: Some(if windows.len() == 1 {
-                    Glyph::Icon(ShelfIcon::App(app.id.clone()))
-                } else {
-                    Glyph::Window {
-                        minimized: win.minimized,
-                        focused: win.focused,
-                        workspace: win.workspace,
-                    }
+                glyph: Some(Glyph::Window {
+                    icon: (windows.len() == 1).then(|| ShelfIcon::App(app.id.clone())),
+                    minimized: win.minimized,
+                    focused: win.focused,
+                    workspace: win.workspace,
                 }),
                 secondary: (!win.minimized).then(|| Command::Minimize(win.address.clone())),
                 primary: Command::Focus(win.address),
@@ -196,10 +226,7 @@ impl Menu {
 
     fn row_height(&self, split: usize) -> f32 {
         let rows = &self.rows[..split];
-        if self.context.is_none()
-            && !matches!(rows[0].glyph, Some(Glyph::Window { .. }))
-            && rows.iter().any(|row| row.detail.is_some())
-        {
+        if self.context.is_none() && !rows[0].listed_window() && rows.iter().any(|row| row.detail.is_some()) {
             DETAIL_HEIGHT
         } else {
             ROW_HEIGHT
@@ -209,7 +236,16 @@ impl Menu {
     fn describe_range(&mut self, first: usize, visible: usize, total: usize) {
         let minimized = self.rows[..total]
             .iter()
-            .filter(|row| matches!(row.glyph, Some(Glyph::Window { minimized: true, .. })))
+            .filter(|row| {
+                matches!(
+                    row.glyph,
+                    Some(Glyph::Window {
+                        icon: None,
+                        minimized: true,
+                        ..
+                    })
+                )
+            })
             .count();
         let range = (visible < total).then(|| format!("{}–{} of {total}", first + 1, first + visible));
         if minimized == total {
@@ -394,16 +430,20 @@ impl DockMenu {
                     .font_weight(FontWeight::SEMIBOLD)
             })
             .when(!active, |d| d.hover(move |s| s.bg(rgb(p.surface))));
-        let view = cx.weak_entity();
         let first = self.first;
         let size = w.viewport_size();
-        bind_activate(item, true, move |w, cx| {
-            let _ = view.update(cx, |this, cx| {
-                if this.first == first && size == w.viewport_size() {
-                    this.activate(&command, w, cx);
-                }
-            });
-        })
+        let key = command.clone();
+        item.on_click(cx.listener(move |this, event: &ClickEvent, w, cx| {
+            if !event.is_keyboard() && event.click_count() == 1 && this.first == first && w.viewport_size() == size {
+                this.activate(&command, w, cx);
+            }
+        }))
+        .on_key_down(cx.listener(move |this, event, w, cx| {
+            if is_activate_key(event) {
+                cx.stop_propagation();
+                this.activate(&key, w, cx);
+            }
+        }))
     }
 }
 
@@ -418,27 +458,14 @@ impl DockMenu {
             .as_ref()
             .map_or_else(|| label.clone(), |detail| format!("{label} · {detail}"));
         let compact = height < ROW_HEIGHT;
-        let aside = match &row.glyph {
-            Some(Glyph::Window {
-                workspace: Some(ws), ..
-            }) if compact => Some(format!("W{ws}")),
-            Some(Glyph::Window { .. }) if compact => None,
-            Some(Glyph::Icon(_)) if compact => row.detail.as_deref().and_then(|detail| {
-                if detail.ends_with("Minimized") {
-                    Some("Minimized".into())
-                } else {
-                    detail.strip_prefix("Workspace ").map(|n| format!("W{n}"))
-                }
-            }),
-            Some(Glyph::Window {
-                workspace: Some(ws), ..
-            }) => Some(format!("Workspace {ws}")),
-            Some(Glyph::Window { focused: true, .. }) => Some("Current".into()),
-            _ => None,
-        };
-        let secondary_target =
-            (self.target == Target::Overflow || matches!(row.glyph, Some(Glyph::Window { .. }))).then(|| name.clone());
+        let aside = row.aside(compact);
+        let secondary_target = (self.target == Target::Overflow || row.listed_window()).then(|| name.clone());
         let glyph = row.glyph.map(|kind| match kind {
+            Glyph::Icon(kind) | Glyph::Window { icon: Some(kind), .. } => {
+                let model = self.model.read(cx);
+                let mark = ImageSource::Resource(Resource::Embedded(bar_mark_asset(&model.preferences).into()));
+                render_shelf_glyph(&kind, &model.apps, &model.icons, &mark, p.text, 17.)
+            }
             Glyph::Window { minimized: true, .. } => div()
                 .size(px(6.))
                 .rounded_full()
@@ -452,11 +479,6 @@ impl DockMenu {
                 .bg(rgb(signal(p.ui)))
                 .into_any_element(),
             Glyph::Window { .. } => div().size(px(6.)).rounded_full().bg(rgb(p.muted)).into_any_element(),
-            Glyph::Icon(kind) => {
-                let model = self.model.read(cx);
-                let mark = ImageSource::Resource(Resource::Embedded(bar_mark_asset(&model.preferences).into()));
-                render_shelf_glyph(&kind, &model.apps, &model.icons, &mark, p.text, 17.)
-            }
         });
         let primary = self
             .control(row.primary, name, p, w, cx)
