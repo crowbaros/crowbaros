@@ -844,6 +844,37 @@ fn a_replacement_harness_does_not_inherit_unsaved_fields_or_a_removal_decision()
 }
 
 #[test]
+fn discarding_a_draft_is_no_longer_a_choice_after_its_harness_is_replaced() {
+    let backend = FakeBackend::with_defaults();
+    let mut state = LeverSettingsState::new(PageId::Harnesses);
+    state.load_initial(&backend);
+    state.draft.as_mut().unwrap().name = "Unsaved".into();
+    let mut closing = state.clone();
+    let mut switching = state.clone();
+    assert!(!closing.request_close());
+    assert!(!switching.select_instance_local("claude-code"));
+    assert!(!state.request_start_add_wizard());
+    for mut pending in [closing, switching, state] {
+        let mut snapshot = backend.instances().unwrap();
+        pending.apply_snapshot(snapshot.clone());
+        assert!(pending.confirm.is_some());
+        let mut removed = pending.clone();
+        let mut without = snapshot.clone();
+        without.instances.remove(0);
+        removed.apply_snapshot(without);
+        assert!(removed.confirm.is_none());
+        assert!(removed.harness_notice().unwrap().contains("removed"));
+        snapshot.instances[0] = missing_builtin(HarnessKind::Codex, "opencode");
+        pending.apply_snapshot(snapshot);
+        assert!(pending.confirm.is_none());
+        assert!(pending.harness_notice().is_some());
+        assert!(!pending.execute_confirm(&backend));
+        assert!(pending.add_wizard.is_none());
+        assert_eq!(pending.selected_id.as_deref(), Some("opencode"));
+    }
+}
+
+#[test]
 fn a_reset_decision_survives_a_status_update_but_not_a_change_of_settings() {
     let backend = FakeBackend::with_defaults();
     let mut state = LeverSettingsState::new(PageId::Harnesses);

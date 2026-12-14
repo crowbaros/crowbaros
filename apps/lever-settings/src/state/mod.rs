@@ -293,9 +293,6 @@ impl LeverSettingsState {
             self.reset_draft_from_selected();
             true
         } else if !was_dirty || replaced {
-            if was_dirty {
-                self.notice = Some("Harness replaced. Unsaved fields were discarded.".into());
-            }
             let next_cfg = self.selected_instance().map(|i| &i.config);
             let prev_cfg = prev_selected.as_ref().map(|i| &i.config);
             let changed = prev_cfg != next_cfg || self.draft.is_none();
@@ -305,6 +302,20 @@ impl LeverSettingsState {
             false
         };
 
+        if was_dirty && draft_changed {
+            let change = if replaced { "replaced" } else { "removed" };
+            self.notice = Some(format!("Harness {change}. Unsaved fields were discarded."));
+            if matches!(
+                self.confirm,
+                Some(
+                    PendingConfirm::DiscardUnsavedClose
+                        | PendingConfirm::DiscardUnsavedSwitch { .. }
+                        | PendingConfirm::DiscardUnsavedAdd
+                )
+            ) {
+                self.confirm = None;
+            }
+        }
         self.dismiss_stale_install();
 
         let next_selected = self.selected_instance();
