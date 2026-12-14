@@ -125,10 +125,22 @@ pub(super) fn render(
                 view.menu_scroll.scroll_to_item(i);
             }
             let selected = matches!(control, Control::Filter(filter) if view.browser.filter == filter);
+            let target = match control {
+                Control::Favorite if compact => view.browser.index().map(|i| view.browser.themes[i].name.as_str()),
+                Control::Customize => view
+                    .displayed(cx)
+                    .map(|live| view.browser.themes[live.choice.index].name.as_str())
+                    .or(view.browser.saved_name.as_deref()),
+                _ => None,
+            };
+            let title: SharedString = match target {
+                Some(name) => format!("{} · {name}", item.title).into(),
+                None => item.title.into(),
+            };
             let option = div()
                 .id(SharedString::from(format!("theme-option-{control:?}")))
                 .role(Role::Button)
-                .aria_label(item.title)
+                .aria_label(title.clone())
                 .track_focus(&handle)
                 .flex()
                 .items_center()
@@ -141,10 +153,10 @@ pub(super) fn render(
                 .when(focused, |el| el.border_color(rgb(signal(p))))
                 .hover(move |el| el.bg(rgb(p.surface_elevated)));
             let option = if grouped {
-                let title = if control == Control::Filter(Filter::All) {
-                    "All"
-                } else {
-                    item.title
+                let title = match (&control, target) {
+                    (Control::Filter(Filter::All), _) => "All".into(),
+                    (Control::Customize, Some(name)) => format!("Edit {name}").into(),
+                    _ => title,
                 };
                 option
                     .h(px(if short { 23. } else { 28. }))
@@ -171,7 +183,7 @@ pub(super) fn render(
                             .text_color(rgb(signal(p)))
                             .child(if selected { "✓" } else { "" }),
                     )
-                    .child(div().flex_1().min_w_0().truncate().child(item.title))
+                    .child(div().flex_1().min_w_0().truncate().child(title))
                     .when(width >= 260., |el| {
                         el.child(div().text_size(px(12.)).text_color(rgb(p.muted)).child(item.shortcut))
                     })
