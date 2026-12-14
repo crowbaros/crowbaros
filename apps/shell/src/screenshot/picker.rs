@@ -30,6 +30,23 @@ pub(super) enum Mode {
     Display,
 }
 
+impl Mode {
+    pub(super) const ALL: [Self; 4] = [Self::Smart, Self::Region, Self::Window, Self::Display];
+
+    pub(super) fn name(self) -> &'static str {
+        match self {
+            Self::Smart => "Smart",
+            Self::Region => "Region",
+            Self::Window => "Window",
+            Self::Display => "Display",
+        }
+    }
+
+    pub(super) fn step(self, offset: usize) -> Self {
+        Self::ALL[(self as usize + offset) % Self::ALL.len()]
+    }
+}
+
 #[derive(Clone, Copy, Default)]
 pub(super) enum Aspect {
     #[default]

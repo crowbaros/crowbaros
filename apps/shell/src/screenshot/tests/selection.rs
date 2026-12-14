@@ -119,18 +119,24 @@ fn reading_editor_shortcuts_does_not_change_or_export_the_picture(cx: &mut TestA
 fn shortcuts_keep_the_close_control_and_last_entry_in_view_on_a_short_desktop(cx: &mut TestAppContext) {
     let model = test_model(LauncherClient::default(), cx);
     let mut win = show(&model, cx);
-    for keys in ["shift-/", "e ctrl-a shift-/"] {
-        win.simulate_keystrokes(keys);
+    for (first_key, last_key) in [("Drag", "Esc"), ("V", "Enter")] {
+        if first_key == "V" {
+            win.simulate_keystrokes("e ctrl-a");
+            win.run_until_parked();
+        }
+        win.simulate_keystrokes("shift-/");
+        win.run_until_parked();
+        assert!(win.debug_bounds("Hide shortcuts").is_some(), "open {first_key}");
         for (width, height) in [(213., 133.), (320., 200.), (800., 600.)] {
             resize(&mut win, width, height);
             let close = inside(&mut win, "Hide shortcuts");
             win.simulate_keystrokes("end");
             win.run_until_parked();
-            let last = win.debug_bounds("Last shortcut").unwrap();
+            let last = win.debug_bounds(last_key).unwrap();
             assert!(last.top() >= close.bottom() && last.bottom() <= px(height));
             win.simulate_keystrokes("home");
             win.run_until_parked();
-            let first = win.debug_bounds("First shortcut").unwrap();
+            let first = win.debug_bounds(first_key).unwrap();
             assert!(first.top() >= close.bottom() && first.bottom() <= px(height));
         }
         click(&mut win, "Hide shortcuts");

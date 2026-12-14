@@ -138,13 +138,18 @@ enum Screen {
     Edit(Box<Editor>),
 }
 
+enum Sheet {
+    Shortcuts(ScrollHandle),
+    Modes(picker::Mode),
+}
+
 pub(crate) struct Overlay {
     model: Entity<Model>,
     screen: Screen,
     previous: Option<Box<Saved>>,
     preview: Arc<RenderImage>,
     focus: FocusHandle,
-    help: bool,
+    sheet: Option<Sheet>,
     busy: bool,
     error: Option<&'static str>,
     rendering: bool,
@@ -180,7 +185,7 @@ fn open(model: &Entity<Model>, frame: Frame, cx: &mut App) -> Result<()> {
                 previous,
                 preview: frame.preview,
                 focus,
-                help: false,
+                sheet: None,
                 busy: false,
                 error: None,
                 rendering: false,

@@ -1,18 +1,21 @@
 // SPDX-License-Identifier: MIT
+mod controls;
+mod sheets;
+
 use gpui::{prelude::*, *};
 use tiny_skia::Point as Pt;
 
 use super::{
-    Output, Overlay, Screen,
+    Output, Overlay, Screen, Sheet,
     document::{Arrow, Shape, Spotlight},
     editor::{COLORS, Editor, TOOLS, Tool, Viewport},
     input::{Action, window_size},
-    picker::{Mode, Picker},
+    picker::Picker,
 };
 use crate::{
     capture::{FrozenOutput, Selection},
     theme::Palette,
-    ui::{Close, Open, hint, icon, palette_keycap},
+    ui::{Close, hint, icon},
 };
 
 fn rect(x: f32, y: f32, width: f32, height: f32) -> Div {
@@ -93,7 +96,6 @@ impl Render for Overlay {
             .track_focus(&self.focus)
             .key_context("Screenshot")
             .on_action(cx.listener(|s, _: &Close, w, cx| s.escape(w, cx)))
-            .on_action(cx.listener(|s, _: &Open, w, cx| s.enter(w, cx)))
             .on_key_down(cx.listener(Self::key))
             .on_any_mouse_down(cx.listener(Self::down))
             .on_mouse_move(cx.listener(|s, e: &MouseMoveEvent, w, cx| s.motion(e.position, e.modifiers, None, w, cx)))
@@ -102,17 +104,23 @@ impl Render for Overlay {
             .on_mouse_up_out(MouseButton::Middle, cx.listener(Self::release))
             .on_scroll(cx.listener(Self::wheel))
             .child(content)
-            .when(self.help, |d| {
-                d.child(shortcuts(matches!(self.screen, Screen::Edit(_)), size, p, cx))
-            })
             .when_some(
                 if self.busy {
                     Some("Preparing screenshot…")
                 } else {
                     self.error
                 },
-                |d, message| d.child(strip(true).top(px(78.)).child(card(p).px(px(14.)).child(message))),
+                |d, message| {
+                    d.child(
+                        strip(true)
+                            .top(px((size.y * 0.4).min(78.)))
+                            .child(card(p).max_w(px((size.x - 12.).max(1.))).px(px(10.)).child(message)),
+                    )
+                },
             )
+            .when_some(self.sheet.as_ref(), |el, sheet| {
+                el.child(self.sheet_view(sheet, size, p, cx))
+            })
     }
 }
 
@@ -156,79 +164,6 @@ impl Overlay {
         } else {
             picker.pointer.1 as f32 * sy + 18.
         };
-        let modes = [
-            (Mode::Smart, "Smart"),
-            (Mode::Region, "Region"),
-            (Mode::Window, "Window"),
-            (Mode::Display, "Display"),
-        ];
-        let controls = panel(p)
-            .flex_wrap()
-            .max_w(px((width - 16.).max(1.)))
-            .on_mouse_move(|_, _, cx| cx.stop_propagation())
-            .children(modes.into_iter().map(|(mode, name)| {
-                button(name, name, p, picker.mode == mode)
-                    .child(name)
-                    .on_click(cx.listener(move |s, _, _, cx| {
-                        if !s.busy
-                            && let Screen::Pick(picker, _) = &mut s.screen
-                        {
-                            picker.set_mode(mode);
-                            cx.notify();
-                        }
-                    }))
-            }))
-            .child(separator(p))
-            .child(
-                button("aspect", "Region aspect ratio", p, false)
-                    .child(picker.aspect.label())
-                    .on_click(cx.listener(|s, _, _, cx| {
-                        if !s.busy
-                            && let Screen::Pick(picker, _) = &mut s.screen
-                        {
-                            picker.aspect.cycle(false);
-                            cx.notify();
-                        }
-                    })),
-            )
-            .child(
-                button("annotate", "Edit before saving", p, picker.annotate)
-                    .child(icon("pencil", if picker.annotate { p.on_accent } else { p.muted }, 16.))
-                    .child(if picker.annotate {
-                        "Edit first ✓"
-                    } else {
-                        "Edit first"
-                    })
-                    .on_click(cx.listener(|s, _, _, cx| {
-                        if !s.busy
-                            && let Screen::Pick(picker, _) = &mut s.screen
-                        {
-                            picker.annotate = !picker.annotate;
-                            cx.notify();
-                        }
-                    })),
-            )
-            .child(separator(p))
-            .when(picker.mode != Mode::Smart, |d| {
-                d.child(
-                    button("capture-confirm", "Capture", p, false)
-                        .text_color(rgb(p.accent))
-                        .child("Capture")
-                        .on_click(cx.listener(|s, _, w, cx| s.enter(w, cx))),
-                )
-            })
-            .child(help_button(self.help, p, cx))
-            .child(
-                button("capture-cancel", "Cancel", p, false)
-                    .child("Cancel")
-                    .on_click(cx.listener(|s, _, w, cx| s.discard(w, cx))),
-            );
-        let guide = match picker.mode {
-            Mode::Smart => "Drag a region, click a window, or click open space for the display",
-            Mode::Region => "Drag a region, then press Enter",
-            Mode::Window => "Click a window or use the arrow keys and Enter",
-            Mode::Display => "Click or press Enter to capture the display",
-        };
         div()
             .size_full()
             .relative()
@@ -252,42 +187,32 @@ impl Overlay {
             .when(pixels.is_some(), |d| {
                 d.child(rect(l, t, r - l, b - t).border_2().border_color(rgb(p.accent)))
             })
-            .when(!picker.dragging(), |d| {
-                d.child(strip(true).child(controls)).child(
-                    strip(false).child(
-                        card(p)
-                            .px(px(12.))
-                            .gap(px(8.))
-                            .max_w(px((width - 16.).max(1.)))
-                            .child(guide)
-                            .when(width > 760., |d| {
-                                d.child(separator(p))
-                                    .child(palette_keycap("E", p))
-                                    .child("Edit first")
-                                    .child(palette_keycap("Tab", p))
-                                    .child("Ratio")
-                            }),
-                    ),
-                )
+            .when(self.sheet.is_none() && !picker.dragging(), |d| {
+                d.child(self.tools_for_selection(picker, size, p, cx))
+                    .child(self.selection_guide(picker, size, pixels.is_some(), p, cx))
             })
-            .when(picker.dragging() || (label_y > 68. && label_y < height - 96.), |d| {
-                d.child(
-                    div()
-                        .absolute()
-                        .left(px(label_x))
-                        .top(px(label_y))
-                        .px(px(10.))
-                        .py(px(5.))
-                        .rounded(px(6.))
-                        .bg(rgb(p.canvas))
-                        .text_color(rgb(p.text))
-                        .border_1()
-                        .border_color(rgb(p.line))
-                        .font_family(crowbar_ui::FONT_MONO)
-                        .text_size(px(12.))
-                        .child(label),
-                )
-            })
+            .when(
+                self.sheet.is_none()
+                    && (picker.dragging() || (label_y > 66. && label_y < height - 92. && height > 240.)),
+                |d| {
+                    d.child(
+                        div()
+                            .absolute()
+                            .left(px(label_x))
+                            .top(px(label_y))
+                            .px(px(10.))
+                            .py(px(5.))
+                            .rounded(px(6.))
+                            .bg(rgb(p.canvas))
+                            .text_color(rgb(p.text))
+                            .border_1()
+                            .border_color(rgb(p.line))
+                            .font_family(crowbar_ui::FONT_MONO)
+                            .text_size(px(12.))
+                            .child(label),
+                    )
+                },
+            )
     }
 
     fn editor(&self, editor: &Editor, p: Palette, size: Pt, cx: &mut Context<Self>) -> Div {
@@ -311,8 +236,10 @@ impl Overlay {
                     .child(img(self.preview.clone()).size_full().object_fit(ObjectFit::Fill)),
             )
             .children(outlines(editor, viewport, p))
-            .child(strip(true).child(self.tools(editor, p, size, cx)))
-            .child(strip(false).child(self.outputs(editor, p, size, cx)))
+            .when(self.sheet.is_none(), |el| {
+                el.child(strip(true).child(self.tools(editor, p, size, cx)))
+                    .child(strip(false).child(self.outputs(editor, p, size, cx)))
+            })
             .when_some(editor.label.as_ref(), |d, label| {
                 let at = viewport.screen(label.point);
                 let width = 360f32.min(size.x - 24.).max(1.);
@@ -381,7 +308,7 @@ impl Overlay {
                     hint(d, format!("{label}  ·  {key}"), p)
                 }),
             )
-            .child(help_button(self.help, p, cx));
+            .child(controls::help_button(p, cx));
         let crop = editor.picture().crop;
         controls.when(!compact, |d| {
             d.child(separator(p)).child(
@@ -592,89 +519,4 @@ fn outlines(editor: &Editor, viewport: Viewport, p: Palette) -> Vec<Div> {
         );
     }
     items
-}
-
-fn help_button(active: bool, p: Palette, cx: &mut Context<Overlay>) -> Stateful<Div> {
-    button("screenshot-help", "Shortcuts", p, active)
-        .aria_keyshortcuts("?")
-        .child("?")
-        .on_click(cx.listener(|s, _, _, cx| {
-            s.help = !s.help;
-            cx.notify();
-        }))
-}
-
-fn shortcuts(edit: bool, size: Pt, p: Palette, cx: &mut Context<Overlay>) -> Div {
-    let rows: &[(&str, &str)] = if edit {
-        &[
-            ("V", "Select and move"),
-            ("A · L", "Arrow and line"),
-            ("F · H", "Pen and highlighter"),
-            ("C · T", "Number and text"),
-            ("R · E", "Rectangle and ellipse"),
-            ("S · D", "Spotlight and redact"),
-            ("K · I", "Crop and sample color"),
-            ("X · Ctrl+X", "Cut or insert a strip"),
-            ("1–8", "Choose color"),
-            ("Repeat tool", "Cycle style or fill"),
-            ("Shift · Alt", "Constrain or draw from center"),
-            ("Alt+D", "Duplicate selected layer"),
-            ("Delete", "Remove selected layer"),
-            ("Ctrl+Z · Y", "Undo and redo"),
-            ("+ · − · 0", "Zoom in, out, and fit"),
-            ("Ctrl+C · S", "Copy or save"),
-            ("Enter", "Copy and save or edit text"),
-        ]
-    } else {
-        &[
-            ("Drag", "Capture a region"),
-            ("Click", "Capture window or display"),
-            ("E · A", "Edit before saving"),
-            ("Tab", "Cycle aspect ratio"),
-            ("R", "Restore region or draw one"),
-            ("W", "Choose window with arrows"),
-            ("Ctrl+A", "Capture the display"),
-            ("Esc", "Cancel"),
-        ]
-    };
-    div()
-        .absolute()
-        .left(px(16.))
-        .bottom(px(if size.x < 760. { 112. } else { 80. }))
-        .child(
-            panel(p)
-                .flex_col()
-                .items_start()
-                .w(px((size.x - 32.).clamp(1., 324.)))
-                .p(px(12.))
-                .child(
-                    button("close-help", "Hide shortcuts", p, false)
-                        .w_full()
-                        .justify_between()
-                        .child("Shortcuts")
-                        .child(icon("close", p.muted, 14.))
-                        .on_click(cx.listener(|s, _, _, cx| {
-                            s.help = false;
-                            cx.notify();
-                        })),
-                )
-                .child(
-                    div()
-                        .id("shortcut-list")
-                        .w_full()
-                        .max_h(px((size.y - 280.).max(52.)))
-                        .overflow_y_scroll()
-                        .on_scroll(|_, _, cx| cx.stop_propagation())
-                        .children(rows.iter().map(|&(key, text)| {
-                            div()
-                                .flex()
-                                .items_center()
-                                .justify_between()
-                                .py(px(3.))
-                                .gap(px(8.))
-                                .child(palette_keycap(key, p))
-                                .child(text)
-                        })),
-                ),
-        )
 }
