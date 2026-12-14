@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MIT
 
 mod detail;
+mod install;
 mod models;
 mod rail;
 mod variables;

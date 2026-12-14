@@ -596,7 +596,6 @@ impl LeverSettingsView {
             );
             let is_unsaved_switch = matches!(confirm, PendingConfirm::DiscardUnsavedSwitch { .. });
             let is_unsaved_add = matches!(confirm, PendingConfirm::DiscardUnsavedAdd);
-            let is_install = matches!(confirm, PendingConfirm::Install { .. });
             let is_project_limit = matches!(confirm, PendingConfirm::RemoveProjectLimit(_));
             let is_local_discard = is_unsaved_close || is_unsaved_switch || is_unsaved_add;
             let (message, cancel_label, action_label, danger) = match confirm {
@@ -639,24 +638,7 @@ impl LeverSettingsView {
                     "Discard & add",
                     true,
                 ),
-                PendingConfirm::Install {
-                    expected,
-                    origin,
-                    needs_root,
-                    ..
-                } => (
-                    if *needs_root {
-                        format!(
-                            "Install {}? It downloads from {origin}, and asks before it acts as root.",
-                            expected.name
-                        )
-                    } else {
-                        format!("Install {}? It downloads from {origin}.", expected.name)
-                    },
-                    "Cancel",
-                    "Install",
-                    false,
-                ),
+                PendingConfirm::Install { .. } => return None,
                 PendingConfirm::StopInstallClose { name } => (
                     if self.state.close_discards_edits() {
                         format!("{name} is still installing. Closing stops it and discards your unsaved edits.")
@@ -721,9 +703,6 @@ impl LeverSettingsView {
                                         this.discard_editor(cx);
                                         if is_project_limit {
                                             w.focus(&this.focus_for("project-limits", cx), cx);
-                                        } else if is_install {
-                                            this.focus_harness(w, cx);
-                                            this.spawn_install(cx);
                                         } else if is_unsaved_add {
                                             this.sync_detail_inputs(cx);
                                             this.sync_wizard_inputs(cx);

@@ -142,6 +142,36 @@ fn editing_an_instance_keeps_save_visible_and_asks_before_switching(cx: &mut Tes
 }
 
 #[gpui::test]
+fn install_shows_one_decision_next_to_the_source_and_cancels_back_to_the_trigger(cx: &mut TestAppContext) {
+    cx.update(crate::bind_settings_keys);
+    let (view, window) = open("install-confirm", cx);
+    let tree = assert_window_tree(window);
+    let actions: Vec<_> = tree
+        .controls
+        .iter()
+        .filter(|c| c.role == Role::Button && c.name == "Install")
+        .collect();
+    assert_eq!(actions.len(), 1);
+    let source = tree
+        .controls
+        .iter()
+        .find(|c| c.role == Role::Status && c.name.contains("https://downloads.claude.ai/"))
+        .unwrap();
+    let tabs = tree.find(Role::Tab, "Setup").unwrap().bounds.unwrap();
+    let install = actions[0].bounds.unwrap();
+    assert!(source.bounds.unwrap().y1 <= install.y0 && install.y1 <= tabs.y0);
+    assert_eq!(focus_name(window), "Cancel");
+    window.simulate_keystrokes("escape");
+    click(window, Role::Button, "Install");
+    assert_eq!(focus_name(window), "Cancel");
+    window.simulate_keystrokes("enter");
+    assert_eq!(focus_name(window), "Install");
+    view.read_with(window, |v, _| {
+        assert!(v.state.confirm.is_none() && v.state.install.is_none())
+    });
+}
+
+#[gpui::test]
 fn the_locked_keyring_keeps_variable_names_and_disables_removal(cx: &mut TestAppContext) {
     let (_, window) = open("sensitive-locked", cx);
     click(window, Role::Tab, "Environment");
