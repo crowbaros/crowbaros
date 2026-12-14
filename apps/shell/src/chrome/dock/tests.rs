@@ -124,6 +124,12 @@ fn assert_focused(win: &mut gpui::VisualTestContext, label: &str) {
 #[gpui::test]
 fn a_minimized_window_offers_restore_first_and_escape_leaves_it_minimized(cx: &mut TestAppContext) {
     let (model, mut win) = shelf_menu(cx);
+    let tree = crowbar_ui::capture_window_tree(&mut win).unwrap();
+    assert!(
+        tree.nodes.iter().any(
+            |(_, node)| node.role() == gpui::Role::Heading && node.label() == Some("Studio Settings · Workspace 1")
+        )
+    );
     assert_focused(&mut win, "Restore");
     win.simulate_keystrokes("down");
     assert_focused(&mut win, "Close");

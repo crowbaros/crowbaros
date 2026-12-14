@@ -106,7 +106,10 @@ impl Menu {
         Some(Self {
             offset: label.offset,
             title: Some(label.title),
-            context: None,
+            context: overflow
+                .first()
+                .filter(|first| overflow.len() > 1 && overflow.iter().all(|entry| entry.place == first.place))
+                .map(|entry| entry.place.clone()),
             rows: overflow
                 .iter()
                 .map(|entry| Row {
@@ -187,16 +190,12 @@ impl Menu {
             .unwrap_or(self.rows.len())
     }
 
-    fn row_height(&mut self, split: usize) -> f32 {
+    fn row_height(&self, split: usize) -> f32 {
         let rows = &self.rows[..split];
-        if matches!(rows[0].glyph, Some(Glyph::Window { .. })) {
-            return ROW_HEIGHT;
-        }
-        if rows.len() > 1 && rows.iter().all(|r| r.detail == rows[0].detail) {
-            self.context = rows[0].detail.clone();
-            return ROW_HEIGHT;
-        }
-        if rows.iter().any(|row| row.detail.is_some()) {
+        if self.context.is_none()
+            && !matches!(rows[0].glyph, Some(Glyph::Window { .. }))
+            && rows.iter().any(|row| row.detail.is_some())
+        {
             DETAIL_HEIGHT
         } else {
             ROW_HEIGHT
@@ -574,8 +573,16 @@ impl Render for DockMenu {
             .line_height(px(17.))
             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
             .when_some(menu.title, |d, title| {
+                let title = title.replace(['\r', '\n'], " ");
+                let heading = menu
+                    .context
+                    .as_ref()
+                    .map_or_else(|| title.clone(), |detail| format!("{title} · {detail}"));
                 d.child(
                     div()
+                        .id("dock-menu-title")
+                        .role(Role::Heading)
+                        .aria_label(heading)
                         .px(px(9.))
                         .py(px(4.))
                         .flex()
@@ -589,7 +596,7 @@ impl Render for DockMenu {
                                 .min_w_0()
                                 .font_weight(FontWeight::SEMIBOLD)
                                 .truncate()
-                                .child(title.replace(['\r', '\n'], " ")),
+                                .child(title),
                         )
                         .when_some(menu.context, |d, detail| {
                             d.child(div().flex_none().text_size(px(11.5)).child(detail))
