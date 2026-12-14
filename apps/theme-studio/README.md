@@ -4,16 +4,29 @@ Theme Studio creates a desktop palette from an image, or applies an installed
 theme. The shell's palette button opens the Quick Theme Switcher for everyday
 changes and background cycling.
 
-Enter an image path and choose **Extract colors**, then pick a candidate accent
-and Dark or Light. The preview shows the generated palette. Enter another
-image path and choose **Add background** to attach more wallpapers (up to 16).
-Name the theme and choose **Save & apply**. The installed list applies themes;
-custom themes offer an inline, two-step Delete action. Removing the active
-theme restores the system design with the same ID, or Nullkeel Dark if
-no such design exists. Its wallpaper replaces the removed theme's pixels. Tab and Shift+Tab move
-through controls; Enter or Space activates buttons; Ctrl+Q closes the app.
-Closing an unsaved draft asks Keep editing or Discard & close; Escape keeps
-the draft. This also applies to native window-close requests.
+Start with **Choose image…** (Ctrl+O) to open Files. Pick an accent from
+the picture and choose **Dark** or **Light** (Ctrl+L). The sample desktop
+shows the selected wallpaper and the draft palette. **Change image…**
+replaces that picture and extracts a new palette. **Add image…**
+(Ctrl+Shift+O) keeps the palette and adds a wallpaper, up to 16. Select
+a thumbnail to make it the first wallpaper. Scroll the row or use Tab
+to reach more pictures. Removing a picture keeps the palette.
+
+Give the theme an unused name and choose **Save & apply** (Ctrl+S).
+Theme Studio checks the source files again before saving. If one has
+changed, choose it again. Canceling the picker or choosing an unreadable
+image leaves the draft intact.
+
+Use Up, Down, Home and End in **Installed themes** to browse. Enter or
+a click applies a theme. Ctrl+R refreshes the list. The × next to a
+personal theme opens a confirmation with Cancel focused. Deleting the
+active theme restores the system design with the same ID, or Nullkeel
+Dark if no such design exists. Its wallpaper replaces the removed theme's
+pixels.
+
+Tab and Shift+Tab move through controls. Enter or Space activates a
+button. Closing an unsaved draft with Ctrl+Q or the window controls
+offers **Keep editing** or **Discard & close**. Escape keeps the draft.
 
 PNG, JPEG, WebP, GIF (first frame), BMP, and TIFF are supported. Decoding rejects
 special files, files over 64 MiB, and images over 40 megapixels; wallpapers are
@@ -41,7 +54,7 @@ Theme Studio hands them the directories of its own theme store, so they write
 where it lists and saves.
 
 Save and Delete share the [appearance lock](../../libs/crowbar-actions/README.md#concurrent-edits).
-Choose an unused name. Both the editor and `--extract` check every copied
+The editor and `--extract` check every copied
 image before adding the design. The editor also applies it. The command
 leaves the active choice alone. If a different choice wins during
 conversion, review it before trying again.
@@ -138,7 +151,7 @@ lab/void/compositor_check.py
 
 Base builds the app in its Void build root and installs
 `com.crowbaros.ThemeStudio.desktop`. Launch **Theme Studio** from the desktop
-launcher or **Create theme…** in the shell's theme switcher. The graphical
+launcher or the options menu in the shell's theme switcher. The graphical
 checks record native screenshots and logs. See [the lab guide](../../lab/void/README.md).
 
 ## Headless commands

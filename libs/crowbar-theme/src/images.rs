@@ -14,9 +14,7 @@ pub fn load(path: &Path) -> Result<RgbaImage, String> {
 /// Read one bounded source image for decoding or checking a staged selection.
 pub fn read(path: &Path) -> Result<Vec<u8>, String> {
     crowbar_fs::read_regular_bounded(path, MAX_FILE).map_err(|e| match e {
-        crowbar_fs::ReadError::NotFound(_) => {
-            "Image not found. Check the path, then choose Extract colors again.".to_string()
-        }
+        crowbar_fs::ReadError::NotFound(_) => "Image not found. Choose the image again.".to_string(),
         crowbar_fs::ReadError::PermissionDenied(_) => {
             "This image cannot be read. Choose a file you can open, then try again.".to_string()
         }
@@ -38,7 +36,7 @@ pub fn validate(bytes: &[u8]) -> Result<(), String> {
 
 /// Decode one local wallpaper thumbnail with the same input limits and orientation as the desktop.
 pub fn thumbnail(bytes: Vec<u8>) -> Result<RgbaImage, String> {
-    Ok(reduce(wallpaper_pixels(bytes)?))
+    Ok(thumbnail_from_pixels(wallpaper_pixels(bytes)?))
 }
 
 /// Reduce a stored wallpaper to the same bounds as catalog thumbnails.
@@ -46,10 +44,11 @@ pub fn wallpaper_thumbnail(bytes: &[u8]) -> Result<RgbaImage, String> {
     let (info, pixels) = wallpaper::decode(bytes)?;
     let image = RgbaImage::from_raw(info.width, info.height, pixels.to_vec())
         .ok_or_else(|| "Invalid saved wallpaper dimensions.".to_owned())?;
-    Ok(reduce(image))
+    Ok(thumbnail_from_pixels(image))
 }
 
-fn reduce(image: RgbaImage) -> RgbaImage {
+/// Reduce a decoded wallpaper to the same bounds as a catalog preview.
+pub fn thumbnail_from_pixels(image: RgbaImage) -> RgbaImage {
     let image = image::DynamicImage::ImageRgba8(image);
     image
         .thumbnail(image.width().min(384), image.height().min(216))
