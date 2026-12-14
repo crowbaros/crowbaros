@@ -172,8 +172,44 @@ fn competing_theme_accents_show_both_values_and_keep_the_draft_until_undo(cx: &m
 }
 
 #[gpui::test]
+fn a_failed_save_shows_both_accents_before_the_watcher_and_preserves_inheritance(cx: &mut TestAppContext) {
+    let root = tempfile::tempdir().unwrap();
+    let (paths, backends) = fake_backends(&root);
+    cx.update(crate::bind_settings_keys);
+    let (settings, cx) = cx.add_window_view(|w, cx| Settings::new(paths.clone(), backends, w, cx));
+    cx.simulate_resize(size(px(800.), px(640.)));
+    cx.run_until_parked();
+    keypress(cx, "ctrl-i");
+    click_control(cx, Role::RadioButton, "Accent: Orange");
+    let other = appearance::set(
+        &paths,
+        &appearance::AppearanceSetArgs {
+            accent: Some(appearance::AccentEdit::Set("#46c992".parse().unwrap())),
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    keypress(cx, "ctrl-s");
+    let conflict = "Accent for nullkeel-dark · Saved #46c992 · Draft #ff8c42";
+    assert!(assert_window_tree(cx).find(Role::Status, conflict).is_some());
+    click_control(cx, Role::Button, "Use inherited value");
+    let inherited = "Accent for nullkeel-dark · Saved #46c992 · Draft inherited";
+    assert!(assert_window_tree(cx).find(Role::Status, inherited).is_some());
+    super::tests::notify(cx, &settings, &paths);
+    source(cx, "#49d7e8 · Theme default");
+    assert!(assert_window_tree(cx).find(Role::Status, inherited).is_some());
+    keypress(cx, "ctrl-s");
+    assert_eq!(appearance::get(&paths).unwrap(), other);
+    keypress(cx, "ctrl-z");
+    source(cx, &other.accent.explanation());
+    assert_eq!(
+        cx.read(|cx| settings.read(cx).pages.appearance.active_palette().accent),
+        0x46c992
+    );
+}
+
+#[gpui::test]
 fn unlocking_a_contested_accent_keeps_the_draft_and_the_saved_lock_visible(cx: &mut TestAppContext) {
-    use super::tests::notify;
     let root = tempfile::tempdir().unwrap();
     let (paths, backends) = fake_backends(&root);
     cx.update(crate::bind_settings_keys);
@@ -191,7 +227,7 @@ fn unlocking_a_contested_accent_keeps_the_draft_and_the_saved_lock_visible(cx: &
         },
     )
     .unwrap();
-    notify(cx, &settings, &paths);
+    keypress(cx, "ctrl-s");
     source(cx, "#49d7e8 · Locked across themes");
     click_control(cx, Role::Button, "Unlock accent");
     source(cx, "#ff8c42 · This theme");
@@ -202,7 +238,45 @@ fn unlocking_a_contested_accent_keeps_the_draft_and_the_saved_lock_visible(cx: &
     assert!(assert_window_tree(cx).find(Role::Status, conflict).is_some());
     keypress(cx, "ctrl-z");
     source(cx, &other.accent.explanation());
+    assert_eq!(
+        cx.read(|cx| settings.read(cx).pages.appearance.active_palette().accent),
+        0xff8c42
+    );
     assert!(assert_window_tree(cx).find(Role::Status, conflict).is_none());
+}
+
+#[gpui::test]
+fn the_accent_inspector_shows_both_an_overlapping_lock_and_the_local_color(cx: &mut TestAppContext) {
+    let root = tempfile::tempdir().unwrap();
+    let (paths, backends) = fake_backends(&root);
+    cx.update(crate::bind_settings_keys);
+    let (settings, cx) = cx.add_window_view(|w, cx| Settings::new(paths.clone(), backends, w, cx));
+    cx.simulate_resize(size(px(800.), px(640.)));
+    cx.run_until_parked();
+    keypress(cx, "ctrl-i");
+    click_control(cx, Role::RadioButton, "Accent: Orange");
+    click_control(cx, Role::Button, "Lock across themes");
+    click_control(cx, Role::RadioButton, "Accent: Blue");
+    let other = appearance::set(
+        &paths,
+        &appearance::AppearanceSetArgs {
+            accent: Some(appearance::AccentEdit::Set("#46c992".parse().unwrap())),
+            lock_accent: Some(true),
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    super::tests::notify(cx, &settings, &paths);
+    let report = assert_window_tree(cx);
+    let local = "Accent for nullkeel-dark · Saved #46c992 · Draft #587dfb";
+    let lock = "Accent lock · Saved #46c992 · Draft #ff8c42";
+    assert!(report.find(Role::Status, local).is_some());
+    assert!(report.find(Role::Status, lock).is_some());
+    focused(cx, Role::RadioButton, "Accent: Blue");
+    keypress(cx, "ctrl-s");
+    assert_eq!(appearance::get(&paths).unwrap(), other);
+    keypress(cx, "ctrl-z");
+    source(cx, &other.accent.explanation());
 }
 
 #[gpui::test]

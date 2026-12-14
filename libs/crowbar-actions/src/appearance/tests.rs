@@ -1058,6 +1058,9 @@ fn a_catalog_picture_and_accent_edit_is_an_appearance_change() {
     assert_eq!(history[0].revision, saved.appearance.revision);
     assert_eq!(history[0].fields, [AppearanceField::Accent, AppearanceField::Wallpaper]);
     assert_eq!(history[0].source, ChangeSource::Appearance);
+    let mut active = saved.active_theme;
+    assert!(active.background_path.take().is_some());
+    assert_eq!(saved.revision.choice().active_without_path(), active);
 }
 
 #[test]

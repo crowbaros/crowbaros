@@ -765,7 +765,8 @@ For an edit based on a reviewed appearance, pass the revision from
 The writer checks it under the lock and refuses a stale edit. The
 equivalent JSON input for a first save is
 `{"accent":"#ff8c42","lock_accent":true,"expected_revision":0}`.
-Omit settings you want to keep. An explicit null is invalid.
+Omit settings you want to keep. The fields `accent`, `lock_accent`
+and `expected_revision` reject an explicit `null`.
 
 ### Recover a readable desktop
 

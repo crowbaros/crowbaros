@@ -16,8 +16,8 @@ use crate::pages::{FooterMode, SettingsPage};
 use crate::theme::{self, Palette};
 use crowbar_actions::ActionError;
 use crowbar_actions::appearance::{
-    self, AppearanceEdits, AppearancePaths, AppearancePreferences as Preferences, AppearanceRevision, NoAnimations,
-    Theme, Wallpaper,
+    self, AppearanceEdits, AppearanceError, AppearancePaths, AppearancePreferences as Preferences, AppearanceRevision,
+    NoAnimations, Theme, Wallpaper,
 };
 
 use crowbar_theme::{
@@ -79,7 +79,7 @@ struct SavedAppearance {
 }
 
 impl PendingSave {
-    fn run(self) -> Result<SavedAppearance, String> {
+    fn run(self) -> Result<SavedAppearance, AppearanceError> {
         let saved = if let Some(choice) = self.catalog_draft {
             let edit = appearance::CatalogEdit {
                 theme: &choice.theme,
@@ -93,8 +93,7 @@ impl PendingSave {
             appearance::save_catalog_checked(&self.paths, &self.expected, edit, &NoAnimations)
         } else {
             appearance::save_checked(&self.paths, &self.draft, &self.expected, self.selection, &NoAnimations)
-        }
-        .map_err(|e| e.to_string())?;
+        }?;
         Ok(saved.into())
     }
 }
@@ -249,10 +248,15 @@ impl AppearanceState {
     }
 
     fn change_accents(&mut self, edit: impl FnOnce(&mut Personalization)) {
-        let draft = self.selection.personalization.take();
-        let Some(latest) = self.latest_revision() else { return };
+        let Some(latest) = self.external.as_ref().or(self.revision.as_ref()) else {
+            return;
+        };
         let settings = latest.choice().personalization();
-        let mut draft = draft.unwrap_or_else(|| settings.draft());
+        let mut draft = self
+            .selection
+            .personalization
+            .take()
+            .unwrap_or_else(|| settings.draft());
         edit(&mut draft.values);
         draft.follow(settings);
         self.selection.personalization = draft.changed().then_some(draft);
@@ -446,7 +450,7 @@ impl AppearanceState {
         !self.in_flight() && !self.has_unsaved_edits() && self.wallpaper_status().is_some()
     }
 
-    fn finish_picture(&mut self, result: Option<Result<SavedAppearance, String>>) -> bool {
+    fn finish_picture(&mut self, result: Option<Result<SavedAppearance, AppearanceError>>) -> bool {
         if result.as_ref().is_none_or(Result::is_err)
             && let Some(current) = self.external.take()
         {
@@ -460,7 +464,7 @@ impl AppearanceState {
         false
     }
 
-    fn finish_save(&mut self, result: Result<SavedAppearance, String>) -> SaveOutcome {
+    fn finish_save(&mut self, result: Result<SavedAppearance, AppearanceError>) -> SaveOutcome {
         self.busy = false;
         match result {
             Ok(saved) => {
@@ -484,7 +488,20 @@ impl AppearanceState {
                 }
             }
             Err(error) => {
-                self.error = Some(error);
+                let message = error.to_string();
+                if let AppearanceError::Conflict { latest, .. } = error
+                    && self
+                        .latest_revision()
+                        .is_none_or(|seen| latest.choice().revision() > seen.choice().revision())
+                {
+                    let active = latest.choice().active_without_path();
+                    self.apply_external_snapshot(Ok(*latest), active);
+                }
+                if self.previewing && !self.has_unsaved_edits() {
+                    self.mark_changed();
+                    return SaveOutcome::Failed;
+                }
+                self.error = Some(message);
                 self.status = "Changes not saved.".into();
                 SaveOutcome::Failed
             }
@@ -1600,6 +1617,9 @@ mod tests {
         assert!(state.error.as_deref().unwrap().contains("theme"));
         assert!(!state.active_palette().is_dark);
         assert_eq!(store.load_active().theme_id, "tokyo-night");
+        assert!(state.undo());
+        assert_eq!(state.live_theme.id, "tokyo-night");
+        assert_eq!(state.active_palette().accent, store.load_active().colors.accent);
         reload(&mut state);
         assert_eq!(state.live_theme.id, "tokyo-night");
         assert!(!state.has_unsaved_edits());
@@ -1844,6 +1864,72 @@ mod tests {
         assert_eq!(state.live_theme.name, "Harbor");
         assert_eq!(state.selected_picture(), Some("harbor-east.png"));
         assert!(!state.displayed().reduced_motion);
+    }
+
+    #[test]
+    fn a_delayed_accent_conflict_cannot_replace_a_newer_watcher_revision() {
+        let fx = TempAppearance::new("late-accent-conflict");
+        let mut state = AppearanceState::load(fx.paths.clone());
+        state.set_theme_accent(Some("#ff8c42".parse().unwrap()));
+        state.mark_changed();
+        let change = |hex: &str| {
+            appearance::set(
+                &fx.paths,
+                &AppearanceSetArgs {
+                    accent: Some(appearance::AccentEdit::Set(hex.parse().unwrap())),
+                    ..Default::default()
+                },
+            )
+            .unwrap()
+        };
+        change("#46c992");
+        let failure = state.begin_save().unwrap().run();
+        let newest = change("#587dfb");
+        let (revision, active) = appearance::load_for_edit(&fx.paths).unwrap();
+        state.apply_external_snapshot(Ok(revision), active);
+        assert_eq!(state.finish_save(failure), SaveOutcome::Failed);
+        assert_eq!(state.active_palette().accent, 0xff8c42);
+        state.set_theme_accent(None);
+        state.mark_changed();
+        assert!(state.has_unsaved_edits());
+        assert!(state.undo());
+        assert_eq!(state.accent(), Some(newest.accent));
+        assert_eq!(state.active_palette().accent, newest.accent.value.rgb());
+        assert_eq!(state.latest_revision().unwrap().choice().revision(), newest.revision);
+    }
+
+    #[test]
+    fn an_external_accent_revert_during_a_failed_save_ends_the_resolved_preview() {
+        let fx = TempAppearance::new("resolved-while-saving");
+        let mut state = AppearanceState::load(fx.paths.clone());
+        let change = |accent, state: &mut AppearanceState| {
+            let saved = appearance::set(
+                &fx.paths,
+                &AppearanceSetArgs {
+                    accent: Some(accent),
+                    ..Default::default()
+                },
+            )
+            .unwrap();
+            let (revision, active) = appearance::load_for_edit(&fx.paths).unwrap();
+            state.apply_external_snapshot(Ok(revision), active);
+            saved
+        };
+        state.set_theme_accent(Some("#ff8c42".parse().unwrap()));
+        state.mark_changed();
+        change(appearance::AccentEdit::Set("#46c992".parse().unwrap()), &mut state);
+        state.set_theme_accent(None);
+        state.mark_changed();
+        let failure = state.begin_save().unwrap().run();
+        let restored = change(appearance::AccentEdit::Inherit, &mut state);
+        assert_eq!(state.finish_save(failure), SaveOutcome::Failed);
+        assert!(!state.has_unsaved_edits());
+        assert!(!state.previewing);
+        assert!(!state.can_save());
+        assert!(state.error.is_none());
+        assert_eq!(state.footer_status(), "All changes saved");
+        assert_eq!(state.revision.as_ref().unwrap().choice().revision(), restored.revision);
+        assert_eq!(appearance::get(&fx.paths).unwrap(), restored);
     }
 
     #[test]

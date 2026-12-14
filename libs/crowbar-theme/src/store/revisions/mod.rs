@@ -223,13 +223,21 @@ impl SavedAppearance {
             store.resolve_background_path(&theme, Some(name))
         });
         ActiveTheme {
+            background_path,
+            ..self.active_without_path()
+        }
+    }
+
+    /// Resolve a committed palette and design without looking up artwork on disk.
+    pub fn active_without_path(&self) -> ActiveTheme {
+        ActiveTheme {
             schema_version: SCHEMA_VERSION,
             theme_id: self.design.theme_id.clone(),
             theme_name: self.design.theme_name.clone(),
             appearance: self.design.appearance,
             studio: self.studio,
             background: self.background.filename.clone(),
-            background_path,
+            background_path: None,
             background_revision: self.background.revision.clone(),
             colors: self.effective_colors(),
             generation: self.generation,

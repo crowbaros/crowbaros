@@ -49,8 +49,8 @@ impl PersonalizationDraft {
         edits
     }
 
-    /// Show both choices when the next save would conflict with another writer.
-    pub fn conflict(&self, latest: &SavedAppearance, inspected: Option<&Theme>) -> Option<String> {
+    /// Describe a competing lock and the inspected design's conflict, or the first other affected design.
+    pub fn conflicts(&self, latest: &SavedAppearance, inspected: Option<&Theme>) -> Vec<String> {
         let edits = self.edits();
         let updates = AccentChanges::between(&self.reviewed, latest.personalization());
         let selected = inspected.map_or_else(
@@ -61,11 +61,12 @@ impl PersonalizationDraft {
             let color = |value: Option<Accent>| value.map_or_else(|| empty.to_owned(), |v| v.to_string());
             format!("{name} · Saved {} · Draft {}", color(saved), color(draft))
         };
-        let mut label = edits
-            .lock
-            .zip(updates.lock)
-            .map(|(edited, saved)| describe("Accent lock", saved.accent, edited.accent, "unlocked"));
-        let mut count = usize::from(label.is_some());
+        let mut labels = Vec::new();
+        if let Some((edited, saved)) = edits.lock.zip(updates.lock) {
+            labels.push(describe("Accent lock", saved.accent, edited.accent, "unlocked"));
+        }
+        let mut label = None;
+        let mut count = 0;
         for (design, edited) in &edits.themes {
             let Some(saved) = updates.themes.get(design) else {
                 continue;
@@ -74,7 +75,9 @@ impl PersonalizationDraft {
             if label.is_some() && design != &selected {
                 continue;
             }
-            let (origin, id) = design.split_once(':')?;
+            let Some((origin, id)) = design.split_once(':') else {
+                continue;
+            };
             let scope = if origin == "personal" {
                 "Personal accent"
             } else {
@@ -82,12 +85,14 @@ impl PersonalizationDraft {
             };
             label = Some(describe(&format!("{scope} for {id}"), *saved, *edited, "inherited"));
         }
-        let label = label?;
-        Some(if count > 1 {
-            format!("{label} · {} more", count - 1)
-        } else {
-            label
-        })
+        if let Some(label) = label {
+            labels.push(if count > 1 {
+                format!("{label} · {} more", count - 1)
+            } else {
+                label
+            });
+        }
+        labels
     }
 
     pub fn follow(&mut self, latest: &Personalization) {

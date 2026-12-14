@@ -287,8 +287,8 @@ fn returning_to_the_reviewed_accent_preserves_only_an_unresolved_conflict() {
     assert_eq!(draft.values.accents(&dark).adjustment, Some(blue));
     assert_eq!(draft.values.accents(&copy).adjustment, Some(orange));
     assert_eq!(
-        draft.conflict(writer.current(), Some(&dark)).as_deref(),
-        Some("Accent for nullkeel-dark · Saved #46c992 · Draft #587dfb")
+        draft.conflicts(writer.current(), Some(&dark)),
+        ["Accent for nullkeel-dark · Saved #46c992 · Draft #587dfb"]
     );
     assert_eq!(
         writer.stage_personalization(&base, &draft).unwrap_err().kind(),
