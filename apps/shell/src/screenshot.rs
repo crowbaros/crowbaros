@@ -4,6 +4,7 @@ mod document;
 mod editor;
 mod input;
 mod lettering;
+mod menu;
 mod notice;
 mod picker;
 mod raster;
@@ -143,6 +144,11 @@ const SHORTCUT_HEIGHT: f32 = 26.;
 enum Sheet {
     Shortcuts(ScrollHandle),
     Modes(picker::Mode),
+    Edit {
+        menu: menu::EditMenu,
+        cursor: Option<menu::Choice>,
+        hover: Option<editor::Tool>,
+    },
 }
 
 pub(crate) struct Overlay {
@@ -266,6 +272,7 @@ impl Overlay {
         clear_active_popover_if(&self.model, ActivePopover::is::<Self>, cx);
         self.model
             .update(cx, |m, _| m.screenshot_editor = Some(w.window_handle()));
+        self.repeat_key = None;
         self.screen = Screen::Edit(Box::new(Editor::new(document)));
         self.replace_preview(image, w, cx);
         log::info!("SHELL screenshot edit=true");

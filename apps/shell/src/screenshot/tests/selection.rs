@@ -125,8 +125,8 @@ fn reading_editor_shortcuts_does_not_change_or_export_the_picture(cx: &mut TestA
 fn shortcuts_keep_the_close_control_and_last_entry_in_view_on_a_short_desktop(cx: &mut TestAppContext) {
     let model = test_model(LauncherClient::default(), cx);
     let mut win = show(&model, cx);
-    for (first_key, last_key) in [("Drag", "Esc"), ("V", "Enter")] {
-        if first_key == "V" {
+    for (first_key, last_key) in [("Drag", "Esc"), ("M · P", "Enter")] {
+        if first_key == "M · P" {
             win.simulate_keystrokes("e ctrl-a");
             win.run_until_parked();
         }

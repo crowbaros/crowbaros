@@ -8,7 +8,7 @@ use crate::{
 };
 use gpui::{prelude::*, *};
 
-fn fresh(event: &ClickEvent) -> bool {
+pub(super) fn fresh(event: &ClickEvent) -> bool {
     !event.is_keyboard() && event.click_count() == 1
 }
 
@@ -58,7 +58,7 @@ impl Overlay {
                     && let Screen::Pick(picker, _) = &s.screen
                     && !picker.dragging()
                 {
-                    s.sheet = Some(Sheet::Modes(picker.mode));
+                    s.set_sheet(Some(Sheet::Modes(picker.mode)));
                     cx.notify();
                 }
             }));
