@@ -807,6 +807,33 @@ fn removing_an_instance_retires_its_install_error_even_if_the_download_finishes_
 }
 
 #[test]
+fn a_replacement_harness_does_not_inherit_an_install_or_its_failure() {
+    for late in [false, true] {
+        let backend = FakeBackend::with_defaults();
+        let mut state = LeverSettingsState::new(PageId::Harnesses);
+        state.load_initial(&backend);
+        start_install(&mut state, &backend);
+        install_failing(&backend, "Download failed.");
+        if !late {
+            assert!(run_install(&mut state, &backend));
+            assert!(state.selected_install_failure().is_some());
+        }
+        let mut snapshot = state.snapshot().clone();
+        let id = "claude-code";
+        let slot = snapshot.instances.iter_mut().find(|i| i.config.id == id).unwrap();
+        *slot = missing_builtin(HarnessKind::Codex, id);
+        state.apply_snapshot(snapshot);
+        assert_eq!(state.instance_label(id), "Off, not installed");
+        if late {
+            assert!(state.install.busy());
+            assert!(run_install(&mut state, &backend));
+        }
+        assert!(state.install.failure().is_none(), "late result: {late}");
+        assert_eq!(state.request_install(id).as_deref(), Some("codex"));
+    }
+}
+
+#[test]
 fn a_finished_install_switches_the_instance_on_and_looks_again_so_it_offers_sign_in() {
     let backend = FakeBackend::with_defaults();
     let mut state = LeverSettingsState::new(PageId::Harnesses);

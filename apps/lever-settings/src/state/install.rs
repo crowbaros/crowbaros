@@ -20,6 +20,7 @@ pub(crate) struct InstallRun {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct InstallFailure {
     pub(crate) instance: String,
+    pub(super) recipe: String,
     pub(crate) name: String,
     pub(crate) detail: String,
 }
@@ -59,6 +60,12 @@ impl Installation {
             Self::Running(run) => Some(run),
             _ => None,
         }
+    }
+
+    pub(crate) fn running_for(&self, config: &HarnessInstanceConfig) -> Option<&InstallRun> {
+        self.running().filter(|run| {
+            run.expected.id == config.id && run.expected.kind == config.kind && run.expected.program == config.program
+        })
     }
 
     pub(crate) fn failure(&self) -> Option<&InstallFailure> {
@@ -276,10 +283,13 @@ impl LeverSettingsState {
 
     /// What an instance's row says of it: its state, or that it installs.
     pub(crate) fn instance_label(&self, instance_id: &str) -> String {
-        if self.install.running().is_some_and(|run| run.expected.id == instance_id) {
-            return "Installing…".into();
-        }
-        self.instance(instance_id).map_or_default(state_label)
+        self.instance(instance_id).map_or_default(|inst| {
+            if self.install.running_for(&inst.config).is_some() {
+                "Installing…".into()
+            } else {
+                state_label(inst)
+            }
+        })
     }
 
     /// Asks the person to confirm an install, naming where it downloads
@@ -383,6 +393,7 @@ impl LeverSettingsState {
         if let Err(err) = res {
             self.install = Installation::Failed(InstallFailure {
                 instance: run.expected.id,
+                recipe: run.recipe,
                 name,
                 detail: install_detail(err.message()),
             });

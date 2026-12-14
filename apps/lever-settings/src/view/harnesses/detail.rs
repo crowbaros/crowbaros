@@ -26,7 +26,7 @@ pub(super) fn render_instance_detail(
     let dirty = state.draft_is_dirty();
     let accent = draft.map_or(inst.config.accent.as_str(), |d| d.accent.as_str());
     let can_sign_in = connected && crate::state::can_sign_in(inst);
-    let installing = state.install.running().filter(|run| run.expected.id == inst.config.id);
+    let installing = state.install.running_for(&inst.config);
     let offer_install = installing.is_some() || crate::state::can_install(inst);
     let failure = state.selected_install_failure();
     let prompt = super::install::confirmation(view, palette, window, cx);
@@ -377,7 +377,7 @@ fn render_setup(
     let allowed = !state.snapshot().delegation.disabled.contains(&id);
     let requirement = if !allowed {
         None
-    } else if state.install.running().is_some_and(|run| run.expected.id == id) {
+    } else if state.install.running_for(&inst.config).is_some() {
         Some("Applies after installation.")
     } else {
         delegation_requirement(inst)

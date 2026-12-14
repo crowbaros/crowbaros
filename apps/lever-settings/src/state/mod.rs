@@ -416,7 +416,9 @@ impl LeverSettingsState {
 
     fn dismiss_stale_install(&mut self) {
         if let Some(failure) = self.install.failure()
-            && self.instance(&failure.instance).is_none_or(|inst| !can_install(inst))
+            && self.instance(&failure.instance).is_none_or(|inst| {
+                !can_install(inst) || inst.config.kind.install_recipe() != Some(failure.recipe.as_str())
+            })
         {
             self.install.dismiss_failure();
         }
@@ -462,7 +464,7 @@ impl LeverSettingsState {
             || !inst.installed
             || !cfg.enabled
             || !cfg.models.added.is_empty()
-            || self.install.running().is_some_and(|run| run.expected.id == cfg.id)
+            || self.install.running_for(cfg).is_some()
         {
             return None;
         }
