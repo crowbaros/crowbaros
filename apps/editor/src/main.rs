@@ -95,6 +95,7 @@ struct Editor {
     focus: FocusHandle,
     window_controls_focus: WindowControlFocus,
     message: String,
+    saved_notice: Option<String>,
     palette: UiPalette,
     numbers: bool,
     wrap: bool,
@@ -118,6 +119,7 @@ impl Editor {
             focus: cx.focus_handle(),
             window_controls_focus: WindowControlFocus::new(cx),
             message: String::new(),
+            saved_notice: None,
             palette,
             numbers: true,
             wrap: true,
@@ -167,8 +169,11 @@ impl Editor {
                 .default_value(text)
         });
         let saved = buffer.read(cx).text().clone();
-        let events = cx.subscribe(&buffer, |_, _, event, cx| {
+        let events = cx.subscribe(&buffer, |s, changed, event, cx| {
             if matches!(event, InputEvent::Change) {
+                if s.working.is_none() && s.tab().buffer == changed {
+                    s.saved_notice = None;
+                }
                 cx.notify();
             }
         });
@@ -183,6 +188,10 @@ impl Editor {
     }
     fn select(&mut self, index: usize, w: &mut Window, cx: &mut Context<Self>) {
         self.active = index;
+        self.saved_notice = None;
+        if self.working.is_none() {
+            self.message.clear();
+        }
         self.prompt = None;
         self.focus_buffer(w, cx);
         cx.notify();
@@ -197,6 +206,7 @@ impl Editor {
             });
         }
         self.prompt = Some(prompt);
+        self.saved_notice = None;
         self.message.clear();
         cx.notify();
     }
@@ -445,6 +455,8 @@ impl Render for Editor {
         };
         let status = if !self.message.is_empty() {
             self.message.clone()
+        } else if let Some(saved) = &self.saved_notice {
+            saved.clone()
         } else if t.preview {
             "Markdown preview · Ctrl+Shift+P to edit".into()
         } else {
@@ -529,6 +541,52 @@ fn main() {
 mod tests {
     use super::*;
     use gpui::TestAppContext;
+
+    #[gpui::test]
+    fn a_save_belongs_to_its_snapshot_and_its_tab(cx: &mut TestAppContext) {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("test.txt");
+        std::fs::write(&path, "original").unwrap();
+        cx.update(init);
+        let mut editor = None;
+        let (_, cx) = cx.add_window_view(|w, cx| {
+            let view = cx.new(|cx| Editor::new(vec![path.clone()], w, cx));
+            editor = Some(view.clone());
+            Root::new(view, w, cx)
+        });
+        cx.run_until_parked();
+        let editor = editor.unwrap();
+        cx.simulate_keystrokes("ctrl-a a");
+        cx.update(|w, cx| {
+            editor.update(cx, |e, cx| {
+                e.write(e.tab().target.clone().unwrap(), w, cx);
+                e.tab()
+                    .buffer
+                    .update(cx, |input, cx| input.replace_text_in_range(None, "b", w, cx));
+            });
+        });
+        cx.run_until_parked();
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), "a");
+        cx.update(|_, cx| {
+            let e = editor.read(cx);
+            assert!(e.tab().dirty(cx));
+            assert_eq!(e.tab().buffer.read(cx).value().as_str(), "ab");
+            assert!(e.saved_notice.as_deref().unwrap().contains("unsaved"));
+        });
+        cx.simulate_keystrokes("ctrl-s");
+        cx.run_until_parked();
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), "ab");
+        cx.simulate_keystrokes("c");
+        cx.update(|_, cx| {
+            let e = editor.read(cx);
+            assert!(e.tab().dirty(cx));
+            assert!(e.saved_notice.is_none());
+        });
+        cx.simulate_keystrokes("ctrl-s");
+        cx.run_until_parked();
+        cx.simulate_keystrokes("ctrl-n");
+        cx.update(|_, cx| assert!(editor.read(cx).saved_notice.is_none()));
+    }
 
     #[gpui::test]
     fn a_file_changed_on_disk_survives_save(cx: &mut TestAppContext) {

@@ -170,11 +170,12 @@ impl Editor {
                             input.set_highlighter(document::language(Some(target.path())), cx);
                         });
                         tab.target = Some(target);
-                        s.message = if tab.dirty(cx) {
+                        s.message.clear();
+                        s.saved_notice = Some(if tab.dirty(cx) {
                             "Earlier edits saved. Further changes are unsaved.".into()
                         } else {
                             format!("Saved {}", tab.name())
-                        };
+                        });
                     }
                     Err(e) => s.message = format!("Could not save · {e} Choose Save as to try another name."),
                 }
