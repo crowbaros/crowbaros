@@ -2796,7 +2796,7 @@ fn a_waiting_review_can_be_opened_above_the_conversation_without_scrolling_back(
 }
 
 #[gpui::test]
-fn a_short_review_keeps_its_question_close_and_a_long_one_keeps_submit_in_reach(cx: &mut gpui::TestAppContext) {
+fn a_short_review_keeps_its_question_close_to_the_conversation(cx: &mut gpui::TestAppContext) {
     use crate::agent::{AgentIntent, ThreadAction, wire::parse_agent_event};
     use gpui::{px, size};
     use serde_json::json;
@@ -2829,7 +2829,7 @@ fn a_short_review_keeps_its_question_close_and_a_long_one_keeps_submit_in_reach(
         });
     }
     let tree = win.activate_a11y().unwrap();
-    for label in ["Tests", "Custom answer"] {
+    for label in ["Tests", "Or write your own answer"] {
         assert!(
             tree.nodes.iter().any(|(_, node)| {
                 node.role() == gpui::Role::RadioButton
@@ -2842,6 +2842,100 @@ fn a_short_review_keeps_its_question_close_and_a_long_one_keeps_submit_in_reach(
     assert!(tree.nodes.iter().any(|(_, node)| node.role() == gpui::Role::Button
         && node.label().is_some_and(|v| v.starts_with("Collapse Question"))
         && node.is_expanded() == Some(true)));
+}
+
+#[gpui::test]
+fn a_long_review_question_keeps_the_answer_and_both_navigation_controls_visible(cx: &mut gpui::TestAppContext) {
+    use crate::agent::{AgentIntent, ThreadAction, wire::parse_agent_event};
+    use gpui::{Focusable, px, size};
+    use serde_json::json;
+    let model = review_drawer(cx);
+    let options: Vec<_> = (1..=9)
+        .map(|i| {
+            json!({
+                "id":format!("part-{i}"),"label":format!("Scenario {i}"),
+                "description":"Exercise a restart after the second attempt while the network is unavailable."
+            })
+        })
+        .collect();
+    model.update(cx, |m, _| {
+        m.agent.handle_intent(AgentIntent::Action(ThreadAction::Open("child".into())));
+        m.agent.handle_event(parse_agent_event(&json!({
+            "reply":"resumed","thread":"child","working":true,
+            "parent":{"thread":"parent","turn":1,"group":"check","task":"test"},
+            "turns":[{"turn":1,"state":"working","message":"Inspect the tests","answer":"A check is missing. ".repeat(200),
+                "requests":[{"request":"question","kind":"question","state":"waiting","title":"Scope",
+                    "questions":[{"id":"when","prompt":"When?"},
+                        {"id":"which","prompt":"Which scenarios should I check next?", "options":options}]}]}]
+        })).unwrap());
+        m.agent.handle_intent(AgentIntent::DraftChanged("Tomorrow".into()));
+        m.agent.handle_intent(AgentIntent::QuestionAdvance {request:"question".into()});
+        assert_eq!(m.agent.pending_question().unwrap().question_index, 1);
+    });
+    let (view, win) =
+        cx.add_window_view(|_, cx| super::AgentSurface::new(model, "Virtual-1".into(), 0., 1280., true, cx));
+    for (width, height) in [(420., 480.), (360., 540.), (1400., 800.)] {
+        win.simulate_resize(size(px(width), px(height)));
+        for text in ["Some tests.".into(), "Another scenario.\n".repeat(10)] {
+            win.update(|_, cx| {
+                view.read(cx)
+                    .input
+                    .clone()
+                    .update(cx, |input, cx| input.set_text(text, cx));
+            });
+            win.run_until_parked();
+            view.read_with(win, |v, _| {
+                let frame = v.frame.borrow();
+                let bounds = |key| frame.controls.iter().find(|(id, _, _)| id == key).unwrap().1;
+                let scroll = frame.thread_area.unwrap();
+                let submit = bounds("submit-answer");
+                assert!(
+                    submit.bottom() <= px(height) && submit.right() <= px(width),
+                    "{submit:?}, {width} by {height}"
+                );
+                let previous = bounds("previous-question");
+                assert!(previous.left() > px(0.) && previous.right() < submit.left());
+                assert_eq!(previous.top(), submit.top());
+                assert!(
+                    scroll.size.height >= px(20.) && scroll.bottom() < submit.top(),
+                    "{scroll:?}"
+                );
+            });
+        }
+    }
+    let tree = win.activate_a11y().unwrap();
+    for label in ["Previous", "Submit answers"] {
+        assert!(
+            tree.nodes
+                .iter()
+                .any(|(_, node)| node.role() == gpui::Role::Button && node.label() == Some(label)),
+            "{label}"
+        );
+    }
+    win.update(|w, cx| {
+        w.focus(&view.read(cx).input.focus_handle(cx), cx);
+        w.focus_next(cx);
+    });
+    win.run_until_parked();
+    win.dispatch_action(super::SendMessage);
+    win.run_until_parked();
+    view.read_with(win, |v, cx| {
+        let question = v.model.read(cx).agent.pending_question().unwrap();
+        assert_eq!(question.question_index, 0);
+        assert_eq!(question.custom_answer, "Tomorrow");
+    });
+    win.update(|w, cx| {
+        assert!(view.read(cx).input.focus_handle(cx).is_focused(w));
+        w.focus_next(cx);
+    });
+    win.run_until_parked();
+    win.dispatch_action(super::SendMessage);
+    win.run_until_parked();
+    view.read_with(win, |v, cx| {
+        let question = v.model.read(cx).agent.pending_question().unwrap();
+        assert_eq!(question.question_index, 1);
+        assert_eq!(question.custom_answer.lines().count(), 10);
+    });
 }
 
 #[gpui::test]

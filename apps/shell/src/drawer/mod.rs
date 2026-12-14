@@ -318,7 +318,7 @@ impl AgentSurface {
         let input = cx.new(|cx| {
             let mut composer = Composer::new(initial_placeholder, 16384, cx);
             composer.palette = palette;
-            composer.paste_accepts_attachments = true;
+            composer.is_thread_input = true;
             composer
         });
         let quotes = selection::QuoteSelection::new(palette, cx);

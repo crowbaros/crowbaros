@@ -402,9 +402,7 @@ impl AgentSurface {
         let id = format!("act:{}", act.id);
         let toggle = ThreadAction::Act(act.id.clone());
         let review = controller.state.task_parent().is_some();
-        let running = review
-            && display.label == agent::types::ActState::Working.label()
-            && !self.act_outcomes.contains_key(&act.id);
+        let running = review && display.tone == agent::ActTone::Active && !self.act_outcomes.contains_key(&act.id);
         let display_title = act.display_title();
         let mut row = div().w_full().flex().flex_col().gap(px(3.)).child(
             div()

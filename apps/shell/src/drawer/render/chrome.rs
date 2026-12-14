@@ -258,6 +258,9 @@ impl AgentSurface {
             .tab_index(0)
             .role(Role::Button)
             .aria_label(if review { "Back to parent thread" } else { label })
+            .border_1()
+            .border_color(transparent_black())
+            .focus(move |s| s.border_color(rgb(p.focus)))
             .relative()
             .flex_none()
             .h(px(style::CONTROL))
@@ -432,10 +435,10 @@ impl AgentSurface {
         if beside && let Some(parent) = state.visible_parent() {
             let action = ThreadAction::Open(parent.thread.clone());
             let click = action.clone();
-            let label = if parent.kind.is_review() {
-                "Hide review"
-            } else {
-                "Hide task"
+            let label = match parent.kind {
+                crowbar_protocol::lever::TaskKind::Review => "Hide review",
+                crowbar_protocol::lever::TaskKind::Research => "Hide research",
+                crowbar_protocol::lever::TaskKind::Other(_) => "Hide task",
             };
             let enabled = state.connected() && !state.is_busy();
             bar = bar.child(
@@ -1467,10 +1470,10 @@ impl AgentSurface {
     ) -> Stateful<Div> {
         let parent = matches!(intent, AgentIntent::StopParent { .. });
         let id = if parent { "stop-parent" } else { "stop" };
-        let tip = match label {
-            Some("Stop parent") => "Stop the parent and its attached work",
-            Some(name) => name,
-            None => "Stop",
+        let tip = if parent {
+            "Stop the parent and its attached work"
+        } else {
+            label.unwrap_or("Stop")
         };
         let click = intent.clone();
         div()
@@ -1525,6 +1528,89 @@ impl AgentSurface {
             }))
     }
 
+    fn question_button(
+        &self,
+        question: &agent::PendingQuestionSnapshot,
+        label: &'static str,
+        advance: bool,
+        p: Palette,
+        cx: &mut Context<Self>,
+    ) -> Stateful<Div> {
+        let ready = self.reachable
+            && !question.sending
+            && (!advance
+                || if question.is_last_question {
+                    question.is_complete
+                } else {
+                    question.can_advance
+                });
+        let thread = question.thread.clone();
+        let request = question.request_id.clone();
+        let intent = if advance {
+            AgentIntent::QuestionAdvance { request }
+        } else {
+            AgentIntent::QuestionPrevious { request }
+        };
+        let activate = move |this: &mut Self, w: &mut Window, cx: &mut Context<Self>| {
+            if ready && this.answering_thread(&thread, cx) {
+                this.question_advance_task = None;
+                this.dispatch_intent(intent.clone(), w, cx);
+                w.focus(&this.input.focus_handle(cx), cx);
+            }
+        };
+        let click = activate.clone();
+        let id = if advance { "submit-answer" } else { "previous-question" };
+        div()
+            .id(if advance {
+                "pending-question-advance"
+            } else {
+                "pending-question-previous"
+            })
+            .role(Role::Button)
+            .aria_label(label)
+            .aria_disabled(!ready)
+            .relative()
+            .child(tracked(&self.frame, id.into(), false))
+            .h(px(28.))
+            .px(px(if advance { 11. } else { 9. }))
+            .rounded_full()
+            .border_1()
+            .border_color(transparent_black())
+            .flex()
+            .items_center()
+            .justify_center()
+            .text_size(px(style::SMALL))
+            .font_weight(FontWeight::MEDIUM)
+            .text_color(rgb(p.text))
+            .when(advance, |b| {
+                b.font_weight(FontWeight::SEMIBOLD)
+                    .when(ready, |b| b.bg(rgb(p.accent)).text_color(rgb(p.on_accent)))
+                    .when(!ready, |b| {
+                        b.bg(rgb(style::mix(field_fill(p), p.line, 0.5)))
+                            .text_color(rgb(p.muted))
+                    })
+            })
+            .when(!ready, |b| b.opacity(0.45))
+            .when(ready, |b| {
+                b.tab_index(0)
+                    .cursor_pointer()
+                    .focus(move |s| s.border_color(rgb(if advance { p.on_accent } else { p.focus })))
+                    .hover(move |s| {
+                        s.bg(rgb(if advance {
+                            style::mix(p.accent, p.text, 0.08)
+                        } else {
+                            style::hover_fill(p)
+                        }))
+                    })
+                    .on_click(cx.listener(move |this, _, w, cx| click(this, w, cx)))
+                    .on_action(cx.listener(move |this, _: &SendMessage, w, cx| {
+                        cx.stop_propagation();
+                        activate(this, w, cx);
+                    }))
+            })
+            .child(label)
+    }
+
     /// The message box, with the list above it and what the thread runs on
     /// under what is typed.
     pub(super) fn composer_area(
@@ -1547,7 +1633,7 @@ impl AgentSurface {
             && controller.menu.is_none();
         let with_children = !review && state.attached_work() && controller.pending_question.is_none();
         let stop_control = (state.can_stop() && !review)
-            .then(|| self.stop_button(with_children.then_some("Stop parent"), AgentIntent::StopTurn, p, cx));
+            .then(|| self.stop_button(with_children.then_some("Stop all"), AgentIntent::StopTurn, p, cx));
         let send = if let Some(ref pq) = controller.pending_question {
             let compact = column < 520.;
             let primary_label = if pq.sending {
@@ -1561,96 +1647,11 @@ impl AgentSurface {
             } else {
                 "Submit answer"
             };
-            let ready = self.reachable
-                && !pq.sending
-                && if pq.is_last_question {
-                    pq.is_complete
-                } else {
-                    pq.can_advance
-                };
-            let prev_thread = pq.thread.clone();
-            let next_thread = pq.thread.clone();
-            let req_prev = pq.request_id.clone();
-            let req_next = pq.request_id.clone();
             let mut actions = div().flex_none().flex().items_center().gap(px(6.));
             if pq.question_index > 0 {
-                actions = actions.child(
-                    div()
-                        .id("pending-question-previous")
-                        .h(px(28.))
-                        .px(px(10.))
-                        .rounded(px(style::RADIUS_S))
-                        .border_1()
-                        .border_color(rgb(p.line))
-                        .flex()
-                        .items_center()
-                        .justify_center()
-                        .text_size(px(style::SMALL))
-                        .font_weight(FontWeight::MEDIUM)
-                        .text_color(rgb(p.text))
-                        .when(!pq.sending && self.reachable, gpui::Styled::cursor_pointer)
-                        .when(pq.sending || !self.reachable, |b| b.opacity(0.45))
-                        .child("Previous")
-                        .when(!pq.sending && self.reachable, |b| {
-                            b.on_click(cx.listener(move |this, _, w, cx| {
-                                if !this.answering_thread(&prev_thread, cx) {
-                                    return;
-                                }
-                                this.question_advance_task = None;
-                                this.dispatch_intent(
-                                    AgentIntent::QuestionPrevious {
-                                        request: req_prev.clone(),
-                                    },
-                                    w,
-                                    cx,
-                                );
-                                w.focus(&this.input.focus_handle(cx), cx);
-                            }))
-                        }),
-                );
+                actions = actions.child(self.question_button(pq, "Previous", false, p, cx));
             }
-            actions = actions.child(
-                div()
-                    .id("pending-question-advance")
-                    .role(Role::Button)
-                    .aria_label(primary_label)
-                    .aria_disabled(!ready)
-                    .relative()
-                    .child(tracked(&self.frame, "submit-answer".into(), false))
-                    .h(px(28.))
-                    .px(px(12.))
-                    .rounded_full()
-                    .flex()
-                    .items_center()
-                    .justify_center()
-                    .text_size(px(style::SMALL))
-                    .font_weight(FontWeight::SEMIBOLD)
-                    .when(ready, |b| {
-                        b.cursor_pointer().bg(rgb(p.accent)).text_color(rgb(p.on_accent))
-                    })
-                    .when(!ready, |b| {
-                        b.opacity(0.45)
-                            .bg(rgb(style::mix(field_fill(p), p.line, 0.5)))
-                            .text_color(rgb(p.muted))
-                    })
-                    .child(primary_label)
-                    .when(ready, |b| {
-                        b.on_click(cx.listener(move |this, _, w, cx| {
-                            if !this.answering_thread(&next_thread, cx) {
-                                return;
-                            }
-                            this.question_advance_task = None;
-                            this.dispatch_intent(
-                                AgentIntent::QuestionAdvance {
-                                    request: req_next.clone(),
-                                },
-                                w,
-                                cx,
-                            );
-                            w.focus(&this.input.focus_handle(cx), cx);
-                        }))
-                    }),
-            );
+            actions = actions.child(self.question_button(pq, primary_label, true, p, cx));
             if let Some(stop_btn) = stop_control {
                 actions = actions.child(stop_btn);
             }
@@ -1824,7 +1825,9 @@ impl AgentSurface {
                         .flex()
                         .flex_col()
                         .gap(px(if question.is_some() { 0. } else { 8. }))
-                        .when_some(ask, |d, ask| d.child(self.pending_ask_panel(controller, ask, p, cx)))
+                        .when_some(ask, |d, ask| {
+                            d.child(self.pending_ask_panel(controller, ask, window, p, cx))
+                        })
                         .child(
                             div()
                                 .w_full()

@@ -576,7 +576,7 @@ impl AgentSurface {
         {
             let id = format!("pending-question-dismiss:{request}");
             let decline = move |this: &mut Self, w: &mut Window, cx: &mut Context<Self>| {
-                if interactive && this.answering_thread(&thread, cx) {
+                if interactive && this.reachable && this.answering_thread(&thread, cx) {
                     this.question_advance_task = None;
                     this.dispatch_intent(
                         AgentIntent::QuestionDismiss {
@@ -731,11 +731,16 @@ impl AgentSurface {
         &self,
         controller: &AgentRenderSnapshot,
         ask: &agent::PendingAskSnapshot,
+        window: &Window,
         p: Palette,
         cx: &mut Context<Self>,
     ) -> Div {
         match &ask.kind {
-            agent::PendingAskKind::Question(pq) => self.pending_question_panel(pq, ask.pending_count, p, cx),
+            agent::PendingAskKind::Question(pq) => {
+                let room = window.viewport_size().height - self.input.read(cx).text_height(window);
+                let limit = (room - px(304.)).clamp(px(84.), px(280.));
+                self.pending_question_panel(pq, ask.pending_count, limit, p, cx)
+            }
             agent::PendingAskKind::Request {
                 request,
                 subagent_title,
@@ -962,6 +967,15 @@ impl AgentSurface {
         cx: &mut Context<Self>,
     ) -> Div {
         let entered = !q.custom_answer.trim().is_empty();
+        let label = if entered {
+            "Custom answer"
+        } else {
+            "Or write your own answer"
+        };
+        let focus_answer = |this: &mut Self, w: &mut Window, cx: &mut Context<Self>| {
+            this.question_advance_task = None;
+            w.focus(&this.input.focus_handle(cx), cx);
+        };
         let tone = if entered { style::accent_ink(p) } else { p.muted };
         div()
             .w_full()
@@ -975,7 +989,13 @@ impl AgentSurface {
                     div()
                         .id("custom-answer")
                         .role(Role::RadioButton)
-                        .aria_label("Custom answer")
+                        .aria_label(label)
+                        .tab_index(0)
+                        .rounded(px(style::RADIUS_S))
+                        .focus(move |s| {
+                            s.bg(rgb(style::mix(style::block_fill(p), p.focus, 0.18)))
+                                .text_color(rgb(p.text))
+                        })
                         .aria_toggled(if entered { Toggled::True } else { Toggled::False })
                         .pl(px(8.))
                         .flex()
@@ -985,15 +1005,12 @@ impl AgentSurface {
                         .font_weight(FontWeight::MEDIUM)
                         .text_color(rgb(tone))
                         .child(question_indicator(entered, false, p))
-                        .child(if entered {
-                            "Custom answer"
-                        } else {
-                            "Or write your own answer"
-                        })
+                        .child(label)
                         .cursor_text()
-                        .on_click(cx.listener(|this, _, w, cx| {
-                            this.question_advance_task = None;
-                            w.focus(&this.input.focus_handle(cx), cx);
+                        .on_click(cx.listener(move |this, _, w, cx| focus_answer(this, w, cx)))
+                        .on_action(cx.listener(move |this, _: &SendMessage, w, cx| {
+                            cx.stop_propagation();
+                            focus_answer(this, w, cx);
                         })),
                 )
             })
@@ -1015,6 +1032,7 @@ impl AgentSurface {
         &self,
         pq: &agent::PendingQuestionSnapshot,
         pending_count: usize,
+        limit: Pixels,
         p: Palette,
         cx: &mut Context<Self>,
     ) -> Div {
@@ -1083,7 +1101,7 @@ impl AgentSurface {
         let mut body = div()
             .id("pending-question-scroll")
             .w_full()
-            .max_h(px(280.))
+            .max_h(limit)
             .overflow_y_scroll()
             .px(px(12.))
             .pb(px(10.))
