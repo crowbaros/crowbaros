@@ -154,8 +154,10 @@ impl Overlay {
         cx: &mut Context<Self>,
     ) -> Div {
         let height = px(if small { 24. } else { 28. });
+        let edit = picker.annotate;
+        let selection = picker.selection();
         let prompt = match picker.mode {
-            Mode::Smart if small && !picker.annotate => "Drag or click to save".into(),
+            Mode::Smart if small && !edit => "Drag or click · Save + copy".into(),
             Mode::Smart if picker.annotate => "Drag or click to edit".into(),
             Mode::Smart => "Drag or click to save and copy".into(),
             Mode::Region if pixels.is_none() => "Drag a region".into(),
@@ -175,7 +177,7 @@ impl Overlay {
             .when(!prompt.is_empty(), |el| {
                 el.child(
                     div()
-                        .px(px(6.))
+                        .px(px(if small { 3. } else { 6. }))
                         .text_color(rgb(p.muted))
                         .min_w_0()
                         .truncate()
@@ -206,14 +208,19 @@ impl Overlay {
             })
             .when(picker.mode != Mode::Smart && pixels.is_some(), |el| {
                 el.child(
-                    button("capture-confirm", "Capture", p, true)
+                    button(if edit { "capture-edit" } else { "capture-save" }, "Capture", p, true)
+                        .aria_description(if edit { "Open in the editor" } else { "Save and copy" })
                         .h(height)
                         .on_any_mouse_down(|_, _, cx| cx.stop_propagation())
                         .on_mouse_move(|_, _, cx| cx.stop_propagation())
                         .aria_keyshortcuts("Enter")
-                        .child(if picker.annotate { "Capture to edit" } else { "Capture" })
-                        .on_click(cx.listener(|s, event, w, cx| {
-                            if fresh(event) {
+                        .child(if edit { "Capture to edit" } else { "Capture" })
+                        .on_click(cx.listener(move |s, event, w, cx| {
+                            if fresh(event)
+                                && let Screen::Pick(picker, _) = &s.screen
+                                && picker.annotate == edit
+                                && picker.selection() == selection
+                            {
                                 s.enter(w, cx);
                             }
                         })),

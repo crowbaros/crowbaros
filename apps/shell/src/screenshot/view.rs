@@ -93,7 +93,9 @@ impl Render for Overlay {
             .font_family(crowbar_ui::FONT_UI)
             .text_size(px(13.))
             .text_color(rgb(p.text))
-            .track_focus(&self.focus)
+            .when(!matches!(self.sheet, Some(Sheet::Modes(_))), |el| {
+                el.track_focus(&self.focus)
+            })
             .key_context("Screenshot")
             .on_action(cx.listener(|s, _: &Close, w, cx| s.escape(w, cx)))
             .on_key_down(cx.listener(Self::key))

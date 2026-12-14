@@ -78,6 +78,8 @@ impl Overlay {
     fn modes(&self, highlighted: Mode, compact: bool, p: Palette, cx: &mut Context<Self>) -> Stateful<Div> {
         div()
             .id("screenshot-modes")
+            .role(Role::Menu)
+            .aria_label("Capture mode")
             .w_full()
             .flex()
             .flex_col()
@@ -86,6 +88,9 @@ impl Overlay {
                 div().flex().gap(px(4.)).children(pair.iter().map(|&mode| {
                     let active = matches!(&self.screen, Screen::Pick(picker, _) if picker.mode == mode);
                     button(mode.name(), mode.name(), p, active)
+                        .role(Role::MenuItemRadio)
+                        .aria_toggled(active.into())
+                        .when(mode == highlighted, |el| el.track_focus(&self.focus).border_dashed())
                         .flex_1()
                         .min_w_0()
                         .px(px(4.))
