@@ -259,7 +259,6 @@ pub(crate) fn status_line(status: &HarnessInstanceStatus, label: String, palette
         .child(div().flex_none().size(px(6.)).rounded_full().bg(rgb(tone)))
         .child(
             div()
-                .flex_1()
                 .min_w_0()
                 .truncate()
                 .text_size(px(TEXT_SUPPORTING))

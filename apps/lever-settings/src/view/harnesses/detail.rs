@@ -40,7 +40,7 @@ pub(super) fn render_instance_detail(
         .px(px(16.))
         .flex()
         .items_center()
-        .gap(px(12.))
+        .gap(px(8.))
         .child(harness_icon(
             inst.config.kind,
             accent,
@@ -63,33 +63,29 @@ pub(super) fn render_instance_detail(
                 .gap(px(2.))
                 .child(
                     div()
-                        .flex()
-                        .items_baseline()
-                        .gap(px(8.))
-                        .child(
-                            div()
-                                .min_w_0()
-                                .line_clamp(2)
-                                .overflow_hidden()
-                                .text_size(px(16.))
-                                .font_weight(FontWeight::BOLD)
-                                .text_color(rgb(palette.text))
-                                .child(inst.config.name.clone()),
-                        )
-                        .when_some(inst.version.as_ref(), |d, v| {
-                            d.child(
-                                div()
-                                    .flex_none()
-                                    .max_w(px(96.))
-                                    .truncate()
-                                    .font_family(FONT_MONO)
-                                    .text_size(px(TEXT_TECHNICAL))
-                                    .text_color(rgb(palette.muted))
-                                    .child(format!("v{v}")),
-                            )
-                        }),
+                        .w_full()
+                        .line_clamp(2)
+                        .overflow_hidden()
+                        .text_size(px(16.))
+                        .font_weight(FontWeight::BOLD)
+                        .text_color(rgb(palette.text))
+                        .child(inst.config.name.clone()),
                 )
-                .child(status_line(inst, state.instance_label(&id), palette)),
+                .child(status_line(inst, state.instance_label(&id), palette).when_some(
+                    inst.version.as_ref(),
+                    |d, v| {
+                        d.child(
+                            div()
+                                .flex_none()
+                                .max_w(px(96.))
+                                .truncate()
+                                .font_family(FONT_MONO)
+                                .text_size(px(TEXT_TECHNICAL))
+                                .text_color(rgb(palette.muted))
+                                .child(format!("v{v}")),
+                        )
+                    },
+                )),
         )
         .when(installing.is_some(), |d| {
             d.child(

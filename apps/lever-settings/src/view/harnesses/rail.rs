@@ -50,6 +50,23 @@ pub(super) fn render_left_rail(
         let sw_focus = view.focus_for(&sw_id, cx);
         let sw_focused = sw_focus.is_focused(window);
 
+        let toggle = switch(
+            sw_id,
+            format!("Enable {}", inst.config.name),
+            inst.config.enabled,
+            connected,
+            WidgetCtx::new(&sw_focus, sw_focused, palette),
+            view.action_cb(cx, move |this, _, cx| {
+                if this
+                    .state
+                    .toggle_instance_enabled(&id_toggle, next_enabled, this.backend.as_ref())
+                    && next_enabled
+                {
+                    this.spawn_preload_selected_models(cx);
+                }
+                cx.notify();
+            }),
+        );
         let row = div()
             .id(row_id)
             .role(Role::ListItem)
@@ -62,70 +79,52 @@ pub(super) fn render_left_rail(
             .w_full()
             .flex_none()
             .rounded(px(RADIUS_CONTROL))
-            .px(px(10.0))
+            .px(px(8.))
             .py(px(10.0))
             .when(selected, |d| d.bg(gpui::rgba(palette.selection_bg())))
             .when(!selected, |d| d.hover(move |s| s.bg(rgb(palette.surface))))
             .cursor_pointer()
             .flex()
-            .items_center()
+            .items_start()
             .gap(px(8.0))
+            .child(div().pt(px(2.0)).child(harness_icon(
+                inst.config.kind,
+                &inst.config.accent,
+                has_twin(inst, &state.snapshot().instances),
+                20.0,
+                if selected { palette.surface } else { palette.canvas },
+                palette,
+            )))
             .child(
                 div()
                     .flex_1()
                     .min_w_0()
                     .flex()
-                    .items_start()
-                    .gap(px(8.0))
-                    .child(div().pt(px(2.0)).child(harness_icon(
-                        inst.config.kind,
-                        &inst.config.accent,
-                        has_twin(inst, &state.snapshot().instances),
-                        20.0,
-                        if selected { palette.surface } else { palette.canvas },
-                        palette,
-                    )))
+                    .flex_col()
+                    .gap(px(2.0))
                     .child(
                         div()
-                            .flex_1()
-                            .min_w_0()
+                            .w_full()
+                            .text_size(px(TEXT_LABEL))
+                            .font_weight(if selected {
+                                FontWeight::BOLD
+                            } else {
+                                FontWeight::SEMIBOLD
+                            })
+                            .text_color(rgb(palette.text))
+                            .line_clamp(2)
+                            .overflow_hidden()
+                            .child(inst.config.name.clone()),
+                    )
+                    .child(
+                        div()
                             .flex()
-                            .flex_col()
-                            .gap(px(2.0))
-                            .child(
-                                div()
-                                    .w_full()
-                                    .text_size(px(TEXT_LABEL))
-                                    .font_weight(if selected {
-                                        FontWeight::BOLD
-                                    } else {
-                                        FontWeight::SEMIBOLD
-                                    })
-                                    .text_color(rgb(palette.text))
-                                    .truncate()
-                                    .text_ellipsis_middle()
-                                    .child(inst.config.name.clone()),
-                            )
-                            .child(status_line(inst, short.to_string(), palette)),
+                            .items_center()
+                            .gap(px(6.))
+                            .child(status_line(inst, short.to_string(), palette))
+                            .child(toggle),
                     ),
-            )
-            .child(switch(
-                sw_id,
-                format!("Enable {}", inst.config.name),
-                inst.config.enabled,
-                connected,
-                WidgetCtx::new(&sw_focus, sw_focused, palette),
-                view.action_cb(cx, move |this, _, cx| {
-                    if this
-                        .state
-                        .toggle_instance_enabled(&id_toggle, next_enabled, this.backend.as_ref())
-                        && next_enabled
-                    {
-                        this.spawn_preload_selected_models(cx);
-                    }
-                    cx.notify();
-                }),
-            ));
+            );
 
         rail = rail.child(attach_activation(
             row,

@@ -521,17 +521,23 @@ fn a_long_account_name_gets_a_second_line_at_the_minimum_width(cx: &mut TestAppC
     let mut top = |scene| {
         let (_, window) = open(scene, cx);
         let scale = f64::from(window.update(|w, _| w.scale_factor()));
-        let tab = assert_window_tree(window)
-            .find(Role::Tab, "Models")
+        let tree = assert_window_tree(window);
+        let rail = tree
+            .controls
+            .iter()
+            .find(|c| c.role == Role::ListItem && c.name.starts_with("OpenCode"))
             .unwrap()
             .bounds
             .unwrap();
+        let tab = tree.find(Role::Tab, "Models").unwrap().bounds.unwrap();
         window.update(|w, _| w.remove_window());
-        tab.y0 / scale
+        [tab.y0 / scale, (rail.y1 - rail.y0) / scale]
     };
     let normal = top("harnesses");
     let long = top("many-models");
-    assert!((16. ..=30.).contains(&(long - normal)), "{normal} {long}");
+    for (one, two) in normal.into_iter().zip(long) {
+        assert!((16. ..=30.).contains(&(two - one)), "{normal:?} {long:?}");
+    }
 }
 
 #[gpui::test]
