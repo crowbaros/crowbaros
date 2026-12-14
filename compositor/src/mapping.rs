@@ -154,7 +154,7 @@ impl State {
             minimized: false,
             floating: None,
             restore,
-            icon: crate::model::frame::icon(&requests.app_id),
+            icon: crate::model::frame::icon(&requests.app_id, self.frame_palette().ink),
             icon_serial: 0,
             split: None,
             resize_anchor: None,

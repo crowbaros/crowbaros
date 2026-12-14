@@ -120,7 +120,10 @@ impl State {
                     return Err("missing icon".into());
                 };
                 let icon = if text.is_empty() {
-                    crate::model::frame::icon(&self.xdg_surface(surface).ok_or("missing window")?.toplevel.app_id)
+                    crate::model::frame::icon(
+                        &self.xdg_surface(surface).ok_or("missing window")?.toplevel.app_id,
+                        self.frame_palette().ink,
+                    )
                 } else {
                     crate::model::frame::decode_icon(text).ok_or("invalid icon")?
                 };

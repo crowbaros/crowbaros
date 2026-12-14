@@ -100,7 +100,8 @@ impl Renderer {
                         continue;
                     }
                     if let Some(w) = state.window_stack().iter().find(|w| w.surface == *surface) {
-                        match self.gles.upload(w.icon.width, w.icon.height, &w.icon.pixels) {
+                        let icon = w.icon.image();
+                        match self.gles.upload(icon.width, icon.height, &icon.pixels) {
                             Ok(texture) => {
                                 self.icons.insert(*surface, (*serial, texture));
                             }

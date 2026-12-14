@@ -51,9 +51,22 @@ const AGENT_POINTER_OUTLINE: u32 = 0xff08_0d12;
 const AGENT_POINTER_RIM: u32 = 0xfff5_fafc;
 
 impl State {
+    pub(crate) fn frame_palette(&self) -> crate::model::frame::Palette {
+        crate::model::frame::Palette::from_canvas(self.theme_colors[2])
+    }
+
     pub(crate) fn set_theme_colors(&mut self, colors: [u32; 3]) {
         if self.theme_colors != colors {
+            let old_ink = self.frame_palette().ink;
             self.theme_colors = colors;
+            let ink = self.frame_palette().ink;
+            if old_ink != ink {
+                for window in &mut self.windows {
+                    if window.icon.recolour(ink) {
+                        window.icon_serial += 1;
+                    }
+                }
+            }
             self.queue_redraw_all();
         }
     }
@@ -587,7 +600,7 @@ impl State {
                 } else {
                     None
                 };
-                push_titlebar(elements, window, bar, hover);
+                push_titlebar(elements, window, bar, hover, self.frame_palette());
             }
         }
         for popup in &self.popups {
@@ -712,7 +725,7 @@ impl State {
                 }
                 Element::Icon { rect, surface, .. } => {
                     if let Some(w) = self.window_stack().iter().find(|w| w.surface == *surface) {
-                        image.draw_scaled(&w.icon, *rect);
+                        image.draw_scaled(w.icon.image(), *rect);
                     }
                 }
                 Element::AgentPointer { rect, accent } => {
@@ -1114,13 +1127,17 @@ fn cursor_clips(scene: &[Element], bounds: Rect) -> Vec<Rect> {
     visible
 }
 
-fn push_titlebar(elements: &mut Vec<Element>, window: &Window, bar: Rect, hover: Option<crate::model::frame::Part>) {
+fn push_titlebar(
+    elements: &mut Vec<Element>,
+    window: &Window,
+    bar: Rect,
+    hover: Option<crate::model::frame::Part>,
+    palette: crate::model::frame::Palette,
+) {
     use crate::model::frame::{Part, buttons};
-    const BACK: u32 = 0xff2b_2c30;
-    const INK: u32 = 0xffd6_d7da;
     elements.push(Element::Solid {
         rect: bar,
-        colour: BACK,
+        colour: palette.surface,
     });
     if buttons(bar, window.mode).all(|(_, r)| r.x >= bar.x + 32) && bar.width >= 36 {
         elements.push(Element::Icon {
@@ -1130,14 +1147,8 @@ fn push_titlebar(elements: &mut Vec<Element>, window: &Window, bar: Rect, hover:
         });
     }
     for (part, rect) in buttons(bar, window.mode) {
-        let fill = if hover != Some(part) {
-            BACK
-        } else if part == Part::Close {
-            0xffbf_3844
-        } else {
-            0xff49_4c51
-        };
-        if fill != BACK {
+        let (fill, ink) = palette.control(part, hover == Some(part));
+        if fill != palette.surface {
             elements.push(Element::Solid { rect, colour: fill });
         }
         let mut line = |x, y, width, height, colour| {
@@ -1147,25 +1158,25 @@ fn push_titlebar(elements: &mut Vec<Element>, window: &Window, bar: Rect, hover:
             });
         };
         match part {
-            Part::Minimize => line(5, 10, 10, 1, INK),
+            Part::Minimize => line(5, 10, 10, 1, ink),
             Part::Maximize | Part::Tile => {
-                line(5, 5, 10, 10, INK);
+                line(5, 5, 10, 10, ink);
                 line(6, 6, 8, 8, fill);
                 if part == Part::Tile {
-                    line(9, 6, 1, 8, INK);
-                    line(10, 9, 4, 1, INK);
+                    line(9, 6, 1, 8, ink);
+                    line(10, 9, 4, 1, ink);
                 }
             }
             Part::Restore => {
                 for (x, y) in [(7, 4), (4, 7)] {
-                    line(x, y, 9, 9, INK);
+                    line(x, y, 9, 9, ink);
                     line(x + 1, y + 1, 7, 7, fill);
                 }
             }
             Part::Close => {
                 for i in 0..10 {
-                    line(5 + i, 5 + i, 1, 1, INK);
-                    line(14 - i, 5 + i, 1, 1, INK);
+                    line(5 + i, 5 + i, 1, 1, ink);
+                    line(14 - i, 5 + i, 1, 1, ink);
                 }
             }
             Part::Move | Part::Resize(_) => {}

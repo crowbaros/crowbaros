@@ -412,10 +412,10 @@ fn frame_controls_use_the_clients_normal_close_and_restore_the_floating_geometry
     let compositor = Compositor::start();
     let (mut client, window) = window(&compositor);
     let screen = compositor.screen(0);
-    assert_eq!(screen.pixel(120, 18), Some(0xff2b_2c30));
-    assert_eq!(screen.pixel(120, 47), Some(0xff2b_2c30));
+    assert_eq!(screen.pixel(120, 18), Some(0xff18_1d22));
+    assert_eq!(screen.pixel(120, 47), Some(0xff18_1d22));
     assert_eq!(screen.pixel(120, 48), Some(COLOUR));
-    assert_eq!(screen.pixel(144, 33), Some(0xffd6_d7da));
+    assert_eq!(screen.pixel(144, 33), Some(0xffe5_e5e5));
     compositor.click(172, 33);
     let (width, height, states) = last_configure(&mut client, &window);
     assert!(states.contains(&xdg_toplevel::state::MAXIMIZED));
@@ -546,7 +546,7 @@ fn dragging_off_a_control_does_not_highlight_another_action() {
     compositor.pointer(144, 33);
     button(&compositor, BTN_LEFT, true);
     compositor.pointer(228, 33);
-    assert_eq!(compositor.screen(0).pixel(220, 25), Some(0xff2b_2c30));
+    assert_eq!(compositor.screen(0).pixel(220, 25), Some(0xff18_1d22));
     button(&compositor, BTN_LEFT, false);
     assert_eq!(compositor.screen(0).pixel(220, 25), Some(0xffbf_3844));
 }

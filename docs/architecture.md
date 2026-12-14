@@ -125,9 +125,11 @@ titlebar or no titlebar and release the request to restore Fulcrum's bar.
 An active XDG decoration takes precedence and uses Fulcrum's bar.
 Fullscreen, popups and shell layers have no titlebar. The client geometry,
 input coordinates, window captures and accessibility tree describe the app
-inside the frame. The shell can supply a 16px launcher icon over its control
-channel. Fulcrum decodes a fixed number of pixels and opens no path the app
-or shell names.
+inside the frame. Fulcrum derives the bar, controls and built-in symbols
+from the desktop background in the shell’s `set_theme` request. The shell
+can supply a 16px launcher icon over its control channel. Fulcrum preserves
+the supplied colors, decodes a fixed number of pixels and opens no path
+the app or shell names.
 
 Only the person’s pointer operates the frame. The Agent’s virtual pointer
 and the app’s accessibility tree stop at the client boundary. The person
