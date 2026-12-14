@@ -3,15 +3,11 @@
 use super::Tools;
 use super::{AppearanceState, Palette, Settings, choice_hover, tab_focus, toggled};
 use crowbar_theme::personalization::Accent;
+use crowbar_ui::{
+    compact::{SWATCHES, focus_ring, signal},
+    toggle_pill,
+};
 use gpui::{Context, Div, FocusHandle, KeyDownEvent, Role, Window, div, prelude::*, px, rgb};
-
-const SWATCHES: [(&str, Accent); 5] = [
-    ("Blue", Accent::from_rgb(0x58, 0x7d, 0xfb)),
-    ("Orange", Accent::from_rgb(0xff, 0x8c, 0x42)),
-    ("Green", Accent::from_rgb(0x46, 0xc9, 0x92)),
-    ("Violet", Accent::from_rgb(0xae, 0x8a, 0xff)),
-    ("Rose", Accent::from_rgb(0xf4, 0x73, 0x96)),
-];
 
 pub(super) struct Controls {
     choices: [FocusHandle; SWATCHES.len()],
@@ -121,9 +117,7 @@ impl Controls {
                 .border_2()
                 .rounded(px(7.))
                 .border_color(gpui::transparent_black())
-                .when(focused && window.last_input_was_keyboard(), |b| {
-                    b.border_color(rgb(p.focus)).border_dashed()
-                })
+                .when(focused && window.last_input_was_keyboard(), |b| focus_ring(b, p))
                 .bg(rgb(if selected { p.surface_elevated } else { p.surface }))
                 .when(!studio, |b| {
                     b.child(
@@ -132,7 +126,7 @@ impl Controls {
                             .rounded_full()
                             .border_2()
                             .border_color(gpui::transparent_black())
-                            .when(selected, |d| d.border_color(rgb(p.focus)))
+                            .when(selected, |d| d.border_color(rgb(signal(p))))
                             .flex()
                             .items_center()
                             .justify_center()
@@ -187,7 +181,7 @@ impl Controls {
                     .role(Role::Status)
                     .aria_label(message.clone())
                     .text_size(px(12.))
-                    .text_color(rgb(p.focus))
+                    .text_color(rgb(signal(p)))
                     .child(message)
             }))
             .child(choices)
@@ -201,23 +195,21 @@ impl Controls {
                         button(
                             "inherit-accent",
                             &self.inherit,
-                            "Use inherited value",
+                            "Use theme default",
                             accents.adjustment.is_some(),
                             Edit::Inherit,
                         )
                         .aria_description("Remove this theme's accent adjustment. Keep the cross-theme lock."),
                     )
-                    .child(button(
-                        "lock-accent",
-                        &self.lock,
-                        if accents.locked.is_some() {
-                            "Unlock accent"
-                        } else {
-                            "Lock across themes"
-                        },
-                        true,
-                        Edit::ToggleLock,
-                    ))
+                    .child(
+                        button("lock-accent", &self.lock, "Lock across themes", true, Edit::ToggleLock)
+                            .role(Role::Switch)
+                            .aria_toggled(toggled(accents.locked.is_some()))
+                            .aria_description("Keep this accent when the theme changes.")
+                            .bg(gpui::transparent_black())
+                            .gap_2()
+                            .child(toggle_pill(accents.locked.is_some(), p)),
+                    )
                     .when(accents.locked.is_some(), |d| {
                         d.child(
                             div()

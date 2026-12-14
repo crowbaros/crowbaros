@@ -558,6 +558,51 @@ mod tests {
     }
 
     #[gpui::test]
+    fn details_keep_one_full_row_of_desktops_accessible_above_the_save_bar(cx: &mut TestAppContext) {
+        let dir = tempfile::tempdir().unwrap();
+        let (paths, backends) = fake_backends(&dir);
+        cx.update(crate::bind_settings_keys);
+        let (_, cx) = cx.add_window_view(|window, cx| Settings::new(paths, backends, window, cx));
+        cx.simulate_resize(size(px(980.), px(720.)));
+        cx.run_until_parked();
+        keypress(cx, "right");
+        keypress(cx, "ctrl-i");
+        let report = assert_window_tree(cx);
+        let tiles = report
+            .controls
+            .iter()
+            .filter(|c| c.role == Role::RadioButton && c.name.starts_with("Theme: "))
+            .collect::<Vec<_>>();
+        assert_eq!(tiles.len(), 3);
+        let save = report.find(Role::Button, "Save changes").unwrap().bounds.unwrap();
+        assert!(
+            tiles
+                .iter()
+                .all(|tile| tile.bounds.is_some_and(|bounds| bounds.y1 < save.y0))
+        );
+        click_control(cx, Role::Button, "Next themes");
+        assert!(
+            assert_window_tree(cx)
+                .find(Role::RadioButton, "Theme: Nullkeel Light")
+                .is_none()
+        );
+        keypress(cx, "ctrl-i");
+        let report = assert_window_tree(cx);
+        assert_eq!(
+            report
+                .controls
+                .iter()
+                .filter(|c| c.role == Role::RadioButton && c.name.starts_with("Theme: "))
+                .count(),
+            6
+        );
+        assert_eq!(
+            report.find(Role::RadioButton, "Theme: Nullkeel Light").unwrap().toggled,
+            Some(Toggled::True)
+        );
+    }
+
+    #[gpui::test]
     fn a_saved_desktop_puts_the_artwork_before_editing_commands(cx: &mut TestAppContext) {
         let dir = tempfile::tempdir().unwrap();
         let (paths, backends) = fake_backends(&dir);

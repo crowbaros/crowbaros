@@ -745,7 +745,11 @@ pub fn toggle_pill(value: bool, palette: UiPalette) -> Div {
         .flex()
         .items_center()
         .rounded_full()
-        .bg(rgb(if value { palette.accent } else { palette.line }))
+        .bg(if value {
+            rgb(palette.accent)
+        } else {
+            gpui::rgba((palette.text << 8) | 0x50)
+        })
         .when(value, gpui::Styled::justify_end)
         .child(
             div()

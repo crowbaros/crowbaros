@@ -33,9 +33,9 @@ is retained as dated evidence.
 
 The desktop preview shows your wallpaper behind two sample windows, the
 bar and the dock. It uses the current draft's palette. The heading names
-preview. **Active** marks the saved desktop. After an edit, **Preview**
+the design. **Active** marks the saved desktop. After an edit, **Preview**
 and the name of the saved choice appear together. **Undo** and **Save
-changes** appear at the foot of the window. A dashed outline marks
+changes** appear at the foot of the window. An outer ring marks
 keyboard focus. The check mark stays with the selected card as you Tab.
 
 **Super+Shift+A** opens Appearance. From the shell's
@@ -53,7 +53,8 @@ tone or source. For example, try `personal dark` or `mocha`. Enter tries
 the first match. **Clear search** reveals your choice again, even after
 a search with no results. Filtering leaves your draft alone.
 
-Browse six themes or three wallpapers at a time. Use the arrows beside
+Browse six themes or three wallpapers at a time. With **Accent & details**
+open, the gallery shows one row of three themes. Use the arrows beside
 the range or Page Up and Page Down on a tile. Scroll over the gallery
 to browse by row. In a short window the wheel scrolls the page first.
 These gestures leave the draft alone. Choose a theme to try its colors
@@ -117,7 +118,7 @@ accepts any six-digit hex color.
 different fill for contrast, the inspector shows the adjusted color
 and the one you chose. Studio Mode hides the color dots and shows the
 neutral accent. You can still edit an individual theme under the lock.
-**Unlock accent** reveals that theme's choice. **Use inherited value**
+Turn the lock off to reveal that theme's choice. **Use theme default**
 removes its local adjustment and leaves any lock alone.
 
 Save changes to recall your choices next time. A personal copy has

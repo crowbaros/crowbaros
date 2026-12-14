@@ -3,7 +3,11 @@
 use super::Tools;
 use super::catalog::{origin, picture_label};
 use super::{AppearancePage, AppearanceState, Palette, Settings, choice_hover, tab_focus, toggled};
-use crowbar_ui::{TextInput, TextInputEvent};
+use crowbar_ui::{
+    TextInput, TextInputEvent,
+    compact::{choice_frame, focus_ring, search_field, signal},
+    desktop_scene,
+};
 use gpui::{
     Context, Div, FocusHandle, Focusable, FontWeight, KeyDownEvent, ObjectFit, Role, Stateful, Window, div, img,
     prelude::*, px, rgb,
@@ -63,6 +67,7 @@ enum Advance {
 }
 
 struct Strip {
+    capacity: usize,
     first: usize,
     selected: Option<usize>,
     choices: Vec<FocusHandle>,
@@ -74,6 +79,7 @@ struct Strip {
 impl Strip {
     fn new(row: Row, cx: &mut Context<Settings>) -> Self {
         Self {
+            capacity: row.size(),
             first: 0,
             selected: None,
             choices: (0..row.size()).map(|_| tab_focus(cx)).collect(),
@@ -90,8 +96,8 @@ impl Strip {
     }
 
     fn reveal(&mut self, index: usize) -> &FocusHandle {
-        if index < self.first || index >= self.first + self.choices.len() {
-            self.first = index / self.choices.len() * self.choices.len();
+        if index < self.first || index >= self.first + self.capacity {
+            self.first = index / self.capacity * self.capacity;
         }
         &self.choices[index - self.first]
     }
@@ -104,12 +110,25 @@ impl Strip {
         self.previous.is_focused(window) || self.next.is_focused(window)
     }
 
-    fn follow(&mut self, row: Row, state: &AppearanceState, window: &mut Window, cx: &mut Context<Settings>) {
+    fn follow(
+        &mut self,
+        row: Row,
+        capacity: usize,
+        state: &AppearanceState,
+        window: &mut Window,
+        cx: &mut Context<Settings>,
+    ) {
         let count = row.count(state);
         let selected = row.selected(state);
         let focused = self.choices.iter().position(|f| f.is_focused(window));
-        let lost_pager = count <= row.size() && self.pager_focused(window);
-        if self.selected != selected || self.first >= count || lost_pager {
+        let lost_pager = count <= capacity && self.pager_focused(window);
+        let resized = self.capacity != capacity;
+        if resized {
+            self.capacity = capacity;
+            self.first = selected.unwrap_or(0) / capacity * capacity;
+            self.wheel = 0.;
+        }
+        if self.selected != selected || self.first >= count || lost_pager || resized {
             self.selected = selected;
             let handle = self.reveal(selected.unwrap_or(0));
             if count != 0 && (focused.is_some() || lost_pager) {
@@ -134,6 +153,8 @@ impl Gallery {
     pub(super) fn new(window: &mut Window, cx: &mut Context<Settings>) -> Self {
         let search = cx.new(|cx| {
             TextInput::new("Search themes   Ctrl F", 128, cx)
+                .with_style(crowbar_ui::TextInputStyle::Bare)
+                .with_line_height(20.)
                 .with_text_size(13.)
                 .with_aria_label("Search themes")
         });
@@ -288,7 +309,8 @@ impl AppearancePage {
         {
             window.focus(&gallery.search.focus_handle(cx), cx);
         }
-        gallery.themes.follow(Row::Theme, &self.state, window, cx);
+        let capacity = if self.inspector.expanded { COLUMNS } else { THEMES };
+        gallery.themes.follow(Row::Theme, capacity, &self.state, window, cx);
         let design = self.state.chosen_design();
         let switched = self.pictures.design.as_ref() != design;
         if switched {
@@ -303,14 +325,16 @@ impl AppearancePage {
                 window.focus(gallery.themes.reveal(selected), cx);
             }
         }
-        gallery.wallpapers.follow(Row::Wallpaper, &self.state, window, cx);
+        gallery
+            .wallpapers
+            .follow(Row::Wallpaper, PICTURES, &self.state, window, cx);
         let first = gallery.wallpapers.first;
         let designs = self
             .state
             .results()
             .iter()
             .skip(gallery.themes.first)
-            .take(THEMES)
+            .take(capacity)
             .copied()
             .collect::<Vec<_>>();
         self.pictures
@@ -385,11 +409,11 @@ impl AppearancePage {
         }
         let count = row.count(&self.state);
         let strip = self.gallery.strip_mut(row);
-        if forward && strip.first + row.size() >= count || !forward && strip.first == 0 {
+        if forward && strip.first + strip.capacity >= count || !forward && strip.first == 0 {
             return;
         }
         let step = match advance {
-            Advance::Page => row.size(),
+            Advance::Page => strip.capacity,
             Advance::Wheel => COLUMNS,
         };
         strip.first = if forward {
@@ -404,7 +428,10 @@ impl AppearancePage {
     }
 
     fn scroll_choices(&mut self, row: Row, event: &gpui::ScrollEvent, window: &mut Window, cx: &mut Context<Settings>) {
-        if event.modifiers.modified() || self.state.in_flight() || row.count(&self.state) <= row.size() {
+        if event.modifiers.modified()
+            || self.state.in_flight()
+            || row.count(&self.state) <= self.gallery.strip(row).capacity
+        {
             return;
         }
         let stride = px(48.);
@@ -413,7 +440,7 @@ impl AppearancePage {
         let distance = if horizontal { delta.x } else { delta.y } / stride;
         let forward = distance < 0.;
         let strip = self.gallery.strip(row);
-        if forward && strip.first + row.size() >= row.count(&self.state) || !forward && strip.first == 0 {
+        if forward && strip.first + strip.capacity >= row.count(&self.state) || !forward && strip.first == 0 {
             return;
         }
         if !horizontal && self.scroll.max_offset().y > px(0.) {
@@ -440,7 +467,7 @@ impl AppearancePage {
         let label = if forward { "Next" } else { "Previous" };
         let focus = if forward { &strip.next } else { &strip.previous };
         let count = row.count(&self.state);
-        let step = row.size();
+        let step = strip.capacity;
         let enabled = !self.state.in_flight()
             && if forward {
                 strip.first + step < count
@@ -462,10 +489,10 @@ impl AppearancePage {
             .border_2()
             .rounded(px(7.))
             .border_color(gpui::transparent_black())
-            .when(focus.is_focused(window), |d| {
-                d.border_dashed().border_color(rgb(p.focus))
-            })
+            .when(focus.is_focused(window), |d| focus_ring(d, p))
             .text_color(rgb(if enabled { p.text } else { p.muted }))
+            .when(!enabled, |d| d.opacity(0.5))
+            .when(enabled, |d| d.bg(gpui::rgba((p.text << 8) | 0x11)))
             .when(enabled, |d| d.cursor_pointer().hover(|s| s.bg(rgb(p.surface))))
             .child(if forward { "›" } else { "‹" })
             .on_click(cx.listener(move |this, _, window, cx| {
@@ -479,7 +506,7 @@ impl AppearancePage {
     fn heading(&self, row: Row, p: Palette, window: &Window, cx: &Context<Settings>) -> Div {
         let count = row.count(&self.state);
         let first = self.gallery.strip(row).first;
-        let end = (first + row.size()).min(count);
+        let end = (first + self.gallery.strip(row).capacity).min(count);
         let tools = Tools { palette: p, window, cx };
         let themes = row == Row::Theme;
         div()
@@ -488,28 +515,29 @@ impl AppearancePage {
             .gap_1()
             .h(px(if themes { 38. } else { 32. }))
             .when(themes, |d| {
-                d.child(div().font_weight(FontWeight::BOLD).text_size(px(18.)).child("Themes"))
-                    .child(div().ml_2().w(px(192.)).min_w_0().child(self.gallery.search.clone()))
-                    .when(!self.gallery.search.read(cx).is_empty(), |d| {
-                        d.child(
-                            tools
-                                .link(
-                                    "clear-theme-search",
-                                    &self.gallery.clear,
-                                    "×",
-                                    !self.state.in_flight(),
-                                    |this, window, cx| {
-                                        this.pages.appearance.dismiss_search(window, cx);
-                                    },
-                                )
-                                .aria_label("Clear search")
-                                .text_size(px(20.)),
+                let clear = (!self.gallery.search.read(cx).is_empty()).then(|| {
+                    tools
+                        .link(
+                            "clear-theme-search",
+                            &self.gallery.clear,
+                            "×",
+                            !self.state.in_flight(),
+                            |this, window, cx| {
+                                this.pages.appearance.dismiss_search(window, cx);
+                            },
                         )
-                    })
+                        .aria_label("Clear search")
+                });
+                d.child(div().font_weight(FontWeight::BOLD).text_size(px(18.)).child("Themes"))
+                    .child(
+                        search_field(&self.gallery.search, clear, p, window, cx)
+                            .ml_2()
+                            .w(px(204.)),
+                    )
             })
             .when(!themes, |d| d.child(self.wallpaper.render(&self.state, p, window, cx)))
             .child(div().flex_1())
-            .when(count > row.size(), |d| {
+            .when(count > self.gallery.strip(row).capacity, |d| {
                 d.child(
                     div()
                         .text_size(px(12.))
@@ -528,7 +556,7 @@ impl AppearancePage {
         let selected = strip.selected == Some(index);
         let focused = focus.is_focused(window);
         let count = row.count(&self.state);
-        div()
+        let tile = div()
             .id((if row == Row::Theme { "theme" } else { "wallpaper" }, index))
             .role(Role::RadioButton)
             .aria_disabled(self.state.in_flight())
@@ -542,14 +570,8 @@ impl AppearancePage {
             .flex_col()
             .gap_1()
             .p_1()
-            .border_2()
-            .rounded(px(10.))
-            .border_color(gpui::transparent_black())
-            .when(selected || focused && window.last_input_was_keyboard(), |d| {
-                d.border_color(rgb(p.focus))
-            })
-            .when(focused && window.last_input_was_keyboard(), gpui::Styled::border_dashed)
-            .when(selected, |d| d.bg(rgb(p.surface)))
+            .rounded(px(10.));
+        choice_frame(tile, p, selected, focused && window.last_input_was_keyboard())
             .cursor_pointer()
             .hover(move |s| choice_hover(s).bg(rgb(p.surface_elevated)))
             .on_click(cx.listener(move |this, _, window, cx| {
@@ -583,55 +605,18 @@ impl AppearancePage {
         let colors = self.state.swatch_palette(theme);
         let name = self.state.design_name(theme);
         let slot = index - self.gallery.themes.first;
-        let image = self.pictures.theme(slot);
-        let sample = div()
-            .relative()
+        let image = self.pictures.theme(slot).map(|tile| tile.image.clone());
+        let width = (super::content_width(window) - 16.) / COLUMNS as f32 - 12.;
+        let height = if !self.inspector.expanded && self.state.results().len() <= COLUMNS {
+            width * 9. / 16.
+        } else {
+            (94. + (f32::from(window.viewport_size().height) - 720.) * 0.27)
+                .clamp(74., 176.)
+                .min(width * 9. / 16.)
+        };
+        let sample = desktop_scene(image, colors, width.min(height * 16. / 9.))
             .w_full()
-            .h(px((super::content_width(window) / 6. - 24.)
-                .min(94. + (f32::from(window.viewport_size().height) - 720.) * 0.27)
-                .clamp(74., 152.)))
-            .rounded(px(6.))
-            .overflow_hidden()
-            .bg(rgb(colors.canvas))
-            .when_some(image, |d, tile| {
-                d.child(
-                    img(tile.image.clone())
-                        .rounded(px(6.))
-                        .size_full()
-                        .object_fit(ObjectFit::Cover),
-                )
-            })
-            .when(image.is_none(), |d| {
-                d.flex().items_center().justify_center().child(
-                    div()
-                        .w(px(74.))
-                        .h(px(44.))
-                        .rounded(px(5.))
-                        .border_1()
-                        .border_color(rgb(colors.line))
-                        .bg(rgb(colors.surface))
-                        .flex()
-                        .flex_col()
-                        .gap_1()
-                        .p_2()
-                        .child(div().h(px(3.)).w(px(27.)).rounded_full().bg(rgb(colors.text)))
-                        .child(div().h(px(3.)).w_full().rounded_full().bg(rgb(colors.muted)))
-                        .child(div().h(px(8.)).w(px(15.)).rounded(px(2.)).bg(rgb(colors.accent))),
-                )
-            });
-        let palette =
-            div()
-                .flex()
-                .flex_shrink_0()
-                .gap(px(3.))
-                .children([colors.canvas, colors.muted, colors.accent].map(|color| {
-                    div()
-                        .size(px(10.))
-                        .rounded_full()
-                        .bg(rgb(color))
-                        .border_1()
-                        .border_color(rgb(p.line))
-                }));
+            .h(px(height));
         self.radio(Row::Theme, index, p, window, cx)
             .aria_label(format!("Theme: {name}"))
             .aria_description(format!(
@@ -648,7 +633,6 @@ impl AppearancePage {
                     .items_center()
                     .min_w_0()
                     .h(px(21.))
-                    .when(selected, |d| d.child(div().text_color(rgb(p.focus)).child("✓")))
                     .child(
                         div()
                             .flex_1()
@@ -658,7 +642,9 @@ impl AppearancePage {
                             .font_weight(FontWeight::SEMIBOLD)
                             .child(name),
                     )
-                    .child(palette),
+                    .when(selected, |d| {
+                        d.child(div().text_size(px(15.)).text_color(rgb(signal(p))).child("✓"))
+                    }),
             )
     }
 
@@ -716,7 +702,7 @@ impl AppearancePage {
                             .child(label),
                     )
                     .when(selected, |d| {
-                        d.child(div().text_size(px(13.)).text_color(rgb(p.focus)).child("✓"))
+                        d.child(div().text_size(px(15.)).text_color(rgb(signal(p))).child("✓"))
                     }),
             )
     }
@@ -724,7 +710,7 @@ impl AppearancePage {
     fn choices(&self, row: Row, p: Palette, window: &Window, cx: &Context<Settings>) -> Div {
         let first = self.gallery.strip(row).first;
         let count = row.count(&self.state);
-        let end = (first + row.size()).min(count);
+        let end = (first + self.gallery.strip(row).capacity).min(count);
         let group = div().flex().flex_col().gap_1().child(self.heading(row, p, window, cx));
         if count == 0 && row == Row::Theme && self.state.read == super::ReadState::Ready {
             let empty = "No themes match your search";

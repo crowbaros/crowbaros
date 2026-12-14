@@ -25,7 +25,11 @@ use crowbar_theme::{
     personalization::{Accent, Accents, Resolved},
     store::Personalization,
 };
-use crowbar_ui::{ButtonVariant, action_button, toggle_pill};
+use crowbar_ui::{
+    ButtonVariant, action_button,
+    compact::{focus_ring, quiet_action},
+    toggle_pill,
+};
 use gpui::{Context, Div, FocusHandle, FontWeight, Role, Stateful, Window, div, prelude::*, px, rgb};
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -132,7 +136,7 @@ impl Tools<'_, '_> {
         activate: impl Fn(&mut Settings, &mut Window, &mut Context<Settings>) + 'static,
     ) -> Stateful<Div> {
         let view = self.cx.weak_entity();
-        action_button(
+        let button = action_button(
             id,
             focus,
             title,
@@ -143,11 +147,8 @@ impl Tools<'_, '_> {
             move |window, cx| {
                 let _ = view.update(cx, |this, cx| activate(this, window, cx));
             },
-        )
-        .h(px(32.))
-        .px(px(7.))
-        .text_size(px(13.))
-        .whitespace_nowrap()
+        );
+        quiet_action(button, self.palette).when(focus.is_focused(self.window), |b| focus_ring(b, self.palette))
     }
 }
 
@@ -524,9 +525,15 @@ impl AppearanceState {
                 if let Some(warning) = &self.error {
                     log::warn!("STUDIO event=theme-sync-failed {warning}");
                 }
-                self.status = saved
-                    .restart_notice
-                    .map_or_else(|| "Saved.".into(), |notice| format!("Saved. {notice}."));
+                self.status = saved.restart_notice.map_or_else(
+                    || "Saved.".into(),
+                    |_| {
+                        format!(
+                            "{} saved. Reopen affected apps to see the new colors.",
+                            self.saved_name()
+                        )
+                    },
+                );
                 if refresh {
                     self.refresh_warning = self.error.clone().map(|warning| (warning, self.status.clone()));
                     SaveOutcome::Refresh
@@ -988,7 +995,7 @@ impl AppearancePage {
             .border_color(gpui::transparent_black())
             .when(
                 spec.handle.is_focused(window) && window.last_input_was_keyboard(),
-                |d| d.border_color(rgb(p.focus)).border_dashed(),
+                |d| focus_ring(d, p),
             )
             .cursor_pointer()
             .hover(|s| s.bg(rgb(p.surface)))
@@ -1179,7 +1186,7 @@ impl SettingsPage for AppearancePage {
             && self.state.dirty()
             && (self.state.targets_theme() || self.state.selection.personalization.is_some())
         {
-            "Preview · Some apps may need reopening after saving.".into()
+            "Preview in Settings. Save to apply it to your desktop.".into()
         } else {
             self.state.footer_status()
         }
@@ -1355,7 +1362,7 @@ mod tests {
         assert!(!state.undo(), "undo on clean appearance must be a no-op");
         assert_eq!(
             state.footer_status(),
-            "Saved. Reopen running apps for the new colors (Foot, GTK 3, GTK 4)."
+            "Warm Paper saved. Reopen affected apps to see the new colors."
         );
 
         assert!(state.select_theme(Theme::Light));

@@ -443,8 +443,9 @@ impl Render for Settings {
                             )
                             .h(px(34.))
                             .px_3()
-                            .when(!self.undo_focus.is_focused(window), |b| {
-                                b.border_color(gpui::transparent_black())
+                            .map(|b| crowbar_ui::compact::quiet_action(b, p))
+                            .when(self.undo_focus.is_focused(window), |b| {
+                                crowbar_ui::compact::focus_ring(b, p)
                             }),
                         )
                         .child(
@@ -463,7 +464,10 @@ impl Render for Settings {
                             )
                             .h(px(34.))
                             .px_3()
-                            .rounded(px(8.)),
+                            .rounded(px(8.))
+                            .when(self.save_focus.is_focused(window), |b| {
+                                crowbar_ui::compact::focus_ring(b, p)
+                            }),
                         )
                     },
                 )
@@ -593,7 +597,14 @@ impl Render for Settings {
                             )
                         })
                         .when(show_footer, |d| {
-                            d.child(footer.px(px(inset)).py_2().border_t_0().bg(rgb(p.surface)))
+                            d.child(
+                                footer
+                                    .px(px(inset))
+                                    .py_2()
+                                    .border_t_0()
+                                    .min_h(px(52.))
+                                    .bg(rgb(p.surface)),
+                            )
                         }),
                 ),
             )

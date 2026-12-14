@@ -124,6 +124,7 @@ fn variant(state: &AppearanceState) -> String {
 
 fn details(state: &AppearanceState, accents: Div, tools: Div, p: Palette) -> Div {
     let (name, source) = picture_description(state);
+    let wallpaper = format!("{name} · {source}");
     let prefs = state.displayed();
     let switch = |value, changed| {
         let value = if value { "On" } else { "Off" };
@@ -132,9 +133,14 @@ fn details(state: &AppearanceState, accents: Div, tools: Div, p: Palette) -> Div
         } else {
             "Global setting"
         };
-        format!("{value} · {source}")
+        let title = if changed {
+            format!("{value} · Unsaved")
+        } else {
+            format!("{value} · All themes")
+        };
+        (title, format!("{value} · {source}"))
     };
-    let item = |id, label: &'static str, value: String| {
+    let item = |id, label: &'static str, (text, value): (String, String)| {
         div()
             .flex()
             .gap_2()
@@ -148,7 +154,7 @@ fn details(state: &AppearanceState, accents: Div, tools: Div, p: Palette) -> Div
                     .child(label),
             )
             .child(
-                status(id, value.clone(), p.text)
+                status(id, text, p.text)
                     .aria_label(format!("{label}: {value}"))
                     .flex_1(),
             )
@@ -159,8 +165,19 @@ fn details(state: &AppearanceState, accents: Div, tools: Div, p: Palette) -> Div
         .flex()
         .flex_col()
         .gap_1()
-        .child(item("variant-source", "Variant", variant(state)))
-        .child(item("wallpaper-source", "Wallpaper", format!("{name} · {source}")))
+        .child(item(
+            "variant-source",
+            "Variant",
+            (
+                format!(
+                    "{} · {}",
+                    variant_label(state),
+                    state.chosen_design().map_or("Saved design", catalog::origin)
+                ),
+                variant(state),
+            ),
+        ))
+        .child(item("wallpaper-source", "Wallpaper", (wallpaper.clone(), wallpaper)))
         .child(item(
             "studio-source",
             "Studio Mode",
@@ -176,12 +193,12 @@ fn details(state: &AppearanceState, accents: Div, tools: Div, p: Palette) -> Div
             div()
                 .text_size(px(12.))
                 .text_color(rgb(p.muted))
-                .child("Reset keeps locks and global settings. Save to apply."),
+                .child("Reset keeps locks and settings for all themes."),
         );
     div()
         .flex()
         .gap_4()
-        .p_3()
+        .p_4()
         .bg(rgb(p.surface))
         .rounded(px(10.))
         .child(accents.min_w(px(272.)).flex_1())
@@ -271,6 +288,8 @@ impl AppearancePage {
                         |this, window, cx| this.pages.appearance.inspect(window, cx),
                     )
                     .aria_expanded(inspector.expanded)
+                    .gap_1()
+                    .child(if inspector.expanded { "⌃" } else { "⌄" })
                     .on_key_down(cx.listener(|this, event: &gpui::KeyDownEvent, window, cx| {
                         if !event.keystroke.modifiers.modified() && event.keystroke.key == "down" {
                             cx.stop_propagation();
@@ -412,7 +431,10 @@ impl AppearancePage {
                     .items_center()
                     .gap_2()
                     .when(changed, |d| {
-                        d.child(status("appearance-unsaved", "Preview", p.focus).aria_label("Unsaved changes"))
+                        d.child(
+                            status("appearance-unsaved", "Preview", crowbar_ui::compact::signal(p))
+                                .aria_label("Unsaved changes"),
+                        )
                     })
                     .child(status("active-design", detail, p.muted).aria_label(saved)),
             )
