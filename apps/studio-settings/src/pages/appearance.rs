@@ -53,6 +53,36 @@ pub(crate) fn content_width(window: &Window) -> f32 {
     (f32::from(viewport.width) - crowbar_ui::SIDEBAR_WIDTH - 48.).min(limit)
 }
 
+struct HeaderLayout {
+    narrow: bool,
+    short: bool,
+    stack: bool,
+    width: f32,
+    wallpaper_width: f32,
+}
+
+impl HeaderLayout {
+    fn new(window: &Window) -> Self {
+        let available = content_width(window);
+        let narrow = narrow_window(window);
+        let short = narrow && short_window(window) && available >= 568.;
+        let stack = narrow && !short;
+        let width = if short {
+            212.
+        } else {
+            (available * 0.44).clamp(160., 464.)
+        };
+        let wallpaper_width = if stack { available } else { available - width - 16. };
+        Self {
+            narrow,
+            short,
+            stack,
+            width,
+            wallpaper_width,
+        }
+    }
+}
+
 /// Pure, GPUI-independent state machine for Appearance preferences and live theme previewing.
 pub(crate) struct AppearanceState {
     pub(crate) paths: AppearancePaths,

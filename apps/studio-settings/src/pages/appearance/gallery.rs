@@ -546,12 +546,12 @@ impl AppearancePage {
             .aria_label(format!("{label} {}", row.label().to_lowercase()))
             .aria_disabled(!enabled)
             .track_focus(focus)
-            .size(px(32.))
+            .size(px(28.))
             .flex_shrink_0()
             .flex()
             .items_center()
             .justify_center()
-            .text_size(px(23.))
+            .text_size(px(21.))
             .border_2()
             .rounded(px(7.))
             .border_color(gpui::transparent_black())
@@ -652,7 +652,12 @@ impl AppearancePage {
             })
             .when(themes, |d| d.child(div().flex_1()))
             .when(!themes, |d| {
-                d.child(self.wallpaper.render(&self.state, p, window, cx).flex_1().min_w_0())
+                d.child(
+                    self.wallpaper
+                        .render(&self.state, count > self.gallery.strip(row).capacity, p, window, cx)
+                        .flex_1()
+                        .min_w_0(),
+                )
             })
             .when(themes, |d| {
                 let label = match count {

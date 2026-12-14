@@ -410,15 +410,13 @@ impl AppearancePage {
         } else {
             format!("{context} · Active")
         };
-        let available = super::content_width(window);
-        let narrow = super::narrow_window(window);
-        let short = narrow && super::short_window(window) && available >= 568.;
-        let stack = narrow && !short;
-        let width = if short {
-            212.
-        } else {
-            (available * 0.44).clamp(160., 464.)
-        };
+        let super::HeaderLayout {
+            narrow,
+            short,
+            stack,
+            width,
+            ..
+        } = super::HeaderLayout::new(window);
         let summary = div()
             .min_w_0()
             .flex_1()

@@ -46,15 +46,25 @@ impl Controls {
         window.focus(&self.pin, cx);
     }
 
-    pub(super) fn render(&self, state: &AppearanceState, p: Palette, window: &Window, cx: &Context<Settings>) -> Div {
+    pub(super) fn render(
+        &self,
+        state: &AppearanceState,
+        paged: bool,
+        p: Palette,
+        window: &Window,
+        cx: &Context<Settings>,
+    ) -> Div {
         let source = crowbar_ui::wallpaper_label(state.wallpaper_status());
         let tools = Tools { palette: p, window, cx };
         let enabled = state.can_change_picture();
-        let compact = super::narrow_window(window) && super::short_window(window);
+        let available = super::HeaderLayout::new(window).wallpaper_width;
+        let compact = paged || available < 368.;
+        let required = if state.photo_lock() { 326. } else { 284. };
+        let show_reason = state.has_unsaved_edits() && available >= required + if paged { 120. } else { 0. };
         let heading = div()
             .flex()
             .items_center()
-            .gap(px(if compact { 6. } else { 12. }))
+            .gap(px(if compact { 8. } else { 12. }))
             .child(
                 div()
                     .id("saved-picture-source")
@@ -84,25 +94,8 @@ impl Controls {
                         enabled,
                         |this, window, cx| this.pages.appearance.change_picture(false, window, cx),
                     )
-                    .w(px(if state.photo_lock() { 106. } else { 116. }))
+                    .w(px(if state.photo_lock() { 94. } else { 108. }))
                     .px_0()
-                    .when(state.has_unsaved_edits(), |button| {
-                        button
-                            .opacity(1.)
-                            .flex_col()
-                            .line_height(px(14.))
-                            .text_size(px(12.))
-                            .text_color(gpui::rgb(p.muted))
-                            .child(
-                                div()
-                                    .id("wallpaper-prerequisite")
-                                    .role(Role::Status)
-                                    .aria_label("Save or undo first")
-                                    .font_weight(FontWeight::NORMAL)
-                                    .text_size(px(11.))
-                                    .child("Save or undo first"),
-                            )
-                    })
                     .aria_label(if state.photo_lock() {
                         "Replace pinned picture…"
                     } else {
@@ -111,6 +104,18 @@ impl Controls {
                     .aria_description(hint)
                     .tooltip(move |_, cx| cx.new(|_| super::Hint(hint.into(), p)).into()),
             )
+            .when(show_reason, |d| {
+                d.child(
+                    div()
+                        .id("wallpaper-prerequisite")
+                        .role(Role::Status)
+                        .aria_label("Save or undo first")
+                        .text_color(gpui::rgb(p.muted))
+                        .text_size(px(12.))
+                        .whitespace_nowrap()
+                        .child("Save or undo first"),
+                )
+            })
             .when(state.photo_lock(), |d| {
                 d.child(
                     tools

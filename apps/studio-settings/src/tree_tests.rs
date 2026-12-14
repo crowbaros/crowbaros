@@ -754,7 +754,10 @@ pub(crate) mod tests {
         let report = assert_window_tree(cx);
         let disabled = report.find(Role::Button, "Choose image…").unwrap();
         assert!(disabled.disabled);
-        assert!(report.find(Role::Status, "Save or undo first").is_some());
+        let reason = report.find(Role::Status, "Save or undo first").unwrap().bounds.unwrap();
+        let button = disabled.bounds.unwrap();
+        assert!(reason.x0 > button.x1 && reason.y0 >= button.y0 && reason.y1 <= button.y1);
+        assert!(reason.width() > 68. * f64::from(cx.update(|window, _| window.scale_factor())));
         assert_eq!(choose.bounds.unwrap().size(), disabled.bounds.unwrap().size());
         let tree = capture_window_tree(cx).unwrap();
         let (_, node) = tree.nodes.iter().find(|(id, _)| *id == disabled.id).unwrap();
