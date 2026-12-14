@@ -94,6 +94,7 @@ fn research_rejects_unknown_targets_and_incompatible_access_before_launch() {
         assert_eq!(call(&mut peer, request)["code"], "invalid-request", "{field}");
     }
     for context in [
+        Value::Null,
         json!(" "),
         json!("bad\u{0}"),
         json!("a".repeat(65536)),
@@ -155,6 +156,32 @@ fn research_through_the_bridge_needs_a_main_session_and_one_assignment() {
     assert_eq!(recorded.matches("Find the label").count(), 1);
     assert_eq!(recorded.matches("Use sample violet.").count(), 1);
     assert!(!recorded.contains("Private parent"));
+}
+
+#[test]
+fn malformed_research_cannot_become_a_bridge_assignment() {
+    let dir = TempDir::new();
+    let (_lever, mut peer, parent) = review_parent(&dir.0);
+    let malformed = [Value::Null, json!(["sample"]), json!({"context":null})];
+    let calls = malformed
+        .iter()
+        .enumerate()
+        .map(|(index, value)| {
+            let mut call = bridge_assignment(&format!("bad-{index}"), "Find the label");
+            call["arguments"]["research"] = value.clone();
+            call
+        })
+        .collect::<Vec<_>>();
+    let turn = send_calls(&dir.0, &mut peer, &parent, Value::Array(calls));
+    let results = tool_results(&mut peer, &parent, turn);
+    let replies = results["replies"].as_array().unwrap();
+    assert_eq!(replies.len(), malformed.len());
+    assert!(replies.iter().all(|reply| reply["error"].is_string()), "{replies:?}");
+    assert_eq!(
+        call(&mut peer, json!({"op":"tasks","thread":parent}))["tasks"],
+        json!([])
+    );
+    assert!(!dir.0.join("review-opened").exists());
 }
 
 #[test]

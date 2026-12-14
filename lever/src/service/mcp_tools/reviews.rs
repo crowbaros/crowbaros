@@ -160,8 +160,10 @@ impl Service {
                 ReviewTool::Targets(instance)
             }
             mcp::TOOL_DELEGATE => {
-                if args.get("research").is_some_and(serde_json::Value::is_null) {
-                    return Err(bad_request("Use a research object or omit it for independent reviews."));
+                if !args.is_object() || !args.get("research").is_none_or(super::super::decode::research_fields) {
+                    return Err(bad_request(
+                        "Use a research object with optional context text or omit it for independent reviews.",
+                    ));
                 }
                 let Submission {
                     key,

@@ -311,6 +311,10 @@ fn listed_thread(value: &Value) -> Decoded<String> {
 
 const INSTANCE_OR_NULL: &str = "Expected instance to be a non-empty string or null.";
 
+pub(super) fn research_fields(value: &Value) -> bool {
+    value.is_object() && value.get("context").is_none_or(Value::is_string)
+}
+
 pub(super) fn validate_review(review: &crate::store::ReviewGroup) -> Result<(), RequestOutcome> {
     let valid = |s: &str, max: usize| !s.trim().is_empty() && s.len() <= max && !s.contains(char::is_control);
     if let Some(research) = &review.research {
@@ -527,6 +531,9 @@ fn decode(op: &str, value: &Value) -> Decoded<ClientRequest> {
             }
         }
         "research" => {
+            if !research_fields(value) {
+                return refused("Give the selected text as a string or omit context.");
+            }
             let Ok(ClientRequest::Research(task)) = serde_json::from_value(value.clone()) else {
                 return refused(
                     "Specify the parent thread and turn, key, harness, Model, effort, research brief and optional context text.",
