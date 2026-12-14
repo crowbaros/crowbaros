@@ -452,3 +452,77 @@ fn a_disappearing_device_cancels_its_drag_and_clears_focus(cx: &mut TestAppConte
     });
     assert!(requests.is_empty());
 }
+
+#[gpui::test]
+fn a_slider_arrow_follows_a_pending_hardware_step(cx: &mut TestAppContext) {
+    let requests = with_devices(cx, |win| {
+        win.simulate_keystrokes("tab");
+        win.update(|window, cx| {
+            let panel = window.root::<QuickSettingsPopover>().unwrap().unwrap();
+            let model = panel.read(cx).model.clone();
+            super::handle_media_key(&model, crate::compositor::MediaKey::VolumeUp, cx);
+            window.dispatch_keystroke(gpui::Keystroke::parse("right").unwrap(), cx);
+        });
+        win.run_until_parked();
+        assert_eq!(level(win, "Volume"), 75.);
+    });
+    assert_eq!(requests[0], json!({"op":"step_volume","delta":5}));
+    assert_eq!(requests.len(), 2);
+}
+
+#[gpui::test]
+fn hardware_mute_during_a_drag_preserves_both_intents(cx: &mut TestAppContext) {
+    use gpui::{MouseButton, MouseUpEvent, PlatformInput};
+    let requests = with_devices(cx, |win| {
+        let middle = center(win, Role::Slider, "Volume");
+        win.simulate_mouse_move(middle, None, Default::default());
+        win.simulate_mouse_down(middle, MouseButton::Left, Default::default());
+        assert_eq!(level(win, "Volume"), 50.);
+        win.update(|window, cx| {
+            let panel = window.root::<QuickSettingsPopover>().unwrap().unwrap();
+            let model = panel.read(cx).model.clone();
+            super::handle_media_key(&model, crate::compositor::MediaKey::VolumeMute, cx);
+            window.dispatch_event(
+                PlatformInput::MouseUp(MouseUpEvent {
+                    button: MouseButton::Left,
+                    position: middle,
+                    modifiers: Default::default(),
+                    click_count: 1,
+                }),
+                cx,
+            );
+        });
+        win.run_until_parked();
+        assert_eq!(level(win, "Volume"), 50.);
+        assert!(
+            crowbar_ui::assert_window_tree(win)
+                .find(Role::Button, "Unmute output")
+                .is_some()
+        );
+    });
+    assert_eq!(
+        requests,
+        [json!({"op":"toggle_mute"}), json!({"op":"set_volume","percent":50})]
+    );
+}
+
+#[gpui::test]
+fn device_discovery_keeps_the_focused_shortcut_visible(cx: &mut TestAppContext) {
+    let requests = with_devices(cx, |win| {
+        win.simulate_resize(size(px(400.), px(208.)));
+        let panel = win.update(|window, _| window.root::<QuickSettingsPopover>().unwrap().unwrap());
+        panel.update(win, |panel, cx| {
+            panel.devices = super::DeviceRead::Checking;
+            cx.notify();
+        });
+        win.simulate_keystrokes("tab");
+        focused(win, Role::Button, "Studio Settings");
+        let model = panel.read_with(win, |p, _| p.model.clone());
+        win.cx
+            .update(|cx| super::input::dispatch(&model, super::DeviceRequest::Read, cx));
+        win.run_until_parked();
+        focused(win, Role::Button, "Studio Settings");
+        assert!(center(win, Role::Button, "Studio Settings").y < px(192.));
+    });
+    assert_eq!(requests, [json!({"op":"quick_status"})]);
+}
