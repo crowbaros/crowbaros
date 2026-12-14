@@ -213,8 +213,8 @@ impl Composer {
             return false;
         }
         if (!images.is_empty() || !documents.is_empty())
-            && (state.thread() == Some(key.as_str()) && !state.thread_options_available()
-                || state.threads().iter().any(|t| t.thread == key && t.parent.is_some()))
+            && !key.starts_with(UNSENT_DRAFT_PREFIX)
+            && !state.accepts_attachments(&key)
         {
             return false;
         }

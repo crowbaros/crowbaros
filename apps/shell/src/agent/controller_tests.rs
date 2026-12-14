@@ -8322,6 +8322,78 @@ fn a_review_never_accepts_an_attachment_or_grants_access_while_its_history_opens
 }
 
 #[test]
+fn typing_an_exact_locked_review_command_never_selects_a_different_command() {
+    for command in ["/mode", "/model", "/effort", "/project"] {
+        let mut ctrl = connected_controller();
+        ctrl.handle_intent(AgentIntent::DrawerOpened);
+        act(&mut ctrl, ThreadAction::Open("child".into()));
+        let AgentEvent::Resumed(mut child) = waiting_review("child") else {
+            unreachable!()
+        };
+        child.turns.clear();
+        child.working = false;
+        ctrl.handle_event(AgentEvent::Resumed(child));
+        ctrl.handle_intent(AgentIntent::DraftChanged(command.into()));
+        ctrl.handle_intent(AgentIntent::Enter);
+        assert!(
+            ctrl.state()
+                .error()
+                .is_some_and(|message| message.contains("assignment")),
+            "{command}: {:?}",
+            ctrl.current_draft()
+        );
+        assert_eq!(ctrl.current_draft(), command);
+    }
+}
+
+#[test]
+fn global_quote_keeps_an_image_out_of_an_assigned_review_and_allows_text() {
+    use super::controller::{GlobalQuoteInput, QuoteTarget, StagedImage};
+    let mut ctrl = connected_controller();
+    ctrl.handle_intent(AgentIntent::DrawerOpened);
+    let quote = |image| {
+        AgentIntent::AddGlobalQuote(Box::new(GlobalQuoteInput {
+            target: QuoteTarget::Thread("child".into()),
+            preview: "Excerpt".into(),
+            markdown: "Excerpt".into(),
+            comment: String::new(),
+            is_code: false,
+            code_language: None,
+            source: None,
+            images: if image {
+                vec![StagedImage {
+                    id: 0,
+                    mime_type: "image/png".into(),
+                    width: 5,
+                    height: 5,
+                    label: None,
+                    data_base64: "iVBORw0KGgo=".into(),
+                    source_path: None,
+                }]
+            } else {
+                vec![]
+            },
+        }))
+    };
+    act(&mut ctrl, ThreadAction::Open("child".into()));
+    ctrl.handle_intent(quote(true));
+    assert_eq!(ctrl.total_staged_quotes(), 0);
+    ctrl.handle_event(waiting_review("child"));
+    ctrl.handle_intent(quote(true));
+    assert_eq!(ctrl.total_staged_quotes(), 0);
+    ctrl.handle_intent(quote(false));
+    assert_eq!(ctrl.staged_quotes_for_key("child"), 1);
+    ctrl.handle_event(super::wire::parse_agent_event(&serde_json::json!({
+        "event":"threads","threads":[{"thread":"child","parent":{"thread":"parent","turn":1,"group":"check","task":"child"}}]
+    })).unwrap());
+    act(&mut ctrl, ThreadAction::New);
+    assert!(ctrl.state().thread().is_none());
+    ctrl.handle_intent(quote(true));
+    assert_eq!(ctrl.total_staged_quotes(), 1);
+    assert_eq!(ctrl.staged_quotes_for_key("child"), 1);
+}
+
+#[test]
 fn review_harness_icons_are_loaded_once_when_shown_and_again_after_reconnect() {
     let mut ctrl = connected_controller();
     ctrl.handle_intent(AgentIntent::DrawerOpened);

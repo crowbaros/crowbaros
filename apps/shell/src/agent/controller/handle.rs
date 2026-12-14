@@ -652,6 +652,9 @@ impl AgentController {
                 effects.push(AgentEffect::NotifyDrawer);
             }
             AgentIntent::AddGlobalQuote(input) => {
+                if !input.images.is_empty() && !self.accepts_image_quote(&input.target) {
+                    return effects;
+                }
                 let super::types::GlobalQuoteInput {
                     target,
                     preview,

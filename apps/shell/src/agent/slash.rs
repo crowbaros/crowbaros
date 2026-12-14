@@ -414,7 +414,10 @@ fn skills(prefix: &str, query: &str, state: &AgentState) -> Option<Menu> {
 
 fn commands(query: &str, state: &AgentState) -> Menu {
     let mut items: Vec<(Item, String)> = Vec::new();
-    for own in Own::ALL.into_iter().filter(|own| own.offered(state)) {
+    for own in Own::ALL
+        .into_iter()
+        .filter(|own| own.offered(state) || own.name() == query)
+    {
         let refusal = own.refusal(state);
         let take = match &refusal {
             Some(why) => Take::Refuse(why.clone()),

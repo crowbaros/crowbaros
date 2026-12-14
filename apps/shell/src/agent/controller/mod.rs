@@ -262,6 +262,13 @@ impl AgentController {
         (QuoteTarget::NewThread, "New thread".to_string())
     }
 
+    pub(crate) fn accepts_image_quote(&self, target: &QuoteTarget) -> bool {
+        match target {
+            QuoteTarget::Thread(thread) => self.state.accepts_attachments(thread),
+            QuoteTarget::Draft(_) | QuoteTarget::NewThread => true,
+        }
+    }
+
     /// Ordered destination choices for the global Quote popover header selector.
     pub(crate) fn quote_target_options(&self) -> Vec<(QuoteTarget, String)> {
         let mut out = Vec::new();
