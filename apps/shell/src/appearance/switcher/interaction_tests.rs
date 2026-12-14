@@ -919,6 +919,25 @@ fn keep_and_follow_preserve_the_app_warning_when_the_saved_revision_arrives(cx: 
 }
 
 #[gpui::test]
+fn an_empty_theme_search_offers_recovery_in_place_of_cursor_directions(cx: &mut TestAppContext) {
+    let mut ui = Switcher::open(false, cx);
+    ui.keys("ctrl-f");
+    ui.window.simulate_input("zzzz");
+    ui.window.run_until_parked();
+    let tree = crowbar_ui::assert_window_tree(&mut ui.window);
+    assert!(tree.find(gpui::Role::Status, "No matching themes").is_some());
+    assert!(tree.find(gpui::Role::Status, "Ctrl L  Show all themes").is_some());
+    ui.keys("ctrl-l");
+    assert!(
+        !crowbar_ui::assert_window_tree(&mut ui.window)
+            .controls
+            .iter()
+            .any(|c| c.name == "No matching themes")
+    );
+    assert!(ui.trials().is_empty());
+}
+
+#[gpui::test]
 fn editing_matching_and_empty_search_results_keeps_the_caret_in_search(cx: &mut TestAppContext) {
     let mut ui = Switcher::open(false, cx);
     ui.keys("ctrl-f");

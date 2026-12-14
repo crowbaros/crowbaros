@@ -600,8 +600,6 @@ fn show(model: Entity<Model>, wallpapers: bool, cx: &mut App) {
             let input = cx.new(|cx| {
                 TextInput::new("Search themes", 128, cx)
                     .with_aria_label("Search themes")
-                    .with_inner_height(19.)
-                    .with_inner_padding(4.)
                     .with_text_size(13.)
                     .with_submit_cancel_keys(false)
             });

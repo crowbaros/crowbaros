@@ -428,6 +428,9 @@ impl ThemeSwitcher {
         if self.pending.is_some() || self.live.is_some() && self.displayed(cx).is_none() {
             return "Loading preview…".into();
         }
+        if self.browser.index().is_none() && !self.browser.themes.is_empty() {
+            return "Ctrl L  Show all themes".into();
+        }
         if let Some(index) = self.browser.index()
             && self.desktop_index(cx) != Some(index)
         {
@@ -559,7 +562,7 @@ impl ThemeSwitcher {
             .flex_col()
             .min_w_0()
             .gap(px(2.))
-            .when(layout.width >= 560., |d| d.flex_1())
+            .when(layout.width >= 560., gpui::Styled::flex_1)
             .child(heading)
             .child(
                 div()
@@ -629,7 +632,11 @@ impl Render for ThemeSwitcher {
             );
         }
         panel = panel.child(self.footer(&layout, w, cx));
-        let menu = self.menu_open.then(|| self.menu(layout.width, w, cx));
+        let menu = self.menu_open.then(|| {
+            let (menu, focused) = super::menu::render(&self.browser, &mut self.controls, layout.width, p.ui, w, cx);
+            self.focus_visible |= focused;
+            menu
+        });
         if !self.focus_visible {
             if self.menu_open {
                 w.focus(&self.controls.handle(Control::Filter(self.browser.filter), cx), cx);

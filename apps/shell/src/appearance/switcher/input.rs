@@ -201,6 +201,53 @@ impl ThemeSwitcher {
         }
     }
 
+    fn open_menu(&mut self, first: Control, w: &mut Window, cx: &mut Context<Self>) {
+        self.menu_open = true;
+        w.focus(&self.controls.handle(first, cx), cx);
+        cx.notify();
+    }
+
+    pub(super) fn close_menu(&mut self, w: &mut Window, cx: &mut Context<Self>) {
+        if self.menu_open {
+            self.menu_open = false;
+            w.focus(&self.controls.handle(Control::More, cx), cx);
+            cx.notify();
+        }
+    }
+
+    pub(super) fn escape(&mut self, w: &mut Window, cx: &mut Context<Self>) {
+        if self.menu_open {
+            self.close_menu(w, cx);
+        } else {
+            self.close(w, cx);
+        }
+    }
+
+    fn menu_key(&mut self, key: &str, shift: bool, w: &mut Window, cx: &mut Context<Self>) {
+        let items = super::menu::items(&self.browser);
+        let index = items
+            .iter()
+            .position(|item| self.controls.get(&item.control).is_some_and(|h| h.is_focused(w)))
+            .unwrap_or(0);
+        let last = items.len() - 1;
+        let next = match key {
+            "escape" | "tab" => {
+                self.close_menu(w, cx);
+                if shift && key == "tab" {
+                    w.focus(&self.input.focus_handle(cx), cx);
+                }
+                return;
+            }
+            "down" => (index + 1) % items.len(),
+            "up" => index.checked_sub(1).unwrap_or(last),
+            "home" => 0,
+            "end" => last,
+            _ => return,
+        };
+        w.focus(&self.controls.handle(items[next].control.clone(), cx), cx);
+        cx.notify();
+    }
+
     pub(super) fn key(&mut self, event: &KeyDownEvent, w: &mut Window, cx: &mut Context<Self>) {
         let k = &event.keystroke;
         let mods = k.modifiers;
