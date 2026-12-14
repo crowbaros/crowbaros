@@ -710,6 +710,7 @@ fn lever_speaks_every_message_documented_in_readme() {
                 "models",
                 "read-text",
                 "read-turns",
+                "research",
                 "resume",
                 "review",
                 "review-targets",
@@ -751,6 +752,7 @@ fn lever_speaks_every_message_documented_in_readme() {
                 "ok",
                 "project-made",
                 "queued",
+                "research-accepted",
                 "resumed",
                 "review-accepted",
                 "review-targets",
@@ -1252,15 +1254,17 @@ fn lever_speaks_every_message_documented_in_readme() {
     assert_eq!(removed["reply"], "deleted");
     record(read_frame(&mut parent).unwrap(), &mut seen_replies, &mut seen_events);
 
-    let fixture = TempDir::new();
-    let (_reviews, mut reviewer, owner) = crate::codex::review_parent(&fixture.0);
-    let mut request = blocks.iter().find(|block| block["op"] == "review").unwrap().clone();
-    request["thread"] = json!(owner);
-    request["instance"] = json!("fixture");
-    request["model"] = json!("fixture");
-    let receipt = ask_lever(&mut reviewer, request);
-    assert_eq!(receipt["reply"], "review-accepted", "{receipt}");
-    record(receipt, &mut seen_replies, &mut seen_events);
+    for (op, reply) in [("review", "review-accepted"), ("research", "research-accepted")] {
+        let fixture = TempDir::new();
+        let (_lever, mut peer, owner) = crate::codex::review_parent(&fixture.0);
+        let mut request = blocks.iter().find(|block| block["op"] == op).unwrap().clone();
+        request["thread"] = json!(owner);
+        request["instance"] = json!("fixture");
+        request["model"] = json!("fixture");
+        let receipt = ask_lever(&mut peer, request);
+        assert_eq!(receipt["reply"], reply, "{receipt}");
+        record(receipt, &mut seen_replies, &mut seen_events);
+    }
     let group_fixture = TempDir::new();
     let (_groups, mut caller, parent_id) = crate::codex::review_parent(&group_fixture.0);
     let mut group = blocks.iter().find(|b| b["assignments"].is_array()).unwrap().clone();
