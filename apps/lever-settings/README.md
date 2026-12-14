@@ -149,7 +149,9 @@ directly to Lever over the person socket (`$XDG_RUNTIME_DIR/crowbar-lever/person
 ## Saving and keyboard navigation
 
 The [desktop walkthrough](../../docs/development/lever-settings-2026-12-14.md)
-covers setup, masked input, folder limits and keyboard recovery.
+covers setup, masked input, folder limits and keyboard recovery. The
+[compact gallery check](../../docs/development/lever-settings-entries-2026-12-14.md)
+shows unfinished edits and a harness that chooses its own Model.
 
 On an existing instance, typing a name, an accent code or a runtime setting
 creates a draft. **Save** and **Discard** stay available across Setup,
