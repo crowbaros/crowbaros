@@ -62,20 +62,19 @@ pub(super) fn render_instance_detail(
                 .gap(px(2.))
                 .child(
                     div()
-                        .w_full()
-                        .line_clamp(2)
-                        .overflow_hidden()
-                        .text_size(px(16.))
-                        .font_weight(FontWeight::BOLD)
-                        .text_color(rgb(palette.text))
-                        .child(inst.config.name.clone()),
-                )
-                .child(
-                    div()
                         .flex()
-                        .items_center()
+                        .items_baseline()
                         .gap(px(8.))
-                        .child(status_line(inst, state.instance_label(&id), palette))
+                        .child(
+                            div()
+                                .min_w_0()
+                                .line_clamp(2)
+                                .overflow_hidden()
+                                .text_size(px(16.))
+                                .font_weight(FontWeight::BOLD)
+                                .text_color(rgb(palette.text))
+                                .child(inst.config.name.clone()),
+                        )
                         .when_some(inst.version.as_ref(), |d, v| {
                             d.child(
                                 div()
@@ -88,7 +87,8 @@ pub(super) fn render_instance_detail(
                                     .child(format!("v{v}")),
                             )
                         }),
-                ),
+                )
+                .child(status_line(inst, state.instance_label(&id), palette)),
         )
         .when(offer_install, |d| {
             let install_id = format!("harness-install-{id}");

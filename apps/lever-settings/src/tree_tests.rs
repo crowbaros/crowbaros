@@ -366,6 +366,24 @@ fn removing_a_limit_focuses_cancel_and_escape_returns_to_remove(cx: &mut TestApp
 }
 
 #[gpui::test]
+fn a_long_account_name_gets_a_second_line_at_the_minimum_width(cx: &mut TestAppContext) {
+    let mut top = |scene| {
+        let (_, window) = open(scene, cx);
+        let scale = f64::from(window.update(|w, _| w.scale_factor()));
+        let tab = assert_window_tree(window)
+            .find(Role::Tab, "Models")
+            .unwrap()
+            .bounds
+            .unwrap();
+        window.update(|w, _| w.remove_window());
+        tab.y0 / scale
+    };
+    let normal = top("harnesses");
+    let long = top("many-models");
+    assert!((16. ..=30.).contains(&(long - normal)), "{normal} {long}");
+}
+
+#[gpui::test]
 fn tab_scrolls_both_ways_in_the_model_list(cx: &mut TestAppContext) {
     cx.update(crate::bind_settings_keys);
     let (_, window) = open("many-models", cx);
