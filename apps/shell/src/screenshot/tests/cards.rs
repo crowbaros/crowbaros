@@ -55,7 +55,7 @@ fn dismissing_editor_shortcuts_does_not_arm_a_held_export_key(cx: &mut TestAppCo
         win.run_until_parked();
         assert!(cx.read_from_clipboard().is_none(), "{shortcut}");
         view.read_with(cx, |v, _| {
-            assert!(!v.busy && v.error.is_none() && v.sheet.is_none(), "{shortcut}")
+            assert!(!v.busy && v.error.is_none() && v.sheet.is_none(), "{shortcut}");
         });
     }
 }
