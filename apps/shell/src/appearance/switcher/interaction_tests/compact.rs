@@ -180,7 +180,7 @@ fn compact_options_can_hand_the_displayed_preview_to_appearance(cx: &mut TestApp
     ui.keys("end up");
     focus(&mut ui, "Customize");
     visible(&mut ui, Role::Button, "Customize", 68., 23.);
-    ui.click_button("Customize");
+    ui.click_button("Customize · Nullkeel Light");
     assert_eq!(ui.calls("customize_theme")[0]["trial_id"], format!("{:032x}", 1));
     assert_eq!(ui.trials().len(), 1);
     ui.assert_disconnected();
@@ -433,12 +433,32 @@ fn favorites_are_only_available_for_the_identified_theme(cx: &mut TestAppContext
     ui.click_button("Theme options");
     assert!(
         assert_window_tree(&mut ui.window)
-            .find(Role::Button, "Remove from favorites")
-            .is_none()
+            .controls
+            .iter()
+            .all(|c| !c.name.contains("Remove from favorites"))
     );
     ui.keys("escape up");
     ui.click_button("Theme options");
     visible(&mut ui, Role::Button, "Remove from favorites", 150., 23.);
     ui.keys("escape escape");
     assert!(ui.calls("favorite_theme").is_empty());
+}
+
+#[gpui::test]
+fn favorite_and_customize_name_their_independent_choices(cx: &mut TestAppContext) {
+    let mut ui = Switcher::open(false, cx);
+    resize(&mut ui, 213., 133.);
+    ui.keys("ctrl-2");
+    ui.click_button("Theme options");
+    visible(&mut ui, Role::Button, "Remove from favorites · Nord", 150., 23.);
+    visible(&mut ui, Role::Button, "Customize · Nullkeel Dark", 68., 23.);
+    ui.keys("escape ctrl-1 right");
+    ui.observe(1);
+    ui.keys("ctrl-2");
+    ui.click_button("Theme options");
+    visible(&mut ui, Role::Button, "Remove from favorites · Nord", 150., 23.);
+    visible(&mut ui, Role::Button, "Customize · Nullkeel Light", 68., 23.);
+    ui.keys("escape escape");
+    assert!(ui.calls("favorite_theme").is_empty());
+    assert!(ui.calls("customize_theme").is_empty());
 }
