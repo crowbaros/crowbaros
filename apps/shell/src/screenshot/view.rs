@@ -280,6 +280,7 @@ fn outlines(editor: &Editor, viewport: Viewport, p: Palette) -> Vec<Div> {
         );
         items.push(
             rect(at.x + width / 2. - 60., at.y + height / 2. - 13., 120., 26.)
+                .debug_selector(|| "Strip size".to_owned())
                 .rounded(px(5.))
                 .bg(rgb(p.canvas))
                 .flex()
@@ -300,6 +301,7 @@ fn outlines(editor: &Editor, viewport: Viewport, p: Palette) -> Vec<Div> {
         if editor.crop_box().is_some() {
             items.push(
                 rect(a.x, if a.y < 136. { a.y + 8. } else { a.y - 30. }, 134., 26.)
+                    .debug_selector(|| "Crop size".to_owned())
                     .rounded(px(5.))
                     .bg(rgb(p.canvas))
                     .flex()

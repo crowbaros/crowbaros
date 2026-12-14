@@ -237,3 +237,185 @@ fn compact_label_styling_returns_to_typing_without_covering_the_actions(cx: &mut
     });
     assert!(cx.read_from_clipboard().is_none());
 }
+
+#[gpui::test]
+fn crop_and_strip_measurements_stay_clear_of_the_picture_on_a_short_desktop(cx: &mut TestAppContext) {
+    use gpui::MouseButton;
+    let mut win = open(cx);
+    fit(&mut win, 213., 133.);
+    let left = MouseButton::Left;
+    for (key, label) in [("k", "Crop size"), ("x", "Strip size"), ("ctrl-x", "Strip size")] {
+        win.simulate_keystrokes(key);
+        let from = point(px(117.), px(39.));
+        let to = point(px(148.), px(60.));
+        win.simulate_mouse_down(from, left, Default::default());
+        win.simulate_mouse_move(to, left, Default::default());
+        win.run_until_parked();
+        let tag = bounds(&mut win, label);
+        assert!(tag.top() >= px(84.), "{tag:?} vs the fitted picture");
+        assert!(win.debug_bounds("Finish").is_none());
+        win.simulate_keystrokes("escape");
+        win.simulate_mouse_up(to, left, Default::default());
+        win.run_until_parked();
+        bounds(&mut win, "Finish");
+        assert!(win.debug_bounds(label).is_none());
+    }
+    assert!(cx.read_from_clipboard().is_none());
+}
+
+fn repeat(win: &mut VisualTestContext, label: &'static str) {
+    use gpui::{MouseButton, MouseDownEvent, MouseUpEvent};
+    let position = bounds(win, label).center();
+    click(win, label);
+    win.simulate_event(MouseDownEvent {
+        position,
+        button: MouseButton::Left,
+        modifiers: Default::default(),
+        click_count: 2,
+        first_mouse: false,
+    });
+    win.simulate_event(MouseUpEvent {
+        position,
+        button: MouseButton::Left,
+        modifiers: Default::default(),
+        click_count: 2,
+    });
+    win.run_until_parked();
+}
+
+#[gpui::test]
+fn two_quick_steps_change_size_twice_and_two_undos_reverse_two_marks(cx: &mut TestAppContext) {
+    let mut win = open(cx);
+    fit(&mut win, 213., 133.);
+    let view = editing(&mut win);
+    win.simulate_keystrokes("p");
+    win.run_until_parked();
+    repeat(&mut win, "Increase size");
+    view.read_with(cx, |v, _| {
+        let Screen::Edit(e) = &v.screen else {
+            panic!("not editing")
+        };
+        assert_eq!(e.width, 9.);
+    });
+    repeat(&mut win, "Decrease size");
+    win.simulate_keystrokes("escape c");
+    for x in [80., 130.] {
+        win.simulate_click(point(px(x), px(51.)), Default::default());
+        win.run_until_parked();
+    }
+    let count = |cx: &TestAppContext| {
+        view.read_with(cx, |v, _| {
+            let Screen::Edit(e) = &v.screen else {
+                panic!("not editing")
+            };
+            assert_eq!(e.width, 6.);
+            e.picture().layers.len()
+        })
+    };
+    assert_eq!(count(cx), 2);
+    repeat(&mut win, "Undo");
+    assert_eq!(count(cx), 0);
+    repeat(&mut win, "Redo");
+    assert_eq!(count(cx), 2);
+}
+
+#[gpui::test]
+fn icon_only_tools_name_the_focused_choice_before_activation(cx: &mut TestAppContext) {
+    let mut win = open(cx);
+    fit(&mut win, 213., 133.);
+    win.simulate_keystrokes("m right right down");
+    win.run_until_parked();
+    assert!(win.debug_bounds("Redact · D").is_some());
+    let arrow = bounds(&mut win, "Arrow");
+    win.simulate_mouse_move(arrow.center(), None, Default::default());
+    win.run_until_parked();
+    assert!(win.debug_bounds("Arrow · A").is_some());
+    win.simulate_keystrokes("left");
+    win.run_until_parked();
+    assert!(win.debug_bounds("Spotlight · S").is_some());
+    win.simulate_keystrokes("escape");
+    let view = editing(&mut win);
+    view.read_with(cx, |v, _| {
+        let Screen::Edit(e) = &v.screen else {
+            panic!("not editing")
+        };
+        assert_eq!(e.tool, Tool::Select);
+    });
+}
+
+#[gpui::test]
+fn the_live_desktop_cannot_show_through_the_editor(cx: &mut TestAppContext) {
+    let mut win = open(cx);
+    fit(&mut win, 213., 133.);
+    win.update(|w, _| {
+        let scale = w.scale_factor();
+        assert!(w.painted_quads().iter().any(|q| {
+            q.bounds.size.width.0 >= 213. * scale
+                && q.bounds.size.height.0 >= 133. * scale
+                && q.background.as_solid().is_some_and(|color| color.a == 1.)
+        }));
+    });
+}
+
+#[gpui::test]
+fn long_tool_names_and_large_widths_leave_the_actions_in_reach(cx: &mut TestAppContext) {
+    let mut win = open(cx);
+    win.simulate_keystrokes("r p end");
+    for _ in 0..28 {
+        win.simulate_keystrokes("enter");
+    }
+    win.simulate_keystrokes("escape");
+    for width in [
+        213., 299., 300., 319., 320., 359., 360., 380., 426., 464., 465., 498., 550.,
+    ] {
+        for height in [200., 250.] {
+            fit(&mut win, width, height);
+            let mut buttons = vec!["Drawing tools", "Color and size", "Undo", "Redo"];
+            if width < 360. || height < 250. {
+                buttons.push("Finish");
+            } else {
+                buttons.extend(["Fit to screen", "Shortcuts", "Cancel", "Save", "Copy", "Copy and save"]);
+            }
+            separate(&mut win, &buttons);
+        }
+    }
+}
+
+#[gpui::test]
+fn a_fresh_double_click_can_edit_a_label_after_closing_the_tools(cx: &mut TestAppContext) {
+    use gpui::{MouseButton, MouseDownEvent, MouseUpEvent};
+    let mut win = open(cx);
+    win.simulate_keystrokes("t");
+    let at = point(px(318.), px(240.));
+    win.simulate_click(at, Default::default());
+    win.simulate_input("Orbit");
+    win.simulate_keystrokes("enter m");
+    win.run_until_parked();
+    click(&mut win, "Close tools");
+    let position = at + point(px(8.), px(6.));
+    win.simulate_click(position, Default::default());
+    win.simulate_event(MouseDownEvent {
+        position,
+        button: MouseButton::Left,
+        modifiers: Default::default(),
+        click_count: 2,
+        first_mouse: false,
+    });
+    win.simulate_event(MouseUpEvent {
+        position,
+        button: MouseButton::Left,
+        modifiers: Default::default(),
+        click_count: 2,
+    });
+    win.run_until_parked();
+    let view = editing(&mut win);
+    view.read_with(cx, |v, cx| {
+        let Screen::Edit(e) = &v.screen else {
+            panic!("not editing")
+        };
+        let label = e.label.as_ref().unwrap();
+        assert_eq!(label.index, Some(0));
+        assert_eq!(label.input.read(cx).text(), "Orbit");
+    });
+    assert!(cx.read_from_clipboard().is_none());
+}
