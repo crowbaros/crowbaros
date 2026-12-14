@@ -775,10 +775,13 @@ mod tests {
             m.timer.toggle();
         });
 
+        cx.executor().advance_clock(std::time::Duration::from_millis(80));
         cx.update(|cx| tick(&model, cx));
-        cx.update(|cx| tick(&model, cx));
+        assert_eq!(model.read_with(cx, |m, _| m.timer.formatted()), "00:10");
 
-        assert_eq!(model.read_with(cx, |m, _| m.timer.remaining_secs), 8);
+        cx.executor().advance_clock(std::time::Duration::from_millis(3030));
+        cx.update(|cx| tick(&model, cx));
+        assert_eq!(model.read_with(cx, |m, _| m.timer.formatted()), "00:07");
         assert!(matches!(listener.accept(), Err(err) if err.kind() == ErrorKind::WouldBlock));
     }
 
