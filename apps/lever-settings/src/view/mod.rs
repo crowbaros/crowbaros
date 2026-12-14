@@ -405,10 +405,6 @@ impl LeverSettingsView {
         cx.notify();
     }
 
-    pub(crate) fn focus_for(&self, key: &str, cx: &mut Context<Self>) -> FocusHandle {
-        self.focus_pool.borrow_mut().handle(key.to_string(), cx)
-    }
-
     pub(crate) fn action_cb<F>(&self, cx: &Context<Self>, f: F) -> impl Fn(&mut Window, &mut gpui::App) + 'static
     where
         F: Fn(&mut Self, &mut Window, &mut Context<Self>) + 'static,
