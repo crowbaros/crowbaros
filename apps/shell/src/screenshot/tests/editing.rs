@@ -529,7 +529,7 @@ fn holding_left_over_finish_cannot_choose_an_output_or_discard(cx: &mut TestAppC
 }
 
 #[gpui::test]
-fn a_primary_action_is_not_an_accessibility_selection(cx: &mut TestAppContext) {
+fn opening_finish_announces_no_selected_action(cx: &mut TestAppContext) {
     let mut win = open(cx);
     fit(&mut win, 213., 133.);
     win.simulate_keystrokes("o");

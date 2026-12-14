@@ -127,6 +127,9 @@ impl Overlay {
                 };
                 let btn = choice
                     .tile(editor, p, labels)
+                    .when(!matches!(choice, Choice::Tool(_) | Choice::Color(_)), |el| {
+                        el.role(Role::MenuItem)
+                    })
                     .flex_1()
                     .min_w_0()
                     .px_0()

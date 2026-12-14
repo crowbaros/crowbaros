@@ -38,65 +38,25 @@ impl Tool {
 
 impl Editor {
     fn tool_name(&self, short: bool) -> &'static str {
+        let name = |full, compact| if short { compact } else { full };
         match self.tool {
             Tool::Arrow => match self.arrow {
                 Arrow::Standard => "Arrow",
-                Arrow::Pointed => {
-                    if short {
-                        "Pointed"
-                    } else {
-                        "Pointed arrow"
-                    }
-                }
-                Arrow::Curved => {
-                    if short {
-                        "Curved"
-                    } else {
-                        "Curved arrow"
-                    }
-                }
-                Arrow::Double => {
-                    if short {
-                        "Double"
-                    } else {
-                        "Double arrow"
-                    }
-                }
+                Arrow::Pointed => name("Pointed arrow", "Pointed"),
+                Arrow::Curved => name("Curved arrow", "Curved"),
+                Arrow::Double => name("Double arrow", "Double"),
             },
-            Tool::Ellipse if self.filled => "Filled oval",
-            Tool::Rectangle if self.filled => "Filled box",
+            Tool::Ellipse if self.filled => name("Filled oval", "Solid oval"),
+            Tool::Rectangle if self.filled => name("Filled box", "Solid box"),
+            Tool::Rectangle if short => "Box",
             Tool::Text if self.pill => "Text pill",
-            Tool::Cut if self.insert => "Insert strip",
+            Tool::Cut if self.insert => name("Insert strip", "Insert"),
             Tool::Cut => "Cut strip",
-            Tool::Redact if self.mosaic => {
-                if short {
-                    "Mosaic"
-                } else {
-                    "Redact · Mosaic"
-                }
-            }
+            Tool::Redact if self.mosaic => name("Redact · Mosaic", "Mosaic"),
             Tool::Spotlight => match self.spotlight {
-                Spotlight::Ellipse => {
-                    if short {
-                        "Spot oval"
-                    } else {
-                        "Spotlight · Oval"
-                    }
-                }
-                Spotlight::Rectangle => {
-                    if short {
-                        "Spot box"
-                    } else {
-                        "Spotlight · Box"
-                    }
-                }
-                Spotlight::Rounded => {
-                    if short {
-                        "Rounded"
-                    } else {
-                        "Spotlight · Round"
-                    }
-                }
+                Spotlight::Ellipse => name("Spotlight · Oval", "Spot oval"),
+                Spotlight::Rectangle => name("Spotlight · Box", "Spot box"),
+                Spotlight::Rounded => name("Spotlight · Round", "Rounded"),
             },
             t => t.details().0,
         }
@@ -191,14 +151,16 @@ fn edit_strip(editor: &Editor, layout: EditorLayout, size: Pt, p: Palette, cx: &
         }))
         .px(px(2.))
         .gap(px(if narrow { 2. } else { 5. }))
-        .when(!narrow, |b| b.child(icon(editor.tool.icon(editor), p.text, 15.)))
+        .when(!narrow, |b| {
+            b.child(icon(editor.tool.icon(editor), p.text, 15.).flex_none())
+        })
         .child(
             div()
                 .debug_selector(|| "Active tool name".into())
                 .flex_none()
                 .child(name),
         )
-        .child(icon("chevron-down", p.muted, 11.))
+        .child(icon("chevron-down", p.muted, 11.).flex_none())
         .on_click(cx.listener(|s, event, w, cx| {
             if fresh(event) {
                 s.edit_menu(EditMenu::Tools, w, cx);
@@ -223,7 +185,11 @@ fn edit_strip(editor: &Editor, layout: EditorLayout, size: Pt, p: Palette, cx: &
         .id("edit-tools")
         .role(Role::Group)
         .aria_label("Screenshot tools")
-        .child(hint(tools, "Drawing tools · M".into(), p))
+        .child(hint(
+            tools,
+            format!("{} · Drawing tools · M", editor.tool_name(false)),
+            p,
+        ))
         .child(style_button(editor, layout, p, narrow, cx))
         .children(
             [
