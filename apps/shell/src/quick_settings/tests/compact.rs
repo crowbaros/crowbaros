@@ -165,3 +165,125 @@ fn the_small_slider_accepts_a_click_and_cancels_a_drag_at_resize(cx: &mut TestAp
     });
     assert_eq!(requests, [serde_json::json!({"op":"set_volume","percent":50})]);
 }
+
+fn body(win: &mut VisualTestContext) -> Bounds<Pixels> {
+    win.update(|w, cx| {
+        let panel = w.root::<super::QuickSettingsPopover>().unwrap().unwrap();
+        panel.read(cx).scroll.bounds()
+    })
+}
+
+#[gpui::test]
+fn the_scroll_view_leaves_room_for_the_whole_focus_ring(cx: &mut TestAppContext) {
+    let (_, mut win) = open(devices(), cx);
+    for (width, height) in [(213., 133.), (320., 200.), (640., 400.)] {
+        resize(&mut win, width, height);
+        for (role, name) in [
+            (Role::Slider, "Volume"),
+            (Role::Button, "Mute output"),
+            (Role::Slider, "Brightness"),
+            (Role::Switch, "Microphone"),
+            (Role::Switch, "Wi-Fi"),
+            (Role::Switch, "Bluetooth"),
+            (Role::Button, "Studio Settings"),
+        ] {
+            win.simulate_keystrokes("tab");
+            let rect = row(&mut win, role, name);
+            let area = body(&mut win);
+            let margin = px(4.);
+            assert!(
+                rect.top() >= area.top() + margin
+                    && rect.bottom() <= area.bottom() - margin
+                    && rect.left() >= area.left() + margin
+                    && rect.right() <= area.right() - margin,
+                "{name}: {rect:?} in {area:?}"
+            );
+        }
+        win.simulate_keystrokes("tab tab");
+    }
+}
+
+#[gpui::test]
+fn opening_on_a_short_screen_does_not_show_half_an_unavailable_line(cx: &mut TestAppContext) {
+    let mut status = devices();
+    status.brightness.available = false;
+    status.audio.mic_available = false;
+    status.wifi.available = false;
+    status.bluetooth.available = false;
+    let (_, mut win) = open(status, cx);
+    resize(&mut win, 213., 133.);
+    let report = crowbar_ui::assert_window_tree(&mut win);
+    let note = report
+        .controls
+        .iter()
+        .find(|c| c.role == Role::Status && c.name.contains("unavailable"))
+        .unwrap();
+    let scale = win.update(|w, _| f64::from(w.scale_factor()));
+    assert!(
+        note.hidden || note.bounds.is_none_or(|rect| rect.height() / scale >= 16.),
+        "{note:?}"
+    );
+    win.simulate_keystrokes("tab tab tab");
+    focused(&mut win, Role::Button, "Studio Settings");
+}
+
+#[gpui::test]
+fn a_failed_switch_and_its_feedback_fit_together_at_high_scale(cx: &mut TestAppContext) {
+    let requests = with_devices(cx, |win| {
+        resize(win, 213., 133.);
+        win.simulate_keystrokes("shift-tab shift-tab shift-tab shift-tab enter");
+        win.run_until_parked();
+        focused(win, Role::Switch, "Bluetooth");
+        let toggle = row(win, Role::Switch, "Bluetooth");
+        let alert = row(win, Role::Alert, "Couldn’t turn on Bluetooth. Try again.");
+        assert!(
+            alert.top() >= toggle.bottom() && alert.size.height >= px(14.) && alert.size.height <= px(16.),
+            "{alert:?} {toggle:?}"
+        );
+        win.simulate_keystrokes("space");
+    });
+    assert_eq!(
+        requests,
+        vec![serde_json::json!({"op":"set_bluetooth_power","powered":true}); 2]
+    );
+}
+
+#[gpui::test]
+fn a_muted_level_stays_legible_during_a_request_and_after_a_failure(cx: &mut TestAppContext) {
+    use crate::quick_settings::{Change, DeviceRequest, Level};
+    let mut status = devices();
+    status.audio.muted = true;
+    status.audio.volume = 100;
+    let (_, mut win) = open(status, cx);
+    resize(&mut win, 213., 133.);
+    win.simulate_keystrokes("tab");
+    let panel = win.update(|w, _| w.root::<super::QuickSettingsPopover>().unwrap().unwrap());
+    let slider = row(&mut win, Role::Slider, "Volume");
+    let change = Change::Level(Level::Volume, 95);
+    panel.update(&mut win, |panel, cx| {
+        panel
+            .model
+            .update(cx, |m, _| m.quick_requests.enqueue(DeviceRequest::Set(change)));
+        cx.notify();
+    });
+    win.run_until_parked();
+    let pending = row(&mut win, Role::Status, "Setting volume…");
+    assert!(
+        pending.size.width >= px(95.) && pending.bottom() <= slider.top(),
+        "{pending:?}"
+    );
+    panel.update(&mut win, |panel, cx| {
+        panel.model.update(cx, |m, _| m.quick_requests.advance());
+        panel.error = Some(change);
+        panel.reveal = true;
+        cx.notify();
+    });
+    win.run_until_parked();
+    let alert = row(&mut win, Role::Alert, "Couldn’t set the volume. Try again.");
+    assert!(
+        alert.size.height >= px(14.) && alert.size.height <= px(16.),
+        "{alert:?}"
+    );
+    assert_eq!(row(&mut win, Role::Slider, "Volume"), slider);
+    assert_eq!(level(&mut win, "Volume"), 100.);
+}
