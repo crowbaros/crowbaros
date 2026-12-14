@@ -268,3 +268,63 @@ fn an_idle_draft_ignores_other_displays_and_does_not_redraw(cx: &mut TestAppCont
     assert_eq!(view.update(|w, _| w.bounds().size), frame);
     assert_eq!(cx.frame_wake_count(handle), before);
 }
+
+#[gpui::test]
+fn a_failed_capture_only_offers_close_and_never_reuses_the_previous_draft(cx: &mut TestAppContext) {
+    display(cx, 213, 133);
+    let model = test_model(LauncherClient::default(), cx);
+    let _draft = draft(&model, cx);
+    let previous = model.read_with(cx, |m, _| m.screenshot_notice.unwrap());
+    cx.update(|cx| super::super::notice(&model, None, cx));
+    let handle = model.read_with(cx, |m, _| m.screenshot_notice.unwrap());
+    assert_ne!(handle, previous);
+    let mut view = VisualTestContext::from_window(handle, cx);
+    view.run_until_parked();
+    let tree = crowbar_ui::assert_window_tree(&mut view);
+    assert!(tree.find(Role::Status, "Capture failed").is_some());
+    for label in ["Save", "Open", "Edit", "Copy"] {
+        assert!(tree.find(Role::Button, label).is_none());
+    }
+    click(&mut view, "Close");
+    assert!(model.read_with(cx, |m, _| m.screenshot_notice.is_none()));
+    assert!(cx.read_from_clipboard().is_none());
+}
+
+#[gpui::test]
+fn an_action_dispatched_before_the_saving_message_cannot_copy_or_close(cx: &mut TestAppContext) {
+    let (_dir, path) = TempSocketDir::new("pending-preview");
+    let save = saves_one_png(UnixListener::bind(&path).unwrap());
+    let model = test_model(LauncherClient::with_socket(path), cx);
+    let mut view = draft(&model, cx);
+    let positions = ["Save", "Copy", "Close"].map(|label| view.debug_bounds(label).unwrap().center());
+    view.update(|w, cx| {
+        for position in positions {
+            w.dispatch_event(
+                gpui::PlatformInput::MouseDown(MouseDownEvent {
+                    position,
+                    button: MouseButton::Left,
+                    modifiers: Default::default(),
+                    click_count: 1,
+                    first_mouse: false,
+                }),
+                cx,
+            );
+            w.dispatch_event(
+                gpui::PlatformInput::MouseUp(MouseUpEvent {
+                    position,
+                    button: MouseButton::Left,
+                    modifiers: Default::default(),
+                    click_count: 1,
+                }),
+                cx,
+            );
+        }
+    });
+    view.run_until_parked();
+    let png = save.join().unwrap();
+    assert!(model.read_with(cx, |m, _| m.screenshot_notice.is_some()));
+    assert!(cx.read_from_clipboard().is_none());
+    assert!(view.debug_bounds("Open").is_some());
+    click(&mut view, "Copy");
+    assert_eq!(png, clipboard(cx));
+}
