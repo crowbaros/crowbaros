@@ -662,7 +662,14 @@ fn tab_scrolls_both_ways_in_the_model_list(cx: &mut TestAppContext) {
         let mut seen = false;
         for _ in 0..74 {
             window.simulate_keystrokes(key);
-            if focus_name(window) == target {
+            let name = focus_name(window);
+            if name.starts_with("Show Model local/research/") && !name.ends_with("-12") {
+                let scale = f64::from(window.update(|w, _| w.scale_factor()));
+                let tree = assert_window_tree(window);
+                let bounds = tree.find(Role::Switch, &name).unwrap().bounds.unwrap();
+                assert!(bounds.y1 <= (640. - 20. - 12. - 18.) * scale, "{name} {bounds:?}");
+            }
+            if name == target {
                 seen = true;
                 break;
             }

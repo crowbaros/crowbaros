@@ -13,13 +13,30 @@ use gpui::{
 use gpui::{ScrollHandle, canvas, point};
 use std::cell::Cell;
 
+const SCROLL_EDGE: f32 = 18.;
+
+fn reveal_on_focus(bounds: gpui::Bounds<gpui::Pixels>, window: &mut Window) {
+    let clip = window.content_mask().bounds;
+    if !bounds.is_contained_within(&clip) || bounds.bottom() + px(SCROLL_EDGE) > clip.bottom() {
+        window.request_autoscroll(bounds);
+    }
+}
+
 pub(super) fn scrollable(
     palette: UiPalette,
     id: impl Into<String>,
     window: &mut Window,
     cx: &mut gpui::App,
 ) -> Stateful<Div> {
-    let id = id.into();
+    scroll_region(palette, id.into(), window, cx).0
+}
+
+fn scroll_region(
+    palette: UiPalette,
+    id: String,
+    window: &mut Window,
+    cx: &mut gpui::App,
+) -> (Stateful<Div>, ScrollHandle) {
     let state = window.use_keyed_state(format!("scroll-{id}"), cx, |_, _| {
         (ScrollHandle::new(), Cell::new(None::<FocusHandle>))
     });
@@ -29,7 +46,7 @@ pub(super) fn scrollable(
         .is_none_or(|focus| !focus.is_focused(window));
     let scroll = handle.clone();
     let indicator = handle.clone();
-    div()
+    let region = div()
         .on_children_prepainted(move |_, window, _| {
             let Some(target) = window.take_autoscroll().filter(|_| moved) else {
                 return;
@@ -37,8 +54,8 @@ pub(super) fn scrollable(
             let clip = scroll.bounds();
             let dy = if target.top() < clip.top() {
                 clip.top() - target.top() + px(10.)
-            } else if target.bottom() > clip.bottom() {
-                clip.bottom() - target.bottom() - px(10.)
+            } else if target.bottom() + px(SCROLL_EDGE) > clip.bottom() {
+                clip.bottom() - target.bottom() - px(SCROLL_EDGE + 4.)
             } else {
                 return;
             };
@@ -69,7 +86,44 @@ pub(super) fn scrollable(
                 },
             )
             .absolute(),
+        );
+    (region, handle.clone())
+}
+
+pub(super) fn detail_scroll(
+    palette: UiPalette,
+    id: String,
+    body: Div,
+    window: &mut Window,
+    cx: &mut gpui::App,
+) -> Stateful<Div> {
+    let (region, scroll) = scroll_region(palette, id, window, cx);
+    region.flex_shrink(1.).min_h_0().child(body).child(
+        canvas(
+            |_, _, _| (),
+            move |_, (), window, _| {
+                let clip = scroll.bounds();
+                let remaining = scroll.max_offset().y + scroll.offset().y;
+                if remaining <= px(1.) || clip.size.height < px(40.) {
+                    return;
+                }
+                let edge = px(SCROLL_EDGE).min(remaining);
+                let bounds = gpui::Bounds::new(
+                    point(clip.left(), clip.bottom() - edge),
+                    gpui::size(clip.size.width - px(8.), edge),
+                );
+                window.paint_quad(gpui::fill(
+                    bounds,
+                    gpui::linear_gradient(
+                        180.,
+                        gpui::linear_color_stop(gpui::rgba(palette.surface << 8), 0.),
+                        gpui::linear_color_stop(rgb(palette.surface), 1.),
+                    ),
+                ));
+            },
         )
+        .absolute(),
+    )
 }
 
 struct Tip {
@@ -144,9 +198,8 @@ pub(super) fn input_field(input: gpui::Entity<crowbar_ui::TextInput>) -> Div {
         .on_children_prepainted(move |children, window, cx| {
             if let Some(bounds) = children.last()
                 && input.focus_handle(cx).is_focused(window)
-                && !bounds.is_contained_within(&window.content_mask().bounds)
             {
-                window.request_autoscroll(*bounds);
+                reveal_on_focus(*bounds, window);
             }
         })
 }
@@ -207,9 +260,7 @@ pub(crate) fn attach_activation_custom_border(
             d.child(
                 canvas(
                     |bounds, w, _| {
-                        if !bounds.is_contained_within(&w.content_mask().bounds) {
-                            w.request_autoscroll(bounds);
-                        }
+                        reveal_on_focus(bounds, w);
                     },
                     |_, _, _, _| {},
                 )

@@ -245,12 +245,13 @@ pub(super) fn render_instance_detail(
             )
         })
         .child(tabs)
-        .child(
-            crate::view::widgets::scrollable(palette, format!("instance-{}-{:?}", id, view.detail), window, cx)
-                .flex_shrink(1.)
-                .min_h_0()
-                .child(body),
-        )
+        .child(crate::view::widgets::detail_scroll(
+            palette,
+            format!("instance-{}-{:?}", id, view.detail),
+            body,
+            window,
+            cx,
+        ))
         .when(view.detail == Detail::Setup || (dirty && connected), |panel| {
             panel.child(
                 div()
