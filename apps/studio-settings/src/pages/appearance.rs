@@ -632,7 +632,13 @@ impl AppearanceState {
             }
         };
         self.live_theme = theme::LiveTheme::from_active(active, Some(&latest));
-        if self.load_error || (!keep_draft && self.revision.as_ref() != Some(&latest)) {
+        if self.load_error
+            || (!keep_draft
+                && self.error.is_some()
+                && self.revision.as_ref().is_none_or(|previous| {
+                    previous.choice().active_without_path() != latest.choice().active_without_path()
+                }))
+        {
             self.error = None;
         }
         self.load_error = false;

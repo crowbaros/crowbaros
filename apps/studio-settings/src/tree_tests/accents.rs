@@ -87,6 +87,15 @@ fn the_accent_inspector_follows_the_draft_and_returns_focus_on_escape(cx: &mut T
 
 #[gpui::test]
 fn a_newer_motion_notice_during_an_accent_save_preserves_the_gtk_warning(cx: &mut TestAppContext) {
+    check_motion_notice(cx, false);
+}
+
+#[gpui::test]
+fn a_motion_notice_delivered_after_an_accent_save_preserves_the_gtk_warning(cx: &mut TestAppContext) {
+    check_motion_notice(cx, true);
+}
+
+fn check_motion_notice(cx: &mut TestAppContext, after_save: bool) {
     use crate::pages::SettingsPage;
     let root = tempfile::tempdir().unwrap();
     let (paths, backends) = fake_backends(&root);
@@ -116,6 +125,11 @@ fn a_newer_motion_notice_during_an_accent_save_preserves_the_gtk_warning(cx: &mu
         },
     )
     .unwrap();
+    if after_save {
+        cx.run_until_parked();
+        assert!(!cx.read(|cx| settings.read(cx).pages.appearance.state.busy));
+        assert!(cx.read(|cx| settings.read(cx).pages.appearance.error().is_some()));
+    }
     super::tests::notify(cx, &settings, &paths);
     assert!(!cx.read(|cx| settings.read(cx).pages.appearance.state.draft.reduced_motion));
     source(cx, &newer.accent.explanation());
@@ -124,9 +138,18 @@ fn a_newer_motion_notice_during_an_accent_save_preserves_the_gtk_warning(cx: &mu
         .expect("GTK warning");
     assert!(warning.contains("GTK 4") && warning.contains("crowbar appearance sync"));
     assert!(assert_window_tree(cx).find(Role::Status, &warning).is_some());
-    click_control(cx, Role::Button, "Reload saved");
+    if after_save {
+        std::fs::remove_dir(&css).unwrap();
+        let changed = publish_accent(&paths, "#46c992");
+        super::tests::notify(cx, &settings, &paths);
+        source(cx, &changed.accent.explanation());
+        assert!(css.is_file());
+    } else {
+        click_control(cx, Role::Button, "Reload saved");
+        assert_eq!(appearance::get(&paths).unwrap(), newer);
+    }
     assert!(cx.read(|cx| settings.read(cx).pages.appearance.state.error.is_none()));
-    assert_eq!(appearance::get(&paths).unwrap(), newer);
+    assert!(assert_window_tree(cx).find(Role::Status, &warning).is_none());
 }
 
 #[gpui::test]
