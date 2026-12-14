@@ -5,8 +5,11 @@ native GPUI window. It follows CrowbarOS's theme and uses the shared
 `crowbar-ui` typography and palette. Base registers Viewer as the default for
 PNG, JPEG, WebP, BMP, TIFF, SVG, and PDF files.
 
-Images support zoom, fit, actual size, rotation, sibling-image navigation,
-metadata inspection, copying, and setting the desktop wallpaper. PDF pages
+Large images open at a scale that shows the whole picture. Smaller images
+open at actual size. The view fits the picture again on resize and
+rotation until you set a manual zoom or choose Actual size. Use the arrows
+to browse images in the same folder. **Image tools** groups Actual size,
+Copy image, wallpaper actions and image metadata. PDF pages
 use Poppler's `pdfinfo`, `pdftoppm`, and `pdftotext` utilities, supplied by
 Void's `poppler` package.
 Rendering and file reads run away from the UI thread. PDFs offer page
@@ -14,14 +17,16 @@ navigation, independently rendered thumbnails, text search, and a selectable
 text panel. Search moves through individual occurrences, including several
 on the same page, and shows the current result with surrounding text.
 
+![Caldera fitted to a compact Viewer window](docs/assets/fit.webp)
+
 | Keys | Action |
 | --- | --- |
-| Ctrl+O | Open a path |
+| Ctrl+O | Choose an image or PDF in Files. Cancel or a failed open keeps the current view |
 | Ctrl+= / Ctrl+- | Zoom in / out |
 | Ctrl+0 / Ctrl+1 | Fit / actual size |
 | Ctrl+R | Rotate an image clockwise |
 | Left / Right | Previous / next sibling image |
-| Ctrl+I | Toggle image metadata |
+| Ctrl+I | Show or hide Image tools |
 | Ctrl+C | Copy the image or selected text |
 | Ctrl+Shift+W | Pin the image as wallpaper across themes |
 | Ctrl+Alt+W | Follow theme wallpaper again |
@@ -89,7 +94,7 @@ save those pixels without the source path. The launcher validates and
 sends them to the shell. Removing the original file leaves the pin intact.
 
 The footer shows the saved wallpaper source, even under Studio Mode.
-**Follow theme wallpaper** releases the pin and returns to the current
+**Follow theme wallpaper** in Image tools releases the pin and returns to the current
 design's last picture. If the selected artwork is missing or invalid, the
 picture stays pinned. A change made in another app while Viewer is saving
 cannot silently replace the newer picture.

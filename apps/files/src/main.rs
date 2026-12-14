@@ -7,6 +7,7 @@ mod fs_model;
 mod launcher;
 mod layout;
 mod picker;
+mod save;
 mod state;
 mod transfer;
 mod views;
@@ -15,7 +16,9 @@ pub(crate) use app::FilesApp;
 use assets::Assets;
 use crowbar_protocol::picker::{PICK, Picker};
 use crowbar_ui::{bind_text_input_keys, bootstrap_app};
-use gpui::{App, AppContext, Bounds, KeyBinding, TitlebarOptions, WindowBounds, WindowOptions, actions, px, size};
+use gpui::{
+    App, AppContext, Bounds, KeyBinding, TitlebarOptions, WindowBounds, WindowKind, WindowOptions, actions, px, size,
+};
 use state::SavedState;
 use std::{
     ffi::OsString,
@@ -152,7 +155,13 @@ fn key_bindings(picking: bool) -> Vec<KeyBinding> {
         KeyBinding::new("ctrl-q", Quit, Some("FilesOverlay")),
     ];
     if picking {
-        keys.push(KeyBinding::new("ctrl-enter", AcceptPicker, Some("FilesBrowser")));
+        keys.extend([
+            KeyBinding::new("ctrl-enter", AcceptPicker, Some("FilesBrowser")),
+            KeyBinding::new("tab", SwitchPane, Some("FilesNaming")),
+            KeyBinding::new("ctrl-l", FocusPath, Some("FilesNaming")),
+            KeyBinding::new("ctrl-enter", AcceptPicker, Some("FilesNaming")),
+            KeyBinding::new("ctrl-q", Quit, Some("FilesNaming")),
+        ]);
     } else {
         keys.extend([
             KeyBinding::new("ctrl-c", CopyItem, Some("FilesBrowser")),
@@ -196,7 +205,7 @@ fn main() -> std::process::ExitCode {
     env_logger::Builder::from_env(env_logger::Env::default().default_filter_or("info")).init();
     let home = fs_model::home_dir();
     let args: Vec<OsString> = std::env::args_os().skip(1).collect();
-    let (initial_dir, open_archive, picker) = match parse_cli(&args, &home) {
+    let (initial_dir, open_archive, mut picker) = match parse_cli(&args, &home) {
         Ok(CliAction::ExitOk) => return std::process::ExitCode::SUCCESS,
         Ok(CliAction::Launch(path)) => (path, false, None),
         Ok(CliAction::Open(path)) => (path, true, None),
@@ -205,7 +214,7 @@ fn main() -> std::process::ExitCode {
                 .folder
                 .take()
                 .map(|bytes| PathBuf::from(OsString::from_vec(bytes)))
-                .filter(|dir| dir.is_absolute() && dir.is_dir())
+                .filter(|dir| dir.is_absolute())
                 .unwrap_or(home);
             (dir, false, Some(spec))
         }
@@ -224,11 +233,22 @@ fn main() -> std::process::ExitCode {
         bind_text_input_keys(cx);
         cx.bind_keys(key_bindings(picker.is_some()));
 
-        let bounds = Bounds::centered(None, size(px(1160.), px(740.)), cx);
+        let parent = picker.as_mut().and_then(|spec| spec.wayland_parent.take());
+        let dimensions = if picker.is_some() {
+            size(px(880.), px(560.))
+        } else {
+            size(px(1160.), px(740.))
+        };
+        let bounds = Bounds::centered(None, dimensions, cx);
         #[expect(clippy::expect_used, reason = "startup window creation cannot recover on failure")]
         cx.open_window(
             WindowOptions {
                 window_bounds: Some(WindowBounds::Windowed(bounds)),
+                kind: if parent.is_some() {
+                    WindowKind::Dialog
+                } else {
+                    WindowKind::Normal
+                },
                 window_min_size: Some(size(px(780.), px(520.))),
                 titlebar: Some(TitlebarOptions {
                     title: Some("Files".into()),
@@ -238,6 +258,11 @@ fn main() -> std::process::ExitCode {
                 ..Default::default()
             },
             |w, cx| {
+                if let Some(handle) = parent
+                    && !w.set_wayland_parent(&handle)
+                {
+                    cx.quit();
+                }
                 let entity = cx.new(|cx| FilesApp::new(initial_dir, open_archive, picker, saved, w, cx));
                 let weak = entity.downgrade();
                 w.on_window_should_close(cx, move |_window, cx| {

@@ -1,0 +1,156 @@
+diff --git a/gpui/src/platform.rs b/gpui/src/platform.rs
+--- a/gpui/src/platform.rs
++++ b/gpui/src/platform.rs
+@@ -1513,6 +1513,9 @@
+         Decorations::Server
+     }
+     fn set_app_id(&mut self, _app_id: &str) {}
++    fn set_wayland_parent(&mut self, _handle: &str) -> bool {
++        false
++    }
+     fn map_window(&mut self) -> anyhow::Result<()> {
+         Ok(())
+     }
+diff --git a/gpui/src/window.rs b/gpui/src/window.rs
+--- a/gpui/src/window.rs
++++ b/gpui/src/window.rs
+@@ -3497,6 +3497,12 @@
+         self.platform_window.set_app_id(app_id);
+     }
+
++    /// Requests a Wayland parent exported by another client. Returns false if
++    /// the window cannot import a parent. A lost parent requests dialog closure.
++    pub fn set_wayland_parent(&mut self, handle: &str) -> bool {
++        self.platform_window.set_wayland_parent(handle)
++    }
++
+     /// Sets the window background appearance.
+     pub fn set_background_appearance(&self, background_appearance: WindowBackgroundAppearance) {
+         self.platform_window
+diff --git a/gpui_linux/src/linux/wayland/client.rs b/gpui_linux/src/linux/wayland/client.rs
+--- a/gpui_linux/src/linux/wayland/client.rs
++++ b/gpui_linux/src/linux/wayland/client.rs
+@@ -64,6 +64,7 @@
+ use wayland_protocols::xdg::decoration::zv1::client::{
+     zxdg_decoration_manager_v1, zxdg_toplevel_decoration_v1,
+ };
++use wayland_protocols::xdg::foreign::zv2::client::{zxdg_imported_v2, zxdg_importer_v2};
+ use wayland_protocols::xdg::shell::client::{
+     xdg_popup, xdg_positioner, xdg_surface, xdg_toplevel, xdg_wm_base,
+ };
+@@ -254,6 +255,7 @@
+     pub fractional_scale_manager:
+         Option<wp_fractional_scale_manager_v1::WpFractionalScaleManagerV1>,
+     pub decoration_manager: Option<zxdg_decoration_manager_v1::ZxdgDecorationManagerV1>,
++    pub importer: Option<zxdg_importer_v2::ZxdgImporterV2>,
+     pub layer_shell: Option<zwlr_layer_shell_v1::ZwlrLayerShellV1>,
+     pub kde_blur_manager: Option<org_kde_kwin_blur_manager::OrgKdeKwinBlurManager>,
+     pub background_effects_manager:
+@@ -306,6 +308,7 @@
+             viewporter: globals.bind(&qh, 1..=1, ()).ok(),
+             fractional_scale_manager: globals.bind(&qh, 1..=1, ()).ok(),
+             decoration_manager: globals.bind(&qh, 1..=1, ()).ok(),
++            importer: globals.bind(&qh, 1..=1, ()).ok(),
+             layer_shell: globals.bind(&qh, 1..=5, ()).ok(),
+             kde_blur_manager: globals.bind(&qh, 1..=1, ()).ok(),
+             background_effects_manager: globals.bind(&qh, 1..=1, ()).ok(),
+@@ -1720,6 +1723,7 @@
+ delegate_noop!(WaylandClientStatePtr: ignore wp_fractional_scale_manager_v1::WpFractionalScaleManagerV1);
+ delegate_noop!(WaylandClientStatePtr: ignore zxdg_decoration_manager_v1::ZxdgDecorationManagerV1);
+ delegate_noop!(WaylandClientStatePtr: ignore zwlr_layer_shell_v1::ZwlrLayerShellV1);
++delegate_noop!(WaylandClientStatePtr: ignore zxdg_importer_v2::ZxdgImporterV2);
+ delegate_noop!(WaylandClientStatePtr: ignore xdg_positioner::XdgPositioner);
+ delegate_noop!(WaylandClientStatePtr: ignore org_kde_kwin_blur_manager::OrgKdeKwinBlurManager);
+ delegate_noop!(WaylandClientStatePtr: ignore ext_background_effect_manager_v1::ExtBackgroundEffectManagerV1);
+@@ -1874,6 +1878,27 @@
+         };
+         drop(state);
+         window.handle_xdg_surface_event(event);
++    }
++}
++
++impl Dispatch<zxdg_imported_v2::ZxdgImportedV2, ObjectId> for WaylandClientStatePtr {
++    fn event(
++        this: &mut Self,
++        _: &zxdg_imported_v2::ZxdgImportedV2,
++        event: zxdg_imported_v2::Event,
++        surface_id: &ObjectId,
++        _: &Connection,
++        _: &QueueHandle<Self>,
++    ) {
++        if let zxdg_imported_v2::Event::Destroyed = event {
++            let client = this.get_client();
++            let Some(window) = get_window(&mut client.borrow_mut(), surface_id) else {
++                return;
++            };
++            if window.handle_toplevel_event(xdg_toplevel::Event::Close) {
++                window.close();
++            }
++        }
+     }
+ }
+
+diff --git a/gpui_linux/src/linux/wayland/window.rs b/gpui_linux/src/linux/wayland/window.rs
+--- a/gpui_linux/src/linux/wayland/window.rs
++++ b/gpui_linux/src/linux/wayland/window.rs
+@@ -21,6 +21,7 @@
+ use wayland_protocols::ext::background_effect::v1::client::ext_background_effect_surface_v1;
+ use wayland_protocols::wp::viewporter::client::wp_viewport;
+ use wayland_protocols::xdg::decoration::zv1::client::zxdg_toplevel_decoration_v1;
++use wayland_protocols::xdg::foreign::zv2::client::zxdg_imported_v2::ZxdgImportedV2;
+ use wayland_protocols::xdg::shell::client::xdg_popup;
+ use wayland_protocols::xdg::shell::client::xdg_positioner;
+ use wayland_protocols::xdg::shell::client::xdg_surface;
+@@ -313,6 +314,7 @@
+             toplevel,
+             decoration,
+             dialog,
++            imported: None,
+         }))
+     }
+ }
+@@ -322,6 +324,7 @@
+     toplevel: xdg_toplevel::XdgToplevel,
+     decoration: Option<zxdg_toplevel_decoration_v1::ZxdgToplevelDecorationV1>,
+     dialog: Option<XdgDialogV1>,
++    imported: Option<ZxdgImportedV2>,
+ }
+
+ pub struct WaylandLayerSurfaceState {
+@@ -578,7 +581,11 @@
+                 toplevel,
+                 decoration: _decoration,
+                 dialog,
++                imported,
+             }) => {
++                if let Some(imported) = imported.take() {
++                    imported.destroy();
++                }
+                 // drop the dialog before toplevel so compositor can explicitly unapply it's effects
+                 if let Some(dialog) = dialog {
+                     dialog.destroy();
+@@ -2054,6 +2061,24 @@
+         }
+     }
+
++    fn set_wayland_parent(&mut self, handle: &str) -> bool {
++        if handle.is_empty() || handle.len() > 4096 || handle.contains('\0') {
++            return false;
++        }
++        let mut state = self.borrow_mut();
++        let WaylandWindowState { globals, surface, surface_state, .. } = &mut *state;
++        let (Some(importer), WaylandSurfaceState::Xdg(xdg)) = (&globals.importer, surface_state) else {
++            return false;
++        };
++        if xdg.imported.is_some() {
++            return false;
++        }
++        let imported = importer.import_toplevel(handle.to_owned(), &globals.qh, surface.id());
++        imported.set_parent_of(surface);
++        xdg.imported = Some(imported);
++        true
++    }
++
+     fn set_app_id(&mut self, app_id: &str) {
+         let mut state = self.borrow_mut();
+         if let Some(toplevel) = state.surface_state.toplevel() {

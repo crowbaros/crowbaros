@@ -42,6 +42,7 @@ struct PendingFileDrag {
 pub(crate) struct FilesApp {
     pub(crate) picker: Option<crowbar_protocol::picker::Picker>,
     pub(crate) picker_output: Option<std::io::Stdout>,
+    pub(crate) save_form: Option<crate::save::SaveForm>,
     pending_drag: Option<PendingFileDrag>,
     focus: FocusHandle,
     pub(crate) window_controls_focus: WindowControlFocus,
@@ -73,7 +74,10 @@ impl FilesApp {
         let launcher = Arc::new(SystemLauncher);
 
         let (mut controller, initial_job, sidebar_job) = FilesController::new(home, saved, initial_dir, launcher);
-        controller.pane_mut().select_first_on_load = picker.is_none();
+        if picker.is_some() {
+            controller.saved.show_inspector = false;
+            controller.pane_mut().select_first_on_load = false;
+        }
 
         let focus = cx.focus_handle();
         window.focus(&focus, cx);
@@ -83,6 +87,12 @@ impl FilesApp {
             let next_palette = UiPalette::from_active(&active);
             this.active_theme = active;
             this.prompt_input.update(cx, |i, _| i.palette = next_palette);
+            if let Some(form) = &this.save_form {
+                form.name.update(cx, |i, cx| {
+                    i.palette = next_palette;
+                    cx.notify();
+                });
+            }
             cx.notify();
         });
 
@@ -110,6 +120,10 @@ impl FilesApp {
             );
 
         let mut app = Self {
+            save_form: picker
+                .as_ref()
+                .and_then(|spec| spec.save_name.as_deref())
+                .map(|name| crate::save::SaveForm::for_picker(name, palette, window, cx)),
             picker_output: picker.as_ref().map(|_| std::io::stdout()),
             picker,
             pending_drag: None,
@@ -131,8 +145,15 @@ impl FilesApp {
         };
         app.sync_title(window);
         // Enqueue initial_job before sidebar_job so a hung mount in drive discovery cannot delay opening.
+        let picking = app.picker.is_some();
         app.run_bg(
-            move || initial_job.run(),
+            move || {
+                if picking {
+                    initial_job.open_folder()
+                } else {
+                    initial_job.run()
+                }
+            },
             move |this, result, cx| match result {
                 Ok(result) => {
                     let archive_path = result.requested_archive().filter(|_| open_archive).map(Path::to_owned);
@@ -531,6 +552,12 @@ impl FilesApp {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if self.save_form.is_some() {
+            window.focus(&self.focus, cx);
+            if !entry.is_dir {
+                self.use_filename(&entry.path, cx);
+            }
+        }
         let pane = &self.controller.panes[pane_idx];
         let single = self.picker.as_ref().is_some_and(|spec| !spec.multiple);
         let plain = single || (!event.modifiers.control && !event.modifiers.shift);
@@ -622,6 +649,14 @@ impl FilesApp {
     }
 
     pub(crate) fn open_entry(&mut self, entry: Entry, window: &mut Window, cx: &mut Context<Self>) {
+        if self.save_form.is_some() && !entry.is_dir {
+            self.use_filename(&entry.path, cx);
+            if let Some(form) = &self.save_form {
+                window.focus(&form.name.read(cx).focus_handle(cx), cx);
+            }
+            cx.notify();
+            return;
+        }
         if self.picker.is_some() && !entry.is_dir {
             self.accept_picker(cx);
             return;
@@ -710,8 +745,13 @@ impl FilesApp {
                             if this.picker.as_ref().is_some_and(|spec| !spec.directory)
                                 && let Some(path) = this.controller.resolved_file(&result)
                             {
-                                Self::finish_picker(&mut this.picker_output, &[path], cx);
-                            } else if let Some(pane_job) = this.controller.apply_path_resolve(result) {
+                                if this.save_form.is_none() {
+                                    Self::finish_picker(&mut this.picker_output, &[path], cx);
+                                    return;
+                                }
+                                this.use_filename(path, cx);
+                            }
+                            if let Some(pane_job) = this.controller.apply_path_resolve(result) {
                                 this.spawn_pane_load(pane_job, cx);
                                 this.sync_caches(cx);
                             }
@@ -834,6 +874,9 @@ impl FilesApp {
     }
 
     pub(crate) fn toggle_split(&mut self, cx: &mut Context<Self>) {
+        if self.save_form.is_some() {
+            return;
+        }
         let active = self.controller.active_pane;
         if let Some(job) = self.controller.toggle_split() {
             self.pane_scrolls.push(ScrollHandle::new());
@@ -1241,7 +1284,7 @@ impl FilesApp {
         }
     }
 
-    fn on_cancel_overlay(&mut self, _: &CancelOverlay, window: &mut Window, cx: &mut Context<Self>) {
+    pub(crate) fn cancel_overlay(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.controller.overlay.is_some() {
             self.dismiss_overlay(cx);
         } else if self.controller.prompt.is_some() {
@@ -1255,8 +1298,7 @@ impl FilesApp {
                 .map_or_else(|| self.controller.home.clone(), Path::to_path_buf);
             self.navigate_active(Location::Directory(root), None, window, cx);
         } else if self.picker.is_some() {
-            self.picker_output = None;
-            cx.quit();
+            self.cancel_picker(window, cx);
         } else if !self.controller.clipboard.is_empty()
             || self.controller.status.is_some()
             || self.controller.error.is_some()
@@ -1266,7 +1308,9 @@ impl FilesApp {
     }
 
     pub(crate) fn prepare_frame(&mut self, window: &mut Window, cx: &mut Context<Self>) -> UiPalette {
-        if self.controller.active_pane != self.controller.prompt_pane {
+        if self.save_form.as_ref().is_some_and(|form| form.focused(window, cx)) {
+            self.controller.cancel_prompt();
+        } else if self.controller.active_pane != self.controller.prompt_pane {
             self.end_prompt(window, cx);
         }
         if self.controller.prompt.is_none() && self.prompt_input.read(cx).focus_handle(cx).is_focused(window) {
@@ -1277,7 +1321,7 @@ impl FilesApp {
         self.palette()
     }
 
-    pub(crate) fn root_element(&self, p: UiPalette, cx: &mut Context<Self>) -> Div {
+    pub(crate) fn root_element(&self, p: UiPalette, window: &Window, cx: &mut Context<Self>) -> Div {
         div()
             .relative()
             .size_full()
@@ -1286,10 +1330,13 @@ impl FilesApp {
             .bg(rgb(p.canvas))
             .text_color(rgb(p.text))
             .font_family(FONT_UI)
-            .key_context(root_key_context(
-                self.controller.prompt.is_some(),
-                self.controller.overlay.is_some(),
-            ))
+            .key_context(
+                if self.save_form.as_ref().is_some_and(|form| form.focused(window, cx)) {
+                    "FilesNaming"
+                } else {
+                    root_key_context(self.controller.prompt.is_some(), self.controller.overlay.is_some())
+                },
+            )
             .track_focus(&self.focus)
             .capture_any_mouse_down(cx.listener(|this, _, _, _| this.pending_drag = None))
             .on_mouse_move(cx.listener(Self::drag_selection))
@@ -1305,7 +1352,13 @@ impl FilesApp {
             .on_action(cx.listener(Self::on_select_first))
             .on_action(cx.listener(Self::on_select_last))
             .on_action(cx.listener(Self::on_open_selected))
-            .on_action(cx.listener(|this, _: &crate::AcceptPicker, _, cx| this.accept_picker(cx)))
+            .on_action(cx.listener(|this, _: &crate::AcceptPicker, _, cx| {
+                if this.save_form.is_some() {
+                    this.check_destination(true, cx);
+                } else {
+                    this.accept_picker(cx);
+                }
+            }))
             .on_action(cx.listener(|this, _: &QuickPreview, _, cx| this.open_quick_preview(cx)))
             .on_action(cx.listener(Self::on_go_up))
             .on_action(cx.listener(Self::on_go_back))
@@ -1354,7 +1407,14 @@ impl FilesApp {
             .on_action(cx.listener(|this, _: &ToggleInspector, _, cx| this.toggle_inspector(cx)))
             .on_action(cx.listener(|this, _: &ToggleSplit, _, cx| this.toggle_split(cx)))
             .on_action(cx.listener(|this, _: &SwitchPane, w, cx| {
-                if this.controller.panes.len() > 1 {
+                if let Some(form) = &this.save_form {
+                    if form.focused(w, cx) {
+                        w.focus(&this.focus, cx);
+                    } else {
+                        w.focus(&form.name.read(cx).focus_handle(cx), cx);
+                    }
+                    cx.notify();
+                } else if this.controller.panes.len() > 1 {
                     let next = (this.controller.active_pane + 1) % this.controller.panes.len();
                     this.activate_pane(next, w, cx);
                 }
@@ -1370,7 +1430,7 @@ impl FilesApp {
                 this.toggle_simple_overlay(Overlay::Help, cx);
             }))
             .on_action(cx.listener(|this, _: &Refresh, _, cx| this.reload_all(None, cx)))
-            .on_action(cx.listener(Self::on_cancel_overlay))
+            .on_action(cx.listener(|this, _: &CancelOverlay, w, cx| this.cancel_overlay(w, cx)))
             .on_action(cx.listener(Self::on_quit))
     }
 }

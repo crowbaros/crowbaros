@@ -166,8 +166,9 @@ Viewer checks also browse independently loaded thumbnails, copy image pixels
 and selected PDF text through the compositor, and set a custom wallpaper that
 survives a shell restart. The check runs `crowbar appearance get --json` as
 the person to verify the saved preferences and Viewer's wallpaper override.
-For Theme Studio, it verifies the active revision's digest and reads the
-theme ID, palette and background from that revision. Short panning recordings
+For Theme Studio, it chooses two pictures through Files, cancels a close,
+then saves the draft. It verifies the active revision's digest and checks
+that the selected picture comes first in the saved design. Short panning recordings
 use `ffmpeg` on the host. `wl-paste` reads clipboard contents as another app.
 It checks that a
 still desktop, locked at boot and unlocked with apps open, commits nothing and

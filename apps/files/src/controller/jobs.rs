@@ -54,12 +54,41 @@ impl InitialOpenJob {
         } else {
             (self.home.clone(), None)
         };
+        self.read(start_dir, select_file)
+    }
+
+    pub(crate) fn open_folder(self) -> InitialOpenResult {
+        let folder = &self.initial_dir;
+        if folder.components().any(|part| part == std::path::Component::ParentDir) {
+            match folder.canonicalize() {
+                Ok(path) => self.read(path, None),
+                Err(error) => self.result(
+                    folder.clone(),
+                    None,
+                    Err(format!("Cannot open {}: {error}", folder.display())),
+                ),
+            }
+        } else {
+            self.read(folder.clone(), None)
+        }
+    }
+
+    fn read(&self, start_dir: PathBuf, select_file: Option<PathBuf>) -> InitialOpenResult {
         let entries = fs_model::read_directory(
             &start_dir,
             self.listing.show_hidden,
             self.listing.sort_field,
             self.listing.sort_order,
         );
+        self.result(start_dir, select_file, entries)
+    }
+
+    fn result(
+        &self,
+        start_dir: PathBuf,
+        select_file: Option<PathBuf>,
+        entries: Result<Vec<Entry>, String>,
+    ) -> InitialOpenResult {
         InitialOpenResult {
             pane_id: self.pane_id,
             generation: self.generation,

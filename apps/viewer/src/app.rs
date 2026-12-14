@@ -17,10 +17,19 @@ pub(crate) enum Document {
 }
 #[derive(Clone, Copy)]
 pub(crate) enum Prompt {
-    Open,
     Find,
     Page,
 }
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum ImageScale {
+    ShrinkToFit,
+    Fit,
+    Manual,
+}
+
+pub(crate) const INSPECTOR_WIDTH: f32 = 240.;
+pub(crate) const FOOTER_HEIGHT: f32 = 32.;
+
 pub(crate) struct Viewer {
     pub(crate) focus: FocusHandle,
     pub(crate) window_controls_focus: crowbar_ui::WindowControlFocus,
@@ -39,6 +48,7 @@ pub(crate) struct Viewer {
     pub(crate) thumbnail_scroll: UniformListScrollHandle,
     pub(crate) thumbnail_top: usize,
     pub(crate) view: ViewState,
+    pub(crate) scale: ImageScale,
     pub(crate) page: usize,
     pub(crate) thumbnails: bool,
     pub(crate) inspector: bool,
@@ -87,6 +97,7 @@ impl Viewer {
             thumbnail_scroll: UniformListScrollHandle::new(),
             thumbnail_top: 0,
             view: ViewState::default(),
+            scale: ImageScale::ShrinkToFit,
             page: 0,
             thumbnails: true,
             inspector: false,
@@ -97,13 +108,14 @@ impl Viewer {
             matches: Vec::new(),
             match_index: 0,
             prompt: None,
-            status: "Open an image or PDF to begin.".into(),
+            status: String::new(),
             busy: false,
             generation: 0,
             pdf_busy: false,
             viewport: w.viewport_size(),
             _bounds: cx.observe_window_bounds(w, |s, w, cx| {
                 s.viewport = w.viewport_size();
+                s.fit_image();
                 s.refresh_pdf_layout(cx);
                 cx.notify();
             }),
@@ -132,10 +144,60 @@ impl Viewer {
             }
         };
         self.busy = true;
-        self.generation += 1;
-        let generation = self.generation;
         self.status = "Opening…".into();
-        self.path = Some(path.clone());
+        let opening = path.clone();
+        let task = cx.background_executor().spawn(async move {
+            if is_pdf(&path) {
+                let doc = Arc::new(PdfDocument::open(&path)?);
+                let page = doc.render_page(0, 1000)?;
+                let text = readable_pdf_text(doc.page_text(0));
+                let raster = Raster::new(page.width, page.height, page.rgba)
+                    .ok_or_else(|| "Invalid page raster dimensions.".to_string())?;
+                Ok::<_, String>((Document::Pdf(doc), raster, text))
+            } else {
+                let loaded = image_document::load_image(&path)?;
+                let raster = Raster::new(loaded.width, loaded.height, loaded.rgba.clone())
+                    .ok_or_else(|| "Invalid image raster dimensions.".to_string())?;
+                let siblings = image_document::sibling_images(&path).unwrap_or_default();
+                Ok((Document::Image(Arc::new(loaded), siblings), raster, String::new()))
+            }
+        });
+        cx.spawn(async move |this, cx| {
+            let result = task.await;
+            let _ = this.update(cx, |s, cx| {
+                s.busy = false;
+                match result {
+                    Ok((doc, raster, text)) => {
+                        s.replace_document(opening);
+                        let pdf = matches!(doc, Document::Pdf(_));
+                        if pdf {
+                            s.pages.insert(0, raster);
+                        } else {
+                            s.raster = Some(raster);
+                        }
+                        s.document = Some(doc);
+                        s.fit_image();
+                        s.page_text = text;
+                        s.text_page = Some(s.page);
+                        s.update_text_field(cx);
+                        s.status = String::new();
+                        eprintln!("VIEWER loaded kind={}", if pdf { "pdf" } else { "image" });
+                        s.fetch_pages(cx);
+                        s.fetch_thumbnails(cx);
+                    }
+                    Err(e) => s.status = format!("Could not open this file. {e}"),
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+        cx.notify();
+    }
+    fn replace_document(&mut self, path: PathBuf) {
+        self.generation += 1;
+        self.path = Some(path);
+        self.drag = None;
+        self.match_index = 0;
         self.text_page = None;
         self.text_focus_pending = false;
         self.matches.clear();
@@ -157,54 +219,34 @@ impl Viewer {
         self.page = 0;
         self.page_text = String::new();
         self.view = ViewState::default();
-        let task = cx.background_executor().spawn(async move {
-            if is_pdf(&path) {
-                let doc = Arc::new(PdfDocument::open(&path)?);
-                let page = doc.render_page(0, 1000)?;
-                let text = readable_pdf_text(doc.page_text(0));
-                let raster = Raster::new(page.width, page.height, page.rgba)
-                    .ok_or_else(|| "Invalid page raster dimensions.".to_string())?;
-                Ok::<_, String>((Document::Pdf(doc), raster, text))
-            } else {
-                let loaded = image_document::load_image(&path)?;
-                let raster = Raster::new(loaded.width, loaded.height, loaded.rgba.clone())
-                    .ok_or_else(|| "Invalid image raster dimensions.".to_string())?;
-                let siblings = image_document::sibling_images(&path).unwrap_or_default();
-                Ok((Document::Image(Arc::new(loaded), siblings), raster, String::new()))
-            }
-        });
-        cx.spawn(async move |this, cx| {
-            let result = task.await;
-            let _ = this.update(cx, |s, cx| {
-                if generation != s.generation {
-                    return;
-                }
+        self.scale = ImageScale::ShrinkToFit;
+    }
+
+    pub(crate) fn choose(&mut self, w: &mut Window, cx: &mut Context<Self>) {
+        if self.busy || self.prompt.is_some() {
+            return;
+        }
+        let request = crowbar_ui::choose_file("Open", cx);
+        self.busy = true;
+        cx.notify();
+        cx.spawn_in(w, async move |this, cx| {
+            let answer = request.await;
+            let _ = this.update_in(cx, |s, w, cx| {
                 s.busy = false;
-                match result {
-                    Ok((doc, raster, text)) => {
-                        let pdf = matches!(doc, Document::Pdf(_));
-                        if pdf {
-                            s.pages.insert(0, raster);
-                        } else {
-                            s.raster = Some(raster);
-                        }
-                        s.document = Some(doc);
-                        s.page_text = text;
-                        s.text_page = Some(s.page);
-                        s.update_text_field(cx);
-                        s.status = String::new();
-                        eprintln!("VIEWER loaded kind={}", if pdf { "pdf" } else { "image" });
-                        s.fetch_pages(cx);
-                        s.fetch_thumbnails(cx);
+                match answer {
+                    Ok(Some(path)) => {
+                        s.focus.focus(w, cx);
+                        s.open(path, cx);
                     }
-                    Err(e) => s.status = format!("Could not open this file. {e}"),
+                    Ok(None) => (),
+                    Err(error) => s.status = error.into(),
                 }
                 cx.notify();
             });
         })
         .detach();
-        cx.notify();
     }
+
     pub(crate) fn fetch_pages(&mut self, cx: &mut Context<Self>) {
         let Some(Document::Pdf(doc)) = &self.document else {
             return;
@@ -407,7 +449,7 @@ impl Viewer {
     }
 
     pub(crate) fn ask(&mut self, prompt: Prompt, w: &mut Window, cx: &mut Context<Self>) {
-        if !matches!(prompt, Prompt::Open) && !matches!(self.document, Some(Document::Pdf(_))) {
+        if self.busy || !matches!(self.document, Some(Document::Pdf(_))) {
             return;
         }
         self.prompt = Some(prompt);
@@ -424,7 +466,6 @@ impl Viewer {
         };
         self.focus.focus(w, cx);
         match prompt {
-            Prompt::Open => self.open(PathBuf::from(value), cx),
             Prompt::Page => {
                 if let Some(Document::Pdf(doc)) = &self.document {
                     match view_model::parse_page_number(&value, doc.page_count()) {
@@ -493,6 +534,23 @@ impl Viewer {
             cx.notify();
         }
     }
+    pub(crate) fn position(&self) -> Option<(usize, usize)> {
+        match &self.document {
+            Some(Document::Pdf(doc)) => Some((self.page, doc.page_count())),
+            Some(Document::Image(_, siblings)) => {
+                let path = self.path.as_ref()?;
+                let index = siblings
+                    .binary_search_by(|p| p.file_name().cmp(&path.file_name()))
+                    .ok()?;
+                if siblings[index] != *path {
+                    return None;
+                }
+                Some((index, siblings.len()))
+            }
+            None => None,
+        }
+    }
+
     pub(crate) fn step(&mut self, forward: bool, cx: &mut Context<Self>) {
         match &self.document {
             Some(Document::Pdf(_)) => self.select_page(
@@ -504,11 +562,11 @@ impl Viewer {
                 cx,
             ),
             Some(Document::Image(_, siblings)) => {
-                if let Some(i) = siblings.iter().position(|p| Some(p) == self.path.as_ref()) {
-                    let next = if forward { i + 1 } else { i.saturating_sub(1) };
-                    if let Some(path) = siblings.get(next) {
-                        self.open(path.clone(), cx);
-                    }
+                if let Some((i, _)) = self.position()
+                    && let Some(next) = if forward { i.checked_add(1) } else { i.checked_sub(1) }
+                    && let Some(path) = siblings.get(next)
+                {
+                    self.open(path.clone(), cx);
                 }
             }
             None => {}
@@ -536,6 +594,7 @@ impl Viewer {
                     && let Some(old) = s.raster.replace(raster)
                 {
                     cx.drop_image(old.image, None);
+                    s.fit_image();
                 }
                 s.busy = false;
                 cx.notify();
@@ -599,28 +658,26 @@ impl Viewer {
         }
     }
     pub(crate) fn zoom(&mut self, factor: f32, cx: &mut Context<Self>) {
+        self.scale = ImageScale::Manual;
         self.view.zoom_by(factor);
         self.refresh_pdf_layout(cx);
         cx.notify();
     }
-    pub(crate) fn fit(&mut self, w: &Window, cx: &mut Context<Self>) {
-        let bounds = w.viewport_size();
-        let (width, height) = self
-            .document
-            .as_ref()
-            .and_then(|d| match d {
-                Document::Image(r, _) => Some((r.width, r.height)),
-                Document::Pdf(_) => None,
-            })
-            .unwrap_or((1000, 1400));
-        self.view.fit(
-            (width, height),
-            (
-                f32::from(bounds.width) - if self.inspector { 300. } else { 48. },
-                f32::from(bounds.height) - 160.,
-            ),
-        );
-        cx.notify();
+    pub(crate) fn fit_image(&mut self) {
+        let Some(Document::Image(image, _)) = &self.document else {
+            return;
+        };
+        if self.scale == ImageScale::Manual {
+            return;
+        }
+        let inspector = if self.inspector { INSPECTOR_WIDTH } else { 0. };
+        let width = f32::from(self.viewport.width) - inspector - 32.;
+        let height = f32::from(self.viewport.height) - crowbar_ui::TITLEBAR_HEIGHT - FOOTER_HEIGHT - 32.;
+        self.view.fit((image.width, image.height), (width, height));
+        if self.scale == ImageScale::ShrinkToFit {
+            self.view.zoom = self.view.zoom.min(1.);
+        }
+        self.image_scroll.set_offset(Point::default());
     }
     pub(crate) fn wallpaper(&mut self, restore: bool, cx: &mut Context<Self>) {
         let (Some(shown), Some(Document::Image(image, _))) = (self.wallpaper_source, &self.document) else {
@@ -670,7 +727,7 @@ impl Viewer {
         action: impl Action,
         enabled: bool,
         w: &Window,
-    ) -> impl IntoElement {
+    ) -> gpui::Stateful<gpui::Div> {
         crowbar_ui::button(
             id,
             None,
@@ -681,7 +738,9 @@ impl Viewer {
             enabled,
         )
         .h(px(32.))
+        .rounded(px(7.))
         .px_2()
+        .whitespace_nowrap()
         .when(enabled, |b| {
             b.on_click(move |_, w, cx| w.dispatch_action(action.boxed_clone(), cx))
         })

@@ -640,6 +640,30 @@ fn returning_to_grid_does_not_decode_replaced_animated_webp_before_reprobe() {
 }
 
 #[test]
+fn the_picker_lists_the_resolved_folder_for_a_parent_of_a_link() {
+    let dir = temp_dir();
+    let root = dir.path().canonicalize().unwrap();
+    fs::create_dir_all(root.join("B/sub")).unwrap();
+    fs::create_dir(root.join("A")).unwrap();
+    std::os::unix::fs::symlink(root.join("B/sub"), root.join("A/link")).unwrap();
+    fs::write(root.join("B/notes.txt"), "chosen").unwrap();
+    let (mut ctrl, initial, _) = FilesController::new(
+        root.clone(),
+        SavedState::default(),
+        root.join("A/link/.."),
+        MockLauncher::ok(),
+    );
+    ctrl.apply_initial_open(initial.open_folder());
+    assert_eq!(ctrl.pane().location, Location::Directory(root.join("B")));
+    assert!(
+        ctrl.pane()
+            .entries
+            .iter()
+            .any(|entry| entry.path == root.join("B/notes.txt"))
+    );
+}
+
+#[test]
 fn picker_path_rejects_remote_hosts_and_preserves_spaces() {
     let dir = temp_dir();
     let local = dir.path().join("report");

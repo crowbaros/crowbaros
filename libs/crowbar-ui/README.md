@@ -16,10 +16,19 @@ Shared GPUI UI library for native CrowbarOS apps following `DESIGN.md`. It build
 The [desktop scene](src/desktop.rs) draws a supplied wallpaper and palette
 behind two sample windows, a bar and a dock. The front window shows the
 design's text on its canvas, even when variants share a wallpaper. Studio
-Settings and the shell's switcher scale the same 16∶9 scene to the available
+Settings, Theme Studio and the shell's switcher scale the same 16∶9 scene to the available
 space without reading any window content. In history, include artwork only
 for verified bundled pictures outside Studio Mode. For installed themes, `artwork_title` turns simple filenames
 like `blue-vent.webp` into **Blue Vent**. Keep personal filenames intact.
+
+## Choosing a file
+
+Call `choose_file` from an Open or Choose action and await its answer.
+It asks the desktop for one file and returns an absolute path, a
+cancellation or an error. Keep the current document and draft until the
+chosen file has loaded successfully. Decode and validate it on a worker.
+For a new filename use GPUI’s save prompt and verify the destination
+before writing. See [Files](../../apps/files/README.md).
 
 ## Following Appearance
 

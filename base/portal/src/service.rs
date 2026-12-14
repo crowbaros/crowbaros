@@ -211,7 +211,7 @@ mod tests {
     }
 
     #[test]
-    fn save_and_parented_open_dialogs_keep_the_parent_and_return_gtks_response() {
+    fn specific_file_and_nonmodal_dialogs_keep_the_parent_and_return_gtks_response() {
         use zvariant::{ObjectPath, OwnedObjectPath};
         struct Gtk;
 
@@ -229,7 +229,7 @@ mod tests {
                     && app == "editor"
                     && parent == "wayland:example"
                     && title == "Open"
-                    && options.is_empty();
+                    && options.get("modal").and_then(|v| bool::try_from(v).ok()) == Some(false);
                 (if valid { 1 } else { 2 }, HashMap::new())
             }
 
@@ -245,6 +245,7 @@ mod tests {
                     && app == "editor"
                     && parent == "wayland:example"
                     && title == "Save"
+                    && options.contains_key("current_file")
                     && options.get("current_name").and_then(|v| <&str>::try_from(v).ok()) == Some("note.txt");
                 (if valid { 1 } else { 2 }, HashMap::new())
             }
@@ -272,7 +273,7 @@ mod tests {
                     "editor",
                     "wayland:example",
                     "Open",
-                    HashMap::<String, OwnedValue>::new(),
+                    HashMap::from([("modal", Value::from(false))]),
                 ),
             )
             .unwrap();
@@ -284,7 +285,10 @@ mod tests {
             (1, HashMap::new())
         );
         let handle = ObjectPath::try_from("/request/save").unwrap();
-        let options = HashMap::from([("current_name", Value::from("note.txt"))]);
+        let options = HashMap::from([
+            ("current_name", Value::from("note.txt")),
+            ("current_file", Value::from(b"/tmp/note.txt\0".to_vec())),
+        ]);
         let reply = bus
             .connect()
             .call_method(
@@ -305,7 +309,7 @@ mod tests {
     }
 
     #[test]
-    fn open_file_uses_files_and_close_cancels_only_its_request() {
+    fn ordinary_open_and_save_use_files_and_close_cancels_only_its_request() {
         use std::os::unix::fs::PermissionsExt;
         use zvariant::ObjectPath;
         let Some(bus) = Bus::start() else { return };
@@ -316,6 +320,7 @@ mod tests {
 test "$1" = --pick || exit 1
 cat > "$0.input"
 if grep -q wait "$0.input"; then echo $$ > "$0.pid"; exec sleep 15; fi
+if grep -q save_name "$0.input"; then printf '%s' '{"uris":["file:///tmp/a%20b"]}'; exit; fi
 printf '%s' '{"uris":["file:///tmp/a%20b","file:///tmp/c"]}'
 "#,
         )
@@ -332,7 +337,7 @@ printf '%s' '{"uris":["file:///tmp/a%20b","file:///tmp/c"]}'
         served.request_name(NAME).unwrap();
         let client = bus.connect();
         let handle = ObjectPath::try_from("/org/freedesktop/portal/desktop/request/test/pick").unwrap();
-        let open = |client: Connection, title: &str| {
+        let open = |client: Connection, parent: &str, title: &str| {
             let options = HashMap::from([("multiple", Value::from(true)), ("accept_label", Value::from("Attach"))]);
             let reply = client
                 .call_method(
@@ -340,7 +345,7 @@ printf '%s' '{"uris":["file:///tmp/a%20b","file:///tmp/c"]}'
                     PATH,
                     Some("org.freedesktop.impl.portal.FileChooser"),
                     "OpenFile",
-                    &(&handle, "app", "", title, options),
+                    &(&handle, "app", parent, title, options),
                 )
                 .unwrap();
             reply
@@ -348,7 +353,7 @@ printf '%s' '{"uris":["file:///tmp/a%20b","file:///tmp/c"]}'
                 .deserialize::<(u32, HashMap<String, OwnedValue>)>()
                 .unwrap()
         };
-        let (code, mut result) = open(client.clone(), "Attach files");
+        let (code, mut result) = open(client.clone(), "", "Attach files");
         assert_eq!(code, 0);
         assert_eq!(
             Vec::<String>::try_from(result.remove("uris").unwrap()).unwrap(),
@@ -359,8 +364,37 @@ printf '%s' '{"uris":["file:///tmp/a%20b","file:///tmp/c"]}'
         assert!(spec.multiple && !spec.directory);
         assert_eq!(spec.accept, "Attach");
         assert_eq!(spec.title, "Attach files");
+        assert!(spec.wayland_parent.is_none());
+        assert_eq!(open(client.clone(), "wayland:test-parent", "Open File").0, 0);
+        let spec: crowbar_protocol::picker::Picker = serde_json::from_slice(&std::fs::read(&input).unwrap()).unwrap();
+        assert_eq!(spec.wayland_parent.as_deref(), Some("test-parent"));
+        let options = HashMap::from([
+            ("current_name", Value::from("a b")),
+            ("current_folder", Value::from(b"/tmp\0".to_vec())),
+            ("modal", Value::from(true)),
+        ]);
+        let reply = client
+            .call_method(
+                Some(NAME),
+                PATH,
+                Some("org.freedesktop.impl.portal.FileChooser"),
+                "SaveFile",
+                &(&handle, "editor", "wayland:test-parent", "Save File", options),
+            )
+            .unwrap();
+        let (code, mut output): (u32, HashMap<String, OwnedValue>) = reply.body().deserialize().unwrap();
+        assert_eq!(code, 0);
+        assert_eq!(
+            Vec::<String>::try_from(output.remove("uris").unwrap()).unwrap(),
+            ["file:///tmp/a%20b"]
+        );
+        let save: crowbar_protocol::picker::Picker = serde_json::from_slice(&std::fs::read(&input).unwrap()).unwrap();
+        assert_eq!(save.save_name.as_deref(), Some("a b"));
+        assert_eq!(save.accept, "Save");
+        assert_eq!(save.wayland_parent.as_deref(), Some("test-parent"));
+        assert_eq!(save.folder.unwrap(), b"/tmp");
         std::thread::scope(|scope| {
-            let pending = scope.spawn(|| open(client.clone(), "wait"));
+            let pending = scope.spawn(|| open(client.clone(), "wayland:test-parent", "wait"));
             let deadline = Instant::now() + PATIENCE;
             let pid = loop {
                 if let Some(pid) = std::fs::read_to_string(bus.dir.join("picker.pid"))

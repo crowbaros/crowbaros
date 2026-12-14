@@ -8,11 +8,30 @@ demand.
 ## Picking files
 
 The desktop portal opens Files in picker mode for requests such as Attach
-in the Agent drawer. Pick a file with Enter, a double-click or the action
-button. Ctrl+click and Shift+click select several when the caller allows it.
-Ctrl+Enter confirms a selection, including a folder. Ctrl+L accepts a local file path directly. Escape from the browser, Cancel and
-closing the window leave the caller's selection empty. Browsing in the
-picker leaves saved preferences alone. Archives are selected as files.
+in the Agent drawer and Choose image in Studio Settings. The picker stays
+above the requesting Wayland window and closes if that window goes away.
+Space previews a selection. Escape from the browser, Cancel and closing
+the window leave the caller's selection empty. Browsing in the picker
+leaves saved preferences alone. Archives are selected as files.
+
+**Open** a file with Enter, a double-click or the action button. Ctrl+click
+and Shift+click select several when the caller allows it. Ctrl+Enter
+confirms a selection, including a folder. Ctrl+L accepts a local path.
+Press Ctrl+3 for the thumbnail grid and Ctrl+2 to return to the list.
+
+![Choosing Caldera in the Files grid on One Light](docs/assets/open.webp)
+
+**Save** in a folder with the name at the bottom of the window. Type over
+the selected part of the name to keep its extension. Tab moves between
+the name and the browser. Choosing a file or entering its path with Ctrl+L
+fills in the name. Editing the name cancels any pending location lookup.
+Press Enter in the name field or click Save. For an
+existing file, review the name and choose Replace or press Ctrl+Enter.
+Escape backs out of that review. Files checks the destination again and
+asks for a fresh choice if it changed. It returns the full path it checked,
+with the containing folder resolved. The calling app writes the file.
+
+![Reviewing an existing filename with Replace and Go back](docs/assets/replace.webp)
 
 ## Features
 

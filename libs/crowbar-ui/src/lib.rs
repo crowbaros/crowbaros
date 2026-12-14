@@ -43,7 +43,27 @@ pub use tree_check::{
     TreeControl, TreeIssue, TreeReport, assert_window_tree, audit_tree, capture_window_tree, check_window_tree,
 };
 
-use std::borrow::Cow;
+use std::{borrow::Cow, path::PathBuf};
+
+/// Ask the desktop for one local file. Cancellation yields no selection.
+pub fn choose_file(
+    label: &'static str,
+    cx: &gpui::App,
+) -> impl Future<Output = Result<Option<PathBuf>, &'static str>> + use<> {
+    let picker = cx.prompt_for_paths(gpui::PathPromptOptions {
+        files: true,
+        directories: false,
+        multiple: false,
+        prompt: Some(label.into()),
+    });
+    async move {
+        match picker.await {
+            Ok(Ok(Some(mut paths))) if paths.len() == 1 && paths[0].is_absolute() => Ok(paths.pop()),
+            Ok(Ok(None)) => Ok(None),
+            _ => Err("Could not choose a file. Try again or open it from Files."),
+        }
+    }
+}
 
 /// Primary UI font family (bundled static Manrope weights 400, 600, 700).
 pub const FONT_UI: &str = "Manrope";

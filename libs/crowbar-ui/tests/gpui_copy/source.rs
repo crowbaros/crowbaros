@@ -431,3 +431,13 @@ fn wayland_displays_keep_the_oriented_current_mode_in_device_pixels() {
     let display = source("gpui_linux/src/linux/wayland/display.rs");
     assert!(display.contains("Some(self.physical_size)"));
 }
+
+#[test]
+fn a_wayland_dialog_holds_its_imported_parent_until_close() {
+    let window = source("gpui_linux/src/linux/wayland/window.rs");
+    let client = source("gpui_linux/src/linux/wayland/client.rs");
+    assert!(window.contains("importer.import_toplevel("));
+    assert!(window.contains("imported.set_parent_of("));
+    assert!(window.contains("imported.destroy();"));
+    assert!(client.contains("zxdg_imported_v2::Event::Destroyed"));
+}

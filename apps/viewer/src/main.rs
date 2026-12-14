@@ -55,6 +55,38 @@ actions!(
     ]
 );
 
+fn init(cx: &mut gpui::App) {
+    bootstrap_component_app(cx);
+    cx.bind_keys([
+        KeyBinding::new("ctrl-o", Open, Some("Viewer")),
+        KeyBinding::new("ctrl-q", Quit, Some("Viewer")),
+        KeyBinding::new("ctrl-=", ZoomIn, Some("Viewer")),
+        KeyBinding::new("ctrl-+", ZoomIn, Some("Viewer")),
+        KeyBinding::new("ctrl--", ZoomOut, Some("Viewer")),
+        KeyBinding::new("ctrl-0", Fit, Some("Viewer")),
+        KeyBinding::new("ctrl-1", Actual, Some("Viewer")),
+        KeyBinding::new("ctrl-r", Rotate, Some("Viewer")),
+        KeyBinding::new("ctrl-shift-w", SetWallpaper, Some("Viewer && !Input")),
+        KeyBinding::new("ctrl-alt-w", FollowThemeWallpaper, Some("Viewer && !Input")),
+        KeyBinding::new("ctrl-i", Inspector, Some("Viewer")),
+        KeyBinding::new("ctrl-b", Thumbnails, Some("Viewer")),
+        KeyBinding::new("ctrl-t", Text, Some("Viewer")),
+        KeyBinding::new("left", Previous, Some("Viewer && !Input")),
+        KeyBinding::new("right", Next, Some("Viewer && !Input")),
+        KeyBinding::new("pageup", Previous, Some("Viewer && !Input")),
+        KeyBinding::new("pagedown", Next, Some("Viewer && !Input")),
+        KeyBinding::new("f3", NextMatch, Some("Viewer")),
+        KeyBinding::new("shift-f3", PreviousMatch, Some("Viewer")),
+        KeyBinding::new("ctrl-shift-c", CopyPageText, Some("Viewer")),
+        KeyBinding::new("ctrl-f", Find, Some("Viewer")),
+        KeyBinding::new("ctrl-f", Find, Some("Viewer > Input")),
+        KeyBinding::new("ctrl-g", GoTo, Some("Viewer")),
+        KeyBinding::new("ctrl-c", CopyImage, Some("Viewer && !Input")),
+        KeyBinding::new("enter", Confirm, Some("ViewerPrompt > Input")),
+        KeyBinding::new("escape", Dismiss, Some("Viewer")),
+    ]);
+}
+
 fn main() -> std::process::ExitCode {
     let mut args = std::env::args_os().skip(1);
     let first = args.next();
@@ -91,35 +123,7 @@ fn main() -> std::process::ExitCode {
     gpui_platform::application()
         .with_assets(gpui_kit_assets::Assets)
         .run(crowbar_ui::with_user_theme(move |cx| {
-            bootstrap_component_app(cx);
-            cx.bind_keys([
-                KeyBinding::new("ctrl-o", Open, Some("Viewer")),
-                KeyBinding::new("ctrl-q", Quit, Some("Viewer")),
-                KeyBinding::new("ctrl-=", ZoomIn, Some("Viewer")),
-                KeyBinding::new("ctrl-+", ZoomIn, Some("Viewer")),
-                KeyBinding::new("ctrl--", ZoomOut, Some("Viewer")),
-                KeyBinding::new("ctrl-0", Fit, Some("Viewer")),
-                KeyBinding::new("ctrl-1", Actual, Some("Viewer")),
-                KeyBinding::new("ctrl-r", Rotate, Some("Viewer")),
-                KeyBinding::new("ctrl-shift-w", SetWallpaper, Some("Viewer && !Input")),
-                KeyBinding::new("ctrl-alt-w", FollowThemeWallpaper, Some("Viewer && !Input")),
-                KeyBinding::new("ctrl-i", Inspector, Some("Viewer")),
-                KeyBinding::new("ctrl-b", Thumbnails, Some("Viewer")),
-                KeyBinding::new("ctrl-t", Text, Some("Viewer")),
-                KeyBinding::new("left", Previous, Some("Viewer && !Input")),
-                KeyBinding::new("right", Next, Some("Viewer && !Input")),
-                KeyBinding::new("pageup", Previous, Some("Viewer && !Input")),
-                KeyBinding::new("pagedown", Next, Some("Viewer && !Input")),
-                KeyBinding::new("f3", NextMatch, Some("Viewer")),
-                KeyBinding::new("shift-f3", PreviousMatch, Some("Viewer")),
-                KeyBinding::new("ctrl-shift-c", CopyPageText, Some("Viewer")),
-                KeyBinding::new("ctrl-f", Find, Some("Viewer")),
-                KeyBinding::new("ctrl-f", Find, Some("Viewer > Input")),
-                KeyBinding::new("ctrl-g", GoTo, Some("Viewer")),
-                KeyBinding::new("ctrl-c", CopyImage, Some("Viewer && !Input")),
-                KeyBinding::new("enter", Confirm, Some("ViewerPrompt > Input")),
-                KeyBinding::new("escape", Dismiss, Some("Viewer")),
-            ]);
+            init(cx);
             let bounds = Bounds::centered(None, size(px(1000.), px(720.)), cx);
             if let Err(e) = cx.open_window(
                 WindowOptions {
@@ -144,6 +148,83 @@ fn main() -> std::process::ExitCode {
 mod tests {
     use super::app::{readable_pdf_text, rotated_pixels};
     use super::*;
+    #[gpui::test]
+    fn a_large_image_opens_in_view_and_manual_zoom_survives_rotation(cx: &mut gpui::TestAppContext) {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("Panorama.png");
+        image::RgbaImage::new(4096, 64).save(&path).unwrap();
+        cx.update(init);
+        let (view, cx) = cx.add_window_view(|w, cx| Viewer::new(None, w, cx));
+        cx.simulate_keystrokes("ctrl-o");
+        cx.simulate_path_prompt_response(|_| Some(vec![path]));
+        cx.run_until_parked();
+        cx.update(|w, cx| {
+            let s = view.read(cx);
+            assert!(s.raster.is_some());
+            assert!(s.view.zoom > 0. && s.view.zoom * 4096. <= f32::from(w.viewport_size().width));
+        });
+        cx.simulate_keystrokes("ctrl-r");
+        cx.run_until_parked();
+        cx.update(|w, cx| {
+            let s = view.read(cx);
+            assert!(s.view.zoom * 4096. <= f32::from(w.viewport_size().height));
+        });
+        cx.simulate_keystrokes("ctrl-1 ctrl-r");
+        cx.run_until_parked();
+        cx.update(|_, cx| assert!((view.read(cx).view.zoom - 1.).abs() < f32::EPSILON));
+    }
+
+    #[gpui::test]
+    fn opening_from_files_keeps_the_picture_until_another_is_ready(cx: &mut gpui::TestAppContext) {
+        let dir = tempfile::tempdir().unwrap();
+        let first = dir.path().join("Early frost.png");
+        let second = dir.path().join("Late frost.png");
+        image::RgbaImage::new(4, 3).save(&first).unwrap();
+        image::RgbaImage::new(8, 6).save(&second).unwrap();
+        cx.update(init);
+        let (view, cx) = cx.add_window_view(|window, cx| Viewer::new(Some(first.clone()), window, cx));
+        cx.run_until_parked();
+        cx.simulate_keystrokes("ctrl-r");
+        cx.run_until_parked();
+        let original = cx.update(|_, cx| view.read(cx).raster.as_ref().unwrap().image.clone());
+        cx.simulate_keystrokes("left");
+        cx.run_until_parked();
+        cx.update(|_, cx| assert_eq!(view.read(cx).view.quarter_turns, 1));
+        for answer in [
+            None,
+            Some(vec![dir.path().join("missing.png")]),
+            Some(Vec::new()),
+            Some(vec![PathBuf::from("relative.png")]),
+        ] {
+            cx.simulate_keystrokes("ctrl-o ctrl-o");
+            assert!(cx.did_prompt_for_paths());
+            let error = answer.is_some();
+            cx.simulate_path_prompt_response(|options| {
+                assert!(options.files && !options.directories && !options.multiple);
+                answer
+            });
+            cx.run_until_parked();
+            assert!(!cx.did_prompt_for_paths());
+            cx.update(|_, cx| {
+                let s = view.read(cx);
+                assert!(!s.busy && s.prompt.is_none());
+                assert_eq!(s.path.as_ref(), Some(&first));
+                assert!(Arc::ptr_eq(&s.raster.as_ref().unwrap().image, &original));
+                assert_eq!(s.status.contains("Could not"), error);
+            });
+        }
+        cx.simulate_keystrokes("ctrl-o");
+        cx.simulate_path_prompt_response(|_| Some(vec![second.clone()]));
+        cx.run_until_parked();
+        cx.update(|_, cx| {
+            let s = view.read(cx);
+            assert_eq!(s.path.as_ref(), Some(&second));
+            let image = s.raster.as_ref().unwrap();
+            assert_eq!((image.width, image.height), (8, 6));
+            assert!((s.view.zoom - 1.).abs() < f32::EPSILON);
+            assert!(s.status.is_empty() && !s.busy);
+        });
+    }
     #[gpui::test]
     #[ignore = "peer for the saved appearance journey"]
     fn appearance_journey_viewer(cx: &mut gpui::TestAppContext) {

@@ -161,6 +161,11 @@ pub(crate) fn render_header(app: &FilesApp, window: &Window, p: UiPalette, cx: &
             let parts = fs_model::breadcrumbs(dir, &ctrl.home);
             let total = parts.len();
             for (idx, (label, path)) in parts.into_iter().enumerate() {
+                let label = if app.picker.is_some() && path == ctrl.home {
+                    "Home".to_owned()
+                } else {
+                    label
+                };
                 let is_last = idx + 1 == total;
                 if idx > 0 {
                     crumbs = crumbs.child(
@@ -178,8 +183,13 @@ pub(crate) fn render_header(app: &FilesApp, window: &Window, p: UiPalette, cx: &
                         .py(px(3.))
                         .rounded(px(4.))
                         .cursor_pointer()
-                        .font_family(FONT_MONO)
-                        .text_size(px(TEXT_SUPPORTING))
+                        .when(app.picker.is_none(), |d| d.font_family(FONT_MONO))
+                        .when(app.picker.is_some() && is_last, |d| d.font_weight(FontWeight::SEMIBOLD))
+                        .text_size(px(if app.picker.is_some() {
+                            TEXT_LABEL
+                        } else {
+                            TEXT_SUPPORTING
+                        }))
                         .text_color(rgb(if is_last { p.text } else { p.muted }))
                         .hover(move |s| s.bg(rgb(hover_bg)).text_color(rgb(p.text)))
                         .child(label)

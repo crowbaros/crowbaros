@@ -12,6 +12,7 @@ use gpui::{Context, Div, FontWeight, div, prelude::*, px, rgb};
 
 pub(crate) fn render_sidebar(app: &FilesApp, p: UiPalette, cx: &mut Context<FilesApp>) -> Div {
     let ctrl = &app.controller;
+    let highlight = if app.picker.is_some() { p.canvas } else { p.surface };
     let active_loc = ctrl.pane().location.clone();
 
     let section_header = |label: &'static str, accent: bool| {
@@ -52,8 +53,8 @@ pub(crate) fn render_sidebar(app: &FilesApp, p: UiPalette, cx: &mut Context<File
                     .gap(px(9.))
                     .rounded(px(4.))
                     .cursor_pointer()
-                    .when(is_active, |d| d.bg(rgb(p.surface)))
-                    .hover(move |s| s.bg(rgb(p.surface)))
+                    .when(is_active, |d| d.bg(rgb(highlight)))
+                    .hover(move |s| s.bg(rgb(highlight)))
                     .child(icon("pin", if is_active { p.signal_fg() } else { p.muted }, 13.5))
                     .child(
                         div()
@@ -105,8 +106,8 @@ pub(crate) fn render_sidebar(app: &FilesApp, p: UiPalette, cx: &mut Context<File
                 .gap(px(9.))
                 .rounded(px(4.))
                 .cursor_pointer()
-                .when(is_active, |d| d.bg(rgb(p.surface)))
-                .hover(move |s| s.bg(rgb(p.surface)))
+                .when(is_active, |d| d.bg(rgb(highlight)))
+                .hover(move |s| s.bg(rgb(highlight)))
                 .child(icon(item.icon, if is_active { p.signal_fg() } else { p.muted }, 14.))
                 .child(
                     div()
@@ -146,8 +147,8 @@ pub(crate) fn render_sidebar(app: &FilesApp, p: UiPalette, cx: &mut Context<File
                 .gap(px(9.))
                 .rounded(px(4.))
                 .cursor_pointer()
-                .when(is_active, |d| d.bg(rgb(p.surface)))
-                .hover(move |s| s.bg(rgb(p.surface)))
+                .when(is_active, |d| d.bg(rgb(highlight)))
+                .hover(move |s| s.bg(rgb(highlight)))
                 .child(icon(ic, if is_active { p.signal_fg() } else { p.muted }, 14.))
                 .child(
                     div()
@@ -178,8 +179,8 @@ pub(crate) fn render_sidebar(app: &FilesApp, p: UiPalette, cx: &mut Context<File
                 .gap(px(9.))
                 .rounded(px(4.))
                 .cursor_pointer()
-                .when(is_active, |d| d.bg(rgb(p.surface)))
-                .hover(move |s| s.bg(rgb(p.surface)))
+                .when(is_active, |d| d.bg(rgb(highlight)))
+                .hover(move |s| s.bg(rgb(highlight)))
                 .child(icon(drive.icon, if is_active { p.signal_fg() } else { p.muted }, 14.))
                 .child(
                     div()
@@ -200,14 +201,15 @@ pub(crate) fn render_sidebar(app: &FilesApp, p: UiPalette, cx: &mut Context<File
 
     let help_open = matches!(ctrl.overlay, Some(Overlay::Help));
     div()
-        .w(px(204.))
+        .w(px(if app.picker.is_some() { 172. } else { 204. }))
         .flex_shrink_0()
         .h_full()
         .flex()
         .flex_col()
-        .bg(rgb(p.canvas))
-        .border_r_1()
-        .border_color(rgb(p.line))
+        .when(app.picker.is_some(), |d| d.bg(rgb(p.surface)))
+        .when(app.picker.is_none(), |d| {
+            d.bg(rgb(p.canvas)).border_r_1().border_color(rgb(p.line))
+        })
         .child(list)
         .when(app.picker.is_none(), |d| {
             d.child(

@@ -23,7 +23,7 @@ impl Render for FilesApp {
             panes_row = panes_row.child(panes::render_pane(self, idx, p, cx));
         }
 
-        self.root_element(p, cx)
+        self.root_element(p, window, cx)
             .child(header::render_header(self, window, p, cx))
             .child(
                 div()

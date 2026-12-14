@@ -1,10 +1,13 @@
 // SPDX-License-Identifier: MIT
 mod appearance;
 mod document;
+mod files;
+use crowbar_fs::FileTarget;
 use crowbar_ui::{
     FONT_MONO, FONT_UI, UiPalette, WindowControlFocus, bootstrap_component_app, prompt_bar, titlebar,
     watch_user_palette, window_controls,
 };
+use files::FileWork;
 use gpui::{
     Action, App, Bounds, Context, Entity, EntityInputHandler, FocusHandle, Focusable, KeyBinding, Subscription, Window,
     WindowBounds, WindowOptions, actions, div, prelude::*, px, rgb, size,
@@ -38,7 +41,7 @@ actions!(
 );
 
 struct Tab {
-    path: Option<PathBuf>,
+    target: Option<FileTarget>,
     buffer: Entity<EditorState>,
     saved: Rope,
     preview: bool,
@@ -46,9 +49,12 @@ struct Tab {
 }
 
 impl Tab {
+    fn path(&self) -> Option<&Path> {
+        self.target.as_ref().map(FileTarget::path)
+    }
+
     fn name(&self) -> String {
-        self.path
-            .as_deref()
+        self.path()
             .and_then(Path::file_name)
             .map_or_else(|| "Untitled".into(), |name| name.to_string_lossy().into_owned())
     }
@@ -60,29 +66,23 @@ impl Tab {
 
 #[derive(Clone, Debug)]
 enum Prompt {
-    Open,
-    SaveAs,
     Line,
     FindForReplace,
     Replacement(String),
-    Overwrite(PathBuf),
     Discard { quit: bool },
 }
 
 impl Prompt {
     fn label(&self) -> &'static str {
         match self {
-            Self::Open => "Open file",
-            Self::SaveAs => "Save as",
             Self::Line => "Go to line",
             Self::FindForReplace => "Find text to replace",
             Self::Replacement(_) => "Replace with",
-            Self::Overwrite(_) => "Replace the existing file?",
             Self::Discard { .. } => "Discard unsaved changes?",
         }
     }
     fn confirmation(&self) -> bool {
-        matches!(self, Self::Overwrite(_) | Self::Discard { .. })
+        matches!(self, Self::Discard { .. })
     }
 }
 
@@ -90,10 +90,12 @@ struct Editor {
     tabs: Vec<Tab>,
     active: usize,
     prompt: Option<Prompt>,
+    working: Option<FileWork>,
     field: Entity<InputState>,
     focus: FocusHandle,
     window_controls_focus: WindowControlFocus,
     message: String,
+    saved_notice: Option<String>,
     palette: UiPalette,
     numbers: bool,
     wrap: bool,
@@ -112,24 +114,26 @@ impl Editor {
             tabs: Vec::new(),
             active: 0,
             prompt: None,
+            working: None,
             field,
             focus: cx.focus_handle(),
             window_controls_focus: WindowControlFocus::new(cx),
             message: String::new(),
+            saved_notice: None,
             palette,
             numbers: true,
             wrap: true,
         };
-        for path in paths {
-            this.open(path, w, cx);
-        }
-        if this.tabs.is_empty() {
-            this.add(None, String::new(), w, cx);
+        this.add(None, String::new(), w, cx);
+        if !paths.is_empty() {
+            this.load(paths, w, cx);
         }
         let weak = cx.weak_entity();
         w.on_window_should_close(cx, move |w, cx| {
             weak.update(cx, |this, cx| {
-                if this.tabs.iter().any(|t| t.dirty(cx)) {
+                if this.working == Some(FileWork::Writing) {
+                    false
+                } else if this.tabs.iter().any(|t| t.dirty(cx)) {
                     this.request_close(true, w, cx);
                     false
                 } else {
@@ -151,11 +155,11 @@ impl Editor {
             self.tab().buffer.read(cx).focus_handle(cx).focus(w, cx);
         }
     }
-    fn add(&mut self, path: Option<PathBuf>, text: String, w: &mut Window, cx: &mut Context<Self>) {
+    fn add(&mut self, target: Option<FileTarget>, text: String, w: &mut Window, cx: &mut Context<Self>) {
         let buffer = cx.new(|cx| {
             // Folding, bracket closing, and smart indent are newer defaults; keep them off.
             EditorState::new(w, cx)
-                .language(document::language(path.as_deref()))
+                .language(document::language(target.as_ref().map(FileTarget::path)))
                 .line_number(self.numbers)
                 .soft_wrap(self.wrap)
                 .searchable(true)
@@ -165,13 +169,16 @@ impl Editor {
                 .default_value(text)
         });
         let saved = buffer.read(cx).text().clone();
-        let events = cx.subscribe(&buffer, |_, _, event, cx| {
+        let events = cx.subscribe(&buffer, |s, changed, event, cx| {
             if matches!(event, InputEvent::Change) {
+                if s.working.is_none() && s.tab().buffer == changed {
+                    s.saved_notice = None;
+                }
                 cx.notify();
             }
         });
         self.tabs.push(Tab {
-            path,
+            target,
             buffer,
             saved,
             preview: false,
@@ -181,56 +188,32 @@ impl Editor {
     }
     fn select(&mut self, index: usize, w: &mut Window, cx: &mut Context<Self>) {
         self.active = index;
+        self.saved_notice = None;
+        if self.working.is_none() {
+            self.message.clear();
+        }
         self.prompt = None;
         self.focus_buffer(w, cx);
         cx.notify();
     }
-    fn open(&mut self, path: PathBuf, w: &mut Window, cx: &mut Context<Self>) {
-        match std::fs::canonicalize(&path).and_then(|p| {
-            if let Some(index) = self.tabs.iter().position(|t| t.path.as_ref() == Some(&p)) {
-                self.select(index, w, cx);
-            } else {
-                let text = document::read(&p)?;
-                self.add(Some(p), text, w, cx);
-            }
-            Ok(())
-        }) {
-            Ok(()) => (),
-            Err(e) => self.message = format!("Could not open {} · {e}", path.display()),
-        }
-    }
-    fn ask(&mut self, prompt: Prompt, initial: String, w: &mut Window, cx: &mut Context<Self>) {
+    fn ask(&mut self, prompt: Prompt, w: &mut Window, cx: &mut Context<Self>) {
         if prompt.confirmation() {
             self.focus.focus(w, cx);
         } else {
             self.field.update(cx, |input, cx| {
-                input.set_value(initial, w, cx);
+                input.set_value("", w, cx);
                 input.focus(w, cx);
             });
         }
         self.prompt = Some(prompt);
+        self.saved_notice = None;
         self.message.clear();
         cx.notify();
     }
-    fn write(&mut self, path: PathBuf, w: &mut Window, cx: &mut Context<Self>) {
-        let text = self.tab().buffer.read(cx).value();
-        match document::save(&path, &text) {
-            Ok(()) => {
-                let tab = &mut self.tabs[self.active];
-                tab.path = Some(std::fs::canonicalize(&path).unwrap_or(path));
-                tab.saved = tab.buffer.read(cx).text().clone();
-                tab.buffer.update(cx, |input, cx| {
-                    input.set_highlighter(document::language(tab.path.as_deref()), cx);
-                });
-                self.message = format!("Saved {}", tab.name());
-                self.prompt = None;
-                self.focus_buffer(w, cx);
-            }
-            Err(e) => self.message = format!("Could not save {} · {e}", path.display()),
-        }
-        cx.notify();
-    }
     fn request_close(&mut self, quit: bool, w: &mut Window, cx: &mut Context<Self>) {
+        if self.working.is_some() {
+            return;
+        }
         let dirty = if quit {
             self.tabs.iter().position(|t| t.dirty(cx))
         } else {
@@ -238,7 +221,7 @@ impl Editor {
         };
         if let Some(i) = dirty {
             self.active = i;
-            self.ask(Prompt::Discard { quit }, String::new(), w, cx);
+            self.ask(Prompt::Discard { quit }, w, cx);
         } else if quit {
             w.remove_window();
         } else {
@@ -257,16 +240,6 @@ impl Editor {
         let Some(prompt) = self.prompt.clone() else { return };
         let value = self.field.read(cx).value().to_string();
         match prompt {
-            Prompt::Open => self.open(PathBuf::from(value), w, cx),
-            Prompt::SaveAs => {
-                let path = PathBuf::from(value);
-                if path.exists() && Some(&path) != self.tab().path.as_ref() {
-                    self.ask(Prompt::Overwrite(path), String::new(), w, cx);
-                } else {
-                    self.write(path, w, cx);
-                }
-            }
-            Prompt::Overwrite(path) => self.write(path, w, cx),
             Prompt::Discard { quit } => {
                 if self.tabs.len() == 1 {
                     w.remove_window();
@@ -291,7 +264,7 @@ impl Editor {
             }
             Prompt::FindForReplace => {
                 if !value.is_empty() {
-                    self.ask(Prompt::Replacement(value), String::new(), w, cx);
+                    self.ask(Prompt::Replacement(value), w, cx);
                 }
             }
             Prompt::Replacement(query) => {
@@ -339,24 +312,19 @@ impl Render for Editor {
             .track_focus(&self.focus)
             .key_context(if self.prompt.is_some() {
                 "EditorPrompt"
+            } else if self.working.is_some() {
+                "EditorBusy"
             } else {
                 "Editor"
             })
             .on_action(cx.listener(|s, _: &New, w, cx| s.add(None, String::new(), w, cx)))
-            .on_action(cx.listener(|s, _: &Open, w, cx| s.ask(Prompt::Open, String::new(), w, cx)))
-            .on_action(cx.listener(|s, _: &SaveAs, w, cx| {
-                s.ask(
-                    Prompt::SaveAs,
-                    s.tab().path.as_deref().map_or_default(|p| p.display().to_string()),
-                    w,
-                    cx,
-                );
-            }))
+            .on_action(cx.listener(|s, _: &Open, w, cx| s.choose_open(w, cx)))
+            .on_action(cx.listener(|s, _: &SaveAs, w, cx| s.choose_save(w, cx)))
             .on_action(cx.listener(|s, _: &Save, w, cx| {
-                if let Some(p) = s.tab().path.clone() {
-                    s.write(p, w, cx);
+                if let Some(target) = s.tab().target.clone() {
+                    s.write(target, w, cx);
                 } else {
-                    s.ask(Prompt::SaveAs, String::new(), w, cx);
+                    s.choose_save(w, cx);
                 }
             }))
             .on_action(cx.listener(|s, _: &Close, w, cx| s.request_close(false, w, cx)))
@@ -365,8 +333,8 @@ impl Render for Editor {
             .on_action(
                 cx.listener(|s, _: &PreviousTab, w, cx| s.select((s.active + s.tabs.len() - 1) % s.tabs.len(), w, cx)),
             )
-            .on_action(cx.listener(|s, _: &Replace, w, cx| s.ask(Prompt::FindForReplace, String::new(), w, cx)))
-            .on_action(cx.listener(|s, _: &GoTo, w, cx| s.ask(Prompt::Line, String::new(), w, cx)))
+            .on_action(cx.listener(|s, _: &Replace, w, cx| s.ask(Prompt::FindForReplace, w, cx)))
+            .on_action(cx.listener(|s, _: &GoTo, w, cx| s.ask(Prompt::Line, w, cx)))
             .on_action(cx.listener(|s, _: &Preview, w, cx| {
                 s.tabs[s.active].preview = !s.tab().preview;
                 s.focus_buffer(w, cx);
@@ -425,7 +393,7 @@ impl Render for Editor {
                         d.border_b_2().border_color(rgb(p.focus)).bg(rgb(p.canvas))
                     })
                     .on_click(cx.listener(move |s, _, w, cx| {
-                        if s.prompt.is_none() {
+                        if s.prompt.is_none() && s.working.is_none() {
                             s.select(i, w, cx);
                         }
                     }))
@@ -441,30 +409,25 @@ impl Render for Editor {
                     .px_2()
                     .py_1()
                     .bg(rgb(p.surface))
+                    .relative()
                     .child(control("New", New, p))
                     .child(control("Open", Open, p))
                     .child(control("Save", Save, p))
                     .child(control("Save as", SaveAs, p))
-                    .child(control(if self.tab().preview { "Edit" } else { "Preview" }, Preview, p)),
+                    .child(control(if self.tab().preview { "Edit" } else { "Preview" }, Preview, p))
+                    .when(self.working.is_some(), |d| {
+                        d.opacity(0.5).child(div().absolute().inset_0().occlude())
+                    }),
             );
         }
         view = view.child(tabs);
         if let Some(prompt) = &self.prompt {
             let mut bar = prompt_bar(prompt.label(), p);
             if prompt.confirmation() {
-                let detail = match prompt {
-                    Prompt::Overwrite(path) => path.display().to_string(),
-                    _ => self.tab().name(),
-                };
-                bar = bar.child(detail).child(control("Cancel", Dismiss, p)).child(control(
-                    if matches!(prompt, Prompt::Discard { .. }) {
-                        "Discard"
-                    } else {
-                        "Replace"
-                    },
-                    Confirm,
-                    p,
-                ));
+                bar = bar
+                    .child(self.tab().name())
+                    .child(control("Cancel", Dismiss, p))
+                    .child(control("Discard", Confirm, p));
             } else {
                 bar = bar
                     .child(crowbar_ui::component_input(&self.field, w, cx))
@@ -492,10 +455,12 @@ impl Render for Editor {
         };
         let status = if !self.message.is_empty() {
             self.message.clone()
+        } else if let Some(saved) = &self.saved_notice {
+            saved.clone()
         } else if t.preview {
             "Markdown preview · Ctrl+Shift+P to edit".into()
         } else {
-            t.path.as_ref().map_or_else(
+            t.path().map_or_else(
                 || "Ctrl+O  Open file     Ctrl+S  Save".into(),
                 |p| p.display().to_string(),
             )
@@ -578,6 +543,143 @@ mod tests {
     use gpui::TestAppContext;
 
     #[gpui::test]
+    fn a_save_belongs_to_its_snapshot_and_its_tab(cx: &mut TestAppContext) {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("test.txt");
+        std::fs::write(&path, "original").unwrap();
+        cx.update(init);
+        let mut editor = None;
+        let (_, cx) = cx.add_window_view(|w, cx| {
+            let view = cx.new(|cx| Editor::new(vec![path.clone()], w, cx));
+            editor = Some(view.clone());
+            Root::new(view, w, cx)
+        });
+        cx.run_until_parked();
+        let editor = editor.unwrap();
+        cx.simulate_keystrokes("ctrl-a a");
+        cx.update(|w, cx| {
+            editor.update(cx, |e, cx| {
+                e.write(e.tab().target.clone().unwrap(), w, cx);
+                e.tab()
+                    .buffer
+                    .update(cx, |input, cx| input.replace_text_in_range(None, "b", w, cx));
+            });
+        });
+        cx.run_until_parked();
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), "a");
+        cx.update(|_, cx| {
+            let e = editor.read(cx);
+            assert!(e.tab().dirty(cx));
+            assert_eq!(e.tab().buffer.read(cx).value().as_str(), "ab");
+            assert!(e.saved_notice.as_deref().unwrap().contains("unsaved"));
+        });
+        cx.simulate_keystrokes("ctrl-s");
+        cx.run_until_parked();
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), "ab");
+        cx.simulate_keystrokes("c");
+        cx.update(|_, cx| {
+            let e = editor.read(cx);
+            assert!(e.tab().dirty(cx));
+            assert!(e.saved_notice.is_none());
+        });
+        cx.simulate_keystrokes("ctrl-s");
+        cx.run_until_parked();
+        cx.simulate_keystrokes("ctrl-n");
+        cx.update(|_, cx| assert!(editor.read(cx).saved_notice.is_none()));
+    }
+
+    #[gpui::test]
+    fn a_file_changed_on_disk_survives_save(cx: &mut TestAppContext) {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("shared file.txt");
+        std::fs::write(&path, "first").unwrap();
+        cx.update(init);
+        let mut editor = None;
+        let (_, cx) = cx.add_window_view(|w, cx| {
+            let view = cx.new(|cx| Editor::new(vec![path.clone()], w, cx));
+            editor = Some(view.clone());
+            Root::new(view, w, cx)
+        });
+        cx.run_until_parked();
+        cx.simulate_keystrokes("ctrl-a l o c a l");
+        std::fs::write(&path, "external edit").unwrap();
+        cx.simulate_keystrokes("ctrl-s");
+        cx.run_until_parked();
+        assert_eq!(std::fs::read_to_string(path).unwrap(), "external edit");
+        cx.update(|_, cx| {
+            let e = editor.as_ref().unwrap().read(cx);
+            assert!(e.tab().dirty(cx));
+            assert_eq!(e.tab().buffer.read(cx).value().as_str(), "local");
+            assert!(e.message.contains("changed"));
+        });
+    }
+
+    #[gpui::test]
+    fn picker_round_trip_preserves_dirty_work_and_uses_the_reviewed_destination(cx: &mut TestAppContext) {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("Field notes.md");
+        let other = dir.path().join("Travel notes.txt");
+        std::fs::write(&path, "original").unwrap();
+        std::fs::write(&other, "other").unwrap();
+        cx.update(init);
+        let mut editor = None;
+        let (_, cx) = cx.add_window_view(|w, cx| {
+            let view = cx.new(|cx| Editor::new(vec![], w, cx));
+            editor = Some(view.clone());
+            Root::new(view, w, cx)
+        });
+        let editor = editor.unwrap();
+        cx.simulate_keystrokes("d r a f t ctrl-o");
+        assert!(cx.did_prompt_for_paths());
+        cx.simulate_path_prompt_response(|options| {
+            assert!(options.files && !options.directories && !options.multiple);
+            None
+        });
+        cx.run_until_parked();
+        cx.simulate_keystrokes("s ctrl-s");
+        assert!(cx.did_prompt_for_new_path());
+        cx.simulate_new_path_selection(|_| None);
+        cx.run_until_parked();
+        cx.update(|_, cx| {
+            let e = editor.read(cx);
+            assert!(e.tab().dirty(cx) && e.tab().path().is_none());
+            assert_eq!(e.tab().buffer.read(cx).value().as_str(), "drafts");
+        });
+        cx.simulate_keystrokes("ctrl-o");
+        cx.simulate_path_prompt_response(|_| Some(vec![dir.path().join("missing")]));
+        cx.run_until_parked();
+        cx.update(|_, cx| {
+            let e = editor.read(cx);
+            assert!(e.message.contains("Could not open"));
+            assert!(e.tab().dirty(cx));
+            assert_eq!(e.tabs.len(), 1);
+        });
+        cx.simulate_keystrokes("ctrl-o");
+        cx.simulate_path_prompt_response(|_| Some(vec![path.clone()]));
+        cx.run_until_parked();
+        cx.update(|_, cx| {
+            let e = editor.read(cx);
+            assert_eq!(e.tabs.len(), 2);
+            assert!(e.tabs[0].dirty(cx));
+            assert_eq!(e.tab().path(), Some(path.as_path()));
+        });
+        cx.simulate_keystrokes("ctrl-a n e w ctrl-shift-s");
+        cx.simulate_new_path_selection(|folder| {
+            assert_eq!(folder, dir.path());
+            Some(other.clone())
+        });
+        cx.run_until_parked();
+        cx.update(|_, cx| assert!(editor.read(cx).prompt.is_none()));
+        assert_eq!(std::fs::read_to_string(&other).unwrap(), "new");
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), "original");
+        cx.update(|_, cx| {
+            let e = editor.read(cx);
+            assert_eq!(e.tab().path(), Some(other.as_path()));
+            assert!(!e.tab().dirty(cx) && e.tabs[0].dirty(cx));
+        });
+    }
+
+    #[gpui::test]
     fn keyboard_edits_undo_redo_replace_and_save(cx: &mut TestAppContext) {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("note.md");
@@ -590,12 +692,15 @@ mod tests {
             Root::new(editor, w, cx)
         });
         let editor = editor_handle.unwrap();
+        cx.run_until_parked();
         cx.simulate_keystrokes("ctrl-a");
         cx.simulate_keystrokes("d r a f t");
         // Typing over a selection is one undo step and the typing after it another.
         cx.simulate_keystrokes("ctrl-z ctrl-z ctrl-s");
+        cx.run_until_parked();
         assert_eq!(document::read(&path).unwrap(), "original");
         cx.simulate_keystrokes("ctrl-shift-z ctrl-shift-z ctrl-s");
+        cx.run_until_parked();
         assert_eq!(document::read(&path).unwrap(), "draft");
         cx.simulate_keystrokes("ctrl-h");
         cx.update(|_, cx| assert!(matches!(editor.read(cx).prompt, Some(Prompt::FindForReplace))));
@@ -607,12 +712,13 @@ mod tests {
         cx.simulate_keystrokes("enter");
         cx.update(|_, cx| assert_eq!(editor.read(cx).tab().buffer.read(cx).value().as_str(), "revised"));
         cx.simulate_keystrokes("ctrl-s");
+        cx.run_until_parked();
         assert_eq!(document::read(&path).unwrap(), "revised");
         cx.simulate_keystrokes("ctrl-n n ctrl-tab ctrl-shift-p");
         cx.update(|_, cx| {
             let e = editor.read(cx);
             assert_eq!(e.tabs.len(), 2);
-            assert_eq!(e.tab().path.as_deref(), Some(path.as_path()));
+            assert_eq!(e.tab().path(), Some(path.as_path()));
             assert!(e.tab().preview);
         });
         cx.simulate_keystrokes("ctrl-tab ctrl-w");

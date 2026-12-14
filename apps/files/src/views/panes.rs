@@ -217,19 +217,11 @@ fn render_grid_pane(app: &FilesApp, pane_idx: usize, p: UiPalette, cx: &mut Cont
         let entry_ctx = entry.clone();
         let thumb = if thumbnails.contains(&entry.path) {
             div()
-                .w(px(76.))
-                .h(px(58.))
-                .flex()
-                .items_center()
-                .justify_center()
+                .w_full()
+                .h(px(60.))
                 .overflow_hidden()
                 .rounded(px(4.))
-                .child(
-                    img(entry.path.clone())
-                        .max_w(px(76.))
-                        .max_h(px(58.))
-                        .object_fit(ObjectFit::Contain),
-                )
+                .child(img(entry.path.clone()).size_full().object_fit(ObjectFit::Contain))
         } else {
             div()
                 .w(px(76.))

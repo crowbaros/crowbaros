@@ -108,11 +108,15 @@ flowchart TD
 ```
 
 The desktop file chooser runs on the person's session bus. For an ordinary
-Open request, including Attach in the drawer, `crowbar-portal` starts one
-Files picker and exchanges `crowbar_protocol::picker` messages over its
+Open or single-file Save request, including Attach in the drawer,
+`crowbar-portal` starts one Files picker and exchanges
+`crowbar_protocol::picker` messages over its
 standard input and output. The launcher still handles the drawer's access
-to the selected files. GTK handles Save requests and dialogs that need
-a parent window, filters or extra choices.
+to the selected files. Files imports a Wayland parent's handle through
+`xdg-foreign` for the life of the dialog. For a save, Files checks the
+destination and asks before replacing a file. Only the calling app writes
+the document. GTK handles multiple-file saves, `current_file`, nonmodal
+dialogs, other parent types, filters and extra choices.
 
 ### Window frames
 

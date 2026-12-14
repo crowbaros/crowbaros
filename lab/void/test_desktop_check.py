@@ -76,6 +76,37 @@ class NotificationCardsReadTheirOwnLog(unittest.TestCase):
         self.assertNotIn('wait_logged(session, ', body)
 
 
+class StudioPicker(unittest.TestCase):
+    def test_waits_for_files_and_for_each_decoded_picture_before_continuing(self):
+        session = Mock()
+        studio = 'com.crowbaros.ThemeStudio'
+        files = 'com.crowbaros.Files'
+        actions = []
+
+        def wait(name, probe):
+            self.assertFalse(probe(), name)
+            self.assertTrue(probe(), name)
+            actions.append('ready')
+
+        session.wait.side_effect = wait
+        session.key.side_effect = lambda *keys: actions.append('+'.join(keys))
+        session.type.side_effect = actions.append
+        session.snapshot.side_effect = [
+            {'active': {'class': kind, 'title': title}} for kind, title in [
+                (studio, 'Theme Studio'), (files, 'Open File'),
+                (studio, 'Theme Studio'), (studio, '1 wallpaper — Theme Studio'),
+                (studio, '1 wallpaper — Theme Studio'), (files, 'Open File'),
+                (studio, '1 wallpaper — Theme Studio'), (studio, '2 wallpapers — Theme Studio'),
+            ]
+        ]
+        apps.choose_studio_pictures(session, '/pictures/Day.png', '/pictures/Night sky.png')
+        self.assertEqual(actions, [
+            'ctrl+o', 'ready', 'ctrl+l', '/pictures/Day.png', 'ret', 'ready',
+            'ctrl+shift+o', 'ready', 'ctrl+l', '/pictures/Night sky.png', 'ret', 'ready',
+        ])
+        session.click.assert_not_called()
+
+
 class BaseBootChecks(unittest.TestCase):
     def make_session(self, responder):
         temporary = tempfile.TemporaryDirectory()

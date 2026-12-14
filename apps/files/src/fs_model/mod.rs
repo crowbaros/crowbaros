@@ -23,6 +23,7 @@ pub(crate) use ops::{
 };
 pub(crate) use paths::{
     breadcrumbs, display_path, expand_path, home_dir, miller_ancestors, normalize_path, picker_path, rename_stem_end,
+    validate_entry_name,
 };
 pub(crate) use preview::{
     ImageFingerprint, ImageProbeOutcome, ImageSizes, THUMBNAIL_BUDGET_PIXELS, fits_preview, image_fingerprint,
