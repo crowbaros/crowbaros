@@ -1,4 +1,4 @@
-use crate::commands::{AddHarnessArgs, SetHarnessArgs};
+use crate::commands::{AddHarnessArgs, Assignment, SetHarnessArgs};
 use crowbar_protocol::lever::{HarnessKind, NewThreadStart, ReviewRequest};
 use std::collections::BTreeMap;
 
@@ -59,12 +59,6 @@ Use the mode ID shown by `crowbar-agent modes` for the selected harness.
 A command of the harness's is sent as a request that begins
 with / and its name. Ctrl-C stops the turn the Agent is working on. Ctrl-D
 leaves.";
-
-#[derive(Debug, PartialEq)]
-pub(crate) enum Assignment {
-    Review,
-    Research { context: Option<String> },
-}
 
 #[derive(Debug, PartialEq)]
 pub(crate) enum Command {

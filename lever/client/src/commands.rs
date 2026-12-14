@@ -2,7 +2,6 @@
 //! status, models, efforts, commands, modes, projects, answers, unqueue, stop,
 //! and thread lifecycle (archive/delete).
 
-use crate::cli::Assignment;
 use crate::connection::{Connection, plain};
 use crate::ended::Ended;
 use crate::render::{mode_name, refused, task_line, task_origin};
@@ -404,6 +403,12 @@ pub(crate) fn tasks(lever: &mut Connection, thread: &str) -> Result<Ended> {
         }
         before = Some(cursor);
     }
+}
+
+#[derive(Debug, PartialEq)]
+pub(crate) enum Assignment {
+    Review,
+    Research { context: Option<String> },
 }
 
 pub(crate) fn assign(lever: &mut Connection, mut request: ReviewRequest, task: &Assignment) -> Result<Ended> {
