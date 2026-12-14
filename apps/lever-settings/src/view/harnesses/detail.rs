@@ -335,9 +335,9 @@ fn delegation_requirement(inst: &HarnessInstanceStatus) -> Option<&'static str> 
     let off = !inst.config.enabled || inst.state == InstanceState::Off;
     if !inst.installed || inst.state == InstanceState::NotInstalled {
         Some(if off {
-            "On once this harness is installed and enabled."
+            "Applies once installed and enabled."
         } else {
-            "On after installation."
+            "Applies after installation."
         })
     } else if off {
         Some("On when this harness is enabled.")
@@ -366,7 +366,104 @@ fn render_setup(
         .as_ref()
         .map_or(inst.config.accent.as_str(), |d| d.accent.as_str());
     let accent_color = accent_u32(accent, inst.config.kind);
-    let mut pane = div().w_full().flex().flex_col().line_height(px(18.));
+    let mut pane = div()
+        .w_full()
+        .flex()
+        .flex_col()
+        .line_height(px(if roomy { 18. } else { 16. }));
+    let delegation_id = format!("harness-delegation-{id}");
+    let delegation_focus = view.focus_for(&delegation_id, cx);
+    let target = id.clone();
+    let allowed = !state.snapshot().delegation.disabled.contains(&id);
+    let requirement = if !allowed {
+        None
+    } else if state.install.running().is_some_and(|run| run.expected.id == id) {
+        Some("Applies after installation.")
+    } else {
+        delegation_requirement(inst)
+    };
+    let delegation_enabled = connected && state.snapshot().settings_error.is_none();
+    let has_hosted = inst.config.kind.supports_free_hosted_models();
+    if delegation_enabled || (connected && has_hosted) {
+        let caption = if delegation_enabled && has_hosted {
+            "Switches save immediately."
+        } else {
+            "This switch saves immediately."
+        };
+        pane = pane.child(
+            crate::view::widgets::message("switch-saving", caption.into(), palette.muted)
+                .mx(px(16.))
+                .mt(px(if roomy { 8. } else { 0. })),
+        );
+    }
+    pane = pane.child(
+        settings_row(
+            "Allow delegation",
+            Some(requirement.unwrap_or("Let other threads assign tasks here.")),
+            switch(
+                delegation_id,
+                match requirement {
+                    Some(note) => format!("Allow delegation to {}. {note}", inst.config.name),
+                    None => format!("Allow delegation to {}", inst.config.name),
+                },
+                allowed,
+                delegation_enabled,
+                WidgetCtx::new(&delegation_focus, delegation_focus.is_focused(window), palette),
+                view.action_cb(cx, move |this, _, cx| {
+                    this.state.allow_delegation(&target, !allowed, this.backend.as_ref());
+                    cx.notify();
+                }),
+            )
+            .when(requirement.is_some(), |d| {
+                d.bg(rgb(palette.muted))
+                    .border_color(rgb(palette.muted))
+                    .when(!delegation_focus.is_focused(window), |d| d.opacity(0.46))
+            }),
+            palette,
+        )
+        .py(px(4.0)),
+    );
+
+    if has_hosted {
+        let id_free = id.clone();
+        let free_on = inst.config.free_hosted_models;
+        let free_id = format!("harness-free-models-{id}");
+        let free_focus = view.focus_for(&free_id, cx);
+        let free_focused = free_focus.is_focused(window);
+        pane = pane.child(
+            settings_row(
+                "Free hosted Models",
+                Some("Requests go to OpenCode’s makers."),
+                switch(
+                    free_id,
+                    "OpenCode free hosted Models",
+                    free_on,
+                    connected,
+                    WidgetCtx::new(&free_focus, free_focused, palette),
+                    view.action_cb(cx, move |this, _, cx| {
+                        if this
+                            .state
+                            .toggle_free_hosted_models(&id_free, !free_on, this.backend.as_ref())
+                        {
+                            this.spawn_refresh_models(id_free.clone(), false, cx);
+                        }
+                        cx.notify();
+                    }),
+                ),
+                palette,
+            )
+            .py(px(4.)),
+        );
+    }
+
+    pane = pane.child(
+        div()
+            .mx(px(16.))
+            .mt(px(if roomy { 10. } else { 2. }))
+            .h(px(1.))
+            .bg(gpui::rgba((palette.line << 8) | 0x50)),
+    );
+
     let accent_trig_focus = view.focus_for("detail-accent-trigger", cx);
     let accent_trig_focused = accent_trig_focus.is_focused(window);
     let accent_trigger = attach_activation_custom_border(
@@ -416,7 +513,7 @@ fn render_setup(
                 .w_full()
                 .px(px(16.0))
                 .pt(px(if roomy { 10. } else { 4. }))
-                .pb(px(if roomy { 12. } else { 4. }))
+                .pb(px(if roomy { 8. } else { 0. }))
                 .flex()
                 .flex_col()
                 .gap(px(if roomy { 6. } else { 2. }))
@@ -464,101 +561,7 @@ fn render_setup(
             )
         });
 
-    let delegation_id = format!("harness-delegation-{id}");
-    let delegation_focus = view.focus_for(&delegation_id, cx);
-    let target = id.clone();
-    let allowed = !state.snapshot().delegation.disabled.contains(&id);
-    let requirement = if !allowed {
-        None
-    } else if state.install.running().is_some_and(|run| run.expected.id == id) {
-        Some("On after installation.")
-    } else {
-        delegation_requirement(inst)
-    };
-    pane = pane.child(
-        settings_row(
-            div()
-                .flex()
-                .items_baseline()
-                .flex_wrap()
-                .justify_between()
-                .gap(px(8.))
-                .child("Allow delegation")
-                .when(connected, |d| {
-                    d.child(
-                        crate::view::widgets::message(
-                            "switch-saving",
-                            "Switches save immediately.".into(),
-                            palette.muted,
-                        )
-                        .font_weight(FontWeight::NORMAL),
-                    )
-                }),
-            Some(requirement.unwrap_or("Let other threads assign tasks here.")),
-            switch(
-                delegation_id,
-                match requirement {
-                    Some(note) => format!("Allow delegation to {}. {note}", inst.config.name),
-                    None => format!("Allow delegation to {}", inst.config.name),
-                },
-                allowed,
-                connected && state.snapshot().settings_error.is_none(),
-                WidgetCtx::new(&delegation_focus, delegation_focus.is_focused(window), palette),
-                view.action_cb(cx, move |this, _, cx| {
-                    this.state.allow_delegation(&target, !allowed, this.backend.as_ref());
-                    cx.notify();
-                }),
-            )
-            .when(requirement.is_some(), |d| {
-                d.bg(rgb(palette.muted))
-                    .border_color(rgb(palette.muted))
-                    .when(!delegation_focus.is_focused(window), |d| d.opacity(0.46))
-            }),
-            palette,
-        )
-        .py(px(4.0)),
-    );
-
-    if inst.config.kind.supports_free_hosted_models() {
-        let id_free = id.clone();
-        let free_on = inst.config.free_hosted_models;
-        let free_id = format!("harness-free-models-{id}");
-        let free_focus = view.focus_for(&free_id, cx);
-        let free_focused = free_focus.is_focused(window);
-        pane = pane.child(
-            settings_row(
-                "Free hosted Models",
-                Some("Requests go to OpenCode’s makers."),
-                switch(
-                    free_id,
-                    "OpenCode free hosted Models",
-                    free_on,
-                    connected,
-                    WidgetCtx::new(&free_focus, free_focused, palette),
-                    view.action_cb(cx, move |this, _, cx| {
-                        if this
-                            .state
-                            .toggle_free_hosted_models(&id_free, !free_on, this.backend.as_ref())
-                        {
-                            this.spawn_refresh_models(id_free.clone(), false, cx);
-                        }
-                        cx.notify();
-                    }),
-                ),
-                palette,
-            )
-            .py(px(4.)),
-        );
-    }
-
     pane.child(
-        div()
-            .mx(px(16.))
-            .my(px(if roomy { 12. } else { 2. }))
-            .h(px(1.))
-            .bg(gpui::rgba((palette.line << 8) | 0x50)),
-    )
-    .child(
         runtime_fields(
             inst.config.kind,
             [&view.program_input, &view.config_dir_input, &view.args_input],

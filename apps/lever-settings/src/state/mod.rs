@@ -873,7 +873,7 @@ pub(crate) fn state_label(status: &HarnessInstanceStatus) -> String {
     match status.state {
         InstanceState::Off if !status.installed => "Off, not installed".into(),
         InstanceState::Off => "Off".into(),
-        InstanceState::NotInstalled if status.config.enabled => "On, not installed".into(),
+        InstanceState::NotInstalled if status.config.enabled => "Install needed".into(),
         InstanceState::NotInstalled => "Off, not installed".into(),
         InstanceState::NotSignedIn => "Not signed in".into(),
         InstanceState::SignedIn => match status.signed_in_as.as_deref() {

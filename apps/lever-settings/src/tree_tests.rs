@@ -1066,7 +1066,13 @@ fn setup_actions_keep_their_position_when_typing_and_discarding(cx: &mut TestApp
                 .unwrap()
                 .bounds
                 .unwrap();
-            assert!(hint.y1 <= switches.y0);
+            let delegation = tree
+                .find(Role::Switch, "Allow delegation to OpenCode")
+                .unwrap()
+                .bounds
+                .unwrap();
+            let name = tree.find(Role::Button, "Choose accent colour").unwrap().bounds.unwrap();
+            assert!(hint.y1 <= delegation.y0 && delegation.y1 <= switches.y0 && switches.y1 <= name.y0);
             let dirty = tree.find(Role::Button, "Save").is_some();
             assert_eq!(tree.find(Role::Status, "Unsaved fields").is_some(), dirty);
             tree.find(Role::Button, "Reset OpenCode to defaults")
@@ -1129,15 +1135,16 @@ fn setup_keeps_the_last_field_and_its_actions_visible_as_edits_arrive(cx: &mut T
 fn an_uninstalled_harness_keeps_its_delegation_preference_separate_from_availability(cx: &mut TestAppContext) {
     let (view, window) = open("add-step-3", cx);
     click(window, Role::Button, "Add harness");
-    let permission = "Allow delegation to Claude Work. On after installation.";
+    let permission = "Allow delegation to Claude Work. Applies after installation.";
     let tree = assert_window_tree(window);
     assert_eq!(
         tree.find(Role::Switch, permission).unwrap().toggled,
         Some(gpui::Toggled::True)
     );
+    assert!(tree.find(Role::Status, "This switch saves immediately.").is_some());
     assert!(tree.controls.iter().any(|item| item.role == Role::ListItem
         && item.name.starts_with("Claude Work,")
-        && item.name.contains("On, not installed")));
+        && item.name.contains("Install needed")));
     click(window, Role::Switch, permission);
     assert_eq!(
         assert_window_tree(window)
