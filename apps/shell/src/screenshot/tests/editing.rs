@@ -419,3 +419,70 @@ fn a_fresh_double_click_can_edit_a_label_after_closing_the_tools(cx: &mut TestAp
     });
     assert!(cx.read_from_clipboard().is_none());
 }
+
+#[gpui::test]
+fn the_choices_accept_their_shortcuts_only_in_their_own_menu(cx: &mut TestAppContext) {
+    let mut win = open(cx);
+    fit(&mut win, 213., 133.);
+    let view = editing(&mut win);
+    win.simulate_keystrokes("m ctrl-d ctrl-c s");
+    win.run_until_parked();
+    view.read_with(cx, |v, _| {
+        let Screen::Edit(e) = &v.screen else {
+            panic!("not editing")
+        };
+        assert_eq!(e.tool, Tool::Spotlight);
+        assert!(v.sheet.is_none());
+    });
+    win.simulate_keystrokes("p d 4 = = - escape");
+    view.read_with(cx, |v, _| {
+        let Screen::Edit(e) = &v.screen else {
+            panic!("not editing")
+        };
+        assert_eq!(e.tool, Tool::Spotlight);
+        assert_eq!(e.color, COLORS[3]);
+        assert_eq!(e.width, 7.5);
+        assert_eq!(e.zoom, 1.);
+    });
+    win.simulate_keystrokes("= m 0");
+    win.run_until_parked();
+    assert!(win.debug_bounds("Close tools").is_none());
+    win.simulate_keystrokes("o d 1 ctrl-c ctrl-s enter escape");
+    view.read_with(cx, |v, _| {
+        let Screen::Edit(e) = &v.screen else {
+            panic!("not editing")
+        };
+        assert_eq!(e.tool, Tool::Spotlight);
+        assert_eq!(e.color, COLORS[3]);
+        assert_eq!(e.zoom, 1.);
+        assert!(v.sheet.is_none() && !v.busy && v.error.is_none());
+    });
+    assert!(cx.read_from_clipboard().is_none());
+}
+
+#[gpui::test]
+fn holding_an_arrow_in_the_picker_does_not_pan_the_new_picture(cx: &mut TestAppContext) {
+    let model = test_model(LauncherClient::default(), cx);
+    let mut win = show(&model, cx);
+    win.simulate_keystrokes("e d right");
+    win.run_until_parked();
+    click(&mut win, "Capture");
+    let view = editing(&mut win);
+    let origin = |cx: &TestAppContext| {
+        view.read_with(cx, |v, _| {
+            let Screen::Edit(e) = &v.screen else {
+                panic!("not editing")
+            };
+            e.viewport(Pt::from_xy(800., 600.)).origin
+        })
+    };
+    let at = origin(cx);
+    win.simulate_event(gpui::KeyDownEvent {
+        keystroke: gpui::Keystroke::parse("right").unwrap(),
+        is_held: true,
+        prefer_character_input: false,
+    });
+    assert_eq!(origin(cx), at);
+    win.simulate_keystrokes("right");
+    assert!(origin(cx).x > at.x);
+}
