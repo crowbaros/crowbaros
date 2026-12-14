@@ -364,8 +364,8 @@ fn manage_keeps_folder_rules_in_view_and_requires_confirmation_to_remove_one(cx:
     view.read_with(window, |v, _| {
         assert_eq!(v.state.snapshot().project_delegation.len(), 1);
     });
-    click(window, Role::Button, "Done");
-    assert!(assert_window_tree(window).find(Role::Button, "Manage").is_some());
+    click(window, Role::Button, "Back to Threads");
+    assert_eq!(focus_name(window), "Manage");
 }
 
 #[gpui::test]
@@ -388,7 +388,7 @@ fn project_switches_stay_beside_the_harnesses_on_wide_windows(cx: &mut TestAppCo
             .find(|row| row.y0 <= bounds.y0 && row.y1 >= bounds.y1)
             .unwrap();
         assert!(
-            (120. ..=480.).contains(&((bounds.x0 - row.x0) / scale)),
+            (120. ..=330.).contains(&((bounds.x0 - row.x0) / scale)),
             "{bounds:?} {row:?}"
         );
         assert!((row.x1 - bounds.x1).abs() < 24. * scale);
@@ -624,7 +624,7 @@ fn removing_a_limit_focuses_cancel_and_escape_returns_to_remove(cx: &mut TestApp
     window.simulate_keystrokes("enter");
     assert_eq!(focus_name(window), "Cancel");
     window.simulate_keystrokes("tab enter");
-    assert_eq!(focus_name(window), "Done");
+    assert_eq!(focus_name(window), "Back to Threads");
 }
 
 #[gpui::test]

@@ -161,13 +161,11 @@ fn project_limits(
             .w_full()
             .flex()
             .items_center()
-            .justify_between()
             .gap(px(12.))
-            .child(page_title("Project limits", palette))
-            .child(subtle_button(
+            .child(named_action(
                 "project-limits",
-                "Done",
-                false,
+                "‹ Threads",
+                "Back to Threads",
                 false,
                 true,
                 WidgetCtx::new(&focus, focus.is_focused(window), palette),
@@ -178,7 +176,8 @@ fn project_limits(
                     }
                     cx.notify();
                 }),
-            )),
+            ))
+            .child(page_title("Project limits", palette)),
     );
     let add = view.focus_for("limit-folder", cx);
     rows = rows.child(
@@ -250,7 +249,11 @@ fn project_limits(
                     .w_full()
                     .child(
                         crate::view::widgets::mono_value(project.folder.clone(), palette)
-                            .text_size(px(TEXT_SUPPORTING))
+                            .text_size(px(if window.viewport_size().width < px(920.) {
+                                TEXT_SUPPORTING
+                            } else {
+                                crowbar_ui::TEXT_LABEL
+                            }))
                             .font_weight(FontWeight::SEMIBOLD)
                             .text_color(rgb(palette.text))
                             .truncate()
@@ -279,7 +282,13 @@ fn project_limits(
                 )
                 .mt(px(6.)),
             );
-        let mut list = div().w(gpui::relative(0.52)).flex_none().flex().flex_col().py(px(4.));
+        let mut list = div()
+            .w(gpui::relative(0.52))
+            .max_w(px(368.))
+            .flex_none()
+            .flex()
+            .flex_col()
+            .py(px(4.));
         for instance in &snapshot.instances {
             let id = instance.config.id.clone();
             let folder = project.folder.clone();
@@ -345,11 +354,23 @@ fn project_limits(
                         palette,
                     ))
                     .child(
-                        settings_row(label.clone(), Some(&detail), toggle, palette)
-                            .flex_1()
-                            .min_w_0()
-                            .pl(px(12.))
-                            .py(px(6.)),
+                        settings_row(
+                            label.clone(),
+                            Some(&detail),
+                            div()
+                                .flex()
+                                .items_center()
+                                .gap(px(8.))
+                                .when(restriction.is_some(), |d| {
+                                    d.child(crate::view::icons::Icon::Lock.draw(14., palette.warning))
+                                })
+                                .child(toggle),
+                            palette,
+                        )
+                        .flex_1()
+                        .min_w_0()
+                        .pl(px(12.))
+                        .py(px(6.)),
                     ),
             );
         }

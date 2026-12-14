@@ -12,6 +12,7 @@ pub(super) enum Icon {
     Expand(bool),
     Check,
     Warning,
+    Lock,
     Progress,
     Close,
 }
@@ -31,6 +32,7 @@ impl Icon {
             Self::Expand(false) => "M5 9 12 16 19 9",
             Self::Check => "M4 12 10 18 20 6",
             Self::Warning => "M12 3 22 20H2Z M12 9V13 M12 16.5V17",
+            Self::Lock => "M5 10H19V21H5Z M8 10V7a4 4 0 1 1 8 0V10 M12 14V17",
             Self::Progress => "M12 3a9 9 0 1 1-9 9",
             Self::Close => "M6 6 18 18 M18 6 6 18",
         };
