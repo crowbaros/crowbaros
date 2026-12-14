@@ -1293,7 +1293,7 @@ impl AgentSurface {
             turn_col = turn_col.child(self.share_request_card(controller, &turn.state, req, p));
         }
         if !working
-            && !parts.answer.is_empty()
+            && parts.has_answer_text()
             && let Some(parent) = controller.state.task_parent()
         {
             let heading = if turn.turn != 1 {

@@ -473,6 +473,14 @@ pub(crate) struct TurnParts<'a> {
     pub(crate) answer: Vec<AnswerPart<'a>>,
 }
 
+impl TurnParts<'_> {
+    pub(crate) fn has_answer_text(&self) -> bool {
+        self.answer
+            .iter()
+            .any(|part| matches!(part, AnswerPart::Text(text) if !text.trim().is_empty()))
+    }
+}
+
 pub(super) fn words(text: &str) -> Option<&str> {
     let text = text.trim_matches(['\n', '\r']);
     (!text.trim().is_empty()).then_some(text)
@@ -563,12 +571,17 @@ impl Turn {
             };
         }
         let whole = self.answer.as_str();
+        let loaded = self.next_answer_offset();
         let mut work = Vec::new();
         let mut steers = self.steered.iter().peekable();
         let mut from = 0;
         for act in &self.acts {
             let at = act.at.map_or(from, |at| self.display_offset(from, at));
-            while let Some(steer) = steers.next_if(|steer| self.display_offset(from, steer.at) < at) {
+            let beyond = act.at.filter(|pos| loaded.is_some_and(|end| *pos as u64 >= end));
+            while let Some(steer) = steers.next_if(|steer| match beyond {
+                Some(recorded) => steer.at < recorded,
+                None => self.display_offset(from, steer.at) < at,
+            }) {
                 let taken = self.display_offset(from, steer.at);
                 work.extend(words(&whole[from..taken]).map(WorkPart::Said));
                 work.push(WorkPart::Steered(steer));
@@ -586,16 +599,16 @@ impl Turn {
             from = taken;
         }
         answer.extend(words(&whole[from..]).map(AnswerPart::Text));
-        let said_after = answer.iter().any(|part| matches!(part, AnswerPart::Text(_)));
-        if !said_after
+        let mut parts = TurnParts { work, answer };
+        if !parts.has_answer_text()
             && self.cut_answer.is_none()
             && !matches!(self.state, TurnState::Working)
-            && let Some(last) = work.iter().rposition(|part| matches!(part, WorkPart::Said(_)))
-            && let WorkPart::Said(text) = work.remove(last)
+            && let Some(last) = parts.work.iter().rposition(|part| matches!(part, WorkPart::Said(_)))
+            && let WorkPart::Said(text) = parts.work.remove(last)
         {
-            answer.insert(0, AnswerPart::Text(text));
+            parts.answer.insert(0, AnswerPart::Text(text));
         }
-        TurnParts { work, answer }
+        parts
     }
 
     /// The turn's answer, with each message the harness took into the turn

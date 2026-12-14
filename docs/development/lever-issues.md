@@ -235,6 +235,8 @@ The [recheck walkthrough](lever-recheck-2026-12-14.md) follows the draft
 through a window change and a reconnect. The
 [follow-up walkthrough](lever-follow-up-2026-12-14.md) checks a changed
 follow-up, a long progress report and an unanswered assignment.
+The [page boundary check](lever-paging-2026-12-14.md) puts a command
+one byte beyond the first page.
 
 Show the source task, effective access and outcome behind a finding. Link the
 assigned turn, observed revision, changes, tests and permitted captures. Mark

@@ -5478,6 +5478,58 @@ fn review_evidence_keeps_the_cut_marker_out_of_recorded_offsets() {
 }
 
 #[test]
+fn review_evidence_orders_messages_and_acts_before_and_after_paging() {
+    let progress = "Checking café…";
+    let rest = "1234Found it.";
+    let offset = progress.len();
+    let bytes = offset + rest.len();
+    for (message, action) in [(0, 1), (1, 4), (2, 2), (3, 1), (4, 0)] {
+        let mut turn = parse_turn(&serde_json::json!({
+            "turn":1,"message":"Check retries","state":"done","answer":progress,
+            "steered":[{"text":"Also check the count","at":offset+message}],
+            "acts":[{"act":"read","kind":"read","title":"worker","state":"done","at":offset+action}],
+            "cut":[{"text":"answer","bytes":bytes}]
+        }))
+        .unwrap();
+        for loaded in [false, true] {
+            if loaded {
+                assert!(
+                    turn.append_answer(
+                        serde_json::from_value(serde_json::json!({
+                            "thread":"child","turn":1,"text":"answer","offset":offset,"bytes":bytes,"slice":rest
+                        }))
+                        .unwrap()
+                    )
+                );
+            }
+            let parts = turn.parts();
+            assert_eq!(parts.has_answer_text(), loaded);
+            let events: Vec<_> = parts
+                .work
+                .iter()
+                .copied()
+                .filter(|p| !matches!(p, WorkPart::Said(_)))
+                .collect();
+            let mut expected = Vec::new();
+            if message < action {
+                expected.push(WorkPart::Steered(&turn.steered[0]));
+            }
+            expected.push(WorkPart::Act(&turn.acts[0]));
+            assert_eq!(events, expected, "message {message}, act {action}, loaded {loaded}");
+            assert_eq!(
+                parts.answer.iter().any(|p| matches!(p, AnswerPart::Steered(_))),
+                message >= action
+            );
+            if loaded {
+                assert!(matches!(parts.answer.last(),Some(AnswerPart::Text(t)) if t.ends_with("Found it.")));
+            } else {
+                assert!(parts.answer.iter().all(|part| matches!(part, AnswerPart::Steered(_))));
+            }
+        }
+    }
+}
+
+#[test]
 fn review_evidence_waits_for_the_answer_after_an_act_beyond_the_first_page() {
     let progress = "I will look for the saved count. ";
     let rest = "Opening the worker.";
