@@ -180,6 +180,10 @@ with a filename. A returning design must still list that name. This
 list survives the local history limit. A remembered filename keeps
 no extra pixels and grants no access to the original image.
 
+Version 2 records saved before background recall have no `remembered`
+field. The reader treats that omission as an empty list and keeps the
+selected picture. Reading leaves the record and its history links intact.
+
 ### Local history
 
 [`ThemeStore::appearance_history`](src/store/revisions/history.rs) follows

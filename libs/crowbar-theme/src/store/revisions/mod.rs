@@ -68,6 +68,7 @@ pub struct SavedAppearance {
     generation: u64,
     design: Design,
     background: CatalogBackground,
+    #[serde(default)]
     remembered: Vec<remembered::Background>,
     #[serde(default, skip_serializing_if = "Personalization::is_empty")]
     personalization: Personalization,
