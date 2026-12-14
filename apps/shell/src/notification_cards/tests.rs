@@ -1,0 +1,181 @@
+// SPDX-License-Identifier: MIT
+
+use super::{Beside, Card, EDGE, GAP, WIDTH, card_height, lines, place, word_for_lever};
+use crate::agent::types::AgentCommand;
+use crowbar_protocol::notifications::Urgency;
+
+fn card(summary: &str, body: &str) -> Card {
+    Card {
+        id: 1,
+        app: "app".into(),
+        summary: summary.into(),
+        body: body.into(),
+        urgency: Urgency::Normal,
+        timeout: None,
+        seq: 1,
+    }
+}
+
+#[test]
+fn text_takes_lines_up_to_its_bound() {
+    assert_eq!(lines("", 40, 4), 0);
+    assert_eq!(lines("short", 40, 4), 1);
+    assert_eq!(lines(&"x".repeat(41), 40, 4), 2);
+    assert_eq!(lines("a\nb\n\nc", 40, 4), 4);
+    assert_eq!(lines(&"x".repeat(10_000), 40, 4), 4);
+}
+
+#[test]
+fn a_card_is_as_tall_as_its_text_and_no_taller_than_its_bound() {
+    let only_app = card_height(&card("", ""));
+    let summary = card_height(&card("Build done", ""));
+    let both = card_height(&card("Build done", "All tests passed"));
+    let longest = card_height(&card(&"s".repeat(500), &"b".repeat(5000)));
+    assert!(only_app < summary && summary < both && both < longest);
+    assert_eq!(longest, card_height(&card(&"s".repeat(90), &"b\n".repeat(50))));
+    assert!(longest < 160.);
+}
+
+#[test]
+fn cards_sit_under_the_bar_and_left_of_the_agents_surface() {
+    assert_eq!(place(&[], None), None);
+    let cards = [card("a", ""), card("b", "c")];
+    let alone = place(&cards, None).unwrap();
+    assert_eq!(alone.right, EDGE);
+    assert_eq!(alone.height, card_height(&cards[0]) + card_height(&cards[1]) + GAP);
+    let beside = |drawer: f32| place(&cards, Some(Beside { drawer, display: 1280. })).unwrap().right;
+    assert_eq!(beside(400.), EDGE + 400.);
+    assert_eq!(beside(1280. - WIDTH - 2. * EDGE), EDGE + 1280. - WIDTH - 2. * EDGE);
+    assert_eq!(beside(1280. - WIDTH - 2. * EDGE + 1.), EDGE);
+    assert_eq!(beside(1160.), EDGE);
+}
+
+#[test]
+fn lever_hears_which_app_sent_a_notification_and_nothing_more() {
+    assert_eq!(
+        word_for_lever("  Firefox\u{202e} "),
+        Some(AgentCommand::Notified { app: "Firefox".into() })
+    );
+    let long = "a".repeat(200);
+    match word_for_lever(&long) {
+        Some(AgentCommand::Notified { app }) => assert!(app.chars().count() <= 64, "{app}"),
+        other => panic!("{other:?}"),
+    }
+    assert_eq!(word_for_lever(" \u{7} "), None);
+}
+
+use super::{cards_window, follow_agent, sync};
+use crate::{
+    launcher_client::LauncherClient,
+    model::Model,
+    tests::test_model,
+    ui::{BAR_HEIGHT, DOCK_HEIGHT},
+};
+use gpui::{
+    Bounds, DevicePixels, DisplayId, Entity, MouseButton, MouseDownEvent, MouseUpEvent, TestAppContext,
+    VisualTestContext, point, px, size,
+};
+
+fn show(model: &Entity<Model>, id: u32, summary: &str, body: &str, cx: &mut TestAppContext) {
+    model.update(cx, |m, _| {
+        m.notifications
+            .show(id, "Calendar", summary, body, Urgency::Critical, None)
+            .unwrap();
+    });
+    cx.update(|cx| sync(model, cx));
+    cx.run_until_parked();
+}
+
+fn window(model: &Entity<Model>, cx: &mut TestAppContext) -> VisualTestContext {
+    let handle = model.read_with(cx, |m, _| cards_window(m).unwrap());
+    VisualTestContext::from_window(*handle, cx)
+}
+
+#[gpui::test]
+fn a_press_on_an_earlier_showing_cannot_dismiss_its_replacement(cx: &mut TestAppContext) {
+    let model = test_model(LauncherClient::default(), cx);
+    show(&model, 7, "Meeting moved", "Check your calendar.", cx);
+    let mut win = window(&model, cx);
+    let at = point(px(110.), px(23.));
+    win.simulate_mouse_move(at, None, Default::default());
+    win.simulate_mouse_down(at, MouseButton::Left, Default::default());
+    show(&model, 7, "Meeting cancelled", "Check your calendar.", cx);
+    win.simulate_mouse_up(at, MouseButton::Left, Default::default());
+    model.read_with(cx, |m, _| {
+        assert_eq!(m.notifications.shown().len(), 1);
+        assert_eq!(m.notifications.shown()[0].summary, "Meeting cancelled");
+    });
+    win.simulate_click(at, Default::default());
+    assert!(model.read_with(cx, |m, _| m.notifications.shown().is_empty()
+        && m.notify_window.is_none()));
+}
+
+#[gpui::test]
+fn the_second_click_cannot_dismiss_the_card_underneath(cx: &mut TestAppContext) {
+    let model = test_model(LauncherClient::default(), cx);
+    show(&model, 1, "First", "", cx);
+    show(&model, 2, "Second", "", cx);
+    let mut win = window(&model, cx);
+    let position = point(px(110.), px(23.));
+    win.simulate_mouse_move(position, None, Default::default());
+    win.simulate_click(position, Default::default());
+    assert_eq!(model.read_with(cx, |m, _| m.notifications.shown().len()), 1);
+    let mut win = window(&model, cx);
+    win.simulate_mouse_move(position, None, Default::default());
+    win.simulate_event(MouseDownEvent {
+        position,
+        button: MouseButton::Left,
+        modifiers: Default::default(),
+        click_count: 2,
+        first_mouse: false,
+    });
+    win.simulate_event(MouseUpEvent {
+        position,
+        button: MouseButton::Left,
+        modifiers: Default::default(),
+        click_count: 2,
+    });
+    assert_eq!(model.read_with(cx, |m, _| m.notifications.shown().len()), 1);
+}
+
+fn resize(width: i32, height: i32, cx: &mut TestAppContext) {
+    cx.simulate_display_geometry_change(
+        DisplayId::new(1),
+        Bounds::new(point(px(0.), px(0.)), size(px(width as f32), px(height as f32))),
+        Some(size(DevicePixels(width), DevicePixels(height))),
+    );
+}
+
+#[gpui::test]
+fn three_long_cards_fit_after_a_display_shrinks_and_expand_on_return(cx: &mut TestAppContext) {
+    let model = test_model(LauncherClient::default(), cx);
+    resize(1280, 800, cx);
+    for id in 1..=3 {
+        show(
+            &model,
+            id,
+            &"An important update ".repeat(5),
+            &"More details here. ".repeat(20),
+            cx,
+        );
+    }
+    let height = |cx: &TestAppContext| model.read_with(cx, |m, _| m.notify_window.unwrap().1.height);
+    let full = height(cx);
+    assert!(full > 400.);
+    for (width, height_limit) in [(640, 480), (320, 240), (320, 196)] {
+        resize(width, height_limit, cx);
+        cx.update(|cx| follow_agent(&model, cx));
+        cx.run_until_parked();
+        let mut view = window(&model, cx);
+        let bounds = view.update(|w, _| w.viewport_size());
+        assert!(
+            height(cx) + BAR_HEIGHT + DOCK_HEIGHT + 2. * EDGE <= height_limit as f32,
+            "{bounds:?}"
+        );
+        assert!(f32::from(bounds.width) + 2. * EDGE <= width as f32);
+        assert_eq!(model.read_with(cx, |m, _| m.notifications.shown().len()), 3);
+    }
+    resize(1280, 800, cx);
+    cx.update(|cx| follow_agent(&model, cx));
+    assert_eq!(height(cx), full);
+}
