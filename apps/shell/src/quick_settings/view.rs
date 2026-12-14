@@ -74,6 +74,15 @@ impl Change {
         }
     }
 
+    fn short_failure(self) -> &'static str {
+        match self {
+            Self::Level(Level::Volume, _) => "Volume unchanged",
+            Self::Level(Level::Brightness, _) => "Brightness unchanged",
+            Self::Mute => "Mute unchanged",
+            _ => "No change. Try again.",
+        }
+    }
+
     fn failure(self) -> &'static str {
         match self {
             Self::Level(Level::Volume, _) => "Couldn’t set the volume. Try again.",
@@ -178,6 +187,9 @@ impl QuickSettingsPopover {
             .track_focus(&focus)
             .role(Role::Slider)
             .aria_label(level.name())
+            .when(level == Level::Volume, |d| {
+                d.aria_description(status.audio.sink_name.clone())
+            })
             .aria_disabled(disabled)
             .aria_numeric_value(f64::from(percent))
             .aria_min_numeric_value(f64::from(min))
@@ -317,18 +329,24 @@ impl QuickSettingsPopover {
         let pending = self
             .pending(cx)
             .filter(|change| change.control().row() == Control::Level(level));
+        let failed = self
+            .error
+            .filter(|change| layout.compact && change.control().row() == Control::Level(level));
+        let feedback = layout.compact && (pending.is_some() || failed.is_some());
         div()
             .flex_none()
             .flex()
             .flex_col()
-            .gap(px(layout.gap))
+            .gap(px(6.))
             .child(
                 div()
                     .flex()
                     .items_center()
                     .px(px(if layout.compact { 4. } else { 7. }))
                     .gap(px(if layout.compact { 5. } else { 10. }))
-                    .child(div().flex_none().font_weight(FontWeight::SEMIBOLD).child(level.name()))
+                    .when(!feedback, |d| {
+                        d.child(div().flex_none().font_weight(FontWeight::SEMIBOLD).child(level.name()))
+                    })
                     .child(
                         div()
                             .id(SharedString::from(format!("quick-level-status-{level:?}")))
@@ -337,13 +355,20 @@ impl QuickSettingsPopover {
                             .truncate()
                             .text_size(px(12.))
                             .text_color(rgb(p.muted))
-                            .map(|d| match pending {
-                                Some(request) => d
+                            .map(|d| match (pending, failed) {
+                                (Some(request), _) => d
                                     .role(Role::Status)
                                     .aria_label(request.progress())
                                     .child(request.progress()),
-                                None if volume => d.child(status.audio.sink_name.replace(['\r', '\n'], " ")),
-                                None => d,
+                                (_, Some(request)) => d
+                                    .role(Role::Alert)
+                                    .aria_label(request.failure())
+                                    .text_color(rgb(p.danger()))
+                                    .child(request.short_failure()),
+                                _ if volume && !(layout.icons && muted) => {
+                                    d.child(status.audio.sink_name.replace(['\r', '\n'], " "))
+                                }
+                                _ => d,
                             }),
                     )
                     .child(
@@ -352,7 +377,7 @@ impl QuickSettingsPopover {
                             .debug_selector(|| format!("{} readout", level.name()))
                             .text_color(rgb(if muted { p.muted } else { p.text }))
                             .whitespace_nowrap()
-                            .child(if muted {
+                            .child(if muted && !feedback {
                                 format!("Muted · {percent}%")
                             } else {
                                 format!("{percent}%")
@@ -475,12 +500,14 @@ impl QuickSettingsPopover {
             if target == Some(id) {
                 self.scroll.scroll_to_item(rows.len());
             }
-            let error = self.error.filter(|request| request.control().row() == id);
+            let error = self.error.filter(|request| {
+                request.control().row() == id && !(layout.compact && matches!(id, Control::Level(_)))
+            });
             rows.push(
                 div()
                     .flex()
                     .flex_col()
-                    .gap(px(layout.gap))
+                    .gap(px(6.))
                     .child(row)
                     .when_some(error, |d, request| {
                         let message = request.failure();
@@ -492,7 +519,11 @@ impl QuickSettingsPopover {
                                 .px(px(7.))
                                 .text_size(px(12.))
                                 .text_color(rgb(p.danger()))
-                                .child(message),
+                                .child(if layout.compact {
+                                    request.short_failure()
+                                } else {
+                                    message
+                                }),
                         )
                     }),
             );
