@@ -81,11 +81,11 @@ fn wheel_ignores_open_menus_and_a_stale_results_list(cx: &mut gpui::TestAppConte
     };
     window.update(|w, cx| {
         let view = w.root::<Launcher>().unwrap().unwrap();
-        view.update(cx, |view, _| view.menu = Some(("0.desktop".into(), position)));
+        view.update(cx, |view, cx| view.show_menu(w, cx));
         w.dispatch_event(gpui::PlatformInput::Scroll(wheel.clone()), cx);
         view.update(cx, |view, cx| {
             assert_eq!((view.offset(), view.selected), (0, 0));
-            view.close_menu(cx);
+            view.close_menu(w, cx);
             view.set_apps(Vec::new(), cx);
         });
         w.dispatch_event(gpui::PlatformInput::Scroll(wheel), cx);
@@ -129,9 +129,9 @@ fn launcher_ignores_old_rows_until_redraw_and_pages_to_the_last_app(cx: &mut gpu
         handle
             .update(cx, |view, _, cx| {
                 assert_eq!((view.offset(), view.selected), (1, 1));
-                view.page(false, 7, cx);
+                view.page(false, cx);
                 assert_eq!((view.offset(), view.selected), (0, 0));
-                view.page(true, 7, cx);
+                view.page(true, cx);
                 assert_eq!((view.offset(), view.selected), (1, 6));
             })
             .unwrap();
@@ -219,9 +219,10 @@ fn toggle_reuses_the_kept_window_resets_state_and_unmaps_on_close(cx: &mut gpui:
             .update(cx, |view, w, cx| {
                 view.input.update(cx, |input, cx| input.set_text("ed", cx));
                 view.selected = 1;
+                view.show_menu(w, cx);
+                assert!(view.menu.is_some());
                 view.busy = true;
                 view.error = Some("launch failed".into());
-                view.menu = Some(("foot.desktop".into(), gpui::point(gpui::px(10.), gpui::px(10.))));
                 w.is_layer_mapped()
             })
             .unwrap()
@@ -368,7 +369,9 @@ fn selection_follows_the_app_when_the_catalog_refreshes(cx: &mut gpui::TestAppCo
     let mut apps = model.read_with(cx, |m, _| m.apps.clone());
     apps.insert(0, app_entry("new.desktop", "A new app"));
     handle.update(cx, |v, _, cx| v.set_apps(apps, cx)).unwrap();
-    let selected = handle.read_with(cx, |v, _| v.results()[v.selected].id.clone()).unwrap();
+    let selected = handle
+        .read_with(cx, |v, _| v.selected_app().unwrap().id.clone())
+        .unwrap();
     assert_eq!(selected, "2.desktop");
     win.simulate_keystrokes("shift-f10");
     handle

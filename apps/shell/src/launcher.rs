@@ -8,27 +8,54 @@ use gpui::{layer_shell::Anchor, layer_shell::*, prelude::*, *};
 
 use crate::{
     catalog::{self, AppEntry},
-    icons::app_icon,
     model::{ActivePopover, Model, Popover, clear_active_popover_if, close_active_popover, pin_app, unpin_app},
-    ui::{Close, Next, Open, Previous, icon, layer, palette_keycap},
+    ui::layer,
 };
 
 const PAGE_SIZE: usize = 6;
 const ROW_HEIGHT: f32 = 44.;
 const ROW_GAP: f32 = 2.;
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum DockAction {
+    Keep,
+    Remove,
+    Full,
+    Unavailable,
+}
+
+impl DockAction {
+    fn for_app(app: &AppEntry, model: &Model) -> Self {
+        if model.dock.is_pinned(&app.id) {
+            Self::Remove
+        } else if model.dock.can_pin(&app.id) {
+            Self::Keep
+        } else {
+            Self::Full
+        }
+    }
+}
+
+struct DockMenu {
+    id: String,
+    name: String,
+    action: DockAction,
+}
+
 pub(crate) struct Launcher {
     model: Entity<Model>,
     input: Entity<TextInput>,
     apps: Vec<AppEntry>,
+    matches: Vec<usize>,
+    page_size: usize,
     query: String,
     selected: usize,
     scroll_rows: f32,
     results_revision: u64,
     pub(crate) error: Option<String>,
     pub(crate) busy: bool,
-    /// The app whose menu is open, and where in the launcher it opened.
-    menu: Option<(String, Point<Pixels>)>,
+    menu: Option<DockMenu>,
+    menu_focus: FocusHandle,
     _subscription: Subscription,
 }
 
@@ -57,9 +84,9 @@ impl Popover for Launcher {
 
 impl Launcher {
     fn prepare_open(&mut self, apps: Vec<AppEntry>, window: &mut Window, cx: &mut Context<Self>) {
-        self.results_revision += 1;
         self.apps = with_screenshot(apps);
         self.query.clear();
+        self.rank();
         self.selected = 0;
         self.scroll_rows = 0.;
         self.error = None;
@@ -71,85 +98,163 @@ impl Launcher {
         cx.notify();
     }
 
-    fn results(&self) -> Vec<AppEntry> {
-        if crowbar_calc::launcher_expression(&self.query) {
-            return Vec::new();
-        }
-        catalog::ranked(&self.apps, &self.query)
-            .into_iter()
-            .map(|i| self.apps[i].clone())
-            .collect()
+    fn rank(&mut self) {
+        self.results_revision += 1;
+        self.matches = if crowbar_calc::launcher_expression(&self.query) {
+            Vec::new()
+        } else {
+            catalog::ranked(&self.apps, &self.query)
+        };
     }
 
-    /// Lists the apps read again, keeping the selection in range.
+    fn selected_app(&self) -> Option<&AppEntry> {
+        self.matches.get(self.selected).map(|&index| &self.apps[index])
+    }
+
     pub(crate) fn set_apps(&mut self, apps: Vec<AppEntry>, cx: &mut Context<Self>) {
         let apps = with_screenshot(apps);
         if apps != self.apps {
-            self.results_revision += 1;
+            let selected = self.selected_app().map(|app| app.id.clone());
             self.apps = apps;
-            let total = self.results().len();
-            self.selected = self.selected.min(total.saturating_sub(1));
-            self.scroll_rows = self.scroll_rows.min(total.saturating_sub(PAGE_SIZE) as f32);
+            self.rank();
+            if let Some(id) = selected
+                && let Some(index) = self.matches.iter().position(|&i| self.apps[i].id == id)
+            {
+                self.selected = index;
+            }
+            self.reveal();
             cx.notify();
         }
-    }
-
-    /// Closes the open app's menu, if one is. True if one was.
-    fn close_menu(&mut self, cx: &mut Context<Self>) -> bool {
-        let open = self.menu.take().is_some();
-        if open {
-            cx.notify();
-        }
-        open
     }
 
     fn offset(&self) -> usize {
         self.scroll_rows.round() as usize
     }
 
-    fn scroll(&mut self, event: &ScrollEvent, total: usize, cx: &mut Context<Self>) {
-        if self.menu.is_some() || total <= PAGE_SIZE {
+    fn reveal(&mut self) {
+        self.selected = self.selected.min(self.matches.len().saturating_sub(1));
+        let first = self.selected.saturating_sub(self.page_size - 1);
+        let last = self.selected.min(self.matches.len().saturating_sub(self.page_size));
+        self.scroll_rows = self.offset().clamp(first, last) as f32;
+    }
+
+    fn scroll(&mut self, event: &ScrollEvent, cx: &mut Context<Self>) {
+        let total = self.matches.len();
+        if self.busy || self.menu.is_some() || event.modifiers.modified() || total <= self.page_size {
+            self.scroll_rows = self.offset() as f32;
             return;
         }
         let stride = px(ROW_HEIGHT + ROW_GAP);
         let delta = event.delta.pixel_delta(stride).y / stride;
         let previous = self.offset();
-        self.scroll_rows = (self.scroll_rows - delta).clamp(0., (total - PAGE_SIZE) as f32);
+        self.scroll_rows = (self.scroll_rows - delta).clamp(0., (total - self.page_size) as f32);
         let offset = self.offset();
         if offset != previous {
-            self.selected = offset + self.selected.saturating_sub(previous).min(PAGE_SIZE - 1);
+            self.selected = offset + self.selected.saturating_sub(previous).min(self.page_size - 1);
             cx.notify();
         }
     }
 
-    fn page(&mut self, forward: bool, total: usize, cx: &mut Context<Self>) {
-        let offset = self.offset();
-        let next = if forward {
-            (offset + PAGE_SIZE).min(total.saturating_sub(PAGE_SIZE))
-        } else {
-            offset.saturating_sub(PAGE_SIZE)
+    fn page(&mut self, forward: bool, cx: &mut Context<Self>) {
+        if self.busy || self.menu.is_some() || self.matches.is_empty() {
+            return;
+        }
+        let move_by_page = |i: usize| {
+            if forward {
+                i + self.page_size
+            } else {
+                i.saturating_sub(self.page_size)
+            }
         };
-        self.selected = if forward {
-            (self.selected + PAGE_SIZE).min(total - 1)
-        } else {
-            self.selected.saturating_sub(PAGE_SIZE)
-        };
-        self.scroll_rows = next as f32;
+        self.selected = move_by_page(self.selected);
+        self.scroll_rows = move_by_page(self.offset()) as f32;
+        self.reveal();
         cx.notify();
     }
 
     fn step(&mut self, delta: i32, cx: &mut Context<Self>) {
-        let len = self.results().len();
-        if len > 0 {
+        let len = self.matches.len();
+        if !self.busy && self.menu.is_none() && len > 0 {
             self.selected = (self.selected as i32 + delta).rem_euclid(len as i32) as usize;
-            let offset = self.offset();
-            self.scroll_rows = offset.clamp(self.selected.saturating_sub(PAGE_SIZE - 1), self.selected) as f32;
+            self.reveal();
+            cx.notify();
         }
+    }
+
+    fn show_menu(&mut self, w: &mut Window, cx: &mut Context<Self>) {
+        if self.busy || self.menu.is_some() {
+            return;
+        }
+        if let Some(app) = self.selected_app().filter(|app| pinnable(app)) {
+            self.menu = Some(DockMenu {
+                id: app.id.clone(),
+                name: app.name.clone(),
+                action: DockAction::for_app(app, self.model.read(cx)),
+            });
+            w.focus(&self.menu_focus, cx);
+            cx.notify();
+        }
+    }
+
+    fn close_menu(&mut self, w: &mut Window, cx: &mut Context<Self>) -> bool {
+        if self.menu.take().is_none() {
+            return false;
+        }
+        w.focus(&self.input.focus_handle(cx), cx);
         cx.notify();
+        true
+    }
+
+    fn dismiss(&mut self, w: &mut Window, cx: &mut Context<Self>) {
+        if !self.close_menu(w, cx) {
+            self.close(w, cx);
+        }
+    }
+
+    fn menu_action(&self, menu: &DockMenu, cx: &App) -> DockAction {
+        if let Some(app) = self.selected_app()
+            && app.id == menu.id
+            && app.name == menu.name
+            && menu.action == DockAction::for_app(app, self.model.read(cx))
+        {
+            menu.action
+        } else {
+            DockAction::Unavailable
+        }
+    }
+
+    fn activate_menu(&mut self, w: &mut Window, cx: &mut Context<Self>) {
+        let Some(menu) = &self.menu else { return };
+        match self.menu_action(menu, cx) {
+            DockAction::Keep => pin_app(&self.model, &menu.id, cx),
+            DockAction::Remove => unpin_app(&self.model, &menu.id, cx),
+            _ => return,
+        }
+        self.close_menu(w, cx);
+    }
+
+    fn key(&mut self, event: &KeyDownEvent, w: &mut Window, cx: &mut Context<Self>) {
+        if self.menu.is_some() {
+            cx.stop_propagation();
+            return;
+        }
+        let key = &event.keystroke;
+        let mods = key.modifiers;
+        if mods.alt || mods.platform || mods.control || mods.function {
+            return;
+        }
+        match (key.key.as_str(), mods.shift) {
+            ("f10", true) | ("menu", false) if !event.is_held => self.show_menu(w, cx),
+            ("pagedown", false) => self.page(true, cx),
+            ("pageup", false) => self.page(false, cx),
+            ("enter", false) if !event.is_held => self.open(w, cx),
+            _ => return,
+        }
+        cx.stop_propagation();
     }
 
     fn open(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.busy {
+        if self.busy || self.menu.is_some() {
             return;
         }
         if let Some(result) = crowbar_calc::launcher_result(&self.query) {
@@ -159,7 +264,7 @@ impl Launcher {
             }
             return;
         }
-        if let Some(app) = self.results().get(self.selected) {
+        if let Some(app) = self.selected_app() {
             if app.id == "crowbaros:screenshot" {
                 let tx = self.model.read(cx).tx.clone();
                 self.close(window, cx);
@@ -176,9 +281,10 @@ impl Launcher {
                 let compositor = m.compositor.clone();
                 let launcher_client = m.launcher_client.clone();
                 let tx = m.tx.carrying();
+                let path = app.path.clone();
                 self.busy = true;
                 self.error = None;
-                launcher_client.launch(app.path.clone(), compositor, tx);
+                launcher_client.launch(path, compositor, tx);
                 cx.notify();
             }
         }
@@ -223,15 +329,18 @@ fn open_kept_window(model: Entity<Model>, mapped: bool, cx: &mut App) -> anyhow:
                 let subscription = cx.observe(&input, |this: &mut Launcher, input, cx| {
                     let query = input.read(cx).text().to_string();
                     if query != this.query {
-                        this.results_revision += 1;
                         this.query = query;
+                        this.rank();
                         this.selected = 0;
                         this.scroll_rows = 0.;
                         this.error = None;
                         cx.notify();
                     }
                 });
-                Launcher {
+                let mut launcher = Launcher {
+                    matches: Vec::new(),
+                    page_size: PAGE_SIZE,
+                    menu_focus: cx.focus_handle(),
                     model: model_for_view,
                     input,
                     apps: with_screenshot(apps),
@@ -243,7 +352,9 @@ fn open_kept_window(model: Entity<Model>, mapped: bool, cx: &mut App) -> anyhow:
                     busy: false,
                     menu: None,
                     _subscription: subscription,
-                }
+                };
+                launcher.rank();
+                launcher
             })
         },
     )?;

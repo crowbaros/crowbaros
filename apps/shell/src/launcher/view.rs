@@ -1,433 +1,458 @@
 // SPDX-License-Identifier: MIT
 
-use super::*;
+use super::{DockAction, DockMenu, Launcher, PAGE_SIZE, ROW_GAP, ROW_HEIGHT, pinnable};
+use crate::{
+    icons::app_icon,
+    model::Popover,
+    theme::Palette,
+    ui::{Close, Next, Previous, hint, icon},
+};
+use crowbar_ui::{
+    TextInput, bind_activate,
+    compact::{shortcut, signal},
+};
+use gpui::{prelude::*, *};
+
+const HEADER: f32 = 52.;
+const FOOTER: f32 = 38.;
+const STRIDE: f32 = ROW_HEIGHT + ROW_GAP;
+
+#[derive(Clone, Copy)]
+struct Page {
+    revision: u64,
+    offset: usize,
+    rows: usize,
+}
+
+impl Page {
+    fn current(self, view: &Launcher) -> bool {
+        view.results_revision == self.revision && view.offset() == self.offset && view.page_size == self.rows
+    }
+
+    fn can_select(self, view: &Launcher) -> bool {
+        self.current(view) && !view.busy && view.menu.is_none()
+    }
+}
+
+impl Launcher {
+    fn search(&self, p: Palette, cx: &mut Context<Self>) -> Div {
+        let clear = !self.query.is_empty();
+        let label = if clear { "Clear search" } else { "Close launcher" };
+        let button = div()
+            .id("launcher-clear-or-close")
+            .role(Role::Button)
+            .aria_label(label)
+            .size(px(28.))
+            .flex_none()
+            .rounded(px(7.))
+            .flex()
+            .items_center()
+            .justify_center()
+            .cursor_pointer()
+            .hover(move |s| s.bg(rgb(p.surface)))
+            .child(icon("close", p.muted, 15.))
+            .on_click(cx.listener(move |this, _, w, cx| {
+                if this.menu.is_none() && clear == !this.query.is_empty() {
+                    if clear {
+                        this.input.update(cx, TextInput::clear);
+                        w.focus(&this.input.focus_handle(cx), cx);
+                    } else {
+                        this.close(w, cx);
+                    }
+                }
+            }));
+        div()
+            .flex()
+            .items_center()
+            .gap(px(9.))
+            .pl(px(18.))
+            .pr(px(12.))
+            .h(px(HEADER))
+            .child(icon("search", p.muted, 18.))
+            .child(div().flex_1().min_w_0().child(self.input.clone()))
+            .child(hint(button, label.into(), p))
+    }
+
+    fn row(&self, i: usize, page: Page, p: Palette, cx: &mut Context<Self>) -> Stateful<Div> {
+        let app = &self.apps[self.matches[i]];
+        let selected = self.selected == i;
+        let dock = pinnable(app);
+        let m = self.model.read(cx);
+        let color = signal(p.ui);
+        let ink = if selected { color } else { p.muted };
+        let bg = crowbar_theme::mix(p.canvas, color, 0.10);
+        let name = app.name.clone();
+        div()
+            .id(SharedString::from(format!("launcher-result-{}", app.id)))
+            .role(Role::ListBoxOption)
+            .aria_label(name.clone())
+            .aria_selected(selected)
+            .aria_disabled(self.busy)
+            .h(px(ROW_HEIGHT))
+            .flex_none()
+            .pl(px(10.))
+            .pr(px(8.))
+            .flex()
+            .items_center()
+            .gap(px(10.))
+            .rounded(px(8.))
+            .overflow_hidden()
+            .when(selected, |d| d.bg(rgb(bg)))
+            .when(!self.busy, |d| d.cursor_pointer())
+            .child(
+                div()
+                    .size(px(28.))
+                    .flex_none()
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .child(app_icon(app, &m.icons, ink, 20.)),
+            )
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .child(
+                        div()
+                            .text_size(px(13.5))
+                            .line_height(px(18.))
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .text_ellipsis()
+                            .child(name.clone()),
+                    )
+                    .when(!app.description.is_empty(), |d| {
+                        d.child(
+                            div()
+                                .text_size(px(12.))
+                                .line_height(px(16.))
+                                .text_color(rgb(p.muted))
+                                .text_ellipsis()
+                                .child(app.description.clone()),
+                        )
+                    }),
+            )
+            .when(selected && m.dock.is_pinned(&app.id), |d| {
+                d.child(
+                    div()
+                        .flex_none()
+                        .text_size(px(11.5))
+                        .text_color(rgb(ink))
+                        .child("In Dock"),
+                )
+            })
+            .when(selected && dock && !self.busy && self.menu.is_none(), |d| {
+                let more = div()
+                    .id("launcher-actions")
+                    .role(Role::Button)
+                    .aria_label(format!("Dock actions for {name}"))
+                    .size(px(28.))
+                    .flex_none()
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .rounded(px(6.))
+                    .hover(move |s| s.bg(rgb(p.canvas)))
+                    .child(icon("more", ink, 17.))
+                    .on_click(cx.listener(move |this, _, w, cx| {
+                        cx.stop_propagation();
+                        if page.can_select(this) && this.selected == i {
+                            this.show_menu(w, cx);
+                        }
+                    }));
+                d.child(hint(more, "Dock actions · Shift+F10".into(), p))
+            })
+            .on_mouse_move(cx.listener(move |this, _, _, cx| {
+                if page.can_select(this) && this.selected != i {
+                    this.selected = i;
+                    cx.notify();
+                }
+            }))
+            .on_click(cx.listener(move |this, _, w, cx| {
+                if page.can_select(this) {
+                    this.selected = i;
+                    this.open(w, cx);
+                }
+            }))
+            .when(dock, |d| {
+                d.on_aux_click(cx.listener(move |this, event: &ClickEvent, w, cx| {
+                    if event.is_right_click() && page.can_select(this) {
+                        this.selected = i;
+                        this.show_menu(w, cx);
+                    }
+                }))
+            })
+    }
+
+    fn render_menu(&self, menu: &DockMenu, p: Palette, cx: &mut Context<Self>) -> Stateful<Div> {
+        let action = self.menu_action(menu, cx);
+        let name = &menu.name;
+        let (label, spoken) = match action {
+            DockAction::Keep => ("Keep in Dock", format!("Keep {name} in Dock")),
+            DockAction::Remove => ("Remove from Dock", format!("Remove {name} from Dock")),
+            DockAction::Full => ("Dock is full", "Dock is full".into()),
+            DockAction::Unavailable => ("Unavailable", format!("Dock action for {name} unavailable")),
+        };
+        let enabled = matches!(action, DockAction::Keep | DockAction::Remove);
+        let control = div()
+            .id("launcher-menu-pin")
+            .role(Role::MenuItem)
+            .aria_label(spoken)
+            .aria_disabled(!enabled)
+            .track_focus(&self.menu_focus)
+            .flex_none()
+            .h(px(30.))
+            .px(px(10.))
+            .flex()
+            .items_center()
+            .rounded(px(7.))
+            .text_size(px(12.5))
+            .font_weight(FontWeight::SEMIBOLD)
+            .child(label)
+            .when(enabled, |d| {
+                d.bg(rgb(p.accent)).text_color(rgb(p.on_accent)).cursor_pointer()
+            })
+            .when(!enabled, |d| d.text_color(rgb(p.muted)));
+        let view = cx.weak_entity();
+        let top = HEADER + (self.selected - self.offset()) as f32 * STRIDE;
+        div()
+            .id("launcher-menu")
+            .absolute()
+            .inset_0()
+            .occlude()
+            .on_click(cx.listener(|this, _, w, cx| {
+                this.close_menu(w, cx);
+            }))
+            .child(
+                div()
+                    .id("launcher-menu-row")
+                    .role(Role::Menu)
+                    .aria_label(format!("Dock actions for {name}"))
+                    .absolute()
+                    .left(px(8.))
+                    .right(px(8.))
+                    .top(px(top))
+                    .h(px(ROW_HEIGHT))
+                    .rounded(px(8.))
+                    .bg(rgb(p.surface))
+                    .flex()
+                    .items_center()
+                    .gap(px(8.))
+                    .pl(px(12.))
+                    .pr(px(7.))
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .text_ellipsis()
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .child(name.clone()),
+                    )
+                    .child(bind_activate(control, enabled, move |w, cx| {
+                        let _ = view.update(cx, |this, cx| this.activate_menu(w, cx));
+                    })),
+            )
+    }
+
+    fn math(
+        &self,
+        result: Result<crowbar_calc::Value, crowbar_calc::Error>,
+        page: Page,
+        p: Palette,
+        cx: &mut Context<Self>,
+    ) -> Stateful<Div> {
+        let valid = result.is_ok();
+        let text = result.map_or_else(|e| e.to_string(), |v| v.to_string());
+        div()
+            .id("math-result")
+            .role(if valid { Role::Button } else { Role::Status })
+            .aria_label(if valid { format!("Copy {text}") } else { text.clone() })
+            .flex()
+            .items_center()
+            .h(px(60.))
+            .px(px(14.))
+            .gap(px(8.))
+            .rounded(px(8.))
+            .bg(rgb(p.surface))
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .when(valid, |d| d.font_family(crowbar_ui::FONT_MONO).text_size(px(23.)))
+                    .text_ellipsis()
+                    .child(text),
+            )
+            .when(valid, |d| {
+                d.child(icon("copy", signal(p.ui), 17.))
+                    .cursor_pointer()
+                    .on_click(cx.listener(move |this, _, w, cx| {
+                        if page.can_select(this) {
+                            this.open(w, cx);
+                        }
+                    }))
+            })
+    }
+
+    fn footer(&self, width: f32, math: Option<bool>, p: Palette, cx: &App) -> Div {
+        let total = self.matches.len();
+        let mut bar = div()
+            .flex()
+            .items_center()
+            .justify_between()
+            .px(px(14.))
+            .h(px(FOOTER))
+            .gap(px(10.))
+            .text_size(px(12.))
+            .text_color(rgb(p.muted));
+        if let Some(menu) = &self.menu {
+            let enabled = matches!(self.menu_action(menu, cx), DockAction::Keep | DockAction::Remove);
+            return bar
+                .when(enabled, |d| d.child(shortcut("Enter", "apply", p.ui)))
+                .child(shortcut("Esc", "back", p.ui));
+        }
+        if let Some(error) = &self.error {
+            return bar.child(
+                div()
+                    .id("launch-error")
+                    .role(Role::Alert)
+                    .aria_label(error.clone())
+                    .text_color(rgb(p.text))
+                    .text_ellipsis()
+                    .child(error.clone()),
+            );
+        }
+        if self.busy {
+            return bar.child("Opening application…");
+        }
+        if math.is_some() || total == 0 {
+            let prompt = match math {
+                Some(true) => "Calculator",
+                Some(false) => "Edit the expression to try again",
+                None => "Try a shorter name or clear your search",
+            };
+            return bar
+                .child(div().min_w_0().text_ellipsis().child(prompt))
+                .when(math == Some(true), |d| d.child(shortcut("Enter", "copy", p.ui)));
+        }
+        let offset = self.offset();
+        let count = if total > self.page_size {
+            format!("{}–{} of {total}", offset + 1, offset + self.page_size)
+        } else if total == 1 {
+            "1 result".into()
+        } else {
+            format!("{total} results")
+        };
+        bar = bar.child(div().min_w_0().text_ellipsis().child(count));
+        let dock = self.selected_app().is_some_and(pinnable);
+        let label = if self.selected_app().is_some_and(|app| {
+            self.model
+                .read(cx)
+                .snapshot
+                .clients
+                .iter()
+                .any(|c| app.matches_class(&c.class))
+        }) {
+            "switch"
+        } else {
+            "open"
+        };
+        bar.child(
+            div()
+                .flex()
+                .flex_none()
+                .items_center()
+                .gap(px(12.))
+                .when(total > 1 && width >= 355., |d| d.child(shortcut("↑ ↓", "choose", p.ui)))
+                .when(dock && width >= 462., |d| d.child(shortcut("Shift F10", "dock", p.ui)))
+                .child(shortcut("Enter", label, p.ui))
+                .when(width >= 355., |d| d.child(shortcut("Esc", "close", p.ui))),
+        )
+    }
+}
 
 impl Render for Launcher {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, w: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let size = w.viewport_size();
+        let width = (f32::from(size.width) - 24.).clamp(1., 520.);
+        let height = f32::from(size.height);
+        let top = ((height - HEADER - FOOTER - PAGE_SIZE as f32 * STRIDE) / 2.).clamp(8., 56.);
+        let rows = (((height - top - HEADER - FOOTER - 8.) / STRIDE) as usize).clamp(1, PAGE_SIZE);
+        if self.page_size != rows {
+            self.page_size = rows;
+            self.reveal();
+        }
+        let page = Page {
+            revision: self.results_revision,
+            offset: self.offset(),
+            rows,
+        };
         let p = self.model.read(cx).palette();
-        let icons = self.model.read(cx).icons.clone();
+        self.input.update(cx, |input, _| input.set_palette(p.ui));
         let calculation = crowbar_calc::launcher_result(&self.query);
-        let is_math = calculation.is_some();
-        let math_ready = matches!(calculation, Some(Ok(_)));
-        let results = self.results();
-        let total = results.len();
-        let revision = self.results_revision;
-        let selected = self.selected;
-        let offset = self.offset();
-        let end = (offset + PAGE_SIZE).min(total);
-        let busy = self.busy;
-        let menu = self.menu.clone();
-        let pinned_menu = menu
-            .as_ref()
-            .is_some_and(|(id, _)| self.model.read(cx).dock.is_pinned(id));
-        let can_pin = menu
-            .as_ref()
-            .is_some_and(|(id, _)| self.model.read(cx).dock.can_pin(id));
-        self.input.update(cx, |input, _| input.set_palette(p.to_ui_palette()));
+        let math = calculation.as_ref().map(Result::is_ok);
+        let mut body = div().id("launcher-body").px(px(8.)).flex().flex_col().gap(px(ROW_GAP));
+        if let Some(result) = calculation {
+            body = body.child(self.math(result, page, p, cx));
+        } else if self.matches.is_empty() {
+            body = body.child(
+                div()
+                    .id("launcher-empty")
+                    .role(Role::Status)
+                    .aria_label("No applications found")
+                    .flex()
+                    .items_center()
+                    .rounded(px(8.))
+                    .bg(rgb(p.surface))
+                    .h(px(54.))
+                    .px(px(12.))
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .child("No applications found"),
+            );
+        } else {
+            body = body.role(Role::ListBox).aria_label("Applications");
+            body = body.children(
+                (page.offset..self.matches.len())
+                    .take(rows)
+                    .map(|i| self.row(i, page, p, cx)),
+            );
+        }
+        let panel = div()
+            .id("launcher-panel")
+            .relative()
+            .w(px(width))
+            .flex()
+            .flex_col()
+            .rounded(px(13.))
+            .bg(rgb(p.canvas))
+            .border_1()
+            .border_color(rgba((p.text << 8) | 0x24))
+            .overflow_hidden()
+            .on_scroll(cx.listener(move |this, event, _, cx| {
+                if page.current(this) {
+                    this.scroll(event, cx);
+                }
+            }))
+            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+            .child(self.search(p, cx))
+            .child(body)
+            .child(self.footer(width, math, p, cx))
+            .when_some(self.menu.as_ref(), |d, menu| d.child(self.render_menu(menu, p, cx)));
         div()
             .id("launcher-backdrop")
             .size_full()
-            .relative()
             .flex()
             .items_start()
             .justify_center()
-            .pt(px(56.))
-            .bg(rgba(0x080d1280))
+            .pt(px(top))
+            .bg(rgba(0x080d1270))
             .font_family("Manrope")
             .text_color(rgb(p.text))
             .text_size(px(13.))
             .key_context("Launcher")
             .on_action(cx.listener(|this, _: &Next, _, cx| this.step(1, cx)))
             .on_action(cx.listener(|this, _: &Previous, _, cx| this.step(-1, cx)))
-            .on_action(cx.listener(|this, _: &Open, w, cx| this.open(w, cx)))
-            .on_action(cx.listener(|this, _: &Close, w, cx| {
-                if !this.close_menu(cx) {
-                    this.close(w, cx);
-                }
-            }))
-            .on_mouse_down(
-                MouseButton::Left,
-                cx.listener(|this, _, w, cx| {
-                    if !this.close_menu(cx) {
-                        this.close(w, cx);
-                    }
-                }),
-            )
-            .child(
-                div()
-                    .id("launcher-panel")
-                    .on_scroll(cx.listener(move |this, event, _, cx| {
-                        if this.results_revision == revision {
-                            this.scroll(event, total, cx);
-                        }
-                    }))
-                    .w(px(520.))
-                    .mx(px(24.))
-                    .flex()
-                    .flex_col()
-                    .rounded(px(12.))
-                    .bg(rgb(p.canvas))
-                    .border_1()
-                    .border_color(rgb(p.line))
-                    .overflow_hidden()
-                    .on_mouse_down(
-                        MouseButton::Left,
-                        cx.listener(|this, _, _, cx| {
-                            this.close_menu(cx);
-                            cx.stop_propagation();
-                        }),
-                    )
-                    .child(
-                        div()
-                            .h(px(46.))
-                            .px(px(16.))
-                            .flex()
-                            .items_center()
-                            .gap(px(10.))
-                            .border_b_1()
-                            .border_color(rgb(p.line))
-                            .child(icon("search", p.muted, 18.))
-                            .child(div().flex_1().min_w_0().child(self.input.clone()))
-                            .child(
-                                div()
-                                    .id("close-launcher")
-                                    .size(px(26.))
-                                    .rounded(px(6.))
-                                    .flex()
-                                    .items_center()
-                                    .justify_center()
-                                    .cursor_pointer()
-                                    .hover(move |s| s.bg(rgb(p.surface)))
-                                    .child(icon("close", p.muted, 14.))
-                                    .on_click(cx.listener(|this, _, w, cx| this.close(w, cx))),
-                            ),
-                    )
-                    .child(
-                        div()
-                            .py(px(6.))
-                            .px(px(8.))
-                            .flex()
-                            .flex_col()
-                            .gap(px(ROW_GAP))
-                            .when_some(calculation, |d, result| {
-                                let valid = result.is_ok();
-                                let text = result.map_or_else(|e| e.to_string(), |v| v.to_string());
-                                d.child(
-                                    div()
-                                        .id("math-result")
-                                        .px(px(12.))
-                                        .py(px(16.))
-                                        .rounded(px(7.))
-                                        .bg(rgb(p.surface))
-                                        .border_1()
-                                        .border_color(rgb(p.focus))
-                                        .child(
-                                            div()
-                                                .font_family("IBM Plex Mono")
-                                                .text_size(px(if valid { 24. } else { 13. }))
-                                                .text_ellipsis()
-                                                .child(text),
-                                        )
-                                        .child(div().mt(px(6.)).text_size(px(12.)).text_color(rgb(p.muted)).child(
-                                            if valid {
-                                                "Enter to copy result"
-                                            } else {
-                                                "Edit the expression to try again"
-                                            },
-                                        ))
-                                        .when(valid, |d| {
-                                            d.cursor_pointer()
-                                                .on_click(cx.listener(|this, _, w, cx| this.open(w, cx)))
-                                        }),
-                                )
-                            })
-                            .when(total == 0 && !is_math, |d| {
-                                d.child(
-                                    div()
-                                        .px(px(12.))
-                                        .py(px(20.))
-                                        .child(
-                                            div()
-                                                .text_size(px(14.))
-                                                .font_weight(FontWeight::SEMIBOLD)
-                                                .child("No applications found"),
-                                        )
-                                        .child(
-                                            div()
-                                                .mt(px(4.))
-                                                .text_size(px(12.))
-                                                .text_color(rgb(p.muted))
-                                                .child("Try a shorter name or clear your search."),
-                                        ),
-                                )
-                            })
-                            .children(
-                                results
-                                    .into_iter()
-                                    .enumerate()
-                                    .take(end)
-                                    .skip(offset)
-                                    .map(|(index, app)| {
-                                        let is_selected = index == selected;
-                                        let menu_id = pinnable(&app).then(|| app.id.clone());
-                                        div()
-                                            .id(("result", index))
-                                            .relative()
-                                            .h(px(ROW_HEIGHT))
-                                            .pl(px(10.))
-                                            .pr(px(12.))
-                                            .flex()
-                                            .items_center()
-                                            .gap(px(10.))
-                                            .rounded(px(7.))
-                                            .overflow_hidden()
-                                            .bg(rgb(if is_selected { p.surface } else { p.canvas }))
-                                            .cursor_pointer()
-                                            .hover(move |s| s.bg(rgb(p.surface)))
-                                            .when(is_selected, |d| {
-                                                d.child(
-                                                    div()
-                                                        .absolute()
-                                                        .left_0()
-                                                        .top(px(6.))
-                                                        .bottom(px(6.))
-                                                        .w(px(2.))
-                                                        .rounded_full()
-                                                        .bg(rgb(p.focus)),
-                                                )
-                                            })
-                                            .child(div().size(px(28.)).flex().items_center().justify_center().child(
-                                                app_icon(
-                                                    &app,
-                                                    &icons,
-                                                    if is_selected { p.focus } else { p.muted },
-                                                    20.,
-                                                ),
-                                            ))
-                                            .child(
-                                                div()
-                                                    .flex_1()
-                                                    .min_w_0()
-                                                    .flex()
-                                                    .flex_col()
-                                                    .justify_center()
-                                                    .child(
-                                                        div()
-                                                            .text_size(px(13.))
-                                                            .line_height(px(17.))
-                                                            .font_weight(FontWeight::SEMIBOLD)
-                                                            .text_color(rgb(p.text))
-                                                            .text_ellipsis()
-                                                            .child(app.name),
-                                                    )
-                                                    .when(!app.description.is_empty(), |d| {
-                                                        d.child(
-                                                            div()
-                                                                .text_size(px(11.5))
-                                                                .line_height(px(15.))
-                                                                .text_color(rgb(p.muted))
-                                                                .text_ellipsis()
-                                                                .child(app.description),
-                                                        )
-                                                    }),
-                                            )
-                                            .when(is_selected, |d| d.child(icon("arrow", p.focus, 15.)))
-                                            .on_mouse_move(cx.listener(move |this, _, _, cx| {
-                                                if this.results_revision == revision
-                                                    && this.offset() == offset
-                                                    && this.selected != index
-                                                {
-                                                    this.selected = index;
-                                                    cx.notify();
-                                                }
-                                            }))
-                                            .on_click(cx.listener(move |this, _, w, cx| {
-                                                if this.results_revision == revision && this.offset() == offset {
-                                                    this.selected = index;
-                                                    this.open(w, cx);
-                                                }
-                                            }))
-                                            .when_some(menu_id, |d, id| {
-                                                d.on_aux_click(cx.listener(move |this, event: &ClickEvent, _, cx| {
-                                                    if this.results_revision == revision
-                                                        && this.offset() == offset
-                                                        && event.is_right_click()
-                                                    {
-                                                        this.selected = index;
-                                                        this.menu = Some((id.clone(), event.position()));
-                                                        cx.notify();
-                                                    }
-                                                }))
-                                            })
-                                    }),
-                            ),
-                    )
-                    .when(self.error.is_some(), |d| {
-                        d.child(
-                            div()
-                                .px(px(16.))
-                                .py(px(6.))
-                                .text_size(px(11.5))
-                                .text_color(rgb(p.text))
-                                .child(self.error.clone().unwrap_or_default()),
-                        )
-                    })
-                    .child(
-                        div()
-                            .h(px(34.))
-                            .px(px(16.))
-                            .flex()
-                            .items_center()
-                            .justify_between()
-                            .border_t_1()
-                            .border_color(rgb(p.line))
-                            .text_size(px(11.))
-                            .text_color(rgb(p.muted))
-                            .child(
-                                div()
-                                    .flex()
-                                    .items_center()
-                                    .gap(px(10.))
-                                    .child(if busy {
-                                        "Opening application…".into()
-                                    } else if is_math {
-                                        "Calculator".into()
-                                    } else if total > PAGE_SIZE {
-                                        format!("{}–{} of {total}", offset + 1, end)
-                                    } else if total == 1 {
-                                        "1 application".into()
-                                    } else {
-                                        format!("{total} applications")
-                                    })
-                                    .when(total > PAGE_SIZE, |d| {
-                                        d.child(
-                                            div()
-                                                .flex()
-                                                .items_center()
-                                                .gap(px(6.))
-                                                .child(
-                                                    div()
-                                                        .id("previous-page")
-                                                        .cursor_pointer()
-                                                        .px(px(4.))
-                                                        .py(px(2.))
-                                                        .rounded(px(4.))
-                                                        .hover(move |s| s.bg(rgb(p.surface)))
-                                                        .child("Prev")
-                                                        .on_click(cx.listener(move |this, _, _, cx| {
-                                                            if this.results_revision == revision {
-                                                                this.page(false, total, cx);
-                                                            }
-                                                        })),
-                                                )
-                                                .child(
-                                                    div()
-                                                        .id("next-page")
-                                                        .cursor_pointer()
-                                                        .px(px(4.))
-                                                        .py(px(2.))
-                                                        .rounded(px(4.))
-                                                        .hover(move |s| s.bg(rgb(p.surface)))
-                                                        .child("Next")
-                                                        .on_click(cx.listener(move |this, _, _, cx| {
-                                                            if this.results_revision == revision {
-                                                                this.page(true, total, cx);
-                                                            }
-                                                        })),
-                                                ),
-                                        )
-                                    }),
-                            )
-                            .child(
-                                div()
-                                    .flex()
-                                    .items_center()
-                                    .gap(px(10.))
-                                    .when(!is_math, |d| {
-                                        d.child(
-                                            div()
-                                                .flex()
-                                                .items_center()
-                                                .gap(px(4.))
-                                                .child(palette_keycap("↑ ↓", p))
-                                                .child("choose"),
-                                        )
-                                    })
-                                    .when(!is_math || math_ready, |d| {
-                                        d.child(
-                                            div()
-                                                .flex()
-                                                .items_center()
-                                                .gap(px(4.))
-                                                .child(palette_keycap("Enter", p))
-                                                .child(if is_math { "copy" } else { "open" }),
-                                        )
-                                    })
-                                    .child(
-                                        div()
-                                            .flex()
-                                            .items_center()
-                                            .gap(px(4.))
-                                            .child(palette_keycap("Esc", p))
-                                            .child("close"),
-                                    ),
-                            ),
-                    ),
-            )
-            .when_some(menu, |d, (id, at)| {
-                d.child(self.render_menu(id, at, pinned_menu, can_pin, p, cx))
-            })
-    }
-}
-
-impl Launcher {
-    fn render_menu(
-        &self,
-        id: String,
-        at: Point<Pixels>,
-        pinned: bool,
-        can_pin: bool,
-        p: crate::theme::Palette,
-        cx: &mut Context<Self>,
-    ) -> impl IntoElement {
-        let label = if pinned { "Remove from Dock" } else { "Keep in Dock" };
-        let enabled = pinned || can_pin;
-        div()
-            .id("launcher-menu")
-            .absolute()
-            .left(at.x)
-            .top(at.y)
-            .w(px(184.))
-            .p(px(5.))
-            .rounded(px(10.))
-            .bg(rgb(p.canvas))
-            .border_1()
-            .border_color(rgb(p.line))
-            .text_size(px(12.5))
-            .text_color(rgb(p.text))
-            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-            .child(
-                div()
-                    .id("launcher-menu-pin")
-                    .px(px(8.))
-                    .py(px(5.))
-                    .rounded(px(6.))
-                    .when(enabled, |d| d.cursor_pointer().hover(move |s| s.bg(rgb(p.surface))))
-                    .when(!enabled, |d| d.text_color(rgb(p.muted)))
-                    .child(if enabled { label } else { "The dock is full" })
-                    .on_click(cx.listener(move |this, _, _, cx| {
-                        if !enabled {
-                            return;
-                        }
-                        log::info!("SHELL launcher {label} app={id}");
-                        this.menu = None;
-                        if pinned {
-                            unpin_app(&this.model, &id, cx);
-                        } else {
-                            pin_app(&this.model, &id, cx);
-                        }
-                        cx.notify();
-                    })),
-            )
+            .on_action(cx.listener(|this, _: &Close, w, cx| this.dismiss(w, cx)))
+            .on_key_down(cx.listener(Self::key))
+            .on_mouse_down(MouseButton::Left, cx.listener(|this, _, w, cx| this.dismiss(w, cx)))
+            .child(panel)
     }
 }
