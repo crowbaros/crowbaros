@@ -1007,8 +1007,7 @@ fn review_sessions_cannot_list_or_change_ordinary_sessions_and_stop_at_a_violati
     Box::new(harness).kill_tree(&[]);
 }
 
-#[test]
-fn compaction_and_usage_belong_to_the_live_main_session() {
+fn compaction_harness() -> AcpHarness {
     let cfg = HarnessConfig {
         id: "cat-test".into(),
         name: "cat-test".into(),
@@ -1018,8 +1017,49 @@ fn compaction_and_usage_belong_to_the_live_main_session() {
         watch_paths: Vec::new(),
         kind: HarnessKind::Acp,
     };
-    let mut harness =
-        AcpHarness::spawn_with_dialect(&cfg, HarnessLaunchOptions::default(), Box::new(GenericAcpDialect)).unwrap();
+    AcpHarness::spawn_with_dialect(&cfg, HarnessLaunchOptions::default(), Box::new(GenericAcpDialect)).unwrap()
+}
+
+#[test]
+fn commands_received_during_acp_resume_belong_only_to_a_successfully_loaded_session() {
+    for success in [true, false] {
+        let mut harness = compaction_harness();
+        harness.caps.load_session = true;
+        harness.ensure_session("t", 1, "/tmp", Some("main"), &[]);
+        let id = *harness
+            .pending
+            .iter()
+            .find(|(_, rpc)| matches!(rpc, PendingRpc::LoadSession(_)))
+            .unwrap()
+            .0;
+        let mut events = Vec::new();
+        harness.handle_message(json!({"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"main","update":{
+            "sessionUpdate":"available_commands_update","availableCommands":[{"name":"compact","description":"Compact"}]
+        }}}), &mut events);
+        assert!(events.is_empty(), "{events:?}");
+        let response = if success {
+            json!({"jsonrpc":"2.0","id":id,"result":{}})
+        } else {
+            json!({"jsonrpc":"2.0","id":id,"error":{"code":-32000,"message":"gone"}})
+        };
+        harness.handle_message(response, &mut events);
+        if success {
+            assert!(
+                matches!(events.as_slice(), [
+                HarnessEvent::Commands{thread_id:Some(thread), commands},
+                HarnessEvent::SessionReady{session_id, ..}
+            ] if thread=="t" && commands[0].name=="compact" && session_id=="main"),
+                "{events:?}"
+            );
+        } else {
+            assert!(events.is_empty(), "{events:?}");
+        }
+    }
+}
+
+#[test]
+fn compaction_and_usage_belong_to_the_live_main_session() {
+    let mut harness = compaction_harness();
     assert!(harness.bind_session("t", "main"));
     harness.child_to_thread.insert("child".into(), "t".into());
     let mut events = Vec::new();

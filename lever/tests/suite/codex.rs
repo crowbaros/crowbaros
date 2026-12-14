@@ -1986,3 +1986,41 @@ fn deleting_a_codex_review_leaves_opencode_files_alone() {
     assert_eq!(reply["reply"], "deleted", "{reply}");
     assert!(other.exists());
 }
+
+#[test]
+fn codex_surface_compact_on_resume_leaves_the_snapshot_for_the_next_prompt() {
+    let dir = TempDir::new();
+    let tid = {
+        let lever = start(&dir.0);
+        let mut peer = handshake(&lever.person);
+        let (tid, turn) = send(&mut peer, None, "hello");
+        assert_eq!(text_of(&turn_events(&mut peer, &tid, turn)), "answered");
+        tid
+    };
+    let fulcrum = crate::common::fake_fulcrum::FakeFulcrum::start(&dir.0, Vec::new());
+    let lever = RunningLever::start_raw(
+        &dir.0,
+        my_uid(),
+        my_uid(),
+        &[
+            "--settings".into(),
+            dir.0.join("settings.json").display().to_string(),
+            "--fulcrum-wayland-socket".into(),
+            fulcrum.socket.display().to_string(),
+        ],
+        &[],
+    );
+    let mut peer = handshake(&lever.surface);
+    fulcrum.wait_manager_told();
+    for (text, context) in [("/compact", false), ("hello", true)] {
+        let sent = call(&mut peer, json!({"op":"send","thread":tid,"text":text}));
+        assert_eq!(sent["reply"], "sent", "{sent}");
+        let events = turn_events(&mut peer, &tid, sent["turn"].as_u64().unwrap());
+        assert_eq!(events.last().unwrap()["event"], "done", "{events:?}");
+        assert_eq!(
+            events.iter().any(|event| event["event"] == "turn-context"),
+            context,
+            "{text}"
+        );
+    }
+}

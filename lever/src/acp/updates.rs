@@ -959,15 +959,22 @@ impl AcpHarness {
         // Ignore replayed updates during session/load (SQLite is authoritative), keeping only AvailableCommandsUpdate.
         let loading = self.loading_sessions.contains(session_id);
         if loading || self.probe_sessions.iter().any(|s| s == session_id) {
-            let thread_id = if loading { self.loading_thread(session_id) } else { None };
-            if (thread_id.is_some() || !loading)
-                && let Ok(SessionUpdate::AvailableCommandsUpdate(update)) =
-                    serde_json::from_value::<SessionUpdate>(raw_update.clone())
+            if let Ok(SessionUpdate::AvailableCommandsUpdate(update)) =
+                serde_json::from_value::<SessionUpdate>(raw_update.clone())
             {
-                events.push(HarnessEvent::Commands {
-                    thread_id,
-                    commands: harness_commands(update.available_commands),
-                });
+                let commands = harness_commands(update.available_commands);
+                if !loading {
+                    events.push(HarnessEvent::Commands {
+                        thread_id: None,
+                        commands,
+                    });
+                } else if let Some(PendingRpc::LoadSession(ctx)) = self
+                    .pending
+                    .values_mut()
+                    .find(|rpc| matches!(rpc, PendingRpc::LoadSession(ctx) if ctx.session_id == session_id))
+                {
+                    ctx.commands = Some(commands);
+                }
             }
             return;
         }

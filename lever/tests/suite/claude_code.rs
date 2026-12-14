@@ -2497,3 +2497,47 @@ fn claude_parent_listing_before_initialization_waits_for_the_cli_version() {
         assert_eq!(turn_events(&mut peer, &parent, turn).last().unwrap()["event"], "done");
     }
 }
+
+#[test]
+fn claude_surface_compact_on_resume_precedes_the_first_desktop_snapshot() {
+    let dir = TempDir::new();
+    let cfg = dir.0.join("claude-cfg");
+    write_stub_account(&cfg, "person@example.org");
+    let script = common::write_script(&dir.0, &json!({}));
+    let settings = write_claude_settings(
+        &dir.0,
+        json!([claude_instance_json(
+            "claude-code",
+            "Claude Code",
+            &script,
+            None,
+            Some(&cfg)
+        )]),
+    );
+    let mut args = vec!["--settings".into(), settings.display().to_string()];
+    let thread = {
+        let lever = RunningLever::start_raw(&dir.0, my_uid(), my_uid(), &args, &[]);
+        let mut person = handshake(&lever.person);
+        wait_for_instance_state(&mut person, "claude-code", "signed-in");
+        let (thread, turn) = send_to(&mut person, None, Some("claude-code"), "first", &dir.0);
+        assert_eq!(turn_events(&mut person, &thread, turn).last().unwrap()["event"], "done");
+        thread
+    };
+    let fulcrum = FakeFulcrum::start(&dir.0, Vec::new());
+    args.extend(["--fulcrum-wayland-socket".into(), fulcrum.socket.display().to_string()]);
+    let lever = RunningLever::start_raw(&dir.0, my_uid(), my_uid(), &args, &[]);
+    let mut person = handshake(&lever.person);
+    wait_for_instance_state(&mut person, "claude-code", "signed-in");
+    let mut surface = handshake(&lever.surface);
+    fulcrum.wait_manager_told();
+    let (_, turn) = send_to(&mut surface, Some(&thread), None, "/compact", &dir.0);
+    let events = turn_events(&mut surface, &thread, turn);
+    assert_eq!(text_of(&events), "Stub reply (prior=1): /compact");
+    assert!(!events.iter().any(|event| event["event"] == "turn-context"));
+    let (_, turn) = send_to(&mut surface, Some(&thread), None, "continue", &dir.0);
+    let events = turn_events(&mut surface, &thread, turn);
+    assert!(
+        events.iter().any(|event| event["event"] == "turn-context"),
+        "{events:?}"
+    );
+}

@@ -235,13 +235,13 @@ impl ClaudeHarness {
                     .unwrap_or("ask-first")
                     .to_string();
                 self.cached_commands = Some(commands.clone());
-                self.session_ready(thread_id.clone(), session_id, afresh, parsed, mode, events);
                 if !commands.is_empty() {
                     events.push(HarnessEvent::Commands {
-                        thread_id: Some(thread_id),
+                        thread_id: Some(thread_id.clone()),
                         commands,
                     });
                 }
+                self.session_ready(thread_id, session_id, afresh, parsed, mode, events);
             }
             PendingControl::SetModel {
                 thread_id,

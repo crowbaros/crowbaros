@@ -80,17 +80,6 @@ impl AcpHarness {
         Some(selector)
     }
 
-    pub(super) fn loading_thread(&self, session_id: &str) -> Option<String> {
-        self.pending.values().find_map(|pending| match pending {
-            PendingRpc::LoadSession(ctx)
-                if ctx.session_id == session_id && ctx.epoch == self.current_session_gen(&ctx.thread_id) =>
-            {
-                Some(ctx.thread_id.clone())
-            }
-            _ => None,
-        })
-    }
-
     pub(super) fn thread_loading(&self, thread_id: &str) -> bool {
         let cur = self.current_session_gen(thread_id);
         self.pending.values().any(|pending| {

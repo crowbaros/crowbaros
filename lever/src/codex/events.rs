@@ -774,14 +774,15 @@ impl Codex {
         p.loading = None;
         let afresh = matches!(p.work.take(), Some(Work::Open { recovered: true, .. }));
         p.report_model_efforts();
-        p.events.push(Event::SessionReady {
+        let ready = Event::SessionReady {
             thread_id: p.thread.clone(),
             session_id: sid.into(),
             afresh,
             catalog: Some(p.catalog()),
             current_model: p.model.clone(),
-        });
+        };
         self.observe(method, result);
+        self.protocol.events.push(ready);
         Ok(())
     }
 

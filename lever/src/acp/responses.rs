@@ -525,6 +525,7 @@ impl AcpHarness {
         events: &mut Vec<HarnessEvent>,
     ) {
         let super::LoadSessionContext {
+            commands,
             thread_id,
             turn,
             session_id,
@@ -563,6 +564,12 @@ impl AcpHarness {
                 let modes = self.take_modes(&session_id, resp.config_options.as_deref());
                 if let (Some(cat), Some(selector)) = (catalog.as_mut(), modes.as_ref()) {
                     cat.modes.clone_from(&selector.modes);
+                }
+                if let Some(commands) = commands {
+                    events.push(HarnessEvent::Commands {
+                        thread_id: Some(thread_id.clone()),
+                        commands,
+                    });
                 }
                 events.push(HarnessEvent::SessionReady {
                     thread_id,

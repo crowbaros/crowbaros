@@ -158,6 +158,7 @@ pub(crate) fn discoverer(
 }
 
 pub(super) struct LoadSessionContext {
+    pub(super) commands: Option<Vec<crate::harness::HarnessCommand>>,
     pub(super) thread_id: String,
     pub(super) turn: u64,
     pub(super) session_id: String,
@@ -1063,6 +1064,7 @@ impl Harness for AcpHarness {
         self.pending.insert(
             id,
             PendingRpc::LoadSession(LoadSessionContext {
+                commands: None,
                 thread_id: thread_id.to_string(),
                 turn,
                 session_id: sid.to_string(),
