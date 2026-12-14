@@ -8,7 +8,7 @@ use crate::view::widgets::{
 };
 use crate::view::{Dropdown, LeverSettingsView};
 use crowbar_ui::{TEXT_SECTION, UiPalette};
-use gpui::{Context, FontWeight, IntoElement, Window, div, prelude::*, px, rgb};
+use gpui::{Context, FontWeight, IntoElement, Role, Window, div, prelude::*, px, rgb};
 
 pub(crate) fn render_general(
     view: &LeverSettingsView,
@@ -147,17 +147,27 @@ pub(crate) fn render_general(
             str::to_owned,
         );
 
+    let value = |id: &'static str, text: String| {
+        mono_value(text.clone(), palette)
+            .id(id)
+            .role(Role::Status)
+            .aria_label(text.clone())
+            .max_w(px(320.))
+            .truncate()
+            .text_ellipsis_middle()
+            .when(text.len() > 42, |d| d.tooltip(crate::view::widgets::tip(text, palette)))
+    };
     let lever_group = settings_group(palette)
         .child(settings_row(
             "Version",
             None,
-            mono_value(version.to_string(), palette),
+            value("lever-version", version.to_string()),
             palette,
         ))
         .child(settings_row(
             "Settings file",
             Some("Changes take effect without restarting Lever."),
-            mono_value(settings_path, palette),
+            value("settings-path", settings_path),
             palette,
         ));
 

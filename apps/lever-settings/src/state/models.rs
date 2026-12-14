@@ -348,8 +348,8 @@ impl LeverSettingsState {
         match res {
             Ok(offer) => {
                 self.offers.insert(instance_id.to_string(), offer);
-                if notify_on_ok {
-                    self.notice = Some("Refreshed Models.".into());
+                if notify_on_ok && let Some(instance) = self.instance(instance_id) {
+                    self.notice = Some(format!("Refreshed Models for {}.", instance.config.name));
                 }
                 true
             }

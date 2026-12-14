@@ -21,6 +21,7 @@ pub(super) fn render_models_section(
 
     let hidden_count = rows.iter().filter(|r| r.hidden).count();
     let total = rows.len();
+    let refreshing = state.refreshing_models.contains(&id);
     let id_refresh = id.clone();
     let id_add = id.clone();
     let refresh_id = format!("models-refresh-{id}");
@@ -59,9 +60,10 @@ pub(super) fn render_models_section(
                     .gap(px(4.0))
                     .child(ghost_action(
                         refresh_id,
-                        "Refresh",
+                        if refreshing { "Refreshing…" } else { "Refresh" },
                         false,
                         connected
+                            && !refreshing
                             && inst.config.enabled
                             && inst.state != crowbar_protocol::lever::InstanceState::Locked,
                         WidgetCtx::new(&refresh_focus, refresh_focused, palette),

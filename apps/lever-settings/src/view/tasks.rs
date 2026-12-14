@@ -131,10 +131,11 @@ impl LeverSettingsView {
     }
 
     pub(crate) fn spawn_refresh_models(&mut self, id: String, notify_on_ok: bool, cx: &mut Context<Self>) {
-        if !self.state.connected {
+        if !self.state.connected || (notify_on_ok && !self.state.refreshing_models.insert(id.clone())) {
             return;
         }
         self.state.refusal_error = None;
+        cx.notify();
         let backend = Arc::clone(&self.backend);
         cx.spawn(async move |this, cx| {
             let id_bg = id.clone();
@@ -143,7 +144,12 @@ impl LeverSettingsView {
                 .spawn(async move { backend.models(&id_bg, true, true) })
                 .await;
             let _ = this.update(cx, |this, cx| {
-                this.state.apply_models_result(&id, res, notify_on_ok);
+                if notify_on_ok {
+                    this.state.refreshing_models.remove(&id);
+                }
+                if this.state.connected && this.state.instance(&id).is_some() {
+                    this.state.apply_models_result(&id, res, notify_on_ok);
+                }
                 cx.notify();
             });
         })

@@ -742,7 +742,7 @@ fn clicking_the_active_page_keeps_an_open_entry(cx: &mut TestAppContext) {
     let tree = assert_window_tree(window);
     assert!(tree.find(Role::TextInput, "Variable name").is_some());
     view.read_with(window, |v, cx| {
-        assert_eq!(v.new_env_key_input.read(cx).text(), "EXAMPLE_NAME")
+        assert_eq!(v.new_env_key_input.read(cx).text(), "EXAMPLE_NAME");
     });
     click(window, Role::Tab, "Threads");
     view.read_with(window, |v, cx| assert!(v.new_env_key_input.read(cx).is_empty()));
@@ -760,4 +760,54 @@ fn deleting_an_environment_variable_returns_focus_to_add(cx: &mut TestAppContext
         assert_eq!(focus_name(window), "+ Add variable");
         window.update(|w, _| w.remove_window());
     }
+}
+
+#[gpui::test]
+fn long_settings_paths_remain_available_in_a_narrow_window(cx: &mut TestAppContext) {
+    let (view, window) = open("general", cx);
+    let path = format!("/home/crowbar/{}/lever.json", "some-directory/".repeat(22));
+    window.update(|_, cx| {
+        view.update(cx, |v, cx| {
+            let mut snapshot = v.state.snapshot().clone();
+            snapshot.settings_path = Some(path.clone());
+            v.state.apply_snapshot(snapshot);
+            cx.notify();
+        });
+    });
+    let tree = assert_window_tree(window);
+    let width = 800. * f64::from(window.update(|w, _| w.scale_factor()));
+    let file = tree.find(Role::Status, &path).unwrap();
+    assert!(!file.hidden && file.bounds.is_some_and(|b| b.x0 > width / 2. && b.x1 < width));
+}
+
+#[gpui::test]
+fn model_refresh_only_marks_the_requested_instance_busy(cx: &mut TestAppContext) {
+    let (view, window) = open("harnesses", cx);
+    click(window, Role::Tab, "Models");
+    window.update(|_, cx| {
+        view.update(cx, |v, cx| {
+            v.state.refreshing_models.insert("opencode".into());
+            cx.notify();
+        });
+    });
+    let tree = assert_window_tree(window);
+    assert!(tree.find(Role::Button, "Refreshing…").unwrap().disabled);
+    let work = tree
+        .controls
+        .iter()
+        .find(|c| c.role == Role::ListItem && c.name.starts_with("Work,"))
+        .unwrap();
+    click(window, Role::ListItem, &work.name);
+    assert!(
+        !assert_window_tree(window)
+            .find(Role::Button, "Refresh")
+            .unwrap()
+            .disabled
+    );
+    click(window, Role::Button, "Refresh");
+    view.read_with(window, |v, _| {
+        assert!(v.state.refreshing_models.contains("opencode"));
+        assert!(!v.state.refreshing_models.contains("opencode-work"));
+        assert_eq!(v.state.notice.as_deref(), Some("Refreshed Models for Work."));
+    });
 }
