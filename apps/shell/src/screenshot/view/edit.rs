@@ -192,7 +192,12 @@ fn edit_strip(editor: &Editor, layout: EditorLayout, size: Pt, p: Palette, cx: &
         .px(px(2.))
         .gap(px(if narrow { 2. } else { 5. }))
         .when(!narrow, |b| b.child(icon(editor.tool.icon(editor), p.text, 15.)))
-        .child(name)
+        .child(
+            div()
+                .debug_selector(|| "Active tool name".into())
+                .flex_none()
+                .child(name),
+        )
         .child(icon("chevron-down", p.muted, 11.))
         .on_click(cx.listener(|s, event, w, cx| {
             if fresh(event) {

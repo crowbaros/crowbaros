@@ -508,7 +508,7 @@ fn holding_left_over_finish_cannot_choose_an_output_or_discard(cx: &mut TestAppC
     let tree = crowbar_ui::capture_window_tree(&mut win).unwrap();
     let report = crowbar_ui::audit_tree(Some(&tree)).unwrap();
     for name in ["Copy", "Save", "Copy and save", "Discard"] {
-        assert_ne!(tree.focus, report.find(Role::Button, name).unwrap().id, "{name}");
+        assert_ne!(tree.focus, report.find(Role::MenuItem, name).unwrap().id, "{name}");
     }
     win.simulate_keystrokes("enter");
     bounds(&mut win, "Close finish menu");
@@ -517,7 +517,7 @@ fn holding_left_over_finish_cannot_choose_an_output_or_discard(cx: &mut TestAppC
     win.run_until_parked();
     let tree = crowbar_ui::capture_window_tree(&mut win).unwrap();
     let report = crowbar_ui::audit_tree(Some(&tree)).unwrap();
-    assert_eq!(tree.focus, report.find(Role::Button, "Discard").unwrap().id);
+    assert_eq!(tree.focus, report.find(Role::MenuItem, "Discard").unwrap().id);
     win.simulate_keystrokes("escape");
     editing(&mut win).read_with(cx, |v, _| {
         let Screen::Edit(e) = &v.screen else {
@@ -534,7 +534,7 @@ fn a_primary_action_is_not_an_accessibility_selection(cx: &mut TestAppContext) {
     fit(&mut win, 213., 133.);
     win.simulate_keystrokes("o");
     let report = crowbar_ui::assert_window_tree(&mut win);
-    assert!(report.find(gpui::Role::Button, "Copy and save").is_some());
+    assert!(report.find(gpui::Role::MenuItem, "Copy and save").is_some());
     assert!(report.controls.iter().all(|c| c.selected != Some(true)));
 }
 
@@ -628,4 +628,30 @@ fn a_second_press_of_a_menu_key_returns_to_the_picture(cx: &mut TestAppContext) 
         bounds(&mut win, "Finish");
     }
     assert!(cx.read_from_clipboard().is_none());
+}
+
+#[test]
+fn active_tool_names_fit_between_the_icon_and_chevron_in_the_desktop_font() {
+    let platform = gpui_platform::current_platform(true);
+    let mut cx = TestAppContext::build_with_text_system(gpui::TestDispatcher::new(0), None, platform.text_system());
+    cx.update(crowbar_ui::load_fonts);
+    let mut win = open(&mut cx);
+    let mut overflow = Vec::new();
+    for (width, height) in [(213., 133.), (320., 200.), (360., 250.), (465., 400.)] {
+        fit(&mut win, width, height);
+        let button = bounds(&mut win, "Drawing tools");
+        let left = button.left() + px(if width < 320. { 2. } else { 22. });
+        let right = button.right() - px(if width < 320. { 15. } else { 18. });
+        for keys in [
+            "ctrl-x", "x", "e", "e", "r", "r", "a", "a", "a", "a", "f", "c", "h", "i", "s", "s", "s", "t", "t", "d",
+            "d", "v", "l", "k",
+        ] {
+            win.simulate_keystrokes(keys);
+            let name = win.debug_bounds("Active tool name").unwrap();
+            if name.left() < left - px(0.5) || name.right() > right + px(0.5) {
+                overflow.push((width, keys, name.size.width, right - left));
+            }
+        }
+    }
+    assert!(overflow.is_empty(), "{overflow:?}");
 }
