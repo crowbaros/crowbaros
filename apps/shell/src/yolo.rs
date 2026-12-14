@@ -176,12 +176,28 @@ impl Render for YoloPopover {
             .min(viewport.width - width - px(8.))
             .max(px(8.));
         let top = px(BAR_HEIGHT + 4.);
-        let mut panel = div()
+        let panel = div()
             .id("yolo-menu")
             .role(Role::Menu)
             .aria_label("YOLO mode duration")
             .w(width)
             .max_h((viewport.height - top - px(8.)).max(px(40.)))
+            .p(px(6.))
+            .flex()
+            .flex_col()
+            .rounded(px(12.))
+            .bg(rgb(p.canvas))
+            .border_1()
+            .border_color(rgb(crowbar_theme::mix(p.canvas, p.text, 0.21)))
+            .text_color(rgb(p.text))
+            .text_size(px(13.))
+            .line_height(px(17.))
+            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation());
+        let mut rows = div()
+            .id("yolo-durations")
+            .flex()
+            .flex_col()
+            .gap(px(2.))
             .overflow_y_scroll()
             .track_scroll(&self.scroll)
             .on_scroll(cx.listener(|this, _: &ScrollEvent, w, cx| {
@@ -190,18 +206,6 @@ impl Render for YoloPopover {
                     cx.notify();
                 }
             }))
-            .p(px(6.))
-            .flex()
-            .flex_col()
-            .gap(px(2.))
-            .rounded(px(12.))
-            .bg(rgb(p.canvas))
-            .border_1()
-            .border_color(rgb(crowbar_theme::mix(p.canvas, p.text, 0.21)))
-            .text_color(rgb(p.text))
-            .text_size(px(13.))
-            .line_height(px(17.))
-            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
             .child(
                 div()
                     .flex_none()
@@ -214,7 +218,6 @@ impl Render for YoloPopover {
                             .id("yolo-heading")
                             .role(Role::Heading)
                             .aria_label(MENU_TITLE)
-                            .truncate()
                             .font_weight(FontWeight::SEMIBOLD)
                             .child(MENU_TITLE),
                     )
@@ -222,7 +225,6 @@ impl Render for YoloPopover {
                         div()
                             .text_size(px(12.))
                             .text_color(rgb(p.muted))
-                            .truncate()
                             .child("You’ll be asked to confirm."),
                     ),
             );
@@ -233,7 +235,7 @@ impl Render for YoloPopover {
                 self.scroll.scroll_to_item(index + 1);
             }
             let label = duration_label(duration);
-            panel = panel.child(
+            rows = rows.child(
                 div()
                     .id(duration.as_str())
                     .role(Role::MenuItem)
@@ -295,7 +297,7 @@ impl Render for YoloPopover {
                 MouseButton::Middle,
                 cx.listener(|this, _, w, cx| this.take(MenuInput::PressOutside, w, cx)),
             )
-            .child(panel)
+            .child(panel.child(rows))
     }
 }
 
