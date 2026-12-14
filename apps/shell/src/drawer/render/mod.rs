@@ -78,16 +78,16 @@ use turn::{
     turn_contexts, turn_header_context_label, work_shown,
 };
 
-fn top_fade(p: Palette) -> Div {
+fn top_fade(p: Palette, depth: f32) -> Div {
     div()
         .absolute()
         .top_0()
         .left_0()
         .w_full()
-        .h(px(20.))
+        .h(px(depth))
         .bg(linear_gradient(
             180.,
-            linear_color_stop(rgb(p.canvas), 0.),
+            linear_color_stop(rgb(p.canvas), 0.25),
             linear_color_stop(rgba(p.canvas << 8), 1.),
         ))
 }
@@ -678,7 +678,7 @@ impl Render for AgentSurface {
                         .size_full(),
                     )
                     .when(self.scroll.active.handle.offset().y < px(-1.), |area| {
-                        area.child(top_fade(p))
+                        area.child(top_fade(p, 20.))
                     })
                     .when(show_newest, |area| {
                         area.child(

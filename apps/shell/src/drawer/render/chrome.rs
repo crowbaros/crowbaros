@@ -297,6 +297,60 @@ impl AgentSurface {
             }))
     }
 
+    fn hide_review(
+        &self,
+        parent: &crowbar_protocol::lever::TaskParent,
+        enabled: bool,
+        p: Palette,
+        cx: &mut Context<Self>,
+    ) -> Stateful<Div> {
+        let action = ThreadAction::Open(parent.thread.clone());
+        let click = action.clone();
+        let label = match parent.kind {
+            crowbar_protocol::lever::TaskKind::Review => "Hide review",
+            crowbar_protocol::lever::TaskKind::Research => "Hide research",
+            crowbar_protocol::lever::TaskKind::Other(_) => "Hide task",
+        };
+        div()
+            .id("hide-review")
+            .relative()
+            .flex_none()
+            .role(Role::Button)
+            .aria_label(label)
+            .aria_disabled(!enabled)
+            .text_size(px(style::SMALL))
+            .text_color(rgb(if enabled { evidence::link_ink(p) } else { p.muted }))
+            .h(px(24.))
+            .px(px(5.))
+            .font_weight(FontWeight::SEMIBOLD)
+            .flex()
+            .items_center()
+            .rounded(px(style::RADIUS_S))
+            .border_1()
+            .border_color(transparent_black())
+            .focus(move |s| s.border_color(rgb(p.focus)))
+            .child(label)
+            .child(self.control("review-hide".into(), false))
+            .tooltip(move |_, cx| {
+                cx.new(|_| style::Tip::new("Return to the parent without stopping work", p))
+                    .into()
+            })
+            .when(enabled, |b| {
+                b.tab_index(0)
+                    .cursor_pointer()
+                    .hover(move |s| s.bg(rgb(style::hover_fill(p))).text_color(rgb(p.text)))
+                    .on_mouse_down(MouseButton::Left, |_, w, cx| {
+                        w.prevent_default();
+                        cx.stop_propagation();
+                    })
+                    .on_click(cx.listener(move |this, _, w, cx| this.action(click.clone(), w, cx)))
+                    .on_action(cx.listener(move |this, _: &SendMessage, w, cx| {
+                        cx.stop_propagation();
+                        this.action(action.clone(), w, cx);
+                    }))
+            })
+    }
+
     /// The bar over the drawer's main part: where the person is, and the
     /// controls of the surface itself.
     pub(super) fn header(
@@ -384,18 +438,7 @@ impl AgentSurface {
                 .filter(|cwd| !cwd.is_empty())
                 .map(|cwd| display_folder_path(cwd, controller.project.browse_home.as_deref()))
                 .filter(|folder| folder != "~");
-            let origin = state.visible_parent().filter(|_| view == View::Thread).map(|parent| {
-                let name = state
-                    .threads()
-                    .iter()
-                    .find(|t| t.thread == parent.thread)
-                    .map_or_else(|| "Parent thread".into(), |t| rows::row_title_or_untitled(&t.title));
-                if beside {
-                    format!("Parent turn {}", parent.turn)
-                } else {
-                    format!("Parent turn {} · {name}", parent.turn)
-                }
-            });
+            let origin = state.visible_parent().filter(|_| view == View::Thread);
             bar = bar.child(
                 div()
                     .flex_1()
@@ -412,15 +455,31 @@ impl AgentSurface {
                             .when(origin.is_none() && folder.is_none(), |d| d.line_clamp(2))
                             .child(title),
                     )
-                    .when_some(origin.clone(), |d, text| {
-                        d.child(
-                            div()
-                                .w_full()
-                                .text_size(px(style::SMALL))
-                                .text_color(rgb(p.muted))
-                                .text_ellipsis()
-                                .child(text),
-                        )
+                    .when_some(origin, |d, parent| {
+                        let mut row = div()
+                            .w_full()
+                            .min_w_0()
+                            .text_size(px(style::SMALL))
+                            .text_color(rgb(p.muted));
+                        let turn = format!("Parent turn {}", parent.turn);
+                        if beside {
+                            row = row
+                                .flex()
+                                .items_center()
+                                .gap(px(4.))
+                                .mb(px(-3.))
+                                .child(div().min_w_0().text_ellipsis().child(turn))
+                                .child("·")
+                                .child(self.hide_review(parent, state.connected() && !state.is_busy(), p, cx));
+                        } else {
+                            let name = state
+                                .threads()
+                                .iter()
+                                .find(|t| t.thread == parent.thread)
+                                .map_or_else(|| "Parent thread".into(), |t| rows::row_title_or_untitled(&t.title));
+                            row = row.text_ellipsis().child(format!("{turn} · {name}"));
+                        }
+                        d.child(row)
                     })
                     .when_some(folder.filter(|_| origin.is_none()), |d, folder| {
                         d.child(
@@ -439,56 +498,6 @@ impl AgentSurface {
         } else {
             let name = if view == View::List { "Threads" } else { "Agent" };
             bar = bar.child(self.brand(name, state, mark, p));
-        }
-        if beside && let Some(parent) = state.visible_parent() {
-            let action = ThreadAction::Open(parent.thread.clone());
-            let click = action.clone();
-            let label = match parent.kind {
-                crowbar_protocol::lever::TaskKind::Review => "Hide review",
-                crowbar_protocol::lever::TaskKind::Research => "Hide research",
-                crowbar_protocol::lever::TaskKind::Other(_) => "Hide task",
-            };
-            let enabled = state.connected() && !state.is_busy();
-            bar = bar.child(
-                div()
-                    .id("hide-review")
-                    .relative()
-                    .bg(rgb(style::block_fill(p)))
-                    .flex_none()
-                    .role(Role::Button)
-                    .aria_label(label)
-                    .aria_disabled(!enabled)
-                    .text_size(px(style::SMALL))
-                    .text_color(rgb(if enabled { p.text } else { p.muted }))
-                    .h(px(style::CONTROL))
-                    .px(px(8.))
-                    .flex()
-                    .items_center()
-                    .rounded(px(style::RADIUS_S))
-                    .border_1()
-                    .border_color(transparent_black())
-                    .focus(move |s| s.border_color(rgb(p.focus)))
-                    .child(label)
-                    .child(self.control("review-hide".into(), false))
-                    .tooltip(move |_, cx| {
-                        cx.new(|_| style::Tip::new("Return to the parent without stopping work", p))
-                            .into()
-                    })
-                    .when(enabled, |b| {
-                        b.tab_index(0)
-                            .cursor_pointer()
-                            .hover(move |s| s.bg(rgb(style::hover_fill(p))).text_color(rgb(p.text)))
-                            .on_mouse_down(MouseButton::Left, |_, w, cx| {
-                                w.prevent_default();
-                                cx.stop_propagation();
-                            })
-                            .on_click(cx.listener(move |this, _, w, cx| this.action(click.clone(), w, cx)))
-                            .on_action(cx.listener(move |this, _: &SendMessage, w, cx| {
-                                cx.stop_propagation();
-                                this.action(action.clone(), w, cx);
-                            }))
-                    }),
-            );
         }
         if !beside && (view != View::Thread || state.visible_parent().is_none()) && bar_offers_new_thread(view, layout)
         {
@@ -603,21 +612,11 @@ impl AgentSurface {
         ))
         .on_click(cx.listener(move |this, _, w, cx| this.move_to(!popped, w, cx)));
 
-        if beside || (!popped && state.task_parent().is_none()) {
-            let space = if beside {
-                let controls = if popped {
-                    style::CONTROL
-                } else {
-                    style::CONTROL * 2. + 4.
-                };
-                ((style::column_inset(width) - controls - 17.) / 2.).max(8.)
-            } else {
-                4.
-            };
+        if !popped && state.task_parent().is_none() {
             bar = bar.child(
                 div()
                     .flex_none()
-                    .mx(px(space))
+                    .mx(px(4.))
                     .w(px(1.))
                     .h(px(16.))
                     .bg(rgb(style::mix(p.canvas, p.line, 0.45))),
