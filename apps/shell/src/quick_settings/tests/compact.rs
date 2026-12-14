@@ -61,11 +61,16 @@ fn the_first_level_fits_before_scrolling_or_focusing_it(cx: &mut TestAppContext)
     }
 }
 
+fn desktop() -> TestAppContext {
+    let platform = gpui_platform::current_platform(true);
+    let cx = TestAppContext::build_with_text_system(TestDispatcher::new(0), None, platform.text_system());
+    cx.update(crowbar_ui::load_fonts);
+    cx
+}
+
 #[test]
 fn the_heading_has_room_for_its_name_in_the_desktop_font() {
-    let platform = gpui_platform::current_platform(true);
-    let mut cx = TestAppContext::build_with_text_system(TestDispatcher::new(0), None, platform.text_system());
-    cx.update(crowbar_ui::load_fonts);
+    let mut cx = desktop();
     let (_, mut win) = open(devices(), &mut cx);
     for (width, height) in [(320., 200.), (213., 133.), (256., 160.), (360., 244.), (640., 400.)] {
         resize(&mut win, width, height);
@@ -203,14 +208,15 @@ fn the_scroll_view_leaves_room_for_the_whole_focus_ring(cx: &mut TestAppContext)
     }
 }
 
-#[gpui::test]
-fn opening_on_a_short_screen_does_not_show_half_an_unavailable_line(cx: &mut TestAppContext) {
+#[test]
+fn opening_on_a_short_screen_does_not_show_half_an_unavailable_line() {
+    let mut cx = desktop();
     let mut status = devices();
     status.brightness.available = false;
     status.audio.mic_available = false;
     status.wifi.available = false;
     status.bluetooth.available = false;
-    let (_, mut win) = open(status, cx);
+    let (_, mut win) = open(status, &mut cx);
     resize(&mut win, 213., 133.);
     let report = crowbar_ui::assert_window_tree(&mut win);
     let note = report
@@ -293,9 +299,7 @@ fn a_muted_level_stays_legible_during_a_request_and_after_a_failure(cx: &mut Tes
 
 #[test]
 fn each_unavailable_message_and_the_settings_shortcut_fit_together() {
-    let platform = gpui_platform::current_platform(true);
-    let mut cx = TestAppContext::build_with_text_system(TestDispatcher::new(0), None, platform.text_system());
-    cx.update(crowbar_ui::load_fonts);
+    let mut cx = desktop();
     let (model, mut win) = open(devices(), &mut cx);
     resize(&mut win, 213., 133.);
     let panel = win.update(|w, _| w.root::<super::QuickSettingsPopover>().unwrap().unwrap());

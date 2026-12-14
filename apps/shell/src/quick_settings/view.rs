@@ -404,38 +404,55 @@ impl QuickSettingsPopover {
             )
     }
 
-    fn unavailable(status: &QuickStatus, p: Palette) -> Option<Div> {
+    fn unavailable(status: &QuickStatus, p: Palette, layout: &Layout) -> Option<Div> {
         let mut missing = Vec::new();
+        let mut brief = Vec::new();
         if !status.audio.available {
             missing.push("Audio output");
+            brief.push(if status.audio.mic_available { "output" } else { "audio" });
         }
         if !status.audio.mic_available {
             missing.push("Microphone");
+            if status.audio.available {
+                brief.push("mic");
+            }
         }
         if !status.wifi.available {
             missing.push("Wi-Fi");
+            brief.push("Wi-Fi");
         }
         if !status.bluetooth.available {
             missing.push("Bluetooth");
+            brief.push("Bluetooth");
         }
-        let last = missing.pop()?;
-        let message = if missing.is_empty() {
+        let (last, others) = missing.split_last()?;
+        let message = if others.is_empty() {
             format!("{last} unavailable")
         } else {
-            format!("{} and {last} unavailable", missing.join(", "))
+            format!("{} and {last} unavailable", others.join(", "))
+        };
+        let text = if layout.compact {
+            let (last, others) = brief.split_last()?;
+            if others.is_empty() {
+                format!("No {last}")
+            } else {
+                format!("No {} or {last}", others.join(", "))
+            }
+        } else {
+            message.clone()
         };
         Some(
             div()
-                .px(px(7.))
-                .py(px(3.))
+                .px(px(if layout.compact { 3. } else { 7. }))
+                .when(!layout.compact, |d| d.py(px(3.)))
                 .text_size(px(12.))
                 .text_color(rgb(p.muted))
                 .child(
                     div()
                         .id("quick-unavailable")
                         .role(Role::Status)
-                        .aria_label(message.clone())
-                        .child(message),
+                        .aria_label(message)
+                        .child(text),
                 ),
         )
     }
@@ -463,7 +480,7 @@ impl QuickSettingsPopover {
                 }
                 Control::Settings => {
                     match self.devices {
-                        DeviceRead::Ready => rows.extend(Self::unavailable(status, p)),
+                        DeviceRead::Ready => rows.extend(Self::unavailable(status, p, &layout)),
                         checking => {
                             let (role, message, ink) = if checking == DeviceRead::Failed {
                                 (
@@ -474,12 +491,17 @@ impl QuickSettingsPopover {
                             } else {
                                 (Role::Status, "Checking devices…", p.muted)
                             };
+                            let text = if layout.compact && checking == DeviceRead::Failed {
+                                "Reopen to check devices"
+                            } else {
+                                message
+                            };
                             rows.push(
                                 div()
-                                    .px(px(7.))
+                                    .px(px(if layout.compact { 3. } else { 7. }))
                                     .text_size(px(12.))
                                     .text_color(rgb(ink))
-                                    .child(div().id("quick-reading").role(role).aria_label(message).child(message)),
+                                    .child(div().id("quick-reading").role(role).aria_label(message).child(text)),
                             );
                         }
                     }
