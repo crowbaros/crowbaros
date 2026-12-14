@@ -840,6 +840,8 @@ impl Render for LeverSettingsView {
                     .child(if is_harnesses {
                         div()
                             .id("lever-settings-harnesses-host")
+                            .flex()
+                            .justify_center()
                             .flex_1()
                             .min_w_0()
                             .h_full()

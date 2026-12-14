@@ -134,7 +134,8 @@ pub(super) fn render_instance_detail(
     let mut tabs = div()
         .flex_none()
         .mx(px(16.))
-        .my(px(8.))
+        .mt(px(8.))
+        .mb(px(4.))
         .flex()
         .items_center()
         .p(px(4.))
@@ -218,7 +219,7 @@ pub(super) fn render_instance_detail(
                 .min_h_0()
                 .child(body),
         )
-        .when(view.detail == Detail::Setup || (dirty && connected), |panel| {
+        .when(dirty && (view.detail == Detail::Setup || connected), |panel| {
             panel.child(
                 div()
                     .flex_none()
@@ -359,7 +360,7 @@ fn render_setup(
             div()
                 .w_full()
                 .px(px(16.0))
-                .py(px(6.0))
+                .py(px(4.0))
                 .flex()
                 .items_center()
                 .justify_between()
@@ -470,40 +471,53 @@ fn render_setup(
         );
     }
 
-    let stacked = window.viewport_size().width < px(1100.);
-    pane.when(!stacked, |d| {
+    pane.child(runtime_fields(
+        inst.config.kind,
+        [&view.program_input, &view.config_dir_input, &view.args_input],
+        palette,
+    ))
+    .when(!state.draft_is_dirty(), |d| {
         d.child(
             div()
                 .px(px(16.))
-                .pt(px(8.))
+                .pt(px(16.))
                 .pb(px(4.))
-                .text_size(px(TEXT_SECTION))
-                .font_weight(FontWeight::SEMIBOLD)
-                .text_color(rgb(palette.text))
-                .child("Runtime"),
+                .flex()
+                .child(setup_action(view, inst, palette, window, cx)),
         )
     })
-    .child(flat_input_row(
-        stacked,
-        "Program path",
-        "Path or command.",
-        view.program_input.clone(),
-        palette,
-    ))
-    .child(flat_input_row(
-        stacked,
-        "Config folder",
-        crate::state::config_folder_hint(inst.config.kind),
-        view.config_dir_input.clone(),
-        palette,
-    ))
-    .child(flat_input_row(
-        stacked,
-        "Arguments",
-        "Space-separated.",
-        view.args_input.clone(),
-        palette,
-    ))
+}
+
+pub(super) fn runtime_fields(
+    kind: crowbar_protocol::lever::HarnessKind,
+    [program, config, args]: [&gpui::Entity<crowbar_ui::TextInput>; 3],
+    palette: UiPalette,
+) -> Div {
+    div()
+        .flex()
+        .flex_col()
+        .w_full()
+        .child(flat_input_row(
+            true,
+            "Program path",
+            "Path or command.",
+            program.clone(),
+            palette,
+        ))
+        .child(flat_input_row(
+            true,
+            "Config folder",
+            crate::state::config_folder_hint(kind),
+            config.clone(),
+            palette,
+        ))
+        .child(flat_input_row(
+            true,
+            "Launch arguments",
+            "Space-separated.",
+            args.clone(),
+            palette,
+        ))
 }
 
 fn setup_action(
@@ -521,7 +535,11 @@ fn setup_action(
         let reset_focused = reset_focus.is_focused(window);
         ghost_icon_action(
             reset_id,
-            "Reset",
+            if view.state.draft_is_dirty() {
+                "Reset"
+            } else {
+                "Reset to defaults"
+            },
             format!("Reset {} to defaults", inst.config.name),
             false,
             connected,
@@ -531,6 +549,13 @@ fn setup_action(
                 cx.notify();
             }),
         )
+        .border_color(rgb(if reset_focused && connected {
+            palette.focus
+        } else {
+            palette.line
+        }))
+        .text_color(rgb(palette.text))
+        .font_weight(FontWeight::SEMIBOLD)
     } else {
         let rm_id = format!("harness-remove-{id}");
         let rm_focus = view.focus_for(&rm_id, cx);
@@ -795,7 +820,7 @@ pub(super) fn flat_input_row(
     div()
         .w_full()
         .px(px(16.0))
-        .pt(px(4.))
+        .pt(px(if stacked { 8. } else { 4. }))
         .flex()
         .when(stacked, |d| d.flex_col().gap(px(2.)))
         .when(!stacked, |d| d.pb(px(4.)).items_center().justify_between().gap(px(12.)))

@@ -62,42 +62,48 @@ pub(crate) fn render_harnesses(
     let check_focus = view.focus_for("harnesses-check-again", cx);
     let check_focused = check_focus.is_focused(window);
 
-    let mut content = div().size_full().max_w(px(1160.)).flex().flex_col().gap(px(16.)).child(
-        div()
-            .flex_none()
-            .w_full()
-            .flex()
-            .items_center()
-            .gap(px(8.))
-            .child(
-                div()
-                    .flex_1()
-                    .text_size(px(20.))
-                    .font_weight(FontWeight::BOLD)
-                    .text_color(rgb(palette.text))
-                    .child("Harnesses"),
-            )
-            .child(ghost_action(
-                "harnesses-check-again",
-                if state.checking { "Checking…" } else { "Check again" },
-                false,
-                connected && !state.checking,
-                WidgetCtx::new(&check_focus, check_focused, palette),
-                view.action_cb(cx, |this, _, cx| this.spawn_check_again(false, cx)),
-            ))
-            .child(subtle_button(
-                "harnesses-add-top",
-                "Add harness",
-                false,
-                false,
-                connected,
-                WidgetCtx::new(&add_top_focus, add_top_focused, palette),
-                view.action_cb(cx, |this, window, cx| {
-                    this.open_add_wizard(window, cx);
-                    cx.notify();
-                }),
-            )),
-    );
+    let mut content = div()
+        .size_full()
+        .max_w(px(crate::view::widgets::PAGE_WIDTH))
+        .flex()
+        .flex_col()
+        .gap(px(16.))
+        .child(
+            div()
+                .flex_none()
+                .w_full()
+                .flex()
+                .items_center()
+                .gap(px(8.))
+                .child(
+                    div()
+                        .flex_1()
+                        .text_size(px(20.))
+                        .font_weight(FontWeight::BOLD)
+                        .text_color(rgb(palette.text))
+                        .child("Harnesses"),
+                )
+                .child(ghost_action(
+                    "harnesses-check-again",
+                    if state.checking { "Checking…" } else { "Check again" },
+                    false,
+                    connected && !state.checking,
+                    WidgetCtx::new(&check_focus, check_focused, palette),
+                    view.action_cb(cx, |this, _, cx| this.spawn_check_again(false, cx)),
+                ))
+                .child(subtle_button(
+                    "harnesses-add-top",
+                    "Add harness",
+                    false,
+                    false,
+                    connected,
+                    WidgetCtx::new(&add_top_focus, add_top_focused, palette),
+                    view.action_cb(cx, |this, window, cx| {
+                        this.open_add_wizard(window, cx);
+                        cx.notify();
+                    }),
+                )),
+        );
     if !connected {
         content = content.child(disconnected_notice(state.connection_error.as_deref(), palette));
     }
@@ -200,7 +206,8 @@ pub(super) fn render_inline_color_strip(
         .child(
             div()
                 .text_size(px(TEXT_SUPPORTING))
-                .text_color(rgb(palette.muted))
+                .font_weight(FontWeight::SEMIBOLD)
+                .text_color(rgb(palette.text))
                 .child("Accent colour"),
         )
         .child(

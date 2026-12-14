@@ -62,7 +62,7 @@ directly to Lever over the person socket (`$XDG_RUNTIME_DIR/crowbar-lever/person
   star favourites, change their order, or add a Model by ID. **Refresh**
   checks the selected instance.
 - **Environment** lists plain values and the state of each sensitive
-  variable. Turn on **Use keyring** before entering a secret. The masked
+  variable. Turn on **Store this value in keyring** before entering a secret. The masked
   field exposes a password input to AccessKit. Lever stores the value in
   the keyring and shows only **Set in keyring**, **Not set** or **Locked**.
   Removing the variable or removing or resetting the instance deletes its

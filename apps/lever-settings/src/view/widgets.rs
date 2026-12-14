@@ -270,10 +270,12 @@ pub(crate) fn status_line(status: &HarnessInstanceStatus, label: String, palette
         )
 }
 
+pub(super) const PAGE_WIDTH: f32 = 872.;
+
 pub(crate) fn page(state: &LeverSettingsState, palette: UiPalette) -> Div {
     div()
         .w_full()
-        .max_w(px(820.))
+        .max_w(px(PAGE_WIDTH))
         .flex()
         .flex_col()
         .gap(px(20.))

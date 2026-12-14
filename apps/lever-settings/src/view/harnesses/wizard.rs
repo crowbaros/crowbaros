@@ -47,8 +47,10 @@ pub(super) fn render_add_wizard(
         .flex()
         .items_center()
         .gap(px(4.0));
+    let mut complete = true;
     for (step, num, label) in steps {
         let active = wizard.step == step;
+        complete &= !active;
         stepper = stepper.child(
             div()
                 .flex_1()
@@ -73,7 +75,8 @@ pub(super) fn render_add_wizard(
                         .text_size(px(10.0))
                         .font_weight(FontWeight::SEMIBOLD)
                         .text_color(rgb(if active { palette.on_accent } else { palette.muted }))
-                        .child(num),
+                        .when(complete, |d| d.child(Icon::Check.draw(12., palette.signal_fg())))
+                        .when(!complete, |d| d.child(num)),
                 )
                 .child(
                     div()
@@ -368,25 +371,13 @@ pub(super) fn render_add_wizard(
                     .w_full()
                     .flex()
                     .flex_col()
-                    .child(flat_input_row(
-                        false,
-                        "Program path",
-                        "Path or executable name on PATH.",
-                        view.wiz_program_input.clone(),
-                        palette,
-                    ))
-                    .child(flat_input_row(
-                        false,
-                        "Config folder",
-                        crate::state::config_folder_hint(wizard.kind),
-                        view.wiz_config_dir_input.clone(),
-                        palette,
-                    ))
-                    .child(flat_input_row(
-                        false,
-                        "Launch arguments",
-                        "Use spaces between arguments.",
-                        view.wiz_args_input.clone(),
+                    .child(super::detail::runtime_fields(
+                        wizard.kind,
+                        [
+                            &view.wiz_program_input,
+                            &view.wiz_config_dir_input,
+                            &view.wiz_args_input,
+                        ],
                         palette,
                     ))
                     .child(
@@ -396,7 +387,7 @@ pub(super) fn render_add_wizard(
                             .pt(px(10.0))
                             .pb(px(4.0))
                             .text_size(px(TEXT_BODY))
-                            .font_weight(FontWeight::MEDIUM)
+                            .font_weight(FontWeight::SEMIBOLD)
                             .text_color(rgb(palette.text))
                             .child("Environment variables"),
                     )

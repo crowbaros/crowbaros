@@ -82,7 +82,8 @@ pub(super) fn entry(
     div()
         .w_full()
         .px(px(16.))
-        .py(px(8.))
+        .pt(px(12.))
+        .pb(px(8.))
         .flex()
         .flex_col()
         .gap(px(8.))
@@ -104,7 +105,7 @@ pub(super) fn entry(
                             div()
                                 .font_weight(gpui::FontWeight::SEMIBOLD)
                                 .text_color(rgb(palette.text))
-                                .child("Use keyring"),
+                                .child("Store this value in keyring"),
                         )
                         .child(div().text_color(rgb(palette.muted)).child(hint)),
                 )

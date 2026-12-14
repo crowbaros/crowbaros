@@ -538,7 +538,19 @@ fn setup_keeps_the_last_field_and_its_actions_visible_as_edits_arrive(cx: &mut T
             reset.y0 >= field.y1 && reset.y1 <= 640. * scale,
             "{scene} {field:?} {reset:?}"
         );
-        if scene == "unsaved" {
+        if scene == "harnesses" {
+            window.simulate_resize(size(px(1320.), px(864.)));
+            window.run_until_parked();
+            let wide = assert_window_tree(window);
+            let arguments = wide.find(Role::TextInput, "Launch arguments").unwrap().bounds.unwrap();
+            let reset = wide
+                .find(Role::Button, "Reset OpenCode to defaults")
+                .unwrap()
+                .bounds
+                .unwrap();
+            assert!(reset.y0 >= arguments.y1 && reset.y0 - arguments.y1 <= 24. * scale);
+            assert!(arguments.x1 - arguments.x0 <= 640. * scale);
+        } else {
             let save = tree.find(Role::Button, "Save").unwrap().bounds.unwrap();
             assert!(save.y0 >= field.y1 && save.y1 <= 640. * scale);
         }
