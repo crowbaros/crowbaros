@@ -192,7 +192,7 @@ impl Render for YoloPopover {
             .text_color(rgb(p.text))
             .text_size(px(13.))
             .line_height(px(17.))
-            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation());
+            .on_any_mouse_down(|_, _, cx| cx.stop_propagation());
         let mut rows = div()
             .id("yolo-durations")
             .flex()
@@ -254,12 +254,13 @@ impl Render for YoloPopover {
                     .when(focused, |d| {
                         let accent = signal(p.ui);
                         d.bg(rgb(crowbar_theme::mix(p.canvas, accent, 0.12)))
+                            .border_dashed()
                             .border_color(rgb(accent))
                             .font_weight(FontWeight::SEMIBOLD)
                     })
                     .when(!focused, |d| d.hover(move |s| s.bg(rgb(p.surface))))
                     .child(label)
-                    .on_mouse_down(MouseButton::Left, |_, w, _| w.prevent_default())
+                    .on_any_mouse_down(|_, w, _| w.prevent_default())
                     .on_key_down(cx.listener(move |this, event: &KeyDownEvent, w, cx| {
                         if is_activate_key(event) {
                             cx.stop_propagation();
