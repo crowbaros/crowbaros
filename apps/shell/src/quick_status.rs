@@ -65,13 +65,11 @@ pub(crate) enum OsdKind {
 }
 
 impl OsdKind {
-    pub(crate) fn label(self, muted: bool) -> &'static str {
-        match (self, muted) {
-            (Self::Volume, true) => "Muted",
-            (Self::Volume, false) => "Volume",
-            (Self::Microphone, true) => "Mic muted",
-            (Self::Microphone, false) => "Microphone",
-            (Self::Brightness, _) => "Brightness",
+    pub(crate) fn label(self) -> &'static str {
+        match self {
+            Self::Volume => "Volume",
+            Self::Microphone => "Microphone",
+            Self::Brightness => "Brightness",
         }
     }
 
@@ -112,17 +110,19 @@ impl OsdState {
         now >= self.expires_at
     }
 
-    pub(crate) fn value_text(&self) -> String {
+    pub(crate) fn level(&self) -> Option<u32> {
         match self.kind {
-            OsdKind::Microphone => {
-                if self.muted {
-                    "Off".into()
-                } else {
-                    "On".into()
-                }
-            }
-            OsdKind::Volume if self.muted => "Muted".into(),
-            _ => format!("{}%", self.percent),
+            OsdKind::Microphone => None,
+            OsdKind::Volume if self.muted => None,
+            _ => Some(self.percent),
+        }
+    }
+
+    pub(crate) fn value_text(&self) -> String {
+        match self.level() {
+            Some(percent) => format!("{percent}%"),
+            None if self.muted => "Muted".into(),
+            None => "On".into(),
         }
     }
 }
@@ -218,8 +218,17 @@ mod tests {
         assert!(osd.is_expired(start + OSD_DURATION));
 
         let muted = OsdState::new(OsdKind::Volume, 60, true, start, 2);
-        assert_eq!(muted.kind.label(muted.muted), "Muted");
+        assert_eq!(muted.kind.label(), "Volume");
         assert_eq!(muted.value_text(), "Muted");
+
+        let microphone = OsdState::new(OsdKind::Microphone, 85, true, start, 3);
+        assert_eq!(microphone.kind.label(), "Microphone");
+        assert_eq!(microphone.level(), None);
+        assert_eq!(muted.level(), None);
+        let live = OsdState::new(OsdKind::Microphone, 85, false, start, 4);
+        assert_eq!(live.level(), None);
+        assert_eq!(live.value_text(), "On");
+        assert_eq!(microphone.value_text(), "Muted");
 
         let bright = OsdState::new(OsdKind::Brightness, 0, false, start, 3);
         assert_eq!(bright.percent, 5);

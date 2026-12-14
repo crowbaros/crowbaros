@@ -192,55 +192,54 @@ impl Render for OsdOverlay {
         let Some(osd) = m.osd_state.clone() else {
             return div().size_full();
         };
-        let fill_pct = if osd.muted { 0 } else { osd.percent.min(100) };
-        let bar_w = 104.0f32;
-        let fill_w = (bar_w * (fill_pct as f32 / 100.0)).round();
-
+        let glyph = match osd.kind {
+            OsdKind::Microphone => "microphone",
+            OsdKind::Brightness => "brightness",
+            OsdKind::Volume if osd.muted => "muted",
+            OsdKind::Volume => "volume",
+        };
         div()
             .size_full()
             .flex()
             .items_center()
             .justify_center()
-            .font_family("Manrope")
+            .font_family(crowbar_ui::FONT_UI)
             .child(
                 div()
-                    .w(px(244.))
-                    .h(px(40.))
+                    .h(px(38.))
                     .px(px(12.))
-                    .rounded(px(10.))
+                    .rounded(px(12.))
                     .bg(rgb(p.canvas))
                     .border_1()
-                    .border_color(rgb(p.line))
+                    .border_color(rgb(crowbar_theme::mix(p.canvas, p.text, 0.22)))
                     .flex()
                     .items_center()
-                    .gap(px(10.))
+                    .gap(px(8.))
+                    .text_size(px(12.))
+                    .text_color(rgb(p.text))
+                    .child(crate::ui::icon(glyph, p.text, 16.))
+                    .child(div().font_weight(FontWeight::SEMIBOLD).child(osd.kind.label()))
+                    .when_some(osd.level(), |d, percent| {
+                        d.child(
+                            div()
+                                .w(px(80.))
+                                .h(px(5.))
+                                .rounded_full()
+                                .overflow_hidden()
+                                .bg(rgba((p.text << 8) | 0x35))
+                                .child(
+                                    div()
+                                        .h_full()
+                                        .w(relative(percent as f32 / 100.))
+                                        .rounded_full()
+                                        .bg(rgb(crowbar_ui::compact::signal(p.ui))),
+                                ),
+                        )
+                    })
                     .child(
                         div()
-                            .w(px(66.))
-                            .text_size(px(11.5))
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .text_color(rgb(p.text))
-                            .child(osd.kind.label(osd.muted)),
-                    )
-                    .child(
-                        div()
-                            .w(px(bar_w))
-                            .h(px(7.))
-                            .rounded_full()
-                            .overflow_hidden()
-                            .bg(rgb(p.surface))
-                            .border_1()
-                            .border_color(rgb(p.line))
-                            .child(div().h_full().w(px(fill_w)).bg(rgb(p.accent))),
-                    )
-                    .child(
-                        div()
-                            .flex_1()
-                            .flex()
-                            .justify_end()
-                            .font_family("IBM Plex Mono")
-                            .text_size(px(11.))
                             .text_color(rgb(p.muted))
+                            .when(osd.level().is_some(), |d| d.w(px(36.)).text_right())
                             .child(osd.value_text()),
                     ),
             )
