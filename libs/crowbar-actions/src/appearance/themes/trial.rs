@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: MIT
 
 use super::{
-    ActionError, ActiveTheme, AppearanceError, AppearancePaths, PreparedTheme, SaveResult, Selection, Theme, finish,
-    revision, wallpaper,
+    ActionError, ActiveTheme, AppearanceError, AppearanceField, AppearancePaths, PreparedTheme, SaveResult, Selection,
+    Theme, revision, wallpaper,
 };
 
 /// A catalog selection and its normalized pixels held in memory until Apply.
@@ -98,7 +98,7 @@ impl ThemeTrial {
         from_agent: bool,
     ) -> Result<SaveResult, AppearanceError> {
         let prepared = PreparedTheme::stage(paths, Some(id), background)?;
-        Self::publish(paths, &prepared, from_agent, || true)
+        prepared.publish(paths, revision::lock(paths)?.with_agent_source(from_agent))
     }
 
     /// Recheck both the selection and the trial's ownership after waiting for the writer.
@@ -108,21 +108,18 @@ impl ThemeTrial {
         from_agent: bool,
         current: impl FnOnce() -> bool,
     ) -> Result<SaveResult, AppearanceError> {
-        Self::publish(paths, &self.prepared, from_agent, current)
-    }
-
-    fn publish(
-        paths: &AppearancePaths,
-        prepared: &PreparedTheme,
-        from_agent: bool,
-        ongoing: impl FnOnce() -> bool,
-    ) -> Result<SaveResult, AppearanceError> {
-        let mut lock = revision::lock(paths)?.with_agent_source(from_agent);
-        let (current, before) = revision::read_locked(paths, &lock);
-        if !ongoing() {
+        let lock = revision::lock(paths)?.with_agent_source(from_agent);
+        if !current() {
             return Err(ActionError::conflict("This preview is no longer current.").into());
         }
-        prepared.commit_locked(paths, &current, &mut lock)?;
-        Ok(finish(paths, lock, &before))
+        if self.prepared.expected.choice().personalization().accents(self.design())
+            != lock.current().personalization().accents(self.design())
+        {
+            return Err(AppearanceError::Conflict {
+                fields: vec![AppearanceField::Accent],
+                latest: Box::new(revision::read_locked(paths, &lock).0),
+            });
+        }
+        self.prepared.publish(paths, lock)
     }
 }

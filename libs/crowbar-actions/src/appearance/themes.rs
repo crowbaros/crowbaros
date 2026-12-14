@@ -299,7 +299,10 @@ impl PreparedTheme {
     }
 
     pub(super) fn commit(self, paths: &AppearancePaths) -> Result<SaveResult, AppearanceError> {
-        let mut lock = revision::lock(paths)?;
+        self.publish(paths, revision::lock(paths)?)
+    }
+
+    fn publish(&self, paths: &AppearancePaths, mut lock: AppearanceLock) -> Result<SaveResult, AppearanceError> {
         let (current, before) = revision::read_locked(paths, &lock);
         self.commit_locked(paths, &current, &mut lock)?;
         Ok(finish(paths, lock, &before))
@@ -313,14 +316,6 @@ impl PreparedTheme {
     ) -> Result<(), AppearanceError> {
         self.expected
             .check(current, &[AppearanceField::Theme, AppearanceField::Wallpaper])?;
-        if self.expected.choice().personalization().accents(&self.theme)
-            != current.choice().personalization().accents(&self.theme)
-        {
-            return Err(AppearanceError::Conflict {
-                fields: vec![AppearanceField::Accent],
-                latest: Box::new(current.clone()),
-            });
-        }
         self.verify(paths, current)?;
         if self.selection == Selection::Wallpaper {
             let bg = self

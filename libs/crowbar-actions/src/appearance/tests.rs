@@ -2100,6 +2100,45 @@ fn staged_catalog_pixels_cannot_overwrite_a_new_photo_but_merge_other_settings()
 }
 
 #[test]
+fn cycling_wallpaper_merges_a_concurrent_accent_but_keeping_a_preview_rechecks_it() {
+    for lock_accent in [None, Some(true)] {
+        let fx = Fixture::new("wallpaper-accent");
+        save_own_themes(&fx);
+        let paths = &fx.paths;
+        apply_theme(paths, "fixture", Some("first.png")).unwrap();
+        let cycle = themes::PreparedTheme::stage(paths, None, None).unwrap();
+        let trial = ThemeTrial::stage_background(paths, "fixture", "second.png").unwrap();
+        let latest = set(
+            paths,
+            &AppearanceSetArgs {
+                accent: lock_accent
+                    .is_none()
+                    .then(|| AccentEdit::Set("#ff8c42".parse().unwrap())),
+                lock_accent,
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        assert_eq!(
+            trial.apply(paths, false, || true).unwrap_err(),
+            AppearanceError::Conflict {
+                fields: vec![AppearanceField::Accent],
+                latest: Box::new(revision(&fx)),
+            }
+        );
+        assert_eq!(get(paths).unwrap(), latest);
+
+        let saved = cycle.commit(paths).unwrap();
+        assert_eq!(saved.appearance.revision, latest.revision + 1);
+        assert_eq!(saved.appearance.accent, latest.accent);
+        assert_eq!(saved.appearance.theme_accent, latest.theme_accent);
+        assert_eq!(saved.active_theme.colors.accent, latest.accent.value.rgb());
+        assert_eq!(saved.active_theme.background.as_deref(), Some("second.png"));
+        assert_eq!(get(paths).unwrap(), saved.appearance);
+    }
+}
+
+#[test]
 fn the_catalog_rechecks_the_selected_manifest_and_image_at_publication() {
     let fx = Fixture::new("staged-identity");
     save_own_themes(&fx);

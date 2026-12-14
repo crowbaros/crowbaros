@@ -156,7 +156,9 @@ author's palette stays intact for catalog matching. A lock holds the
 requested sRGB color across designs. Editing the local color underneath
 a lock leaves the lock in effect. A draft follows changes to untouched
 designs and reports overlapping edits to the same design or lock. A
-desktop trial checks its design's adjustment and the lock again on Keep.
+desktop trial checks its design's adjustment and the lock again on Keep,
+including a wallpaper trial. An ordinary wallpaper change preserves
+accent edits saved while the picture loads.
 
 ## Storage and first save
 

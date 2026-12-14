@@ -766,7 +766,9 @@ For an edit based on a reviewed appearance, pass the revision from
 `appearance get` as `--expected-revision`. A fresh account uses zero.
 Include at least one setting to change. The action rejects a revision
 number by itself. The writer checks the revision under the lock and
-refuses stale edits. The equivalent JSON input for a first save is
+refuses stale edits. Revision numbers belong to one store. After replacing
+the store, read the choice again because a number may be reused.
+The equivalent JSON input for a first save is
 `{"accent":"#ff8c42","lock_accent":true,"expected_revision":0}`.
 Omit settings you want to keep. The fields `accent`, `lock_accent`
 and `expected_revision` reject an explicit `null`.
@@ -871,7 +873,8 @@ for the installed Nord family. `wallpaper next` wraps from the last
 background to the first and refuses to replace a pin. Both commands
 check the saved design against the catalog. Unknown IDs, paths and names
 outside the chosen theme are refused before saving. These commands
-preserve Studio Mode and reduced motion.
+preserve Studio Mode, reduced motion and any accent changes saved while
+the background loads.
 
 In `crowbar_actions::appearance`, `list_themes` reads a catalog page.
 `apply_theme_result`, `set_background` and `cycle_background_result`
@@ -930,7 +933,9 @@ returns the saved choice and omits `trial`. The other fields and
 - `crowbar theme apply nord --trial TRIAL_ID` commits exactly the
   previewed selection, including its picture. Supply the receipt's
   `trial_id` in JSON alongside `id`. A replaced, canceled, expired or
-  already used ID fails. A changed design or image needs a fresh preview.
+  already used ID fails. A changed design, image, local accent for that
+  design or accent lock needs a fresh preview. The same checks apply
+  when keeping a wallpaper preview.
 - `crowbar theme cancel TRIAL_ID` discards the preview and reports the
   latest saved `revision`. Motion and other edits made during the trial
   survive. Another preview by the same owner replaces the first and
