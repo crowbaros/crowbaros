@@ -190,6 +190,8 @@ impl Picker {
             }
             Row::Character(symbol) => (symbol.name.into(), symbol.category.into(), symbol.name.to_owned()),
         };
+        let show_detail = i == self.first
+            || !matches!((self.rows[i - 1], row), (Row::Character(a), Row::Character(b)) if a.category == b.category);
         let ready = self.history.can_copy();
         let selected = self.selected == Some(i) && !self.action_focus.is_focused(w) && ready;
         let color = signal(p.ui);
@@ -235,13 +237,15 @@ impl Picker {
                     .when(selected, |d| d.font_weight(FontWeight::SEMIBOLD))
                     .child(label),
             )
-            .child(
-                div()
-                    .flex_none()
-                    .text_size(px(11.5))
-                    .text_color(rgb(p.muted))
-                    .child(detail),
-            )
+            .when(show_detail, |d| {
+                d.child(
+                    div()
+                        .flex_none()
+                        .text_size(px(11.5))
+                        .text_color(rgb(p.muted))
+                        .child(detail),
+                )
+            })
             .when(ready, |d| {
                 d.cursor_pointer()
                     .on_click(cx.listener(move |this, event: &ClickEvent, w, cx| {
