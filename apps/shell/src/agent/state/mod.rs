@@ -475,7 +475,7 @@ impl AgentState {
         })
     }
 
-    fn attached_work(&self) -> bool {
+    pub(crate) fn attached_work(&self) -> bool {
         self.active_task() || self.child_work(self.thread())
     }
 

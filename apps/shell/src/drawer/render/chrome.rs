@@ -484,7 +484,8 @@ impl AgentSurface {
                     }),
             );
         }
-        if !beside && bar_offers_new_thread(view, layout) {
+        if !beside && (view != View::Thread || state.visible_parent().is_none()) && bar_offers_new_thread(view, layout)
+        {
             bar = bar.child(self.new_thread_button(free, p, cx));
         }
         let workspace_thread = state
@@ -1444,30 +1445,28 @@ impl AgentSurface {
     }
 
     pub(super) fn stop_control(&self, state: &agent::AgentState, p: Palette, cx: &mut Context<Self>) -> Stateful<Div> {
-        let label = match state.task_parent().map(|task| &task.kind) {
-            Some(crowbar_protocol::lever::TaskKind::Review) => "Stop review",
-            Some(crowbar_protocol::lever::TaskKind::Research) => "Stop research",
-            Some(_) => "Stop task",
-            None => "Stop",
-        };
+        let label = state.task_parent().map(|task| match task.kind {
+            crowbar_protocol::lever::TaskKind::Review => "Stop review",
+            crowbar_protocol::lever::TaskKind::Research => "Stop research",
+            _ => "Stop task",
+        });
         self.stop_button(label, AgentIntent::StopTurn, p, cx)
     }
 
     pub(super) fn stop_button(
         &self,
-        label: &'static str,
+        label: Option<&'static str>,
         intent: AgentIntent,
         p: Palette,
         cx: &mut Context<Self>,
     ) -> Stateful<Div> {
         let parent = matches!(intent, AgentIntent::StopParent { .. });
         let id = if parent { "stop-parent" } else { "stop" };
-        let tip = if parent {
-            "Stop the parent and its attached work"
-        } else {
-            label
+        let tip = match label {
+            Some("Stop parent") => "Stop the parent and its attached work",
+            Some(name) => name,
+            None => "Stop",
         };
-        let review = label != "Stop";
         let click = intent.clone();
         div()
             .id(if parent {
@@ -1482,15 +1481,15 @@ impl AgentSurface {
             .tab_index(0)
             .focus(move |s| s.border_color(rgb(p.focus)))
             .h(px(style::CONTROL))
-            .when(!review, |b| b.w(px(style::CONTROL)))
-            .when(review, |b| {
+            .when(label.is_none(), |b| b.w(px(style::CONTROL)))
+            .when(label.is_some(), |b| {
                 b.px(px(9.))
                     .gap(px(6.))
                     .text_size(px(style::SMALL))
                     .font_weight(FontWeight::MEDIUM)
             })
             .rounded_full()
-            .bg(rgb(if review {
+            .bg(rgb(if label.is_some() {
                 style::mix(p.canvas, p.text, 0.065)
             } else {
                 style::mix(field_fill(p), p.danger(), 0.13)
@@ -1506,7 +1505,7 @@ impl AgentSurface {
                     .text_color(rgb(p.danger()))
             })
             .child(div().size(px(9.)).rounded(px(2.)).bg(rgb(p.danger())))
-            .when(review, |b| b.child(label))
+            .children(label)
             .tooltip(move |_, cx| cx.new(|_| style::Tip::new(tip, p)).into())
             .child(tracked(&self.frame, id.into(), false))
             .on_mouse_down(MouseButton::Left, |_, w, _| w.prevent_default())
@@ -1541,7 +1540,9 @@ impl AgentSurface {
                 || !controller.staged_images.is_empty()
                 || !controller.staged_documents.is_empty())
             && controller.menu.is_none();
-        let stop_control = (state.can_stop() && !review).then(|| self.stop_control(state, p, cx));
+        let with_children = !review && state.attached_work() && controller.pending_question.is_none();
+        let stop_control = (state.can_stop() && !review)
+            .then(|| self.stop_button(with_children.then_some("Stop parent"), AgentIntent::StopTurn, p, cx));
         let send = if let Some(ref pq) = controller.pending_question {
             let compact = column < 520.;
             let primary_label = if pq.sending {
@@ -1704,12 +1705,13 @@ impl AgentSurface {
             }
         };
         let compact = column < 520.;
-        let stacked = compact || controller.pending_question.is_some();
+        let stacked = compact || controller.pending_question.is_some() || (with_children && column < 600.);
         let settings = (!review).then(|| self.settings(state, compact, p, cx));
         let buttons = self.composer_action_buttons(controller, p, cx);
         let mut toolbar = div().w_full().pl(px(12.)).pr(px(8.)).pb(px(8.)).flex();
         toolbar = if review && let Some(q) = &controller.pending_question {
             toolbar
+                .pr(px(12.))
                 .items_center()
                 .justify_between()
                 .child(

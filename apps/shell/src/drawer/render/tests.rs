@@ -2457,7 +2457,7 @@ fn review_navigation_keeps_the_child_while_the_drawer_gains_room_for_the_parent_
                 .filter(|(id, _, _)| id == "new-thread")
                 .count()
         });
-        assert_eq!(count, 1);
+        assert_eq!(count, usize::from(beside));
         if beside {
             let sibling = control(win, "task:other").unwrap();
             let reply = control(win, "review-back").unwrap();
