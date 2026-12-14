@@ -1031,23 +1031,14 @@ fn an_empty_model_list_links_to_setup_only_when_the_next_step_is_there(cx: &mut 
 
 #[gpui::test]
 fn a_harness_that_chooses_its_own_model_does_not_prompt_for_one(cx: &mut TestAppContext) {
-    use crowbar_protocol::lever::{HarnessKind, InstanceState, Offer};
-    let (view, window) = open("sensitive-set", cx);
+    use crowbar_protocol::lever::Offer;
+    let (view, window) = open("harness-default", cx);
     click(window, Role::Tab, "Models");
     for supported in [true, false, true] {
         window.update(|_, cx| {
             view.update(cx, |v, cx| {
-                let mut snapshot = v.state.snapshot().clone();
-                let instance = snapshot
-                    .instances
-                    .iter_mut()
-                    .find(|i| i.config.id == "opencode-work")
-                    .unwrap();
-                instance.config.kind = HarnessKind::Acp;
-                instance.state = InstanceState::Ready;
-                v.state.apply_snapshot(snapshot);
                 v.state.apply_offer(Offer {
-                    instance: Some("opencode-work".into()),
+                    instance: Some("example-acp".into()),
                     supported,
                     ..Offer::default()
                 });

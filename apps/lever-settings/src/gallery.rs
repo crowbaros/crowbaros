@@ -17,6 +17,7 @@ use std::collections::BTreeMap;
 pub(crate) const SCENES: &[&str] = &[
     "harnesses",
     "many-models",
+    "harness-default",
     "unsaved",
     "connecting",
     "settings-error",
@@ -403,6 +404,13 @@ fn sample_offer(instance: &str) -> Offer {
     if instance == "claude-code" {
         return claude_code_offer(instance);
     }
+    if instance == "example-acp" {
+        return Offer {
+            instance: Some(instance.into()),
+            supported: false,
+            ..Offer::default()
+        };
+    }
     Offer {
         instance: Some(instance.into()),
         supported: true,
@@ -500,6 +508,27 @@ pub(crate) fn state_for_scene(scene: &str) -> Result<LeverSettingsState, String>
                 }
                 _ => {}
             }
+            Ok(s)
+        }
+        "harness-default" => {
+            let mut s = LeverSettingsState::new(PageId::Harnesses);
+            s.load_initial(&backend);
+            let mut snapshot = sample_snapshot();
+            let instance = snapshot
+                .instances
+                .iter_mut()
+                .find(|i| i.config.id == "opencode-work")
+                .ok_or("Missing Work instance")?;
+            instance.config.id = "example-acp".into();
+            instance.config.kind = HarnessKind::Acp;
+            instance.config.program = "example-acp".into();
+            instance.config.config_dir = None;
+            instance.config.args.clear();
+            instance.config.env.clear();
+            instance.state = InstanceState::Ready;
+            s.apply_snapshot(snapshot);
+            s.select_instance_local("example-acp");
+            s.preload_selected_models(&backend);
             Ok(s)
         }
         "sensitive-set" => {

@@ -33,8 +33,8 @@ cargo run --locked --features gallery -- --gallery harnesses
 ```
 
 The gallery uses sample data. The harness scenes are `harnesses`, `unsaved`,
-`many-models`, `sensitive-set`, `sensitive-locked`, `add-step-1`, `add-step-2`
-and `add-step-3`. The other pages use `threads`, `threads-titles`,
+`many-models`, `harness-default`, `sensitive-set`, `sensitive-locked`, `add-step-1`,
+`add-step-2` and `add-step-3`. The other pages use `threads`, `threads-titles`,
 `project-limits` and `general`. Check availability with `connecting`,
 `stopped` and `settings-error`. The Claude Code scenes simulate the install
 with `install-confirm`, `installing`, `install-failed` and `installed`.
