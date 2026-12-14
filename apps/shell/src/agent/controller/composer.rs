@@ -212,6 +212,12 @@ impl Composer {
         } else if state.thread() != Some(key.as_str()) && !state.threads().iter().any(|t| t.thread == key) {
             return false;
         }
+        if (!images.is_empty() || !documents.is_empty())
+            && (state.thread() == Some(key.as_str()) && !state.thread_options_available()
+                || state.threads().iter().any(|t| t.thread == key && t.parent.is_some()))
+        {
+            return false;
+        }
         let quote_image_count: usize = self
             .quotes
             .get(&key)

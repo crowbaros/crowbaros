@@ -98,6 +98,7 @@ impl Own {
     /// Whether the list offers the command at all, as the thread now is.
     fn offered(self, state: &AgentState) -> bool {
         match self {
+            Own::Model | Own::Effort | Own::Mode | Own::Project if !state.thread_options_available() => false,
             Own::FreeModels => state.active_free_models_instance().is_some(),
             Own::SignIn => state.sign_in_instance().is_some(),
             Own::Stop => state.can_stop(),
@@ -119,6 +120,12 @@ impl Own {
             Own::SignIn if state.sign_in_instance().is_none() => Some("Check the harness in Lever Settings.".into()),
             Own::FreeModels if state.active_free_models_instance().is_none() => {
                 Some("Free hosted Models are unavailable for this harness.".into())
+            }
+            Own::Model | Own::Effort | Own::Mode | Own::Project if state.task_parent().is_some() => {
+                Some("The assignment sets this thread’s Model, effort, access and project.".into())
+            }
+            Own::Model | Own::Effort | Own::Mode | Own::Project if !state.thread_options_available() => {
+                Some("Open the thread’s history before changing its settings.".into())
             }
             Own::Model | Own::Effort | Own::Mode if state.mode_locked() => Some(WORKING.into()),
             Own::Effort => {
@@ -1201,6 +1208,27 @@ mod tests {
         let none = menu("/zzz", &state, None).unwrap();
         assert!(none.items.is_empty());
         assert!(none.note.unwrap().contains("Enter sends it"));
+    }
+
+    #[test]
+    fn an_idle_review_explains_its_fixed_assignment_without_offering_stop() {
+        let mut state = ready();
+        state.apply(
+            crate::agent::wire::parse_agent_event(&serde_json::json!({
+                "reply":"resumed","thread":"child","turns":[{"turn":1,"message":"Check","state":"done"}],
+                "parent":{"thread":"parent","turn":1,"group":"check","task":"test"}
+            }))
+            .unwrap(),
+            true,
+        );
+        assert!(!state.can_stop());
+        for name in ["/model", "/effort", "/mode", "/project"] {
+            assert!(
+                matches!(resolve(name, &state), Resolve::Refuse(why) if why.contains("assignment") && !why.contains("/stop")),
+                "{name}"
+            );
+            assert!(!labels(&menu("/", &state, None).unwrap()).contains(&name));
+        }
     }
 
     #[test]

@@ -21,6 +21,9 @@ impl Shares {
         effects: &mut Vec<AgentEffect>,
     ) {
         self.share_menu = None;
+        if mode != ClipboardShareMode::Off && !state.can_share() {
+            return;
+        }
         state.clear_error();
         match (state.thread().map(str::to_string), mode) {
             (None, ClipboardShareMode::Off) => {
@@ -135,6 +138,9 @@ impl Shares {
     ) {
         self.share_menu = None;
         self.visual_picker_target = None;
+        if !state.can_share() {
+            return;
+        }
         state.clear_error();
         if let Err(msg) = desktop.check_visual_target_capturable(&target) {
             state.show_error(msg);
@@ -293,6 +299,9 @@ impl Shares {
     ) {
         self.share_menu = None;
         self.visual_picker_target = None;
+        if !state.can_share() {
+            return;
+        }
         state.clear_error();
         if let Err(msg) = desktop.check_visual_target_capturable_for(&target, true) {
             state.show_error(msg);

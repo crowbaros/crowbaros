@@ -182,9 +182,12 @@ impl ReviewGroup {
         let incomplete = (tasks.len() > 1
             && first.kind.is_review()
             && !tasks.iter().any(|t| t.state.is_active())
-            && tasks
-                .iter()
-                .any(|t| matches!(t.state, TaskState::Failed | TaskState::Refused | TaskState::Interrupted)))
+            && tasks.iter().any(|t| {
+                matches!(
+                    t.state,
+                    TaskState::Failed | TaskState::Refused | TaskState::Interrupted | TaskState::Stopped
+                )
+            }))
         .then(|| {
             let available = tasks.iter().filter(|t| has_result(t)).count();
             if available == 0 {
@@ -381,7 +384,7 @@ impl AgentSurface {
             .relative()
             .w_full()
             .aria_disabled(!enabled)
-            .when(selected, |row| row.aria_description("Open in the adjacent pane"))
+            .when(selected, |row| row.aria_description("Shown beside the parent"))
             .when(enabled, |row| row.tab_index(0))
             .border_1()
             .border_color(transparent_black())

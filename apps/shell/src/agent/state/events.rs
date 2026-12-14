@@ -148,6 +148,7 @@ impl AgentState {
                     if self.thread.as_deref() != Some(tid.as_str()) {
                         self.clear_thread();
                         self.thread = Some(tid);
+                        self.thread_instance.awaiting_history = true;
                         changed = true;
                     } else {
                         if self.active_turn.take().is_some() || self.thread_mark != Mark::Idle {

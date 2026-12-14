@@ -1456,11 +1456,11 @@ impl AgentSurface {
         self.apply_effects(effects, window, cx);
     }
 
-    fn review_paste_notice(&mut self, target_key: String, cx: &mut Context<Self>) {
+    fn text_only_notice(&mut self, target_key: String, cx: &mut Context<Self>) {
         self.apply_intake_outcome(
             target_key,
             crate::composer_attachments::IntakeOutcome {
-                notice: Some("Send text only to a reviewer.".into()),
+                notice: Some("Only text can be pasted into this thread.".into()),
                 ..Default::default()
             },
             None,
@@ -1474,7 +1474,7 @@ impl AgentSurface {
             intake_paths_with_inspector, parse_uri_list_bytes, read_bounded, select_paste_mime,
         };
 
-        let text_only = self.model.read(cx).agent.state().task_parent().is_some();
+        let text_only = !self.model.read(cx).agent.state().thread_options_available();
         let (target_key, intake_ctx) = self.model.read(cx).agent.attachment_intake_context();
         let launcher = self.model.read(cx).launcher_client.clone();
 
@@ -1484,7 +1484,7 @@ impl AgentSurface {
                 return;
             };
             if text_only && !matches!(kind, ClipboardOfferKind::Text) {
-                self.review_paste_notice(target_key, cx);
+                self.text_only_notice(target_key, cx);
                 return;
             }
             match kind {
@@ -1587,7 +1587,7 @@ impl AgentSurface {
                 _ => None,
             }) {
                 if text_only {
-                    self.review_paste_notice(target_key, cx);
+                    self.text_only_notice(target_key, cx);
                     return;
                 }
                 let fmt = match img_entry.format() {
@@ -1633,7 +1633,7 @@ impl AgentSurface {
     }
 
     fn open_file_picker(&mut self, reference: bool, window: &mut Window, cx: &mut Context<Self>) {
-        if self.quotes.file_picker_open {
+        if self.quotes.file_picker_open || !reference && !self.model.read(cx).agent.state().thread_options_available() {
             return;
         }
         self.quotes.file_picker_open = true;

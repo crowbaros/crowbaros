@@ -557,7 +557,9 @@ impl AgentController {
                 effects.push(AgentEffect::Root(RootOp::YoloModeOff));
             }
             AgentIntent::SwitchRootAllowance(on) => {
-                if let Some(thread) = self.state.thread().map(str::to_string) {
+                if (!on || self.state.connected() && self.state.thread_options_available())
+                    && let Some(thread) = self.state.thread().map(str::to_string)
+                {
                     if on {
                         self.tell_thread_titles(Some(&thread), &mut effects);
                     }

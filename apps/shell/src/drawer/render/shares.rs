@@ -559,7 +559,7 @@ impl AgentSurface {
         cx: &mut Context<Self>,
     ) -> Option<Div> {
         let state = &controller.state;
-        if state.task_parent().is_some() || state.instance_unusable().is_some() {
+        if !state.thread_options_available() || state.instance_unusable().is_some() {
             return None;
         }
         let live = match settings_line(state.configured(), state.no_harness(), state.connected()) {

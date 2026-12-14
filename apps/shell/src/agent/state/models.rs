@@ -285,7 +285,7 @@ impl AgentState {
             Some(turn) => matches!(turn.state, TurnState::Working),
             None => self.thread_mark == Mark::Working,
         };
-        !self.connected || self.no_harness || self.sending || self.loading || turn_works || self.task_parent().is_some()
+        !self.connected || self.no_harness || self.sending || turn_works || !self.thread_options_available()
     }
 
     /// A list needs what the harness offers: ask Lever for its Models and modes.

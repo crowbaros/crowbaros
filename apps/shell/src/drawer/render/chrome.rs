@@ -499,7 +499,7 @@ impl AgentSurface {
                     })),
             );
         }
-        let in_thread = view == View::Thread && state.thread().is_some() && state.task_parent().is_none();
+        let in_thread = view == View::Thread && state.thread().is_some() && state.thread_options_available();
         let can_project = state.connected() && !state.mode_locked();
         if in_thread && state.thread_has_root_allowance() {
             bar = bar.child(self.root_allowance_control(state, p, cx));
@@ -651,7 +651,7 @@ impl AgentSurface {
         cx: &mut Context<Self>,
     ) -> Option<Deferred> {
         let state = &controller.state;
-        if !controller.header_menu || state.thread().is_none() || state.task_parent().is_some() {
+        if !controller.header_menu || state.thread().is_none() || !state.thread_options_available() {
             return None;
         }
         let can_root = state.connected();
@@ -1711,7 +1711,9 @@ impl AgentSurface {
         };
         let compact = column < 520.;
         let stacked = compact || controller.pending_question.is_some() || (with_children && column < 600.);
-        let settings = (!review).then(|| self.settings(state, compact, p, cx));
+        let settings = state
+            .thread_options_available()
+            .then(|| self.settings(state, compact, p, cx));
         let buttons = self.composer_action_buttons(controller, p, cx);
         let mut toolbar = div().w_full().pl(px(12.)).pr(px(8.)).pb(px(8.)).flex();
         toolbar = if review && let Some(q) = &controller.pending_question {
@@ -1915,7 +1917,7 @@ impl AgentSurface {
                     "reference-files",
                 ),
             ] {
-                if !reference && state.task_parent().is_some() {
+                if !reference && !state.thread_options_available() {
                     continue;
                 }
                 row = row.child(

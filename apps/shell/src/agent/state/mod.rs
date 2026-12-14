@@ -146,6 +146,8 @@ impl std::ops::DerefMut for InstanceCatalog {
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize)]
 struct ThreadInstanceState {
+    #[serde(skip)]
+    awaiting_history: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     parent: Option<Box<TaskParent>>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
@@ -912,6 +914,7 @@ impl AgentState {
         self.thread = Some(resumed.thread);
         self.cwd = (!resumed.cwd.is_empty()).then_some(resumed.cwd);
         self.thread_instance = ThreadInstanceState {
+            awaiting_history: false,
             parent: resumed.parent,
             earlier_tasks: resumed.earlier_tasks,
             reached_start: false,
@@ -992,6 +995,7 @@ impl AgentState {
         self.error = None;
         self.missing_model = None;
         self.loading = self.thread.is_some();
+        self.thread_instance.awaiting_history = self.loading;
         self.list_view = false;
         true
     }
@@ -1143,12 +1147,16 @@ impl AgentState {
         self.no_harness
     }
 
+    pub(crate) fn thread_options_available(&self) -> bool {
+        !self.loading && !self.thread_instance.awaiting_history && self.task_parent().is_none()
+    }
+
     pub(crate) fn can_share(&self) -> bool {
         self.connected
             && !self.no_harness
             && !self.needs_model_choice()
             && self.instance_unusable().is_none()
-            && self.task_parent().is_none()
+            && self.thread_options_available()
     }
 
     pub(crate) fn missing_model(&self) -> Option<&str> {

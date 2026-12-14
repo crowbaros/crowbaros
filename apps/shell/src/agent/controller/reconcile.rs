@@ -20,6 +20,10 @@ impl AgentController {
     }
 
     pub(super) fn reconcile_ui(&mut self, effects: &mut Vec<AgentEffect>) {
+        if !self.state.thread_options_available() {
+            self.unfolded.header_menu = false;
+            self.shares.close_share_menu();
+        }
         let needs_choice = self.state.needs_first_run_card();
         if self.was_choosing && !needs_choice {
             self.was_choosing = false;

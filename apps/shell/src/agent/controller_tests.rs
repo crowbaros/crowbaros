@@ -8243,6 +8243,85 @@ fn waiting_review(thread: &str) -> AgentEvent {
 }
 
 #[test]
+fn a_review_never_accepts_an_attachment_or_grants_access_while_its_history_opens() {
+    use super::controller::{ClipboardShareMode, StagedImage, VisualShareTarget};
+    use super::state::{ModePick, SettingPick};
+
+    let mut ctrl = connected_controller();
+    ctrl.handle_intent(AgentIntent::DrawerOpened);
+    act(&mut ctrl, ThreadAction::Open("child".into()));
+    for stage in ["opening", "unknown", "assigned"] {
+        if stage == "unknown" {
+            ctrl.handle_event(AgentEvent::Disconnected);
+            ctrl.handle_event(AgentEvent::Connected {
+                status: status(true, true),
+                resumed: None,
+                preserved_thread: Some("child".into()),
+                resume_error: Some("History timed out".into()),
+            });
+        } else if stage == "assigned" {
+            let AgentEvent::Resumed(mut child) = waiting_review("child") else {
+                unreachable!()
+            };
+            child.working = false;
+            child.turns.clear();
+            ctrl.handle_event(AgentEvent::Recovered(child));
+            assert!(ctrl.state().task_parent().is_some());
+        }
+        let mut state = ctrl.state().clone();
+        assert!(!state.can_share(), "{stage}");
+        assert!(state.mode_locked(), "{stage}");
+        assert_eq!(state.pick_model("other"), SettingPick::Refused);
+        assert_eq!(state.pick_effort("low"), SettingPick::Refused);
+        assert_eq!(state.pick_mode("full-access"), ModePick::Refused);
+        for action in [
+            ThreadAction::HeaderMenu,
+            ThreadAction::ToggleShareMenu,
+            ThreadAction::ToggleUseShareMenu,
+            ThreadAction::ToggleVisualShareMenu,
+            ThreadAction::PickClipboardShare(ClipboardShareMode::Allowance),
+            ThreadAction::PickUseShare {
+                target: VisualShareTarget::Display("Virtual-1".into()),
+                scope: ShareScope::Allowance,
+            },
+            ThreadAction::PickVisualShare {
+                target: VisualShareTarget::Display("Virtual-1".into()),
+                scope: ShareScope::Allowance,
+            },
+        ] {
+            let effects = act(&mut ctrl, action);
+            assert!(
+                !effects
+                    .iter()
+                    .any(|effect| matches!(effect, AgentEffect::GrantShare(_))),
+                "{stage}"
+            );
+            let snapshot = ctrl.render_snapshot();
+            assert!(!snapshot.header_menu && snapshot.share_menu.is_none(), "{stage}");
+        }
+        assert!(
+            ctrl.handle_intent(AgentIntent::SwitchRootAllowance(true)).is_empty(),
+            "{stage}"
+        );
+        ctrl.handle_intent(AgentIntent::StageAttachments {
+            target_key: "child".into(),
+            images: vec![StagedImage {
+                id: 0,
+                mime_type: "image/png".into(),
+                width: 1,
+                height: 1,
+                label: None,
+                data_base64: "iVBORw0KGgo=".into(),
+                source_path: None,
+            }],
+            documents: vec![],
+            notice: None,
+        });
+        assert!(ctrl.render_snapshot().staged_images.is_empty(), "{stage}");
+    }
+}
+
+#[test]
 fn review_harness_icons_are_loaded_once_when_shown_and_again_after_reconnect() {
     let mut ctrl = connected_controller();
     ctrl.handle_intent(AgentIntent::DrawerOpened);

@@ -1927,6 +1927,7 @@ fn review_group_progress_keeps_the_work_first_and_only_folds_success() {
     tasks[1].state = TaskState::Stopped;
     let stopped = ReviewGroup::new(&tasks, &[], true, None, 70);
     assert!(stopped.open && !stopped.attention);
+    assert_eq!(stopped.incomplete.as_deref(), Some("2 of 3 results available"));
     assert!(!ReviewGroup::new(&tasks, &[], true, Some(false), 70).open);
     for state in [TaskState::Failed, TaskState::Interrupted, TaskState::Refused] {
         tasks[1].state = state;
@@ -2268,11 +2269,28 @@ fn the_narrow_review_composer_leaves_room_for_the_model_and_only_offers_possible
     for assigned in [false, true] {
         model.update(win, |m, _| {
             let thread = if assigned { "child" } else { "parent" };
-            let parent = assigned.then(|| json!({"thread":"parent","turn":1,"group":"check","task":"test"}));
             m.agent
                 .handle_intent(crate::agent::AgentIntent::Action(crate::agent::ThreadAction::Open(
                     thread.into(),
                 )));
+        });
+        win.update(|w, _| w.refresh());
+        win.run_until_parked();
+        for id in [
+            "attach-files",
+            "share-clipboard",
+            "share-window",
+            "share-use",
+            "thread-more",
+            "root-allowance",
+            "picker",
+            "mode",
+        ] {
+            assert!(control(win, id).is_none(), "opening {id}");
+        }
+        model.update(win, |m, _| {
+            let thread = if assigned { "child" } else { "parent" };
+            let parent = assigned.then(|| json!({"thread":"parent","turn":1,"group":"check","task":"test"}));
             m.agent.handle_event(
                 parse_agent_event(&json!({"reply":"resumed","thread":thread,
                 "parent":parent,"instance":"work","model":"GPT 6.3 Astra","effort":"high",
