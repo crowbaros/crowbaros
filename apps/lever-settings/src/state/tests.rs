@@ -807,6 +807,59 @@ fn removing_an_instance_retires_its_install_error_even_if_the_download_finishes_
 }
 
 #[test]
+fn a_replacement_harness_does_not_inherit_unsaved_fields_or_a_removal_decision() {
+    let backend = FakeBackend::with_defaults();
+    let mut work = missing_builtin(HarnessKind::ClaudeCode, "work");
+    work.builtin = false;
+    backend.inner.lock().unwrap().snapshot.instances.push(work);
+    let mut state = LeverSettingsState::new(PageId::Harnesses);
+    state.load_initial(&backend);
+    assert!(state.select_instance_local("work"));
+    state.draft.as_mut().unwrap().program = "claude-custom".into();
+    state.request_remove_selected();
+    assert!(matches!(state.confirm, Some(PendingConfirm::RemoveInstance { .. })));
+    let mut replacement = state.snapshot().clone();
+    let slot = replacement
+        .instances
+        .iter_mut()
+        .find(|i| i.config.id == "work")
+        .unwrap();
+    *slot = missing_builtin(HarnessKind::Codex, "work");
+    slot.builtin = false;
+    let program = slot.config.program.clone();
+    let diff = state.apply_snapshot(replacement);
+    assert!(state.confirm.is_none());
+    assert!(!state.execute_confirm(&backend));
+    assert_eq!(state.selected_id.as_deref(), Some("work"));
+    assert!(diff.draft_changed && !state.draft_is_dirty());
+    assert_eq!(state.draft.as_ref().unwrap().program, program);
+    assert!(
+        state
+            .notice
+            .as_deref()
+            .unwrap()
+            .contains("Unsaved fields were discarded")
+    );
+    assert_eq!(backend.inner.lock().unwrap().writes, 0);
+}
+
+#[test]
+fn a_reset_decision_survives_a_status_update_but_not_a_change_of_settings() {
+    let backend = FakeBackend::with_defaults();
+    let mut state = LeverSettingsState::new(PageId::Harnesses);
+    state.load_initial(&backend);
+    state.request_reset_selected();
+    let mut snapshot = state.snapshot().clone();
+    snapshot.instances[0].version = Some("2.3.4".into());
+    state.apply_snapshot(snapshot.clone());
+    assert!(matches!(state.confirm, Some(PendingConfirm::ResetInstance { .. })));
+    snapshot.instances[0].config.program = "other-opencode".into();
+    state.apply_snapshot(snapshot);
+    assert!(!state.execute_confirm(&backend));
+    assert_eq!(backend.inner.lock().unwrap().writes, 0);
+}
+
+#[test]
 fn a_replacement_harness_does_not_inherit_an_install_or_its_failure() {
     for late in [false, true] {
         let backend = FakeBackend::with_defaults();

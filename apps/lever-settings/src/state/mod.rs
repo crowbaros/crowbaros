@@ -110,6 +110,17 @@ pub(crate) fn sensitive_var_state(inst: &HarnessInstanceStatus, key: &str) -> Se
     }
 }
 
+pub(crate) fn same_launch(a: &HarnessInstanceConfig, b: &HarnessInstanceConfig) -> bool {
+    a.id == b.id
+        && a.kind == b.kind
+        && a.program == b.program
+        && a.config_dir == b.config_dir
+        && a.args == b.args
+        && a.env == b.env
+        && a.sensitive_env == b.sensitive_env
+        && a.free_hosted_models == b.free_hosted_models
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) enum PendingConfirm {
     RemoveProjectLimit(ProjectDelegation),
@@ -247,6 +258,17 @@ impl LeverSettingsState {
         let prev_selected_id = self.selected_id.clone();
         let prev_selected = self.selected_instance().cloned();
 
+        if let Some(PendingConfirm::RemoveInstance { id, .. } | PendingConfirm::ResetInstance { id, .. }) =
+            &self.confirm
+            && self.instance(id).map(|inst| &inst.config)
+                != snapshot
+                    .instances
+                    .iter()
+                    .find(|inst| inst.config.id == *id)
+                    .map(|inst| &inst.config)
+        {
+            self.confirm = None;
+        }
         self.offers
             .retain(|id, _| snapshot.instances.iter().any(|inst| inst.config.id == *id));
         for inst in &snapshot.instances {
@@ -254,15 +276,18 @@ impl LeverSettingsState {
         }
         self.instances = snapshot;
 
-        let still_present = self
-            .selected_id
-            .as_deref()
-            .is_some_and(|id| self.instance(id).is_some());
-        let draft_changed = if !still_present {
+        let replaced = prev_selected
+            .as_ref()
+            .zip(self.selected_instance())
+            .is_some_and(|(old, new)| old.config.kind != new.config.kind);
+        let draft_changed = if self.selected_instance().is_none() {
             self.selected_id = self.snapshot().instances.first().map(|i| i.config.id.clone());
             self.reset_draft_from_selected();
             true
-        } else if !was_dirty {
+        } else if !was_dirty || replaced {
+            if was_dirty {
+                self.notice = Some("Harness replaced. Unsaved fields were discarded.".into());
+            }
             let next_cfg = self.selected_instance().map(|i| &i.config);
             let prev_cfg = prev_selected.as_ref().map(|i| &i.config);
             let changed = prev_cfg != next_cfg || self.draft.is_none();
@@ -445,15 +470,7 @@ impl LeverSettingsState {
             return;
         }
         let changed = self.instance(&next.id).is_none_or(|previous| {
-            let old = &previous.config;
-            old.kind != next.kind
-                || old.program != next.program
-                || old.config_dir != next.config_dir
-                || old.args != next.args
-                || old.env != next.env
-                || old.sensitive_env != next.sensitive_env
-                || old.free_hosted_models != next.free_hosted_models
-                || previous.sensitive_env_set != updated.sensitive_env_set
+            !same_launch(&previous.config, next) || previous.sensitive_env_set != updated.sensitive_env_set
         });
         if changed || !self.offers.contains_key(&next.id) {
             self.offers

@@ -1227,8 +1227,8 @@ fn variable_storage_and_actions_stay_with_their_value(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
-fn replacing_a_secret_is_cancelled_on_keyring_lock_or_disconnect(cx: &mut TestAppContext) {
-    for scene in ["sensitive-locked", "stopped"] {
+fn replacing_a_secret_stops_when_the_keyring_locks_lever_stops_or_the_target_changes(cx: &mut TestAppContext) {
+    for scene in ["sensitive-locked", "stopped", "changed-program"] {
         let (view, window) = open("sensitive-set", cx);
         click(window, Role::Tab, "Environment");
         click(window, Role::Button, "Replace");
@@ -1243,6 +1243,15 @@ fn replacing_a_secret_is_cancelled_on_keyring_lock_or_disconnect(cx: &mut TestAp
                 v.edit_secret_input.update(cx, |i, cx| i.set_text("example text", cx));
                 if scene == "stopped" {
                     v.state.apply_disconnected("Lever stopped.".into());
+                } else if scene == "changed-program" {
+                    let mut snapshot = v.state.snapshot().clone();
+                    let target = snapshot
+                        .instances
+                        .iter_mut()
+                        .find(|i| i.config.id == "opencode-work")
+                        .unwrap();
+                    target.config.program = "/opt/other/opencode".into();
+                    v.state.apply_snapshot(snapshot);
                 } else {
                     v.state
                         .apply_snapshot(state_for_scene(scene).unwrap().snapshot().clone());

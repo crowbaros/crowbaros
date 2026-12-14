@@ -84,7 +84,7 @@ pub(super) enum Editor {
 }
 
 pub(super) struct Editing {
-    instance: String,
+    instance: crowbar_protocol::lever::HarnessInstanceConfig,
     editor: Editor,
     trigger: FocusHandle,
 }
@@ -108,7 +108,7 @@ impl LeverSettingsView {
             return;
         }
         self.discard_editor(cx);
-        let Some(instance) = self.state.selected_id.clone() else {
+        let Some(instance) = self.state.selected_instance() else {
             return;
         };
         let input = match &editor {
@@ -118,7 +118,7 @@ impl LeverSettingsView {
             Editor::Replace(_) => &self.edit_secret_input,
         };
         self.editing = Some(Editing {
-            instance,
+            instance: instance.config.clone(),
             editor,
             trigger: window.focused(cx).unwrap_or_else(|| self.root_focus.clone()),
         });
@@ -140,7 +140,7 @@ impl LeverSettingsView {
         let Some(active) = self.editing.as_ref() else { return };
         let valid = self.state.connected
             && self.state.selected_instance().is_some_and(|inst| {
-                active.instance == inst.config.id
+                crate::state::same_launch(&active.instance, &inst.config)
                     && match &active.editor {
                         Editor::Model => !self.state.chooses_own_model(&inst.config.id),
                         Editor::Replace(key) => {
