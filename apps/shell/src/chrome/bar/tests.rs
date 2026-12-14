@@ -204,7 +204,8 @@ fn focused(win: &mut VisualTestContext, expected: &str) {
     assert_eq!(tree.focus, item.id, "{expected}");
     assert!(!item.hidden, "{item:?}");
     let scale = win.update(|w, _| w.scale_factor());
-    assert!(item.bounds.unwrap().height() / f64::from(scale) >= 28., "{item:?}");
+    let height = if expected.starts_with("Workspace ") { 28. } else { 26. };
+    assert!(item.bounds.unwrap().height() / f64::from(scale) >= height, "{item:?}");
 }
 
 #[gpui::test]
@@ -246,7 +247,7 @@ fn a_disappearing_workspace_cannot_hand_its_input_to_a_different_row(cx: &mut Te
         });
     });
     let mut menu = open_menu(&model, &mut bar, cx, 213.);
-    menu.simulate_keystrokes("home down down down down");
+    menu.simulate_keystrokes("home right right right right");
     focused(&mut menu, "Workspace 6, occupied");
     let scale = menu.update(|w, _| w.scale_factor());
     let point = assert_window_tree(&mut menu)
@@ -325,7 +326,7 @@ fn a_small_menu_shows_all_nine_workspaces_and_their_state_together(cx: &mut Test
     assert_eq!(items.len(), 9);
     for item in items {
         assert!(
-            !item.hidden && item.bounds.unwrap().height() / f64::from(scale) >= 26.,
+            !item.hidden && item.bounds.unwrap().height() / f64::from(scale) >= 28.,
             "{item:?}"
         );
     }
@@ -362,7 +363,7 @@ fn a_timer_leaves_both_folded_shortcuts_in_reach_on_the_shortest_menu(cx: &mut T
     ] {
         let item = report.find(Role::MenuItem, name).unwrap();
         assert!(
-            !item.hidden && item.bounds.unwrap().height() / f64::from(scale) >= 25.,
+            !item.hidden && item.bounds.unwrap().height() / f64::from(scale) >= 26.,
             "{item:?}"
         );
     }

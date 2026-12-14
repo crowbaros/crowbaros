@@ -70,6 +70,65 @@ fn rows(m: &Model, group: Group) -> Vec<Row> {
     rows
 }
 
+struct Grid {
+    width: Pixels,
+    count: usize,
+    columns: usize,
+    groups: usize,
+    first_tool: usize,
+}
+
+impl Grid {
+    fn new(rows: &[Row], viewport: Pixels) -> Self {
+        let count = rows
+            .iter()
+            .take_while(|row| matches!(row.action, Action::Workspace(_)))
+            .count();
+        let desired = if count == rows.len() {
+            count as f32 * 32. + 10.
+        } else {
+            236.
+        };
+        let width = (viewport - px(12.)).clamp(px(1.), px(desired.min(298.)));
+        let capacity = (f32::from(width - px(10.)) / 32.).floor().max(1.) as usize;
+        let groups = count.div_ceil(capacity).max(1);
+        let columns = count.div_ceil(groups).max(1);
+        let first_tool = rows
+            .iter()
+            .take_while(|row| matches!(row.action, Action::Workspace(_) | Action::Thread(_)))
+            .count();
+        Self {
+            width,
+            count,
+            columns,
+            groups,
+            first_tool,
+        }
+    }
+
+    fn line(&self, i: usize) -> usize {
+        if i < self.count {
+            i / self.columns
+        } else {
+            self.groups + i.min(self.first_tool) - self.count
+        }
+    }
+
+    fn vertical(&self, i: usize, down: bool) -> Option<usize> {
+        if i >= self.count || self.groups == 1 {
+            return None;
+        }
+        let line = i / self.columns;
+        if down && line + 1 < self.groups {
+            Some((i + self.columns).min(self.count - 1))
+        } else if !down && line > 0 {
+            Some(i - self.columns)
+        } else {
+            None
+        }
+    }
+}
+
 pub(super) struct Menu {
     model: Entity<Model>,
     group: Group,
@@ -113,8 +172,24 @@ impl Menu {
         }
         match key.key.as_str() {
             "tab" if mods.shift => w.focus_prev(cx),
-            "tab" | "down" | "right" => w.focus_next(cx),
-            "up" | "left" => w.focus_prev(cx),
+            "tab" | "right" => w.focus_next(cx),
+            "left" => w.focus_prev(cx),
+            "up" | "down" => {
+                let rows = rows(self.model.read(cx), self.group);
+                let grid = Grid::new(&rows, w.viewport_size().width);
+                let down = key.key == "down";
+                let next = rows
+                    .iter()
+                    .position(|r| self.controls.get(&r.action).is_some_and(|h| h.is_focused(w)))
+                    .and_then(|i| grid.vertical(i, down));
+                if let Some(i) = next {
+                    w.focus(&self.controls.handle(rows[i].action.clone(), cx), cx);
+                } else if down {
+                    w.focus_next(cx);
+                } else {
+                    w.focus_prev(cx);
+                }
+            }
             "home" | "end" => {
                 let rows = rows(self.model.read(cx), self.group);
                 if let Some(row) = if key.key == "home" { rows.first() } else { rows.last() } {
@@ -136,19 +211,8 @@ impl Render for Menu {
         let p = m.palette();
         let accent = signal(p.ui);
         let rows = rows(m, self.group);
-        let count = rows
-            .iter()
-            .take_while(|row| matches!(row.action, Action::Workspace(_)))
-            .count();
-        let desired = if count == rows.len() {
-            count as f32 * 32. + 10.
-        } else {
-            236.
-        };
-        let width = (size.width - px(12.)).clamp(px(1.), px(desired.min(298.)));
-        let capacity = (f32::from(width - px(10.)) / 32.).floor().max(1.) as usize;
-        let groups = count.div_ceil(capacity).max(1);
-        let columns = count.div_ceil(groups).max(1);
+        let grid = Grid::new(&rows, size.width);
+        let mut tools = Vec::new();
         let mut numbers = Vec::new();
         let mut list = div()
             .id("bar-choices")
@@ -176,16 +240,49 @@ impl Render for Menu {
             let handle = self.controls.handle(action.clone(), cx);
             let focused = handle.is_focused(w);
             if focused {
-                self.scroll
-                    .scroll_to_item(if i < count { i / columns } else { groups + i - count });
+                self.scroll.scroll_to_item(grid.line(i));
             }
             let keyboard = action.clone();
             let ink = if row.selected { accent } else { p.text };
-            let item = if let Action::Workspace(id) = &action {
+            let item = if i >= grid.first_tool {
+                let symbol = match &action {
+                    Action::Apps => "apps",
+                    Action::Themes => "palette",
+                    Action::Lock => "lock",
+                    Action::Agent => "robot",
+                    Action::Settings => "settings",
+                    Action::Workspace(_) | Action::Thread(_) => unreachable!(),
+                };
+                let item = div()
+                    .id(format!("bar-tool-{action:?}"))
+                    .role(Role::MenuItem)
+                    .aria_label(row.title.clone())
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .h(px(26.))
+                    .gap(px(4.))
+                    .rounded(px(5.))
+                    .border_1()
+                    .border_color(transparent_black())
+                    .cursor_pointer()
+                    .child(icon(symbol, ink, 14.))
+                    .when(focused, |d| {
+                        d.border_dashed()
+                            .border_color(rgb(accent))
+                            .bg(rgb(crowbar_theme::mix(p.canvas, accent, 0.1)))
+                    })
+                    .when(!focused, |d| d.hover(move |s| s.bg(rgb(p.surface))));
+                if self.group == Group::Tools {
+                    item.px(px(5.)).whitespace_nowrap().text_size(px(11.5)).child(row.title)
+                } else {
+                    crate::ui::hint(item.w(px(30.)), row.title, p)
+                }
+            } else if let Action::Workspace(id) = &action {
                 super::Workspace::from_model(self.model.read(cx), *id)
                     .chip(p, Role::MenuItem)
                     .w(px(30.))
-                    .h(px(29.))
+                    .h(px(28.))
                     .text_size(px(12.5))
                     .when(focused, |d| {
                         d.border_1()
@@ -255,21 +352,26 @@ impl Render for Menu {
                         this.activate(&action, w, cx);
                     }
                 }));
-            if i < count {
+            if i >= grid.first_tool {
+                tools.push(item);
+            } else if i < grid.count {
                 numbers.push(item);
-                if numbers.len() == columns || i + 1 == count {
+                if numbers.len() == grid.columns || i + 1 == grid.count {
                     list = list.child(
                         div()
                             .flex()
                             .flex_none()
                             .gap(px(2.))
-                            .justify_center()
+                            .px(((grid.width - px(10. + grid.columns as f32 * 32.)) / 2.).max(px(0.)))
                             .children(std::mem::take(&mut numbers)),
                     );
                 }
             } else {
                 list = list.child(item);
             }
+        }
+        if !tools.is_empty() {
+            list = list.child(div().flex_none().flex().justify_center().gap(px(4.)).children(tools));
         }
         div()
             .id("workspace-backdrop")
@@ -293,7 +395,7 @@ impl Render for Menu {
                     .aria_label("Workspaces")
                     .flex()
                     .flex_col()
-                    .w(width)
+                    .w(grid.width)
                     .max_h((size.height - top - px(6.)).max(px(42.)))
                     .rounded(px(10.))
                     .p(px(5.))

@@ -11,7 +11,7 @@ pub(super) const THREAD: f32 = 22.;
 pub(super) const APP: f32 = 24.;
 pub(super) const TOOL: f32 = 22.;
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd)]
 pub(super) enum Group {
     None,
     Workspaces,
@@ -40,12 +40,22 @@ pub(super) struct Layout {
 
 impl Layout {
     pub(super) fn fit(m: &Model, width: f32, numbers: usize, threads: usize, timer: bool) -> Self {
+        let preferred = Self::measure(m, width, numbers, threads, timer, width < 600.);
+        if width >= 600. && preferred.group != Group::None {
+            let compact = Self::measure(m, width, numbers, threads, timer, true);
+            if compact.group < preferred.group {
+                return compact;
+            }
+        }
+        preferred
+    }
+
+    fn measure(m: &Model, width: f32, numbers: usize, threads: usize, timer: bool, narrow: bool) -> Self {
         let state = m.agent.state();
         let marked = state.mark() != Mark::Idle || state.mark_highlighted();
         let access = state.root_sign() == Some(RootSign::Allowance);
         let stop = state.mark_shows_stop();
         let quotes = m.agent.total_staged_quotes() > 0 && m.agent_window.is_none();
-        let narrow = width < 600.;
         let tiny = width < 320.;
         let timer_left = timer && (width < 800. || (width < 940. && stop));
         let (pad, gap, space, tools_gap, clock, menu) = if tiny {
