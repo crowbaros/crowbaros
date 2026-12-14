@@ -4,6 +4,7 @@ mod browse;
 mod input;
 #[cfg(test)]
 mod interaction_tests;
+mod menu;
 mod pictures;
 #[cfg(test)]
 mod tests;
@@ -30,6 +31,9 @@ use std::{
 
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 enum SwitcherControl {
+    Themes,
+    Wallpapers,
+    More,
     Theme(String),
     Background(String),
     PreviousTheme,
@@ -156,6 +160,8 @@ pub(crate) struct ThemeSwitcher {
     loading: Option<Task<()>>,
     busy: bool,
     initial_focus: bool,
+    menu_open: bool,
+    wheel_delta: f32,
     warning: Option<(u64, String)>,
     message: Option<String>,
     _input_events: Subscription,
@@ -594,6 +600,9 @@ fn show(model: Entity<Model>, wallpapers: bool, cx: &mut App) {
             let input = cx.new(|cx| {
                 TextInput::new("Search themes", 128, cx)
                     .with_aria_label("Search themes")
+                    .with_inner_height(19.)
+                    .with_inner_padding(4.)
+                    .with_text_size(13.)
                     .with_submit_cancel_keys(false)
             });
             cx.new(|cx| {
@@ -621,6 +630,8 @@ fn show(model: Entity<Model>, wallpapers: bool, cx: &mut App) {
                     loading: None,
                     busy: false,
                     initial_focus: true,
+                    menu_open: false,
+                    wheel_delta: 0.,
                     warning: None,
                     message: None,
                     _input_events: subscription,

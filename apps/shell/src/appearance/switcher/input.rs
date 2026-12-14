@@ -2,7 +2,7 @@
 
 use super::{Choice, Filter, Operation, SwitcherControl as Control, ThemeSwitcher};
 use crate::model::Popover;
-use gpui::{Context, Focusable, KeyDownEvent, Window};
+use gpui::{Context, Focusable, KeyDownEvent, ScrollEvent, Window, px};
 
 enum Step {
     First,
@@ -53,6 +53,30 @@ impl ThemeSwitcher {
         self.try_choice(choice, w, cx);
     }
 
+    pub(super) fn scroll_strip(&mut self, event: &ScrollEvent, w: &mut Window, cx: &mut Context<Self>) {
+        if self.busy || self.menu_open || event.modifiers.modified() {
+            return;
+        }
+        let stride = px(54.);
+        let pixels = event.delta.pixel_delta(stride);
+        let delta = if pixels.x.abs() > pixels.y.abs() {
+            pixels.x
+        } else {
+            pixels.y
+        } / stride;
+        if delta.signum() != self.wheel_delta.signum() {
+            self.wheel_delta = 0.;
+        }
+        self.wheel_delta += delta;
+        cx.stop_propagation();
+        if self.wheel_delta.abs() >= 1. {
+            let step = if delta < 0. { Step::Next } else { Step::Previous };
+            self.wheel_delta = self.wheel_delta.fract();
+            self.initial_focus = false;
+            self.step(step, w, cx);
+        }
+    }
+
     fn keep(&mut self, w: &mut Window, cx: &mut Context<Self>) {
         if self.pending.is_some() {
             return;
@@ -92,7 +116,16 @@ impl ThemeSwitcher {
             return;
         }
         self.initial_focus = false;
+        if self.menu_open {
+            self.close_menu(w, cx);
+        }
         match control {
+            Control::More => self.open_menu(Control::Filter(self.browser.filter), w, cx),
+            Control::Themes | Control::Wallpapers => {
+                self.browser.wallpapers = control == Control::Wallpapers && !self.backgrounds().is_empty();
+                self.focus_cursor(w, cx);
+                cx.notify();
+            }
             Control::Theme(id) => {
                 self.browser.wallpapers = false;
                 if let Some(index) = self.browser.themes.iter().position(|theme| theme.id == id) {
@@ -174,6 +207,11 @@ impl ThemeSwitcher {
         if mods.platform || mods.alt || mods.function || self.input.read(cx).is_composing() {
             return;
         }
+        if self.menu_open && !mods.control {
+            self.menu_key(k.key.as_str(), mods.shift, w, cx);
+            cx.stop_propagation();
+            return;
+        }
         let initial = std::mem::take(&mut self.initial_focus);
         let input = self.input.focus_handle(cx);
         let typing = input.is_focused(w);
@@ -182,7 +220,10 @@ impl ThemeSwitcher {
                 return;
             }
             match k.key.as_str() {
-                "f" => w.focus(&input, cx),
+                "f" => {
+                    self.close_menu(w, cx);
+                    w.focus(&input, cx);
+                }
                 "1" => self.activate(Control::Filter(Filter::All), w, cx),
                 "2" => self.activate(Control::Filter(Filter::Favorites), w, cx),
                 "3" => self.activate(Control::Filter(Filter::Recent), w, cx),
@@ -193,10 +234,10 @@ impl ThemeSwitcher {
             }
         } else {
             match k.key.as_str() {
-                "escape" => self.close(w, cx),
+                "escape" => self.escape(w, cx),
                 _ if self.busy => return,
                 "tab" if initial && mods.shift && self.cursor_focused(w) => {
-                    w.focus(&self.controls.handle(Control::CreateTheme, cx), cx);
+                    self.open_menu(Control::CreateTheme, w, cx);
                 }
                 "tab" if mods.shift => w.focus_prev(cx),
                 "tab" => w.focus_next(cx),

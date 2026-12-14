@@ -116,7 +116,7 @@ fn card(card: &Card, current: bool, p: Palette, accent_index: usize) -> Div {
                 .flex()
                 .justify_center()
                 .my_1()
-                .child(crowbar_ui::desktop_scene(None, desktop)),
+                .child(crowbar_ui::desktop_scene(None, desktop, 196.)),
         )
         .child(
             status(

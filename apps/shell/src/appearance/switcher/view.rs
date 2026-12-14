@@ -1,9 +1,9 @@
 // SPDX-License-Identifier: MIT
 
 use super::{Filter, SwitcherControl as Control, ThemeSwitcher, browse::visible};
-use crate::{model::Popover, theme::Wallpaper, ui::Close};
+use crate::{model::Popover, ui::Close};
 use crowbar_theme::wallpaper::Status;
-use crowbar_ui::{ButtonVariant, UiPalette, bind_activate, button, desktop_scene, wallpaper_label};
+use crowbar_ui::{ButtonVariant, UiPalette, artwork_title, bind_activate, button, desktop_scene, wallpaper_label};
 use gpui::{prelude::*, *};
 use std::{ops::Range, sync::Arc};
 
@@ -12,19 +12,17 @@ struct Layout {
     themes: Vec<usize>,
     pictures: Range<usize>,
     results: usize,
+    position: usize,
+    limit: usize,
+    wallpapers: bool,
 }
 
 impl Layout {
     fn new(view: &ThemeSwitcher, w: &Window) -> Self {
         let width: f32 = w.viewport_size().width.into();
         let width = if width > 0. { width } else { 800. };
-        let limit = if width >= 784. {
-            3
-        } else if width >= 564. {
-            2
-        } else {
-            1
-        };
+        let limit = ((width - 138.) / 218.).floor().clamp(1., 5.) as usize;
+        let wallpapers = view.browser.wallpapers && !view.backgrounds().is_empty();
         let results = view.browser.results();
         let index = view.browser.index();
         let position = results.iter().position(|&i| Some(i) == index).unwrap_or(0);
@@ -35,10 +33,21 @@ impl Layout {
             .position(|name| Some(name.as_str()) == selected)
             .unwrap_or(0);
         Self {
-            width: (width - 24.).clamp(320., 760.),
-            themes: results[visible(results.len(), position, limit)].into(),
-            pictures: visible(names.len(), picture, limit),
-            results: results.len(),
+            width: (width - 32.).clamp(268., 1190.),
+            themes: if wallpapers {
+                Vec::new()
+            } else {
+                results[visible(results.len(), position, limit)].into()
+            },
+            pictures: if wallpapers {
+                visible(names.len(), picture, limit)
+            } else {
+                0..0
+            },
+            results: if wallpapers { names.len() } else { results.len() },
+            position: if wallpapers { picture } else { position },
+            limit,
+            wallpapers,
         }
     }
 }
@@ -121,13 +130,10 @@ impl ThemeSwitcher {
         cx: &mut Context<Self>,
     ) -> Stateful<Div> {
         let palette = self.model.read(cx).palette().ui;
-        let selected = matches!(control, Control::Filter(f) if self.browser.filter == f)
-            || matches!(control, Control::Defaults) && self.browser.defaults;
-        let variant = match control {
-            Control::Keep => ButtonVariant::Primary,
-            Control::Favorite | Control::Cancel | Control::CreateTheme => ButtonVariant::Ghost,
-            Control::Filter(_) if !selected => ButtonVariant::Ghost,
-            _ => ButtonVariant::Secondary,
+        let variant = if control == Control::Keep {
+            ButtonVariant::Primary
+        } else {
+            ButtonVariant::Ghost
         };
         let handle = (enabled && !self.busy).then(|| self.controls.handle(control.clone(), cx));
         self.focus_visible |= handle.as_ref().is_some_and(|handle| handle.is_focused(w));
@@ -135,9 +141,8 @@ impl ThemeSwitcher {
         let el = button(id, handle.as_ref(), title, palette, w, variant, enabled && !self.busy)
             .h(px(34.))
             .px(px(9.))
-            .text_size(px(12.))
-            .whitespace_nowrap()
-            .when(selected, |el| el.border_color(rgb(palette.focus)));
+            .text_size(px(13.))
+            .whitespace_nowrap();
         self.link(el, control, enabled, cx)
     }
 
@@ -149,9 +154,9 @@ impl ThemeSwitcher {
             _ => ("›", "Next theme"),
         };
         self.action(control, text, true, w, cx)
-            .w(px(28.))
+            .w(px(32.))
             .px_0()
-            .text_size(px(20.))
+            .text_size(px(24.))
             .aria_label(name)
     }
 
@@ -184,8 +189,9 @@ impl ThemeSwitcher {
             .w(px(210.))
             .rounded(px(12.))
             .border_2()
-            .border_color(rgb(if selected || focused { p.focus } else { p.line }))
-            .when(focused, gpui::Styled::border_dashed)
+            .border_color(transparent_black())
+            .when(selected || focused, |el| el.border_color(rgb(p.focus)))
+            .when(focused && w.last_input_was_keyboard(), gpui::Styled::border_dashed)
             .bg(rgb(if selected { p.surface } else { p.canvas }))
             .hover(move |el| el.bg(rgb(p.surface_elevated)));
         self.link(el, control, true, cx)
@@ -254,15 +260,32 @@ impl ThemeSwitcher {
             desc.push_str(" · Accent: ");
             desc.push_str(&accent.explanation());
         }
+        let candidate = !selected && self.browser.index() == Some(index);
+        let hover = m.palette().surface;
         let muted = m.palette().muted;
+        let palette_text = m.palette().focus;
         self.tile(Control::Theme(id), desc, selected, w, cx)
-            .child(desktop_scene(image, palette))
+            .when(candidate, |el| el.bg(rgb(hover)))
+            .child(desktop_scene(image, palette, 196.))
             .child(
                 row()
                     .w_full()
                     .justify_between()
                     .child(label(title).font_weight(FontWeight::SEMIBOLD))
-                    .child(label(status).flex_shrink_0().text_size(px(11.)).text_color(rgb(muted))),
+                    .when(selected || candidate || status != "Installed", |row| {
+                        row.child(
+                            label(if selected {
+                                "✓"
+                            } else if candidate && status == "Installed" {
+                                "↵"
+                            } else {
+                                status
+                            })
+                            .flex_shrink_0()
+                            .text_size(px(if selected { 15. } else { 12. }))
+                            .text_color(rgb(if selected { palette_text } else { muted })),
+                        )
+                    }),
             )
     }
 
@@ -275,14 +298,15 @@ impl ThemeSwitcher {
                 && self.browser.active == Some(index)
                 && self.browser.saved_picture.as_ref() == Some(&name)
         };
-        let title = Wallpaper::ALL
-            .iter()
-            .find(|p| p.background_filename() == name)
-            .map_or_else(|| name.clone(), |p| p.label().to_owned());
+        let title = if self.browser.hint(index).is_some_and(|h| h.personal_theme) {
+            name.clone()
+        } else {
+            artwork_title(&name)
+        };
         let key = self.browser.key(index, &name);
         let mut picture = div()
             .w_full()
-            .h(px(48.))
+            .h(px(110.))
             .rounded(px(6.))
             .overflow_hidden()
             .bg(rgb(m.palette().canvas))
@@ -293,31 +317,37 @@ impl ThemeSwitcher {
         if m.preferences.studio && !self.browser.defaults {
             picture = picture.child("Studio Mode");
         } else if let Some(image) = self.desktop_picture(index, Some(&name), cx) {
-            picture = picture.child(img(image).size_full().object_fit(ObjectFit::Cover));
+            picture = picture.child(img(image).rounded(px(7.)).size_full().object_fit(ObjectFit::Cover));
         } else if let Some(tile) = key.as_ref().and_then(|k| self.pictures.get(k)) {
-            picture = picture.child(img(tile.image.clone()).size_full().object_fit(ObjectFit::Cover));
+            picture = picture.child(
+                img(tile.image.clone())
+                    .rounded(px(7.))
+                    .size_full()
+                    .object_fit(ObjectFit::Cover),
+            );
         } else if key.is_none() && self.loading.is_none() || key.as_ref().is_some_and(|k| self.pictures.failed(k)) {
             picture = picture.child("Unavailable");
         } else {
             picture = picture.child("Loading…");
         }
         self.tile(
-            Control::Background(name),
+            Control::Background(name.clone()),
             format!("Wallpaper: {title}"),
             selected,
             w,
             cx,
         )
+        .aria_description(name)
         .child(picture)
         .child(
             label(if selected { format!("✓ {title}") } else { title })
                 .w_full()
-                .text_size(px(12.)),
+                .font_weight(FontWeight::SEMIBOLD),
         )
     }
 
-    fn gallery(&mut self, layout: &Layout, w: &Window, cx: &mut Context<Self>) -> Div {
-        let mut content = div().flex().flex_col().gap(px(10.));
+    fn strip(&mut self, layout: &Layout, w: &Window, cx: &mut Context<Self>) -> Div {
+        let mut content = row().justify_center().h(px(152.)).flex_shrink_0();
         if layout.results == 0 {
             let empty = if self.browser.themes.is_empty() {
                 "Loading installed themes…"
@@ -328,88 +358,64 @@ impl ThemeSwitcher {
             } else {
                 "No matching themes"
             };
-            return content.child(
-                row()
-                    .justify_center()
-                    .h(px(156.))
-                    .child(
-                        div()
-                            .id("theme-empty")
-                            .role(Role::Status)
-                            .aria_label(empty)
-                            .child(empty),
-                    )
-                    .child(self.action(Control::Clear, "Clear search", true, w, cx)),
-            );
+            return content
+                .flex_wrap()
+                .child(
+                    div()
+                        .id("theme-empty")
+                        .role(Role::Status)
+                        .aria_label(empty)
+                        .child(empty),
+                )
+                .when(!self.browser.themes.is_empty(), |row| {
+                    row.child(self.action(
+                        Control::Clear,
+                        if self.browser.query.is_empty() {
+                            "Show all themes"
+                        } else {
+                            "Clear search"
+                        },
+                        true,
+                        w,
+                        cx,
+                    ))
+                });
         }
-        let mut themes = row()
-            .id("theme-list")
+        let (id, title, previous, next) = if layout.wallpapers {
+            (
+                "theme-backgrounds",
+                "Wallpapers",
+                Control::PreviousBackground,
+                Control::NextBackground,
+            )
+        } else {
+            ("theme-list", "Themes", Control::PreviousTheme, Control::NextTheme)
+        };
+        let arrows = layout.results > layout.limit && layout.width >= 326.;
+        let mut strip = row()
+            .id(id)
             .role(Role::RadioGroup)
-            .aria_label("Themes")
-            .justify_center();
-        themes = themes.child(self.arrow(Control::PreviousTheme, w, cx));
+            .aria_label(title)
+            .justify_center()
+            .on_scroll(cx.listener(Self::scroll_strip));
+        if arrows {
+            content = content.child(self.arrow(previous, w, cx));
+        }
         for &index in &layout.themes {
-            themes = themes.child(self.theme_card(index, w, cx));
+            strip = strip.child(self.theme_card(index, w, cx));
         }
-        content = content.child(themes.child(self.arrow(Control::NextTheme, w, cx)));
-        if let Some(index) = self.browser.index()
-            && let Some(accents) = self.browser.accents(index)
-        {
-            let accent = accents.resolve(
-                &self.browser.themes[index].colors,
-                self.model.read(cx).preferences.studio,
-            );
-            let text = format!("Accent: {}", accent.explanation());
-            content = content.child(
-                div()
-                    .id("accent-hint")
-                    .role(Role::Status)
-                    .aria_label(text.clone())
-                    .text_size(px(12.))
-                    .text_center()
-                    .child(text),
-            );
-        }
-        if let Some(info) = &self.browser.pin {
-            let source = wallpaper_label(Some(Status {
-                revision: self.browser.revision,
-                origin: Some(info.origin),
-            }));
-            let available = self.can_follow();
-            content = content.child(
-                row()
-                    .justify_center()
-                    .flex_wrap()
-                    .child(label(source))
-                    .child(self.action(Control::Follow, "Follow theme wallpaper", available, w, cx))
-                    .when(!available, |d| d.child("Keep a theme before releasing the pin.")),
-            );
-        } else if let Some(index) = self.browser.index()
-            && !layout.pictures.is_empty()
-        {
-            let mut strip = row()
-                .id("theme-backgrounds")
-                .role(Role::RadioGroup)
-                .aria_label("Wallpapers")
-                .justify_center()
-                .child(self.arrow(Control::PreviousBackground, w, cx));
+        if let Some(index) = self.browser.index() {
             for i in layout.pictures.clone() {
                 strip = strip.child(self.picture_card(index, self.backgrounds()[i].clone(), w, cx));
             }
-            content = content.child(strip.child(self.arrow(Control::NextBackground, w, cx)));
-        } else {
-            let hint = if self
-                .browser
-                .index()
-                .is_some_and(|i| self.browser.themes[i].backgrounds.is_empty())
-            {
-                "This design has no wallpapers."
-            } else {
-                "Preview this theme to browse its wallpapers."
-            };
-            content = content.child(label(hint).id("wallpaper-hint").role(Role::Status).aria_label(hint));
         }
         content
+            .child(strip)
+            .when(arrows, |row| row.child(self.arrow(next, w, cx)))
+    }
+
+    fn desktop_index(&self, cx: &App) -> Option<usize> {
+        self.displayed(cx).map(|live| live.choice.index).or(self.browser.active)
     }
 
     fn status(&self, cx: &App) -> String {
@@ -420,18 +426,162 @@ impl ThemeSwitcher {
             return message.clone();
         }
         if self.pending.is_some() || self.live.is_some() && self.displayed(cx).is_none() {
-            return "Waiting for the desktop preview…".into();
+            return "Loading preview…".into();
+        }
+        if let Some(index) = self.browser.index()
+            && self.desktop_index(cx) != Some(index)
+        {
+            return format!("Press Enter to preview {}", self.browser.themes[index].name);
         }
         if self.browser.defaults {
-            return "The cards show the author’s defaults. Your desktop keeps its locks.".into();
+            return "Showing original designs. Your desktop keeps its locks.".into();
         }
         if self.model.read(cx).preferences.studio {
             return "Studio Mode keeps the desktop neutral.".into();
         }
         if self.live.is_some() {
-            return "Enter keeps this preview. Terminals and GTK apps update on save and may need reopening.".into();
+            return "Some apps may need reopening after you save.".into();
         }
-        "← →  Try themes     ↓  Wallpapers     ↑  Themes     Enter  Keep     Esc  Cancel".into()
+        if self.browser.wallpapers && !self.backgrounds().is_empty() {
+            return "← →  Try wallpapers     ↑  Themes".into();
+        }
+        if self.browser.pin.is_some() {
+            return "Your pinned picture stays across themes.".into();
+        }
+        if self
+            .browser
+            .index()
+            .is_some_and(|i| self.browser.themes[i].backgrounds.is_empty())
+        {
+            return "This design has no wallpapers.".into();
+        }
+        if self.backgrounds().is_empty() && self.browser.index().is_some() {
+            return "Preview this theme to browse its wallpapers.".into();
+        }
+        "← →  Try themes     ↓  Wallpapers".into()
+    }
+
+    fn heading(&mut self, layout: &Layout, w: &Window, cx: &mut Context<Self>) -> Div {
+        let p = self.model.read(cx).palette();
+        let tab = |view: &mut Self, control, text, selected, cx: &mut Context<Self>| {
+            view.action(control, text, true, w, cx)
+                .role(Role::Tab)
+                .aria_selected(selected)
+                .px_2()
+                .text_size(px(15.))
+                .text_color(rgb(if selected { p.text } else { p.muted }))
+                .when(selected, |el| el.bg(rgb(p.surface_elevated)).text_color(rgb(p.focus)))
+        };
+        let filter = match self.browser.filter {
+            Filter::All => "Themes",
+            Filter::Favorites => "Favorites",
+            Filter::Recent => "Recent",
+        };
+        let mut tabs = row()
+            .id("theme-modes")
+            .role(Role::TabList)
+            .aria_label("Browse")
+            .child(tab(self, Control::Themes, filter, !layout.wallpapers, cx));
+        if !self.backgrounds().is_empty() {
+            tabs = tabs.child(tab(self, Control::Wallpapers, "Wallpapers", layout.wallpapers, cx));
+        }
+        let search = row()
+            .child(
+                div()
+                    .w(px(if layout.width < 700. { 144. } else { 216. }))
+                    .child(self.input.clone()),
+            )
+            .when(
+                layout.results > 0 && (!self.browser.query.is_empty() || self.browser.filter != Filter::All),
+                |el| {
+                    el.child(
+                        self.action(Control::Clear, "×", true, w, cx)
+                            .aria_label("Clear search")
+                            .text_size(px(20.)),
+                    )
+                },
+            )
+            .child(
+                self.action(Control::More, "•••", true, w, cx)
+                    .aria_label("Theme options")
+                    .aria_description("Favorites, recent themes, defaults and Theme Studio"),
+            );
+        row()
+            .flex_shrink_0()
+            .flex_wrap()
+            .justify_between()
+            .child(row().child(tabs).when(layout.results > 0, |el| {
+                el.child(
+                    label(format!("{} of {}", layout.position + 1, layout.results))
+                        .text_size(px(12.))
+                        .text_color(rgb(p.muted)),
+                )
+            }))
+            .child(search)
+    }
+
+    fn footer(&mut self, layout: &Layout, w: &Window, cx: &mut Context<Self>) -> Div {
+        let p = self.model.read(cx).palette();
+        let ready = self.displayed(cx).is_some();
+        let customize = ready || self.live.is_none() && self.pending.is_none();
+        let title = if let Some(live) = self.displayed(cx) {
+            format!("Previewing {}", self.browser.themes[live.choice.index].name)
+        } else {
+            self.browser
+                .saved_name
+                .as_ref()
+                .map_or_else(|| "Browsing themes".into(), |name| format!("Saved · {name}"))
+        };
+        let status = self.status(cx);
+        let mut heading = row()
+            .flex_wrap()
+            .child(label(title).font_weight(FontWeight::SEMIBOLD).text_size(px(14.)));
+        if let Some(index) = self.desktop_index(cx)
+            && let Some(accents) = self.browser.accents(index)
+        {
+            let accent = accents.resolve(
+                &self.browser.themes[index].colors,
+                self.model.read(cx).preferences.studio,
+            );
+            let text = format!("Accent: {}", accent.explanation());
+            heading = heading.child(
+                div()
+                    .id("accent-hint")
+                    .role(Role::Status)
+                    .aria_label(text.clone())
+                    .text_size(px(12.))
+                    .text_color(rgb(p.muted))
+                    .child(text),
+            );
+        }
+        let summary = div()
+            .flex()
+            .flex_col()
+            .min_w_0()
+            .gap(px(2.))
+            .when(layout.width >= 560., |d| d.flex_1())
+            .child(heading)
+            .child(
+                div()
+                    .id("theme-status")
+                    .role(Role::Status)
+                    .aria_label(status.clone())
+                    .text_size(px(12.))
+                    .text_color(rgb(p.muted))
+                    .child(status),
+            );
+        let actions = row()
+            .child(self.action(Control::Customize, "Customize", customize, w, cx))
+            .child(self.action(Control::Cancel, "Cancel", true, w, cx))
+            .when(ready, |el| {
+                el.child(self.action(Control::Keep, "Keep", true, w, cx).px_4())
+            });
+        row()
+            .flex_shrink_0()
+            .flex_wrap()
+            .justify_between()
+            .child(summary)
+            .child(actions)
     }
 }
 
@@ -443,85 +593,16 @@ impl Render for ThemeSwitcher {
         self.prepare_tiles(&layout, w, cx);
         let p = self.model.read(cx).palette();
         self.input.update(cx, |input, _| input.set_palette(p.ui));
-        let status = self.status(cx);
-        let favorite = self
-            .browser
-            .index()
-            .and_then(|index| self.browser.hint(index))
-            .and_then(|h| h.favorite);
-        let ready = self.displayed(cx).is_some();
-        let customize = ready || self.live.is_none() && self.pending.is_none();
-        let query = !self.browser.query.is_empty() || self.browser.filter != Filter::All;
-        let comparison = self.browser.defaults;
-        let title = if let Some(live) = self.displayed(cx) {
-            format!("Previewing {}", self.browser.themes[live.choice.index].name)
-        } else {
-            self.browser
-                .saved_name
-                .as_ref()
-                .map_or_else(|| "Browsing themes".to_owned(), |name| format!("Saved · {name}"))
-        };
-        let mut filters = row().flex_wrap();
-        for (filter, title) in [
-            (Filter::All, "All"),
-            (Filter::Favorites, "Favorites"),
-            (Filter::Recent, "Recent"),
-        ] {
-            filters = filters.child(self.action(Control::Filter(filter), title, true, w, cx));
-        }
-        filters = filters
-            .child(self.action(
-                Control::Favorite,
-                if favorite == Some(true) {
-                    "Unfavorite"
-                } else {
-                    "Favorite"
-                },
-                favorite.is_some(),
-                w,
-                cx,
-            ))
-            .child(self.action(
-                Control::Defaults,
-                if comparison {
-                    "Show my choices"
-                } else {
-                    "See theme defaults"
-                },
-                true,
-                w,
-                cx,
-            ));
-        if query && layout.results > 0 {
-            filters = filters.child(self.action(Control::Clear, "Clear search", true, w, cx));
-        }
-        let gallery = self.gallery(&layout, w, cx);
-        let footer = row()
-            .justify_between()
-            .flex_wrap()
-            .child(self.action(Control::CreateTheme, "Create theme…", true, w, cx))
-            .child(
-                row()
-                    .flex_wrap()
-                    .child(self.action(Control::Customize, "Customize", customize, w, cx))
-                    .child(self.action(Control::Cancel, "Cancel", true, w, cx))
-                    .child(self.action(Control::Keep, "Keep", ready, w, cx)),
-            );
-        if !self.focus_visible {
-            if self.backgrounds().is_empty() {
-                self.browser.wallpapers = false;
-            }
-            self.focus_cursor(w, cx);
-        }
         let height = f32::from(w.viewport_size().height);
-        let panel = div()
+        let mut panel = div()
             .id("theme-panel")
             .role(Role::Dialog)
             .aria_label("Quick Theme Switcher")
             .w(px(layout.width))
-            .max_h(px(if height > 0. { (height - 20.).max(220.) } else { 640. }))
+            .max_h(px(if height > 0. { (height - 32.).max(220.) } else { 640. }))
             .overflow_y_scroll()
-            .p(px(16.))
+            .px_4()
+            .py_3()
             .rounded(px(16.))
             .border_1()
             .border_color(rgb(p.line))
@@ -530,49 +611,51 @@ impl Render for ThemeSwitcher {
             .flex_col()
             .gap(px(10.))
             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-            .child(
+            .child(self.heading(&layout, w, cx))
+            .child(self.strip(&layout, w, cx));
+        if let Some(info) = &self.browser.pin {
+            let source = wallpaper_label(Some(Status {
+                revision: self.browser.revision,
+                origin: Some(info.origin),
+            }));
+            let available = self.can_follow();
+            panel = panel.child(
                 row()
-                    .flex_shrink_0()
-                    .justify_between()
                     .flex_wrap()
-                    .child(
-                        div()
-                            .flex()
-                            .flex_col()
-                            .min_w_0()
-                            .flex_1()
-                            .child(label("Themes").text_size(px(21.)).font_weight(FontWeight::BOLD))
-                            .child(label(title).text_color(rgb(p.muted))),
-                    )
-                    .child(div().w(px(224.)).child(self.input.clone())),
-            )
-            .child(filters.flex_shrink_0())
-            .child(gallery.flex_shrink_0())
-            .child(
-                div()
-                    .id("theme-status")
-                    .role(Role::Status)
-                    .aria_label(status.clone())
                     .flex_shrink_0()
-                    .text_size(px(12.))
-                    .text_color(rgb(p.muted))
-                    .child(status),
-            )
-            .child(footer.flex_shrink_0());
+                    .child(label(source))
+                    .child(self.action(Control::Follow, "Follow theme wallpaper", available, w, cx))
+                    .when(!available, |d| d.child("Keep a theme before releasing the pin.")),
+            );
+        }
+        panel = panel.child(self.footer(&layout, w, cx));
+        let menu = self.menu_open.then(|| self.menu(layout.width, w, cx));
+        if !self.focus_visible {
+            if self.menu_open {
+                w.focus(&self.controls.handle(Control::Filter(self.browser.filter), cx), cx);
+            } else {
+                if self.backgrounds().is_empty() && !self.can_follow() {
+                    self.browser.wallpapers = false;
+                }
+                self.focus_cursor(w, cx);
+            }
+        }
         div()
             .id("theme-backdrop")
             .size_full()
+            .relative()
             .font_family(crowbar_ui::FONT_UI)
             .text_size(px(13.))
-            .bg(rgba(0x080d124d))
             .text_color(rgb(p.text))
             .flex()
-            .items_center()
+            .items_end()
+            .pb(px(4.))
             .justify_center()
             .key_context("ThemeSwitcher")
-            .on_action(cx.listener(|s, _: &Close, w, cx| s.close(w, cx)))
+            .on_action(cx.listener(|s, _: &Close, w, cx| s.escape(w, cx)))
             .on_key_down(cx.listener(Self::key))
             .on_mouse_down(MouseButton::Left, cx.listener(|s, _, w, cx| s.close(w, cx)))
             .child(panel)
+            .children(menu)
     }
 }

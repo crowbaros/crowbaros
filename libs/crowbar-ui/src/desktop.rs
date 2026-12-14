@@ -4,61 +4,61 @@ use crate::UiPalette as Palette;
 use gpui::{Div, ObjectFit, RenderImage, div, img, prelude::*, px, rgb};
 use std::sync::Arc;
 
-fn line(width: f32, color: u32) -> Div {
-    div().h(px(3.)).w(px(width)).rounded_full().bg(rgb(color))
+fn line(width: f32, height: f32, color: u32) -> Div {
+    div().h(px(height)).w(px(width)).rounded_full().bg(rgb(color))
 }
 
-fn windows(p: Palette) -> Div {
+fn windows(p: Palette, scale: f32) -> Div {
+    let s = |n: f32| px(n * scale);
+    let line = |width, color| line(width * scale, 2. * scale, color);
     let frame = |color, surface| {
         div()
             .absolute()
             .border_1()
             .border_color(rgb(color))
             .bg(rgb(surface))
-            .rounded(px(4.))
+            .rounded(s(3.))
+            .flex()
+            .flex_col()
+            .gap(s(3.))
+            .p(s(5.))
     };
     div()
         .relative()
         .size_full()
         .child(
             frame(p.line, p.surface)
-                .top(px(28.))
-                .left(px(26.))
-                .w(px(78.))
-                .h(px(48.))
-                .flex()
-                .flex_col()
-                .gap_1()
-                .p_2()
-                .child(line(34., p.muted))
-                .child(line(48., p.text))
-                .child(line(20., p.accent)),
+                .left(s(14.))
+                .bottom(s(29.))
+                .w(s(64.))
+                .h(s(39.))
+                .child(line(25., p.text))
+                .child(line(35., p.muted))
+                .child(line(23., p.muted))
+                .child(line(15., p.accent)),
         )
         .child(
             frame(p.focus, p.surface_elevated)
-                .top(px(39.))
-                .right(px(26.))
-                .w(px(86.))
-                .h(px(50.))
-                .flex()
-                .flex_col()
-                .gap_1()
-                .p_2()
+                .left(s(54.))
+                .bottom(s(19.))
+                .w(s(68.))
+                .h(s(38.))
                 .child(
                     div()
                         .flex()
                         .justify_between()
                         .items_center()
-                        .child(line(35., p.text))
-                        .child(div().size(px(5.)).rounded_full().bg(rgb(p.focus))),
+                        .child(line(25., p.text))
+                        .child(div().size(s(4.)).rounded_full().bg(rgb(p.focus))),
                 )
-                .child(line(56., p.muted))
-                .child(line(44., p.muted))
-                .child(div().mt_1().w(px(23.)).h(px(7.)).rounded(px(2.)).bg(rgb(p.accent))),
+                .child(line(45., p.muted))
+                .child(line(32., p.muted))
+                .child(div().mt(s(2.)).w(s(20.)).h(s(6.)).rounded(s(2.)).bg(rgb(p.accent))),
         )
 }
 
-fn chrome(p: Palette) -> Div {
+fn chrome(p: Palette, scale: f32) -> Div {
+    let s = |n: f32| px(n * scale);
     div()
         .absolute()
         .inset_0()
@@ -72,45 +72,46 @@ fn chrome(p: Palette) -> Div {
                 .flex()
                 .items_center()
                 .justify_between()
-                .h(px(12.))
-                .px_2()
+                .h(s(9.))
+                .px(s(6.))
                 .bg(rgb(p.surface))
                 .child(
                     div()
                         .flex()
                         .items_center()
-                        .gap_1()
-                        .children([p.accent, p.muted, p.muted].map(|c| div().size(px(4.)).rounded_full().bg(rgb(c)))),
+                        .gap(s(3.))
+                        .children([p.accent, p.muted, p.muted].map(|c| div().size(s(3.)).rounded_full().bg(rgb(c)))),
                 )
-                .child(line(19., p.text))
-                .child(line(26., p.muted)),
+                .child(line(16. * scale, 2. * scale, p.text))
+                .child(line(20. * scale, 2. * scale, p.muted)),
         )
         .child(
             div()
-                .mb_1()
+                .mb(s(3.))
                 .flex()
                 .items_center()
-                .gap_1()
-                .h(px(12.))
-                .px_1()
-                .rounded(px(4.))
+                .gap(s(3.))
+                .h(s(10.))
+                .px(s(3.))
+                .rounded(s(4.))
                 .bg(rgb(p.surface))
                 .children(
-                    [p.accent, p.text, p.muted, p.focus, p.text].map(|c| div().size(px(6.)).rounded(px(2.)).bg(rgb(c))),
+                    [p.accent, p.text, p.muted, p.focus, p.text].map(|c| div().size(s(5.)).rounded(s(1.)).bg(rgb(c))),
                 ),
         )
 }
 
 /// A representative desktop containing only sample windows, a bar and a dock.
-pub fn desktop_scene(image: Option<Arc<RenderImage>>, p: Palette) -> Div {
+pub fn desktop_scene(image: Option<Arc<RenderImage>>, p: Palette, width: f32) -> Div {
+    let scale = width / 196.;
     div()
         .relative()
-        .w(px(196.))
-        .h(px(116.))
+        .w(px(width))
+        .h(px(width * 9. / 16.))
         .flex_shrink_0()
         .overflow_hidden()
         .bg(rgb(p.canvas))
-        .rounded(px(9.))
+        .rounded(px(8.))
         .border_1()
         .border_color(rgb(p.line))
         .when_some(image, |d, picture| {
@@ -119,9 +120,55 @@ pub fn desktop_scene(image: Option<Arc<RenderImage>>, p: Palette) -> Div {
                     .absolute()
                     .inset_0()
                     .size_full()
+                    .rounded(px(7.))
                     .object_fit(ObjectFit::Cover),
             )
         })
-        .child(windows(p))
-        .child(chrome(p))
+        .child(windows(p, scale))
+        .child(chrome(p, scale))
+}
+
+/// A display title for bundled wallpaper slugs, preserving other filenames.
+pub fn artwork_title(name: &str) -> String {
+    let Some((stem, "webp" | "png")) = name.rsplit_once('.') else {
+        return name.to_owned();
+    };
+    if !stem
+        .split('-')
+        .all(|word| !word.is_empty() && word.bytes().all(|b| b.is_ascii_lowercase()))
+    {
+        return name.to_owned();
+    }
+    let mut title = String::with_capacity(stem.len());
+    for word in stem.split('-') {
+        if !title.is_empty() {
+            title.push(' ');
+        }
+        let mut chars = word.chars();
+        if let Some(first) = chars.next() {
+            title.push(first.to_ascii_uppercase());
+            title.push_str(chars.as_str());
+        }
+    }
+    title
+}
+
+#[cfg(test)]
+mod tests {
+    use super::artwork_title;
+
+    #[test]
+    fn the_desktop_shows_artwork_titles_and_preserves_non_slug_names() {
+        assert_eq!(artwork_title("blue-vent.webp"), "Blue Vent");
+        assert_eq!(artwork_title("quiet-signal.png"), "Quiet Signal");
+        for name in [
+            "sunrise-2.webp",
+            "An Island.png",
+            "sample.v2.png",
+            "图像.png",
+            "My picture",
+        ] {
+            assert_eq!(artwork_title(name), name);
+        }
+    }
 }
