@@ -236,12 +236,17 @@ fn shell_and_native_clients_follow_the_preview_and_cancel_reveals_the_latest_sav
         &d.paths(),
         &AppearanceSetArgs {
             reduced_motion: Some(false),
+            visuals: crowbar_theme::style::StyleEdits {
+                style: Some(crowbar_theme::style::Style::Sharp),
+                ..Default::default()
+            },
             ..Default::default()
         },
     )
     .unwrap();
     assert_eq!(next(&mut watch)["revision"], saved.revision);
     assert_eq!(d.snapshot()["active"]["theme_id"], "harbor");
+    assert_eq!(d.snapshot()["active"]["visuals"]["style"], "sharp");
     let canceled = d.command(TrialCommand::Cancel {
         trial_id: id.to_owned(),
     });
@@ -250,6 +255,7 @@ fn shell_and_native_clients_follow_the_preview_and_cancel_reveals_the_latest_sav
     assert_eq!(next(&mut watch)["revision"], saved.revision);
     let after = d.snapshot();
     assert_eq!(after["active"]["theme_id"], saved.theme_id);
+    assert_eq!(after["active"]["visuals"]["style"], "sharp");
     assert_eq!(after["preferences"]["reduced_motion"], false);
     assert_eq!(next(&mut d.shell(Request::WallpaperData { revision }))["ok"], false);
     assert_eq!(d.home.store().appearance_history().unwrap().len(), 1);

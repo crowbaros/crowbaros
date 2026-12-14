@@ -348,10 +348,22 @@ fn value_for(id: ActionId, schema: &Value, fill: Fill, at: &str) -> Value {
             {
                 object.insert("any".to_string(), value_for(id, others, fill, &child(at, "*")));
             }
-            assert!(
-                at.is_empty() || count(map, "minProperties", at).is_none_or(|least| object.len() >= least),
-                "{at}: this test cannot yet fill an object below the top up to `minProperties`"
-            );
+            if !at.is_empty()
+                && let Some(least) = count(map, "minProperties", at)
+            {
+                for (name, property) in properties(map, at) {
+                    if object.len() >= least {
+                        break;
+                    }
+                    object
+                        .entry(name)
+                        .or_insert_with(|| value_for(id, property, fill, &child(at, name)));
+                }
+                assert!(
+                    object.len() >= least,
+                    "{at}: too few declared properties for `minProperties`"
+                );
+            }
             Value::Object(object)
         }
         other => panic!("{at}: this test cannot write a value of type {other:?}"),

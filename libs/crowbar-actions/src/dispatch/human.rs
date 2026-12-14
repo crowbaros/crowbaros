@@ -80,6 +80,10 @@ pub fn format_human(id: ActionId, output: &Value) -> String {
                     format!("reduced-motion: {}", app.reduced_motion),
                     format!("automation-paused: {}", app.automation_paused),
                 ];
+                lines.extend(
+                    crowbar_theme::style::StyleField::ALL
+                        .map(|field| format!("{}: {}", field.label(), field.value(app.visuals))),
+                );
                 if let Some(local) = app.theme_accent
                     && app.accent.choice_source == crowbar_theme::personalization::Source::Locked
                 {

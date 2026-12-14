@@ -109,7 +109,7 @@ impl AppearanceRevision {
         lock.stage_personalization(self.choice(), draft).map_err(|error| {
             if error.kind() == io::ErrorKind::WouldBlock {
                 AppearanceError::Conflict {
-                    fields: vec![AppearanceField::Accent],
+                    fields: draft.conflicting_fields(self.choice(), current.choice()),
                     latest: Box::new(current.clone()),
                 }
             } else {
@@ -131,8 +131,10 @@ impl AppearanceRevision {
             .filter(|field| match field {
                 AppearanceField::Theme => !self.choice.same_design(&current.choice),
                 AppearanceField::Accent => self.choice.accents() != current.choice.accents(),
-                AppearanceField::Visual(field) => field.value(self.choice.personalization().visuals)
-                    != field.value(current.choice.personalization().visuals),
+                AppearanceField::Visual(field) => {
+                    field.value(self.choice.personalization().visuals)
+                        != field.value(current.choice.personalization().visuals)
+                }
                 AppearanceField::Wallpaper => {
                     self.choice.wallpaper_info() != current.choice.wallpaper_info()
                         || self.preferences.wallpaper != current.preferences.wallpaper

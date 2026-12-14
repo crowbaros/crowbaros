@@ -244,6 +244,7 @@ pub(crate) fn parse_action_flags(id: ActionId, flags: &[String]) -> Result<Value
         }
         ActionId::AppearanceSet => {
             let mut map = Map::new();
+            let mut visuals = Map::new();
             let mut i = 0;
             while i < flags.len() {
                 let (flag, inline_val) = split_flag(&flags[i]);
@@ -275,6 +276,13 @@ pub(crate) fn parse_action_flags(id: ActionId, flags: &[String]) -> Result<Value
                     "--lock-accent" => {
                         map.insert("lock_accent".into(), Value::from(parse_bool(flag, &take_val(&mut i)?)?));
                     }
+                    "--style" | "--density" | "--bar-height" | "--dock-icons" | "--frame-border" | "--corners"
+                    | "--shadow" | "--opacity" => {
+                        let key = flag[2..].replace('-', "_");
+                        if visuals.insert(key, Value::from(take_val(&mut i)?)).is_some() {
+                            return Err(ActionError::invalid_input(format!("Supply {flag} only once.")));
+                        }
+                    }
                     "--expected-revision" => {
                         let revision = take_val(&mut i)?.parse::<u64>().map_err(|_| {
                             ActionError::invalid_input("Expected a revision number from 'crowbar appearance get'.")
@@ -298,6 +306,9 @@ pub(crate) fn parse_action_flags(id: ActionId, flags: &[String]) -> Result<Value
                     }
                 }
                 i += 1;
+            }
+            if !visuals.is_empty() {
+                map.insert("visuals".into(), Value::Object(visuals));
             }
             Ok(Value::Object(map))
         }

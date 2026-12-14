@@ -66,6 +66,7 @@ fn every_reader_returns_unsaved_defaults_without_creating_files() {
         got,
         Appearance {
             revision: 0,
+            visuals: Default::default(),
             wallpaper_pinned: false,
             theme_id: "nullkeel-dark".into(),
             accent: crowbar_theme::personalization::Accents::default().resolve(&Theme::Dark.builtin().colors, false),
@@ -115,6 +116,7 @@ fn set_publishes_one_revision_and_writes_the_app_files() {
         updated,
         Appearance {
             revision: 1,
+            visuals: Default::default(),
             wallpaper_pinned: false,
             theme_id: "nullkeel-light".into(),
             personal_theme: false,
@@ -2299,6 +2301,7 @@ fn the_action_reports_catalog_selection_and_displayed_pixels_from_one_committed_
                 "personal_theme": case.expected.theme_id == "harbor",
                 "accent": { "source": "author", "choice_source": "author", "choice": crowbar_theme::hex(case.active.colors.accent), "value": crowbar_theme::hex(case.active.colors.accent) },
                 "theme_accent": null,
+                "visuals": case.active.visuals,
                 "background": case.expected.background, "background_revision": case.expected.background_revision,
                 "selected_background": case.selected, "wallpaper_origin": origin, "wallpaper_revision": pixels,
                 "wallpaper_pinned": matches!(origin,"personal"|"ambiguous"),
@@ -3541,4 +3544,88 @@ fn a_remembered_picture_and_an_accent_use_one_reviewed_preset_save() {
     assert_eq!(wallpaper_pixels(&fx).unwrap(), [200, 100, 10, 255]);
     let dark = run(json!({"theme":"dark"})).unwrap().1;
     assert_eq!(dark["theme_accent"], "#ff8c42");
+}
+
+#[test]
+fn style_edits_combine_with_a_palette_and_preserve_other_fields_when_only_density_changes() {
+    let fx = Fixture::new("visual-choices");
+    let call = |act, args| run_json("appearance", act, args, &fx.paths).map(|(_, answer)| answer);
+    let edit = json!({
+        "theme":"light", "accent":"#ff8c42",
+        "visuals":{"style":"sharp", "density":"compact", "frame_border":"bold", "dock_icons":"large"}
+    });
+    let first = call("set", edit).unwrap();
+    assert_eq!(first["revision"], 1);
+    assert_eq!(first["theme_id"], "nullkeel-light");
+    assert_eq!(first["visuals"]["style"], "sharp");
+    assert_eq!(first["visuals"]["density"], "compact");
+    assert_eq!(first["visuals"]["bar_height"], "inherit");
+    assert_eq!(first["visuals"]["frame_border"], "bold");
+    let update = call("set", json!({"visuals":{"density":"spacious"}, "expected_revision":1})).unwrap();
+    assert_eq!(update["revision"], 2);
+    assert!(update.get("applications").is_none());
+    assert_eq!(update["accent"], first["accent"]);
+    let mut expected = first["visuals"].clone();
+    expected["density"] = "spacious".into();
+    assert_eq!(call("get", json!({})).unwrap()["visuals"], expected);
+    assert_eq!(
+        call("history", json!({})).unwrap()["entries"][0]["fields"],
+        json!(["density"])
+    );
+    for invalid in [
+        json!({}),
+        json!(null),
+        json!({"density":null}),
+        json!({"style":"night"}),
+        json!({"frame_border":3}),
+        json!({"auto_hide":true}),
+        json!({"dock_icons":"massive"}),
+    ] {
+        assert_eq!(
+            call("set", json!({"visuals":invalid})).unwrap_err().kind,
+            ErrorKind::InvalidInput
+        );
+    }
+    assert_eq!(call("get", json!({})).unwrap()["revision"], 2);
+    let reset = call("reset", json!({})).unwrap();
+    assert_eq!(reset["visuals"]["style"], "crowbar");
+    assert_eq!(reset["visuals"]["density"], "comfortable");
+    assert_eq!(reset["visuals"]["dock_icons"], "inherit");
+}
+
+#[test]
+fn a_staged_theme_keeps_the_style_and_does_not_overwrite_a_later_density_edit() {
+    use crowbar_theme::style::{Density, Style};
+    let fx = Fixture::new("trial-style");
+    run_json("appearance", "set", json!({"visuals":{"style":"soft"}}), &fx.paths).unwrap();
+    let trial = ThemeTrial::stage(&fx.paths, "nord", None).unwrap();
+    assert_eq!(trial.active(false).visuals.style, Style::Soft);
+    run_json("appearance", "set", json!({"visuals":{"density":"compact"}}), &fx.paths).unwrap();
+    let kept = trial.apply(&fx.paths, false, || true).unwrap().appearance;
+    assert_eq!(kept.visuals.style, Style::Soft);
+    assert_eq!(kept.visuals.density, Density::Compact);
+    assert_eq!(kept.theme_id, "nord");
+}
+
+#[test]
+fn a_preset_rechecks_an_explicit_style_choice_even_when_it_matched_at_the_start() {
+    use crowbar_theme::style::{Style, StyleField};
+    let fx = Fixture::new("preset-style");
+    let expected = revision(&fx);
+    let request =
+        |changes| serde_json::from_value::<AppearanceSetArgs>(json!({"theme":"light","visuals":changes})).unwrap();
+    let style = request(json!({"style":"crowbar"}));
+    let density = request(json!({"density":"compact"}));
+    run_json("appearance", "set", json!({"visuals":{"style":"classic"}}), &fx.paths).unwrap();
+    assert_eq!(
+        style.save_preset(&fx.paths, &expected, &NoAnimations).unwrap_err(),
+        AppearanceError::Conflict {
+            fields: vec![AppearanceField::Visual(StyleField::Style)],
+            latest: Box::new(revision(&fx))
+        }
+    );
+    let saved = density.save_preset(&fx.paths, &expected, &NoAnimations).unwrap();
+    assert_eq!(saved.appearance.revision, 2);
+    assert_eq!(saved.appearance.visuals.style, Style::Classic);
+    assert_eq!(saved.appearance.theme_id, "nullkeel-light");
 }

@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: MIT
 
-use super::{AppearanceLock, SavedAppearance, invalid};
+use super::{AppearanceField, AppearanceLock, SavedAppearance, invalid};
 use crate::{
     Theme,
     personalization::{Accent, Accents},
@@ -41,6 +41,15 @@ pub struct PersonalizationDraft {
 }
 
 impl PersonalizationDraft {
+    pub fn apply_style(&mut self, edits: StyleEdits) {
+        edits.apply(&mut self.values.visuals);
+        self.retained_style = edits.with_defaults(self.retained_style);
+    }
+
+    pub fn edits_accents(&self) -> bool {
+        !self.edits().is_empty()
+    }
+
     /// Keep explicit action inputs in the next save even when their values match the reviewed choice.
     pub fn include_requested_accents(&mut self, theme: Option<&Theme>, lock: bool) {
         if let Some(theme) = theme {
@@ -63,9 +72,30 @@ impl PersonalizationDraft {
         StyleEdits::between(self.reviewed.visuals, self.values.visuals).with_defaults(self.retained_style)
     }
 
-    pub fn visual_conflicts(&self, latest: &Personalization) -> Vec<StyleField> {
+    fn visual_conflicts(&self, latest: &Personalization) -> Vec<StyleField> {
         self.visual_edits()
             .exclude_overlaps(StyleEdits::between(self.reviewed.visuals, latest.visuals))
+    }
+
+    pub fn conflicting_fields(&self, base: &SavedAppearance, latest: &SavedAppearance) -> Vec<AppearanceField> {
+        let reset = base.last_reset() != latest.last_reset();
+        let mut fields = Vec::new();
+        let mut edits = self.edits();
+        if (reset && !edits.is_empty())
+            || edits.exclude_overlaps(&AccentChanges::between(&self.reviewed, latest.personalization()))
+        {
+            fields.push(AppearanceField::Accent);
+        }
+        if reset {
+            fields.extend(self.visual_edits().fields().map(AppearanceField::Visual));
+        } else {
+            fields.extend(
+                self.visual_conflicts(latest.personalization())
+                    .into_iter()
+                    .map(AppearanceField::Visual),
+            );
+        }
+        fields
     }
 
     fn edits(&self) -> AccentChanges {
@@ -76,7 +106,7 @@ impl PersonalizationDraft {
         edits
     }
 
-    /// Describe a competing lock and the inspected design's conflict, or the first other affected design.
+    /// Describe overlapping style controls, the accent lock and the inspected or first affected design.
     pub fn conflicts(&self, latest: &SavedAppearance, inspected: Option<&Theme>) -> Vec<String> {
         let edits = self.edits();
         let updates = AccentChanges::between(&self.reviewed, latest.personalization());
@@ -326,22 +356,14 @@ impl AppearanceLock {
     /// Merge the reviewed adjustments into the next commit attempt under the writer lock.
     pub fn stage_personalization(&mut self, base: &SavedAppearance, draft: &PersonalizationDraft) -> io::Result<()> {
         self.staged = None;
-        let mut edits = draft.edits();
-        let concurrent = AccentChanges::between(&draft.reviewed, self.current.personalization());
-        if base.last_reset() != self.current.last_reset() || edits.exclude_overlaps(&concurrent) {
+        if base.last_reset() != self.current.last_reset() || !draft.conflicting_fields(base, &self.current).is_empty() {
             return Err(io::Error::new(
                 io::ErrorKind::WouldBlock,
-                "The accent changed. Review it before saving.",
+                "The appearance changed. Review it before saving.",
             ));
         }
         let mut next = self.current.personalization.clone();
-        edits.apply(&mut next);
-        if !draft.visual_conflicts(self.current.personalization()).is_empty() {
-            return Err(io::Error::new(
-                io::ErrorKind::WouldBlock,
-                "The style changed. Review it before saving.",
-            ));
-        }
+        draft.edits().apply(&mut next);
         draft.visual_edits().apply(&mut next.visuals);
         next.check_capacity()?;
         next.validate()?;
