@@ -509,7 +509,7 @@ pub(crate) mod tests {
         let (view, cx) = cx.add_window_view(|window, cx| Settings::new(paths, backends, window, cx));
         cx.run_until_parked();
         keypress(cx, "right");
-        for (width, height) in [(796., 534.), (1020., 662.), (980., 720.)] {
+        for (width, height) in [(796., 534.), (800., 640.), (1020., 662.), (980., 720.)] {
             cx.simulate_resize(size(px(width), px(height)));
             cx.run_until_parked();
             let report = assert_window_tree(cx);

@@ -30,7 +30,7 @@ fn theme_grid(window: &Window, expanded: bool, count: usize) -> (usize, usize) {
     } else {
         3
     };
-    let rows = if expanded || window.viewport_size().height < px(652.) {
+    let rows = if expanded || window.viewport_size().height < px(640.) {
         1
     } else if window.viewport_size().height >= px(960.) {
         MAX_ROWS
@@ -741,8 +741,14 @@ impl AppearancePage {
             0.
         };
         let width = (super::content_width(window) - gutter - 8. * (columns - 1.)) / columns - 12.;
-        let height = width * 9. / 16.;
-        let sample = desktop_scene(image, colors, width).w_full().h(px(height));
+        let mut height = width * 9. / 16.;
+        if strip.capacity > strip.columns && self.state.results().len() > strip.columns {
+            let available = f32::from(window.viewport_size().height);
+            height = height.min(82. + (available - 640.) * 0.5);
+        }
+        let sample = desktop_scene(image, colors, width.min(height * 16. / 9.))
+            .w_full()
+            .h(px(height));
         self.radio(Row::Theme, index, p, window, cx)
             .aria_label(format!("Theme: {name}"))
             .aria_description(format!(
