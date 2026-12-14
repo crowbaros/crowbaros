@@ -544,3 +544,85 @@ fn a_second_click_on_back_to_search_leaves_the_menu_closed(cx: &mut gpui::TestAp
     second_click(&mut win, back);
     assert!(handle.read_with(cx, |v, _| v.menu.is_none() && !v.busy).unwrap());
 }
+
+#[gpui::test]
+fn a_right_click_elsewhere_leaves_the_search_open_and_the_menu_closed(cx: &mut gpui::TestAppContext) {
+    let (model, handle, mut win) = opened(cx);
+    for at in [
+        gpui::point(gpui::px(365.), gpui::px(180.)),
+        gpui::point(gpui::px(60.), gpui::px(200.)),
+    ] {
+        context_menu(&mut win);
+        assert!(handle.read_with(cx, |v, _| v.menu.is_some()).unwrap());
+        win.simulate_mouse_move(at, None, Default::default());
+        win.simulate_mouse_down(at, gpui::MouseButton::Right, Default::default());
+        win.simulate_mouse_up(at, gpui::MouseButton::Right, Default::default());
+        win.run_until_parked();
+        assert!(handle.read_with(cx, |v, _| v.menu.is_none() && !v.busy).unwrap());
+        assert!(model.read_with(cx, |m, _| m.popover::<Launcher>().is_some()));
+    }
+}
+
+#[gpui::test]
+fn a_short_launcher_leaves_the_bar_and_dock_visible(cx: &mut gpui::TestAppContext) {
+    use crate::ui::{BAR_HEIGHT, DOCK_HEIGHT};
+    use gpui::{px, size};
+    let (_, handle, mut win) = opened(cx);
+    for (height, rows) in [(480., 6), (440., 5), (400., 4), (244., 1)] {
+        win.simulate_resize(size(px(640.), px(height)));
+        win.run_until_parked();
+        let scale = f64::from(win.update(|w, _| w.scale_factor()));
+        let report = crowbar_ui::assert_window_tree(&mut win);
+        let options: Vec<_> = report
+            .controls
+            .iter()
+            .filter(|c| c.role == gpui::Role::ListBoxOption)
+            .collect();
+        assert_eq!(options.len(), rows);
+        let first = options[0].bounds.unwrap().y0 / scale;
+        let last = options[rows - 1].bounds.unwrap().y1 / scale;
+        assert!(first >= f64::from(BAR_HEIGHT + 52.));
+        assert!(last <= f64::from(height - DOCK_HEIGHT - 38.));
+        assert_eq!(handle.read_with(cx, |v, _| v.page_size).unwrap(), rows);
+    }
+}
+
+#[gpui::test]
+fn a_marked_search_cannot_open_a_menu_or_copy_an_unconfirmed_calculation(cx: &mut gpui::TestAppContext) {
+    use gpui::EntityInputHandler;
+    let (model, handle, mut win) = opened(cx);
+    let mark = |text: &str, cx: &mut gpui::TestAppContext| {
+        handle
+            .update(cx, |v, w, cx| {
+                v.input.update(cx, |input, cx| {
+                    input.replace_and_mark_text_in_range(None, text, Some(0..text.len()), w, cx);
+                });
+            })
+            .unwrap();
+        cx.run_until_parked();
+    };
+    mark("App", cx);
+    win.simulate_keystrokes("down pagedown shift-f10");
+    assert!(
+        handle
+            .read_with(cx, |v, _| v.selected == 0 && v.menu.is_none())
+            .unwrap()
+    );
+    mark("7+17", cx);
+    win.simulate_keystrokes("enter");
+    assert!(cx.read_from_clipboard().is_none());
+    assert!(model.read_with(cx, |m, _| m.popover::<Launcher>().is_some()));
+    handle
+        .update(cx, |v, w, cx| {
+            v.input.update(cx, |input, cx| {
+                assert!(input.is_composing());
+                input.unmark_text(w, cx);
+            });
+        })
+        .unwrap();
+    win.simulate_keystrokes("enter");
+    assert_eq!(
+        cx.read_from_clipboard().and_then(|item| item.text()).as_deref(),
+        Some("24")
+    );
+}
