@@ -339,6 +339,17 @@ fn antigravity_rejects_probe_text_buffered_after_the_check_ended() {
 }
 
 #[test]
+fn antigravity_refuses_an_unreadable_repository_boundary_before_opening_a_session() {
+    let dir = TempDir::new();
+    let (_lever, mut peer, parent) = checked_parent(&dir.0);
+    std::os::unix::fs::symlink(".git", dir.0.join("example folder/.git")).unwrap();
+    let receipt = launch(&mut peer, &parent, &dir.0, "boundary");
+    let task = review_ended(&mut peer, &receipt);
+    assert!(calls(&dir.0).is_empty(), "{task}");
+    assert_eq!(task["state"], "failed", "{task}");
+}
+
+#[test]
 fn antigravity_refuses_a_redirected_folder_before_resuming_the_session() {
     let dir = TempDir::new();
     let (_lever, mut peer, parent) = checked_parent(&dir.0);

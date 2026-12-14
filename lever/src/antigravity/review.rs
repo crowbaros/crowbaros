@@ -49,16 +49,24 @@ struct Review {
     marker: String,
 }
 
+fn workspace_root(cwd: &Path) -> Option<&Path> {
+    for dir in cwd.ancestors() {
+        for marker in [".git", ".jj", ".hg"] {
+            if dir.join(marker).try_exists().ok()? {
+                return Some(dir);
+            }
+        }
+    }
+    Some(cwd)
+}
+
 fn plain_workspace(cwd: &Path) -> bool {
     if cwd.canonicalize().ok().as_deref() != Some(cwd) {
         return false;
     }
-    let mut roots = cwd.ancestors();
-    let root = roots.find(|dir| {
-        [".git", ".jj", ".hg"]
-            .iter()
-            .any(|name| dir.join(name).try_exists().unwrap_or(true))
-    });
+    let Some(root) = workspace_root(cwd) else {
+        return false;
+    };
     for dir in cwd.ancestors() {
         for name in [".agents", ".agent", "_agents", "_agent"] {
             if dir.join(name).symlink_metadata().is_ok_and(|m| m.is_symlink())
@@ -67,7 +75,7 @@ fn plain_workspace(cwd: &Path) -> bool {
                 return false;
             }
         }
-        if root.is_none() || Some(dir) == root {
+        if dir == root {
             break;
         }
     }
