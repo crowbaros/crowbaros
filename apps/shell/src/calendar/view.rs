@@ -46,6 +46,14 @@ impl Popover for CalendarPopover {
 }
 
 impl CalendarPopover {
+    fn compact(&self) -> bool {
+        self.viewport.width < px(320.) || self.viewport.height < px(166.)
+    }
+
+    fn short(&self) -> bool {
+        self.viewport.height < px(440.)
+    }
+
     fn order(&self, timer: QuickTimer) -> Vec<Control> {
         let mut order = Vec::new();
         if self.month != CalendarMonth::current() {
@@ -157,6 +165,7 @@ impl CalendarPopover {
 
 impl CalendarPopover {
     fn control(&mut self, id: Control, name: &str, w: &Window, cx: &mut Context<Self>) -> Stateful<Div> {
+        let compact = self.compact();
         let handle = self.controls.handle(id, cx);
         let model = self.model.read(cx);
         let p = model.palette();
@@ -170,7 +179,8 @@ impl CalendarPopover {
             .h(px(28.))
             .rounded(px(7.))
             .cursor_pointer()
-            .text_size(px(12.5))
+            .whitespace_nowrap()
+            .text_size(px(if compact { 11.5 } else { 12.5 }))
             .font_weight(FontWeight::SEMIBOLD)
             .when(handle.is_focused(w) && w.last_input_was_keyboard(), |d| {
                 focus_ring(d, p.ui)
@@ -189,8 +199,9 @@ impl CalendarPopover {
             }
             Control::Toggle => control
                 .role(Role::Button)
-                .w(px(76.))
-                .h(px(32.))
+                .flex_none()
+                .w(px(if compact { 66. } else { 76. }))
+                .h(px(if compact { 30. } else { 32. }))
                 .bg(rgb(p.accent))
                 .text_color(rgb(p.on_accent))
                 .hover(|s| s.opacity(0.88))
@@ -204,7 +215,7 @@ impl CalendarPopover {
                 hint(
                     control
                         .role(Role::Button)
-                        .w(px(28.))
+                        .w(px(if compact { 26. } else { 28. }))
                         .hover(move |s| s.bg(rgb(p.surface)))
                         .child(icon(chevron, p.text, 16.)),
                     name.into(),
@@ -213,7 +224,7 @@ impl CalendarPopover {
             }
             Control::Today | Control::Reset => control
                 .role(Role::Button)
-                .px(px(7.))
+                .px(px(if compact { 4. } else { 7. }))
                 .when(id == Control::Today, |d| d.text_color(rgb(signal(p.ui))))
                 .hover(move |s| s.bg(rgba((p.text << 8) | 0x12)))
                 .child(name.to_owned()),
@@ -225,25 +236,33 @@ impl CalendarPopover {
     }
 
     fn header(&mut self, w: &Window, cx: &mut Context<Self>) -> Div {
+        let compact = self.compact();
         let title = self.month.title();
+        let label = if compact {
+            format!("{title:.3} {}", self.month.year)
+        } else {
+            title.clone()
+        };
         div()
             .flex_none()
             .flex()
             .items_center()
-            .gap(px(6.))
-            .pl(px(8.))
+            .gap(px(if compact { 2. } else { 6. }))
+            .pt(px(4.))
+            .pr(px(4.))
+            .pl(px(if compact { 4. } else { 8. }))
             .child(
                 div()
                     .id("calendar-month")
                     .role(Role::Heading)
-                    .aria_label(title.clone())
+                    .aria_label(title)
                     .flex_1()
                     .min_w_0()
                     .truncate()
-                    .text_size(px(16.))
+                    .text_size(px(if compact { 14. } else { 16. }))
                     .line_height(px(22.))
                     .font_weight(FontWeight::BOLD)
-                    .child(title),
+                    .child(label),
             )
             .when(self.month != CalendarMonth::current(), |row| {
                 row.child(self.control(Control::Today, "Today", w, cx))
@@ -253,6 +272,7 @@ impl CalendarPopover {
     }
 
     fn calendar(&self, p: Palette) -> Stateful<Div> {
+        let tight = self.compact() || self.short();
         let today = chrono::Local::now().date_naive();
         let cells = month_grid(self.month.year, self.month.month, today);
         let adjacent = crowbar_theme::ensure_contrast(crowbar_theme::mix(p.canvas, p.text, 0.60), p.canvas, 4.5);
@@ -263,7 +283,7 @@ impl CalendarPopover {
             .flex_none()
             .flex()
             .flex_col()
-            .gap(px(4.))
+            .gap(px(if tight { 2. } else { 4. }))
             .child(div().flex().children(WEEKDAY_HEADERS.into_iter().map(|day| {
                 div()
                     .flex_1()
@@ -293,7 +313,7 @@ impl CalendarPopover {
                             .justify_center()
                             .child(
                                 div()
-                                    .size(px(28.))
+                                    .size(px(if tight { 24. } else { 28. }))
                                     .flex()
                                     .items_center()
                                     .justify_center()
@@ -320,12 +340,13 @@ impl CalendarPopover {
             Phase::Paused => ("Paused", "Resume"),
             Phase::Finished => ("Timer complete", "Restart"),
         };
+        let compact = self.compact();
         let ready = timer.phase == Phase::Ready;
         let time = timer.formatted();
         let row = div()
             .flex()
             .items_center()
-            .gap(px(9.))
+            .gap(px(if compact { 5. } else { 9. }))
             .child(
                 div()
                     .id("timer-state")
@@ -336,7 +357,8 @@ impl CalendarPopover {
                     .flex_col()
                     .child(
                         div()
-                            .text_size(px(12.))
+                            .text_size(px(if compact { 11.5 } else { 12. }))
+                            .line_height(px(if compact { 15. } else { 18. }))
                             .font_weight(FontWeight::SEMIBOLD)
                             .text_color(rgb(if timer.phase == Phase::Finished {
                                 signal(p.ui)
@@ -348,15 +370,21 @@ impl CalendarPopover {
                     .child(
                         div()
                             .font_family(crowbar_ui::FONT_MONO)
-                            .text_size(px(22.))
-                            .line_height(px(27.))
+                            .text_size(px(if compact { 18. } else { 22. }))
+                            .line_height(px(if compact { 21. } else { 27. }))
                             .font_weight(FontWeight::SEMIBOLD)
                             .child(time),
                     ),
             )
-            .when(!ready, |row| row.child(self.control(Control::Reset, "Reset", w, cx)))
+            .when(!ready && !compact, |row| {
+                row.child(self.control(Control::Reset, "Reset", w, cx))
+            })
             .child(self.control(Control::Toggle, action, w, cx));
-        let detail = div().flex().h(px(28.)).items_center().gap(px(6.));
+        let detail = div()
+            .flex()
+            .h(px(28.))
+            .items_center()
+            .gap(px(if compact { 2. } else { 6. }));
         let detail = if ready {
             detail
                 .id("timer-duration")
@@ -369,7 +397,7 @@ impl CalendarPopover {
                 .into_any_element()
         } else {
             detail
-                .gap(px(12.))
+                .gap(px(if compact { 7. } else { 12. }))
                 .child(
                     div()
                         .flex_1()
@@ -390,14 +418,15 @@ impl CalendarPopover {
                         .text_color(rgb(p.muted))
                         .child(format!("{} min", timer.preset_secs / 60)),
                 )
+                .when(compact, |row| row.child(self.control(Control::Reset, "Reset", w, cx)))
                 .into_any_element()
         };
         div()
             .flex_none()
             .flex()
             .flex_col()
-            .p(px(12.))
-            .gap(px(10.))
+            .p(px(if compact { 6. } else { 12. }))
+            .gap(px(if compact { 4. } else { 10. }))
             .rounded(px(10.))
             .bg(rgb(p.surface))
             .child(row)
@@ -422,14 +451,24 @@ impl Render for CalendarPopover {
                 self.reveal(id);
             }
         }
+        let compact = self.compact();
+        let margin = if compact { 4. } else { 8. };
+        let (top, bottom, gap) = if compact {
+            (6., 6., 7.)
+        } else if self.short() {
+            (8., 8., 9.)
+        } else {
+            (8., 12., 10.)
+        };
         let panel = div()
             .id("calendar-panel")
-            .w((viewport.width - px(24.)).clamp(px(1.), px(336.)))
-            .max_h((viewport.height - px(BAR_HEIGHT + 16.)).max(px(40.)))
-            .p(px(12.))
+            .w((viewport.width - px(if compact { 12. } else { 24. })).clamp(px(1.), px(336.)))
+            .max_h((viewport.height - px(BAR_HEIGHT + 2. * margin)).max(px(40.)))
+            .px(px(if compact { 6. } else { 12. }))
+            .pt(px(top))
+            .pb(px(bottom))
             .flex()
             .flex_col()
-            .gap(px(10.))
             .rounded(px(12.))
             .bg(rgb(p.canvas))
             .border_1()
@@ -437,9 +476,22 @@ impl Render for CalendarPopover {
             .text_color(rgb(p.text))
             .text_size(px(13.))
             .line_height(px(18.))
+            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation());
+        let content = div()
+            .id("calendar-content")
+            .role(Role::Group)
+            .aria_label("Calendar and Quick Timer")
+            .flex()
+            .flex_col()
+            .gap(px(gap))
             .overflow_y_scroll()
             .track_scroll(&self.scroll)
-            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+            .on_scroll(cx.listener(|this, _: &ScrollEvent, w, cx| {
+                if this.scroll.max_offset().y > px(0.) {
+                    w.focus(&this.focus, cx);
+                    cx.notify();
+                }
+            }))
             .child(self.header(window, cx))
             .child(self.calendar(p))
             .child(self.timer(timer, p, window, cx));
@@ -449,7 +501,7 @@ impl Render for CalendarPopover {
             .key_context("Calendar")
             .track_focus(&self.focus)
             .size_full()
-            .pt(px(BAR_HEIGHT + 8.))
+            .pt(px(BAR_HEIGHT + margin))
             .flex()
             .items_start()
             .justify_center()
@@ -459,7 +511,7 @@ impl Render for CalendarPopover {
             .on_action(cx.listener(|this, _: &NextMonth, w, cx| this.step(true, w, cx)))
             .on_key_down(cx.listener(Self::key))
             .on_mouse_down(MouseButton::Left, cx.listener(|this, _, w, cx| this.close(w, cx)))
-            .child(panel)
+            .child(panel.child(content))
     }
 }
 

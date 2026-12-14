@@ -175,7 +175,11 @@ historical behavior evidence, not a current Fedora workflow.
   [Power in One Dark](docs/assets/quick-power.webp)
 - Click the clock to open the calendar. Left and Right browse months.
   Choose Today or press Home to return to this month. Escape or a click
-  outside closes the calendar and returns focus.
+  outside closes the calendar and returns focus. On a narrow screen the
+  month has a short name beside the year. Scroll to see more weeks on a
+  short screen. Shift+Tab after opening goes straight to the timer. Tab
+  brings each focused control into view. Using the wheel to scroll clears
+  the focus so Enter cannot start a timer out of sight.
 - Quick Timer offers 1, 5, 10 and 25 minutes. Tab to the duration and use the
   arrow keys to choose one. Tab again to Start. Enter or Space activates the
   focused button. Pause holds the time, Resume continues and Reset returns to
@@ -185,7 +189,9 @@ historical behavior evidence, not a current Fedora workflow.
   On the narrowest busy desktops the countdown sits below the time.
   [Calendar in One Light](docs/assets/calendar.webp) ·
   [Quick Timer in One Dark](docs/assets/quick-timer.webp) ·
-  [Completion beside the clock](docs/assets/timer-complete.webp)
+  [Completion beside the clock](docs/assets/timer-complete.webp) ·
+  [Calendar at 300%](docs/assets/calendar-compact.webp) ·
+  [Paused timer at 300%](docs/assets/quick-timer-compact.webp)
 - A shield just left of the clock is YOLO mode's switch, described below.
 - In the launcher, type to search. Up and Down or Tab and Shift+Tab move
   through results. The wheel scrolls the list. Page Up and Page Down move
