@@ -127,9 +127,6 @@ pub(crate) fn render_harnesses(
                     .flex_1()
                     .min_w_0()
                     .h_full()
-                    .rounded(px(RADIUS_CARD))
-                    .bg(rgb(palette.surface))
-                    .overflow_hidden()
                     .when_some(state.selected_instance(), |d, inst| {
                         d.child(render_instance_detail(view, state, inst, palette, window, cx))
                     }),

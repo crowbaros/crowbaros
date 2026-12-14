@@ -938,6 +938,33 @@ fn a_wizard_variable_is_neither_dropped_nor_saved_until_added(cx: &mut TestAppCo
 }
 
 #[gpui::test]
+fn setup_actions_keep_their_position_when_typing_and_discarding(cx: &mut TestAppContext) {
+    for (width, height) in [(800., 640.), (980., 720.), (1320., 864.)] {
+        let (view, window) = open("harnesses", cx);
+        window.simulate_resize(size(px(width), px(height)));
+        window.run_until_parked();
+        let position = |w: &mut VisualTestContext| {
+            assert_window_tree(w)
+                .find(Role::Button, "Reset OpenCode to defaults")
+                .unwrap()
+                .bounds
+                .unwrap()
+        };
+        let reset = position(window);
+        window.update(|_, cx| {
+            view.update(cx, |v, cx| {
+                v.name_input.update(cx, |i, cx| i.set_text("Working", cx));
+            })
+        });
+        window.run_until_parked();
+        assert_eq!(position(window), reset, "{width} × {height}");
+        click(window, Role::Button, "Discard");
+        assert_eq!(position(window), reset);
+        window.update(|w, _| w.remove_window());
+    }
+}
+
+#[gpui::test]
 fn setup_keeps_the_last_field_and_its_actions_visible_as_edits_arrive(cx: &mut TestAppContext) {
     for scene in ["harnesses", "unsaved"] {
         let (_, window) = open(scene, cx);

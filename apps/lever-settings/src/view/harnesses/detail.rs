@@ -21,6 +21,7 @@ pub(super) fn render_instance_detail(
     cx: &mut Context<LeverSettingsView>,
 ) -> Div {
     let connected = state.connected;
+    let roomy = window.viewport_size().height >= px(700.);
     let id = inst.config.id.clone();
     let draft = state.draft.as_ref();
     let dirty = state.draft_is_dirty();
@@ -116,21 +117,24 @@ pub(super) fn render_instance_detail(
             let sign_id = format!("harness-sign-in-{id}");
             let sign_focus = view.focus_for(&sign_id, cx);
             let sign_focused = sign_focus.is_focused(window);
-            d.child(subtle_button(
-                sign_id,
-                match inst.state {
-                    InstanceState::SignedIn => "Sign in again",
-                    InstanceState::Locked => "Account sign-in",
-                    _ => "Sign in",
-                },
-                inst.state == crowbar_protocol::lever::InstanceState::NotSignedIn,
-                false,
-                can_sign_in,
-                WidgetCtx::new(&sign_focus, sign_focused, palette),
-                view.action_cb(cx, move |this, _, cx| {
-                    this.spawn_sign_in(id_sign_in.clone(), cx);
-                }),
-            ))
+            d.child(
+                subtle_button(
+                    sign_id,
+                    match inst.state {
+                        InstanceState::SignedIn => "Sign in again",
+                        InstanceState::Locked => "Account sign-in",
+                        _ => "Sign in",
+                    },
+                    inst.state == crowbar_protocol::lever::InstanceState::NotSignedIn,
+                    false,
+                    can_sign_in,
+                    WidgetCtx::new(&sign_focus, sign_focused, palette),
+                    view.action_cb(cx, move |this, _, cx| {
+                        this.spawn_sign_in(id_sign_in.clone(), cx);
+                    }),
+                )
+                .px(px(8.)),
+            )
         });
     let mut tabs = div()
         .flex_none()
@@ -199,8 +203,12 @@ pub(super) fn render_instance_detail(
         inst.state_detail.as_deref()
     };
     div()
-        .size_full()
-        .pt(px(16.))
+        .w_full()
+        .max_h(gpui::relative(1.))
+        .rounded(px(crowbar_ui::RADIUS_CARD))
+        .bg(rgb(palette.surface))
+        .overflow_hidden()
+        .pt(px(if roomy { 16. } else { 12. }))
         .pb(px(12.))
         .flex()
         .flex_col()
@@ -238,11 +246,11 @@ pub(super) fn render_instance_detail(
         .child(tabs)
         .child(
             crate::view::widgets::scrollable(palette, format!("instance-{}-{:?}", id, view.detail), window, cx)
-                .flex_1()
+                .flex_shrink(1.)
                 .min_h_0()
                 .child(body),
         )
-        .when(dirty && (view.detail == Detail::Setup || connected), |panel| {
+        .when(view.detail == Detail::Setup || (dirty && connected), |panel| {
             panel.child(
                 div()
                     .flex_none()
@@ -251,9 +259,19 @@ pub(super) fn render_instance_detail(
                     .items_center()
                     .gap(px(8.))
                     .px(px(16.))
-                    .pt(px(8.))
+                    .pt(px(if roomy { 20. } else { 8. }))
                     .when(view.detail == Detail::Setup, |footer| {
                         footer.child(setup_action(view, inst, palette, window, cx))
+                    })
+                    .when(!dirty && connected, |footer| {
+                        footer.child(
+                            div()
+                                .flex_1()
+                                .text_right()
+                                .text_size(px(TEXT_SUPPORTING))
+                                .text_color(rgb(palette.muted))
+                                .child("Switches save immediately."),
+                        )
                     })
                     .when(dirty && connected, |footer| {
                         let discard_focus = view.focus_for("detail-discard", cx);
@@ -347,6 +365,7 @@ fn render_setup(
         .as_ref()
         .map_or(inst.config.accent.as_str(), |d| d.accent.as_str());
     let accent_color = accent_u32(accent, inst.config.kind);
+    let roomy = window.viewport_size().height >= px(700.);
     let mut pane = div().w_full().flex().flex_col().line_height(px(18.));
     let accent_trig_focus = view.focus_for("detail-accent-trigger", cx);
     let accent_trig_focused = accent_trig_focus.is_focused(window);
@@ -396,11 +415,11 @@ fn render_setup(
             div()
                 .w_full()
                 .px(px(16.0))
-                .pt(px(4.))
-                .pb(px(2.))
+                .pt(px(if roomy { 10. } else { 4. }))
+                .pb(px(if roomy { 12. } else { 4. }))
                 .flex()
                 .flex_col()
-                .gap(px(2.))
+                .gap(px(if roomy { 6. } else { 2. }))
                 .child(
                     div()
                         .text_size(px(TEXT_BODY))
@@ -513,21 +532,21 @@ fn render_setup(
         );
     }
 
-    pane.child(runtime_fields(
-        inst.config.kind,
-        [&view.program_input, &view.config_dir_input, &view.args_input],
-        palette,
-    ))
-    .when(!state.draft_is_dirty(), |d| {
-        d.child(
-            div()
-                .px(px(16.))
-                .pt(px(16.))
-                .pb(px(4.))
-                .flex()
-                .child(setup_action(view, inst, palette, window, cx)),
+    pane.child(
+        div()
+            .mx(px(16.))
+            .my(px(if roomy { 12. } else { 2. }))
+            .h(px(1.))
+            .bg(gpui::rgba((palette.line << 8) | 0x50)),
+    )
+    .child(
+        runtime_fields(
+            inst.config.kind,
+            [&view.program_input, &view.config_dir_input, &view.args_input],
+            palette,
         )
-    })
+        .when(roomy, |d| d.gap(px(8.))),
+    )
 }
 
 pub(super) fn runtime_fields(
