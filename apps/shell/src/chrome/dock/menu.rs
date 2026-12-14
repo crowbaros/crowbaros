@@ -395,8 +395,14 @@ impl DockMenu {
             })
             .when(!active, |d| d.hover(move |s| s.bg(rgb(p.surface))));
         let view = cx.weak_entity();
+        let first = self.first;
+        let size = w.viewport_size();
         bind_activate(item, true, move |w, cx| {
-            let _ = view.update(cx, |this, cx| this.activate(&command, w, cx));
+            let _ = view.update(cx, |this, cx| {
+                if this.first == first && size == w.viewport_size() {
+                    this.activate(&command, w, cx);
+                }
+            });
         })
     }
 }

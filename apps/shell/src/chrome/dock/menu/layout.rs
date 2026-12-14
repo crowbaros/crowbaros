@@ -31,7 +31,7 @@ impl Layout {
         };
         let available = space - 12. - 14. - title - group;
         let visible = Self::rows(available, row, split);
-        if width >= 360. && visible > 0 {
+        if width >= 360. && visible >= split.min(2) {
             return Self {
                 split,
                 visible,
