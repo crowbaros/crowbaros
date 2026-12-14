@@ -1250,6 +1250,10 @@ pub(crate) mod tests {
         cx.run_until_parked();
         assert!(assert_window_tree(cx).find(Role::Status, "Theme wallpaper").is_some());
         click_control(cx, Role::Button, "Choose image…");
+        cx.run_until_parked();
+        let choosing = assert_window_tree(cx);
+        assert!(choosing.find(Role::Button, "Saving…").is_none());
+        assert!(choosing.find(Role::Button, "Undo").is_none());
         cx.simulate_path_prompt_response(|options| {
             assert!(options.files && !options.directories && !options.multiple);
             None

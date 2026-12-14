@@ -491,7 +491,7 @@ impl Render for Settings {
                 })
                 .when(
                     footer_mode == FooterMode::SaveUndo
-                        && (self.page != PageId::Appearance || active_dirty || save_busy || active.has_unsaved_edits()),
+                        && (self.page != PageId::Appearance || active_dirty || active.has_unsaved_edits()),
                     |d| {
                         d.child(
                             page_action_button(

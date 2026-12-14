@@ -926,7 +926,7 @@ impl AppearancePage {
         self.state.status = if follow {
             "Following theme wallpaper…"
         } else {
-            "Choose a picture to pin."
+            "Choose a picture to use across themes."
         }
         .into();
         self.wallpaper.focus(window, cx);
