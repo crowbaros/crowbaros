@@ -245,8 +245,8 @@ impl ThemeSwitcher {
                 }
                 return;
             }
-            "down" => index.map_or(0, |i| (i + 1) % items.len()),
-            "up" => index.and_then(|i| i.checked_sub(1)).unwrap_or(last),
+            "down" | "right" => index.map_or(0, |i| (i + 1) % items.len()),
+            "up" | "left" => index.and_then(|i| i.checked_sub(1)).unwrap_or(last),
             "home" => 0,
             "end" => last,
             _ => return,

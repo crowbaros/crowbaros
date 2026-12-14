@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MIT
 
 use super::{Filter, SwitcherControl as Control, ThemeSwitcher};
-use crowbar_ui::{UiPalette, bind_activate};
+use crowbar_ui::{UiPalette, bind_activate, compact::signal};
 use gpui::{prelude::*, *};
 
 pub(super) struct Item {
@@ -74,7 +74,8 @@ pub(super) fn render(
 ) -> (Div, bool) {
     let height = f32::from(w.viewport_size().height);
     let compact = super::compact(w);
-    let narrow = width < 260.;
+    let grouped = compact && height < 240.;
+    let short = height < 164.;
     let mut has_focus = view.menu_focus.is_focused(w);
     let menu = div()
         .id("theme-actions")
@@ -82,9 +83,9 @@ pub(super) fn render(
         .aria_label("Theme options")
         .occlude()
         .track_focus(&view.menu_focus)
-        .w(px(width.min(260.)))
+        .w(px(width.min(if grouped { 308. } else { 260. })))
         .max_h(px((height - 12.).max(36.)))
-        .p(px(if compact { 5. } else { 8. }))
+        .p(px(if short { 3. } else { 8. }))
         .border_1()
         .border_color(rgb(p.line))
         .rounded(px(12.))
@@ -105,48 +106,82 @@ pub(super) fn render(
             }
             cx.stop_propagation();
         }));
-    for (i, item) in items(view, w, cx).into_iter().enumerate() {
-        let control = item.control;
-        let handle = view.controls.handle(control.clone(), cx);
-        let focused = handle.is_focused(w);
-        if focused {
-            has_focus = true;
-            view.menu_scroll.scroll_to_item(i);
-        }
-        let selected = matches!(control, Control::Filter(filter) if view.browser.filter == filter);
-        let option = div()
-            .id(SharedString::from(format!("theme-option-{control:?}")))
-            .role(Role::Button)
-            .aria_label(item.title)
-            .track_focus(&handle)
-            .flex()
-            .items_center()
-            .flex_none()
-            .when(i == 3 && !compact, |el| el.mt(px(6.)))
-            .gap(px(if compact { 4. } else { 8. }))
-            .px(px(if compact { 4. } else { 8. }))
-            .rounded(px(7.))
-            .h(px(if compact { 27. } else { 36. }))
-            .text_size(px(if compact { 12. } else { 13. }))
-            .cursor_pointer()
-            .border_2()
-            .border_color(transparent_black())
-            .when(focused, |el| el.border_color(rgb(crowbar_ui::compact::signal(p))))
-            .hover(move |el| el.bg(rgb(p.surface_elevated)))
-            .child(
-                div()
-                    .w(px(14.))
-                    .text_color(rgb(crowbar_ui::compact::signal(p)))
-                    .child(if selected { "✓" } else { "" }),
+    let commands = items(view, w, cx);
+    let rows = commands.chunk_by(|a, b| {
+        grouped
+            && matches!(
+                (&a.control, &b.control),
+                (Control::Filter(_), Control::Filter(_)) | (Control::Customize, Control::CreateTheme)
             )
-            .child(div().flex_1().min_w_0().truncate().child(item.title))
-            .when(!narrow, |el| {
-                el.child(div().text_size(px(12.)).text_color(rgb(p.muted)).child(item.shortcut))
-            });
-        let weak = cx.weak_entity();
-        list = list.child(bind_activate(option, true, move |w, cx| {
-            let _ = weak.update(cx, |this, cx| this.activate(control.clone(), w, cx));
-        }));
+    });
+    for (i, items) in rows.enumerate() {
+        let mut row = div().flex().flex_none().when(i == 3 && !compact, |el| el.mt(px(6.)));
+        for item in items {
+            let control = item.control.clone();
+            let handle = view.controls.handle(control.clone(), cx);
+            let focused = handle.is_focused(w);
+            if focused {
+                has_focus = true;
+                view.menu_scroll.scroll_to_item(i);
+            }
+            let selected = matches!(control, Control::Filter(filter) if view.browser.filter == filter);
+            let option = div()
+                .id(SharedString::from(format!("theme-option-{control:?}")))
+                .role(Role::Button)
+                .aria_label(item.title)
+                .track_focus(&handle)
+                .flex()
+                .items_center()
+                .flex_1()
+                .min_w_0()
+                .rounded(px(7.))
+                .cursor_pointer()
+                .border_2()
+                .border_color(transparent_black())
+                .when(focused, |el| el.border_color(rgb(signal(p))))
+                .hover(move |el| el.bg(rgb(p.surface_elevated)));
+            let option = if grouped {
+                let title = if control == Control::Filter(Filter::All) {
+                    "All"
+                } else {
+                    item.title
+                };
+                option
+                    .h(px(if short { 23. } else { 28. }))
+                    .text_size(px(if short { 11.5 } else { 12.5 }))
+                    .justify_center()
+                    .when(matches!(control, Control::Filter(_)), |el| {
+                        el.aria_toggled(selected.into())
+                    })
+                    .when(selected, |el| {
+                        el.bg(rgba((signal(p) << 8) | 0x1c))
+                            .text_color(rgb(signal(p)))
+                            .font_weight(FontWeight::SEMIBOLD)
+                    })
+                    .child(div().min_w_0().truncate().child(title))
+            } else {
+                option
+                    .gap(px(8.))
+                    .px(px(8.))
+                    .h(px(if compact { 27. } else { 36. }))
+                    .text_size(px(13.))
+                    .child(
+                        div()
+                            .w(px(14.))
+                            .text_color(rgb(signal(p)))
+                            .child(if selected { "✓" } else { "" }),
+                    )
+                    .child(div().flex_1().min_w_0().truncate().child(item.title))
+                    .when(width >= 260., |el| {
+                        el.child(div().text_size(px(12.)).text_color(rgb(p.muted)).child(item.shortcut))
+                    })
+            };
+            let weak = cx.weak_entity();
+            row = row.child(bind_activate(option, true, move |w, cx| {
+                let _ = weak.update(cx, |this, cx| this.activate(control.clone(), w, cx));
+            }));
+        }
+        list = list.child(row);
     }
     let layer = div()
         .absolute()
@@ -168,6 +203,7 @@ pub(super) fn render(
                 .flex()
                 .justify_end()
                 .when(!compact, gpui::Styled::pr_4)
+                .when(compact, gpui::Styled::justify_center)
                 .w(px(width))
                 .child(menu.child(list)),
         );

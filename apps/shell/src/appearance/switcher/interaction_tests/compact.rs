@@ -301,7 +301,9 @@ fn all_theme_options_fit_at_three_times_scale(cx: &mut TestAppContext) {
     let mut ui = Switcher::open(false, cx);
     resize(&mut ui, 213., 133.);
     ui.click_button("Theme options");
-    let menu = visible(&mut ui, Role::Group, "Theme options", 180., 80.).bounds.unwrap();
+    let menu = visible(&mut ui, Role::Group, "Theme options", 180., 80.)
+        .bounds
+        .unwrap();
     let scale = f64::from(ui.window.update(|w, _| w.scale_factor()));
     assert!(menu.y0 / scale >= 27., "{menu:?}");
     for (name, width) in [
