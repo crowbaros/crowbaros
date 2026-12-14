@@ -11,7 +11,7 @@ use crate::{
 };
 use chrono::{DateTime, Local};
 use crowbar_actions::appearance::{ChangeSource, HistoryEntry, WallpaperOrigin};
-use crowbar_ui::compact::{SWATCHES, focus_ring, signal};
+use crowbar_ui::compact::{accent_caption, focus_ring, signal};
 use gpui::{Context, Div, FocusHandle, FontWeight, KeyDownEvent, Role, Stateful, Window, div, prelude::*, px, rgb};
 
 fn time(entry: &HistoryEntry) -> String {
@@ -79,15 +79,6 @@ fn card(card: &Card, current: bool, p: Palette, accent_index: usize, width: f32,
         .or_else(|| card.other_accents().last());
     let name = format!("{side} · Revision {} · {}", entry.revision, card.scene.name);
     let accent = entry.after.accent;
-    let color = SWATCHES
-        .iter()
-        .find(|(_, color)| *color == accent.choice)
-        .map_or_else(|| "Accent".to_owned(), |(name, _)| (*name).to_owned());
-    let mut accent_label = format!("{color} · {}", accent.choice_source.label());
-    if accent.source != accent.choice_source {
-        accent_label.push_str(" · ");
-        accent_label.push_str(accent.source.label());
-    }
     let desktop = Palette::from_colors(&card.scene.colors, card.scene.dark);
     let switches = format!(
         "Studio {} · Reduced motion {}",
@@ -174,7 +165,7 @@ fn card(card: &Card, current: bool, p: Palette, accent_index: usize, width: f32,
                 .child(
                     status(
                         if current { "current-accent" } else { "selected-accent" },
-                        accent_label,
+                        accent_caption(accent),
                         p.text,
                     )
                     .aria_label(format!("Accent: {}", accent.explanation()))

@@ -250,13 +250,13 @@ The 24px bar stays quiet and carries no window taskbar; the dock is the primary 
 
 ### Theme choices
 
-The Quick Theme Switcher sits at the bottom edge of the desktop. The **Themes** and **Wallpapers** tabs share a strip of up to five previews. Only show arrows when more choices are available. Keep search beside the options menu, which holds filters, favorites, defaults and Theme Studio. The footer names the saved design or the trial and its artwork. Offer **Keep** once the trial appears on the desktop, leaving **Cancel** in place. Show the theme name in place of search on the **Wallpapers** tab.
+The Quick Theme Switcher sits at the bottom edge of the desktop. The **Themes** and **Wallpapers** tabs share a strip of up to five previews. Only show arrows when more choices are available. Keep search beside the options menu, which holds filters, favorites, defaults and Theme Studio. The footer names the saved design or the trial and its artwork. Offer **Keep** once the trial appears on the desktop. **Close** reads **Cancel** during the trial and stays in place. Show the theme name in place of search on the **Wallpapers** tab.
 
-The switcher and Settings share a 16∶9 desktop with two sample windows, a bar and a dock. Settings scales it from 200 to 464px wide and places the design name, variant, status and wallpapers alongside. **Accent & details** reveals sources, locks, Reset theme and Theme Studio in place. Keep History close to the name. Place search beside the Themes heading. An empty result preserves the preview and keeps the tabs and search in place. Keep **Clear search** inside the field.
+The switcher and Settings share a 16∶9 desktop with two sample windows, a bar and a dock. Settings scales it from 160 to 464px wide. In a tall tile, put the wallpapers below the sample. Short windows fit the tools beneath the sample. Distinguish a live **Desktop preview** from a local **Settings preview** even when a trial ends. **Accent & details** reveals sources, locks, Reset theme and Theme Studio in place. Keep History close to the name. Place search beside the Themes heading. An empty result preserves the preview and keeps the tabs and search in place. Keep **Clear search** inside the field.
 
 The [accent inspector](apps/studio-settings/README.md#personal-accents) names each swatch and underlines the selected name. Keyboard focus has an outer ring. Show the displayed hex color and its source together. Keep the local choice visible under a lock. When a contrast adjustment changes the fill, show the requested color as well. Studio Mode hides the color dots and keeps their names.
 
-Show the artwork above the theme name and three palette dots. Label the wallpaper with its title or personal filename. When the artwork is unavailable, show a palette sample in the theme tile. Duplicate design names include the source and catalog ID in the accessible label and heading.
+Show artwork behind the sample windows and five palette dots. Keep the name and trailing check below the scene. Label the wallpaper with its title or personal filename. When the artwork is unavailable, show a palette sample in the theme tile. Duplicate design names include the source and catalog ID in the accessible label and heading.
 
 Tab moves focus without changing the draft. Keep the focused group in view above the footer. Choosing a tile previews the design in Settings. Paging, scrolling and filtering leave the selection alone. Studio Mode keeps the choice names visible against a neutral canvas.
 
@@ -264,9 +264,9 @@ Tab moves focus without changing the draft. Keep the focused group in view above
 
 ### Setting rows and switches
 
-A setting row pairs its semibold name and explanation with On/Off text and a switch. Give the Appearance rows 4px vertical and 8px horizontal padding. Off uses line/text for the track and thumb. On uses accent/on-accent and moves the thumb to the end. Studio Mode uses neutral grays immediately and leaves display calibration alone.
+A setting row pairs its semibold name and explanation with On/Off text and a switch. Group each Appearance switch with its label on a quiet surface with 8px vertical and 12px horizontal padding. Off uses line/text for the track and thumb. On uses accent/on-accent and moves the thumb to the end. Studio Mode uses neutral grays immediately and leaves display calibration alone.
 
-The **Reduced motion** row says “Skip the fade when switching wallpapers.” This switch is on by default. Saving it takes effect on the desktop. The preview status explains when apps may need reopening.
+The **Reduced motion** row says “Skip the fade between wallpapers.” This switch is on by default. Saving it takes effect on the desktop. The preview status explains when apps may need reopening.
 
 ### Status, errors and close protection
 

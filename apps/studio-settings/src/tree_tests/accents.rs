@@ -53,7 +53,7 @@ fn the_accent_inspector_follows_the_draft_and_returns_focus_on_escape(cx: &mut T
     keypress(cx, "right");
     focused(cx, Role::RadioButton, "Accent: Green");
     keypress(cx, "tab");
-    focused(cx, Role::Button, "Use theme default");
+    focused(cx, Role::Button, "Use default accent");
     keypress(cx, "shift-tab");
     focused(cx, Role::RadioButton, "Accent: Green");
     keypress(cx, "left");
@@ -178,8 +178,8 @@ fn an_inherited_accent_clears_one_design_and_preserves_the_other(cx: &mut TestAp
     click_control(cx, Role::RadioButton, "Accent: Blue");
     click_control(cx, Role::RadioButton, "Theme: Nullkeel Dark");
     source(cx, "#ff8c42 · This theme");
-    click_control(cx, Role::Button, "Use theme default");
-    focused(cx, Role::Button, "Use theme default");
+    click_control(cx, Role::Button, "Use default accent");
+    focused(cx, Role::Button, "Use default accent");
     source(cx, "#49d7e8 · Theme default");
     keypress(cx, "shift-tab");
     focused(cx, Role::RadioButton, "Accent: Blue");
@@ -225,7 +225,7 @@ fn competing_theme_accents_show_both_values_and_keep_the_draft_until_undo(cx: &m
     assert_eq!(appearance::get(&paths).unwrap(), other);
     assert!(assert_window_tree(cx).find(Role::Status, conflict).is_some());
     source(cx, "#ff8c42 · This theme");
-    click_control(cx, Role::Button, "Use theme default");
+    click_control(cx, Role::Button, "Use default accent");
     source(cx, "#49d7e8 · Theme default");
     let conflict = "Accent for nullkeel-dark · Saved #46c992 · Draft inherited";
     assert!(assert_window_tree(cx).find(Role::Status, conflict).is_some());
@@ -256,7 +256,7 @@ fn a_failed_save_shows_both_accents_before_the_watcher_and_preserves_inheritance
     keypress(cx, "ctrl-s");
     let conflict = "Accent for nullkeel-dark · Saved #46c992 · Draft #ff8c42";
     assert!(assert_window_tree(cx).find(Role::Status, conflict).is_some());
-    click_control(cx, Role::Button, "Use theme default");
+    click_control(cx, Role::Button, "Use default accent");
     let inherited = "Accent for nullkeel-dark · Saved #46c992 · Draft inherited";
     assert!(assert_window_tree(cx).find(Role::Status, inherited).is_some());
     super::tests::notify(cx, &settings, &paths);
@@ -289,7 +289,7 @@ fn a_delayed_empty_account_notice_keeps_the_first_accent_conflict_visible(cx: &m
     let green = publish_accent(&paths, "#46c992");
     assert_eq!(green.revision, 1);
     keypress(cx, "ctrl-s");
-    click_control(cx, Role::Button, "Use theme default");
+    click_control(cx, Role::Button, "Use default accent");
     let conflict = "Accent for nullkeel-dark · Saved #46c992 · Draft inherited";
     assert!(assert_window_tree(cx).find(Role::Status, conflict).is_some());
     deliver(cx, &settings, &paths, empty);
@@ -375,7 +375,7 @@ fn a_higher_accent_revision_from_the_old_store_cannot_clear_a_contested_draft(cx
     let green = publish_accent(&paths, "#46c992");
     assert_eq!(green.revision, 1);
     keypress(cx, "ctrl-s");
-    click_control(cx, Role::Button, "Use theme default");
+    click_control(cx, Role::Button, "Use default accent");
     let conflict = "Accent for nullkeel-dark · Saved #46c992 · Draft inherited";
     assert!(assert_window_tree(cx).find(Role::Status, conflict).is_some());
     deliver(cx, &settings, &paths, delayed.clone());

@@ -3,7 +3,7 @@
 use super::{Filter, SwitcherControl as Control, ThemeSwitcher, browse::visible};
 use crate::{model::Popover, ui::Close};
 use crowbar_theme::wallpaper::Status;
-use crowbar_ui::compact::{SWATCHES, choice_frame, focus_ring, quiet_action, search_field, shortcut, signal};
+use crowbar_ui::compact::{accent_caption, choice_frame, focus_ring, quiet_action, search_field, shortcut, signal};
 use crowbar_ui::{ButtonVariant, UiPalette, artwork_title, bind_activate, button, desktop_scene, wallpaper_label};
 use gpui::{prelude::*, *};
 use std::{ops::Range, sync::Arc};
@@ -590,15 +590,6 @@ impl ThemeSwitcher {
                 self.model.read(cx).preferences.studio,
             );
             let text = format!("Accent: {}", accent.explanation());
-            let name = SWATCHES
-                .iter()
-                .find(|(_, color)| *color == accent.choice)
-                .map_or("Accent", |(name, _)| *name);
-            let mut description = format!("{name} · {}", accent.choice_source.label());
-            if accent.source != accent.choice_source {
-                description.push_str(" · ");
-                description.push_str(accent.source.label());
-            }
             heading = heading.child(
                 row()
                     .id("accent-hint")
@@ -607,7 +598,7 @@ impl ThemeSwitcher {
                     .text_size(px(12.))
                     .text_color(rgb(p.muted))
                     .child(div().size(px(10.)).rounded_full().bg(rgb(accent.value.rgb())))
-                    .child(description),
+                    .child(accent_caption(accent)),
             );
         }
         let summary = div()

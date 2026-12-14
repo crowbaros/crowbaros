@@ -39,6 +39,14 @@ enum ReadState {
     ChangedDuringLoad,
 }
 
+pub(crate) fn short_window(window: &Window) -> bool {
+    window.viewport_size().height < px(704.)
+}
+
+fn narrow_window(window: &Window) -> bool {
+    content_width(window) < 712.
+}
+
 pub(crate) fn content_width(window: &Window) -> f32 {
     let viewport = window.viewport_size();
     let limit = (756. + (f32::from(viewport.height) - 720.) * 1.35).clamp(756., 1056.);
@@ -1013,6 +1021,16 @@ impl AppearancePage {
     ) -> Stateful<Div> {
         let focus_click = spec.handle.clone();
         let toggle = spec.toggle;
+        let (name, changed) = match toggle {
+            AppearanceToggle::Studio => ("Studio Mode", self.state.selection.studio),
+            AppearanceToggle::ReducedMotion => ("Reduced motion", self.state.selection.reduced_motion),
+        };
+        let value = if spec.value { "On" } else { "Off" };
+        let scope = if changed {
+            "Unsaved global setting"
+        } else {
+            "Global setting"
+        };
         div()
             .id(spec.id)
             .role(Role::Switch)
@@ -1026,8 +1044,9 @@ impl AppearancePage {
             .gap_2()
             .flex_1()
             .min_w_0()
-            .py_1()
-            .px_2()
+            .py_2()
+            .px_3()
+            .bg(rgb(p.surface))
             .rounded(px(8.))
             .border_2()
             .border_color(gpui::transparent_black())
@@ -1036,7 +1055,7 @@ impl AppearancePage {
                 |d| focus_ring(d, p),
             )
             .cursor_pointer()
-            .hover(|s| s.bg(rgb(p.surface)))
+            .hover(|s| s.bg(rgb(p.surface_elevated)))
             .child(
                 div()
                     .flex_1()
@@ -1044,15 +1063,7 @@ impl AppearancePage {
                     .flex()
                     .flex_col()
                     .gap_1()
-                    .child(
-                        div()
-                            .text_size(px(14.))
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .child(match spec.toggle {
-                                AppearanceToggle::Studio => "Studio Mode",
-                                AppearanceToggle::ReducedMotion => "Reduced motion",
-                            }),
-                    )
+                    .child(div().text_size(px(14.)).font_weight(FontWeight::SEMIBOLD).child(name))
                     .child(
                         div()
                             .text_size(px(12.))
@@ -1062,9 +1073,16 @@ impl AppearancePage {
             )
             .child(
                 div()
+                    .id((spec.id, 0_usize))
+                    .role(Role::Status)
+                    .aria_label(format!("{name}: {value} · {scope}"))
                     .text_size(px(12.))
-                    .text_color(rgb(p.muted))
-                    .child(if spec.value { "On" } else { "Off" }),
+                    .text_color(rgb(if changed {
+                        crowbar_ui::compact::signal(p)
+                    } else {
+                        p.muted
+                    }))
+                    .child(value),
             )
             .child(toggle_pill(spec.value, p))
             .on_click(cx.listener(move |this, _, window, cx| {
@@ -1251,15 +1269,15 @@ impl SettingsPage for AppearancePage {
                 div()
                     .flex()
                     .flex_shrink_0()
-                    .pt_1()
-                    .gap_2()
+                    .pt_2()
+                    .gap_4()
                     .child(self.toggle_row(
                         ToggleRowSpec {
                             id: "toggle-studio",
                             handle: &self.studio_handle,
                             toggle: AppearanceToggle::Studio,
                             title: "Studio Mode",
-                            description: "Neutral grays. No calibration.",
+                            description: "Use neutral grays across the desktop.",
                             value: displayed.studio,
                         },
                         p,
@@ -1272,7 +1290,7 @@ impl SettingsPage for AppearancePage {
                             handle: &self.reduced_motion_handle,
                             toggle: AppearanceToggle::ReducedMotion,
                             title: "Reduced motion preference",
-                            description: "Skip the fade when switching wallpapers.",
+                            description: "Skip the fade between wallpapers.",
                             value: displayed.reduced_motion,
                         },
                         p,

@@ -122,24 +122,26 @@ fn variant(state: &AppearanceState) -> String {
     )
 }
 
+fn disclosure(expanded: bool) -> impl IntoElement {
+    gpui::canvas(
+        |_, _, _| (),
+        move |bounds, (), window, _| {
+            let at = |x: f32, y: f32| bounds.origin + gpui::point(px(x), px(if expanded { 12. - y } else { y }));
+            let mut chevron = gpui::PathBuilder::stroke(px(1.5));
+            chevron.move_to(at(2., 4.));
+            chevron.line_to(at(6., 8.));
+            chevron.line_to(at(10., 4.));
+            if let Ok(path) = chevron.build() {
+                window.paint_path(path, window.text_style().color);
+            }
+        },
+    )
+    .size(px(12.))
+}
+
 fn details(state: &AppearanceState, accents: Div, tools: Div, p: Palette) -> Div {
     let (name, source) = picture_description(state);
     let wallpaper = format!("{name} · {source}");
-    let prefs = state.displayed();
-    let switch = |value, changed| {
-        let value = if value { "On" } else { "Off" };
-        let source = if changed {
-            "Unsaved global setting"
-        } else {
-            "Global setting"
-        };
-        let title = if changed {
-            format!("{value} · Unsaved")
-        } else {
-            format!("{value} · All themes")
-        };
-        (title, format!("{value} · {source}"))
-    };
     let item = |id, label: &'static str, (text, value): (String, String)| {
         div()
             .flex()
@@ -147,7 +149,7 @@ fn details(state: &AppearanceState, accents: Div, tools: Div, p: Palette) -> Div
             .items_center()
             .child(
                 div()
-                    .w(px(96.))
+                    .w(px(70.))
                     .flex_shrink_0()
                     .text_size(px(12.))
                     .text_color(rgb(p.muted))
@@ -178,30 +180,20 @@ fn details(state: &AppearanceState, accents: Div, tools: Div, p: Palette) -> Div
             ),
         ))
         .child(item("wallpaper-source", "Wallpaper", (wallpaper.clone(), wallpaper)))
-        .child(item(
-            "studio-source",
-            "Studio Mode",
-            switch(prefs.studio, state.selection.studio),
-        ))
-        .child(item(
-            "motion-source",
-            "Reduced motion",
-            switch(prefs.reduced_motion, state.selection.reduced_motion),
-        ))
         .child(tools)
         .child(
             div()
                 .text_size(px(12.))
                 .text_color(rgb(p.muted))
-                .child("Reset keeps locks and settings for all themes."),
+                .child("Reset restores the original accent and wallpaper. Locks stay on."),
         );
     div()
         .flex()
         .gap_4()
-        .p_4()
+        .p_3()
         .bg(rgb(p.surface))
         .rounded(px(10.))
-        .child(accents.min_w(px(272.)).flex_1())
+        .child(accents.min_w(px(278.)).flex_1())
         .child(sources)
 }
 
@@ -288,8 +280,8 @@ impl AppearancePage {
                         |this, window, cx| this.pages.appearance.inspect(window, cx),
                     )
                     .aria_expanded(inspector.expanded)
-                    .gap_1()
-                    .child(if inspector.expanded { "⌃" } else { "⌄" })
+                    .gap_2()
+                    .child(disclosure(inspector.expanded))
                     .on_key_down(cx.listener(|this, event: &gpui::KeyDownEvent, window, cx| {
                         if !event.keystroke.modifiers.modified() && event.keystroke.key == "down" {
                             cx.stop_propagation();
@@ -404,8 +396,14 @@ impl AppearancePage {
             format!("{context}  ·  Active")
         };
         let available = super::content_width(window);
-        let narrow = available < 712.;
-        let width = (available * 0.44).clamp(160., 464.);
+        let narrow = super::narrow_window(window);
+        let short = narrow && super::short_window(window);
+        let stack = narrow && !short;
+        let width = if short {
+            212.
+        } else {
+            (available * 0.44).clamp(160., 464.)
+        };
         let summary = div()
             .min_w_0()
             .flex_1()
@@ -433,7 +431,7 @@ impl AppearancePage {
                     .flex()
                     .items_center()
                     .gap_2()
-                    .when(narrow, |d| d.flex_col().items_start().gap_1())
+                    .when(stack, |d| d.flex_col().items_start().gap_1())
                     .when(changed, |d| {
                         let scope = if state.trial.is_some() {
                             "Desktop preview"
@@ -459,8 +457,8 @@ impl AppearancePage {
                             .aria_label(saved),
                     ),
             )
-            .when(narrow, |d| d.child(self.inspection_controls(p, window, cx).mt_1()))
-            .when(!narrow, |d| d.child(self.wallpapers(p, window, cx)));
+            .when(stack, |d| d.child(self.inspection_controls(p, window, cx).mt_1()))
+            .when(!stack, |d| d.child(self.wallpapers(p, window, cx)));
         div()
             .flex()
             .flex_col()
@@ -470,10 +468,18 @@ impl AppearancePage {
                     .flex()
                     .items_center()
                     .gap_4()
-                    .child(desktop::preview(&title, &label, image, p, width))
+                    .child(
+                        div()
+                            .flex()
+                            .flex_col()
+                            .items_center()
+                            .gap_2()
+                            .child(desktop::preview(&title, &label, image, p, width))
+                            .when(short, |d| d.child(self.inspection_controls(p, window, cx))),
+                    )
                     .child(summary),
             )
-            .when(narrow, |d| d.child(self.wallpapers(p, window, cx)))
+            .when(stack, |d| d.child(self.wallpapers(p, window, cx)))
             .when_some(self.inspector.notice, |d, message| {
                 d.child(status("studio-launch", message, p.text))
             })

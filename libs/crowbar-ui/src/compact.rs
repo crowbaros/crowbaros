@@ -1,7 +1,10 @@
 // SPDX-License-Identifier: MIT
 
 use crate::{TextInput, UiPalette};
-use crowbar_theme::{contrast_ratio, personalization::Accent};
+use crowbar_theme::{
+    contrast_ratio,
+    personalization::{Accent, Resolved},
+};
 use gpui::{
     App, BoxShadow, Div, Entity, Focusable, MouseButton, Stateful, Window, div, prelude::*, px, rgb, rgba,
     transparent_black,
@@ -15,6 +18,20 @@ pub const SWATCHES: [(&str, Accent); 5] = [
     ("Violet", Accent::from_rgb(0xae, 0x8a, 0xff)),
     ("Rose", Accent::from_rgb(0xf4, 0x73, 0x96)),
 ];
+
+/// The chosen swatch and its source, including any adjustment on this desktop.
+pub fn accent_caption(accent: Resolved<Accent>) -> String {
+    let name = SWATCHES
+        .iter()
+        .find(|(_, color)| *color == accent.choice)
+        .map_or("Accent", |(name, _)| *name);
+    let mut caption = format!("{name} · {}", accent.choice_source.label());
+    if accent.source != accent.choice_source {
+        caption.push_str(" · ");
+        caption.push_str(accent.source.label());
+    }
+    caption
+}
 
 /// An accent that remains legible against each desktop control surface.
 pub fn signal(p: UiPalette) -> u32 {

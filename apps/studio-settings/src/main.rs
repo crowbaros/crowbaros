@@ -320,6 +320,11 @@ impl Render for Settings {
         } else {
             24.
         };
+        let vertical_inset = if self.page == PageId::Appearance && pages::appearance::short_window(window) {
+            12.
+        } else {
+            24.
+        };
         let content = active.render(p, window, cx);
         let content = if self.page == PageId::Appearance {
             content
@@ -577,7 +582,14 @@ impl Render for Settings {
                         .min_w(px(0.))
                         .flex()
                         .flex_col()
-                        .child(content.flex_1().min_h(px(0.)).overflow_y_scroll().py_6().px(px(inset)))
+                        .child(
+                            content
+                                .flex_1()
+                                .min_h(px(0.))
+                                .overflow_y_scroll()
+                                .py(px(vertical_inset))
+                                .px(px(inset)),
+                        )
                         .when_some(active_error, |d, error_msg| {
                             d.child(
                                 div()

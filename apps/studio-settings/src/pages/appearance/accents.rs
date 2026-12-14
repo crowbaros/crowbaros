@@ -4,7 +4,7 @@ use super::Tools;
 use super::{AppearanceState, Palette, Settings, choice_hover, tab_focus, toggled};
 use crowbar_theme::personalization::Accent;
 use crowbar_ui::{
-    compact::{SWATCHES, focus_ring, signal},
+    compact::{SWATCHES, accent_caption, focus_ring, signal},
     toggle_pill,
 };
 use gpui::{Context, Div, FocusHandle, KeyDownEvent, Role, Window, div, prelude::*, px, rgb};
@@ -76,7 +76,11 @@ impl Controls {
         let accents = state.accents(state.chosen_design());
         let editable = !state.in_flight() && !state.load_error;
         let studio = state.displayed().studio;
-        let label = format!("Accent: {}", accent.explanation());
+        let codes = if accent.choice == accent.value {
+            accent.value.to_string()
+        } else {
+            format!("{} → {}", accent.choice, accent.value)
+        };
         let conflicts = state
             .external
             .as_ref()
@@ -161,6 +165,7 @@ impl Controls {
             })
         };
         let local = Accent::adjustment_label(accents.adjustment);
+        let narrow = super::narrow_window(window);
         div()
             .flex()
             .flex_col()
@@ -169,11 +174,16 @@ impl Controls {
                 div()
                     .id("accent-source")
                     .role(Role::Status)
-                    .aria_label(label.clone())
+                    .aria_label(format!("Accent: {}", accent.explanation()))
+                    .flex()
+                    .flex_wrap()
+                    .items_center()
+                    .gap_2()
                     .text_size(px(13.))
                     .font_weight(gpui::FontWeight::SEMIBOLD)
                     .text_color(rgb(p.text))
-                    .child(label),
+                    .child(accent_caption(accent))
+                    .child(div().text_size(px(12.)).text_color(rgb(p.muted)).child(codes)),
             )
             .children(conflicts.into_iter().enumerate().map(|(index, message)| {
                 div()
@@ -195,20 +205,28 @@ impl Controls {
                         button(
                             "inherit-accent",
                             &self.inherit,
-                            "Use theme default",
+                            if narrow { "Default accent" } else { "Use default accent" },
                             accents.adjustment.is_some(),
                             Edit::Inherit,
                         )
+                        .aria_label("Use default accent")
                         .aria_description("Remove this theme's accent adjustment. Keep the cross-theme lock."),
                     )
                     .child(
-                        button("lock-accent", &self.lock, "Lock across themes", true, Edit::ToggleLock)
-                            .role(Role::Switch)
-                            .aria_toggled(toggled(accents.locked.is_some()))
-                            .aria_description("Keep this accent when the theme changes.")
-                            .bg(gpui::transparent_black())
-                            .gap_2()
-                            .child(toggle_pill(accents.locked.is_some(), p)),
+                        button(
+                            "lock-accent",
+                            &self.lock,
+                            if narrow { "Across themes" } else { "Lock across themes" },
+                            true,
+                            Edit::ToggleLock,
+                        )
+                        .aria_label("Lock across themes")
+                        .role(Role::Switch)
+                        .aria_toggled(toggled(accents.locked.is_some()))
+                        .aria_description("Keep this accent when the theme changes.")
+                        .bg(gpui::transparent_black())
+                        .gap_2()
+                        .child(toggle_pill(accents.locked.is_some(), p)),
                     )
                     .when(accents.locked.is_some(), |d| {
                         d.child(

@@ -1061,6 +1061,12 @@ mod tests {
         assert_eq!(west.toggled, Some(Toggled::False));
         assert!(report.find(Role::Status, "Personal picture · Pinned").is_some());
         click_control(cx, Role::Switch, "Studio Mode");
+        let summary = assert_window_tree(cx);
+        assert!(
+            summary
+                .find(Role::Status, "Studio Mode: On · Unsaved global setting")
+                .is_some()
+        );
         cx.simulate_keystrokes("alt-r ctrl-i");
         let details = assert_window_tree(cx);
         assert!(
