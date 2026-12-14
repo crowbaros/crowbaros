@@ -387,3 +387,58 @@ fn down_on_an_untried_result_keeps_the_search_field_visible(cx: &mut TestAppCont
     ui.keys("escape");
     assert!(ui.trials().is_empty());
 }
+
+#[gpui::test]
+fn a_refused_wallpaper_stays_unconfirmed_when_returning_to_the_theme(cx: &mut TestAppContext) {
+    let mut ui = Switcher::fixture(false, super::Reply::RefuseSecond, cx);
+    resize(&mut ui, 213., 133.);
+    ui.keys("right");
+    ui.observe(1);
+    visible(&mut ui, Role::Button, "Keep", 44., 24.);
+    ui.keys("down right");
+    assert_eq!(ui.trials().len(), 2);
+    let refused = ui.trials()[1].clone();
+    assert!(refused["background"].is_string());
+    visible(&mut ui, Role::Status, "Could not preview", 92., 14.);
+    ui.keys("up");
+    focus(&mut ui, "Nullkeel Light");
+    assert!(assert_window_tree(&mut ui.window).find(Role::Button, "Keep").is_none());
+    ui.keys("enter");
+    assert_eq!(ui.trials()[2]["action"], "browse");
+    assert_eq!(ui.trials()[2]["background"], refused["background"]);
+    ui.keys("escape");
+}
+
+#[gpui::test]
+fn the_follow_action_never_stars_a_hidden_search_result(cx: &mut TestAppContext) {
+    let mut ui = Switcher::open(true, cx);
+    resize(&mut ui, 213., 133.);
+    ui.keys("ctrl-2 down");
+    visible(&mut ui, Role::Heading, "Wallpapers for Nullkeel Dark", 60., 14.);
+    ui.keys("ctrl-d");
+    assert!(ui.calls("favorite_theme").is_empty());
+    ui.keys("up ctrl-d");
+    let stars = ui.calls("favorite_theme");
+    assert_eq!(stars.len(), 1);
+    assert_eq!(stars[0]["id"], "nord");
+    assert_eq!(stars[0]["favorite"], false);
+    ui.keys("escape");
+}
+
+#[gpui::test]
+fn favorites_are_only_available_for_the_identified_theme(cx: &mut TestAppContext) {
+    let mut ui = Switcher::open(true, cx);
+    resize(&mut ui, 213., 133.);
+    ui.keys("ctrl-2 down");
+    ui.click_button("Theme options");
+    assert!(
+        assert_window_tree(&mut ui.window)
+            .find(Role::Button, "Remove from favorites")
+            .is_none()
+    );
+    ui.keys("escape up");
+    ui.click_button("Theme options");
+    visible(&mut ui, Role::Button, "Remove from favorites", 150., 23.);
+    ui.keys("escape escape");
+    assert!(ui.calls("favorite_theme").is_empty());
+}
