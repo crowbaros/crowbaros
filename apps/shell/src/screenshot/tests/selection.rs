@@ -313,3 +313,104 @@ fn edit_first_reports_its_state_separately_from_the_capture_action(cx: &mut Test
     }
     picking(&mut win, Mode::Display, false);
 }
+
+#[gpui::test]
+fn the_keyboard_cursor_and_active_capture_mode_are_separate(cx: &mut TestAppContext) {
+    use gpui::{Role, Toggled};
+    let model = test_model(LauncherClient::default(), cx);
+    let mut win = show(&model, cx);
+    resize(&mut win, 213., 133.);
+    for (keys, cursor) in [
+        ("m", "Smart"),
+        ("right", "Region"),
+        ("down", "Display"),
+        ("shift-tab", "Window"),
+    ] {
+        win.simulate_keystrokes(keys);
+        win.run_until_parked();
+        let tree = crowbar_ui::capture_window_tree(&mut win).unwrap();
+        let report = crowbar_ui::audit_tree(Some(&tree)).unwrap();
+        for name in ["Smart", "Region", "Window", "Display"] {
+            let choice = report
+                .find(Role::MenuItemRadio, name)
+                .unwrap_or_else(|| panic!("missing mode {name}"));
+            assert_eq!(
+                choice.toggled,
+                Some(if name == "Smart" { Toggled::True } else { Toggled::False })
+            );
+            assert_eq!(choice.id == tree.focus, name == cursor, "{name} during {keys}");
+        }
+    }
+    win.simulate_keystrokes("enter e");
+    picking(&mut win, Mode::Window, true);
+    win.simulate_keystrokes("m home escape d");
+    picking(&mut win, Mode::Display, true);
+}
+
+#[gpui::test]
+fn a_press_to_edit_cannot_save_the_original_if_edit_first_changes(cx: &mut TestAppContext) {
+    let model = test_model(LauncherClient::default(), cx);
+    let mut win = show(&model, cx);
+    win.simulate_keystrokes("e d");
+    win.run_until_parked();
+    let button = inside(&mut win, "Capture");
+    let at = point(button.right() - px(12.), button.center().y);
+    win.simulate_mouse_move(at, None, Default::default());
+    win.run_until_parked();
+    win.simulate_mouse_down(at, MouseButton::Left, Default::default());
+    win.run_until_parked();
+    win.simulate_keystrokes("e");
+    win.run_until_parked();
+    win.simulate_mouse_up(at, MouseButton::Left, Default::default());
+    win.run_until_parked();
+    picking(&mut win, Mode::Display, false);
+    win.update(|w, cx| {
+        let view = w.root::<Overlay>().unwrap().unwrap();
+        assert!(!view.read(cx).busy);
+    });
+    assert!(cx.read_from_clipboard().is_none());
+}
+
+#[gpui::test]
+fn an_edit_button_waiting_for_redraw_cannot_save_the_original(cx: &mut TestAppContext) {
+    use gpui::{MouseDownEvent, MouseUpEvent, PlatformInput};
+    let model = test_model(LauncherClient::default(), cx);
+    let mut win = show(&model, cx);
+    win.simulate_keystrokes("e d");
+    win.run_until_parked();
+    let position = inside(&mut win, "Capture").center();
+    win.simulate_mouse_move(position, None, Default::default());
+    win.update(|w, cx| {
+        let view = w.root::<Overlay>().unwrap().unwrap();
+        w.dispatch_event(
+            PlatformInput::KeyDown(gpui::KeyDownEvent {
+                keystroke: gpui::Keystroke::parse("e").unwrap(),
+                is_held: false,
+                prefer_character_input: false,
+            }),
+            cx,
+        );
+        w.dispatch_event(
+            PlatformInput::MouseDown(MouseDownEvent {
+                position,
+                button: MouseButton::Left,
+                modifiers: Default::default(),
+                click_count: 1,
+                first_mouse: false,
+            }),
+            cx,
+        );
+        w.dispatch_event(
+            PlatformInput::MouseUp(MouseUpEvent {
+                position,
+                button: MouseButton::Left,
+                modifiers: Default::default(),
+                click_count: 1,
+            }),
+            cx,
+        );
+        assert!(!view.read(cx).busy);
+    });
+    picking(&mut win, Mode::Display, false);
+    assert!(cx.read_from_clipboard().is_none());
+}
