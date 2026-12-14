@@ -16,16 +16,19 @@ fn menu(cx: &mut TestAppContext) -> (Entity<Model>, VisualTestContext, Pixels) {
     bar.run_until_parked();
     let scale = bar.update(|w, _| w.scale_factor());
     let tree = crowbar_ui::assert_window_tree(bar);
-    let clock = tree.find(Role::Button, "Calendar, Mon, Dec 14 · 16:40").unwrap();
-    let x = px(clock.bounds.unwrap().x0 as f32 / scale - 23.);
-    let at = point(x, px(12.));
+    let shield = tree.find(Role::Button, "YOLO mode").unwrap();
+    assert_eq!(shield.expanded, Some(false));
+    let at = shield.center_logical(scale).unwrap();
     bar.simulate_mouse_move(at, None, Default::default());
     bar.simulate_click(at, Default::default());
+    bar.run_until_parked();
+    let tree = crowbar_ui::assert_window_tree(bar);
+    assert_eq!(tree.find(Role::Button, "YOLO mode").unwrap().expanded, Some(true));
     let handle = model.read_with(cx, |m, _| m.popover::<YoloPopover>().unwrap());
     let win = VisualTestContext::from_window(*handle, cx);
     win.simulate_resize(size(px(1280.), px(800.)));
     win.run_until_parked();
-    (model, win, x)
+    (model, win, at.x)
 }
 
 fn focused(win: &mut VisualTestContext, expected: Option<YoloDuration>) {
@@ -184,7 +187,7 @@ fn a_cancelled_pointer_press_does_not_arm_a_different_duration(cx: &mut TestAppC
         },
     );
     focused(&mut win, Some(YoloDuration::FifteenMinutes));
-    win.simulate_click(outside, Default::default());
+    win.simulate_mouse_down(outside, MouseButton::Left, Default::default());
     assert!(model.read_with(cx, |m, _| m.active_popover.is_none()));
 }
 
@@ -210,4 +213,31 @@ fn a_very_short_menu_keeps_the_focused_choice_visible(cx: &mut TestAppContext) {
             "{item:?}"
         );
     }
+}
+
+#[gpui::test]
+fn scrolling_away_from_the_last_duration_drops_focus_before_enter(cx: &mut TestAppContext) {
+    use gpui::{ScrollDelta, ScrollEvent, ScrollSource, TouchPhase};
+    let (model, mut win, _) = menu(cx);
+    win.simulate_resize(size(px(320.), px(136.)));
+    win.run_until_parked();
+    win.simulate_keystrokes("end");
+    let position = point(px(80.), px(84.));
+    win.simulate_mouse_move(position, None, Default::default());
+    win.simulate_event(ScrollEvent {
+        position,
+        delta: ScrollDelta::Lines(point(0., 8.)),
+        modifiers: Modifiers::default(),
+        touch_phase: TouchPhase::Moved,
+        source: ScrollSource::Pointer,
+    });
+    win.run_until_parked();
+    win.simulate_keystrokes("enter");
+    assert!(model.read_with(cx, |m, _| m.popover::<YoloPopover>().is_some()));
+    let report = crowbar_ui::assert_window_tree(&mut win);
+    assert!(!report.find(Role::Heading, super::MENU_TITLE).unwrap().hidden);
+    win.simulate_keystrokes("tab");
+    let tree = crowbar_ui::capture_window_tree(&mut win).unwrap();
+    let report = crowbar_ui::audit_tree(Some(&tree)).unwrap();
+    assert_eq!(tree.focus, report.find(Role::MenuItem, "15 minutes").unwrap().id);
 }
