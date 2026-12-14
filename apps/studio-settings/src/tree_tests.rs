@@ -1022,7 +1022,6 @@ pub(crate) mod tests {
             let listener = UnixListener::bind(&path).unwrap();
             let paths = paths.with_launcher_socket(path);
             backends.trial_invitation = Some("a".repeat(32));
-            let (end, expire) = std::sync::mpsc::channel();
             let peer = std::thread::spawn(move || {
                 let (mut owner, _) = listener.accept().unwrap();
                 owner.set_read_timeout(Some(Duration::from_secs(20))).unwrap();
@@ -1042,11 +1041,7 @@ pub(crate) mod tests {
                     })
                 )
                 .unwrap();
-                if finish == "expire" {
-                    expire.recv_timeout(Duration::from_secs(5)).unwrap();
-                } else {
-                    assert_eq!(owner.read(&mut [0]).unwrap(), 0);
-                }
+                owner
             });
             let (view, cx) = cx.add_window_view(|window, cx| Settings::new(paths, backends, window, cx));
             cx.simulate_resize(size(px(800.), px(640.)));
@@ -1068,10 +1063,11 @@ pub(crate) mod tests {
             focused_radio(cx, "Theme: Harbor");
             assert!(assert_window_tree(cx).find(Role::Status, "Unsaved changes").is_some());
             assert_eq!(store.display_appearance().unwrap(), baseline);
-            assert!(!peer.is_finished());
+            let mut owner = peer.join().unwrap();
+            owner.set_nonblocking(true).unwrap();
+            assert_eq!(owner.read(&mut [0]).unwrap_err().kind(), std::io::ErrorKind::WouldBlock);
             if finish == "expire" {
-                end.send(()).unwrap();
-                peer.join().unwrap();
+                drop(owner);
                 cx.condition(&view, |settings, _| {
                     settings
                         .pages
@@ -1090,7 +1086,8 @@ pub(crate) mod tests {
             } else {
                 keypress(cx, finish);
                 cx.run_until_parked();
-                peer.join().unwrap();
+                owner.set_nonblocking(false).unwrap();
+                assert_eq!(owner.read(&mut [0]).unwrap(), 0);
             }
             let saved = store.display_appearance().unwrap();
             if matches!(finish, "ctrl-s" | "expire") {
