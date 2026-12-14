@@ -102,7 +102,7 @@ fn offline_settings_announce_unavailable_actions_and_keep_navigation(cx: &mut Te
         view.update(cx, |v, cx| {
             v.state.apply_disconnected("Could not start Lever watcher.".into());
             cx.notify();
-        })
+        });
     });
     window.run_until_parked();
     let tree = assert_window_tree(window);
