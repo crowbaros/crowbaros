@@ -122,7 +122,10 @@ impl QuickSettingsPopover {
                             this.change(next, cx);
                         }
                     }
-                    Err(error) => this.error = Some(error),
+                    Err(_) => {
+                        this.error = Some(request);
+                        this.reveal = Some(request.control());
+                    }
                 }
                 cx.notify();
             });
@@ -134,6 +137,7 @@ impl QuickSettingsPopover {
         self.drag = None;
         self.power = power;
         let first = if power { Control::Back } else { Control::Power };
+        self.reveal = Some(first);
         window.focus(&self.controls.handle(first, cx), cx);
         cx.notify();
     }
@@ -220,7 +224,16 @@ impl QuickSettingsPopover {
             ("end", _) => count - 1,
             _ => return,
         };
-        window.focus(&self.controls.handle(order[next], cx), cx);
+        let backwards = matches!((key.key.as_str(), mods.shift), ("tab", true) | ("up" | "end", _));
+        let step = if backwards { count - 1 } else { 1 };
+        let Some(target) = (0..count)
+            .map(|i| order[(next + i * step) % count])
+            .find(|item| !self.disabled(*item))
+        else {
+            return;
+        };
+        self.reveal = Some(target);
+        window.focus(&self.controls.handle(target, cx), cx);
         cx.stop_propagation();
         cx.notify();
     }

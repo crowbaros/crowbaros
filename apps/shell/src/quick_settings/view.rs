@@ -4,7 +4,7 @@ use crate::{
     model::Popover,
     quick_status::QuickStatus,
     theme::Palette,
-    ui::{BAR_HEIGHT, Close, icon},
+    ui::{BAR_HEIGHT, Close, hint, icon},
 };
 use crowbar_ui::{
     bind_activate,
@@ -15,6 +15,14 @@ use gpui::{prelude::*, *};
 use std::{cell::Cell, rc::Rc};
 
 impl Control {
+    fn row(self) -> Control {
+        match self {
+            Self::Mute => Self::Level(Level::Volume),
+            Self::Lock => Self::Power,
+            _ => self,
+        }
+    }
+
     fn name(self, status: &QuickStatus) -> &'static str {
         match self {
             Self::Level(level) => level.name(),
@@ -47,6 +55,32 @@ impl Control {
             Self::Back => "chevron-left",
             Self::Suspend => "suspend",
             Self::Reboot => "reboot",
+        }
+    }
+}
+
+impl Change {
+    fn progress(self) -> &'static str {
+        match self {
+            Self::Level(Level::Volume, _) => "Setting volume…",
+            Self::Level(Level::Brightness, _) => "Setting brightness…",
+            Self::Mute => "Updating output…",
+            Self::Microphone => "Updating microphone…",
+            Self::Wifi(true) | Self::Bluetooth(true) => "Turning on…",
+            Self::Wifi(false) | Self::Bluetooth(false) => "Turning off…",
+        }
+    }
+
+    fn failure(self) -> &'static str {
+        match self {
+            Self::Level(Level::Volume, _) => "Couldn’t set the volume. Try again.",
+            Self::Level(Level::Brightness, _) => "Couldn’t set the brightness. Try again.",
+            Self::Mute => "Couldn’t change output mute. Try again.",
+            Self::Microphone => "Couldn’t change the microphone. Try again.",
+            Self::Wifi(true) => "Couldn’t turn on Wi-Fi. Try again.",
+            Self::Wifi(false) => "Couldn’t turn off Wi-Fi. Try again.",
+            Self::Bluetooth(true) => "Couldn’t turn on Bluetooth. Try again.",
+            Self::Bluetooth(false) => "Couldn’t turn off Bluetooth. Try again.",
         }
     }
 }
@@ -104,7 +138,7 @@ impl QuickSettingsPopover {
         let model = self.model.read(cx);
         let p = model.palette();
         let status = &model.quick_status;
-        let disabled = self.busy.is_some_and(|request| request.control() != id);
+        let disabled = self.disabled(id);
         let percent = self.percent(level, status);
         let min = level.minimum();
         let value = (percent.saturating_sub(min) as f32 / (100 - min) as f32).clamp(0., 1.);
@@ -190,7 +224,7 @@ impl QuickSettingsPopover {
             Control::Bluetooth => Some(status.bluetooth.powered),
             _ => None,
         };
-        let disabled = self.busy.is_some() && (toggle.is_some() || id == Control::Mute);
+        let disabled = self.disabled(id);
         let name = id.name(status);
         let row = div()
             .id(SharedString::from(format!("quick-{id:?}")))
@@ -225,9 +259,13 @@ impl QuickSettingsPopover {
                 },
                 16.,
             ))
+            .when(id == Control::Mute, |d| hint(d, name.into(), p))
             .when(id != Control::Mute, |d| d.child(div().flex_none().child(name)))
             .when_some(toggle, |d, on| {
-                let state = if id == Control::Wifi && on {
+                let pending = self.busy.filter(|change| change.control() == id);
+                let state = if let Some(change) = pending {
+                    change.progress().into()
+                } else if id == Control::Wifi && on {
                     status
                         .wifi
                         .ssid
@@ -242,6 +280,8 @@ impl QuickSettingsPopover {
                 d.aria_description(state.clone())
                     .child(
                         div()
+                            .id("quick-device-state")
+                            .when(pending.is_some(), |d| d.role(Role::Status).aria_label(state.clone()))
                             .flex_1()
                             .min_w_0()
                             .truncate()
@@ -267,29 +307,38 @@ impl QuickSettingsPopover {
         let percent = self.percent(level, status);
         let volume = level == Level::Volume;
         let muted = volume && status.audio.muted;
+        let pending = self
+            .busy
+            .filter(|change| change.control().row() == Control::Level(level));
         div()
             .flex_none()
             .flex()
             .flex_col()
-            .gap(px(1.))
+            .gap(px(6.))
             .child(
                 div()
                     .flex()
                     .items_center()
                     .px(px(7.))
-                    .gap(px(6.))
-                    .child(div().font_weight(FontWeight::SEMIBOLD).child(level.name()))
-                    .when(volume, |d| {
-                        d.child(
-                            div()
-                                .min_w_0()
-                                .truncate()
-                                .text_size(px(12.))
-                                .text_color(rgb(p.muted))
-                                .child(status.audio.sink_name.replace(['\r', '\n'], " ")),
-                        )
-                    })
-                    .child(div().flex_1())
+                    .gap(px(10.))
+                    .child(div().flex_none().font_weight(FontWeight::SEMIBOLD).child(level.name()))
+                    .child(
+                        div()
+                            .id("quick-level-status")
+                            .flex_1()
+                            .min_w_0()
+                            .truncate()
+                            .text_size(px(12.))
+                            .text_color(rgb(p.muted))
+                            .map(|d| match pending {
+                                Some(request) => d
+                                    .role(Role::Status)
+                                    .aria_label(request.progress())
+                                    .child(request.progress()),
+                                None if volume => d.child(status.audio.sink_name.replace(['\r', '\n'], " ")),
+                                None => d,
+                            }),
+                    )
                     .child(
                         div()
                             .flex_none()
@@ -321,43 +370,96 @@ impl QuickSettingsPopover {
             )
     }
 
-    fn devices(&mut self, status: &QuickStatus, p: Palette, w: &Window, cx: &mut Context<Self>) -> Div {
-        let mut group = div().flex().flex_col().flex_none().gap(px(6.));
-        let mut unavailable = Vec::new();
-        if status.audio.available {
-            group = group.child(self.level_row(Level::Volume, w, cx));
+    fn unavailable(status: &QuickStatus, p: Palette) -> Option<Div> {
+        let mut missing = Vec::new();
+        if !status.audio.available {
+            missing.push("Audio output");
+        }
+        if !status.audio.mic_available {
+            missing.push("Microphone");
+        }
+        if !status.wifi.available {
+            missing.push("Wi-Fi");
+        }
+        if !status.bluetooth.available {
+            missing.push("Bluetooth");
+        }
+        let last = missing.pop()?;
+        let message = if missing.is_empty() {
+            format!("{last} unavailable")
         } else {
-            unavailable.push("Audio output");
-        }
-        if status.brightness.available {
-            group = group.child(self.level_row(Level::Brightness, w, cx));
-        }
-        for (id, available) in [
-            (Control::Microphone, status.audio.mic_available),
-            (Control::Wifi, status.wifi.available),
-            (Control::Bluetooth, status.bluetooth.available),
-        ] {
-            if available {
-                group = group.child(self.action(id, w, cx));
-            } else {
-                unavailable.push(id.name(status));
+            format!("{} and {last} unavailable", missing.join(", "))
+        };
+        Some(
+            div()
+                .px(px(7.))
+                .py(px(3.))
+                .text_size(px(12.))
+                .text_color(rgb(p.muted))
+                .child(
+                    div()
+                        .id("quick-unavailable")
+                        .role(Role::Status)
+                        .aria_label(message.clone())
+                        .child(message),
+                ),
+        )
+    }
+
+    fn rows(&mut self, status: &QuickStatus, header: Div, p: Palette, w: &Window, cx: &mut Context<Self>) -> Vec<Div> {
+        let mut rows = vec![header];
+        let target = self.reveal.take().map(Control::row);
+        for id in self.order(status) {
+            let row = match id {
+                Control::Lock | Control::Mute => continue,
+                Control::Power | Control::Back => {
+                    if target == Some(id) {
+                        self.scroll.scroll_to_item(0);
+                    }
+                    continue;
+                }
+                Control::Settings => {
+                    rows.extend(Self::unavailable(status, p));
+                    self.action(id, w, cx)
+                        .bg(rgb(p.surface))
+                        .child(div().flex_1())
+                        .child(icon("chevron-right", p.muted, 14.))
+                        .into_any_element()
+                }
+                Control::Level(level) => self.level_row(level, w, cx).into_any_element(),
+                Control::Suspend | Control::Reboot | Control::Off => self
+                    .action(id, w, cx)
+                    .child(div().flex_1())
+                    .child(icon("chevron-right", p.muted, 13.))
+                    .into_any_element(),
+                _ => self.action(id, w, cx).into_any_element(),
+            };
+            if target == Some(id) {
+                self.scroll.scroll_to_item(rows.len());
             }
-        }
-        if !unavailable.is_empty() {
-            group = group.child(
+            let error = self.error.filter(|request| request.control().row() == id);
+            rows.push(
                 div()
-                    .px(px(7.))
-                    .py(px(3.))
                     .flex()
-                    .flex_wrap()
-                    .gap(px(8.))
-                    .text_size(px(12.))
-                    .text_color(rgb(p.muted))
-                    .child("Unavailable")
-                    .child(unavailable.join(" · ")),
+                    .flex_col()
+                    .gap(px(6.))
+                    .child(row)
+                    .when_some(error, |d, request| {
+                        let message = request.failure();
+                        d.child(
+                            div()
+                                .id("quick-error")
+                                .role(Role::Alert)
+                                .aria_label(message)
+                                .px(px(7.))
+                                .text_size(px(12.))
+                                .text_color(rgb(p.danger()))
+                                .child(message),
+                        )
+                    }),
             );
         }
-        group
+        rows
     }
 }
 
@@ -399,14 +501,14 @@ impl Render for QuickSettingsPopover {
             );
         }
         let viewport = window.viewport_size();
-        let mut panel = div()
+        let rows = self.rows(&status, header, p, window, cx);
+        let panel = div()
             .id("quick-settings-panel")
             .w((viewport.width - px(24.)).clamp(px(1.), px(344.)))
             .max_h((viewport.height - px(BAR_HEIGHT + 16.)).max(px(40.)))
-            .p(px(11.))
+            .p(px(6.))
             .flex()
             .flex_col()
-            .gap(px(10.))
             .rounded(px(12.))
             .bg(rgb(p.canvas))
             .border_1()
@@ -415,42 +517,12 @@ impl Render for QuickSettingsPopover {
             .text_size(px(13.))
             .line_height(px(18.))
             .overflow_y_scroll()
+            .track_scroll(&self.scroll)
             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-            .child(header);
-        if self.power {
-            for id in [Control::Suspend, Control::Reboot, Control::Off] {
-                panel = panel.child(self.action(id, window, cx).child(div().flex_1()).child(icon(
-                    "chevron-right",
-                    p.muted,
-                    13.,
-                )));
-            }
-        } else {
-            panel = panel.child(self.devices(&status, p, window, cx));
-            if let Some(error) = self.error.clone() {
-                panel = panel.child(
-                    div()
-                        .px(px(7.))
-                        .text_size(px(12.))
-                        .text_color(rgb(p.danger()))
-                        .child(error),
-                );
-            } else if let Some(request) = self.busy {
-                panel = panel.child(
-                    div()
-                        .px(px(7.))
-                        .text_size(px(12.))
-                        .text_color(rgb(p.muted))
-                        .child(format!("Updating {}…", request.control().name(&status))),
-                );
-            }
-            panel = panel.child(
-                self.action(Control::Settings, window, cx)
-                    .bg(rgb(p.surface))
-                    .child(div().flex_1())
-                    .child(icon("chevron-right", p.muted, 14.)),
+            .children(
+                rows.into_iter()
+                    .map(|row| div().flex_none().flex().flex_col().p(px(5.)).child(row)),
             );
-        }
         div()
             .id("quick-settings-backdrop")
             .key_context("QuickSettings")

@@ -12,7 +12,7 @@ use super::{
 use crate::{
     capture::{FrozenOutput, Selection},
     theme::Palette,
-    ui::{Close, Open, icon, palette_keycap},
+    ui::{Close, Open, hint, icon, palette_keycap},
 };
 
 fn rect(x: f32, y: f32, width: f32, height: f32) -> Div {
@@ -72,28 +72,6 @@ fn button(id: impl Into<ElementId>, label: impl Into<SharedString>, p: Palette, 
         .cursor_pointer()
         .when(selected, |d| d.bg(rgb(p.accent)).text_color(rgb(p.on_accent)))
         .when(!selected, |d| d.hover(move |d| d.bg(rgb(p.surface_elevated))))
-}
-
-struct Tip(String, Palette);
-
-impl Render for Tip {
-    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
-        let p = self.1;
-        div()
-            .px(px(9.))
-            .py(px(5.))
-            .bg(rgb(p.canvas))
-            .border_1()
-            .border_color(rgb(p.line))
-            .rounded(px(6.))
-            .text_color(rgb(p.text))
-            .text_size(px(12.))
-            .child(self.0.clone())
-    }
-}
-
-fn hint(d: Stateful<Div>, label: String, p: Palette) -> Stateful<Div> {
-    d.tooltip(move |_, cx| cx.new(|_| Tip(label.clone(), p)).into())
 }
 
 impl Render for Overlay {

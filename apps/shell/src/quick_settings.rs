@@ -74,7 +74,9 @@ pub(crate) struct QuickSettingsPopover {
     drag: Option<Drag>,
     busy: Option<Change>,
     queued: Option<Change>,
-    error: Option<String>,
+    error: Option<Change>,
+    scroll: ScrollHandle,
+    reveal: Option<Control>,
 }
 
 impl Popover for QuickSettingsPopover {
@@ -111,6 +113,14 @@ impl QuickSettingsPopover {
         }
         order.extend([Control::Settings, Control::Lock, Control::Power]);
         order
+    }
+
+    fn disabled(&self, id: Control) -> bool {
+        match id {
+            Control::Level(_) => self.busy.is_some_and(|request| request.control() != id),
+            Control::Mute | Control::Microphone | Control::Wifi | Control::Bluetooth => self.busy.is_some(),
+            _ => false,
+        }
     }
 
     fn percent(&self, level: Level, status: &QuickStatus) -> u32 {
@@ -167,6 +177,8 @@ pub(crate) fn toggle(model: Entity<Model>, cx: &mut App) {
                 busy: None,
                 queued: None,
                 error: None,
+                scroll: ScrollHandle::new(),
+                reveal: None,
             })
         },
     );

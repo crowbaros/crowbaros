@@ -27,6 +27,28 @@ pub(crate) const CAPTURE_NOTICE_LAYER: &str = "capture-notice";
 pub(crate) const QUOTE_LAYER: &str = "global-quote";
 pub(crate) const QUOTE_LANDING_LAYER: &str = "quote-landing";
 
+struct Tip(String, theme::Palette);
+
+impl Render for Tip {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        let p = self.1;
+        div()
+            .px(px(9.))
+            .py(px(5.))
+            .bg(rgb(p.canvas))
+            .border_1()
+            .border_color(rgb(p.line))
+            .rounded(px(6.))
+            .text_color(rgb(p.text))
+            .text_size(px(12.))
+            .child(self.0.clone())
+    }
+}
+
+pub(crate) fn hint(d: Stateful<Div>, label: String, p: theme::Palette) -> Stateful<Div> {
+    d.tooltip(move |_, cx| cx.new(|_| Tip(label.clone(), p)).into())
+}
+
 pub(crate) struct Assets;
 
 impl AssetSource for Assets {
