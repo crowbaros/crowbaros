@@ -70,16 +70,16 @@ impl AgentSurface {
         }
         for turn in parent.turns() {
             let mut record = div().w_full().flex().flex_col().gap(px(12.));
-            let origin = if turn.from_task {
-                Some(crowbar_protocol::lever::task_result_heading(&turn.message).to_owned())
-            } else if turn.from_harness {
+            let origin = if turn.from_harness {
                 Some("The Agent went on after a subagent reported".into())
             } else if turn.from_wait {
                 Some(wait_came_line(&turn.message))
             } else {
                 None
             };
-            if let Some(origin) = origin {
+            if turn.from_task {
+                record = record.child(super::turn::result_heading(&turn.message, p));
+            } else if let Some(origin) = origin {
                 record = record.child(div().text_size(px(style::SMALL)).text_color(rgb(p.muted)).child(origin));
             } else if !turn.message.is_empty() {
                 record = record.child(message(turn.message.clone(), p));

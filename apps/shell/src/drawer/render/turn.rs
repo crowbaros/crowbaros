@@ -348,6 +348,33 @@ pub(super) struct TurnView<'a> {
     pub(super) sel: &'a SelectionRenderCtx<'a>,
 }
 
+pub(super) fn result_heading(message: &str, p: Palette) -> Div {
+    let label = crowbar_protocol::lever::task_result_heading(message);
+    let (title, turn) = label
+        .split_once(" for turn ")
+        .map_or((label, None), |(name, n)| (name, Some(n)));
+    div()
+        .w_full()
+        .flex()
+        .items_center()
+        .gap(px(8.))
+        .child(
+            div()
+                .text_size(px(style::BODY))
+                .font_weight(FontWeight::SEMIBOLD)
+                .text_color(rgb(p.text))
+                .child(title.to_owned()),
+        )
+        .when_some(turn, |row, n| {
+            row.child(
+                div()
+                    .text_size(px(style::SMALL))
+                    .text_color(rgb(p.muted))
+                    .child(format!("Turn {n}")),
+            )
+        })
+}
+
 impl AgentSurface {
     pub(super) fn act_row(
         &self,
@@ -858,24 +885,15 @@ impl AgentSurface {
         } = *view;
         let working = matches!(turn.state, agent::TurnState::Working);
         let mut turn_col = div().w_full().flex().flex_col().gap(px(12.));
-        if turn.from_harness || turn.from_task {
-            let label = if turn.from_task {
-                crowbar_protocol::lever::task_result_heading(&turn.message)
-            } else {
-                "The Agent went on after a subagent reported"
-            };
+        if turn.from_task {
+            turn_col = turn_col.child(result_heading(&turn.message, p));
+        } else if turn.from_harness {
             turn_col = turn_col.child(
                 div()
                     .w_full()
-                    .when(turn.from_task, |line| {
-                        line.text_size(px(style::BODY))
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .text_color(rgb(p.text))
-                    })
-                    .when(!turn.from_task, |line| {
-                        line.text_size(px(style::SMALL)).text_color(rgb(p.muted))
-                    })
-                    .child(label.to_owned()),
+                    .text_size(px(style::SMALL))
+                    .text_color(rgb(p.muted))
+                    .child("The Agent went on after a subagent reported"),
             );
         } else if turn.from_wait {
             // Wait-triggered turns are Lever system prompts, not user messages, so omit the user bubble.

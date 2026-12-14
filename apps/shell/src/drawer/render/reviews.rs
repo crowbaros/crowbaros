@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MIT
 use super::*;
 use crowbar_protocol::lever::{TaskKind, TaskState, TaskSummary, ThreadState, ThreadSummary};
+use std::fmt::Write as _;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Activity {
@@ -86,7 +87,7 @@ pub(super) struct ReviewGroup {
     pub(super) elapsed: String,
     pub(super) attention: bool,
     pub(super) open: bool,
-    tone: Activity,
+    accents: Vec<(std::ops::Range<usize>, Activity)>,
 }
 
 impl ReviewGroup {
@@ -120,8 +121,8 @@ impl ReviewGroup {
                 .iter()
                 .any(|t| !t.state.is_active() && !matches!(t.state, TaskState::Done | TaskState::Stopped));
         let open = attention || choice.unwrap_or_else(|| states.iter().any(|s| *s != Activity::Done));
-        let mut tone = Activity::Done;
-        let mut parts = Vec::new();
+        let mut accents = Vec::new();
+        let mut progress = String::new();
         for (state, word) in [
             (Activity::Waiting, "waiting for you"),
             (Activity::Working, "working"),
@@ -135,10 +136,14 @@ impl ReviewGroup {
         ] {
             let count = states.iter().filter(|s| **s == state).count();
             if count > 0 {
-                if parts.is_empty() {
-                    tone = state;
+                if !progress.is_empty() {
+                    progress.push_str(" · ");
                 }
-                parts.push(format!("{count} {word}"));
+                let start = progress.len();
+                let _ = write!(progress, "{count} {word}");
+                if state.attention() || !open || count == states.len() && state == Activity::Done {
+                    accents.push((start..progress.len(), state));
+                }
             }
         }
         if online
@@ -148,15 +153,16 @@ impl ReviewGroup {
             && parent.task == first.id
             && let Some(activity) = &parent.activity
         {
-            parts.push(activity.label().to_owned());
+            progress.push_str(" · ");
+            progress.push_str(activity.label());
         }
         Self {
             purpose,
-            progress: parts.join(" · "),
+            progress,
             elapsed,
             attention,
             open,
-            tone,
+            accents,
         }
     }
 }
@@ -439,10 +445,10 @@ impl AgentSurface {
             .then_some(true)
         });
         let summary = ReviewGroup::new(tasks, state.threads(), state.connected(), choice, now);
-        let tone = match summary.tone {
-            Activity::Waiting | Activity::Working if summary.open => p.muted,
-            _ => summary.tone.colour(p),
-        };
+        let accents = summary
+            .accents
+            .into_iter()
+            .map(|(range, state)| (range, HighlightStyle::color(rgb(state.colour(p)).into())));
         let mut group = div()
             .w_full()
             .min_w_0()
@@ -506,8 +512,8 @@ impl AgentSurface {
                             .text_size(px(style::SMALL))
                             .line_height(px(16.))
                             .font_weight(FontWeight::MEDIUM)
-                            .text_color(rgb(tone))
-                            .child(summary.progress),
+                            .text_color(rgb(p.muted))
+                            .child(StyledText::new(summary.progress).with_highlights(accents)),
                     ),
             )
             .child(duration(summary.elapsed, p))
@@ -604,12 +610,16 @@ impl AgentSurface {
             }
         });
         let info = info.join(" · ");
-        let turn = task.child.as_ref().map(|link| format!("Turn {}", link.turn));
+        let turn = task.child.as_ref().map(|link| format!("Assigned turn {}", link.turn));
         let mut label = format!("{title} · {info} · {elapsed} · {} · {identity}", mark.name);
         if let Some(turn) = &turn {
             label.push_str(" · ");
             label.push_str(turn);
         }
+        let details = turn.as_ref().map_or_else(
+            || format!("{} · {model}", mark.name),
+            |turn| format!("{} · {model} · {turn}", mark.name),
+        );
         let identity = picker::short_model_name(&identity).to_owned();
         let failed = matches!(activity, Activity::Failed | Activity::Interrupted) && task.child.is_some();
         let body = div()
@@ -626,10 +636,7 @@ impl AgentSurface {
                     .flex_none()
                     .pt(px(1.))
                     .child(thread_list::harness_icon(&mark, 16., p.canvas, p))
-                    .tooltip(move |_, cx| {
-                        cx.new(|_| style::Tip::new(format!("{} · {model}", mark.name), p))
-                            .into()
-                    }),
+                    .tooltip(move |_, cx| cx.new(|_| style::Tip::new(details.clone(), p)).into()),
             )
             .child(
                 div()
@@ -640,10 +647,20 @@ impl AgentSurface {
                     .gap(px(3.))
                     .child(
                         div()
-                            .text_size(px(style::UI))
-                            .line_height(px(18.))
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .child(title),
+                            .w_full()
+                            .flex()
+                            .items_start()
+                            .gap(px(12.))
+                            .child(
+                                div()
+                                    .flex_1()
+                                    .min_w_0()
+                                    .text_size(px(style::UI))
+                                    .line_height(px(18.))
+                                    .font_weight(FontWeight::SEMIBOLD)
+                                    .child(title),
+                            )
+                            .child(duration(elapsed, p)),
                     )
                     .child(
                         div()
@@ -658,7 +675,10 @@ impl AgentSurface {
                                     .text_color(rgb(activity.colour(p)))
                                     .child(info),
                             )
-                            .child(div().text_color(rgb(p.muted)).child(identity)),
+                            .child(div().text_color(rgb(p.muted)).child(identity))
+                            .when_some(turn.filter(|_| child.is_some_and(|t| t.turns > 1)), |row, turn| {
+                                row.child(div().text_color(rgb(p.muted)).child(turn))
+                            }),
                     )
                     .when_some(task.error.as_ref().filter(|s| !s.is_empty()), |row, error| {
                         row.child(div().pt(px(3.)).text_color(rgb(p.text)).child(error.clone()))
@@ -677,16 +697,6 @@ impl AgentSurface {
                             )
                         },
                     ),
-            )
-            .child(
-                div()
-                    .flex_none()
-                    .flex()
-                    .flex_col()
-                    .items_end()
-                    .gap(px(3.))
-                    .child(duration(elapsed, p))
-                    .when_some(turn, |col, text| col.child(div().text_color(rgb(p.muted)).child(text))),
             );
         if let Some(link) = &task.child {
             self.task_link(ReviewLink::Task(&task.id), &link.thread, state, body, p, cx)
