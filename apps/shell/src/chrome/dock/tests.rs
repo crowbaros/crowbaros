@@ -394,6 +394,15 @@ fn scrolling_moves_by_whole_windows_and_cannot_activate_a_hidden_choice(cx: &mut
     assert_focused(&mut win, "Document 7 · Workspace 1");
     win.simulate_keystrokes("home");
     assert_focused(&mut win, "Document 5 · Workspace 1");
+    scroll(&mut win, -1., false);
+    let last = crowbar_ui::assert_window_tree(&mut win)
+        .controls
+        .into_iter()
+        .rev()
+        .find(|item| !item.hidden && item.role == Role::Button && item.name.starts_with("Document "))
+        .unwrap();
+    win.simulate_keystrokes("up");
+    assert_focused(&mut win, &last.name);
 }
 
 #[gpui::test]

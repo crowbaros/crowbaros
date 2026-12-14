@@ -202,6 +202,14 @@ impl Menu {
         }
     }
 
+    fn visible_rows(&self, split: usize, height: Pixels) -> usize {
+        let stride = self.row_height(split) + GAP;
+        let actions = self.rows.len() - split;
+        let fixed = DOCK_HEIGHT + 68. + actions as f32 * (ROW_HEIGHT + GAP);
+        let room = (f32::from(height) - fixed).clamp(stride, 360.);
+        ((room / stride).floor() as usize).min(split)
+    }
+
     fn describe_range(&mut self, first: usize, visible: usize, total: usize) {
         let minimized = self.rows[..total]
             .iter()
@@ -313,10 +321,18 @@ impl DockMenu {
             return;
         };
         let current = self.focused(&menu, w);
-        let next = if current.is_none() && !mods.shift && matches!(key.key.as_str(), "down" | "tab") {
-            menu.rows.get(self.first).map(|row| &row.primary)
-        } else {
-            menu.step(current, &key.key, mods.shift)
+        let next = match (current, key.key.as_str(), mods.shift) {
+            (None, "down" | "tab", false) => menu.rows.get(self.first).map(|row| &row.primary),
+            (None, "up", false) | (None, "tab", true) => {
+                let rows = menu.visible_rows(menu.actions_start(), w.viewport_size().height);
+                menu.rows
+                    .iter()
+                    .skip(self.first)
+                    .take(rows)
+                    .next_back()
+                    .map(|row| &row.primary)
+            }
+            _ => menu.step(current, &key.key, mods.shift),
         };
         if let Some(command) = next {
             self.wheel_delta = 0.;
@@ -517,12 +533,9 @@ impl Render for DockMenu {
         let viewport = w.viewport_size();
         let width = menu.width.min((f32::from(viewport.width) - 16.).max(1.));
         let split = menu.actions_start();
-        let action_count = menu.rows.len() - split;
         let row_height = menu.row_height(split);
         let stride = row_height + GAP;
-        let fixed = DOCK_HEIGHT + 68. + action_count as f32 * (ROW_HEIGHT + GAP);
-        let room = (f32::from(viewport.height) - fixed).clamp(stride, 360.);
-        let visible = ((room / stride).floor() as usize).min(split);
+        let visible = menu.visible_rows(split, viewport.height);
         let left = (f32::from(viewport.width) / 2. + menu.offset - width / 2.)
             .clamp(8., (f32::from(viewport.width) - width - 8.).max(8.));
         let focused = self.focused(&menu, w).and_then(|command| menu.row_index(command));
@@ -535,7 +548,9 @@ impl Render for DockMenu {
         }
         self.first = self.first.min(split - visible);
         let limited = visible < split;
-        menu.describe_range(self.first, visible, split);
+        if !matches!(self.target, Target::Window(_)) {
+            menu.describe_range(self.first, visible, split);
+        }
         if limited && self.target == Target::Overflow {
             menu.title = Some("Minimized".into());
         }
