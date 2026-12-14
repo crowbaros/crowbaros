@@ -483,7 +483,7 @@ impl Render for Bar {
         let launcher = m.popover::<launcher::Launcher>().is_some();
         let yolo_open = m.popover::<yolo::YoloPopover>().is_some();
         let shield = yolo::switch(m.agent.state().yolo_mode(), yolo_open, p)
-            .on_click(cx.listener(|this, _, _, cx| yolo::press_switch(this.model.clone(), cx)));
+            .on_click(cx.listener(|this, _, _, cx| yolo::press_switch(this.model.clone(), Self::shield_center, cx)));
         let strip = if fit.group == Group::None {
             workspaces.inline(&self.model, p, fit.space, cx)
         } else {
