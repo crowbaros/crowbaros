@@ -1044,10 +1044,28 @@ fn compaction_and_usage_belong_to_the_live_main_session() {
         matches!(
             events.as_slice(),
             [HarnessEvent::ContextUsage { usage: Some(u), .. },
-             HarnessEvent::ContextCompacted { session_id, id: Some(id) }]
+             HarnessEvent::Compaction { session_id, id: Some(id), status:crate::harness::CompactionStatus::Completed }]
             if u.used == 850 && u.window == 1000 && u.near_limit() && session_id == "main" && id == "one"
         ),
         "{events:?}"
     );
+    use crate::harness::CompactionStatus;
+    for (name, expected) in [
+        ("in_progress", CompactionStatus::InProgress),
+        ("failed", CompactionStatus::Failed),
+        ("cancelled", CompactionStatus::Cancelled),
+    ] {
+        events.clear();
+        update(
+            &mut harness,
+            "main",
+            json!({"sessionUpdate":"compaction_update","compactionId":"next","status":name}),
+            &mut events,
+        );
+        assert!(
+            matches!(events.as_slice(),[HarnessEvent::Compaction{id:Some(id),status,..}] if id=="next" && *status==expected),
+            "{events:?}"
+        );
+    }
     Box::new(harness).kill_tree(&[]);
 }

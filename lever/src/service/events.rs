@@ -2,7 +2,7 @@
 //! updates, SQLite writes, and outbound [`Effects`], and sends a thread's
 //! harness what waited for it to start or for the one before it to end.
 
-use super::compaction::{LiveContext, shows_usage};
+use super::compaction::shows_usage;
 use super::slots::Held;
 use super::turns::TurnDispatch;
 use super::wire::{
@@ -12,7 +12,9 @@ use super::wire::{
 };
 use super::{HarnessKey, Service};
 use crate::handoff;
-use crate::harness::{ContextUsage, EffortOption, HarnessCommand, HarnessEvent, ModelCatalog, TurnOutcome};
+use crate::harness::{
+    CompactionStatus, ContextUsage, EffortOption, HarnessCommand, HarnessEvent, ModelCatalog, TurnOutcome,
+};
 use crate::log::{Event, Log};
 use crate::store::{ActPatch, CommitThreadMove, HandoffKind, NewThreadMove, RetiredSession, SubagentActPatch};
 use crowbar_protocol::lever::{
@@ -22,8 +24,22 @@ use crowbar_protocol::lever::{
 impl Service {
     pub(super) fn apply_harness_event(&mut self, key: &HarnessKey, event: HarnessEvent, log: &mut Log) -> Effects {
         match event {
-            HarnessEvent::ContextCompacted { session_id, id } => self.context_compacted(key, &session_id, id),
-            HarnessEvent::ContextUsage { session_id, usage } => self.on_context(key, &session_id, usage),
+            HarnessEvent::Compaction { session_id, id, status } => self.on_compaction(key, &session_id, id, status),
+            HarnessEvent::ContextUsage { session_id, usage } => {
+                if let Some(thread) = key.thread_id()
+                    && usage.is_some_and(ContextUsage::below_limit)
+                    && self.thread_harness(thread).and_then(|h| h.session_for_thread(thread)) == Some(&session_id)
+                    && self
+                        .harnesses
+                        .instance_of(key)
+                        .and_then(|id| self.instance_config(id))
+                        .is_some_and(|inst| inst.kind.idle_compaction())
+                    && self.review_slot(thread).is_none()
+                {
+                    self.record().rearm_idle_compaction(thread, &session_id, log);
+                }
+                self.on_context(key, &session_id, usage)
+            }
             HarnessEvent::TurnBound {
                 thread_id,
                 turn,
@@ -1225,12 +1241,18 @@ impl Service {
         self.on_context(&key, &session, None)
     }
 
-    fn context_compacted(&mut self, key: &HarnessKey, session: &str, id: Option<String>) -> Effects {
+    fn on_compaction(
+        &mut self,
+        key: &HarnessKey,
+        session: &str,
+        id: Option<String>,
+        status: CompactionStatus,
+    ) -> Effects {
         if let Some(thread) = key.thread_id()
             && self.thread_harness(thread).and_then(|h| h.session_for_thread(thread)) == Some(session)
         {
             if let Some(context) = self.harnesses.context_mut(key)
-                && !context.compacted(session, id)
+                && !context.compaction(session, id, status)
             {
                 return Effects::default();
             }
@@ -1534,21 +1556,27 @@ impl Service {
             self.request_kill_for_thread(thread_id, "after the review stopped");
         }
         let mut handoff_broadcasts = Vec::new();
+        let key = HarnessKey::Thread(thread_id.into());
+        let mut outcome = outcome;
+        let implicit_compaction = self
+            .harnesses
+            .context_mut(&key)
+            .is_some_and(|ctx| ctx.finish(turn, &mut outcome));
         if matches!(outcome, TurnOutcome::Done) {
             handoff_broadcasts = self.record().handoff_delivered(thread_id, log);
+            if implicit_compaction
+                && let Some(active) = self.turns.working_turn(thread_id)
+                && let TurnDispatch::PromptInFlight { session_id } = &active.dispatch
+            {
+                let session = session_id.clone();
+                handoff_broadcasts.extend(
+                    self.on_compaction(&key, &session, None, CompactionStatus::Completed)
+                        .broadcasts,
+                );
+            }
         }
-        let key = HarnessKey::Thread(thread_id.into());
         if !matches!(outcome, TurnOutcome::Done) || self.recorded().stop_stands(thread_id) {
             self.cancel_compaction(&key);
-        }
-        if matches!(outcome, TurnOutcome::Done)
-            && self.harnesses.context(&key).is_some_and(LiveContext::awaiting_boundary)
-            && let Some(active) = self.turns.working_turn(thread_id)
-            && super::compaction::is_compact(&active.message)
-            && let TurnDispatch::PromptInFlight { session_id } = &active.dispatch
-        {
-            let session = session_id.clone();
-            handoff_broadcasts.extend(self.context_compacted(&key, &session, None).broadcasts);
         }
         let taken = self.turns.take_working_turn(thread_id);
         let unsaved = taken.as_ref().is_some_and(|active| active.unsaved);

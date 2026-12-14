@@ -1,5 +1,5 @@
 use super::*;
-use crowbar_lever::harness::ContextUsage;
+use crowbar_lever::harness::{CompactionStatus, ContextUsage};
 
 fn set_compaction(svc: &mut Service, log: &mut Log, instance: &mut serde_json::Value, enabled: bool) {
     instance["background_compaction"] = json!(enabled);
@@ -67,7 +67,8 @@ fn turn(dir: &TempDir, kind: HarnessKind, case: &str) -> (Service, FakeHarnessHa
         "withdrawn" => handle.push_event(commands(false)),
         "lower" => handle.push_event(usage(799)),
         "boundary" => handle.push_events([
-            HarnessEvent::ContextCompacted {
+            HarnessEvent::Compaction {
+                status: CompactionStatus::Completed,
                 id: Some("compact-1".into()),
                 session_id: "main".into(),
             },
@@ -243,7 +244,8 @@ fn compaction_resets_the_desktop_baseline_only_on_the_matching_session() {
     handle.take_calls();
     finish_turn(&mut svc, &handle, &mut log, &thread, 1);
     for (session, turn) in [("other", 2), ("main", 3), ("main", 4)] {
-        handle.push_event(HarnessEvent::ContextCompacted {
+        handle.push_event(HarnessEvent::Compaction {
+            status: CompactionStatus::Completed,
             id: Some("compact-1".into()),
             session_id: session.into(),
         });
@@ -312,4 +314,144 @@ fn stop_interrupts_an_idle_compaction_and_prevents_a_retry() {
     svc.on_harness_readable(&mut log);
     svc.on_wake(&mut log);
     assert!(svc.compact_after_idle(Duration::from_secs(31), &mut log).is_empty());
+}
+
+fn lifecycle(status: CompactionStatus) -> HarnessEvent {
+    HarnessEvent::Compaction {
+        session_id: "main".into(),
+        id: Some("native".into()),
+        status,
+    }
+}
+
+#[test]
+fn native_compaction_preempts_an_idle_request() {
+    let dir = TempDir::new();
+    let (mut svc, handle, mut log, _) = turn(&dir, HarnessKind::Antigravity, "ready");
+    handle.push_event(lifecycle(CompactionStatus::InProgress));
+    svc.on_harness_readable(&mut log);
+    assert!(svc.compact_after_idle(Duration::from_secs(31), &mut log).is_empty());
+}
+
+#[test]
+fn failed_and_cancelled_compactions_override_end_turn_and_keep_usage() {
+    for (status, expected) in [
+        (CompactionStatus::Failed, "failed"),
+        (CompactionStatus::Cancelled, "stopped"),
+    ] {
+        let dir = TempDir::new();
+        let (mut svc, handle, mut log, thread) = turn(&dir, HarnessKind::Antigravity, "ready");
+        assert_eq!(svc.compact_after_idle(Duration::from_secs(31), &mut log).len(), 1);
+        handle.push_events([
+            lifecycle(CompactionStatus::InProgress),
+            lifecycle(status),
+            HarnessEvent::PromptFinished {
+                thread_id: thread.clone(),
+                turn: 2,
+                outcome: TurnOutcome::Done,
+            },
+        ]);
+        svc.on_harness_readable(&mut log);
+        let commands = svc
+            .handle_request(1, true, false, &json!({"op":"commands","thread":thread}), &mut log)
+            .reply
+            .unwrap();
+        assert!(commands.to_string().contains("800 of 1000"), "{commands}");
+        let history = svc
+            .handle_request(1, true, false, &json!({"op":"resume","thread":thread}), &mut log)
+            .reply
+            .unwrap();
+        assert_eq!(history["turns"][1]["state"], expected, "{history}");
+    }
+}
+
+#[test]
+fn restarting_lever_does_not_repeat_an_idle_attempt_until_usage_falls() {
+    let dir = TempDir::new();
+    let (mut svc, handle, mut log, thread) = turn(&dir, HarnessKind::ClaudeCode, "ready");
+    assert_eq!(svc.compact_after_idle(Duration::from_secs(31), &mut log).len(), 1);
+    handle.push_event(HarnessEvent::PromptFinished {
+        thread_id: thread.clone(),
+        turn: 2,
+        outcome: TurnOutcome::Failed("failed".into()),
+    });
+    svc.on_harness_readable(&mut log);
+    drop(svc);
+    let config = HarnessConfig {
+        kind: HarnessKind::ClaudeCode,
+        ..fake_config()
+    };
+    let (mut svc, handle, mut log, _) = build_with_config(&dir, full_capabilities(), None, config);
+    let mut instance = svc
+        .handle_request(1, true, false, &json!({"op":"instances"}), &mut log)
+        .reply
+        .unwrap()["instances"][0]
+        .clone();
+    set_compaction(&mut svc, &mut log, &mut instance, true);
+    for (turn, used, expected) in [(3, 950, 0), (4, 400, 0), (5, 820, 1)] {
+        let sent = svc
+            .handle_request(
+                1,
+                true,
+                false,
+                &json!({"op":"send","thread":thread,"text":"work"}),
+                &mut log,
+            )
+            .reply
+            .unwrap();
+        assert_eq!(sent["turn"], turn, "{sent}");
+        if turn == 3 {
+            drive_init_and_session(&mut svc, &handle, &mut log, &thread, "main", "ask-first");
+            handle.push_event(HarnessEvent::Commands {
+                thread_id: Some(thread.clone()),
+                commands: vec![HarnessCommand {
+                    name: "compact".into(),
+                    ..Default::default()
+                }],
+            });
+        }
+        handle.push_event(HarnessEvent::ContextUsage {
+            session_id: "main".into(),
+            usage: Some(ContextUsage {
+                used,
+                window: 1000,
+                compact_at: Some(1000),
+            }),
+        });
+        finish_turn(&mut svc, &handle, &mut log, &thread, turn);
+        svc.on_wake(&mut log);
+        assert_eq!(
+            svc.compact_after_idle(Duration::from_secs(31), &mut log).len(),
+            expected,
+            "turn {turn}"
+        );
+    }
+}
+
+#[test]
+fn a_claude_prompt_with_an_attachment_is_not_a_compaction_boundary() {
+    let dir = TempDir::new();
+    let (mut svc, handle, mut log, thread) = turn(&dir, HarnessKind::ClaudeCode, "ready");
+    let reply = svc
+        .handle_request(
+            1,
+            true,
+            false,
+            &json!({
+                "op": "send",
+                "thread": thread,
+                "text": "/compact",
+                "images": [{"mime_type": "image/png", "data_base64": diagram_png(), "label": "diagram.png"}],
+            }),
+            &mut log,
+        )
+        .reply
+        .unwrap();
+    assert_eq!(reply["reply"], "sent", "{reply}");
+    finish_turn(&mut svc, &handle, &mut log, &thread, 2);
+    let commands = svc
+        .handle_request(1, true, false, &json!({"op":"commands","thread":thread}), &mut log)
+        .reply
+        .unwrap();
+    assert!(commands.to_string().contains("800 of 1000"), "{commands}");
 }

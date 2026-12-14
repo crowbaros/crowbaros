@@ -162,7 +162,8 @@ Harness instances are never passed on Lever's command line.
     this. Stop cancels a pending request or stops one in progress. A new
     message during compaction waits for it to finish. Before scheduling
     another compaction on that session, Lever waits for a usage report
-    below the threshold.
+    below the threshold. Lever records the attempt with the session in
+    SQLite so this hold survives a restart.
 - **Antigravity.** Select Antigravity in Lever Settings. If you already have
   `agy`, set the program path if needed and switch the instance on. Otherwise
   choose **Install** and confirm the download. The

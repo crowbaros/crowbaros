@@ -1,6 +1,6 @@
 //! Harness slot management, spawn/fallback, idle timeout calculation, and exit cleanup.
 
-use super::compaction::{Candidate, LiveContext, is_compact, shows_usage};
+use super::compaction::{Candidate, LiveContext, shows_usage};
 use super::wire::PeerReply;
 use super::{HarnessKey, HarnessPollFd, Service};
 use crate::departing::Ending;
@@ -666,20 +666,35 @@ impl Service {
             .is_some_and(|inst| inst.enabled && inst.kind.idle_compaction() && inst.background_compaction == Some(true))
     }
 
-    pub(super) fn context_prompt(&mut self, thread: &str, session: &str, turn: u64, text: &str) {
+    pub(super) fn compacting(&self, thread: &str, turn: u64) -> bool {
+        self.harnesses
+            .context(&HarnessKey::Thread(thread.into()))
+            .is_some_and(|ctx| ctx.compacting(turn))
+    }
+
+    pub(super) fn context_prompt(
+        &mut self,
+        thread: &str,
+        session: &str,
+        turn: u64,
+        text: &str,
+        standalone: bool,
+    ) -> bool {
         let key = HarnessKey::Thread(thread.into());
-        let candidate = (self.idle_compaction_enabled(&key) && !is_compact(text) && self.review_slot(thread).is_none())
-            .then(|| Candidate {
-                session: session.to_owned(),
-                turn,
-                model: self
-                    .thread_harness(thread)
-                    .and_then(|h| h.session_current_model(session))
-                    .map(str::to_owned),
-            });
-        if let Some(context) = self.harnesses.context_mut(&key) {
-            context.prompt(session, text, candidate);
-        }
+        let candidate = (self.idle_compaction_enabled(&key)
+            && !text.trim_start().starts_with('/')
+            && self.review_slot(thread).is_none())
+        .then(|| Candidate {
+            session: session.to_owned(),
+            turn,
+            model: self
+                .thread_harness(thread)
+                .and_then(|h| h.session_current_model(session))
+                .map(str::to_owned),
+        });
+        self.harnesses
+            .context_mut(&key)
+            .is_some_and(|context| context.prompt(session, turn, text, standalone, candidate))
     }
 
     pub(super) fn cancel_idle_compactions(&mut self, instance: Option<&str>) {

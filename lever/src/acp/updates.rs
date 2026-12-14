@@ -1298,15 +1298,20 @@ impl AcpHarness {
                 });
             }
             Ok(SessionUpdate::CompactionUpdate(update)) => {
-                if matches!(
-                    update.status,
-                    agent_client_protocol_schema::v1::CompactionStatus::Completed
-                ) {
-                    events.push(HarnessEvent::ContextCompacted {
-                        id: Some(update.compaction_id.0.to_string()),
-                        session_id: session_id.into(),
-                    });
-                }
+                use crate::harness::CompactionStatus;
+                use agent_client_protocol_schema::v1::CompactionStatus as AcpStatus;
+                let status = match update.status {
+                    AcpStatus::InProgress => CompactionStatus::InProgress,
+                    AcpStatus::Completed => CompactionStatus::Completed,
+                    AcpStatus::Failed => CompactionStatus::Failed,
+                    AcpStatus::Cancelled => CompactionStatus::Cancelled,
+                    _ => return,
+                };
+                events.push(HarnessEvent::Compaction {
+                    id: Some(update.compaction_id.0.to_string()),
+                    session_id: session_id.into(),
+                    status,
+                });
             }
             // Intentionally omit streaming thoughts and updates handled elsewhere or ignored.
             Ok(

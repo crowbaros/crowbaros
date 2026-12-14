@@ -1,14 +1,17 @@
-use crate::harness::{ContextUsage, HarnessCommand};
+use crate::harness::{CompactionStatus, ContextUsage, HarnessCommand, TurnOutcome};
 use crowbar_protocol::lever::CommandKind;
+use std::collections::HashSet;
 use std::time::Duration;
 
 const IDLE: Duration = Duration::from_secs(30);
 pub(super) const COMPACT: &str = "/compact";
 
-pub(super) fn is_compact(text: &str) -> bool {
-    text.split_whitespace()
-        .next()
-        .is_some_and(|name| name.eq_ignore_ascii_case(COMPACT))
+pub(super) fn is_compact(kind: CommandKind, text: &str) -> bool {
+    match kind {
+        CommandKind::Compact => text.trim() == COMPACT,
+        CommandKind::Slash => !text.contains(['\n', '\r']) && text.split_whitespace().next() == Some(COMPACT),
+        _ => false,
+    }
 }
 
 pub(super) fn shows_usage(command: &HarnessCommand) -> bool {
@@ -29,9 +32,11 @@ pub(super) struct Candidate {
 #[derive(Default)]
 pub(super) struct LiveContext {
     session: Option<String>,
-    advertised: bool,
-    awaiting_boundary: bool,
-    last_compaction: Option<String>,
+    advertised: Option<CommandKind>,
+    command_turn: Option<u64>,
+    reported: Option<CompactionStatus>,
+    active: HashSet<String>,
+    finished: HashSet<String>,
     ready: bool,
     wait_for_lower_usage: bool,
     usage: Option<ContextUsage>,
@@ -48,8 +53,27 @@ impl LiveContext {
         }
     }
 
-    pub(super) fn awaiting_boundary(&self) -> bool {
-        self.awaiting_boundary
+    pub(super) fn compacting(&self, turn: u64) -> bool {
+        self.command_turn == Some(turn)
+    }
+
+    pub(super) fn finish(&mut self, turn: u64, outcome: &mut TurnOutcome) -> bool {
+        if !self.compacting(turn) {
+            return false;
+        }
+        self.command_turn = None;
+        if !matches!(outcome, TurnOutcome::Done) {
+            return false;
+        }
+        match self.reported.take() {
+            Some(CompactionStatus::Failed) => {
+                *outcome = TurnOutcome::Failed("The harness could not compact the context.".into());
+            }
+            Some(CompactionStatus::Cancelled) => *outcome = TurnOutcome::Stopped,
+            Some(CompactionStatus::InProgress | CompactionStatus::Completed) => {}
+            None => return true,
+        }
+        false
     }
 
     pub(super) fn advertised(&mut self, session: Option<&str>, commands: &[HarnessCommand]) {
@@ -58,29 +82,53 @@ impl LiveContext {
         } else {
             *self = Self::default();
         }
-        self.advertised = commands.iter().any(compact_command);
-        if !self.advertised {
+        self.advertised = commands.iter().find(|cmd| compact_command(cmd)).map(|cmd| cmd.kind);
+        if self.advertised.is_none() {
             self.candidate = None;
         }
     }
 
-    pub(super) fn prompt(&mut self, session: &str, text: &str, candidate: Option<Candidate>) {
+    pub(super) fn prompt(
+        &mut self,
+        session: &str,
+        turn: u64,
+        text: &str,
+        standalone: bool,
+        candidate: Option<Candidate>,
+    ) -> bool {
         self.bind(session);
+        let compact = self
+            .advertised
+            .is_some_and(|kind| (standalone || kind == CommandKind::Compact) && is_compact(kind, text));
         self.ready = false;
-        self.awaiting_boundary = self.advertised && is_compact(text);
-        self.wait_for_lower_usage |= self.awaiting_boundary;
+        self.command_turn = compact.then_some(turn);
+        self.reported = None;
+        self.wait_for_lower_usage |= compact;
         self.candidate = candidate;
+        compact
     }
 
-    pub(super) fn compacted(&mut self, session: &str, id: Option<String>) -> bool {
+    pub(super) fn compaction(&mut self, session: &str, id: Option<String>, status: CompactionStatus) -> bool {
         self.bind(session);
-        if id.is_some() && id == self.last_compaction {
+        if let Some(id) = id {
+            if self.finished.contains(&id) {
+                return false;
+            }
+            if status == CompactionStatus::InProgress {
+                self.active.insert(id);
+            } else {
+                self.active.remove(&id);
+                self.finished.insert(id);
+            }
+        }
+        self.candidate = None;
+        if self.command_turn.is_some() {
+            self.reported = Some(status);
+        }
+        if status != CompactionStatus::Completed {
             return false;
         }
-        self.last_compaction = id;
         self.wait_for_lower_usage = true;
-        self.candidate = None;
-        self.awaiting_boundary = false;
         true
     }
 
@@ -90,13 +138,13 @@ impl LiveContext {
 
     pub(super) fn update(&mut self, session: &str, usage: Option<ContextUsage>) -> bool {
         self.bind(session);
-        if let Some(sample) = usage
-            && sample.compact_at.is_some()
-            && !sample.near_limit()
-        {
+        if usage.is_some_and(ContextUsage::below_limit) {
             self.wait_for_lower_usage = false;
         }
-        self.ready = self.advertised && !self.wait_for_lower_usage && usage.is_some_and(ContextUsage::near_limit);
+        self.ready = self.active.is_empty()
+            && self.advertised.is_some()
+            && !self.wait_for_lower_usage
+            && usage.is_some_and(ContextUsage::near_limit);
         let changed = self.usage != usage;
         self.usage = usage;
         changed

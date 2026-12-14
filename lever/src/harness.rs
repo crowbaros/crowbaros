@@ -350,6 +350,10 @@ impl ContextUsage {
         }
     }
 
+    pub(crate) fn below_limit(self) -> bool {
+        self.compact_at.is_some_and(|limit| limit > 0 && limit <= self.window) && !self.near_limit()
+    }
+
     pub(crate) fn near_limit(self) -> bool {
         self.compact_at.is_some_and(|limit| {
             limit > 0 && limit <= self.window && u128::from(self.used) * 5 >= u128::from(limit) * 4
@@ -357,11 +361,20 @@ impl ContextUsage {
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CompactionStatus {
+    InProgress,
+    Completed,
+    Failed,
+    Cancelled,
+}
+
 /// Protocol-agnostic events produced by any [`Harness`] adapter for Lever's
 /// service layer.
 #[derive(Debug, Clone)]
 pub enum HarnessEvent {
-    ContextCompacted {
+    Compaction {
+        status: CompactionStatus,
         id: Option<String>,
         session_id: String,
     },

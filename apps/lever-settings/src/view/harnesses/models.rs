@@ -457,12 +457,12 @@ fn compaction_row(
             .px(px(8.)),
         );
     }
-    let hint = if idle {
-        "Run /compact after 30 seconds idle at 80% of the limit. Can use tokens and delay a reply."
-    } else {
-        "Prepare summaries while working. Default follows the harness. Can use extra tokens."
-    };
-    settings_row("Background compaction", Some(hint), choices, palette)
-        .pt(px(4.))
-        .pb(px(12.))
+    settings_row(
+        "Background compaction",
+        config.kind.background_compaction_hint(),
+        choices,
+        palette,
+    )
+    .pt(px(4.))
+    .pb(px(12.))
 }

@@ -544,7 +544,8 @@ impl Protocol {
         };
         if ty == "contextCompaction" && !child && state == "done" {
             self.extras.clear_context();
-            self.events.push(Event::ContextCompacted {
+            self.events.push(Event::Compaction {
+                status: crate::harness::CompactionStatus::Completed,
                 session_id: sid.into(),
                 id: Some(id.into()),
             });

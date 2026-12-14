@@ -138,13 +138,47 @@ impl Store {
     /// person: what it says after a turn of the thread ended is kept apart
     /// from that turn.
     pub fn begin_harness_turn(&self, thread_id: &str, now: i64) -> Result<u64, String> {
-        self.begin_harness_command(thread_id, "", now)
+        self.all_or_none("begin a turn", || {
+            self.create_turn(thread_id, "", None, Some(TurnOrigin::Harness), now)
+        })
     }
 
-    pub(crate) fn begin_harness_command(&self, thread_id: &str, message: &str, now: i64) -> Result<u64, String> {
-        self.all_or_none("begin a turn", || {
+    pub(crate) fn begin_idle_compaction(
+        &self,
+        thread_id: &str,
+        session: &str,
+        message: &str,
+        now: i64,
+    ) -> Result<Option<u64>, String> {
+        self.all_or_none("begin idle compaction", || {
+            let inserted = self
+                .conn
+                .execute(
+                    "INSERT INTO idle_compactions (thread_id, session_store, session_id)
+                 SELECT id, COALESCE(session_continuation_key, session_instance), harness_session_id
+                 FROM threads WHERE id = ?1 AND harness_session_id = ?2
+                 ON CONFLICT DO NOTHING",
+                    params![thread_id, session],
+                )
+                .map_err(|e| format!("could not record idle compaction: {e}"))?;
+            if inserted == 0 {
+                return Ok(None);
+            }
             self.create_turn(thread_id, message, None, Some(TurnOrigin::Harness), now)
+                .map(Some)
         })
+    }
+
+    pub(crate) fn rearm_idle_compaction(&self, thread_id: &str, session: &str) -> Result<(), String> {
+        self.conn
+            .execute(
+                "DELETE FROM idle_compactions WHERE thread_id = ?1 AND session_id = ?2
+             AND session_store = (SELECT COALESCE(session_continuation_key, session_instance)
+             FROM threads WHERE id = ?1 AND harness_session_id = ?2)",
+                params![thread_id, session],
+            )
+            .map(|_| ())
+            .map_err(|e| format!("could not rearm idle compaction: {e}"))
     }
 
     /// Makes a turn the harness began, and Lever ended as done when the

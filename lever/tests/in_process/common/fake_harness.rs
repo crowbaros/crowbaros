@@ -426,7 +426,7 @@ impl FakeHarness {
     fn event_belongs_to_self(&self, ev: &HarnessEvent) -> bool {
         match ev {
             HarnessEvent::Initialized | HarnessEvent::InitializeFailed { .. } => !self.initialized,
-            HarnessEvent::ContextCompacted { session_id, .. } | HarnessEvent::ContextUsage { session_id, .. } => {
+            HarnessEvent::Compaction { session_id, .. } | HarnessEvent::ContextUsage { session_id, .. } => {
                 self.session_to_thread.contains_key(session_id)
             }
             HarnessEvent::ModelsProbed { .. } | HarnessEvent::EffortsProbed { .. } => self.owner.is_none(),

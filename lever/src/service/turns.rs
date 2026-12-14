@@ -1081,10 +1081,10 @@ impl Service {
         }
         let turn = self
             .record()
-            .harness_command(thread, COMPACT, unix_now())
+            .idle_compaction(thread, &session, unix_now())
             .map_err(|err| store_failed(log, &err))
-            .ok()?;
-        self.context_prompt(thread, &session, turn, COMPACT);
+            .ok()??;
+        self.context_prompt(thread, &session, turn, COMPACT, true);
         self.clear_idle_since(key);
         let dispatch = TurnDispatch::PromptInFlight {
             session_id: session.clone(),
@@ -1727,8 +1727,6 @@ impl Service {
         }
 
         self.catalog.forget_pending_effort(thread_id);
-        let compact = super::compaction::is_compact(&message) && self.catalog.is_thread_control(thread_id, &message);
-        let ambient = self.ambient_desktop_context(from_surface && !compact, thread_id, Some(&session_id));
         let mut share_audits = share_audits;
         let (mut resolved_images, mut image_fallback_blocks) =
             self.resolve_share_images(thread_id, share_images, &mut share_audits);
@@ -1775,6 +1773,13 @@ impl Service {
                 }
             }
         }
+        let standalone = handoff_prompt.is_none()
+            && share_prompt.is_none()
+            && image_fallback_blocks.is_empty()
+            && resolved_images.is_empty()
+            && resolved_documents.is_empty();
+        let compact = self.context_prompt(thread_id, &session_id, turn, &message, standalone);
+        let ambient = self.ambient_desktop_context(from_surface && !compact, thread_id, Some(&session_id));
         let mut context_parts = Vec::new();
         if let Some(handoff) = &handoff_prompt {
             context_parts.push(handoff.as_str());
@@ -1789,7 +1794,6 @@ impl Service {
             context_parts.push(block.as_str());
         }
         let combined_context = (!context_parts.is_empty()).then(|| context_parts.join("\n\n"));
-        self.context_prompt(thread_id, &session_id, turn, &message);
         // Prime window-event baseline before send_prompt so early turn windows are not absorbed into a late snapshot.
         self.prime_turn_waits(thread_id);
         if let Some(harness) = self.thread_harness_mut(thread_id) {

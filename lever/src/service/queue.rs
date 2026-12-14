@@ -42,7 +42,7 @@ impl Service {
         let active = self.turns.working_turn(thread_id)?;
         if active.stop_asked.is_some()
             || self.session_change_pending(thread_id)
-            || super::compaction::is_compact(&active.message)
+            || self.compacting(thread_id, active.turn)
         {
             return None;
         }
@@ -817,6 +817,10 @@ mod tests {
         catalog.note_thread_commands("first", commands.to_vec());
         assert!(catalog.is_thread_control("first", "/plan on"));
         assert!(catalog.is_thread_control("first", "/compact"));
+        for input in ["/COMPACT", "/compact focus", "/compact\nmore"] {
+            assert!(!catalog.is_thread_control("first", input));
+        }
+        assert!(!catalog.is_thread_control("second", "/compact"));
         assert!(!catalog.is_thread_control("first", "/explain"));
         assert!(!catalog.is_thread_control("first", "$check"));
         assert!(!catalog.is_thread_control("second", "/plan on"));
@@ -828,6 +832,8 @@ mod tests {
             }],
         );
         assert!(catalog.is_thread_control("second", "/compact keep decisions"));
-        assert!(!catalog.is_thread_control("second", "/compactly"));
+        for input in ["/compactly", "/COMPACT", "/compact\nmore"] {
+            assert!(!catalog.is_thread_control("second", input));
+        }
     }
 }

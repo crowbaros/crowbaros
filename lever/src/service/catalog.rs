@@ -530,8 +530,11 @@ impl CatalogState {
         };
         self.thread_commands.get(thread).is_some_and(|commands| {
             commands.iter().any(|cmd| {
-                (super::compaction::is_compact(text) && super::compaction::compact_command(cmd))
-                    || (!matches!(cmd.kind, CommandKind::Slash | CommandKind::Skill) && cmd.name == name)
+                if super::compaction::compact_command(cmd) {
+                    super::compaction::is_compact(cmd.kind, text)
+                } else {
+                    !matches!(cmd.kind, CommandKind::Slash | CommandKind::Skill) && cmd.name == name
+                }
             })
         })
     }

@@ -155,8 +155,8 @@ crowbar-agent status                   # Lever's status, what works, and what wa
   from its next turn. A new thread starts at its Model's own effort: the
   client sets one only on a thread that exists.
 - **Commands and skills.** `crowbar-agent commands --resume ID` lists the
-  commands a thread offers. When available, `/context` or `/compact`
-  shows how many tokens the current context uses and how many remain.
+  commands a thread offers. The list shows tokens used and remaining
+  beside `/context` or `/compact` when the harness reports them.
   Read the list without sending a message. To
   pick a skill, include its `$name` in the message. At a shell prompt,
   single-quote the message so the shell leaves the name intact, as in

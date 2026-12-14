@@ -207,6 +207,17 @@ impl HarnessKind {
         matches!(self, Self::OpenCode | Self::Codex)
     }
 
+    pub const fn background_compaction_hint(self) -> Option<&'static str> {
+        match self {
+            Self::ClaudeCode | Self::Antigravity => {
+                Some("Run /compact after 30 seconds idle at 80% of the limit. Can use tokens and delay a reply.")
+            }
+            Self::OpenCode => Some("Requires OpenCode 2.3.1 or later. Default follows OpenCode. Can use extra tokens."),
+            Self::Codex => Some("Experimental. Default follows Codex. Preparing summaries can use extra tokens."),
+            Self::Acp => None,
+        }
+    }
+
     pub const fn idle_compaction(self) -> bool {
         matches!(self, Self::ClaudeCode | Self::Antigravity)
     }

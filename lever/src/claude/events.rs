@@ -951,7 +951,11 @@ impl ClaudeHarness {
         match subtype {
             "compact_boundary" if value["parent_tool_use_id"].is_null() => {
                 self.forget_context_request();
-                events.push(HarnessEvent::ContextCompacted { session_id, id: None });
+                events.push(HarnessEvent::Compaction {
+                    status: crate::harness::CompactionStatus::Completed,
+                    session_id,
+                    id: None,
+                });
             }
             "status" => {
                 if let Some(raw_mode) = value.get("permissionMode").and_then(Value::as_str)
