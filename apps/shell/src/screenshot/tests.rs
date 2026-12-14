@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MIT
 mod cards;
 mod editing;
+mod preview;
 mod selection;
 
 use std::{
