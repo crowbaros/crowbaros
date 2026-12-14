@@ -1,0 +1,138 @@
+// SPDX-License-Identifier: MIT
+
+use super::{YoloDuration, YoloPopover, duration_label};
+use crate::{chrome::Bar, launcher_client::LauncherClient, model::Model, tests::test_model};
+use gpui::{
+    Entity, KeyDownEvent, Keystroke, Modifiers, MouseButton, MouseDownEvent, MouseUpEvent, Pixels, Role,
+    TestAppContext, VisualTestContext, point, px, size,
+};
+
+fn menu(cx: &mut TestAppContext) -> (Entity<Model>, VisualTestContext, Pixels) {
+    cx.update(crate::ui::bind_keys);
+    let model = test_model(LauncherClient::default(), cx);
+    model.update(cx, |m, _| m.clock = "Mon, Dec 14 · 16:40".into());
+    let (_, bar) = cx.add_window_view(|_, _| Bar { model: model.clone() });
+    bar.simulate_resize(size(px(1280.), px(24.)));
+    bar.run_until_parked();
+    let scale = bar.update(|w, _| w.scale_factor());
+    let tree = crowbar_ui::assert_window_tree(bar);
+    let clock = tree.find(Role::Button, "Calendar, Mon, Dec 14 · 16:40").unwrap();
+    let x = px(clock.bounds.unwrap().x0 as f32 / scale - 23.);
+    let at = point(x, px(12.));
+    bar.simulate_mouse_move(at, None, Default::default());
+    bar.simulate_click(at, Default::default());
+    let handle = model.read_with(cx, |m, _| m.popover::<YoloPopover>().unwrap());
+    let win = VisualTestContext::from_window(*handle, cx);
+    win.simulate_resize(size(px(1280.), px(800.)));
+    win.run_until_parked();
+    (model, win, x)
+}
+
+fn focused(win: &mut VisualTestContext, expected: Option<YoloDuration>) {
+    let tree = crowbar_ui::capture_window_tree(win).unwrap();
+    let report = crowbar_ui::audit_tree(Some(&tree)).unwrap();
+    for duration in YoloDuration::ALL {
+        let label = duration_label(duration);
+        let item = report
+            .find(Role::MenuItem, label)
+            .unwrap_or_else(|| panic!("Missing {label}"));
+        assert_eq!(tree.focus == item.id, expected == Some(duration), "{label}");
+        assert!(!item.hidden && !item.disabled && item.bounds.is_some(), "{item:?}");
+    }
+}
+
+#[gpui::test]
+fn the_duration_menu_starts_without_a_choice_and_cycles_by_keyboard(cx: &mut TestAppContext) {
+    use YoloDuration::*;
+    let (model, mut win, _) = menu(cx);
+    win.simulate_keystrokes("enter space");
+    assert!(model.read_with(cx, |m, _| m.popover::<YoloPopover>().is_some()));
+    focused(&mut win, None);
+    for (key, expected) in [
+        ("tab", FifteenMinutes),
+        ("down", OneHour),
+        ("down", OneDay),
+        ("tab", UntilOff),
+        ("down", FifteenMinutes),
+        ("shift-tab", UntilOff),
+        ("home", FifteenMinutes),
+        ("up", UntilOff),
+        ("up", OneDay),
+        ("end", UntilOff),
+    ] {
+        win.simulate_keystrokes(key);
+        focused(&mut win, Some(expected));
+    }
+    win.simulate_keystrokes("escape");
+    assert!(model.read_with(cx, |m, _| m.active_popover.is_none()));
+}
+
+#[gpui::test]
+fn activation_requires_a_fresh_unmodified_press_on_a_focused_duration(cx: &mut TestAppContext) {
+    for key in ["enter", "space"] {
+        let (model, mut win, _) = menu(cx);
+        win.simulate_keystrokes("tab down ctrl-enter shift-space");
+        win.simulate_event(KeyDownEvent {
+            keystroke: Keystroke::parse(key).unwrap(),
+            is_held: true,
+            prefer_character_input: false,
+        });
+        assert!(model.read_with(cx, |m, _| m.popover::<YoloPopover>().is_some()));
+        win.simulate_keystrokes(key);
+        assert!(model.read_with(cx, |m, _| m.active_popover.is_none() && !m.agent.state().yolo_mode()));
+    }
+}
+
+#[gpui::test]
+fn resizing_keeps_the_menu_under_the_shield(cx: &mut TestAppContext) {
+    let (_, mut win, x) = menu(cx);
+    win.simulate_keystrokes("end");
+    for (width, height) in [(640., 400.), (1280., 800.), (320., 196.)] {
+        win.simulate_resize(size(px(width), px(height)));
+        win.run_until_parked();
+        win.update(|w, _| {
+            let quads = w.painted_quads();
+            let panel = quads.iter().max_by_key(|q| q.bounds.size.height).unwrap();
+            let center = panel.bounds.center().x.0 / w.scale_factor();
+            if width >= 640. {
+                assert!((center - f32::from(x) + (1280. - width) / 2.).abs() < 1., "{center}");
+            }
+            assert!(panel.bounds.bottom().0 / w.scale_factor() < height);
+        });
+    }
+    focused(&mut win, Some(YoloDuration::UntilOff));
+}
+
+#[gpui::test]
+fn repeated_and_modified_clicks_leave_the_menu_open(cx: &mut TestAppContext) {
+    let (model, mut win, x) = menu(cx);
+    let position = point(x, px(79.));
+    win.simulate_mouse_move(position, None, Default::default());
+    for (click_count, modifiers) in [
+        (2, Modifiers::default()),
+        (
+            1,
+            Modifiers {
+                shift: true,
+                ..Default::default()
+            },
+        ),
+    ] {
+        win.simulate_event(MouseDownEvent {
+            position,
+            button: MouseButton::Left,
+            modifiers,
+            click_count,
+            first_mouse: false,
+        });
+        win.simulate_event(MouseUpEvent {
+            position,
+            button: MouseButton::Left,
+            modifiers,
+            click_count,
+        });
+        assert!(model.read_with(cx, |m, _| m.popover::<YoloPopover>().is_some()));
+    }
+    win.simulate_click(position, Default::default());
+    assert!(model.read_with(cx, |m, _| m.active_popover.is_none()));
+}

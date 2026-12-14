@@ -259,3 +259,6 @@ mod tests {
         assert_eq!(labels, ["15 minutes", "1 hour", "1 day", "Until I turn it off"]);
     }
 }
+
+#[cfg(test)]
+mod interaction_tests;
