@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: MIT
 use super::*;
-use crowbar_protocol::lever::{ParentActivity, TaskKind, TaskState, TaskSummary, ThreadState, ThreadSummary};
+use crowbar_protocol::lever::{TaskKind, TaskState, TaskSummary, ThreadState, ThreadSummary};
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Activity {
@@ -69,14 +69,6 @@ pub(super) struct ReviewGroup {
 }
 
 impl ReviewGroup {
-    pub(super) fn describe_parent(&mut self, task: &TaskSummary, parent: &agent::AgentState) {
-        if task.kind == TaskKind::Research && task.state.is_active() && parent.connected() {
-            let activity = ParentActivity::during_research(parent.working(), parent.waiting());
-            self.progress.push_str(" · ");
-            self.progress.push_str(activity.label());
-        }
-    }
-
     pub(super) fn new(
         tasks: &[TaskSummary],
         threads: &[ThreadSummary],
@@ -127,6 +119,15 @@ impl ReviewGroup {
                 }
                 parts.push(format!("{count} {word}"));
             }
+        }
+        if online
+            && first.kind == TaskKind::Research
+            && first.state.is_active()
+            && let Some(parent) = linked(first, threads).and_then(|child| child.parent.as_deref())
+            && parent.task == first.id
+            && let Some(activity) = &parent.activity
+        {
+            parts.push(activity.label().to_owned());
         }
         Self {
             purpose,
@@ -302,7 +303,6 @@ impl AgentSurface {
     pub(super) fn review_group(
         &self,
         controller: &AgentRenderSnapshot,
-        parent: &agent::AgentState,
         tasks: &[TaskSummary],
         p: Palette,
         now: i64,
@@ -319,8 +319,7 @@ impl AgentSurface {
                 }))
             .then_some(true)
         });
-        let mut summary = ReviewGroup::new(tasks, state.threads(), state.connected(), choice, now);
-        summary.describe_parent(&tasks[0], parent);
+        let summary = ReviewGroup::new(tasks, state.threads(), state.connected(), choice, now);
         let tone = summary.tone.colour(p);
         let colour = if summary.tone == Activity::Waiting {
             p.warning()

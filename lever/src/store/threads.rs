@@ -136,6 +136,7 @@ impl Store {
                 [thread],
                 |r| {
                     Ok(TaskParent {
+                        activity: None,
                         thread: r.get(0)?,
                         turn: r.get::<_, i64>(1)? as u64,
                         group: r.get(2)?,
@@ -2142,6 +2143,7 @@ impl Store {
                         .get::<_, Option<String>>(17)?
                         .map(|thread| -> rusqlite::Result<_> {
                             Ok(TaskParent {
+                                activity: None,
                                 thread,
                                 turn: r.get::<_, i64>(18)? as u64,
                                 group: r.get(19)?,

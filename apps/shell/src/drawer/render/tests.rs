@@ -1996,27 +1996,32 @@ fn research_in_a_plain_thread_shows_the_parent_and_opens_the_brief_and_answer(cx
     model.update(cx, |m, _| {
         let ctrl = &mut m.agent;
         ctrl.handle_event(
-            parse_agent_event(&json!({"event":"threads","threads":[
-                {"thread":"parent","title":"Check the count"},
-                {"thread":"child","title":"Count the fruit","parent":link,"working":true}
-            ]}))
+            parse_agent_event(&json!({"reply":"resumed","thread":"parent",
+            "turns":[{"turn":1,"message":"Check the count","state":"done","answer":"Checking","tasks":[task]}]}))
             .unwrap(),
         );
-        for (working, state, activity) in [
-            (true, "working", "Parent working"),
-            (false, "done", "Parent waiting for research"),
+        for (activity, expected) in [
+            (Some("working"), "1 working · Parent working"),
+            (Some("waiting-for-person"), "1 working · Parent waiting for you"),
+            (Some("waiting-for-research"), "1 working · Parent waiting for research"),
+            (None, "1 working"),
         ] {
+            let mut parent_link = link.clone();
+            if let Some(status) = activity {
+                parent_link["activity"] = json!(status);
+            }
             ctrl.handle_event(
-                parse_agent_event(&json!({"reply":"resumed","thread":"parent","working":working,
-                "turns":[{"turn":1,"message":"Check the count","state":state,"answer":"Checking","tasks":[task]}]}))
+                parse_agent_event(&json!({"event":"threads","threads":[
+                    {"thread":"parent","title":"Check the count"},
+                    {"thread":"child","title":"Count the fruit","parent":parent_link,"working":true}
+                ]}))
                 .unwrap(),
             );
             let parent = ctrl.state();
             let tasks = &parent.turns()[0].tasks;
-            let mut group = ReviewGroup::new(tasks, parent.threads(), true, None, 13);
-            group.describe_parent(&tasks[0], parent);
+            let group = ReviewGroup::new(tasks, parent.threads(), true, None, 13);
             assert_eq!(group.purpose, "Research for turn 1");
-            assert_eq!(group.progress, format!("1 working · {activity}"));
+            assert_eq!(group.progress, expected);
             assert!(group.open);
         }
     });

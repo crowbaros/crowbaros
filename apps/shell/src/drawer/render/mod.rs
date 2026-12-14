@@ -423,7 +423,7 @@ impl Render for AgentSurface {
                 body = body.children(self.earlier_review_links(&controller, before, p, cx));
             }
             for group in state.earlier_tasks().chunk_by(|a, b| a.group == b.group) {
-                body = body.child(self.review_group(&controller, state, group, p, now, cx));
+                body = body.child(self.review_group(&controller, group, p, now, cx));
             }
             for turn in state.turns() {
                 for moved in state.moves().iter().filter(|m| m.turn == turn.turn) {

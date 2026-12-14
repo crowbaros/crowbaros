@@ -152,7 +152,7 @@ Keep these numbers stable when updating status.
 
 | Decision | What the person can expect | Status and evidence |
 | --- | --- | --- |
-| **Q7** | Prefer a harness’s own helpers when they fit the task. Use Lever when work needs another harness or its own thread. | **In use** · The [system skill](../../base/desktop/skills/crowbaros/SKILL.md#read-only-research) guides the choice for research. Independent reviews get fresh threads. [C2] [L07] |
+| **Q7** | Prefer a harness’s own helpers when they fit the task. Use Lever when work needs another harness or its own thread. | **Partial** · The [system skill](../../base/desktop/skills/crowbaros/SKILL.md#read-only-research) guides the choice for research. Independent reviews get fresh threads. [C2] [L07] |
 | **Q8** | Offer shared work in the parent’s folder and work in separate writable copies. Respect the person’s choice within policy. | **Planned** · A shared review folder permits reads. Q55 covers how to choose a place to edit. [L31] [L32] [L33] |
 | **Q9** | Allow nesting for eligible work. Start with configurable limits of three levels and eight active delegated threads per originating thread. Native helpers stay with their harness. | **Planned** · A parent can have three active reviewers across all groups. Reviewers cannot delegate. [C3] [L18] |
 | **Q10** | Allow automatic selection among eligible instances and Models. Default **Allow delegation** on for enabled instances. Honor an explicit instance, Model and effort. | **Partial** · Discovery respects the settings. A council asks for missing choices. More adapters need separate proof for starting and taking work. [B1] [B2] [L01] [L02] [L03] [L04] [L05] |

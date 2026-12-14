@@ -386,19 +386,20 @@ impl<'a> Recorded<'a> {
             return Ok(None);
         }
         let mut page = self.store.task_history(thread, before)?;
-        if page
-            .tasks
-            .iter()
-            .any(|task| task.kind == TaskKind::Research && task.state.is_active())
-            && !self.stop_stands(thread)
-            && !self.stop_pending(Some(thread))
-        {
-            page.parent_activity = Some(ParentActivity::during_research(
-                self.turns.has_live_session_work(thread),
-                self.turns.has_waiting_request(thread),
-            ));
+        if before.is_none() && self.turns.active_research_for(thread) {
+            page.parent_activity = self.parent_activity(thread);
         }
         Ok(Some(page))
+    }
+
+    fn parent_activity(&self, thread: &str) -> Option<ParentActivity> {
+        if self.stop_stands(thread) || self.stop_pending(Some(thread)) {
+            return None;
+        }
+        Some(ParentActivity::during_research(
+            self.turns.has_live_session_work(thread),
+            self.turns.has_waiting_request(thread),
+        ))
     }
 
     /// What the store holds about a thread apart from its turns.
@@ -490,6 +491,12 @@ impl<'a> Recorded<'a> {
     pub(super) fn threads(&self) -> Result<Vec<ThreadSummary>, String> {
         let mut threads = self.store.list_threads()?;
         for thread in &mut threads {
+            if self.turns.doing_research(&thread.id)
+                && let Some(parent) = &mut thread.parent
+                && parent.kind == TaskKind::Research
+            {
+                parent.activity = self.parent_activity(&parent.thread);
+            }
             let has_working_turn = self.turns.has_working_turn(&thread.id);
             let has_working_subagent = self.turns.has_working_subagent(&thread.id);
             let has_waiting_request = self.turns.has_waiting_request(&thread.id);

@@ -17,7 +17,11 @@ fn research_in_a_plain_folder_returns_once_and_shares_only_the_selected_text() {
     let parent = parent.as_str();
     let pick = call(&mut peer, json!({"op":"instances"}))["last_pick"].clone();
     let mut drawer = handshake(&lever.surface);
-    resume(&mut drawer, parent);
+    let original = resume(&mut drawer, parent);
+    assert!(
+        original["mode"].is_string() && original["model"].is_string() && original["effort"].is_string(),
+        "{original}"
+    );
     let request = research(parent, "fruit");
     let receipt = call(&mut peer, request.clone());
     assert_eq!(receipt["reply"], "research-accepted", "{receipt}");
@@ -53,6 +57,9 @@ fn research_in_a_plain_folder_returns_once_and_shares_only_the_selected_text() {
     );
     let beside = call(&mut drawer, json!({"op":"review-parent","thread":child}));
     assert_eq!(beside["parent"]["turns"][0]["tasks"], json!([task]));
+    for field in ["instance", "cwd", "model", "mode", "effort"] {
+        assert_eq!(beside["parent"][field], original[field], "{field}");
+    }
     assert_eq!(resume(&mut peer, child)["turns"], record["turns"]);
     assert_eq!(call(&mut peer, json!({"op":"instances"}))["last_pick"], pick);
     assert_eq!(call(&mut peer, request.clone()), receipt);
@@ -196,6 +203,20 @@ fn terminal_research_shows_the_parent_and_returns_behind_queued_input() {
         "{result}"
     );
     crate::common::wait_until("research starts", || dir.0.join("ready-1").exists());
+    let mut surface = handshake(&lever.surface);
+    let mut check_activity = |expected: Value| {
+        let page = call(&mut surface, json!({"op":"tasks","thread":parent}));
+        let list = call(&mut surface, json!({"op":"list"}));
+        let entry = list["threads"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|t| t["thread"] == child)
+            .unwrap();
+        assert_eq!(page["parent_activity"], expected, "{page}");
+        assert_eq!(entry["parent"]["activity"], expected, "{entry}");
+    };
+    check_activity(json!("waiting-for-research"));
     let tasks = terminal(&["tasks", &parent]);
     assert!(
         tasks.contains("Parent waiting for research") && tasks.contains("Research · ") && tasks.contains(child),
@@ -207,6 +228,7 @@ fn terminal_research_shows_the_parent_and_returns_behind_queued_input() {
     assert_eq!(request["state"], "waiting", "{request}");
     let tasks = terminal(&["tasks", &parent]);
     assert!(tasks.contains("Parent waiting for you"), "{tasks}");
+    check_activity(json!("waiting-for-person"));
     let answer = call(
         &mut peer,
         json!({"op":"answer","thread":parent,"request":request["request"],"answer":"no"}),
@@ -217,8 +239,10 @@ fn terminal_research_shows_the_parent_and_returns_behind_queued_input() {
     assert_eq!(next["turn"], 3, "{next}");
     read_until(&mut peer, |f| f["event"] == "text" && f["text"] == "waiting");
     assert!(terminal(&["tasks", &parent]).contains("Parent working"));
+    check_activity(json!("working"));
     std::fs::write(dir.0.join("release-1"), "").unwrap();
     assert_eq!(review_ended(&mut watcher, &receipt)["state"], "done");
+    check_activity(Value::Null);
     let shown = terminal(&["--resume", child]);
     for expected in ["Research · ", &parent, "> part 1", "Finding 1"] {
         assert!(shown.contains(expected), "{shown}");
@@ -234,6 +258,42 @@ fn terminal_research_shows_the_parent_and_returns_behind_queued_input() {
     assert_eq!(turns[3]["message"], "refuse");
     assert_eq!(turns[4]["origin"], "task-result");
     assert!(turns[4]["message"].as_str().unwrap().contains("Finding 1"));
+}
+
+#[test]
+fn stopping_research_clears_the_parent_activity_before_the_child_finishes() {
+    let dir = TempDir::new();
+    let (lever, mut person, parent) = review_parent(&dir.0);
+    let mut request = review(&parent, "stop", "part 1");
+    request["op"] = json!("research");
+    let receipt = call(&mut person, request);
+    let child = receipt["child"].as_str().unwrap();
+    crate::common::wait_until("research starts", || dir.0.join("ready-1").exists());
+    let mut surface = handshake(&lever.surface);
+    let before = call(&mut surface, json!({"op":"list","watch":true}));
+    let entry = |list: &Value| {
+        list["threads"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|t| t["thread"] == child)
+            .unwrap()
+            .clone()
+    };
+    assert_eq!(entry(&before)["parent"]["activity"], "waiting-for-research");
+    let stop = call(&mut person, json!({"op":"stop","thread":parent}));
+    assert_eq!(stop["reply"], "ok");
+    let page = call(&mut person, json!({"op":"tasks","thread":parent}));
+    assert_eq!(page["tasks"][0]["state"], "working");
+    assert!(page.get("parent_activity").is_none());
+    write_frame(&mut surface, &json!({"op":"status"})).unwrap();
+    let after = read_until(&mut surface, |value| {
+        value["reply"] == "status" || (value["event"] == "threads" && entry(value)["parent"].get("activity").is_none())
+    });
+    assert_eq!(after["event"], "threads", "{after}");
+    assert_eq!(entry(&after)["working"], true);
+    std::fs::write(dir.0.join("release-1"), "").unwrap();
+    assert_eq!(review_ended(&mut person, &receipt)["state"], "stopped");
 }
 
 #[test]

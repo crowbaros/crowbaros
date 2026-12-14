@@ -115,6 +115,9 @@ One thread handing part of its work to another through Lever. The thread giving 
 **Task**:
 One assignment from a parent to a child. It names the turn that gave the work and the work the child did for it. A later assignment to the same child is another task.
 
+**Research task**:
+A read-only task in which a child investigates a question and returns an answer to its parent. The parent chooses which text to send with the question.
+
 **Result**:
 How a task ended, with the child's answer or the reason it could not finish, and links to the work behind it.
 

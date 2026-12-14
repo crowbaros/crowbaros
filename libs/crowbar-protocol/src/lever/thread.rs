@@ -14,6 +14,8 @@ use serde::{Deserialize, Serialize};
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct TaskParent {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub activity: Option<ParentActivity>,
     #[serde(default, skip_serializing_if = "TaskKind::is_review")]
     pub kind: TaskKind,
     pub thread: String,

@@ -1646,10 +1646,11 @@ the brief and full answer. Reading that thread's tasks gives the link back in
 threads have no `parent`. Give a [review](#review) or a [research task](#research).
 
 For research, both the summary and the child’s `parent` link carry
-`"kind":"research"`. An omitted `kind` means `review`. While a page
-includes active research, `parent_activity` is `working`,
-`waiting-for-person` or `waiting-for-research`. Lever omits this field
-during Stop.
+`"kind":"research"`. An omitted `kind` means `review`. While research is
+active, the first `tasks` page for the parent carries `parent_activity`.
+The active child’s entry in `list` and watched `threads` events carries
+the same value in `parent.activity`. It is `working`, `waiting-for-person`
+or `waiting-for-research`. Lever omits both fields during Stop.
 
 A task takes its outcome from the assigned child turn. Lever waits for
 the child's requests, native subagents and any turn the harness began
