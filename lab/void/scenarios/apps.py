@@ -66,6 +66,23 @@ def viewer_fixtures():
     return {'sample.png': png, 'sibling.png': sibling, 'sample.pdf': bytes(pdf)}
 
 
+def choose_studio_pictures(session, first, second):
+    def ready(title):
+        active = session.snapshot()['active']
+        return active.get('class') == 'com.crowbaros.ThemeStudio' and active.get('title') == title
+
+    for keys, picture, label in [
+        (('ctrl', 'o'), first, '1 wallpaper'),
+        (('ctrl', 'shift', 'o'), second, '2 wallpapers'),
+    ]:
+        session.key(*keys)
+        session.wait('Theme Studio opens Files', lambda: session.snapshot()['active'].get('class') == 'com.crowbaros.Files')
+        session.key('ctrl', 'l')
+        session.type(picture)
+        session.key('ret')
+        session.wait('Theme Studio shows ' + label, lambda title=label: ready(title + ' — Theme Studio'))
+
+
 def theme_studio_check(session, appearance):
     """Theme bundles, bounded backgrounds, native switching, and the app."""
     person, home = session.person()
@@ -116,33 +133,26 @@ def theme_studio_check(session, appearance):
                      lambda: session.snapshot()['active'].get('class') == 'com.crowbaros.ThemeStudio')
         time.sleep(1)
         session.capture(f'themes-{appearance}-studio')
-        session.type(first)
-        session.click(380, 464)
-        time.sleep(1)
-        session.click(490, 412)
-        session.key('ctrl', 'a')
-        session.type(second)
-        session.click(515, 464)
-        time.sleep(1)
+        choose_studio_pictures(session, first, second)
         if appearance == 'light':
-            session.click(430, 520)
+            session.key('ctrl', 'l')
         session.capture(f'themes-{appearance}-extracted')
         session.key('ctrl', 'q')
         session.capture(f'themes-{appearance}-close-protection')
         session.check('closing an unsaved palette preserves its window',
                       session.snapshot()['active'].get('class') == 'com.crowbaros.ThemeStudio')
         session.key('esc')
-        # Missing-name recovery focuses the native input, then Save applies.
-        session.click(975, 888)
+        session.key('ctrl', 's')
         session.type('Native Palette')
-        session.click(975, 888)
+        session.key('ctrl', 's')
         session.wait(
             'Theme Studio saves and applies a named palette',
             lambda: session.published_theme()['theme_id'] == 'native-palette',
         )
         saved = json.loads(session.run(prefix + '--list-themes'))
-        session.check('the native creation flow saves both backgrounds',
-                      any(t['id'] == 'native-palette' and len(t['backgrounds']) == 2 for t in saved))
+        session.check('the native creation flow leads with the selected picture',
+                      any(t['id'] == 'native-palette' and t['backgrounds'] == ['nightwatch.png', 'wallpaper.png']
+                          for t in saved) and session.published_theme()['background'] == 'nightwatch.png')
         session.capture(f'themes-{appearance}-saved')
         session.key('ctrl', 'q')
         session.wait('Theme Studio closes',
