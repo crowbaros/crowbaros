@@ -315,8 +315,8 @@ historical behavior evidence, not a current Fedora workflow.
   the transcript (keeping the transcript uncluttered while one queued ask is
   frontmost; `Ask 1/N` shows when more than one ask is waiting):
   - *Permission, Plan, and Share asks* show a collapsible header (with status
-    dot or Share icon, `Sending…` / `Paused` state, `×` dismiss mapped to `"no"`,
-    and collapsed one-line summary), the command/diff/plan or Share target copy,
+    dot or Share icon, `Sending…` / `Paused` state and collapsed one-line
+    summary), the command/diff/plan or Share target copy,
     and full-width clickable choice rows (`Alt+1`..`9` or bare `1`..`9` when
     unfocused, Tab + Enter, while still exposing `answer:<request>:<answer>` and
     `share-answer:<request>:<answer>` bounds in `controls`); the request's act
@@ -341,8 +341,8 @@ historical behavior evidence, not a current Fedora workflow.
   while the thread works or a request of its waits, and withdraws it. A long
   change shows as Lever cut it, what it takes out and what it puts in.
 - The composer also includes quiet **Clipboard**, **Window/Display**, and
-  **Use** (`share-use`) Share icon buttons in its bottom toolbar on both new and
-  open threads:
+  **Use** (`share-use`) Share icon buttons in its bottom toolbar on new and
+  open threads outside a review.
   **Share once** attaches the clipboard (and primary selection) or a window/display
   to the next message only (or, for Use, grants a turn-scoped use share that ends
   when that turn finishes), while **Allow in thread** grants a memory-only
