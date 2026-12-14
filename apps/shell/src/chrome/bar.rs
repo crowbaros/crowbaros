@@ -135,6 +135,13 @@ impl Render for Bar {
             agent_workspaces::agent_chips(&m.snapshot, m.agent.state().threads(), m.agent.state().active_uses());
         let chip_mark = mark.clone();
         let calendar_open = m.popover::<calendar::CalendarPopover>().is_some();
+        let timer = if calendar_open { None } else { timer_button(m.timer, p) }.map(|button| {
+            button
+                .flex_none()
+                .on_click(cx.listener(|this, _, _, cx| calendar::toggle(this.model.clone(), cx)))
+        });
+        let compact = timer.is_some() && (bar_w < 800. || (bar_w < 940. && m.agent.state().mark_shows_stop()));
+        let (before, after) = if compact { (timer, None) } else { (None, timer) };
         let quick_settings_open = m.popover::<quick_settings::QuickSettingsPopover>().is_some();
         let yolo_on = m.agent.state().yolo_mode();
         let yolo_open = m.popover::<yolo::YoloPopover>().is_some();
@@ -158,7 +165,7 @@ impl Render for Bar {
                     .min_w_0()
                     .flex()
                     .items_center()
-                    .gap(px(8.))
+                    .gap(px(if compact { 4. } else { 8. }))
                     .child(
                         div()
                             .id("applications")
@@ -307,7 +314,7 @@ impl Render for Bar {
                                 })),
                         )
                     })
-                    .when(!title.is_empty(), |d| {
+                    .when(!title.is_empty() && (!compact || bar_w >= 720.), |d| {
                         d.child(div().w(px(1.)).h(px(10.)).bg(rgb(p.line))).child(
                             div()
                                 .flex_1()
@@ -318,6 +325,7 @@ impl Render for Bar {
                                 .child(title),
                         )
                     })
+                    .when_some(before, |d, button| d.child(button.ml_auto()))
                     .child(yolo::switch(yolo_on, yolo_open, p).ml_auto().on_click(cx.listener(
                         |this, event: &ClickEvent, _, cx| {
                             yolo::press_switch(this.model.clone(), f32::from(event.position().x), cx);
@@ -353,13 +361,7 @@ impl Render for Bar {
                     .items_center()
                     .justify_end()
                     .gap(px(4.))
-                    .when(!calendar_open, |d| {
-                        d.when_some(timer_button(m.timer, p), |d, button| {
-                            d.child(div().flex_1().min_w_0().flex().overflow_hidden().child(
-                                button.on_click(cx.listener(|this, _, _, cx| calendar::toggle(this.model.clone(), cx))),
-                            ))
-                        })
-                    })
+                    .when_some(after, |d, button| d.child(button.mr_auto()))
                     .when_some(
                         m.agent
                             .state()

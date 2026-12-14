@@ -273,7 +273,7 @@ fn compact_bar_reserves_the_timer_and_stop_button_while_working(cx: &mut TestApp
         let report = crowbar_ui::assert_window_tree(&mut bar);
         let clock = report
             .find(Role::Button, "Calendar, Wed, Sep 30 · 23:59")
-            .unwrap()
+            .unwrap_or_else(|| panic!("{label} {report:?}"))
             .bounds
             .unwrap();
         assert!(((clock.x0 + clock.x1) / 2. / scale - 320.).abs() < 1.);
@@ -293,9 +293,11 @@ fn compact_bar_reserves_the_timer_and_stop_button_while_working(cx: &mut TestApp
             stop.w >= 35. && f64::from(stop.x) > rect.x1 / scale && stop.x + stop.w <= 640.,
             "{stop:?}"
         );
-        cx.executor().advance_clock(std::time::Duration::from_secs(301));
-        cx.update(|cx| crate::tick(&model, handle, cx));
-        model.update(cx, |m, _| m.clock = "Wed, Sep 30 · 23:59".into());
+        model.update(cx, |m, cx| {
+            m.timer
+                .tick(cx.background_executor().now() + std::time::Duration::from_secs(301));
+            cx.refresh_windows();
+        });
     }
     click(&mut bar, Role::Button, "Timer complete");
     assert!(model.read_with(cx, |m, _| m.popover::<CalendarPopover>().is_some()));

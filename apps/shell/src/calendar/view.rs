@@ -119,9 +119,10 @@ impl CalendarPopover {
             self.activate(Control::Duration(presets[(index + offset) % presets.len()]), w, cx);
         } else {
             self.month = if forward { self.month.next() } else { self.month.prev() };
-            if self.focused(Control::Today, w) && self.month == CalendarMonth::current() {
+            if !self.focused(Control::Previous, w) && !self.focused(Control::Next, w) {
                 w.focus(&self.focus, cx);
             }
+            self.reveal(Control::Today);
             cx.notify();
         }
     }
