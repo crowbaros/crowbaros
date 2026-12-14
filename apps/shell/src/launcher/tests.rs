@@ -1,5 +1,7 @@
 // SPDX-License-Identifier: MIT
 
+mod compact;
+
 use std::sync::{Arc, Mutex};
 
 use gpui::{AppContext, Entity, WindowHandle};
@@ -583,7 +585,7 @@ fn a_short_launcher_leaves_the_bar_and_dock_visible(cx: &mut gpui::TestAppContex
         let last = options[rows - 1].bounds.unwrap().y1 / scale;
         assert!(first >= f64::from(BAR_HEIGHT + 52.));
         assert!(last <= f64::from(height - DOCK_HEIGHT - 38.));
-        assert_eq!(handle.read_with(cx, |v, _| v.page_size).unwrap(), rows);
+        assert_eq!(handle.read_with(cx, |v, _| v.layout.rows).unwrap(), rows);
     }
 }
 
