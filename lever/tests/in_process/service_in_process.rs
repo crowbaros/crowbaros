@@ -16805,6 +16805,132 @@ fn attached_work_waits_to_retry_an_unreadable_queue_without_spinning() {
 }
 
 #[test]
+fn suggestions_require_a_person_for_direct_and_queued_messages() {
+    for queued in [false, true] {
+        for person in [false, true] {
+            let dir = TempDir::new();
+            let mut caps = full_capabilities();
+            caps.supports_steering = false;
+            let (mut svc, handle, mut log, _) = build_service(&dir, caps, None);
+            let first = svc
+                .handle_request(1, true, false, &json!({"op":"send","text":"first"}), &mut log)
+                .reply
+                .unwrap();
+            let thread = first["thread"].as_str().unwrap();
+            drive_init_and_session(&mut svc, &handle, &mut log, thread, "s", "ask-first");
+            if !queued {
+                finish_turn(&mut svc, &handle, &mut log, thread, 1);
+            }
+            let sender = (!person).then_some(crowbar_lever::channel::PeerProcess {
+                pid: std::process::id(),
+                start_time: Some(1),
+            });
+            let send = json!({"op":"send","thread":thread,"text":"Second message"});
+            let reply = svc
+                .handle_request_from(2, true, false, sender, &send, &mut log)
+                .reply
+                .unwrap();
+            assert_eq!(reply["reply"], if queued { "queued" } else { "sent" });
+            if queued {
+                finish_turn(&mut svc, &handle, &mut log, thread, 1);
+            }
+            assert!(
+                handle
+                    .calls()
+                    .iter()
+                    .any(|call| matches!(call, RecordedCall::SendPrompt { turn: 2, .. }))
+            );
+            finish_turn(&mut svc, &handle, &mut log, thread, 2);
+            handle.push_event(HarnessEvent::PromptSuggestion {
+                session_id: "s".into(),
+                turn: 2,
+                text: Some("Show changes".into()),
+            });
+            let events = svc.on_harness_readable(&mut log);
+            assert_eq!(
+                events
+                    .broadcasts
+                    .iter()
+                    .any(|b| b.message["event"] == "prompt-suggestion"),
+                person,
+                "queued={queued}"
+            );
+        }
+    }
+}
+
+#[test]
+fn suggestions_can_be_withdrawn_during_a_mode_change_and_on_stop() {
+    for action in ["mode", "stop", "stop-all"] {
+        let dir = TempDir::new();
+        let (mut svc, handle, mut log, _) = build_service(&dir, full_capabilities(), None);
+        let first = svc
+            .handle_request(1, true, false, &json!({"op":"send","text":"hello"}), &mut log)
+            .reply
+            .unwrap();
+        let thread = first["thread"].as_str().unwrap();
+        drive_init_and_session(&mut svc, &handle, &mut log, thread, "s", "ask-first");
+        finish_turn(&mut svc, &handle, &mut log, thread, 1);
+        let hint = |text| HarnessEvent::PromptSuggestion {
+            session_id: "s".into(),
+            turn: 1,
+            text,
+        };
+        handle.push_event(hint(Some("Run tests".into())));
+        assert!(
+            svc.on_harness_readable(&mut log)
+                .broadcasts
+                .iter()
+                .any(|b| b.message["text"] == "Run tests")
+        );
+        let events = if action == "mode" {
+            let mode = svc.handle_request(
+                2,
+                true,
+                false,
+                &json!({"op":"set-mode","thread":thread,"mode":"plan"}),
+                &mut log,
+            );
+            assert!(mode.reply.is_none(), "{:?}", mode.reply);
+            handle.push_events([
+                hint(None),
+                HarnessEvent::ModeSet {
+                    thread_id: thread.into(),
+                    turn: None,
+                },
+            ]);
+            svc.on_harness_readable(&mut log).broadcasts
+        } else {
+            let stop = if action == "stop" {
+                json!({"op":"stop","thread":thread})
+            } else {
+                json!({"op":"stop-all"})
+            };
+            let stopped = svc.handle_request(2, false, false, &stop, &mut log);
+            handle.push_event(hint(Some("Too late".into())));
+            assert!(
+                !svc.on_harness_readable(&mut log)
+                    .broadcasts
+                    .iter()
+                    .any(|b| b.message["event"] == "prompt-suggestion")
+            );
+            stopped.broadcasts
+        };
+        assert!(
+            events
+                .iter()
+                .any(|b| b.message["event"] == "prompt-suggestion" && b.message["text"].is_null()),
+            "{action}"
+        );
+        let resume = svc
+            .handle_request(1, true, false, &json!({"op":"resume","thread":thread}), &mut log)
+            .reply
+            .unwrap();
+        assert!(resume.get("suggestion").is_none(), "{action}");
+    }
+}
+
+#[test]
 fn finished_assignments_do_not_suppress_future_suggestions_in_the_parent() {
     let dir = TempDir::new();
     let (mut svc, handle, mut log, _db, child) = assigned_turn(&dir);

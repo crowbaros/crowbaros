@@ -110,6 +110,29 @@ fn native_turns_stream_once_and_approvals_expire() {
 }
 
 #[test]
+fn stop_cancels_an_idle_codex_suggestion_without_waiting_for_another_turn() {
+    for all in [true, false] {
+        let dir = TempDir::new();
+        std::fs::write(dir.0.join("suggestions"), "").unwrap();
+        let lever = start(&dir.0);
+        let mut peer = handshake(&lever.person);
+        let mut admin = handshake(&lever.surface);
+        let (id, n) = send(&mut peer, None, "slow");
+        assert_eq!(text_of(&turn_events(&mut peer, &id, n)), "answered");
+        let stop = if all {
+            json!({"op":"stop-all"})
+        } else {
+            json!({"op":"stop","thread":id})
+        };
+        assert_eq!(call(&mut admin, stop)["reply"], "ok");
+        crate::common::wait_until("Codex to cancel its sample", || {
+            std::fs::read_to_string(dir.0.join("samples")).is_ok_and(|samples| samples == "slow\ncancelled\n")
+        });
+        assert!(resume(&mut peer, &id).get("suggestion").is_none());
+    }
+}
+
+#[test]
 fn stopping_one_thread_leaves_another_running() {
     let dir = TempDir::new();
     let lever = start(&dir.0);

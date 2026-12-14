@@ -1,18 +1,6 @@
 use super::*;
 
 impl Codex {
-    pub(super) fn cancel_suggestion(&mut self) {
-        let id = self
-            .protocol
-            .pending
-            .iter()
-            .find_map(|(id, task)| matches!(task, Pending::Suggestion(..)).then_some(*id));
-        if let Some(id) = id {
-            self.protocol.pending.remove(&id);
-            self.call("thread/sample/cancel", json!({"requestId":id}), Pending::Interrupt);
-        }
-    }
-
     pub(super) fn next_probe(&mut self) {
         let p = &mut self.protocol;
         while p.work.is_none() {

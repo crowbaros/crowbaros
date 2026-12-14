@@ -454,6 +454,22 @@ impl HarnessSlots {
 }
 
 impl Service {
+    pub(super) fn cancel_suggestions(&mut self, thread: Option<&str>) -> Vec<super::wire::Broadcast> {
+        self.harnesses
+            .slots
+            .iter_mut()
+            .filter_map(|(key, slot)| {
+                let id = key.thread_id()?;
+                if thread.is_some_and(|thread| thread != id) {
+                    return None;
+                }
+                let suggestion = slot.suggestion.as_mut()?;
+                slot.harness.cancel_suggestion();
+                suggestion.cancel(id)
+            })
+            .collect()
+    }
+
     pub(super) fn slot_suggestion(&self, key: &HarnessKey) -> Option<&super::suggestions::Suggestion> {
         self.harnesses
             .slots

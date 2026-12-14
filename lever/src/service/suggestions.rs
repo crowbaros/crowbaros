@@ -12,20 +12,26 @@ pub(super) struct Suggestion {
 }
 
 impl Suggestion {
-    pub(super) fn start(&mut self, session: &str, turn: u64, message: &str) {
+    pub(super) fn start(&mut self, session: &str, turn: u64, message: &str, from_person: bool) {
         *self = Self::default();
         let message = message.trim();
-        if !message.is_empty() && !message.starts_with('/') {
+        if from_person && !message.is_empty() && !message.starts_with('/') {
             self.session = session.into();
             self.turn = turn;
             self.message = message.chars().take(241).collect();
         }
     }
 
+    pub(super) fn cancel(&mut self, thread: &str) -> Option<Broadcast> {
+        let withdraw = self.done && self.text.take().is_some();
+        let broadcast = withdraw.then(|| self.broadcast(thread));
+        *self = Self::default();
+        broadcast
+    }
+
     fn filter(&self, text: &str) -> Option<String> {
         let text = text.trim();
         (!text.starts_with('/')
-            && !text.starts_with("Delegated task")
             && !text.eq_ignore_ascii_case(&self.message)
             && text.chars().take(241).count() <= 240
             && !text.chars().any(char::is_control)
@@ -87,10 +93,12 @@ impl Service {
     ) -> Option<Broadcast> {
         let thread = key.thread_id()?;
         let source = self.slot_suggestion(key)?;
-        if source.turn != turn || source.session != session || (source.done && !self.suggestion_allowed(key, turn)) {
+        if source.turn != turn || source.session != session {
             return None;
         }
-        let text = text.and_then(|s| source.filter(&s));
+        let text = text
+            .and_then(|s| source.filter(&s))
+            .filter(|_| !source.done || self.suggestion_allowed(key, turn));
         if source.text == text {
             return None;
         }

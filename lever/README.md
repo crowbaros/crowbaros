@@ -145,17 +145,20 @@ Harness instances are never passed on Lever's command line.
   tokens. Changing the setting lets running work finish before the harness
   restarts on demand.
   - Codex samples the completed turn at low effort with `thread/sample`.
-    A new prompt cancels an outstanding sample. An older app-server can
-    decline the request without affecting the answer.
+    A new prompt or Stop cancels an outstanding sample. An older
+    app-server can decline the request without affecting the answer.
   - Claude Code receives `promptSuggestions` at initialization and can
     return a prediction after the result.
   - Lever advertises `session.promptSuggestions` over ACP. A harness can
     replace or withdraw its list, and Lever takes the first plain-text
-    suggestion. Support depends on the harness. The bundled OpenCode
-    2.4.5 does not send this update.
+    suggestion. ACP identifies the session only, so Lever associates
+    updates with the latest prompt in that session. The bundled
+    OpenCode 2.4.5 does not send this update.
   - Only a successful, ordinary turn from the person can offer a hint.
-    A queue, a task in progress or a Stop takes precedence. Lever starts
-    no separate session for predictions and keeps them out of the record.
+    The queue keeps whether the person sent a message, including
+    across a restart. A pending message, a task in progress or a Stop
+    takes precedence. Lever starts no separate session for predictions
+    and keeps them out of the record.
 - **Antigravity.** Select Antigravity in Lever Settings. If you already have
   `agy`, set the program path if needed and switch the instance on. Otherwise
   choose **Install** and confirm the download. The

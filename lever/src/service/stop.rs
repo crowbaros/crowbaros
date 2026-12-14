@@ -16,7 +16,7 @@ impl Service {
     pub(super) fn handle_stop_all(&mut self, log: &mut Log) -> RequestOutcome {
         self.cancel_reviews(None, None);
         let threads = self.threads_to_stop();
-        let mut broadcasts = Vec::new();
+        let mut broadcasts = self.cancel_suggestions(None);
         for tid in &threads {
             broadcasts.extend(self.stop_thread(tid, None, log));
         }
@@ -101,6 +101,7 @@ impl Service {
         };
         broadcasts.extend(self.stop_attached(&children, log));
         if !scoped {
+            broadcasts.extend(self.cancel_suggestions(Some(thread_id)));
             broadcasts.extend(self.stop_thread(thread_id, requested_turn, log));
         }
         let children_saved = !children.iter().any(|id| self.recorded().stop_pending(Some(id)));

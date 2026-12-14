@@ -1041,5 +1041,14 @@ fn acp_suggestions_replace_the_list_and_only_offer_plain_text_from_a_live_prompt
     assert!(
         matches!(events.as_slice(),[HarnessEvent::PromptSuggestion{turn:5,text:Some(text),..},HarnessEvent::PromptSuggestion{turn:5,text:None,..}] if text=="Run tests")
     );
+    events.clear();
+    h.detach_session("t", Some(5));
+    assert!(h.bind_session("t", "main"));
+    h.handle_message(hint("main", json!([])), &mut events);
+    h.send_prompt("t", 6, "main", None, Default::default(), "Again");
+    h.forget_session("t");
+    assert!(h.bind_session("t", "main"));
+    h.handle_message(hint("main", json!([])), &mut events);
+    assert!(events.is_empty());
     Box::new(h).kill_tree(&[]);
 }

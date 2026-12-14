@@ -608,6 +608,8 @@ impl OffProtocolTail {
 pub trait Harness {
     fn request_suggestion(&mut self, _turn: u64) {}
 
+    fn cancel_suggestion(&mut self) {}
+
     /// OS process ID of the harness child, when backed by a child process.
     fn pid(&self) -> Option<u32>;
     /// Kernel start time (in `/proc/<pid>/stat` ticks) of the harness child,

@@ -33,7 +33,7 @@ use std::collections::HashSet;
 #[derive(Clone, Copy)]
 enum SendOrigin<'a> {
     Client(SendClient),
-    Queued { from_surface: bool },
+    Queued { from_surface: bool, from_person: bool },
     Wait(&'a WaitRecord),
     TaskResult(&'a ReviewReturn),
     Review,
@@ -43,7 +43,15 @@ impl SendOrigin<'_> {
     fn uses_surface(self) -> bool {
         match self {
             Self::Client(client) => client.from_surface,
-            Self::Queued { from_surface } => from_surface,
+            Self::Queued { from_surface, .. } => from_surface,
+            Self::Wait(_) | Self::TaskResult(_) | Self::Review => false,
+        }
+    }
+
+    fn is_person_message(self) -> bool {
+        match self {
+            Self::Client(client) => client.caller == SendCaller::Person,
+            Self::Queued { from_person, .. } => from_person,
             Self::Wait(_) | Self::TaskResult(_) | Self::Review => false,
         }
     }
@@ -453,6 +461,7 @@ impl Service {
             }
             let origin = SendOrigin::Queued {
                 from_surface: queued.from_surface || queued.context.is_some(),
+                from_person: queued.from_person,
             };
             let queued_share = self.turns.shares_mut().take_queued_share(&queued.id);
             let effective_share = match queued_share.clone() {
@@ -2331,6 +2340,7 @@ impl Service {
                 turn,
                 message: request.text.clone(),
                 from_surface: origin.uses_surface(),
+                from_person: origin.is_person_message(),
                 handoff_prompt,
                 handoff_pending,
                 move_commit: target.move_commit,

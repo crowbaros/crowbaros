@@ -665,6 +665,7 @@ impl Service {
                 turn,
                 text,
                 from_surface: false,
+                from_person: false,
                 attached_shares: None,
                 images: Vec::new(),
                 documents: Vec::new(),

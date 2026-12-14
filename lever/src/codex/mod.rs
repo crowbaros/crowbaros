@@ -504,6 +504,18 @@ impl Harness for Codex {
         self.protocol.loading = None;
         self.protocol.extras = Extras::default();
     }
+    fn cancel_suggestion(&mut self) {
+        let id = self
+            .protocol
+            .pending
+            .iter()
+            .find_map(|(id, task)| matches!(task, Pending::Suggestion(..)).then_some(*id));
+        if let Some(id) = id {
+            self.protocol.pending.remove(&id);
+            self.call("thread/sample/cancel", json!({"requestId":id}), Pending::Interrupt);
+        }
+    }
+
     fn request_suggestion(&mut self, turn: u64) {
         let Some((_, expected)) = self.protocol.completed_turn.take().filter(|(n, _)| *n == turn) else {
             return;
