@@ -87,7 +87,7 @@ fn top_fade(p: Palette, depth: f32) -> Div {
         .h(px(depth))
         .bg(linear_gradient(
             180.,
-            linear_color_stop(rgb(p.canvas), 0.25),
+            linear_color_stop(rgb(p.canvas), 0.46),
             linear_color_stop(rgba(p.canvas << 8), 1.),
         ))
 }

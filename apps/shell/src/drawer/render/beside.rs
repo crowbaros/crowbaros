@@ -251,7 +251,7 @@ impl AgentSurface {
                             .on_scroll(cx.listener(|_, _, _, cx| cx.notify()))
                             .child(body),
                     )
-                    .when(reading.handle.offset().y < px(-1.), |area| area.child(top_fade(p, 32.))),
+                    .when(reading.handle.offset().y < px(-1.), |area| area.child(top_fade(p, 14.))),
             )
             .child(
                 div()

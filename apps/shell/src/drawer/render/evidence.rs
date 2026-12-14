@@ -265,7 +265,7 @@ impl AgentSurface {
                             .tooltip(move |_, cx| cx.new(|_| style::Tip::new(path.clone(), p)).into()),
                     )
                     .child(
-                        line("Read here, edited in parent", p)
+                        line("·  Read here, edited in parent", p)
                             .text_color(rgb(p.text))
                             .flex_none(),
                     ),
