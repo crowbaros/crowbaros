@@ -1067,6 +1067,38 @@ fn a_harness_that_chooses_its_own_model_does_not_prompt_for_one(cx: &mut TestApp
 }
 
 #[gpui::test]
+fn removing_the_last_saved_model_focuses_refresh_when_the_harness_chooses(cx: &mut TestAppContext) {
+    use crowbar_protocol::lever::AddedModel;
+    let (view, window) = open("harness-default", cx);
+    window.update(|_, cx| {
+        view.update(cx, |v, cx| {
+            let mut snapshot = v.state.snapshot().clone();
+            let instance = snapshot
+                .instances
+                .iter_mut()
+                .find(|i| i.config.id == "example-acp")
+                .unwrap();
+            instance.config.models.added.push(AddedModel {
+                id: "local/sample".into(),
+                name: "Sample".into(),
+                provider: None,
+                provider_name: None,
+            });
+            v.state.apply_snapshot(snapshot);
+            cx.notify();
+        });
+    });
+    click(window, Role::Tab, "Models");
+    click(window, Role::Button, "Remove added Model local/sample");
+    assert_eq!(focus_name(window), "Refresh");
+    assert!(
+        assert_window_tree(window)
+            .find(Role::Button, "Remove added Model local/sample")
+            .is_none()
+    );
+}
+
+#[gpui::test]
 fn model_entry_groups_its_actions_and_returns_to_the_add_button(cx: &mut TestAppContext) {
     let (_, window) = open("harnesses", cx);
     click(window, Role::Tab, "Models");

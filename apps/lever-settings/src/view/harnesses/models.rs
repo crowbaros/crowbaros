@@ -24,6 +24,8 @@ pub(super) fn render_models_section(
     let hidden_count = rows.iter().filter(|r| r.hidden).count();
     let total = rows.len();
     let refreshing = state.refreshing_models.contains(&id);
+    let can_refresh =
+        connected && !refreshing && inst.config.enabled && inst.state != crowbar_protocol::lever::InstanceState::Locked;
     let id_refresh = id.clone();
     let id_add = id.clone();
     let refresh_id = format!("models-refresh-{id}");
@@ -82,10 +84,7 @@ pub(super) fn render_models_section(
                         refresh_id,
                         if refreshing { "Refreshing…" } else { "Refresh" },
                         false,
-                        connected
-                            && !refreshing
-                            && inst.config.enabled
-                            && inst.state != crowbar_protocol::lever::InstanceState::Locked,
+                        can_refresh,
                         WidgetCtx::new(&refresh_focus, refresh_focused, palette),
                         view.action_cb(cx, move |this, _, cx| {
                             this.spawn_refresh_models(id_refresh.clone(), true, cx);
@@ -298,6 +297,13 @@ pub(super) fn render_models_section(
                         .items_center()
                         .gap(px(10.))
                         .when(row.added, |d| {
+                            let after_removal = if !automatic {
+                                toggle_add_focus.clone()
+                            } else if can_refresh {
+                                refresh_focus.clone()
+                            } else {
+                                view.focus_for(&view.detail.tab_key(), cx)
+                            };
                             let rm_id = format!("model-rm-{mid}");
                             let rm_focus = view.focus_for(&rm_id, cx);
                             let rm_focused = rm_focus.is_focused(window);
@@ -315,7 +321,7 @@ pub(super) fn render_models_section(
                                     WidgetCtx::new(&rm_focus, rm_focused, palette),
                                     view.action_cb(cx, move |this, window, cx| {
                                         if this.state.remove_custom_model(&inst_rm, &mid_rm, this.backend.as_ref()) {
-                                            window.focus(&this.focus_for("models-toggle-add", cx), cx);
+                                            window.focus(&after_removal, cx);
                                         }
                                         cx.notify();
                                     }),
