@@ -98,7 +98,7 @@ impl Launcher {
             .rounded(px(8.))
             .overflow_hidden()
             .when(selected, |d| d.bg(rgb(bg)))
-            .when(!self.busy, |d| d.cursor_pointer())
+            .when(!self.busy, gpui::Styled::cursor_pointer)
             .child(
                 div()
                     .size(px(28.))

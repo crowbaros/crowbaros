@@ -376,7 +376,7 @@ fn selection_follows_the_app_when_the_catalog_refreshes(cx: &mut gpui::TestAppCo
     win.simulate_keystrokes("shift-f10");
     handle
         .update(cx, |v, _, cx| {
-            v.set_apps(vec![app_entry("alt.desktop", "Different")], cx)
+            v.set_apps(vec![app_entry("alt.desktop", "Different")], cx);
         })
         .unwrap();
     win.run_until_parked();
