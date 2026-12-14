@@ -76,14 +76,7 @@ pub(crate) fn render_harnesses(
                 .flex()
                 .items_center()
                 .gap(px(8.))
-                .child(
-                    div()
-                        .flex_1()
-                        .text_size(px(20.))
-                        .font_weight(FontWeight::BOLD)
-                        .text_color(rgb(palette.text))
-                        .child("Harnesses"),
-                )
+                .child(crate::view::widgets::page_title("Harnesses", palette).flex_1())
                 .child(ghost_action(
                     "harnesses-check-again",
                     if state.checking { "Checking…" } else { "Check again" },

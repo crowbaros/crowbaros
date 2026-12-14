@@ -308,10 +308,19 @@ pub(crate) fn page(state: &LeverSettingsState, palette: UiPalette) -> Div {
         })
 }
 
-pub(crate) fn page_title(title: &'static str, palette: UiPalette) -> Div {
-    div()
+pub(crate) fn page_title(title: &'static str, palette: UiPalette) -> Stateful<Div> {
+    section_title(title, palette)
         .text_size(px(20.))
         .font_weight(FontWeight::BOLD)
+}
+
+pub(crate) fn section_title(title: &'static str, palette: UiPalette) -> Stateful<Div> {
+    div()
+        .id(title)
+        .role(Role::Heading)
+        .aria_label(title)
+        .text_size(px(crowbar_ui::TEXT_SECTION))
+        .font_weight(FontWeight::SEMIBOLD)
         .text_color(rgb(palette.text))
         .child(title)
 }

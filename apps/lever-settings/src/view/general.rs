@@ -3,12 +3,12 @@
 use crate::drawer_place::{WIDTH_PRESETS, preset_matches};
 use crate::state::LeverSettingsState;
 use crate::view::widgets::{
-    WidgetCtx, dropdown_box, dropdown_wrap, mono_value, page, page_title, select_option, select_trigger,
+    WidgetCtx, dropdown_box, dropdown_wrap, mono_value, page, page_title, section_title, select_option, select_trigger,
     settings_group, settings_row,
 };
 use crate::view::{Dropdown, LeverSettingsView};
-use crowbar_ui::{TEXT_SECTION, UiPalette};
-use gpui::{Context, FontWeight, IntoElement, Role, Window, div, prelude::*, px, rgb};
+use crowbar_ui::UiPalette;
+use gpui::{Context, IntoElement, Role, Window, div, prelude::*, px};
 
 pub(crate) fn render_general(
     view: &LeverSettingsView,
@@ -186,12 +186,13 @@ pub(crate) fn render_general(
         ));
 
     page(state, palette)
+        .child(page_title("General", palette))
         .child(
             div()
                 .flex()
                 .flex_col()
                 .gap(px(8.0))
-                .child(page_title("Agent’s surface", palette))
+                .child(section_title("Agent’s surface", palette))
                 .child(surface_group),
         )
         .child(
@@ -199,13 +200,7 @@ pub(crate) fn render_general(
                 .flex()
                 .flex_col()
                 .gap(px(8.0))
-                .child(
-                    div()
-                        .text_size(px(TEXT_SECTION))
-                        .font_weight(FontWeight::SEMIBOLD)
-                        .text_color(rgb(palette.text))
-                        .child("Lever"),
-                )
+                .child(section_title("Lever", palette))
                 .child(lever_group),
         )
 }

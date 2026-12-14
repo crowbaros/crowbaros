@@ -15,6 +15,27 @@ fn open<'a>(scene: &str, cx: &'a mut TestAppContext) -> (Entity<LeverSettingsVie
 }
 
 #[gpui::test]
+fn settings_headings_name_the_page_before_its_sections(cx: &mut TestAppContext) {
+    for (scene, headings) in [
+        ("harnesses", &["Harnesses"][..]),
+        ("add-step-3", &["Add harness"][..]),
+        ("threads", &["Threads", "New threads", "Delegation", "Titles"][..]),
+        ("general", &["General", "Agent’s surface", "Lever"][..]),
+    ] {
+        let (_, window) = open(scene, cx);
+        let tree = assert_window_tree(window);
+        let labels: Vec<_> = tree
+            .controls
+            .iter()
+            .filter(|c| c.role == Role::Heading)
+            .map(|c| c.name.as_str())
+            .collect();
+        assert_eq!(labels, headings);
+        window.update(|w, _| w.remove_window());
+    }
+}
+
+#[gpui::test]
 fn setup_actions_are_available_at_the_minimum_size(cx: &mut TestAppContext) {
     for (scene, action) in [
         ("add-step-1", "Continue"),

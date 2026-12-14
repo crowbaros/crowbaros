@@ -5,12 +5,12 @@
 
 use crate::state::{LeverSettingsState, PendingConfirm, STARTING_MODES};
 use crate::view::widgets::{
-    Choice, WidgetCtx, dropdown_box, dropdown_wrap, named_action, page, page_title, select_option, select_trigger,
-    settings_group, settings_row, subtle_button, switch,
+    Choice, WidgetCtx, dropdown_box, dropdown_wrap, named_action, page, page_title, section_title, select_option,
+    select_trigger, settings_group, settings_row, subtle_button, switch,
 };
 use crate::view::{Dropdown, LeverSettingsView};
 use crowbar_protocol::lever::{DelegationWhen, HarnessInstanceStatus, InstanceState};
-use crowbar_ui::{TEXT_SECTION, TEXT_SUPPORTING, UiPalette};
+use crowbar_ui::{TEXT_SUPPORTING, UiPalette};
 use gpui::{Context, FontWeight, IntoElement, Window, div, prelude::*, px, rgb};
 
 const TITLES_OWN_HARNESS: &str = "The thread's own harness";
@@ -421,13 +421,7 @@ fn delegation_group(
         .flex()
         .flex_col()
         .gap(px(8.0))
-        .child(
-            div()
-                .text_size(px(TEXT_SECTION))
-                .font_weight(FontWeight::SEMIBOLD)
-                .text_color(rgb(palette.text))
-                .child("Delegation"),
-        )
+        .child(section_title("Delegation", palette))
         .child(group.child(manage_limits(view, state, palette, window, cx)))
 }
 
@@ -946,12 +940,13 @@ pub(crate) fn render_threads(
     ));
 
     page(state, palette)
+        .child(page_title("Threads", palette))
         .child(
             div()
                 .flex()
                 .flex_col()
                 .gap(px(8.0))
-                .child(page_title("New threads", palette))
+                .child(section_title("New threads", palette))
                 .child(group)
                 .when_some(last_pick_note(state), |d, note| {
                     d.child(
@@ -974,13 +969,7 @@ pub(crate) fn render_threads(
                         .flex()
                         .flex_col()
                         .gap(px(2.0))
-                        .child(
-                            div()
-                                .text_size(px(TEXT_SECTION))
-                                .font_weight(FontWeight::SEMIBOLD)
-                                .text_color(rgb(palette.text))
-                                .child("Titles"),
-                        )
+                        .child(section_title("Titles", palette))
                         .child(
                             div()
                                 .text_size(px(TEXT_SUPPORTING))

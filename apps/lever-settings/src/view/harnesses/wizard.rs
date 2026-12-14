@@ -114,13 +114,7 @@ pub(super) fn render_add_wizard(
                         .flex()
                         .flex_col()
                         .gap(px(4.0))
-                        .child(
-                            div()
-                                .text_size(px(20.0))
-                                .font_weight(FontWeight::SEMIBOLD)
-                                .text_color(rgb(palette.text))
-                                .child("Add harness"),
-                        )
+                        .child(crate::view::widgets::page_title("Add harness", palette))
                         .child(
                             div()
                                 .text_size(px(TEXT_SUPPORTING))
