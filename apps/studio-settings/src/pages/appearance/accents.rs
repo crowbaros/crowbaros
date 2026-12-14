@@ -152,7 +152,11 @@ impl Controls {
                             ),
                     )
                 })
-                .child(div().when(selected, gpui::Styled::underline).child(name))
+                .child(
+                    div()
+                        .when(selected, |d| d.font_weight(gpui::FontWeight::BOLD))
+                        .child(name),
+                )
                 .when(editable, |b| b.cursor_pointer().hover(choice_hover))
                 .on_click(cx.listener(move |this, _, w, cx| Self::activate(this, Edit::Choose(index), w, cx)))
                 .on_key_down(cx.listener(move |this, event: &KeyDownEvent, w, cx| {
