@@ -60,7 +60,9 @@ fn search_choice_and_dismissal_fit_together_at_high_scale(cx: &mut TestAppContex
         visible(&mut ui, Role::Button, "Previous theme", 22., 22.);
         visible(&mut ui, Role::RadioButton, "Nullkeel Dark", 90., 24.);
         visible(&mut ui, Role::Button, "Next theme", 22., 22.);
-        visible(&mut ui, Role::Button, "Customize", 58., 22.);
+        if width >= 600. {
+            visible(&mut ui, Role::Button, "Customize", 58., 22.);
+        }
         visible(&mut ui, Role::Button, "Close", 42., 22.);
         focus(&mut ui, "Nullkeel Dark");
     }
@@ -166,4 +168,81 @@ fn an_empty_search_does_not_offer_to_keep_an_unidentified_preview(cx: &mut TestA
     visible(&mut ui, Role::Button, "Keep", 38., 22.);
     ui.keys("escape");
     assert_eq!(ui.trials().len(), 1);
+}
+
+#[gpui::test]
+fn compact_options_can_hand_the_displayed_preview_to_appearance(cx: &mut TestAppContext) {
+    let mut ui = Switcher::open(false, cx);
+    resize(&mut ui, 213., 133.);
+    ui.keys("right");
+    ui.observe(1);
+    ui.click_button("Theme options");
+    ui.keys("end up");
+    focus(&mut ui, "Customize");
+    visible(&mut ui, Role::Button, "Customize", 100., 23.);
+    ui.click_button("Customize");
+    assert_eq!(ui.calls("customize_theme")[0]["trial_id"], format!("{:032x}", 1));
+    assert_eq!(ui.trials().len(), 1);
+    ui.assert_disconnected();
+}
+
+#[gpui::test]
+fn compact_keep_is_only_available_on_the_displayed_choice(cx: &mut TestAppContext) {
+    let mut ui = Switcher::open(false, cx);
+    resize(&mut ui, 320., 200.);
+    ui.keys("right");
+    ui.observe(1);
+    ui.keys("n o r d");
+    visible(&mut ui, Role::RadioButton, "Nord", 85., 24.);
+    assert!(assert_window_tree(&mut ui.window).find(Role::Button, "Keep").is_none());
+    ui.keys("enter");
+    assert_eq!(ui.trials()[1]["action"], "browse");
+    ui.observe(2);
+    visible(&mut ui, Role::Button, "Keep", 38., 22.);
+    ui.keys("escape");
+}
+
+#[gpui::test]
+fn a_pinned_picture_requires_a_separate_choice_to_release_it(cx: &mut TestAppContext) {
+    let mut ui = Switcher::open(true, cx);
+    resize(&mut ui, 213., 133.);
+    ui.click_button("Wallpapers");
+    focus(&mut ui, "Follow theme wallpaper");
+    visible(&mut ui, Role::Button, "Follow theme wallpaper", 122., 24.);
+    visible(&mut ui, Role::Status, "Unpins your picture", 92., 12.);
+    resize(&mut ui, 320., 200.);
+    ui.keys("up");
+    focus(&mut ui, "Nullkeel Dark");
+    ui.keys("right");
+    ui.observe(1);
+    ui.keys("down");
+    focus(&mut ui, "Nullkeel Light");
+    ui.click_button("Cancel");
+    assert!(ui.calls("follow_theme_wallpaper").is_empty());
+    assert_eq!(ui.trials().len(), 1);
+}
+
+#[gpui::test]
+fn scrolling_the_options_menu_never_leaves_a_hidden_action_armed(cx: &mut TestAppContext) {
+    use gpui::{ScrollDelta, ScrollEvent, ScrollSource, TouchPhase, point};
+    let mut ui = Switcher::open(false, cx);
+    resize(&mut ui, 213., 133.);
+    ui.keys("shift-tab");
+    let target = visible(&mut ui, Role::Button, "Create theme…", 100., 23.);
+    let scale = ui.window.update(|w, _| w.scale_factor());
+    ui.window.simulate_event(ScrollEvent {
+        position: target.center_logical(scale).unwrap(),
+        delta: ScrollDelta::Lines(point(0., 10.)),
+        modifiers: gpui::Modifiers::none(),
+        touch_phase: TouchPhase::Moved,
+        source: ScrollSource::Pointer,
+    });
+    ui.window.run_until_parked();
+    visible(&mut ui, Role::Button, "All themes", 100., 23.);
+    ui.keys("enter");
+    assert!(ui.calls("launch").is_empty());
+    ui.keys("down");
+    focus(&mut ui, "All themes");
+    ui.keys("escape escape");
+    assert!(ui.trials().is_empty());
 }
