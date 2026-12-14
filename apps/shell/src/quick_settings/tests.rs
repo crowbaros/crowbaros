@@ -105,3 +105,163 @@ fn escape_leaves_power_choices_before_dismissing_quick_settings(cx: &mut TestApp
     win.simulate_keystrokes("escape");
     assert!(model.read_with(cx, |m, _| m.active_popover.is_none()));
 }
+
+use serde_json::{Value, json};
+
+fn with_devices(cx: &mut TestAppContext, run: impl FnOnce(&mut VisualTestContext)) -> Vec<Value> {
+    use crowbar_ipc::line::{read_request_line, write_json_line};
+    use crowbar_protocol::launcher::MAX_SHELL_REQUEST_BYTES;
+    use std::os::unix::net::{UnixListener, UnixStream};
+    let (model, mut win) = open(devices(), cx);
+    let home = tempfile::tempdir().unwrap();
+    let socket = home.path().join("devices.sock");
+    let server = UnixListener::bind(&socket).unwrap();
+    model.update(cx, |m, _| {
+        m.launcher_client = LauncherClient::with_socket(socket.clone())
+    });
+    let task = std::thread::spawn(move || {
+        let mut requests = Vec::new();
+        let mut volume = 65;
+        let mut muted = false;
+        let mut mic_muted = false;
+        for stream in server.incoming() {
+            let mut stream = stream.unwrap();
+            let Ok(bytes) = read_request_line(&mut stream, MAX_SHELL_REQUEST_BYTES) else {
+                break;
+            };
+            let op: Value = serde_json::from_slice(&bytes).unwrap();
+            let response = match op["op"].as_str().unwrap() {
+                "set_volume" | "toggle_mute" | "toggle_mic_mute" => {
+                    if op["op"] == "toggle_mute" {
+                        muted = !muted;
+                    } else if op["op"] == "toggle_mic_mute" {
+                        mic_muted = !mic_muted;
+                    } else {
+                        volume = op["percent"].as_u64().unwrap();
+                    }
+                    json!({"ok":true,"audio":{"available":true,"volume":volume,"muted":muted,"sink_name":"Speakers","mic_available":true,"mic_muted":mic_muted}})
+                }
+                "set_brightness" => json!({"ok":true, "brightness":{"available":true,"percent":op["percent"]}}),
+                "set_wifi_power" => json!({"ok":true,"wifi":{"available":true,"powered":op["powered"]}}),
+                "set_bluetooth_power" => json!({"ok":false,"error":"Radio unavailable"}),
+                _ => json!({"ok":false,"error":"Unexpected operation"}),
+            };
+            requests.push(op);
+            write_json_line(&mut stream, &response).unwrap();
+        }
+        requests
+    });
+    run(&mut win);
+    win.run_until_parked();
+    drop(UnixStream::connect(socket).unwrap());
+    task.join().unwrap()
+}
+
+fn center(win: &mut VisualTestContext, role: Role, name: &str) -> gpui::Point<gpui::Pixels> {
+    let scale = win.update(|w, _| w.scale_factor());
+    crowbar_ui::assert_window_tree(win)
+        .find(role, name)
+        .unwrap()
+        .center_logical(scale)
+        .unwrap()
+}
+
+fn level(win: &mut VisualTestContext, name: &str) -> f64 {
+    crowbar_ui::assert_window_tree(win)
+        .find(Role::Slider, name)
+        .unwrap()
+        .numeric_value
+        .unwrap()
+}
+
+#[gpui::test]
+fn slider_drag_previews_then_commits_once_or_cancels_without_writing(cx: &mut TestAppContext) {
+    use gpui::{MouseButton, point};
+    let requests = with_devices(cx, |win| {
+        let middle = center(win, Role::Slider, "Volume");
+        let far_left = point(px(4.), middle.y + px(60.));
+        win.simulate_mouse_move(middle, None, Default::default());
+        win.simulate_mouse_down(middle, MouseButton::Left, Default::default());
+        win.simulate_mouse_move(far_left, MouseButton::Left, Default::default());
+        assert_eq!(level(win, "Volume"), 0.);
+        win.simulate_keystrokes("escape");
+        win.simulate_mouse_up(far_left, MouseButton::Left, Default::default());
+        assert_eq!(level(win, "Volume"), 65.);
+        win.simulate_mouse_move(middle, None, Default::default());
+        win.simulate_click(middle, Default::default());
+        win.run_until_parked();
+        assert_eq!(level(win, "Volume"), 50.);
+        win.simulate_mouse_down(middle, MouseButton::Left, Default::default());
+        win.simulate_mouse_move(far_left, MouseButton::Left, Default::default());
+        win.simulate_mouse_up(far_left, MouseButton::Left, Default::default());
+        win.run_until_parked();
+        assert_eq!(level(win, "Volume"), 0.);
+    });
+    assert_eq!(
+        requests,
+        [
+            json!({"op":"set_volume","percent":50}),
+            json!({"op":"set_volume","percent":0})
+        ]
+    );
+}
+
+#[gpui::test]
+fn the_keyboard_sets_levels_and_updates_only_the_intended_device(cx: &mut TestAppContext) {
+    use gpui::Toggled;
+    let requests = with_devices(cx, |win| {
+        win.simulate_keystrokes("tab left");
+        win.run_until_parked();
+        assert_eq!(level(win, "Volume"), 60.);
+        win.simulate_keystrokes("tab space");
+        win.run_until_parked();
+        focused(win, Role::Button, "Unmute output");
+        assert_eq!(level(win, "Volume"), 60.);
+        win.simulate_keystrokes("tab home");
+        win.run_until_parked();
+        assert_eq!(level(win, "Brightness"), 5.);
+        win.simulate_keystrokes("left");
+        win.simulate_keystrokes("end");
+        win.run_until_parked();
+        assert_eq!(level(win, "Brightness"), 100.);
+        for name in ["Microphone", "Wi-Fi", "Bluetooth"] {
+            win.simulate_keystrokes("tab enter");
+            win.run_until_parked();
+            let report = crowbar_ui::assert_window_tree(win);
+            assert_eq!(
+                report.find(Role::Switch, name).unwrap().toggled,
+                Some(Toggled::False),
+                "{name}"
+            );
+        }
+        focused(win, Role::Switch, "Bluetooth");
+        assert_eq!(level(win, "Volume"), 60.);
+        assert_eq!(level(win, "Brightness"), 100.);
+    });
+    assert_eq!(
+        requests,
+        [
+            json!({"op":"set_volume","percent":60}),
+            json!({"op":"toggle_mute"}),
+            json!({"op":"set_brightness","percent":5}),
+            json!({"op":"set_brightness","percent":100}),
+            json!({"op":"toggle_mic_mute"}),
+            json!({"op":"set_wifi_power","powered":false}),
+            json!({"op":"set_bluetooth_power","powered":true}),
+        ]
+    );
+}
+
+#[gpui::test]
+fn a_second_click_on_power_cannot_choose_a_power_action(cx: &mut TestAppContext) {
+    let requests = with_devices(cx, |win| {
+        let point = center(win, Role::Button, "Power");
+        win.simulate_click(point, Default::default());
+        win.run_until_parked();
+        focused(win, Role::Button, "Back");
+        win.simulate_click(point, Default::default());
+        win.run_until_parked();
+        focused(win, Role::Button, "Power");
+    });
+    assert!(requests.is_empty());
+}

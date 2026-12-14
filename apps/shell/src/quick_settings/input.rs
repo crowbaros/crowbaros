@@ -106,7 +106,7 @@ impl QuickSettingsPopover {
         let panel = cx.entity();
         cx.spawn(async move |_, cx| {
             let result = task.await;
-            let _ = panel.update(cx, |this, cx| {
+            panel.update(cx, |this, cx| {
                 this.busy = None;
                 let next = this.queued.take();
                 match result {
