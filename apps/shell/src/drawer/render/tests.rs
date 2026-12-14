@@ -2762,6 +2762,20 @@ fn a_short_review_keeps_its_question_close_and_a_long_one_keeps_submit_in_reach(
             assert!(scroll.size.height < px(260.), "{scroll:?}");
         });
     }
+    let tree = win.activate_a11y().unwrap();
+    for label in ["Tests", "Custom answer"] {
+        assert!(
+            tree.nodes.iter().any(|(_, node)| {
+                node.role() == gpui::Role::RadioButton
+                    && node.label() == Some(label)
+                    && node.toggled() == Some(gpui::Toggled::False)
+            }),
+            "{label}"
+        );
+    }
+    assert!(tree.nodes.iter().any(|(_, node)| node.role() == gpui::Role::Button
+        && node.label().is_some_and(|v| v.starts_with("Collapse Question"))
+        && node.is_expanded() == Some(true)));
 }
 
 #[gpui::test]
