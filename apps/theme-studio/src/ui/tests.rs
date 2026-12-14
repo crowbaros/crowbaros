@@ -78,7 +78,14 @@ fn choosing_artwork_is_cancellable_and_preserves_the_palette_on_failure(cx: &mut
     cx.simulate_keystrokes("ctrl-q ctrl-o");
     assert!(!cx.did_prompt_for_paths());
     cx.update(|_, cx| assert!(studio.read(cx).draft.confirming_close));
-    cx.simulate_keystrokes("escape f o a m");
+    cx.simulate_keystrokes("escape ctrl-s");
+    cx.update(|_, cx| assert!(studio.read(cx).error));
+    cx.simulate_keystrokes("f o a m");
+    cx.run_until_parked();
+    cx.update(|_, cx| {
+        let s = studio.read(cx);
+        assert!(!s.error && !s.message.contains("before saving"), "{}", s.message);
+    });
     std::fs::copy(&second, &first).unwrap();
     cx.simulate_keystrokes("ctrl-s");
     cx.run_until_parked();
@@ -109,6 +116,16 @@ fn choosing_artwork_is_cancellable_and_preserves_the_palette_on_failure(cx: &mut
     assert_eq!(active.background.as_deref(), Some("warm-sand.png"));
     let theme = store.get_theme("foam").unwrap();
     assert_eq!(theme.backgrounds, ["warm-sand.png", "sea-glass.png"]);
+    cx.simulate_keystrokes("ctrl-l");
+    cx.run_until_parked();
+    cx.update(|_, cx| {
+        let s = studio.read(cx);
+        assert!(
+            s.draft.is_dirty() && !s.message.starts_with("Saved and applied"),
+            "{}",
+            s.message
+        );
+    });
 }
 
 #[gpui::test]

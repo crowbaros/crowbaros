@@ -114,7 +114,7 @@ impl Studio {
         });
         let name_subscription = cx.subscribe_in(&name, w, |s: &mut Self, _, event, _, cx| {
             if matches!(event, InputEvent::Change) {
-                s.draft.changed();
+                s.edit_draft();
                 cx.notify();
             }
         });
@@ -166,6 +166,13 @@ impl Studio {
         s.controls.handle(StudioControl::Extract, cx).focus(w, cx);
         s.execute(Action::Refresh, w, cx);
         s
+    }
+    fn edit_draft(&mut self) {
+        self.draft.changed();
+        if !self.busy {
+            self.message.clear();
+            self.error = false;
+        }
     }
     fn reveal_active(&mut self) {
         self.library_index = self
@@ -263,14 +270,17 @@ impl Studio {
                 if self.backgrounds.is_empty() || self.appearance == mode {
                     return;
                 }
-                self.draft.changed();
+                self.edit_draft();
                 self.appearance = mode;
                 self.colors = extract::palette_from_accent(self.chosen_accent, mode);
                 cx.notify();
                 return;
             }
             Action::Accent(color) => {
-                self.draft.changed();
+                if self.chosen_accent == color {
+                    return;
+                }
+                self.edit_draft();
                 self.chosen_accent = color;
                 self.colors = extract::palette_from_accent(color, self.appearance);
                 cx.notify();
@@ -391,9 +401,12 @@ impl Studio {
                     _ => true,
                 });
                 match result {
-                    Ok(message) => {
+                    Ok(mut message) => {
                         if let Some(revision) = saving_revision {
                             s.draft.saved(revision);
+                            if s.draft.is_dirty() {
+                                message.push_str(". Further edits are unsaved.");
+                            }
                         }
                         s.message = message;
                     }
