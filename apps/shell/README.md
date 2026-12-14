@@ -246,8 +246,10 @@ historical behavior evidence, not a current Fedora workflow.
   has a button in its header in the Agent's surface that goes there too.
 - Right-clicking a thread's chip or its row in the workspace menu opens a
   menu of its windows, wherever they are (`crowbaros-agent-window-menu`).
-  Each row shows its workspace when on one of the person's workspaces and
-  whether it is minimized, offers
+  Use Tab and Shift+Tab to move between actions, Enter or Space to choose,
+  and Escape to close. A long list scrolls to keep the focused window in
+  view. Each row shows whether the window is minimized and which of the
+  person's workspaces it is on, if any. It offers
   **Minimize** (`minimize_window`) or **Restore** (`focus_window`), and
   offers **Bring here** (for a window in the Agent's workspace, via
   `move_window`, also showing the person's workspace if they are visiting the
