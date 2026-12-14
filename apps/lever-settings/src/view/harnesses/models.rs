@@ -30,6 +30,22 @@ pub(super) fn render_models_section(
     let toggle_add_focus = view.focus_for("models-toggle-add", cx);
     let toggle_add_focused = toggle_add_focus.is_focused(window);
 
+    let adding = view.editor() == Some(&Editor::Model);
+    let edit_action = |cx: &mut Context<LeverSettingsView>| {
+        subtle_button(
+            "models-toggle-add",
+            if adding { "Cancel" } else { "Add Model" },
+            total == 0 && !adding && !state.draft_is_dirty(),
+            false,
+            connected,
+            WidgetCtx::new(&toggle_add_focus, toggle_add_focused, palette),
+            view.action_cb(cx, |this, window, cx| {
+                this.toggle_editor(Editor::Model, window, cx);
+                cx.notify();
+            }),
+        )
+    };
+
     let mut section = div().w_full().pt(px(4.)).flex().flex_col().child(
         div()
             .px(px(16.))
@@ -71,26 +87,11 @@ pub(super) fn render_models_section(
                             this.spawn_refresh_models(id_refresh.clone(), true, cx);
                         }),
                     ))
-                    .child(subtle_button(
-                        "models-toggle-add",
-                        if view.editor() == Some(&Editor::Model) {
-                            "Cancel"
-                        } else {
-                            "+ Add Model"
-                        },
-                        total == 0 && view.editor() != Some(&Editor::Model) && !state.draft_is_dirty(),
-                        false,
-                        connected,
-                        WidgetCtx::new(&toggle_add_focus, toggle_add_focused, palette),
-                        view.action_cb(cx, |this, window, cx| {
-                            this.toggle_editor(Editor::Model, window, cx);
-                            cx.notify();
-                        }),
-                    )),
+                    .when(!adding, |row| row.child(edit_action(cx))),
             ),
     );
 
-    if view.editor() == Some(&Editor::Model) {
+    if adding {
         let submit_focus = view.focus_for("models-add-submit", cx);
         let submit_focused = submit_focus.is_focused(window);
         section = section.child(
@@ -102,7 +103,8 @@ pub(super) fn render_models_section(
                 .items_center()
                 .gap(px(8.0))
                 .child(crate::view::widgets::input_field(view.new_model_id_input.clone()).flex_1())
-                .child(crate::view::widgets::input_field(view.new_model_name_input.clone()).w(px(140.0)))
+                .child(crate::view::widgets::input_field(view.new_model_name_input.clone()).w(gpui::relative(0.28)))
+                .child(edit_action(cx))
                 .child(subtle_button(
                     "models-add-submit",
                     "Add",

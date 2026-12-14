@@ -308,7 +308,7 @@ fn models_can_be_reordered_and_shown_without_changing_the_chosen_harness(cx: &mu
         assert!(rows.iter().all(|row| !row.hidden));
     });
     click(window, Role::Button, "Remove added Model local/qwen-coder");
-    assert_eq!(focus_name(window), "+ Add Model");
+    assert_eq!(focus_name(window), "Add Model");
 }
 
 #[gpui::test]
@@ -652,7 +652,7 @@ fn cancelling_an_entry_cannot_carry_its_text_to_another_harness(cx: &mut TestApp
     cx.update(crate::bind_settings_keys);
     let (view, window) = open("harnesses", cx);
     click(window, Role::Tab, "Environment");
-    click(window, Role::Button, "+ Add variable");
+    click(window, Role::Button, "Add variable");
     window.update(|_, cx| {
         view.update(cx, |v, cx| {
             v.new_env_key_input.update(cx, |i, cx| i.set_text("EXAMPLE_NAME", cx));
@@ -664,9 +664,9 @@ fn cancelling_an_entry_cannot_carry_its_text_to_another_harness(cx: &mut TestApp
         assert!(v.new_env_key_input.read(cx).text().is_empty());
         assert!(v.new_env_val_input.read(cx).text().is_empty());
     });
-    assert_eq!(focus_name(window), "+ Add variable");
+    assert_eq!(focus_name(window), "Add variable");
     click(window, Role::Tab, "Models");
-    click(window, Role::Button, "+ Add Model");
+    click(window, Role::Button, "Add Model");
     window.update(|_, cx| {
         view.update(cx, |v, cx| {
             v.new_model_id_input.update(cx, |i, cx| i.set_text("example/unit", cx));
@@ -679,7 +679,7 @@ fn cancelling_an_entry_cannot_carry_its_text_to_another_harness(cx: &mut TestApp
         .find(|x| x.role == Role::ListItem && x.name.starts_with("Work,"))
         .unwrap();
     click(window, Role::ListItem, &work.name);
-    click(window, Role::Button, "+ Add Model");
+    click(window, Role::Button, "Add Model");
     view.read_with(window, |v, cx| {
         assert_eq!(v.state.selected_id.as_deref(), Some("opencode-work"));
         assert!(v.new_model_id_input.read(cx).text().is_empty());
@@ -689,11 +689,27 @@ fn cancelling_an_entry_cannot_carry_its_text_to_another_harness(cx: &mut TestApp
 }
 
 #[gpui::test]
+fn model_entry_groups_its_actions_and_returns_to_the_add_button(cx: &mut TestAppContext) {
+    let (_, window) = open("harnesses", cx);
+    click(window, Role::Tab, "Models");
+    click(window, Role::Button, "Add Model");
+    let tree = assert_window_tree(window);
+    let id = tree.find(Role::TextInput, "Model ID").unwrap().bounds.unwrap();
+    let cancel = tree.find(Role::Button, "Cancel").unwrap().bounds.unwrap();
+    let add = tree.find(Role::Button, "Add").unwrap().bounds.unwrap();
+    assert!(cancel.y0 == add.y0 && cancel.y1 == add.y1 && cancel.x1 < add.x0);
+    assert!(id.y0 <= cancel.y0 && add.y1 <= id.y1);
+    click(window, Role::Button, "Cancel");
+    assert_eq!(focus_name(window), "Add Model");
+    assert!(assert_window_tree(window).find(Role::TextInput, "Model ID").is_none());
+}
+
+#[gpui::test]
 fn required_fields_control_their_buttons_as_text_changes(cx: &mut TestAppContext) {
     for (scene, tab, start, submit) in [
-        ("harnesses", "Models", "+ Add Model", "Add"),
+        ("harnesses", "Models", "Add Model", "Add"),
         ("sensitive-set", "Environment", "Replace", "Save secret"),
-        ("harnesses", "Environment", "+ Add variable", "Add variable"),
+        ("harnesses", "Environment", "Add variable", "Add variable"),
         ("project-limits", "", "Manage", "Add limit"),
         ("add-step-3", "", "", "Add variable"),
     ] {
@@ -705,9 +721,9 @@ fn required_fields_control_their_buttons_as_text_changes(cx: &mut TestAppContext
             click(window, Role::Button, start);
         }
         let field = view.read_with(window, |v, _| match start {
-            "+ Add Model" => v.new_model_id_input.clone(),
+            "Add Model" => v.new_model_id_input.clone(),
             "Replace" => v.edit_secret_input.clone(),
-            "+ Add variable" => v.new_env_key_input.clone(),
+            "Add variable" => v.new_env_key_input.clone(),
             "Manage" => v.project_folder_input.clone(),
             _ => v.wiz_new_env_key_input.clone(),
         });
@@ -809,7 +825,7 @@ fn secret_values_are_masked_and_cannot_become_plain_text(cx: &mut TestAppContext
     cx.update(crate::bind_settings_keys);
     let (view, window) = open("sensitive-set", cx);
     click(window, Role::Tab, "Environment");
-    click(window, Role::Button, "+ Add variable");
+    click(window, Role::Button, "Add variable");
     let sensitive = "Mark environment variable sensitive";
     click(window, Role::Switch, sensitive);
     window.update(|_, cx| {
@@ -829,7 +845,7 @@ fn secret_values_are_masked_and_cannot_become_plain_text(cx: &mut TestAppContext
     window.update(|w, _| w.remove_window());
     let (_, window) = open("sensitive-locked", cx);
     click(window, Role::Tab, "Environment");
-    click(window, Role::Button, "+ Add variable");
+    click(window, Role::Button, "Add variable");
     assert!(
         assert_window_tree(window)
             .find(Role::Switch, sensitive)
@@ -1161,7 +1177,7 @@ fn opening_a_picker_at_the_bottom_reveals_its_choices(cx: &mut TestAppContext) {
 fn clicking_the_active_page_keeps_an_open_entry(cx: &mut TestAppContext) {
     let (view, window) = open("sensitive-set", cx);
     click(window, Role::Tab, "Environment");
-    click(window, Role::Button, "+ Add variable");
+    click(window, Role::Button, "Add variable");
     window.update(|_, cx| {
         view.update(cx, |v, cx| {
             v.new_env_key_input.update(cx, |i, cx| i.set_text("EXAMPLE_NAME", cx));
@@ -1186,7 +1202,7 @@ fn deleting_an_environment_variable_returns_focus_to_add(cx: &mut TestAppContext
         let (_, window) = open("sensitive-set", cx);
         click(window, Role::Tab, "Environment");
         click(window, Role::Button, action);
-        assert_eq!(focus_name(window), "+ Add variable");
+        assert_eq!(focus_name(window), "Add variable");
         window.update(|w, _| w.remove_window());
     }
 }

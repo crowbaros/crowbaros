@@ -643,7 +643,7 @@ fn render_environment(
                         if view.editor() == Some(&Editor::Variable) {
                             "Cancel"
                         } else {
-                            "+ Add variable"
+                            "Add variable"
                         },
                         false,
                         connected,
