@@ -265,3 +265,95 @@ fn a_second_click_on_power_cannot_choose_a_power_action(cx: &mut TestAppContext)
     });
     assert!(requests.is_empty());
 }
+
+#[gpui::test]
+fn short_panels_follow_keyboard_focus_on_both_pages(cx: &mut TestAppContext) {
+    let (_, mut win) = open(devices(), cx);
+    win.simulate_resize(size(px(400.), px(208.)));
+    for (role, name) in [
+        (Role::Slider, "Volume"),
+        (Role::Button, "Mute output"),
+        (Role::Slider, "Brightness"),
+        (Role::Switch, "Microphone"),
+        (Role::Switch, "Wi-Fi"),
+        (Role::Switch, "Bluetooth"),
+        (Role::Button, "Studio Settings"),
+        (Role::Button, "Lock"),
+        (Role::Button, "Power"),
+    ] {
+        win.simulate_keystrokes("tab");
+        focused(&mut win, role, name);
+    }
+    win.simulate_keystrokes("enter end");
+    focused(&mut win, Role::Button, "Power Off");
+    win.simulate_keystrokes("escape");
+    focused(&mut win, Role::Button, "Power");
+}
+
+#[gpui::test]
+fn a_failed_switch_is_named_and_can_be_retried(cx: &mut TestAppContext) {
+    let requests = with_devices(cx, |win| {
+        win.simulate_keystrokes("shift-tab shift-tab shift-tab shift-tab enter");
+        win.run_until_parked();
+        focused(win, Role::Switch, "Bluetooth");
+        let report = crowbar_ui::assert_window_tree(win);
+        assert!(
+            report
+                .find(Role::Alert, "Couldn’t turn on Bluetooth. Try again.")
+                .is_some()
+        );
+        win.simulate_keystrokes("space");
+    });
+    assert_eq!(
+        requests,
+        [
+            json!({"op":"set_bluetooth_power","powered":true}),
+            json!({"op":"set_bluetooth_power","powered":true})
+        ]
+    );
+}
+
+#[gpui::test]
+fn a_pending_level_keeps_the_shortcut_still_and_skips_disabled_controls(cx: &mut TestAppContext) {
+    let (_, mut win) = open(devices(), cx);
+    win.simulate_keystrokes("tab");
+    let before = center(&mut win, Role::Button, "Studio Settings");
+    win.update(|window, cx| {
+        let panel = window.root::<QuickSettingsPopover>().unwrap().unwrap();
+        panel.update(cx, |panel, cx| {
+            panel.busy = Some(super::Change::Level(super::Level::Volume, 70));
+            cx.notify();
+        });
+    });
+    assert_eq!(before, center(&mut win, Role::Button, "Studio Settings"));
+    let report = crowbar_ui::assert_window_tree(&mut win);
+    assert!(report.find(Role::Status, "Setting volume…").is_some());
+    assert!(report.find(Role::Button, "Mute output").unwrap().disabled);
+    win.simulate_keystrokes("tab");
+    focused(&mut win, Role::Button, "Studio Settings");
+    win.simulate_keystrokes("shift-tab");
+    focused(&mut win, Role::Slider, "Volume");
+}
+
+#[gpui::test]
+fn rapid_level_changes_keep_the_latest_value(cx: &mut TestAppContext) {
+    let requests = with_devices(cx, |win| {
+        win.update(|window, cx| {
+            let panel = window.root::<QuickSettingsPopover>().unwrap().unwrap();
+            panel.update(cx, |panel, cx| {
+                for percent in [60, 55, 50, 45] {
+                    panel.change(super::Change::Level(super::Level::Volume, percent), cx);
+                }
+            });
+        });
+        win.run_until_parked();
+        assert_eq!(level(win, "Volume"), 45.);
+    });
+    assert_eq!(
+        requests,
+        [
+            json!({"op":"set_volume","percent":60}),
+            json!({"op":"set_volume","percent":45})
+        ]
+    );
+}
