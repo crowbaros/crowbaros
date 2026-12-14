@@ -691,11 +691,15 @@ state kept inside its part.
   `crowbar_protocol::lever`, so the shell, Lever Settings, `crowbar-ui`, and
   the terminal client ask the kind and do not branch on it.
   Lever sends Antigravity prompts to the CLI through `agy acp`. The CLI
-  owns authentication and every Model call. An instance supplies the same
-  launch arguments to its ACP session and terminal login, with `--login`
-  appended for sign-in. The session's mode selector must confirm the
-  requested mode before Lever sends a prompt. Antigravity enforces its
-  own permissions. Lever scopes continuation to the instance and folder.
+  owns authentication and every Model call. For ordinary sessions an
+  instance supplies the same launch arguments to ACP and terminal login,
+  with `--login` appended for sign-in. The session's mode selector must
+  confirm the requested mode before Lever sends a prompt. A reviewer
+  runs with a private home and agent, inherited customizations disabled
+  and only `read_file` enabled. Before sharing each review message,
+  Lever matches a fresh check to the [CLI's local session record](development/lever-council-isolation-2026-12-14.md).
+  Antigravity enforces its own permissions. Lever scopes continuation
+  to the instance and folder.
   Neither identifies an account. Separate settings folders can use the
   same sign-in through the desktop keyring.
   Codex runs one private app-server per active thread. Its process group,

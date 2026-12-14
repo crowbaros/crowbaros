@@ -7,10 +7,10 @@ a change, try each one on the desktop and keep the parts they like.
 
 **The first local council is on main.** All 16 pieces of the
 [first delivery plan](lever-delegation.md#first-pieces) have merged.
-The [council trials](lever-council-2026-12-13.md) ran installed
-harnesses with scripted providers. They established delivery and
-cancellation. A live three-provider council and a walkthrough on a
-running desktop still need separate evidence.
+The [scripted council](lever-council-2026-12-13.md) and
+[live three-provider council](lever-council-isolation-2026-12-14.md#two-live-councils) both
+returned a complete group and a group with one reviewer stopped.
+A walkthrough on a running desktop remains open.
 
 [Eight goals](#eight-goals) · [Merged work](#merged-work) ·
 [65 decisions](#design-decisions) · [Next deliveries](lever-issues.md) ·
@@ -29,7 +29,7 @@ child cannot replace that result. Related assignments form a task group.
 | Codex | Yes | Yes, with [verified limits](lever-codex-review-2026-12-13.md) |
 | OpenCode | Yes | Only [2.4.5 with verified free Models and read-only permissions](lever-opencode-review-2026-12-13.md). [Base bundles this version](../../base/config.json). |
 | Claude Code | Yes, with [proof of each main session call](lever-claude-caller-2026-12-13.md) | Yes, with [verified tools and settings](lever-claude-review-2026-12-13.md) |
-| Antigravity | No. [Worker calls remain unverified](lever-antigravity-caller-2026-12-13.md) | No. Worker access remains unverified in [1.5.28](lever-antigravity-review-2026-12-13.md) and [1.5.30](lever-council-eligibility-2026-12-13.md) |
+| Antigravity | No. [Worker calls remain unverified](lever-antigravity-caller-2026-12-13.md) | Only [1.5.30 with Gemini Neon at high effort and a verified read-only agent](lever-council-isolation-2026-12-14.md) |
 | Generic ACP | Requires evidence for the particular server | Requires evidence for the particular server |
 
 The [caller check](../../lever/README.md#reviews-through-the-crowbar-bridge)
@@ -55,19 +55,11 @@ can pass one check without passing the other. The person can also
 
 ## Where to start
 
-1. Keep [Antigravity][L02] unavailable for reviews until the official
-   CLI can verify the folder and effective restrictions for the session
-   and its workers before receiving any review text. The
-   [1.5.30 ACP check](lever-council-eligibility-2026-12-13.md) left
-   both unverified even with saved permission rules.
-2. Once Antigravity qualifies, use a Codex or OpenCode parent for
-   [the live council][L06]. Verify Claude Opus, Gemini Neon through the
-   official Antigravity CLI and GPT 6.3 Astra through Codex. Other parent
-   adapters can qualify independently.
-3. In parallel, [check the drawer][L11] when a graphical run is requested.
-   The [socket trials](lever-council-2026-12-13.md#what-the-checks-established)
-   opened drawer connections. They did not draw windows or test the
-   hosted Models’ judgment.
+1. [Give a research task][L07] from a plain thread, then [reuse an idle
+   child][L08], [promote a branch][L09] or [move the parent][L10].
+2. [Check the drawer][L11] when a graphical run is requested. The
+   [live trials][L06] reopened drawer connections through the surface
+   socket. They did not draw windows.
 
 ## Eight goals
 
@@ -79,7 +71,7 @@ goal is complete.
 
 | Goal | Progress | Decisions |
 | --- | --- | --- |
-| [1. Threads working together](lever-issues.md#1-threads-working-together) | A parent can give a fresh child a review and get its answer. More harnesses, other tasks, reuse, promotion and moving the parent remain. | Q1–13, Q21–22, Q28 |
+| [1. Threads working together](lever-issues.md#1-threads-working-together) | A parent can give a fresh child a review and get its answer. Research, reuse, promotion and moving the parent remain. | Q1–13, Q21–22, Q28 |
 | [2. Seeing the work](lever-issues.md#2-seeing-the-work) | The drawer groups reviews and opens a child beside its parent. A desktop walkthrough and links from findings to evidence remain. | Q4–5, Q18–19, Q38–44 |
 | [3. Coordinating work](lever-issues.md#3-coordinating-work) | Parallel reviews return together. Group controls, deliberate recovery, dependencies, messaging and nesting remain. | Q9, Q13, Q16, Q22–29, Q47–51 |
 | [4. Teams and roles](lever-issues.md#4-teams-and-roles) | The council skill works with explicit choices. Saved roles, teams and project members remain. | Q29–36 |
@@ -211,7 +203,7 @@ Keep these numbers stable when updating status.
 | **Q39** | Show progress as work happens. Fold completed work unless the person expanded it or something still needs attention. | **In use** · Questions, failures and interrupted work stay visible. A stopped group can be folded by hand. [C4] |
 | **Q40** | Use Back when narrow, parent and child side by side when wide, and add the thread list when space permits. Keep focus, drafts and reading position. | **In use** · The shell remembers reading position and composer focus for the last 16 threads. Tests cover navigation and reconnect without drawing a real desktop. [C5] [L11] |
 | **Q41** | Use the mark to communicate progress without opening the drawer. Offer a brief summary on hover or by keyboard and go straight to the chosen request. | **Partial** · The mark and parent row show activity. Direct navigation from a summary still needs work. [C4] [L23] |
-| **Q42** | Keep one answer in the parent. Identify agreement, dissent, missing evidence, decisions and next steps. Keep each source accessible. | **In use** · The skill asks for citations to the assigned turns. The scripted trials verify delivery. A live assessment remains open. [C1] [C6] [L06] |
+| **Q42** | Keep one answer in the parent. Identify agreement, dissent, missing evidence, decisions and next steps. Keep each source accessible. | **In use** · The skill asks for citations to the assigned turns. The [live council](lever-council-isolation-2026-12-14.md#two-live-councils) cited three turns and identified a stopped reviewer in a second trial. [C1] [C6] [L06] |
 | **Q43** | Offer meaningful drawer operations through ordinary language, with the same permissions and protected asks. | **Partial** · The bridge supports review operations. Apply the same rule to each new control, including teams, group Stop and workspace visits. [C2] [L13] [L20] [L29] |
 | **Q44** | Use progressive disclosure throughout. Start with a conversation. Keep the details and control close to the task, with no separate advanced mode or required setup. | **Rule** · Test new controls both when someone asks for help for the first time and when they choose every team member explicitly. [C4] [C5] [L11] [L22] |
 
@@ -249,7 +241,7 @@ Keep these numbers stable when updating status.
 | **Q62** | Review ownership, storage, events, permissions, harnesses, lifecycle and testability before deciding what to replace. | **Rule** · The [source review](../research/lever-delegation.md) records the alternatives and failure cases. [A1] [A2] [A3] [A4] |
 | **Q63** | Keep the vision, architecture, glossary, delivery dependencies and proofs in Git. Define the acceptance case before filing each implementation issue. | **Rule** · A reader can start at an issue, find its prerequisites and tell what evidence would close it. [#1047](https://github.com/crowbaros/crowbaros/issues/1047) |
 | **Q64** | Deliver one coherent outcome per pull request. Keep CrowbarOS, ordinary threads and native helpers usable at each step. | **Rule** · Follow the [repository checks](../../AGENTS.md#checks) and update the relevant contract with the change. [#1047](https://github.com/crowbaros/crowbaros/issues/1047) |
-| **Q65** | Constrain the first implementation to one local assignment and an independent council. Keep the rest of the design available for subsequent work. | **Rule** · All 16 initial pieces are merged. The live three-provider demonstration and graphical walkthrough still need evidence. [C6] [L06] [L11] |
+| **Q65** | Constrain the first implementation to one local assignment and an independent council. Keep the rest of the design available for subsequent work. | **Rule** · All 16 initial pieces are merged. Three live providers returned one report. The graphical walkthrough remains open. [C6] [L06] [L11] |
 
 [A1]: #foundation
 [A2]: #foundation

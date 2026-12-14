@@ -926,8 +926,7 @@ fn an_os_actions_request_carries_every_field_of_its_input() {
     assert_eq!(request_detail(Some(ToolKind::Other), &huge, home), (None, None));
 }
 
-#[test]
-fn review_sessions_cannot_list_or_change_ordinary_sessions_and_stop_at_a_violation() {
+fn review_harness() -> AcpHarness {
     let cfg = HarnessConfig {
         id: "review".into(),
         name: "review".into(),
@@ -957,6 +956,32 @@ fn review_sessions_cannot_list_or_change_ordinary_sessions_and_stop_at_a_violati
         "review",
         Box::new(|_, _| None),
     ));
+    harness
+}
+
+#[test]
+fn stop_treats_a_bound_probe_as_opening_until_the_review_prompt_is_dispatched() {
+    let mut harness = review_harness();
+    let review = harness.session_modes.review.as_mut().unwrap();
+    review.probe(ReviewProbe {
+        prompt: "Check".into(),
+        workspace: |_| true,
+        recorded: std::sync::Arc::new(|_, _| true),
+        effort_id: "effort",
+        read_tool: "read",
+    });
+    assert!(review.begin("t", 1, "/tmp", None));
+    assert!(harness.bind_session("t", "s"));
+    let opening = harness.opening_session();
+    harness.session_modes.review.as_mut().unwrap().prompt_sent();
+    let sent = harness.opening_session();
+    Box::new(harness).kill_tree(&[]);
+    assert!(opening && !sent);
+}
+
+#[test]
+fn review_sessions_cannot_list_or_change_ordinary_sessions_and_stop_at_a_violation() {
+    let mut harness = review_harness();
     assert_eq!(harness.capabilities(), HarnessCapabilities::default());
     assert!(!harness.list_sessions());
     assert!(!harness.load_session_history("t", "s", "/tmp", &[]));

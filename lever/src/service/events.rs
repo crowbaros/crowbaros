@@ -807,6 +807,14 @@ impl Service {
             self.sync_fallback_pid(&HarnessKey::Thread(thread_id.to_string()));
             return effects;
         }
+        if self.review_slot(thread_id).is_some()
+            && self
+                .turns
+                .working_turn(thread_id)
+                .is_some_and(|active| active.turn == turn)
+        {
+            self.request_kill_for_thread(thread_id, "after review verification failed");
+        }
         let display = if no_models {
             let empty = ModelCatalog {
                 supported: true,
@@ -1444,6 +1452,9 @@ impl Service {
             .is_none_or(|active| active.turn != turn)
         {
             return Effects::default();
+        }
+        if matches!(outcome, TurnOutcome::Stopped) && self.review_slot(thread_id).is_some() {
+            self.request_kill_for_thread(thread_id, "after the review stopped");
         }
         let mut handoff_broadcasts = Vec::new();
         if matches!(outcome, TurnOutcome::Done) {

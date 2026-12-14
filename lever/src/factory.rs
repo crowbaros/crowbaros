@@ -73,11 +73,15 @@ pub(crate) fn describe(kind: HarnessKind) -> &'static HarnessKindSpec {
 }
 
 pub(crate) fn private_review_store(key: &str) -> bool {
-    key.starts_with("opencode:")
+    key.starts_with("opencode:") || key.starts_with("antigravity:")
 }
 
 pub(crate) fn review_model(kind: HarnessKind, model: &str) -> bool {
-    kind != HarnessKind::OpenCode || opencode::review::free_model(model)
+    match kind {
+        HarnessKind::OpenCode => opencode::review::free_model(model),
+        HarnessKind::Antigravity => model == antigravity::review::MODEL,
+        _ => true,
+    }
 }
 
 pub(crate) fn check_review_program(instance: &HarnessInstanceConfig) -> Result<(), &'static str> {
@@ -103,6 +107,9 @@ pub(crate) fn review_efforts(instance: &HarnessInstanceConfig, version: Option<&
         return &[];
     }
     if instance.kind == HarnessKind::ClaudeCode && (!instance.args.is_empty() || !claude::supports_review(version)) {
+        return &[];
+    }
+    if instance.kind == HarnessKind::Antigravity && !antigravity::review::supported(instance, version) {
         return &[];
     }
     describe(instance.kind).review_efforts
@@ -202,6 +209,26 @@ mod tests {
     use std::collections::BTreeMap;
     use std::os::unix::fs::symlink;
     use std::path::{Path, PathBuf};
+
+    #[test]
+    fn antigravity_reviews_require_the_checked_cli_model_effort_and_default_sign_in() {
+        let mut instance = (antigravity::HARNESS_SPEC.builtin_instance.unwrap())();
+        instance.enabled = true;
+        for version in [None, Some("1.5.28"), Some("1.5.31")] {
+            assert!(review_efforts(&instance, version).is_empty());
+        }
+        assert_eq!(review_efforts(&instance, Some("1.5.30")), &["high"]);
+        assert!(review_model(instance.kind, "gemini-4-neon"));
+        assert!(!review_model(instance.kind, "other"));
+        instance.config_dir = Some("/tmp/other".into());
+        assert!(review_efforts(&instance, Some("1.5.30")).is_empty());
+        instance.config_dir = None;
+        instance.sensitive_env.push("GEMINI_API_KEY".into());
+        assert!(review_efforts(&instance, Some("1.5.30")).is_empty());
+        instance.sensitive_env.clear();
+        instance.env.insert("HOME".into(), "/tmp/different".into());
+        assert!(review_efforts(&instance, Some("1.5.30")).is_empty());
+    }
 
     #[test]
     fn opencode_review_targets_require_free_models_and_the_verified_cli() {

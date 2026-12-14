@@ -1784,6 +1784,23 @@ If the first check ends before Lever saves the session, start a new review.
 Deleting the child removes its private home, including the session and
 CLI logs, even after a restart. Lever warns if it cannot remove the files.
 
+Antigravity reviews require the official CLI **1.5.30**, the default
+desktop sign-in and `gemini-4-neon` at `high` effort. Leave **Config folder**
+and the instance environment empty. Lever creates a private home per
+child and refuses workspace customization folders such as `.agents`.
+Only `read_file` is available. There is no Swarm, command tool or MCP
+server. Reads can include files in the system temporary directory.
+Keep sensitive material out of the review.
+
+Before each brief or follow-up Lever checks the folder and opens the
+session with a private agent that ignores project hooks and rules. It
+sends a check with a fresh marker and no review text. Once the CLI saves
+the marker, Lever cancels the check and verifies the [session record](../docs/development/lever-council-isolation-2026-12-14.md).
+The folder, Model, effort, agent, tools and permissions must all match.
+The check may reach the provider. A different CLI version or missing
+evidence leaves the review message unsent. Follow-ups queue and resume
+the same session. Deleting the child removes its private home.
+
 If Codex cannot verify the requested access or needs more
 than one page to list its tool servers, Lever withholds the message.
 The child keeps its folder, harness, Model, effort
@@ -1928,11 +1945,11 @@ with named modes alone, only Full access passes this comparison.
 An `available` entry offers only Models and efforts the adapter can check
 for a review. See the checks for
 [Codex](../docs/development/lever-codex-review-2026-12-13.md),
-[OpenCode](../docs/development/lever-opencode-review-2026-12-13.md) and
-[Claude Code](../docs/development/lever-claude-review-2026-12-13.md).
-[Antigravity](../docs/development/lever-antigravity-review-2026-12-13.md)
-cannot confirm the folder and worker restrictions before the first
-prompt, even with Plan and `--sandbox`. A Full access parent cannot
+[OpenCode](../docs/development/lever-opencode-review-2026-12-13.md),
+[Claude Code](../docs/development/lever-claude-review-2026-12-13.md) and
+[Antigravity](../docs/development/lever-council-isolation-2026-12-14.md).
+The [live council](../docs/development/lever-council-isolation-2026-12-14.md#two-live-councils)
+used a Codex parent with Opus, Neon and Astra. A Full access parent cannot
 lift an [unverified status](../docs/development/lever-review-harnesses-2026-12-12.md).
 A catalog entry alone cannot start a review. Lever verifies the session
 on each launch.

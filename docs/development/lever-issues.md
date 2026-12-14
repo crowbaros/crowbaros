@@ -69,7 +69,7 @@ qualify the session.
 
 [#1049](https://github.com/crowbaros/crowbaros/issues/1049) · **Needs** [B6](lever-plan.md#one-local-assignment) · [Q10](lever-plan.md#q7-to-q13-who-can-take-a-task), [Q12](lever-plan.md#q7-to-q13-who-can-take-a-task)
 
-[Antigravity checks and missing guarantees](lever-antigravity-review-2026-12-13.md) · [Saved rules in 1.5.30](lever-council-eligibility-2026-12-13.md#what-antigravity-could-confirm)
+[Antigravity checks and missing guarantees](lever-antigravity-review-2026-12-13.md) · [Saved rules in 1.5.30](lever-council-eligibility-2026-12-13.md#what-antigravity-could-confirm) · [Session and tool checks](lever-antigravity-session-2026-12-13.md) · [Isolation from project hooks](lever-council-isolation-2026-12-14.md)
 
 Use the official `agy` CLI for every Model call. Verify the session and its
 workers before sharing a brief or follow-up. Plan mode alone proves too
@@ -130,7 +130,7 @@ name or local record cannot establish who issued a tool call.
 
 [#1053](https://github.com/crowbaros/crowbaros/issues/1053) · **Needs** [L01](#l01-qualify-claude-code-for-read-only-reviews), [L02](#l02-qualify-antigravity-for-read-only-reviews), [C6](lever-plan.md#the-first-council) · [Q42](lever-plan.md#q38-to-q44-progressive-disclosure), [Q65](lever-plan.md#q62-to-q65-how-to-deliver-the-work)
 
-[Council eligibility with Antigravity CLI 1.5.30](lever-council-eligibility-2026-12-13.md)
+[Initial eligibility check](lever-council-eligibility-2026-12-13.md) · [First live trials](lever-live-council-2026-12-13.md) · [Three providers with project hooks disabled](lever-council-isolation-2026-12-14.md#two-live-councils)
 
 Use an eligible Codex or OpenCode parent, an approved fixture and authorized
 accounts. Ask for Claude Opus, Gemini Neon through the official `agy` CLI and
