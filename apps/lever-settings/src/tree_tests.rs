@@ -1216,7 +1216,7 @@ fn a_page_visit_preserves_an_unfinished_wizard_variable_and_clears_only_its_mask
         });
         click(window, Role::Button, "Add harness");
         view.read_with(window, |v, _| {
-            assert!(v.state.add_wizard.as_ref().unwrap().error.is_some())
+            assert!(v.state.add_wizard.as_ref().unwrap().error.is_some());
         });
         assert_eq!(
             focus_name(window),
