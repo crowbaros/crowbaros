@@ -127,7 +127,7 @@ pub(crate) fn render_harnesses(
             .min_h_0()
             .w_full()
             .flex()
-            .gap(px(16.))
+            .gap(px(12.))
             .child(render_left_rail(view, state, palette, window, cx))
             .child(
                 div()

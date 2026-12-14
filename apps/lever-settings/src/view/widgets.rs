@@ -241,9 +241,9 @@ pub(crate) fn has_twin(inst: &HarnessInstanceStatus, instances: &[HarnessInstanc
 pub(crate) fn state_tone(state: InstanceState, palette: UiPalette) -> u32 {
     match state {
         InstanceState::SignedIn | InstanceState::Ready => palette.success,
-        InstanceState::NotSignedIn | InstanceState::Locked => palette.warning,
+        InstanceState::NotSignedIn | InstanceState::Locked | InstanceState::NotInstalled => palette.warning,
         InstanceState::UnsupportedVersion => palette.danger,
-        InstanceState::Off | InstanceState::NotInstalled => palette.muted,
+        InstanceState::Off => palette.muted,
     }
 }
 

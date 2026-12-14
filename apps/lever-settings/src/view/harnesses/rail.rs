@@ -15,7 +15,7 @@ pub(super) fn render_left_rail(
 ) -> gpui::Stateful<gpui::Div> {
     let connected = state.connected;
     let mut rail = crate::view::widgets::scrollable(palette, "harnesses-list-scroll", window, cx)
-        .w((window.viewport_size().width * 0.235).clamp(px(188.), px(232.)))
+        .w((window.viewport_size().width * 0.235).clamp(px(192.), px(232.)))
         .flex_none()
         .h_full()
         .gap(px(4.))
@@ -33,7 +33,6 @@ pub(super) fn render_left_rail(
             label.as_str()
         } else {
             match inst.state {
-                InstanceState::Off if !inst.installed => "Not installed",
                 InstanceState::UnsupportedVersion => "Update needed",
                 InstanceState::SignedIn => "Signed in",
                 _ => label.as_str(),

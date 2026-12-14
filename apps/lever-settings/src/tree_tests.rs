@@ -754,13 +754,23 @@ fn setup_keeps_the_last_field_and_its_actions_visible_as_edits_arrive(cx: &mut T
 fn an_uninstalled_harness_keeps_its_delegation_preference_separate_from_availability(cx: &mut TestAppContext) {
     let (view, window) = open("add-step-3", cx);
     click(window, Role::Button, "Add harness");
-    let permission = "Allow delegation to Claude Work. Install to receive tasks.";
+    let permission = "Allow delegation to Claude Work. On after installation.";
     let tree = assert_window_tree(window);
     assert_eq!(
         tree.find(Role::Switch, permission).unwrap().toggled,
         Some(gpui::Toggled::True)
     );
+    assert!(tree.controls.iter().any(|item| item.role == Role::ListItem
+        && item.name.starts_with("Claude Work,")
+        && item.name.contains("On, not installed")));
     click(window, Role::Switch, permission);
+    assert_eq!(
+        assert_window_tree(window)
+            .find(Role::Switch, "Allow delegation to Claude Work")
+            .unwrap()
+            .toggled,
+        Some(gpui::Toggled::False)
+    );
     view.read_with(window, |v, _| {
         assert!(
             v.state

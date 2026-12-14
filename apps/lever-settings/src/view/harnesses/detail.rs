@@ -300,16 +300,16 @@ fn delegation_requirement(inst: &HarnessInstanceStatus) -> Option<&'static str> 
     let off = !inst.config.enabled || inst.state == InstanceState::Off;
     if !inst.installed || inst.state == InstanceState::NotInstalled {
         Some(if off {
-            "Install and switch on to receive tasks."
+            "On once this harness is installed and enabled."
         } else {
-            "Install to receive tasks."
+            "On after installation."
         })
     } else if off {
-        Some("Switch on this harness to receive tasks.")
+        Some("On when this harness is enabled.")
     } else {
         match inst.state {
-            InstanceState::Locked => Some("Unlock the keyring to receive tasks."),
-            InstanceState::UnsupportedVersion => Some("Update this harness to receive tasks."),
+            InstanceState::Locked => Some("On when the keyring is unlocked."),
+            InstanceState::UnsupportedVersion => Some("On after a supported version is installed."),
             _ => None,
         }
     }
@@ -412,8 +412,10 @@ fn render_setup(
     let delegation_focus = view.focus_for(&delegation_id, cx);
     let target = id.clone();
     let allowed = !state.snapshot().delegation.disabled.contains(&id);
-    let requirement = if state.install.running().is_some_and(|run| run.expected.id == id) {
-        Some("Waiting for installation.")
+    let requirement = if !allowed {
+        None
+    } else if state.install.running().is_some_and(|run| run.expected.id == id) {
+        Some("On after installation.")
     } else {
         delegation_requirement(inst)
     };
@@ -435,13 +437,10 @@ fn render_setup(
                     cx.notify();
                 }),
             )
-            .when(allowed && requirement.is_some(), |d| {
+            .when(requirement.is_some(), |d| {
                 d.bg(rgb(palette.muted))
-                    .border_color(rgb(if delegation_focus.is_focused(window) {
-                        palette.focus
-                    } else {
-                        palette.muted
-                    }))
+                    .border_color(rgb(palette.muted))
+                    .when(!delegation_focus.is_focused(window), |d| d.opacity(0.46))
             }),
             palette,
         )
