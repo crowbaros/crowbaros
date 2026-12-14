@@ -237,6 +237,7 @@ impl Overlay {
                 }
                 match key {
                     "m" if !picker.dragging() => self.sheet = Some(Sheet::Modes(picker.mode)),
+                    "space" if !picker.dragging() => picker.tools_at_top = !picker.tools_at_top,
                     "tab" => picker.aspect.cycle(modifiers.shift),
                     "e" | "a" => picker.annotate = !picker.annotate,
                     "r" => picker.restore(self.model.read(cx).last_region.as_ref()),

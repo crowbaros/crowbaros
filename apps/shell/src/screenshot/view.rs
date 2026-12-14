@@ -188,12 +188,14 @@ impl Overlay {
                 d.child(rect(l, t, r - l, b - t).border_2().border_color(rgb(p.accent)))
             })
             .when(self.sheet.is_none() && !picker.dragging(), |d| {
-                d.child(self.tools_for_selection(picker, size, p, cx))
-                    .child(self.selection_guide(picker, size, pixels.is_some(), p, cx))
+                d.child(self.selection_tools(picker, size, pixels, p, cx))
             })
             .when(
                 self.sheet.is_none()
-                    && (picker.dragging() || (label_y > 66. && label_y < height - 92. && height > 240.)),
+                    && (picker.dragging()
+                        || (matches!(selected, Some(Selection::Window { .. }))
+                            && label_y > if picker.tools_at_top { 86. } else { 4. }
+                            && label_y < height - if picker.tools_at_top { 40. } else { 122. })),
                 |d| {
                     d.child(
                         div()

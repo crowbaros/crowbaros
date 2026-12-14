@@ -1,7 +1,11 @@
 // SPDX-License-Identifier: MIT
 
 use super::{Overlay, Palette, Picker, Pt, Screen, Sheet, button, card, hint, icon, strip};
-use crate::{screenshot::picker::Mode, ui::palette_keycap};
+use crate::{
+    capture::PixelRect,
+    screenshot::{coords, picker::Mode},
+    ui::palette_keycap,
+};
 use gpui::{prelude::*, *};
 
 fn fresh(event: &ClickEvent) -> bool {
@@ -28,12 +32,20 @@ fn controls(p: Palette, small: bool) -> Div {
 }
 
 impl Overlay {
-    pub(super) fn tools_for_selection(&self, picker: &Picker, size: Pt, p: Palette, cx: &mut Context<Self>) -> Div {
+    pub(super) fn selection_tools(
+        &self,
+        picker: &Picker,
+        size: Pt,
+        pixels: Option<PixelRect>,
+        p: Palette,
+        cx: &mut Context<Self>,
+    ) -> Div {
         let small = size.x < 380. || size.y < 260.;
         let height = px(if small { 24. } else { 28. });
         let mode = button("capture-mode", "Capture mode", p, false)
             .aria_description(picker.mode.name())
             .aria_keyshortcuts("M")
+            .w(px(88.))
             .px(px(if small { 2. } else { 8. }))
             .when(small, |el| el.w(px(70.)).whitespace_nowrap())
             .gap(px(4.))
@@ -53,6 +65,7 @@ impl Overlay {
         let edit = button("annotate", "Edit before saving", p, picker.annotate)
             .aria_toggled(picker.annotate.into())
             .aria_keyshortcuts("E")
+            .w(px(102.))
             .h(height)
             .gap(px(4.))
             .px(px(if small { 2. } else { 8. }))
@@ -82,42 +95,82 @@ impl Overlay {
                     s.discard(w, cx);
                 }
             }));
-        strip(true).top(px(if small { 5. } else { 12. })).child(
-            controls(p, small)
-                .cursor_default()
-                .on_any_mouse_down(|_, _, cx| cx.stop_propagation())
-                .on_mouse_move(|_, _, cx| cx.stop_propagation())
-                .child(mode)
-                .child(hint(edit, "Edit before saving or copying · E".into(), p))
-                .child(hint(help_button(p, cx).size(height).px_0(), "Shortcuts".into(), p))
-                .child(cancel),
-        )
+        let main = div()
+            .flex()
+            .w_full()
+            .items_center()
+            .justify_between()
+            .gap(px(if small { 2. } else { 5. }))
+            .cursor_default()
+            .on_any_mouse_down(|_, _, cx| cx.stop_propagation())
+            .child(mode)
+            .child(hint(edit, "Edit first · E".into(), p))
+            .child(hint(help_button(p, cx).size(height).px_0(), "Shortcuts".into(), p))
+            .child(cancel);
+        let inset = px(if small { 5. } else { 8. });
+        strip(picker.tools_at_top)
+            .when(picker.tools_at_top, |el| el.top(inset))
+            .when(!picker.tools_at_top, |el| el.bottom(inset))
+            .child(
+                controls(p, small)
+                    .id("capture-controls")
+                    .role(Role::Group)
+                    .aria_label("Screenshot controls")
+                    .w(px((size.x - 10.).clamp(1., if small { 240. } else { 346. })))
+                    .flex_col()
+                    .on_mouse_move(|_, _, cx| cx.stop_propagation())
+                    .on_any_mouse_down(cx.listener(|s, event: &MouseDownEvent, w, cx| {
+                        cx.stop_propagation();
+                        if event.button == MouseButton::Left
+                            && event.click_count == 1
+                            && !s.busy
+                            && let Screen::Pick(picker, _) = &mut s.screen
+                        {
+                            picker.press_guide(coords(&picker.target, event.position, w));
+                            cx.notify();
+                        }
+                    }))
+                    .child(main)
+                    .child(self.selection_guide(picker, pixels, small, p, cx)),
+            )
     }
 
-    pub(super) fn selection_guide(
+    fn selection_guide(
         &self,
         picker: &Picker,
-        size: Pt,
-        ready: bool,
+        pixels: Option<PixelRect>,
+        small: bool,
         p: Palette,
         cx: &mut Context<Self>,
     ) -> Div {
-        let small = size.x < 380. || size.y < 260.;
         let height = px(if small { 24. } else { 28. });
         let prompt = match picker.mode {
-            Mode::Smart if size.x < 270. => "Drag or click",
-            Mode::Smart if size.x < 520. => "Drag a region or click",
-            Mode::Smart => "Drag a region or click a window or the display",
-            Mode::Region if !ready => "Drag a region",
-            Mode::Window if picker.target.windows.is_empty() => "No windows here",
-            Mode::Window if !ready => "Point at a window",
-            Mode::Window if size.x >= 340. => "Use ← or → to choose",
-            _ => "",
+            Mode::Smart if small => "Drag or click".into(),
+            Mode::Smart if picker.annotate => "Drag or click to edit".into(),
+            Mode::Smart => "Drag or click to save and copy".into(),
+            Mode::Region if pixels.is_none() => "Drag a region".into(),
+            Mode::Window if picker.target.windows.is_empty() => "No windows here".into(),
+            Mode::Window if pixels.is_none() => "Point at a window".into(),
+            Mode::Window if !small => "Use ← or → to choose".into(),
+            Mode::Region if small => String::new(),
+            _ => pixels.map_or_default(|b| format!("{} × {}", b.width, b.height)),
         };
-        let guide = controls(p, small)
-            .max_w(px((size.x - 10.).max(1.)))
+        div()
+            .flex()
+            .w_full()
+            .h(height)
+            .items_center()
+            .justify_between()
+            .gap(px(4.))
             .when(!prompt.is_empty(), |el| {
-                el.child(div().px(px(6.)).min_w_0().truncate().child(prompt))
+                el.child(
+                    div()
+                        .px(px(6.))
+                        .text_color(rgb(p.muted))
+                        .min_w_0()
+                        .truncate()
+                        .child(prompt),
+                )
             })
             .when(matches!(picker.mode, Mode::Smart | Mode::Region), |el| {
                 let aspect = button("aspect", "Region aspect ratio", p, false)
@@ -128,7 +181,7 @@ impl Overlay {
                     .px(px(6.))
                     .h(height)
                     .bg(rgb(p.surface))
-                    .when(size.x >= 520., |el| el.child(palette_keycap("Tab", p)))
+                    .when(!small, |el| el.child(palette_keycap("Tab", p)))
                     .child(picker.aspect.label())
                     .on_click(cx.listener(|s, event, _, cx| {
                         if fresh(event)
@@ -141,7 +194,7 @@ impl Overlay {
                     }));
                 el.child(hint(aspect, "Region aspect ratio · Tab".into(), p))
             })
-            .when(picker.mode != Mode::Smart && ready, |el| {
+            .when(picker.mode != Mode::Smart && pixels.is_some(), |el| {
                 el.child(
                     button("capture-confirm", "Capture", p, true)
                         .h(height)
@@ -155,7 +208,6 @@ impl Overlay {
                             }
                         })),
                 )
-            });
-        strip(false).bottom(px(if small { 5. } else { 12. })).child(guide)
+            })
     }
 }

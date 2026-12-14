@@ -110,6 +110,7 @@ fn shortcuts(edit: bool, scroll: &ScrollHandle, narrow: bool, p: Palette) -> Sta
     } else {
         &[
             ("Drag", "Select a region"),
+            ("Space", "Move controls to the other edge"),
             ("M", "Choose a capture mode"),
             ("Click", "Capture window or display"),
             ("E · A", "Edit before saving"),
