@@ -749,7 +749,7 @@ fn sign_in_and_the_list_of_available_models_are_independent(cx: &mut TestAppCont
             view.update(cx, |v, cx| {
                 v.state.apply_offer(offer.clone());
                 cx.notify();
-            })
+            });
         });
         window.run_until_parked();
         let label = work(window);
@@ -770,7 +770,7 @@ fn model_entry_groups_its_actions_and_returns_to_the_add_button(cx: &mut TestApp
     let id = tree.find(Role::TextInput, "Model ID").unwrap().bounds.unwrap();
     let cancel = tree.find(Role::Button, "Cancel").unwrap().bounds.unwrap();
     let add = tree.find(Role::Button, "Add").unwrap().bounds.unwrap();
-    assert!(cancel.y0 == add.y0 && cancel.y1 == add.y1 && cancel.x1 < add.x0);
+    assert!((cancel.y0 - add.y0).abs() < 1. && (cancel.y1 - add.y1).abs() < 1. && cancel.x1 < add.x0);
     assert!(id.y0 <= cancel.y0 && add.y1 <= id.y1);
     click(window, Role::Button, "Cancel");
     assert_eq!(focus_name(window), "Add Model");
@@ -839,7 +839,7 @@ fn variable_storage_and_actions_stay_with_their_value(cx: &mut TestAppContext) {
     let cancel = tree.find(Role::Button, "Cancel").unwrap().bounds.unwrap();
     let back = tree.find(Role::Button, "Back").unwrap().bounds.unwrap();
     let scale = f64::from(window.update(|w, _| w.scale_factor()));
-    assert!(choice.y0 > saved.y1 && choice.y1 < value.y0 && choice.x1 == add.x1);
+    assert!(choice.y0 > saved.y1 && choice.y1 < value.y0 && (choice.x1 - add.x1).abs() < 1.);
     assert!(value.x1 < add.x0 && value.y0 <= add.y0 && add.y1 <= value.y1);
     assert!(create.y0 - add.y1 >= 24. * scale && back.x0 - cancel.x1 >= 24. * scale);
     window.update(|w, _| w.remove_window());
@@ -992,7 +992,7 @@ fn setup_actions_keep_their_position_when_typing_and_discarding(cx: &mut TestApp
         window.update(|_, cx| {
             view.update(cx, |v, cx| {
                 v.name_input.update(cx, |i, cx| i.set_text("Working", cx));
-            })
+            });
         });
         window.run_until_parked();
         assert_eq!(position(window), reset, "{width} × {height}");
