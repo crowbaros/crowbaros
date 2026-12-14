@@ -5,11 +5,12 @@
 ## Choose
 
 Open the palette button in the bar. The **Quick Theme Switcher** opens
-centered over the work in front of you, with the current theme selected.
-A horizontal row shows the desktop in each theme. Favorites and recent
-choices are easy to reach. Type to search. Use Left and Right to try a
-theme, Down to browse its wallpapers and Up to return. **Customize** opens
-Appearance with the current trial intact.
+along the bottom edge with the current theme selected. See up to five
+desktops at once. Select a tile, scroll over the strip or use Left and
+Right to try a theme. Choose **Wallpapers** or press Down to try its
+artwork. Up returns to the designs. Type to search or open **•••** for
+favorites, recent themes and defaults. **Customize** opens Appearance
+with the current trial intact.
 
 - Moving through the row changes the shell, frames and participating apps.
   Skip intermediate frames when the person moves quickly. A slow image
@@ -41,7 +42,10 @@ change together so they stay readable throughout the fade.
 **Studio Settings → Appearance** opens on a large desktop preview, the
 active theme and variant, then the installed gallery. Show the real active
 name even when a personal adjustment or Studio Mode changes what it draws.
-Keep common choices near the preview. Reveal the rest where they apply.
+Browse the installed artwork with the wheel or the page arrows. Keep
+the draft intact until a person chooses a tile. **Accent & details**
+reveals the color, sources, locks and reset action. **History** compares
+saved palettes with sample windows and no personal pictures.
 
 | Section | Decisions the person can make |
 | --- | --- |

@@ -15,7 +15,10 @@ Shared GPUI UI library for native CrowbarOS apps following `DESIGN.md`. It build
 
 The [desktop scene](src/desktop.rs) draws a supplied wallpaper and palette
 behind two sample windows, a bar and a dock. Studio Settings and the
-shell's switcher use the same scene without reading any window content.
+shell's switcher scale the same 16∶9 scene to the available space without
+reading any window content. Pass no image to compare saved palettes in
+History. For installed themes, `artwork_title` turns simple filenames
+like `blue-vent.webp` into **Blue Vent**. Keep personal filenames intact.
 
 ## Following Appearance
 
