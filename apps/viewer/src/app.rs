@@ -17,7 +17,6 @@ pub(crate) enum Document {
 }
 #[derive(Clone, Copy)]
 pub(crate) enum Prompt {
-    Open,
     Find,
     Page,
 }
@@ -132,31 +131,8 @@ impl Viewer {
             }
         };
         self.busy = true;
-        self.generation += 1;
-        let generation = self.generation;
         self.status = "Opening…".into();
-        self.path = Some(path.clone());
-        self.text_page = None;
-        self.text_focus_pending = false;
-        self.matches.clear();
-        self.scroll = UniformListScrollHandle::new();
-        self.image_scroll = ScrollHandle::new();
-        self.thumbnail_scroll = UniformListScrollHandle::new();
-        self.thumbnail_top = 0;
-        for raster in self.thumbnail_cache.reset() {
-            self.retired.push(raster.image);
-        }
-        self.document = None;
-        self.page_failures.clear();
-        if let Some(raster) = self.raster.take() {
-            self.retired.push(raster.image);
-        }
-        for (_, raster) in std::mem::take(&mut self.pages) {
-            self.retired.push(raster.image);
-        }
-        self.page = 0;
-        self.page_text = String::new();
-        self.view = ViewState::default();
+        let opening = path.clone();
         let task = cx.background_executor().spawn(async move {
             if is_pdf(&path) {
                 let doc = Arc::new(PdfDocument::open(&path)?);
@@ -176,12 +152,10 @@ impl Viewer {
         cx.spawn(async move |this, cx| {
             let result = task.await;
             let _ = this.update(cx, |s, cx| {
-                if generation != s.generation {
-                    return;
-                }
                 s.busy = false;
                 match result {
                     Ok((doc, raster, text)) => {
+                        s.replace_document(opening);
                         let pdf = matches!(doc, Document::Pdf(_));
                         if pdf {
                             s.pages.insert(0, raster);
@@ -205,6 +179,59 @@ impl Viewer {
         .detach();
         cx.notify();
     }
+    fn replace_document(&mut self, path: PathBuf) {
+        self.generation += 1;
+        self.path = Some(path);
+        self.drag = None;
+        self.match_index = 0;
+        self.text_page = None;
+        self.text_focus_pending = false;
+        self.matches.clear();
+        self.scroll = UniformListScrollHandle::new();
+        self.image_scroll = ScrollHandle::new();
+        self.thumbnail_scroll = UniformListScrollHandle::new();
+        self.thumbnail_top = 0;
+        for raster in self.thumbnail_cache.reset() {
+            self.retired.push(raster.image);
+        }
+        self.document = None;
+        self.page_failures.clear();
+        if let Some(raster) = self.raster.take() {
+            self.retired.push(raster.image);
+        }
+        for (_, raster) in std::mem::take(&mut self.pages) {
+            self.retired.push(raster.image);
+        }
+        self.page = 0;
+        self.page_text = String::new();
+        self.view = ViewState::default();
+    }
+
+    pub(crate) fn choose(&mut self, w: &mut Window, cx: &mut Context<Self>) {
+        if self.busy || self.prompt.is_some() {
+            return;
+        }
+        let request = crowbar_ui::choose_file("Open", cx);
+        self.busy = true;
+        cx.notify();
+        cx.spawn_in(w, async move |this, cx| {
+            let answer = request.await;
+            let _ = this.update_in(cx, |s, w, cx| {
+                s.busy = false;
+                match answer {
+                    Ok(Some(path)) => {
+                        s.focus.focus(w, cx);
+                        s.open(path, cx);
+                    }
+                    Ok(None) => (),
+                    Err(error) => s.status = error.into(),
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
     pub(crate) fn fetch_pages(&mut self, cx: &mut Context<Self>) {
         let Some(Document::Pdf(doc)) = &self.document else {
             return;
@@ -407,7 +434,7 @@ impl Viewer {
     }
 
     pub(crate) fn ask(&mut self, prompt: Prompt, w: &mut Window, cx: &mut Context<Self>) {
-        if !matches!(prompt, Prompt::Open) && !matches!(self.document, Some(Document::Pdf(_))) {
+        if self.busy || !matches!(self.document, Some(Document::Pdf(_))) {
             return;
         }
         self.prompt = Some(prompt);
@@ -424,7 +451,6 @@ impl Viewer {
         };
         self.focus.focus(w, cx);
         match prompt {
-            Prompt::Open => self.open(PathBuf::from(value), cx),
             Prompt::Page => {
                 if let Some(Document::Pdf(doc)) = &self.document {
                     match view_model::parse_page_number(&value, doc.page_count()) {

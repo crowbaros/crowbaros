@@ -16,7 +16,7 @@ on the same page, and shows the current result with surrounding text.
 
 | Keys | Action |
 | --- | --- |
-| Ctrl+O | Open a path |
+| Ctrl+O | Choose an image or PDF in Files. Cancel or a failed open keeps the current view |
 | Ctrl+= / Ctrl+- | Zoom in / out |
 | Ctrl+0 / Ctrl+1 | Fit / actual size |
 | Ctrl+R | Rotate an image clockwise |
