@@ -15,7 +15,7 @@ use super::{
 use crate::{
     capture::{FrozenOutput, Selection},
     theme::Palette,
-    ui::{Close, hint, icon},
+    ui::{hint, icon},
 };
 
 fn rect(x: f32, y: f32, width: f32, height: f32) -> Div {
@@ -98,7 +98,6 @@ impl Render for Overlay {
                 el.track_focus(&self.focus)
             })
             .key_context("Screenshot")
-            .on_action(cx.listener(|s, _: &Close, w, cx| s.escape(w, cx)))
             .on_key_down(cx.listener(Self::key))
             .capture_any_mouse_down(cx.listener(move |s, event: &MouseDownEvent, _, cx| {
                 if s.sheet.is_some() != showing_sheet || (!showing_sheet && s.pressed_on_sheet && event.click_count > 1)

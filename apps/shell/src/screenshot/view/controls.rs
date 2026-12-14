@@ -196,8 +196,9 @@ impl Overlay {
                     .bg(rgb(p.surface))
                     .when(!small, |el| el.child(palette_keycap("Tab", p)))
                     .child(picker.aspect.label())
-                    .on_click(cx.listener(|s, event, _, cx| {
-                        if fresh(event)
+                    .on_click(cx.listener(|s, event: &ClickEvent, _, cx| {
+                        if !event.is_keyboard()
+                            && s.sheet.is_none()
                             && !s.busy
                             && let Screen::Pick(picker, _) = &mut s.screen
                         {

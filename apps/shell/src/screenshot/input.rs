@@ -221,6 +221,11 @@ impl Overlay {
         }
         let modifiers = event.keystroke.modifiers;
         let key = event.keystroke.key.as_str();
+        if key == "escape" && !modifiers.modified() && !event.is_held {
+            self.escape(w, cx);
+            cx.stop_propagation();
+            return;
+        }
         if !event.is_held
             && !matches!(&self.screen, Screen::Edit(e) if e.label.is_some())
             && (key == "?" || (key == "/" && modifiers.shift) || event.keystroke.key_char.as_deref() == Some("?"))
