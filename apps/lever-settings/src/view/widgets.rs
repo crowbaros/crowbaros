@@ -112,10 +112,37 @@ pub(super) fn tip(
 }
 
 pub(super) fn input_field(input: gpui::Entity<crowbar_ui::TextInput>) -> Div {
+    let field = input.clone();
     div()
+        .flex()
+        .h(px(38.))
+        .child(
+            canvas(
+                |_, _, _| (),
+                move |bounds, (), window, cx| {
+                    let palette = field.read(cx).palette;
+                    let focused = field.focus_handle(cx).is_focused(window);
+                    let (width, color) = if focused {
+                        (2., palette.focus)
+                    } else {
+                        (1., palette.line)
+                    };
+                    window.paint_quad(gpui::quad(
+                        bounds,
+                        px(8.),
+                        rgb(palette.canvas),
+                        px(width),
+                        rgb(color),
+                        gpui::BorderStyle::Solid,
+                    ));
+                },
+            )
+            .absolute()
+            .inset_0(),
+        )
         .child(input.clone())
         .on_children_prepainted(move |children, window, cx| {
-            if let Some(bounds) = children.first()
+            if let Some(bounds) = children.last()
                 && input.focus_handle(cx).is_focused(window)
                 && !bounds.is_contained_within(&window.content_mask().bounds)
             {

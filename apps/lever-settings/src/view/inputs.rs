@@ -11,18 +11,8 @@ pub(super) fn make_input(
     cx: &mut Context<LeverSettingsView>,
 ) -> Entity<TextInput> {
     cx.new(|cx| {
-        let mut input = TextInput::new(placeholder, max_len, cx)
-            .with_aria_label(label)
-            .with_text_size(if mono {
-                crowbar_ui::TEXT_SUPPORTING
-            } else {
-                crowbar_ui::TEXT_BODY
-            })
-            .with_submit_cancel_keys(false)
-            .with_inner_height(20.0);
-        input.set_monospace(mono);
-        input.set_palette(palette);
-        input
+        let input = TextInput::new(format!("\u{2009}{placeholder}"), max_len, cx).with_aria_label(label);
+        styled_input(input, mono, palette)
     })
 }
 
@@ -33,12 +23,29 @@ pub(super) fn make_masked_input(
     cx: &mut Context<LeverSettingsView>,
 ) -> Entity<TextInput> {
     cx.new(|cx| {
-        let mut input = TextInput::new_masked(placeholder, max_len, cx)
-            .with_submit_cancel_keys(false)
-            .with_inner_height(20.0);
-        input.set_palette(palette);
-        input
+        styled_input(
+            TextInput::new_masked(format!("\u{2009}{placeholder}"), max_len, cx)
+                .with_aria_label(placeholder.to_owned()),
+            true,
+            palette,
+        )
     })
+}
+
+fn styled_input(mut input: TextInput, mono: bool, palette: UiPalette) -> TextInput {
+    input.set_monospace(mono);
+    input.set_palette(palette);
+    input
+        .with_style(crowbar_ui::TextInputStyle::Bare)
+        .with_text_size(if mono {
+            crowbar_ui::TEXT_SUPPORTING
+        } else {
+            crowbar_ui::TEXT_BODY
+        })
+        .with_line_height(20.)
+        .with_submit_cancel_keys(false)
+        .with_inner_height(38.)
+        .with_inner_padding(9.)
 }
 
 fn format_args(args: &[String]) -> String {
