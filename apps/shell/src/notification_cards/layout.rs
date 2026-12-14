@@ -166,10 +166,13 @@ impl Layout {
         }
         self.spacing = COMPACT;
         self.spacing.gap = self.spacing.gap.min(self.edge);
+        let count = self.rows.len() as f32;
         let mut excess = self.height() - available;
         for limit in (1..SUMMARY_LINES + BODY_LINES).rev() {
             for row in self.rows.iter_mut().rev() {
-                if excess <= 0. {
+                let pad = self.spacing.pad - (excess.max(0.) / (2. * count)).ceil();
+                if pad >= 1. {
+                    self.spacing.pad = pad;
                     return;
                 }
                 if row.summary + row.body > limit {
@@ -180,7 +183,7 @@ impl Layout {
             }
         }
         if excess > 0. {
-            let per_card = (available - self.spacing.gap * (self.rows.len() - 1) as f32) / self.rows.len() as f32;
+            let per_card = (available - self.spacing.gap * (count - 1.)) / count;
             let text = APP_LINE + self.spacing.row_gap + SUMMARY_LINE;
             let content = if per_card >= text + 2. * (BORDER + 2.) {
                 text
