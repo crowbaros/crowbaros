@@ -145,8 +145,9 @@ historical behavior evidence, not a current Fedora workflow.
   and the app commands stay in place as the window list scrolls.
 - To keep an app in the dock or remove it, right-click its launcher row,
   choose the ellipsis on the selected row, or press Shift+F10. The action
-  opens beside the app. Click it or press Enter or Space to apply it.
-  Escape or a click elsewhere returns to search.
+  appears beside the app or under its name on a narrow desktop. Click it
+  or press Enter or Space to apply it. Escape or a click elsewhere
+  returns to search.
   The pins are kept in `~/.config/crowbaros/dock.json`, which Base's launcher
   service writes and reads for the shell (`save_dock_pins`, `dock_pins`),
   at most 32 launcher entry IDs that fit one request; a full dock offers no
@@ -197,7 +198,11 @@ historical behavior evidence, not a current Fedora workflow.
   through results. The wheel scrolls the list. Page Up and Page Down move
   by the number of rows that fit. Enter opens the chosen app or switches to
   its window. Clear returns to the full list. Escape closes the launcher
-  and returns focus to the previous window.
+  and returns focus to the previous window. On small desktops the launcher
+  shows just the icon and name for each app. When the In Dock label
+  won't fit, hover over the ellipsis to check whether the app is pinned.
+  [Search at 300%](docs/assets/launcher-compact.webp) ·
+  [Dock action at 300%](docs/assets/launcher-dock-compact.webp)
 - Type a calculation in the search field. Click the result or press Enter
   to copy it. Start with `=` to treat the input as an expression.
   [Launcher in One Light](docs/assets/launcher.webp) ·
