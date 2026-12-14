@@ -4,7 +4,7 @@ use super::Tools;
 use super::{AppearanceState, Palette, SavedAppearance, Settings, SettingsPage, tab_focus};
 use crowbar_actions::appearance;
 use crowbar_theme::wallpaper::Status;
-use gpui::{Context, Div, FocusHandle, FontWeight, PathPromptOptions, Role, Window, div, prelude::*, px};
+use gpui::{Context, Div, FocusHandle, FontWeight, Role, Window, div, prelude::*, px};
 
 enum Choice {
     Pin(std::path::PathBuf),
@@ -134,21 +134,13 @@ impl Controls {
 }
 
 pub(super) fn save(paths: appearance::AppearancePaths, shown: Status, follow: bool, cx: &mut Context<Settings>) {
-    let selection = (!follow).then(|| {
-        cx.prompt_for_paths(PathPromptOptions {
-            files: true,
-            directories: false,
-            multiple: false,
-            prompt: Some("Use across themes".into()),
-        })
-    });
+    let selection = (!follow).then(|| crowbar_ui::choose_file("Use across themes", cx));
     cx.spawn(async move |this, cx| {
         let choice = match selection {
             None => Ok(Some(Choice::Follow)),
             Some(picker) => match picker.await {
-                Ok(Ok(Some(mut files))) if files.len() == 1 => Ok(files.pop().map(Choice::Pin)),
-                Ok(Ok(None)) => Ok(None),
-                _ => Err(crowbar_actions::ActionError::unavailable(
+                Ok(path) => Ok(path.map(Choice::Pin)),
+                Err(_) => Err(crowbar_actions::ActionError::unavailable(
                     "Could not choose a picture. Try Files or Viewer.",
                 )),
             },
