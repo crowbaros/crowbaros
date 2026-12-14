@@ -174,6 +174,10 @@ pub(super) fn render_models_section(
                 } else {
                     format!("Star Model {mid}")
                 })
+                .tooltip(crate::view::widgets::tip(
+                    if row.starred { "Unstar Model" } else { "Star Model" },
+                    palette,
+                ))
                 .aria_toggled(if row.starred {
                     gpui::Toggled::True
                 } else {
@@ -222,6 +226,8 @@ pub(super) fn render_models_section(
                         .child(star_btn)
                         .child(
                             div()
+                                .id(format!("model-name-{mid}"))
+                                .tooltip(crate::view::widgets::tip(format!("{}\n{}", row.name, row.id), palette))
                                 .flex_1()
                                 .min_w_0()
                                 .flex()
@@ -240,6 +246,7 @@ pub(super) fn render_models_section(
                                     div()
                                         .w_full()
                                         .truncate()
+                                        .text_ellipsis_middle()
                                         .font_family(FONT_MONO)
                                         .text_size(px(TEXT_TECHNICAL))
                                         .text_color(rgb(palette.muted))

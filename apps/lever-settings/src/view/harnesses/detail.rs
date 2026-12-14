@@ -50,6 +50,11 @@ pub(super) fn render_instance_detail(
         ))
         .child(
             div()
+                .id("instance-heading")
+                .tooltip(crate::view::widgets::tip(
+                    format!("{} · {id}\n{}", inst.config.name, state.instance_label(&id)),
+                    palette,
+                ))
                 .flex_1()
                 .min_w_0()
                 .flex()
@@ -64,6 +69,7 @@ pub(super) fn render_instance_detail(
                             div()
                                 .min_w_0()
                                 .truncate()
+                                .text_ellipsis_middle()
                                 .text_size(px(16.))
                                 .font_weight(FontWeight::BOLD)
                                 .text_color(rgb(palette.text))
@@ -128,7 +134,7 @@ pub(super) fn render_instance_detail(
     let mut tabs = div()
         .flex_none()
         .mx(px(16.))
-        .my(px(12.))
+        .my(px(8.))
         .flex()
         .items_center()
         .p(px(4.))
@@ -195,7 +201,8 @@ pub(super) fn render_instance_detail(
     };
     div()
         .size_full()
-        .py(px(16.))
+        .pt(px(16.))
+        .pb(px(12.))
         .flex()
         .flex_col()
         .child(title)
@@ -215,59 +222,76 @@ pub(super) fn render_instance_detail(
         })
         .child(tabs)
         .child(
-            crate::view::widgets::scrollable(format!("instance-{}-{:?}", id, view.detail), window, cx)
+            crate::view::widgets::scrollable(palette, format!("instance-{}-{:?}", id, view.detail), window, cx)
                 .flex_1()
                 .min_h_0()
                 .child(body),
         )
-        .when(dirty && connected, |panel| {
-            let discard_focus = view.focus_for("detail-discard", cx);
-            let discard_focused = discard_focus.is_focused(window);
-            let save_focus = view.focus_for("detail-save", cx);
-            let save_focused = save_focus.is_focused(window);
+        .when(view.detail == Detail::Setup || (dirty && connected), |panel| {
             panel.child(
                 div()
                     .flex_none()
                     .flex()
                     .w_full()
                     .items_center()
-                    .gap(px(8.))
-                    .px(px(16.))
+                    .gap(px(12.))
+                    .pl(px(8.))
+                    .pr(px(16.))
                     .pt(px(8.))
-                    .child(
-                        div()
-                            .flex_1()
-                            .min_w_0()
-                            .text_size(px(TEXT_SUPPORTING))
-                            .text_color(rgb(palette.muted))
-                            .child("Unsaved edits"),
-                    )
-                    .child(ghost_action(
-                        "detail-discard",
-                        "Discard",
-                        false,
-                        true,
-                        WidgetCtx::new(&discard_focus, discard_focused, palette),
-                        view.action_cb(cx, |this, _, cx| {
-                            this.state.discard_draft();
-                            this.sync_detail_inputs(cx);
-                            cx.notify();
-                        }),
-                    ))
-                    .child(subtle_button(
-                        "detail-save",
-                        "Save",
-                        true,
-                        false,
-                        true,
-                        WidgetCtx::new(&save_focus, save_focused, palette),
-                        view.action_cb(cx, |this, _, cx| {
-                            this.pull_detail_inputs(cx);
-                            this.state.save_draft(this.backend.as_ref());
-                            this.sync_detail_inputs(cx);
-                            cx.notify();
-                        }),
-                    )),
+                    .when(view.detail == Detail::Setup, |footer| {
+                        footer.child(setup_action(view, inst, palette, window, cx))
+                    })
+                    .when(dirty && connected, |footer| {
+                        let discard_focus = view.focus_for("detail-discard", cx);
+                        let save_focus = view.focus_for("detail-save", cx);
+                        footer.child(
+                            div()
+                                .flex_1()
+                                .min_w_0()
+                                .flex()
+                                .items_center()
+                                .gap(px(8.))
+                                .child(
+                                    div()
+                                        .flex_1()
+                                        .min_w_0()
+                                        .text_size(px(TEXT_SUPPORTING))
+                                        .text_color(rgb(palette.muted))
+                                        .flex()
+                                        .items_center()
+                                        .justify_end()
+                                        .gap(px(6.))
+                                        .child(div().flex_none().size(px(6.)).rounded_full().bg(rgb(palette.warning)))
+                                        .child("Unsaved setup"),
+                                )
+                                .child(ghost_action(
+                                    "detail-discard",
+                                    "Discard",
+                                    false,
+                                    true,
+                                    WidgetCtx::new(&discard_focus, discard_focus.is_focused(window), palette),
+                                    view.action_cb(cx, |this, _, cx| {
+                                        this.state.discard_draft();
+                                        this.sync_detail_inputs(cx);
+                                        cx.notify();
+                                    }),
+                                ))
+                                .child(subtle_button(
+                                    "detail-save",
+                                    "Save",
+                                    true,
+                                    false,
+                                    true,
+                                    WidgetCtx::new(&save_focus, save_focus.is_focused(window), palette),
+                                    view.action_cb(cx, |this, _, cx| {
+                                        this.pull_detail_inputs(cx);
+                                        this.state.save_draft(this.backend.as_ref());
+                                        this.sync_detail_inputs(cx);
+                                        cx.notify();
+                                    }),
+                                )),
+                        )
+                    }),
             )
         })
 }
@@ -372,7 +396,11 @@ fn render_setup(
     pane = pane.child(
         settings_row(
             "Allow delegation",
-            Some("Let other threads assign tasks to this harness when enabled."),
+            Some(if inst.config.enabled {
+                "Let other threads assign tasks here."
+            } else {
+                "Switch on this harness to receive tasks."
+            }),
             switch(
                 delegation_id,
                 format!("Allow delegation to {}", inst.config.name),
@@ -386,8 +414,7 @@ fn render_setup(
             ),
             palette,
         )
-        .px(px(16.0))
-        .py(px(6.0)),
+        .py(px(4.0)),
     );
 
     if inst.config.kind.supports_free_hosted_models() {
@@ -397,36 +424,10 @@ fn render_setup(
         let free_focus = view.focus_for(&free_id, cx);
         let free_focused = free_focus.is_focused(window);
         pane = pane.child(
-            div()
-                .w_full()
-                .px(px(16.0))
-                .py(px(6.0))
-                .flex()
-                .items_center()
-                .justify_between()
-                .gap(px(16.0))
-                .child(
-                    div()
-                        .flex_1()
-                        .min_w_0()
-                        .flex()
-                        .flex_col()
-                        .gap(px(2.0))
-                        .child(
-                            div()
-                                .text_size(px(TEXT_BODY))
-                                .font_weight(FontWeight::MEDIUM)
-                                .text_color(rgb(palette.text))
-                                .child("Free hosted Models"),
-                        )
-                        .child(
-                            div()
-                                .text_size(px(TEXT_SUPPORTING))
-                                .text_color(rgb(palette.muted))
-                                .child("Requests go to OpenCode's makers."),
-                        ),
-                )
-                .child(switch(
+            settings_row(
+                "Free hosted Models",
+                Some("Requests go to OpenCode’s makers."),
+                switch(
                     free_id,
                     "OpenCode free hosted Models",
                     free_on,
@@ -441,81 +442,84 @@ fn render_setup(
                         }
                         cx.notify();
                     }),
-                )),
+                ),
+                palette,
+            )
+            .py(px(4.)),
         );
     }
 
-    pane = pane
-        .child(
-            div()
-                .px(px(16.0))
-                .pt(px(8.0))
-                .pb(px(6.0))
-                .text_size(px(TEXT_SECTION))
-                .font_weight(FontWeight::SEMIBOLD)
-                .text_color(rgb(palette.text))
-                .child("Runtime"),
-        )
-        .child(flat_input_row(
-            "Program path",
-            "Full path or name on PATH.",
-            view.program_input.clone(),
-            palette,
-        ))
-        .child(flat_input_row(
-            "Config folder",
-            crate::state::config_folder_hint(inst.config.kind),
-            view.config_dir_input.clone(),
-            palette,
-        ))
-        .child(flat_input_row(
-            "Launch arguments",
-            "Use spaces between arguments.",
-            view.args_input.clone(),
-            palette,
-        ));
-
     pane.child(
         div()
-            .w_full()
-            .flex()
-            .items_center()
-            .justify_end()
-            .px(px(8.))
-            .pt(px(12.))
-            .child(if inst.builtin {
-                let reset_id = format!("harness-reset-{id}");
-                let reset_focus = view.focus_for(&reset_id, cx);
-                let reset_focused = reset_focus.is_focused(window);
-                ghost_icon_action(
-                    reset_id,
-                    "Reset",
-                    format!("Reset {} to defaults", inst.config.name),
-                    false,
-                    connected,
-                    WidgetCtx::new(&reset_focus, reset_focused, palette),
-                    view.action_cb(cx, |this, _, cx| {
-                        this.state.request_reset_selected();
-                        cx.notify();
-                    }),
-                )
-            } else {
-                let rm_id = format!("harness-remove-{id}");
-                let rm_focus = view.focus_for(&rm_id, cx);
-                let rm_focused = rm_focus.is_focused(window);
-                ghost_action(
-                    rm_id,
-                    "Remove",
-                    true,
-                    connected,
-                    WidgetCtx::new(&rm_focus, rm_focused, palette),
-                    view.action_cb(cx, |this, _, cx| {
-                        this.state.request_remove_selected();
-                        cx.notify();
-                    }),
-                )
-            }),
+            .px(px(16.0))
+            .pt(px(8.0))
+            .pb(px(4.0))
+            .text_size(px(TEXT_SECTION))
+            .font_weight(FontWeight::SEMIBOLD)
+            .text_color(rgb(palette.text))
+            .child("Runtime"),
     )
+    .child(flat_input_row(
+        "Program path",
+        "Path or command.",
+        view.program_input.clone(),
+        palette,
+    ))
+    .child(flat_input_row(
+        "Config folder",
+        crate::state::config_folder_hint(inst.config.kind),
+        view.config_dir_input.clone(),
+        palette,
+    ))
+    .child(flat_input_row(
+        "Arguments",
+        "Space-separated.",
+        view.args_input.clone(),
+        palette,
+    ))
+}
+
+fn setup_action(
+    view: &LeverSettingsView,
+    inst: &HarnessInstanceStatus,
+    palette: UiPalette,
+    window: &Window,
+    cx: &mut Context<LeverSettingsView>,
+) -> gpui::Stateful<Div> {
+    let id = &inst.config.id;
+    let connected = view.state.connected;
+    if inst.builtin {
+        let reset_id = format!("harness-reset-{id}");
+        let reset_focus = view.focus_for(&reset_id, cx);
+        let reset_focused = reset_focus.is_focused(window);
+        ghost_icon_action(
+            reset_id,
+            "Reset",
+            format!("Reset {} to defaults", inst.config.name),
+            false,
+            connected,
+            WidgetCtx::new(&reset_focus, reset_focused, palette),
+            view.action_cb(cx, |this, _, cx| {
+                this.state.request_reset_selected();
+                cx.notify();
+            }),
+        )
+    } else {
+        let rm_id = format!("harness-remove-{id}");
+        let rm_focus = view.focus_for(&rm_id, cx);
+        let rm_focused = rm_focus.is_focused(window);
+        ghost_action(
+            rm_id,
+            "Remove",
+            true,
+            connected,
+            WidgetCtx::new(&rm_focus, rm_focused, palette),
+            view.action_cb(cx, |this, _, cx| {
+                this.state.request_remove_selected();
+                cx.notify();
+            }),
+        )
+    }
 }
 
 fn render_environment(
@@ -617,6 +621,7 @@ fn render_environment(
                         .font_family(FONT_MONO)
                         .text_size(px(TEXT_TECHNICAL))
                         .text_color(rgb(palette.text))
+                        .text_ellipsis_middle()
                         .child(format!("{k}={v}")),
                 )
                 .child(ghost_icon_action(
@@ -783,11 +788,11 @@ pub(super) fn flat_input_row(
     div()
         .w_full()
         .px(px(16.0))
-        .py(px(6.0))
+        .py(px(4.0))
         .flex()
         .items_center()
         .justify_between()
-        .gap(px(16.0))
+        .gap(px(12.0))
         .child(
             div()
                 .flex_1()

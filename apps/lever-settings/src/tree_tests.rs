@@ -501,3 +501,27 @@ fn a_wizard_variable_is_neither_dropped_nor_saved_until_added(cx: &mut TestAppCo
         assert!(!created.config.env.contains_key("EXAMPLE_NAME"));
     });
 }
+#[gpui::test]
+fn setup_keeps_the_last_field_and_its_actions_visible_as_edits_arrive(cx: &mut TestAppContext) {
+    for scene in ["harnesses", "unsaved"] {
+        let (_, window) = open(scene, cx);
+        let tree = assert_window_tree(window);
+        let scale = f64::from(window.update(|w, _| w.scale_factor()));
+        let field = tree.find(Role::TextInput, "Launch arguments").unwrap().bounds.unwrap();
+        assert!((field.y1 - field.y0) / scale >= 37., "{scene} {field:?}");
+        let reset = tree
+            .find(Role::Button, "Reset OpenCode to defaults")
+            .unwrap()
+            .bounds
+            .unwrap();
+        assert!(
+            reset.y0 >= field.y1 && reset.y1 <= 640. * scale,
+            "{scene} {field:?} {reset:?}"
+        );
+        if scene == "unsaved" {
+            let save = tree.find(Role::Button, "Save").unwrap().bounds.unwrap();
+            assert!(save.y0 >= field.y1 && save.y1 <= 640. * scale);
+        }
+        window.update(|w, _| w.remove_window());
+    }
+}

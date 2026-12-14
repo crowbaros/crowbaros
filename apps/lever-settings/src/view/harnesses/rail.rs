@@ -2,6 +2,7 @@
 use crate::state::LeverSettingsState;
 use crate::view::LeverSettingsView;
 use crate::view::widgets::{WidgetCtx, attach_activation, harness_icon, has_twin, status_line, switch};
+use crowbar_protocol::lever::InstanceState;
 use crowbar_ui::{RADIUS_CONTROL, TEXT_LABEL, UiPalette};
 use gpui::{Context, FontWeight, Role, Window, div, prelude::*, px, rgb};
 
@@ -13,7 +14,7 @@ pub(super) fn render_left_rail(
     cx: &mut Context<LeverSettingsView>,
 ) -> gpui::Stateful<gpui::Div> {
     let connected = state.connected;
-    let mut rail = crate::view::widgets::scrollable("harnesses-list-scroll", window, cx)
+    let mut rail = crate::view::widgets::scrollable(palette, "harnesses-list-scroll", window, cx)
         .w((window.viewport_size().width * 0.235).clamp(px(188.), px(232.)))
         .flex_none()
         .h_full()
@@ -28,11 +29,15 @@ pub(super) fn render_left_rail(
         let id_toggle = id.clone();
         let next_enabled = !inst.config.enabled;
         let label = state.instance_label(&id);
-        let short = match label.as_str() {
-            "Off, not installed" => "Not installed",
-            "Unsupported version" => "Update needed",
-            label if label.starts_with("Signed in as ") => "Signed in",
-            other => other,
+        let short = if state.install.as_ref().is_some_and(|run| run.expected.id == id) {
+            label.as_str()
+        } else {
+            match inst.state {
+                InstanceState::Off if !inst.installed => "Not installed",
+                InstanceState::UnsupportedVersion => "Update needed",
+                InstanceState::SignedIn => "Signed in",
+                _ => label.as_str(),
+            }
         };
         let version = inst
             .version
@@ -48,7 +53,11 @@ pub(super) fn render_left_rail(
         let row = div()
             .id(row_id)
             .role(Role::ListItem)
-            .aria_label(format!("{}, {label}{version}", inst.config.name))
+            .aria_label(format!("{}, {id}, {label}{version}", inst.config.name))
+            .tooltip(crate::view::widgets::tip(
+                format!("{} · {id}\n{label}{version}", inst.config.name),
+                palette,
+            ))
             .aria_selected(selected)
             .w_full()
             .flex_none()
@@ -94,6 +103,7 @@ pub(super) fn render_left_rail(
                                     })
                                     .text_color(rgb(palette.text))
                                     .truncate()
+                                    .text_ellipsis_middle()
                                     .child(inst.config.name.clone()),
                             )
                             .child(status_line(inst, short.to_string(), palette)),

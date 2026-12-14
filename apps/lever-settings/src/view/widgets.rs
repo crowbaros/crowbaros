@@ -13,7 +13,12 @@ use gpui::{
 use gpui::{ScrollHandle, canvas, point};
 use std::cell::Cell;
 
-pub(super) fn scrollable(id: impl Into<String>, window: &mut Window, cx: &mut gpui::App) -> Stateful<Div> {
+pub(super) fn scrollable(
+    palette: UiPalette,
+    id: impl Into<String>,
+    window: &mut Window,
+    cx: &mut gpui::App,
+) -> Stateful<Div> {
     let id = id.into();
     let state = window.use_keyed_state(format!("scroll-{id}"), cx, |_, _| {
         (ScrollHandle::new(), Cell::new(None::<FocusHandle>))
@@ -23,6 +28,7 @@ pub(super) fn scrollable(id: impl Into<String>, window: &mut Window, cx: &mut gp
         .replace(window.focused(cx))
         .is_none_or(|focus| !focus.is_focused(window));
     let scroll = handle.clone();
+    let indicator = handle.clone();
     div()
         .on_children_prepainted(move |_, window, _| {
             let Some(target) = window.take_autoscroll().filter(|_| moved) else {
@@ -45,6 +51,64 @@ pub(super) fn scrollable(id: impl Into<String>, window: &mut Window, cx: &mut gp
         .id(id)
         .overflow_y_scroll()
         .track_scroll(handle)
+        .child(
+            canvas(
+                |_, _, _| (),
+                move |_, (), w, _| {
+                    let extra = indicator.max_offset().y;
+                    let clip = indicator.bounds();
+                    let h = clip.size.height;
+                    if extra > px(1.) && h > px(32.) {
+                        let track = h - px(8.);
+                        let thumb = (track * (h / (h + extra))).max(px(24.));
+                        let progress = (-indicator.offset().y / extra).clamp(0., 1.);
+                        let origin = point(clip.right() - px(5.), clip.top() + px(4.) + (track - thumb) * progress);
+                        let bounds = gpui::Bounds::new(origin, gpui::size(px(3.), thumb));
+                        w.paint_quad(gpui::fill(bounds, rgb(palette.muted).opacity(0.55)).corner_radii(px(2.)));
+                    }
+                },
+            )
+            .absolute(),
+        )
+}
+
+struct Tip {
+    text: SharedString,
+    palette: UiPalette,
+}
+
+impl Render for Tip {
+    fn render(&mut self, _: &mut Window, _: &mut gpui::Context<Self>) -> impl IntoElement {
+        let p = self.palette;
+        div().pt(px(6.)).child(
+            div()
+                .max_w(px(420.))
+                .px(px(10.))
+                .py(px(6.))
+                .rounded(px(8.))
+                .bg(rgb(p.surface_elevated))
+                .border_1()
+                .border_color(rgb(p.line))
+                .font_family(crowbar_ui::FONT_UI)
+                .text_size(px(TEXT_SUPPORTING))
+                .text_color(rgb(p.text))
+                .child(self.text.clone()),
+        )
+    }
+}
+
+pub(super) fn tip(
+    text: impl Into<SharedString>,
+    palette: UiPalette,
+) -> impl Fn(&mut Window, &mut gpui::App) -> gpui::AnyView {
+    let text = text.into();
+    move |_, cx| {
+        cx.new(|_| Tip {
+            text: text.clone(),
+            palette,
+        })
+        .into()
+    }
 }
 
 pub(super) fn input_field(input: gpui::Entity<crowbar_ui::TextInput>) -> Div {
@@ -303,7 +367,8 @@ pub(crate) fn switch(
         .id(id)
         .flex_none()
         .role(Role::Switch)
-        .aria_label(label)
+        .aria_label(label.clone())
+        .tooltip(tip(label, palette))
         .aria_toggled(toggled)
         .w(px(34.0))
         .h(px(20.0))
@@ -314,6 +379,16 @@ pub(crate) fn switch(
         .px(px(2.0))
         .flex()
         .items_center()
+        .when(ctx.focused && enabled, |d| {
+            d.child(
+                div()
+                    .absolute()
+                    .inset(px(-4.))
+                    .rounded_full()
+                    .border_1()
+                    .border_color(rgb(palette.focus)),
+            )
+        })
         .when(on, gpui::Styled::justify_end)
         .when(!on, gpui::Styled::justify_start)
         .when(enabled, |d| d.cursor_pointer().hover(|s| s.opacity(0.88)))
@@ -349,10 +424,12 @@ pub(crate) fn ghost_icon_action(
 ) -> Stateful<Div> {
     let palette = ctx.palette;
     let fg = if danger { palette.danger } else { palette.muted };
+    let label = aria_label.into();
     let el = div()
         .id(id.into())
         .role(Role::Button)
-        .aria_label(aria_label.into())
+        .aria_label(label.clone())
+        .when(label.chars().count() > 10, |d| d.tooltip(tip(label, palette)))
         .h(px(28.0))
         .flex_none()
         .px(px(8.0))
@@ -375,7 +452,7 @@ pub(crate) fn ghost_icon_action(
                     .text_color(rgb(if danger { palette.danger } else { palette.text }))
             })
         })
-        .when(!enabled, |d| d.opacity(0.4))
+        .when(!enabled, |d| d.opacity(0.62))
         .child(glyph);
     attach_activation_custom_border(el, ctx.focus, ctx.focused, enabled, false, on_click)
 }
@@ -442,8 +519,22 @@ pub(crate) fn subtle_button(
         .text_size(px(TEXT_SUPPORTING))
         .font_weight(FontWeight::SEMIBOLD)
         .text_color(rgb(fg))
+        .when(ctx.focused && enabled && (primary || danger), |d| {
+            d.child(
+                div()
+                    .absolute()
+                    .inset(px(-4.))
+                    .rounded(px(10.))
+                    .border_1()
+                    .border_color(rgb(palette.focus)),
+            )
+        })
         .when(enabled, |d| d.cursor_pointer().hover(|s| s.opacity(0.86)))
-        .when(!enabled, |d| d.opacity(0.45))
+        .when(!enabled, |d| {
+            d.bg(rgb(palette.surface_elevated))
+                .border_color(rgb(palette.line))
+                .text_color(rgb(palette.muted))
+        })
         .child(label);
     attach_activation_custom_border(el, ctx.focus, ctx.focused, enabled, false, on_click)
 }
@@ -465,6 +556,9 @@ pub(crate) fn select_trigger(
         .role(Role::ComboBox)
         .aria_label(aria_label.into())
         .aria_value(value_label.clone())
+        .when(value_label.chars().count() >= 24, |d| {
+            d.tooltip(tip(value_label.clone(), palette))
+        })
         .aria_expanded(open)
         .w(px(228.0))
         .h(px(32.0))
@@ -482,17 +576,23 @@ pub(crate) fn select_trigger(
         .justify_between()
         .gap(px(10.0))
         .when(enabled, |d| d.cursor_pointer().hover(|s| s.opacity(0.9)))
-        .when(!enabled, |d| d.opacity(0.45))
+        .when(!enabled, |d| {
+            d.bg(rgb(palette.surface_elevated))
+                .border_color(rgb(palette.surface_elevated))
+        })
         .child(
             div()
                 .flex_1()
                 .min_w_0()
                 .truncate()
                 .text_size(px(TEXT_BODY))
-                .text_color(rgb(palette.text))
+                .text_color(rgb(if enabled { palette.text } else { palette.muted }))
+                .text_ellipsis_middle()
                 .child(value_label),
         )
-        .child(div().flex_none().child(Icon::Expand(open).draw(14., palette.muted)));
+        .when(enabled, |d| {
+            d.child(div().flex_none().child(Icon::Expand(open).draw(14., palette.muted)))
+        });
     attach_activation_custom_border(el, ctx.focus, ctx.focused, enabled, false, on_click)
 }
 
@@ -509,6 +609,7 @@ pub(crate) fn select_option(
         .id(id.into())
         .role(Role::ListBoxOption)
         .aria_label(label.clone())
+        .when(label.chars().count() >= 24, |d| d.tooltip(tip(label.clone(), palette)))
         .aria_selected(selected)
         .w_full()
         .h(px(30.0))
@@ -539,6 +640,7 @@ pub(crate) fn select_option(
                     FontWeight::NORMAL
                 })
                 .text_color(rgb(palette.text))
+                .text_ellipsis_middle()
                 .child(label),
         )
         .when(selected, |d| {

@@ -46,11 +46,11 @@ pub(super) fn entry(
     let toggle_id = format!("{prefix}-add-env-sensitive");
     let toggle = view.focus_for(&toggle_id, cx);
     let hint = if locked {
-        "Keyring locked · Plain text only"
+        "Locked · Plain text only"
     } else if sensitive {
-        "Store the value in the keyring"
+        "Value stays in the keyring"
     } else {
-        "Plain text in lever.json"
+        "Off · Plain text in lever.json"
     };
     div()
         .w_full()
@@ -77,7 +77,7 @@ pub(super) fn entry(
                             div()
                                 .font_weight(gpui::FontWeight::SEMIBOLD)
                                 .text_color(rgb(palette.text))
-                                .child("Sensitive"),
+                                .child("Use keyring"),
                         )
                         .child(div().text_color(rgb(palette.muted)).child(hint)),
                 )
