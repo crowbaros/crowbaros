@@ -73,6 +73,14 @@ impl Layout {
         self.width < 340.
     }
 
+    fn result_height(self, preferred: f32) -> f32 {
+        if self.compact || self.rows == 1 {
+            self.row
+        } else {
+            preferred
+        }
+    }
+
     fn inset(self) -> f32 {
         if self.compact { 6. } else { 8. }
     }
@@ -392,7 +400,7 @@ impl Launcher {
             .aria_label(if valid { format!("Copy {text}") } else { text.clone() })
             .flex()
             .items_center()
-            .h(px(if self.layout.compact { self.layout.row } else { 60. }))
+            .h(px(self.layout.result_height(60.)))
             .px(px(if self.layout.compact { 8. } else { 14. }))
             .gap(px(8.))
             .rounded(px(8.))
@@ -542,7 +550,7 @@ impl Render for Launcher {
                     .items_center()
                     .rounded(px(8.))
                     .bg(rgb(p.surface))
-                    .h(px(if layout.compact { layout.row } else { 54. }))
+                    .h(px(layout.result_height(54.)))
                     .px(px(if layout.compact { 8. } else { 12. }))
                     .font_weight(FontWeight::SEMIBOLD)
                     .child("No applications found"),
