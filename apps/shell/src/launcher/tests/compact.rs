@@ -29,13 +29,14 @@ fn fits(view: &mut VisualTestContext, width: f32, height: f32) {
         footer.size.height >= px(24.) && footer.bottom() <= panel.bottom(),
         "footer {footer:?} in {panel:?}"
     );
+    let scale = f64::from(view.update(|w, _| w.scale_factor()));
     for control in crowbar_ui::assert_window_tree(view).controls {
         let Some(b) = control.bounds else { continue };
         assert!(
-            b.x0 >= f64::from(f32::from(panel.left()))
-                && b.x1 <= f64::from(f32::from(panel.right()))
-                && b.y0 >= f64::from(f32::from(panel.top()))
-                && b.y1 <= f64::from(f32::from(panel.bottom())),
+            b.x0 / scale >= f64::from(f32::from(panel.left()))
+                && b.x1 / scale <= f64::from(f32::from(panel.right()))
+                && b.y0 / scale >= f64::from(f32::from(panel.top()))
+                && b.y1 / scale <= f64::from(f32::from(panel.bottom())),
             "{} {b:?} in {panel:?}",
             control.name
         );
@@ -59,10 +60,11 @@ fn the_launcher_leaves_room_for_search_a_result_and_its_footer(cx: &mut TestAppC
         let selected = tree.find(Role::ListBoxOption, "App 07").unwrap();
         let input = tree.find(Role::TextInput, "Search applications").unwrap();
         let footer = view.debug_bounds("Applications footer").unwrap();
+        let scale = f64::from(view.update(|w, _| w.scale_factor()));
         let row = selected.bounds.unwrap();
         assert_eq!(selected.selected, Some(true));
-        assert!(input.bounds.unwrap().y1 <= row.y0 && row.y1 <= f64::from(f32::from(footer.top())));
-        assert!(row.y1 - row.y0 >= 28.);
+        assert!(input.bounds.unwrap().y1 <= row.y0 && row.y1 / scale <= f64::from(f32::from(footer.top())));
+        assert!((row.y1 - row.y0) / scale >= 28.);
         assert_eq!(handle.read_with(cx, |v, _| v.selected).unwrap(), 7);
     }
 }
@@ -124,6 +126,7 @@ fn a_pinned_app_has_room_for_its_name_and_menu_on_a_narrow_display() {
     for (w, h) in [(213., 133.), (320., 200.), (640., 400.), (213., 133.)] {
         fits(&mut view, w, h);
         let tree = crowbar_ui::assert_window_tree(&mut view);
+        let scale = f64::from(view.update(|w, _| w.scale_factor()));
         let action = tree
             .find(Role::MenuItem, "Remove Files from Dock")
             .unwrap()
@@ -131,10 +134,15 @@ fn a_pinned_app_has_room_for_its_name_and_menu_on_a_narrow_display() {
             .unwrap();
         let back = tree.find(Role::Button, "Back to search").unwrap().bounds.unwrap();
         assert!(
-            action.x1 <= back.x0 && action.x1 - action.x0 >= 112.,
+            action.x1 <= back.x0 && (action.x1 - action.x0) / scale >= 112.,
             "{action:?} {back:?}"
         );
-        assert!(view.debug_bounds("Application name").unwrap().size.width >= needed);
+        let name = if w <= 320. {
+            "Dock action target"
+        } else {
+            "Application name"
+        };
+        assert!(view.debug_bounds(name).unwrap().size.width >= needed);
     }
     view.simulate_keystrokes("enter");
     assert!(!model.read_with(&cx, |m, _| m.dock.is_pinned(id)));

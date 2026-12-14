@@ -13,41 +13,102 @@ use crowbar_ui::{
 };
 use gpui::{prelude::*, *};
 
-const HEADER: f32 = 52.;
-const FOOTER: f32 = 38.;
-const STRIDE: f32 = ROW_HEIGHT + ROW_GAP;
+#[derive(Clone, Copy, PartialEq)]
+pub(super) struct Layout {
+    width: f32,
+    top: f32,
+    header: f32,
+    footer: f32,
+    row: f32,
+    compact: bool,
+    pub(super) rows: usize,
+}
+
+impl Layout {
+    pub(super) fn fit(size: Size<Pixels>) -> Self {
+        let width = f32::from(size.width);
+        let height = f32::from(size.height);
+        let compact = height < 224. || width < 360.;
+        let (header, footer, row, margin, room) = if compact {
+            (34., 26., 30., 8., 4.)
+        } else {
+            (52., 38., ROW_HEIGHT, 12., 16.)
+        };
+        let width = (width - 2. * margin).clamp(1., 520.);
+        let available = height - header - footer - BAR_HEIGHT - DOCK_HEIGHT - room;
+        let stride = row + ROW_GAP;
+        let rows = ((available / stride) as usize).clamp(1, PAGE_SIZE);
+        let space = height - header - footer - rows as f32 * stride;
+        let top = if compact {
+            ((space + BAR_HEIGHT - DOCK_HEIGHT) / 2.)
+                .clamp(BAR_HEIGHT + 2., 56.)
+                .min((space - 4.).max(0.))
+        } else {
+            (space / 2.).min(space - DOCK_HEIGHT - 8.).clamp(8., 56.)
+        };
+        Self {
+            width,
+            top,
+            header,
+            footer,
+            row,
+            compact,
+            rows,
+        }
+    }
+
+    pub(super) fn stride(self) -> f32 {
+        self.row + ROW_GAP
+    }
+
+    pub(super) fn placeholder(self) -> &'static str {
+        if self.width < 286. {
+            "Search apps…"
+        } else {
+            "Search applications…"
+        }
+    }
+
+    fn menu_heading(self) -> bool {
+        self.width < 340.
+    }
+
+    fn inset(self) -> f32 {
+        if self.compact { 6. } else { 8. }
+    }
+}
 
 #[derive(Clone, Copy)]
 struct Page {
     revision: u64,
     offset: usize,
-    rows: usize,
+    layout: Layout,
 }
 
 impl Page {
     fn can_select(self, view: &Launcher, cx: &App) -> bool {
         view.results_revision == self.revision
             && view.offset() == self.offset
-            && view.page_size == self.rows
+            && view.layout == self.layout
             && view.can_choose(cx)
     }
 }
 
-fn app_details(app: &crate::catalog::AppEntry, m: &crate::model::Model, ink: u32, p: Palette) -> Div {
+fn app_details(app: &crate::catalog::AppEntry, m: &crate::model::Model, ink: u32, p: Palette, compact: bool) -> Div {
     div()
         .flex_1()
         .min_w_0()
         .flex()
         .items_center()
-        .gap(px(10.))
+        .gap(px(if compact { 6. } else { 10. }))
         .child(
             div()
-                .size(px(28.))
+                .size(px(if compact { 20. } else { 28. }))
                 .flex_none()
                 .flex()
                 .items_center()
                 .justify_center()
-                .child(app_icon(app, &m.icons, ink, 20.)),
+                .child(app_icon(app, &m.icons, ink, if compact { 16. } else { 20. })),
         )
         .child(
             div()
@@ -62,7 +123,7 @@ fn app_details(app: &crate::catalog::AppEntry, m: &crate::model::Model, ink: u32
                         .text_ellipsis()
                         .child(app.name.clone()),
                 )
-                .when(!app.description.is_empty(), |d| {
+                .when(!compact && !app.description.is_empty(), |d| {
                     d.child(
                         div()
                             .text_size(px(12.))
@@ -77,6 +138,20 @@ fn app_details(app: &crate::catalog::AppEntry, m: &crate::model::Model, ink: u32
 
 impl Launcher {
     fn search(&self, p: Palette, cx: &mut Context<Self>) -> Div {
+        let layout = self.layout;
+        if layout.menu_heading()
+            && let Some(menu) = &self.menu
+        {
+            return div().h(px(layout.header)).px(px(12.)).flex().items_center().child(
+                div()
+                    .debug_selector(|| "Dock action target".into())
+                    .min_w_0()
+                    .text_ellipsis()
+                    .text_size(px(13.5))
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .child(menu.name.clone()),
+            );
+        }
         let clear = !self.query.is_empty();
         let label = if clear { "Clear search" } else { "Close launcher" };
         let button = div()
@@ -112,11 +187,11 @@ impl Launcher {
         div()
             .flex()
             .items_center()
-            .gap(px(9.))
-            .pl(px(18.))
-            .pr(px(12.))
-            .h(px(HEADER))
-            .child(icon("search", p.muted, 18.))
+            .gap(px(if layout.compact { 4. } else { 9. }))
+            .pl(px(if layout.compact { 12. } else { 18. }))
+            .pr(px(if layout.compact { 6. } else { 12. }))
+            .h(px(layout.header))
+            .child(icon("search", p.muted, if layout.compact { 16. } else { 18. }))
             .child(div().flex_1().min_w_0().child(self.input.clone()))
             .child(hint(button, label.into(), p))
     }
@@ -131,25 +206,28 @@ impl Launcher {
         let ink = if selected { color } else { p.muted };
         let bg = crowbar_theme::mix(p.canvas, color, 0.10);
         let name = app.name.clone();
+        let pinned = m.dock.is_pinned(&app.id);
+        let compact = self.layout.compact;
         div()
             .id(SharedString::from(format!("launcher-result-{}", app.id)))
             .role(Role::ListBoxOption)
             .aria_label(name.clone())
             .aria_selected(selected)
+            .when(pinned, |d| d.aria_description("In Dock"))
             .aria_disabled(!enabled)
-            .h(px(ROW_HEIGHT))
+            .h(px(self.layout.row))
             .flex_none()
-            .pl(px(10.))
-            .pr(px(8.))
+            .pl(px(if compact { 6. } else { 10. }))
+            .pr(px(if compact { 2. } else { 8. }))
             .flex()
             .items_center()
-            .gap(px(10.))
+            .gap(px(if compact { 5. } else { 10. }))
             .rounded(px(8.))
             .overflow_hidden()
             .when(selected, |d| d.bg(rgb(bg)))
             .when(enabled, gpui::Styled::cursor_pointer)
-            .child(app_details(app, m, ink, p))
-            .when(selected && m.dock.is_pinned(&app.id), |d| {
+            .child(app_details(app, m, ink, p, compact))
+            .when(selected && pinned && self.layout.width >= 262., |d| {
                 d.child(
                     div()
                         .flex_none()
@@ -177,7 +255,12 @@ impl Launcher {
                             this.show_menu(w, cx);
                         }
                     }));
-                d.child(hint(more, "Dock actions · Shift+F10".into(), p))
+                let tip = if pinned && self.layout.width < 262. {
+                    "In Dock · Shift+F10"
+                } else {
+                    "Dock actions · Shift+F10"
+                };
+                d.child(hint(more, tip.into(), p))
             })
             .on_mouse_move(cx.listener(move |this, _, _, cx| {
                 if page.can_select(this, cx) && this.selected != i {
@@ -211,6 +294,7 @@ impl Launcher {
             DockAction::Unavailable => ("Unavailable", format!("Dock action for {name} unavailable")),
         };
         let enabled = matches!(action, DockAction::Keep | DockAction::Remove);
+        let layout = self.layout;
         let control = div()
             .id("launcher-menu-pin")
             .role(Role::MenuItem)
@@ -218,8 +302,8 @@ impl Launcher {
             .aria_disabled(!enabled)
             .track_focus(&self.menu_focus)
             .flex_none()
-            .h(px(30.))
-            .px(px(10.))
+            .h(px(if layout.compact { 28. } else { 30. }))
+            .px(px(if layout.compact { 8. } else { 10. }))
             .flex()
             .items_center()
             .rounded(px(7.))
@@ -231,7 +315,7 @@ impl Launcher {
             })
             .when(!enabled, |d| d.text_color(rgb(p.muted)));
         let view = cx.weak_entity();
-        let top = HEADER + (self.selected - self.offset()) as f32 * STRIDE;
+        let top = layout.header + (self.selected - self.offset()) as f32 * layout.stride();
         div()
             .id("launcher-menu")
             .absolute()
@@ -252,22 +336,24 @@ impl Launcher {
                     .role(Role::Menu)
                     .aria_label(format!("Dock actions for {name}"))
                     .absolute()
-                    .left(px(8.))
-                    .right(px(8.))
+                    .left(px(layout.inset()))
+                    .right(px(layout.inset()))
                     .top(px(top))
-                    .h(px(ROW_HEIGHT))
+                    .h(px(layout.row))
                     .rounded(px(8.))
                     .bg(rgb(p.surface))
                     .flex()
                     .items_center()
-                    .gap(px(8.))
-                    .pl(px(10.))
-                    .pr(px(8.))
+                    .gap(px(if layout.compact { 4. } else { 8. }))
+                    .pl(px(if layout.compact { 2. } else { 10. }))
+                    .pr(px(if layout.compact { 2. } else { 8. }))
+                    .when(layout.menu_heading(), |d| d.justify_between())
                     .when_some(
-                        self.selected_app().filter(|_| action != DockAction::Unavailable),
-                        |d, app| d.child(app_details(app, self.model.read(cx), signal(p.ui), p)),
+                        self.selected_app()
+                            .filter(|_| !layout.menu_heading() && action != DockAction::Unavailable),
+                        |d, app| d.child(app_details(app, self.model.read(cx), signal(p.ui), p, layout.compact)),
                     )
-                    .when(action == DockAction::Unavailable, |d| {
+                    .when(!layout.menu_heading() && action == DockAction::Unavailable, |d| {
                         d.child(div().flex_1().min_w_0().text_ellipsis().child(name.clone()))
                     })
                     .child(bind_activate(control, enabled, move |w, cx| {
@@ -306,8 +392,8 @@ impl Launcher {
             .aria_label(if valid { format!("Copy {text}") } else { text.clone() })
             .flex()
             .items_center()
-            .h(px(60.))
-            .px(px(14.))
+            .h(px(if self.layout.compact { self.layout.row } else { 60. }))
+            .px(px(if self.layout.compact { 8. } else { 14. }))
             .gap(px(8.))
             .rounded(px(8.))
             .bg(rgb(p.surface))
@@ -315,7 +401,10 @@ impl Launcher {
                 div()
                     .flex_1()
                     .min_w_0()
-                    .when(valid, |d| d.font_family(crowbar_ui::FONT_MONO).text_size(px(23.)))
+                    .when(valid, |d| {
+                        d.font_family(crowbar_ui::FONT_MONO)
+                            .text_size(px(if self.layout.compact { 16. } else { 23. }))
+                    })
                     .text_ellipsis()
                     .child(text),
             )
@@ -337,9 +426,9 @@ impl Launcher {
             .flex()
             .items_center()
             .justify_between()
-            .px(px(14.))
-            .h(px(FOOTER))
-            .gap(px(10.))
+            .px(px(if self.layout.compact { 10. } else { 14. }))
+            .h(px(self.layout.footer))
+            .gap(px(if self.layout.compact { 6. } else { 10. }))
             .text_size(px(12.))
             .text_color(rgb(p.muted));
         if let Some(menu) = &self.menu {
@@ -369,7 +458,9 @@ impl Launcher {
         if math.is_some() || total == 0 {
             let prompt = match math {
                 Some(true) => "Calculator",
+                Some(false) if width < 245. => "Edit the expression",
                 Some(false) => "Edit the expression to try again",
+                None if width < 286. => "Try a shorter name",
                 None => "Try a shorter name or clear your search",
             };
             return bar
@@ -377,8 +468,8 @@ impl Launcher {
                 .when(math == Some(true), |d| d.child(shortcut("Enter", "copy", p.ui)));
         }
         let offset = self.offset();
-        let count = if total > self.page_size {
-            format!("{}–{} of {total}", offset + 1, offset + self.page_size)
+        let count = if total > self.layout.rows {
+            format!("{}–{} of {total}", offset + 1, offset + self.layout.rows)
         } else if total == 1 {
             "1 result".into()
         } else {
@@ -414,27 +505,31 @@ impl Launcher {
 
 impl Render for Launcher {
     fn render(&mut self, w: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let size = w.viewport_size();
-        let width = (f32::from(size.width) - 24.).clamp(1., 520.);
-        let height = f32::from(size.height);
-        let available = height - HEADER - FOOTER - BAR_HEIGHT - DOCK_HEIGHT - 16.;
-        let rows = ((available / STRIDE) as usize).clamp(1, PAGE_SIZE);
-        let space = height - HEADER - FOOTER - rows as f32 * STRIDE;
-        let top = (space / 2.).min(space - DOCK_HEIGHT - 8.).clamp(8., 56.);
-        if self.page_size != rows {
-            self.page_size = rows;
+        let layout = Layout::fit(w.viewport_size());
+        let p = self.model.read(cx).palette();
+        self.input.update(cx, |input, cx| {
+            input.set_palette(p.ui);
+            if layout.placeholder() != self.layout.placeholder() {
+                input.set_placeholder(layout.placeholder(), cx);
+            }
+        });
+        if self.layout != layout {
+            self.layout = layout;
             self.reveal();
         }
         let page = Page {
             revision: self.results_revision,
             offset: self.offset(),
-            rows,
+            layout,
         };
-        let p = self.model.read(cx).palette();
-        self.input.update(cx, |input, _| input.set_palette(p.ui));
         let calculation = crowbar_calc::launcher_result(&self.query);
         let math = calculation.as_ref().map(Result::is_ok);
-        let mut body = div().id("launcher-body").px(px(8.)).flex().flex_col().gap(px(ROW_GAP));
+        let mut body = div()
+            .id("launcher-body")
+            .px(px(layout.inset()))
+            .flex()
+            .flex_col()
+            .gap(px(ROW_GAP));
         if let Some(result) = calculation {
             body = body.child(self.math(result, page, p, cx));
         } else if self.matches.is_empty() {
@@ -447,8 +542,8 @@ impl Render for Launcher {
                     .items_center()
                     .rounded(px(8.))
                     .bg(rgb(p.surface))
-                    .h(px(54.))
-                    .px(px(12.))
+                    .h(px(if layout.compact { layout.row } else { 54. }))
+                    .px(px(if layout.compact { 8. } else { 12. }))
                     .font_weight(FontWeight::SEMIBOLD)
                     .child("No applications found"),
             );
@@ -456,7 +551,7 @@ impl Render for Launcher {
             body = body.role(Role::ListBox).aria_label("Applications");
             body = body.children(
                 (page.offset..self.matches.len())
-                    .take(rows)
+                    .take(layout.rows)
                     .map(|i| self.row(i, page, p, cx)),
             );
         }
@@ -464,7 +559,7 @@ impl Render for Launcher {
             .id("launcher-panel")
             .debug_selector(|| "Applications panel".into())
             .relative()
-            .w(px(width))
+            .w(px(layout.width))
             .flex()
             .flex_col()
             .rounded(px(13.))
@@ -480,7 +575,7 @@ impl Render for Launcher {
             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
             .child(self.search(p, cx))
             .child(body)
-            .child(self.footer(width, math, p, cx))
+            .child(self.footer(layout.width, math, p, cx))
             .when_some(self.menu.as_ref(), |d, menu| d.child(self.render_menu(menu, p, cx)));
         div()
             .id("launcher-backdrop")
@@ -488,7 +583,7 @@ impl Render for Launcher {
             .flex()
             .items_start()
             .justify_center()
-            .pt(px(top))
+            .pt(px(layout.top))
             .bg(rgba(0x080d1270))
             .font_family("Manrope")
             .text_color(rgb(p.text))
