@@ -11,15 +11,15 @@ pub(crate) mod threads;
 pub(crate) mod widgets;
 
 use crate::backend::{BackendError, LeverBackend, LiveEvent};
-use crate::state::{LeverSettingsState, PageId, PendingConfirm};
+use crate::state::{AddStep, LeverSettingsState, PageId, PendingConfirm};
 use crowbar_protocol::lever::DEFAULT_OPENCODE_PROGRAM;
 use crowbar_ui::{
     FONT_UI, FocusPool, SIDEBAR_WIDTH, TEXT_BODY, TEXT_SUPPORTING, TextInput, TextInputEvent, UiPalette, titlebar,
     watch_user_palette, window_controls,
 };
 use gpui::{
-    Context, Entity, FocusHandle, FontWeight, IntoElement, Role, Subscription, Window, actions, div, prelude::*, px,
-    rgb,
+    Context, Entity, FocusHandle, Focusable, FontWeight, IntoElement, Role, Subscription, Window, actions, div,
+    prelude::*, px, rgb,
 };
 use inputs::{make_input, make_masked_input};
 use std::cell::RefCell;
@@ -41,6 +41,22 @@ pub(crate) enum Dropdown {
     GeneralWidth,
 }
 
+impl Dropdown {
+    fn trigger(self) -> &'static str {
+        match self {
+            Self::ThreadsHarness => "threads-harness-select",
+            Self::ThreadsModel => "threads-model-select",
+            Self::ThreadsEffort => "threads-effort-select",
+            Self::ThreadsMode => "threads-mode-select",
+            Self::Delegation => "threads-delegation",
+            Self::TitlesHarness => "titles-harness-select",
+            Self::TitlesModel => "titles-model-select",
+            Self::GeneralSurface => "general-surface-select",
+            Self::GeneralWidth => "general-width-select",
+        }
+    }
+}
+
 pub(crate) struct LeverSettingsView {
     pub(crate) state: LeverSettingsState,
     pub(crate) backend: Arc<dyn LeverBackend>,
@@ -54,6 +70,7 @@ pub(crate) struct LeverSettingsView {
     pub(crate) adding_model: bool,
     pub(crate) wiz_new_env_sensitive: bool,
     root_focus: FocusHandle,
+    before_confirm: Option<FocusHandle>,
     sidebar_focus: [FocusHandle; PageId::ALL.len()],
     focus_pool: RefCell<FocusPool<String>>,
     pub(crate) name_input: Entity<TextInput>,
@@ -291,6 +308,7 @@ impl LeverSettingsView {
             adding_model: false,
             wiz_new_env_sensitive: false,
             root_focus,
+            before_confirm: None,
             sidebar_focus,
             focus_pool: RefCell::new(FocusPool::new()),
             name_input,
@@ -334,7 +352,49 @@ impl LeverSettingsView {
         }
     }
 
-    pub(crate) fn open_add_wizard(&mut self, cx: &mut Context<Self>) {
+    fn close_dropdown(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        let Some(menu) = self.open_dropdown.take() else {
+            return false;
+        };
+        window.focus(&self.focus_for(menu.trigger(), cx), cx);
+        true
+    }
+
+    fn focus_confirmation(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.state.confirm.is_some() {
+            if self.before_confirm.is_none() {
+                self.before_confirm = Some(window.focused(cx).unwrap_or_else(|| self.root_focus.clone()));
+                window.focus(&self.focus_for("confirm-cancel", cx), cx);
+            }
+        } else if let Some(prior) = self.before_confirm.take()
+            && (self.focus_for("confirm-cancel", cx).is_focused(window)
+                || self.focus_for("confirm-accept", cx).is_focused(window))
+        {
+            window.focus(&prior, cx);
+        }
+    }
+
+    fn focus_wizard(&self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(wizard) = self.state.add_wizard.as_ref() else {
+            return;
+        };
+        let focus = match wizard.step {
+            AddStep::Kind => self.focus_for(&format!("add-kind-{}", wizard.kind.as_str()), cx),
+            AddStep::Identity => self.wiz_name_input.focus_handle(cx),
+            AddStep::Settings => self.wiz_program_input.focus_handle(cx),
+        };
+        window.focus(&focus, cx);
+    }
+
+    fn focus_harness(&self, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(id) = self.state.selected_id.as_deref() {
+            window.focus(&self.focus_for(&format!("harness-row-{id}"), cx), cx);
+        } else {
+            window.focus(&self.focus_for("harnesses-add-top", cx), cx);
+        }
+    }
+
+    fn open_add_wizard(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.state.request_start_add_wizard() {
             self.open_dropdown = None;
             self.color_picker_open = false;
@@ -344,11 +404,19 @@ impl LeverSettingsView {
             self.wiz_new_env_sensitive = false;
             self.clear_secret_inputs(cx);
             self.sync_wizard_inputs(cx);
+            self.focus_wizard(window, cx);
         }
     }
 
-    fn cancel_wizard(&mut self, cx: &mut Context<Self>) {
+    fn cancel_wizard(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.state.cancel_add_wizard();
+        if self.state.page == PageId::Harnesses {
+            if self.state.connected {
+                window.focus(&self.focus_for("harnesses-add-top", cx), cx);
+            } else {
+                window.focus(&self.sidebar_focus[0], cx);
+            }
+        }
         self.wiz_new_env_sensitive = false;
         self.clear_secret_inputs(cx);
         cx.notify();
@@ -377,7 +445,12 @@ impl LeverSettingsView {
     }
 
     fn on_escape(&mut self, _: &Escape, window: &mut Window, cx: &mut Context<Self>) {
-        if self.open_dropdown.take().is_some() {
+        if self.state.confirm.is_some() {
+            self.state.cancel_confirm();
+            cx.notify();
+            return;
+        }
+        if self.close_dropdown(window, cx) {
             cx.notify();
             return;
         }
@@ -396,23 +469,20 @@ impl LeverSettingsView {
             cx.notify();
             return;
         }
-        if self.state.page == PageId::Threads
-            && self.state.confirm.is_none()
-            && std::mem::take(&mut self.project_limits_open)
-        {
+        if self.state.page == PageId::Threads && std::mem::take(&mut self.project_limits_open) {
+            window.focus(&self.focus_for("project-limits", cx), cx);
             cx.notify();
             return;
         }
-        let had_wizard = self.state.add_wizard.is_some();
+        if self.state.add_wizard.is_some() {
+            self.cancel_wizard(window, cx);
+            return;
+        }
         if self.state.handle_escape() {
             self.clear_secret_inputs(cx);
             window.remove_window();
             cx.quit();
         } else {
-            if had_wizard && self.state.add_wizard.is_none() {
-                self.wiz_new_env_sensitive = false;
-                self.clear_secret_inputs(cx);
-            }
             cx.notify();
         }
     }
@@ -485,6 +555,7 @@ impl LeverSettingsView {
             nav = nav.child(attach_activation_custom_border(
                 item,
                 &focus,
+                focused,
                 true,
                 false,
                 self.action_cb(cx, move |this, _, cx| {
@@ -562,6 +633,7 @@ impl LeverSettingsView {
             let is_unsaved_switch = matches!(confirm, PendingConfirm::DiscardUnsavedSwitch { .. });
             let is_unsaved_add = matches!(confirm, PendingConfirm::DiscardUnsavedAdd);
             let is_install = matches!(confirm, PendingConfirm::Install { .. });
+            let is_project_limit = matches!(confirm, PendingConfirm::RemoveProjectLimit(_));
             let is_local_discard = is_unsaved_close || is_unsaved_switch || is_unsaved_add;
             let (message, cancel_label, action_label, danger) = match confirm {
                 PendingConfirm::RemoveProjectLimit(project) => (
@@ -693,13 +765,18 @@ impl LeverSettingsView {
                                         this.wiz_new_env_sensitive = false;
                                         this.adding_model = false;
                                         this.clear_secret_inputs(cx);
-                                        if is_install {
+                                        if is_project_limit {
+                                            w.focus(&this.focus_for("project-limits", cx), cx);
+                                        } else if is_install {
+                                            this.focus_harness(w, cx);
                                             this.spawn_install(cx);
                                         } else if is_unsaved_add {
                                             this.sync_detail_inputs(cx);
                                             this.sync_wizard_inputs(cx);
+                                            this.focus_wizard(w, cx);
                                         } else {
                                             this.sync_detail_inputs(cx);
+                                            this.focus_harness(w, cx);
                                             if is_unsaved_switch {
                                                 this.spawn_preload_selected_models(cx);
                                             }
@@ -736,6 +813,7 @@ impl LeverSettingsView {
 impl Render for LeverSettingsView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let palette = self.palette;
+        self.focus_confirmation(window, cx);
         let page_title = self.state.page.label();
         let min_focus = self.focus_for("titlebar-minimize", cx);
         let max_focus = self.focus_for("titlebar-maximize", cx);
@@ -817,17 +895,19 @@ impl Render for LeverSettingsView {
                             .p(px(20.0))
                             .child(page_content)
                     } else {
-                        div()
-                            .id(format!("lever-settings-{page_title}-{}", self.project_limits_open))
-                            .flex_1()
-                            .min_w_0()
-                            .h_full()
-                            .overflow_y_scroll()
-                            .flex()
-                            .flex_col()
-                            .items_center()
-                            .p(px(20.0))
-                            .child(page_content)
+                        widgets::scrollable(
+                            format!("lever-settings-{page_title}-{}", self.project_limits_open),
+                            window,
+                            cx,
+                        )
+                        .flex_1()
+                        .min_w_0()
+                        .h_full()
+                        .flex()
+                        .flex_col()
+                        .items_center()
+                        .p(px(20.0))
+                        .child(page_content)
                     }),
             )
             .when_some(self.render_error_band(palette, window, cx), gpui::ParentElement::child)

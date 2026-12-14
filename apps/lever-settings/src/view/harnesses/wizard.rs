@@ -18,7 +18,7 @@ pub(super) fn render_add_wizard(
     wizard: &AddHarnessWizard,
     connected: bool,
     palette: UiPalette,
-    window: &Window,
+    window: &mut Window,
     cx: &mut Context<LeverSettingsView>,
 ) -> Div {
     let (page, instruction) = match wizard.step {
@@ -137,8 +137,8 @@ pub(super) fn render_add_wizard(
                         false,
                         true,
                         WidgetCtx::new(&close_focus, close_focused, palette),
-                        view.action_cb(cx, |this, _, cx| {
-                            this.cancel_wizard(cx);
+                        view.action_cb(cx, |this, window, cx| {
+                            this.cancel_wizard(window, cx);
                         }),
                     )
                 }),
@@ -233,6 +233,7 @@ pub(super) fn render_add_wizard(
                 list = list.child(attach_activation_custom_border(
                     card,
                     &kind_focus,
+                    kind_focused,
                     true,
                     false,
                     view.action_cb(cx, move |this, _, cx| {
@@ -435,12 +436,18 @@ pub(super) fn render_add_wizard(
                                     .flex()
                                     .items_center()
                                     .gap(px(8.0))
-                                    .child(div().w(px(150.0)).child(view.wiz_new_env_key_input.clone()))
-                                    .child(div().flex_1().child(if wiz_sensitive {
-                                        view.wiz_new_env_secret_input.clone()
-                                    } else {
-                                        view.wiz_new_env_val_input.clone()
-                                    }))
+                                    .child(
+                                        crate::view::widgets::input_field(view.wiz_new_env_key_input.clone())
+                                            .w(px(150.0)),
+                                    )
+                                    .child(
+                                        crate::view::widgets::input_field(if wiz_sensitive {
+                                            view.wiz_new_env_secret_input.clone()
+                                        } else {
+                                            view.wiz_new_env_val_input.clone()
+                                        })
+                                        .flex_1(),
+                                    )
                                     .child(ghost_action(
                                         "wiz-add-env",
                                         "+ Add",
@@ -521,12 +528,10 @@ pub(super) fn render_add_wizard(
     }
 
     panel = panel.child(
-        div()
-            .id(format!("harness-setup-{page}"))
+        crate::view::widgets::scrollable(format!("harness-setup-{page}"), window, cx)
             .flex_1()
             .min_h_0()
             .w_full()
-            .overflow_y_scroll()
             .child(body),
     );
     if let Some(err) = wizard.error.as_deref() {
@@ -554,8 +559,8 @@ pub(super) fn render_add_wizard(
             false,
             true,
             WidgetCtx::new(&wiz_cancel_focus, wiz_cancel_focused, palette),
-            view.action_cb(cx, |this, _, cx| {
-                this.cancel_wizard(cx);
+            view.action_cb(cx, |this, window, cx| {
+                this.cancel_wizard(window, cx);
             }),
         ))
         .when(wizard.step != AddStep::Kind, |d| {
@@ -568,11 +573,12 @@ pub(super) fn render_add_wizard(
                 false,
                 true,
                 WidgetCtx::new(&back_focus, back_focused, palette),
-                view.action_cb(cx, |this, _, cx| {
+                view.action_cb(cx, |this, window, cx| {
                     if let Some(w) = this.state.add_wizard.as_mut() {
                         w.prev_step();
                     }
                     this.sync_wizard_inputs(cx);
+                    this.focus_wizard(window, cx);
                     cx.notify();
                 }),
             ))
@@ -587,7 +593,7 @@ pub(super) fn render_add_wizard(
                 false,
                 connected,
                 WidgetCtx::new(&create_focus, create_focused, palette),
-                view.action_cb(cx, |this, _, cx| {
+                view.action_cb(cx, |this, window, cx| {
                     this.pull_wizard_inputs(cx);
                     if this.state.finish_add_wizard(this.backend.as_ref()) {
                         this.wiz_new_env_sensitive = false;
@@ -595,6 +601,7 @@ pub(super) fn render_add_wizard(
                         this.detail = super::Detail::Setup;
                         this.sync_detail_inputs(cx);
                         this.spawn_preload_selected_models(cx);
+                        this.focus_harness(window, cx);
                     }
                     cx.notify();
                 }),
@@ -609,12 +616,13 @@ pub(super) fn render_add_wizard(
                 false,
                 connected,
                 WidgetCtx::new(&next_focus, next_focused, palette),
-                view.action_cb(cx, |this, _, cx| {
+                view.action_cb(cx, |this, window, cx| {
                     this.pull_wizard_inputs(cx);
                     if let Some(w) = this.state.add_wizard.as_mut() {
                         let _ = w.next_step();
                     }
                     this.sync_wizard_inputs(cx);
+                    this.focus_wizard(window, cx);
                     cx.notify();
                 }),
             )

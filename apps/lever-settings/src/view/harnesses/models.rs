@@ -94,8 +94,8 @@ pub(super) fn render_models_section(
                 .flex()
                 .items_center()
                 .gap(px(8.0))
-                .child(div().flex_1().child(view.new_model_id_input.clone()))
-                .child(div().w(px(140.0)).child(view.new_model_name_input.clone()))
+                .child(crate::view::widgets::input_field(view.new_model_id_input.clone()).flex_1())
+                .child(crate::view::widgets::input_field(view.new_model_name_input.clone()).w(px(140.0)))
                 .child(subtle_button(
                     "models-add-submit",
                     "Add",

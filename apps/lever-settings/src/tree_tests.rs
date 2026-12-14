@@ -6,7 +6,7 @@ use gpui::{Entity, Role, TestAppContext, VisualTestContext, px, size};
 use std::sync::Arc;
 
 fn open<'a>(scene: &str, cx: &'a mut TestAppContext) -> (Entity<LeverSettingsView>, &'a mut VisualTestContext) {
-    let state = state_for_scene(scene).unwrap();
+    let state = state_for_scene(scene).unwrap_or_else(|error| panic!("scene {scene} failed: {error}"));
     let (view, window) =
         cx.add_window_view(|w, cx| LeverSettingsView::new(state, Arc::new(GalleryBackend), None, w, cx));
     window.simulate_resize(size(px(800.), px(640.)));
@@ -66,7 +66,7 @@ fn cancelling_setup_with_the_keyboard_discards_the_masked_field(cx: &mut TestApp
                     .update(cx, |i, cx| i.set_text("example value", cx));
                 w.focus(&v.focus_for(action, cx), cx);
                 cx.notify();
-            })
+            });
         });
         window.run_until_parked();
         let tree = assert_window_tree(window);
@@ -90,7 +90,12 @@ fn click(window: &mut VisualTestContext, role: Role, label: &str) {
     let control = tree.find(role, label).unwrap_or_else(|| panic!("missing {label}"));
     assert!(!control.hidden && !control.disabled, "{label}");
     let scale = window.update(|w, _| w.scale_factor());
-    window.simulate_click(control.center_logical(scale).unwrap(), gpui::Modifiers::none());
+    window.simulate_click(
+        control
+            .center_logical(scale)
+            .unwrap_or_else(|| panic!("missing bounds for {label}")),
+        gpui::Modifiers::none(),
+    );
     window.run_until_parked();
 }
 
@@ -106,8 +111,8 @@ fn editing_an_instance_keeps_save_visible_and_asks_before_switching(cx: &mut Tes
     }
     window.update(|_, cx| {
         view.update(cx, |v, cx| {
-            v.name_input.update(cx, |i, cx| i.set_text("Draft name", cx))
-        })
+            v.name_input.update(cx, |i, cx| i.set_text("Draft name", cx));
+        });
     });
     window.run_until_parked();
     click(window, Role::Tab, "Models");
@@ -220,12 +225,12 @@ fn manage_keeps_folder_rules_in_view_and_requires_confirmation_to_remove_one(cx:
     click(window, Role::Button, remove);
     click(window, Role::Button, "Cancel");
     view.read_with(window, |v, _| {
-        assert_eq!(v.state.snapshot().project_delegation.len(), 2)
+        assert_eq!(v.state.snapshot().project_delegation.len(), 2);
     });
     click(window, Role::Button, remove);
     click(window, Role::Button, "Remove limit");
     view.read_with(window, |v, _| {
-        assert_eq!(v.state.snapshot().project_delegation.len(), 1)
+        assert_eq!(v.state.snapshot().project_delegation.len(), 1);
     });
     click(window, Role::Button, "Done");
     assert!(assert_window_tree(window).find(Role::Button, "Manage").is_some());
@@ -248,4 +253,113 @@ fn general_changes_placement_and_width_independently(cx: &mut TestAppContext) {
         assert!(!v.state.drawer_place.popped);
         assert_eq!(v.state.drawer_place.fraction, Some(0.48));
     });
+}
+
+fn focus_name(window: &mut VisualTestContext) -> String {
+    assert!(window.refresh().is_ok());
+    window.run_until_parked();
+    window.update(gpui::Window::simulate_next_frame);
+    let tree = crowbar_ui::capture_window_tree(window).unwrap_or_else(|| panic!("no access tree"));
+    let report = crowbar_ui::audit_tree(Some(&tree)).unwrap_or_else(|issues| panic!("invalid access tree: {issues:?}"));
+    let focus = report
+        .controls
+        .iter()
+        .find(|entry| entry.id == tree.focus)
+        .unwrap_or_else(|| panic!("focus {:?} is outside the controls", tree.focus));
+    assert!(
+        !focus.hidden && focus.bounds.is_some(),
+        "focused {} is off screen",
+        focus.name
+    );
+    focus.name.clone()
+}
+
+#[gpui::test]
+fn tab_reaches_the_last_folder_switch_and_returns_to_manage(cx: &mut TestAppContext) {
+    cx.update(crate::bind_settings_keys);
+    let (_, window) = open("project-limits", cx);
+    click(window, Role::Button, "Manage");
+    let last = "Allow Work (opencode-work) in /home/crowbar/Projects/tide/release";
+    let mut seen = false;
+    for _ in 0..20 {
+        window.simulate_keystrokes("tab");
+        window.run_until_parked();
+        if focus_name(window) == last {
+            seen = true;
+            break;
+        }
+    }
+    assert!(seen);
+    window.simulate_keystrokes("escape");
+    window.run_until_parked();
+    assert_eq!(focus_name(window), "Manage");
+}
+
+#[gpui::test]
+fn tab_reaches_setup_actions_and_restores_focus_on_cancel(cx: &mut TestAppContext) {
+    cx.update(crate::bind_settings_keys);
+    let (_, window) = open("harnesses", cx);
+    click(window, Role::Button, "Add harness");
+    assert_eq!(focus_name(window), "OpenCode");
+    window.simulate_keystrokes("tab enter");
+    window.run_until_parked();
+    assert_eq!(focus_name(window), "Claude Code");
+    click(window, Role::Button, "Continue");
+    assert_eq!(focus_name(window), "Name");
+    window.simulate_keystrokes("escape");
+    window.run_until_parked();
+    assert_eq!(focus_name(window), "Add harness");
+}
+
+#[gpui::test]
+fn dismissing_or_choosing_an_option_returns_to_its_menu(cx: &mut TestAppContext) {
+    cx.update(crate::bind_settings_keys);
+    let (_, window) = open("general", cx);
+    let trigger = "How the Agent's surface opens";
+    click(window, Role::ComboBox, trigger);
+    window.simulate_keystrokes("tab");
+    assert_eq!(focus_name(window), "Docked drawer");
+    window.simulate_keystrokes("escape");
+    assert_eq!(focus_name(window), trigger);
+    window.simulate_keystrokes("enter tab tab");
+    assert_eq!(focus_name(window), "Popped-out window");
+    window.simulate_keystrokes("enter");
+    assert_eq!(focus_name(window), trigger);
+}
+
+#[gpui::test]
+fn removing_a_limit_focuses_cancel_and_escape_returns_to_remove(cx: &mut TestAppContext) {
+    cx.update(crate::bind_settings_keys);
+    let (_, window) = open("project-limits", cx);
+    click(window, Role::Button, "Manage");
+    let remove = "Remove delegation limit on /home/crowbar/Projects/tide";
+    click(window, Role::Button, remove);
+    assert_eq!(focus_name(window), "Cancel");
+    window.simulate_keystrokes("escape");
+    assert_eq!(focus_name(window), remove);
+    window.simulate_keystrokes("enter");
+    assert_eq!(focus_name(window), "Cancel");
+    window.simulate_keystrokes("tab enter");
+    assert_eq!(focus_name(window), "Done");
+}
+
+#[gpui::test]
+fn tab_scrolls_both_ways_in_the_model_list(cx: &mut TestAppContext) {
+    cx.update(crate::bind_settings_keys);
+    let (_, window) = open("many-models", cx);
+    click(window, Role::Tab, "Models");
+    for (key, target) in [
+        ("tab", "Show Model local/research/document-analysis-and-retrieval-12"),
+        ("shift-tab", "Refresh"),
+    ] {
+        let mut seen = false;
+        for _ in 0..74 {
+            window.simulate_keystrokes(key);
+            if focus_name(window) == target {
+                seen = true;
+                break;
+            }
+        }
+        assert!(seen, "{target}");
+    }
 }

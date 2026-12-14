@@ -17,7 +17,7 @@ pub(super) fn render_instance_detail(
     state: &LeverSettingsState,
     inst: &HarnessInstanceStatus,
     palette: UiPalette,
-    window: &Window,
+    window: &mut Window,
     cx: &mut Context<LeverSettingsView>,
 ) -> Div {
     let connected = state.connected;
@@ -219,11 +219,9 @@ pub(super) fn render_instance_detail(
         })
         .child(tabs)
         .child(
-            div()
-                .id(format!("instance-{}-{:?}", id, view.detail))
+            crate::view::widgets::scrollable(format!("instance-{}-{:?}", id, view.detail), window, cx)
                 .flex_1()
                 .min_h_0()
-                .overflow_y_scroll()
                 .child(body),
         )
         .when(dirty && connected, |panel| {
@@ -313,6 +311,7 @@ fn render_setup(
             }))
             .when(connected, |d| d.cursor_pointer().hover(|s| s.opacity(0.85))),
         &accent_trig_focus,
+        accent_trig_focused,
         connected,
         false,
         view.action_cb(cx, |this, _, cx| {
@@ -762,7 +761,7 @@ fn render_environment(
                     .flex()
                     .items_center()
                     .gap(px(8.0))
-                    .child(div().flex_1().child(view.edit_secret_input.clone()))
+                    .child(crate::view::widgets::input_field(view.edit_secret_input.clone()).flex_1())
                     .child(subtle_button(
                         save_sec_id,
                         "Save",
@@ -803,7 +802,7 @@ fn render_environment(
                         .flex()
                         .items_center()
                         .gap(px(8.0))
-                        .child(div().w(px(150.0)).child(view.new_env_key_input.clone()))
+                        .child(crate::view::widgets::input_field(view.new_env_key_input.clone()).w(px(150.0)))
                         .child(div().flex_1().child(if is_sensitive {
                             view.new_env_secret_input.clone()
                         } else {
@@ -917,10 +916,9 @@ pub(super) fn flat_input_row(
 }
 
 fn field_column(input: gpui::Entity<crowbar_ui::TextInput>) -> Div {
-    div()
+    crate::view::widgets::input_field(input)
         .w(gpui::relative(0.56))
         .min_w(px(204.))
         .max_w(px(440.))
         .flex_none()
-        .child(input)
 }

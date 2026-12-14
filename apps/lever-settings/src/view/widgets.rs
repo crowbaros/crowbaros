@@ -1,8 +1,4 @@
 // SPDX-License-Identifier: MIT
-//! Quiet, low-chrome UI primitives for Lever Settings using grouped hairline
-//! settings rows and CrowbarOS's `DESIGN.md` palette. Every interactive control
-//! is keyboard-focusable (Tab + Enter/Space) and sets AccessKit roles and
-//! labels for Fulcrum.
 
 use super::icons::Icon;
 use crate::state::LeverSettingsState;
@@ -11,7 +7,58 @@ use crowbar_ui::{
     FONT_MONO, RADIUS_CARD, RADIUS_CONTROL, TEXT_BODY, TEXT_LABEL, TEXT_SUPPORTING, TEXT_TECHNICAL, UiPalette,
     harness_marks,
 };
-use gpui::{Div, FocusHandle, FontWeight, Role, SharedString, Stateful, Toggled, Window, div, prelude::*, px, rgb};
+use gpui::{
+    Div, FocusHandle, Focusable, FontWeight, Role, SharedString, Stateful, Toggled, Window, div, prelude::*, px, rgb,
+};
+use gpui::{ScrollHandle, canvas, point};
+use std::cell::Cell;
+
+pub(super) fn scrollable(id: impl Into<String>, window: &mut Window, cx: &mut gpui::App) -> Stateful<Div> {
+    let id = id.into();
+    let state = window.use_keyed_state(format!("scroll-{id}"), cx, |_, _| {
+        (ScrollHandle::new(), Cell::new(None::<FocusHandle>))
+    });
+    let (handle, previous) = state.read(cx);
+    let moved = previous
+        .replace(window.focused(cx))
+        .is_none_or(|focus| !focus.is_focused(window));
+    let scroll = handle.clone();
+    div()
+        .on_children_prepainted(move |_, window, _| {
+            let Some(target) = window.take_autoscroll().filter(|_| moved) else {
+                return;
+            };
+            let clip = scroll.bounds();
+            let dy = if target.top() < clip.top() {
+                clip.top() - target.top() + px(10.)
+            } else if target.bottom() > clip.bottom() {
+                clip.bottom() - target.bottom() - px(10.)
+            } else {
+                return;
+            };
+            let y = (scroll.offset().y + dy).clamp(-scroll.max_offset().y, px(0.));
+            if y != scroll.offset().y {
+                scroll.set_offset(point(px(0.), y));
+                window.request_animation_frame();
+            }
+        })
+        .id(id)
+        .overflow_y_scroll()
+        .track_scroll(handle)
+}
+
+pub(super) fn input_field(input: gpui::Entity<crowbar_ui::TextInput>) -> Div {
+    div()
+        .child(input.clone())
+        .on_children_prepainted(move |children, window, cx| {
+            if let Some(bounds) = children.first()
+                && input.focus_handle(cx).is_focused(window)
+                && !bounds.is_contained_within(&window.content_mask().bounds)
+            {
+                window.request_autoscroll(*bounds);
+            }
+        })
+}
 
 #[derive(Clone, Copy)]
 pub(crate) struct WidgetCtx<'a> {
@@ -47,7 +94,7 @@ pub(crate) fn attach_activation(
     } else {
         gpui::transparent_black().into()
     });
-    attach_activation_custom_border(el, focus, enabled, stop_prop, on_activate)
+    attach_activation_custom_border(el, focus, focused, enabled, stop_prop, on_activate)
 }
 
 /// Attaches mouse click + `Enter`/`Space` keyboard activation without altering
@@ -55,6 +102,7 @@ pub(crate) fn attach_activation(
 pub(crate) fn attach_activation_custom_border(
     mut el: Stateful<Div>,
     focus: &FocusHandle,
+    focused: bool,
     enabled: bool,
     stop_prop: bool,
     on_activate: impl Fn(&mut Window, &mut gpui::App) + 'static,
@@ -62,7 +110,22 @@ pub(crate) fn attach_activation_custom_border(
     if stop_prop {
         el = el.on_click(|_, _, cx| cx.stop_propagation());
     }
-    crowbar_ui::bind_activate(el.aria_disabled(!enabled), enabled, on_activate).when(enabled, |d| d.track_focus(focus))
+    crowbar_ui::bind_activate(el.aria_disabled(!enabled), enabled, on_activate)
+        .when(enabled, |d| d.track_focus(focus))
+        .when(focused && enabled, |d| {
+            d.child(
+                canvas(
+                    |bounds, w, _| {
+                        if !bounds.is_contained_within(&w.content_mask().bounds) {
+                            w.request_autoscroll(bounds);
+                        }
+                    },
+                    |_, _, _, _| {},
+                )
+                .absolute()
+                .inset_0(),
+            )
+        })
 }
 
 #[cfg(test)]
@@ -257,7 +320,7 @@ pub(crate) fn switch(
         .when(!enabled, |d| d.opacity(0.45))
         .on_mouse_down(gpui::MouseButton::Left, |_, _, cx| cx.stop_propagation())
         .child(div().w(px(14.0)).h(px(14.0)).rounded_full().bg(rgb(thumb_bg)));
-    attach_activation_custom_border(el, ctx.focus, enabled, true, on_toggle)
+    attach_activation_custom_border(el, ctx.focus, ctx.focused, enabled, true, on_toggle)
 }
 
 /// Quiet borderless ghost action (no heavy box around secondary/utility controls).
@@ -314,7 +377,7 @@ pub(crate) fn ghost_icon_action(
         })
         .when(!enabled, |d| d.opacity(0.4))
         .child(glyph);
-    attach_activation_custom_border(el, ctx.focus, enabled, false, on_click)
+    attach_activation_custom_border(el, ctx.focus, ctx.focused, enabled, false, on_click)
 }
 
 /// Container for an inline dropdown menu below a `select_trigger`.
@@ -382,7 +445,7 @@ pub(crate) fn subtle_button(
         .when(enabled, |d| d.cursor_pointer().hover(|s| s.opacity(0.86)))
         .when(!enabled, |d| d.opacity(0.45))
         .child(label);
-    attach_activation_custom_border(el, ctx.focus, enabled, false, on_click)
+    attach_activation_custom_border(el, ctx.focus, ctx.focused, enabled, false, on_click)
 }
 
 /// Clean single-trigger Select control (one quiet field showing current value + chevron).
@@ -430,7 +493,7 @@ pub(crate) fn select_trigger(
                 .child(value_label),
         )
         .child(div().flex_none().child(Icon::Expand(open).draw(14., palette.muted)));
-    attach_activation_custom_border(el, ctx.focus, enabled, false, on_click)
+    attach_activation_custom_border(el, ctx.focus, ctx.focused, enabled, false, on_click)
 }
 
 pub(crate) fn select_option(
@@ -481,7 +544,7 @@ pub(crate) fn select_option(
         .when(selected, |d| {
             d.child(div().flex_none().child(Icon::Check.draw(14., palette.signal_fg())))
         });
-    attach_activation_custom_border(el, ctx.focus, true, false, on_click)
+    attach_activation_custom_border(el, ctx.focus, ctx.focused, true, false, on_click)
 }
 
 pub(crate) fn mono_value(value: impl Into<SharedString>, palette: UiPalette) -> Div {

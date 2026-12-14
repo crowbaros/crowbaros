@@ -9,16 +9,14 @@ pub(super) fn render_left_rail(
     view: &LeverSettingsView,
     state: &LeverSettingsState,
     palette: UiPalette,
-    window: &Window,
+    window: &mut Window,
     cx: &mut Context<LeverSettingsView>,
 ) -> gpui::Stateful<gpui::Div> {
     let connected = state.connected;
-    let mut rail = div()
-        .id("harnesses-list-scroll")
+    let mut rail = crate::view::widgets::scrollable("harnesses-list-scroll", window, cx)
         .w((window.viewport_size().width * 0.235).clamp(px(188.), px(232.)))
         .flex_none()
         .h_full()
-        .overflow_y_scroll()
         .gap(px(4.))
         .flex()
         .flex_col();

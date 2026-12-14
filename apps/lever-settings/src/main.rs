@@ -131,13 +131,7 @@ fn main() -> std::process::ExitCode {
         .with_assets(crowbar_ui::harness_marks::HarnessMarkAssets)
         .run(move |cx: &mut App| {
             bootstrap_app(cx);
-            bind_text_input_keys(cx);
-            cx.bind_keys([
-                KeyBinding::new("tab", Next, Some("LeverSettings")),
-                KeyBinding::new("shift-tab", Previous, Some("LeverSettings")),
-                KeyBinding::new("escape", Escape, Some("LeverSettings")),
-                KeyBinding::new("ctrl-q", Quit, Some("LeverSettings")),
-            ]);
+            bind_settings_keys(cx);
             let bounds = Bounds::centered(None, size(px(980.), px(720.)), cx);
             #[expect(clippy::expect_used, reason = "startup window creation cannot recover on failure")]
             cx.open_window(
@@ -171,6 +165,16 @@ fn main() -> std::process::ExitCode {
             cx.activate(true);
         });
     std::process::ExitCode::SUCCESS
+}
+
+fn bind_settings_keys(cx: &mut App) {
+    bind_text_input_keys(cx);
+    cx.bind_keys([
+        KeyBinding::new("tab", Next, Some("LeverSettings")),
+        KeyBinding::new("shift-tab", Previous, Some("LeverSettings")),
+        KeyBinding::new("escape", Escape, Some("LeverSettings")),
+        KeyBinding::new("ctrl-q", Quit, Some("LeverSettings")),
+    ]);
 }
 
 fn live_setup(

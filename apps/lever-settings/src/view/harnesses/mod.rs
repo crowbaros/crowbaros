@@ -1,7 +1,4 @@
 // SPDX-License-Identifier: MIT
-//! The Harnesses page: a unified split panel (left instance rail + right
-//! flat editor or 3-step Add harness wizard) using CrowbarOS's `DESIGN.md`
-//! palette.
 
 mod detail;
 mod models;
@@ -80,8 +77,8 @@ pub(crate) fn render_harnesses(
                 false,
                 connected,
                 WidgetCtx::new(&add_top_focus, add_top_focused, palette),
-                view.action_cb(cx, |this, _, cx| {
-                    this.open_add_wizard(cx);
+                view.action_cb(cx, |this, window, cx| {
+                    this.open_add_wizard(window, cx);
                     cx.notify();
                 }),
             )),
@@ -169,6 +166,7 @@ pub(super) fn render_inline_color_strip(
         swatches = swatches.child(attach_activation_custom_border(
             dot,
             &sw_focus,
+            sw_focused,
             strip.enabled,
             false,
             view.action_cb(cx, move |this, _, cx| on_pick(this, hex_val, cx)),
@@ -197,6 +195,6 @@ pub(super) fn render_inline_color_strip(
                 .gap(px(12.0))
                 .flex_none()
                 .child(swatches)
-                .child(div().w(px(96.0)).child(strip.input)),
+                .child(crate::view::widgets::input_field(strip.input).w(px(96.0))),
         )
 }

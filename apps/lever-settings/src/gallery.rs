@@ -16,6 +16,10 @@ use std::collections::BTreeMap;
 
 pub(crate) const SCENES: &[&str] = &[
     "harnesses",
+    "many-models",
+    "unsaved",
+    "connecting",
+    "settings-error",
     "sensitive-set",
     "sensitive-locked",
     "add-step-1",
@@ -455,9 +459,39 @@ fn sample_efforts() -> Vec<EffortInfo> {
 pub(crate) fn state_for_scene(scene: &str) -> Result<LeverSettingsState, String> {
     let backend = GalleryBackend;
     match scene {
-        "harnesses" => {
+        "connecting" => Ok(LeverSettingsState::new(PageId::Harnesses)),
+        "harnesses" | "unsaved" | "many-models" | "settings-error" => {
             let mut s = LeverSettingsState::new(PageId::Harnesses);
             s.load_initial(&backend);
+            match scene {
+                "unsaved" => {
+                    if let Some(draft) = s.draft.as_mut() {
+                        draft.name = "OpenCode Personal".into();
+                    }
+                }
+                "many-models" => {
+                    let mut snapshot = sample_snapshot();
+                    snapshot.instances[0].config.name = "OpenCode · Research and engineering".into();
+                    s.apply_snapshot(snapshot);
+                    let mut offer = sample_offer("opencode");
+                    offer.models.extend((1..=12).map(|i| ModelInfo {
+                        id: format!("local/research/document-analysis-and-retrieval-{i:02}"),
+                        name: format!("Research {i:02} · Document analysis and retrieval"),
+                        provider: None,
+                        provider_name: None,
+                        starred: false,
+                        added: false,
+                    }));
+                    s.apply_offer(offer);
+                }
+                "settings-error" => {
+                    let mut snapshot = sample_snapshot();
+                    snapshot.settings_error =
+                        Some("Unknown harness type on line 17. Check the harness entry in lever.json.".into());
+                    s.apply_snapshot(snapshot);
+                }
+                _ => {}
+            }
             Ok(s)
         }
         "sensitive-set" => {
@@ -492,7 +526,9 @@ pub(crate) fn state_for_scene(scene: &str) -> Result<LeverSettingsState, String>
         "add-step-1" => {
             let mut s = LeverSettingsState::new(PageId::Harnesses);
             s.load_initial(&backend);
-            s.add_wizard = Some(AddHarnessWizard::new());
+            let mut wizard = AddHarnessWizard::new();
+            wizard.select_kind(HarnessKind::ClaudeCode);
+            s.add_wizard = Some(wizard);
             Ok(s)
         }
         "add-step-2" => {
