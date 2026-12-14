@@ -3,13 +3,40 @@ use crate::view::LeverSettingsView;
 use crate::view::inputs::clear_entry;
 use crate::view::widgets::{WidgetCtx, input_field, subtle_button, switch};
 use crowbar_protocol::lever::{InstanceState, SecretValue};
-use crowbar_ui::{TEXT_SUPPORTING, TextInput, UiPalette};
+use crowbar_ui::{FONT_MONO, TEXT_SUPPORTING, TextInput, UiPalette};
 use gpui::{Context, Div, Focusable, Window, div, prelude::*, px, rgb};
 
 #[derive(Clone, Copy)]
 pub(super) enum Target {
     Wizard,
     Instance,
+}
+
+pub(super) fn variable(key: &str, palette: UiPalette) -> Div {
+    div().flex_1().min_w_0().flex().flex_col().gap(px(2.)).child(
+        div()
+            .truncate()
+            .text_ellipsis_middle()
+            .font_family(FONT_MONO)
+            .text_size(px(TEXT_SUPPORTING))
+            .text_color(rgb(palette.text))
+            .child(key.to_owned()),
+    )
+}
+
+pub(super) fn plain(key: &str, value: &str, palette: UiPalette) -> Div {
+    variable(key, palette).child(
+        crate::view::widgets::mono_value(
+            if value.is_empty() {
+                "Empty value".into()
+            } else {
+                value.to_owned()
+            },
+            palette,
+        )
+        .truncate()
+        .text_ellipsis_middle(),
+    )
 }
 
 pub(super) fn entry(

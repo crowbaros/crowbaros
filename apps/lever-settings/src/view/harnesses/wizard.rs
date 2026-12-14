@@ -8,7 +8,7 @@ use crate::view::widgets::{
     WidgetCtx, attach_activation_custom_border, ghost_action, ghost_icon_action, harness_icon, subtle_button,
 };
 use crowbar_protocol::lever::HarnessKind;
-use crowbar_ui::{FONT_MONO, RADIUS_CONTROL, TEXT_BODY, TEXT_LABEL, TEXT_SUPPORTING, TEXT_TECHNICAL, UiPalette};
+use crowbar_ui::{RADIUS_CONTROL, TEXT_BODY, TEXT_LABEL, TEXT_SUPPORTING, UiPalette};
 use gpui::{Context, Div, FontWeight, Role, Window, div, prelude::*, px, rgb};
 
 pub(super) fn render_add_wizard(
@@ -298,15 +298,8 @@ pub(super) fn render_add_wizard(
                         .flex()
                         .items_center()
                         .justify_between()
-                        .child(
-                            div()
-                                .font_family(FONT_MONO)
-                                .text_size(px(TEXT_TECHNICAL))
-                                .text_color(rgb(palette.text))
-                                .min_w_0()
-                                .truncate()
-                                .child(format!("{k}={v}")),
-                        )
+                        .gap(px(12.))
+                        .child(super::variables::plain(k, v, palette))
                         .child(ghost_icon_action(
                             rm_id,
                             Icon::Close.draw(16., palette.muted),
@@ -338,26 +331,14 @@ pub(super) fn render_add_wizard(
                         .flex()
                         .items_center()
                         .justify_between()
+                        .gap(px(12.))
                         .child(
-                            div()
-                                .flex()
-                                .items_center()
-                                .gap(px(8.0))
-                                .child(
-                                    div()
-                                        .font_family(FONT_MONO)
-                                        .text_size(px(TEXT_TECHNICAL))
-                                        .text_color(rgb(palette.text))
-                                        .min_w_0()
-                                        .truncate()
-                                        .child(k.clone()),
-                                )
-                                .child(
-                                    div()
-                                        .text_size(px(TEXT_SUPPORTING))
-                                        .text_color(rgb(palette.muted))
-                                        .child("Sensitive · keyring"),
-                                ),
+                            super::variables::variable(k, palette).child(
+                                div()
+                                    .text_size(px(TEXT_SUPPORTING))
+                                    .text_color(rgb(palette.muted))
+                                    .child("Will save in keyring"),
+                            ),
                         )
                         .child(ghost_icon_action(
                             rm_id,

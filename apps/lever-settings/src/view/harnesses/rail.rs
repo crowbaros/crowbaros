@@ -103,7 +103,6 @@ pub(super) fn render_left_rail(
                                     })
                                     .text_color(rgb(palette.text))
                                     .truncate()
-                                    .text_ellipsis_middle()
                                     .child(inst.config.name.clone()),
                             )
                             .child(status_line(inst, short.to_string(), palette)),

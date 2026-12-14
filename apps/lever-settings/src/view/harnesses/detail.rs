@@ -69,7 +69,6 @@ pub(super) fn render_instance_detail(
                             div()
                                 .min_w_0()
                                 .truncate()
-                                .text_ellipsis_middle()
                                 .text_size(px(16.))
                                 .font_weight(FontWeight::BOLD)
                                 .text_color(rgb(palette.text))
@@ -607,17 +606,7 @@ fn render_environment(
                 .items_center()
                 .justify_between()
                 .gap(px(12.0))
-                .child(
-                    div()
-                        .flex_1()
-                        .min_w_0()
-                        .truncate()
-                        .font_family(FONT_MONO)
-                        .text_size(px(TEXT_TECHNICAL))
-                        .text_color(rgb(palette.text))
-                        .text_ellipsis_middle()
-                        .child(format!("{k}={v}")),
-                )
+                .child(super::variables::plain(k, v, palette))
                 .child(ghost_icon_action(
                     rm_env_id,
                     Icon::Close.draw(16., palette.muted),
@@ -665,34 +654,19 @@ fn render_environment(
                 .justify_between()
                 .gap(px(12.0))
                 .child(
-                    div()
-                        .flex_1()
-                        .min_w_0()
-                        .flex()
-                        .items_center()
-                        .gap(px(10.0))
-                        .child(
-                            div()
-                                .truncate()
-                                .font_family(FONT_MONO)
-                                .text_size(px(TEXT_TECHNICAL))
-                                .text_color(rgb(palette.text))
-                                .child(key.clone()),
-                        )
-                        .child(
-                            div()
-                                .flex_none()
-                                .flex()
-                                .items_center()
-                                .gap(px(5.0))
-                                .child(div().w(px(6.0)).h(px(6.0)).rounded_full().bg(rgb(dot_color)))
-                                .child(
-                                    div()
-                                        .text_size(px(TEXT_SUPPORTING))
-                                        .text_color(rgb(label_color))
-                                        .child(var_state.label()),
-                                ),
-                        ),
+                    super::variables::variable(key, palette).child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap(px(6.))
+                            .child(div().size(px(6.)).rounded_full().bg(rgb(dot_color)))
+                            .child(
+                                div()
+                                    .text_size(px(TEXT_SUPPORTING))
+                                    .text_color(rgb(label_color))
+                                    .child(var_state.label()),
+                            ),
+                    ),
                 )
                 .child(
                     div()

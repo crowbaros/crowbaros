@@ -26,7 +26,8 @@ fn harness_choice(state: &LeverSettingsState, instance: &HarnessInstanceStatus) 
         .iter()
         .any(|other| other.config.name == config.name && other.config.id != config.id)
     {
-        name.push_str(&format!(" · {}", config.id));
+        name.push_str(" · ");
+        name.push_str(&config.id);
     }
     if !config.enabled || instance.state == InstanceState::Off {
         name.push_str(" · Off");
