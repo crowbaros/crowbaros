@@ -1,5 +1,7 @@
 // SPDX-License-Identifier: MIT
 
+mod compact;
+
 use std::sync::{Arc, Mutex};
 
 use gpui::{AppContext, Entity, WindowHandle};

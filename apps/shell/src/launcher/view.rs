@@ -55,6 +55,7 @@ fn app_details(app: &crate::catalog::AppEntry, m: &crate::model::Model, ink: u32
                 .min_w_0()
                 .child(
                     div()
+                        .debug_selector(|| "Application name".into())
                         .text_size(px(13.5))
                         .line_height(px(18.))
                         .font_weight(FontWeight::SEMIBOLD)
@@ -332,6 +333,7 @@ impl Launcher {
     fn footer(&self, width: f32, math: Option<bool>, p: Palette, cx: &App) -> Div {
         let total = self.matches.len();
         let mut bar = div()
+            .debug_selector(|| "Applications footer".into())
             .flex()
             .items_center()
             .justify_between()
@@ -460,6 +462,7 @@ impl Render for Launcher {
         }
         let panel = div()
             .id("launcher-panel")
+            .debug_selector(|| "Applications panel".into())
             .relative()
             .w(px(width))
             .flex()
