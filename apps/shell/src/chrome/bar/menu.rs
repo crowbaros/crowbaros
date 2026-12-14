@@ -240,6 +240,7 @@ fn shortcut(
         .border_1()
         .border_color(transparent_black())
         .cursor_pointer()
+        .text_color(rgb(p.text))
         .child(icon(symbol, p.text, 14.))
         .when(focused, |d| {
             d.border_dashed()

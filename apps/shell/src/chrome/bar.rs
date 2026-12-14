@@ -277,7 +277,7 @@ fn timer_button(timer: QuickTimer, fit: Layout, p: Palette) -> Option<Stateful<D
         .items_center()
         .justify_center()
         .h(px(if fit.timer == 0. { 11. } else { 19. }))
-        .gap(px(if compact { 2. } else { 4. }))
+        .gap(px(4.))
         .when(compact, |d| {
             d.text_size(px(10.))
                 .w(px(if fit.timer == 0. { fit.clock } else { fit.timer }))
@@ -525,8 +525,15 @@ impl Render for Bar {
                     visiting.is_some(),
                     |d| d.child(img(mark.clone()).size(px(11.))),
                     |d| {
-                        d.child(div().pb(px(2.)).child(active.to_string()))
-                            .child(current.cue(p))
+                        d.child(
+                            div()
+                                .relative()
+                                .h(px(20.))
+                                .flex()
+                                .items_center()
+                                .child(div().pb(px(2.)).child(active.to_string()))
+                                .child(current.cue(p)),
+                        )
                     },
                 )
                 .child(icon("chevron-down", p.on_accent, 10.))
