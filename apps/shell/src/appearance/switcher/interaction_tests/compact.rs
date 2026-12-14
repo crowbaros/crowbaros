@@ -246,3 +246,52 @@ fn scrolling_the_options_menu_never_leaves_a_hidden_action_armed(cx: &mut TestAp
     ui.keys("escape escape");
     assert!(ui.trials().is_empty());
 }
+
+#[gpui::test]
+fn the_focused_preview_has_space_for_its_outline_on_every_side(cx: &mut TestAppContext) {
+    let mut ui = Switcher::open(false, cx);
+    ui.keys("right");
+    ui.observe(1);
+    for (width, height) in [(213., 133.), (320., 200.), (480., 280.)] {
+        resize(&mut ui, width, height);
+        focus(&mut ui, "Nullkeel Light");
+        let scale = f64::from(ui.window.update(|w, _| w.scale_factor()));
+        let current = visible(&mut ui, Role::RadioButton, "Nullkeel Light", 92., 24.)
+            .bounds
+            .unwrap();
+        let next = visible(&mut ui, Role::Button, "Next theme", 22., 22.).bounds.unwrap();
+        let previous = visible(&mut ui, Role::Button, "Previous theme", 22., 22.)
+            .bounds
+            .unwrap();
+        let keep = visible(&mut ui, Role::Button, "Keep", 38., 22.).bounds.unwrap();
+        let field = visible(&mut ui, Role::TextInput, "Search themes", 56., 16.)
+            .bounds
+            .unwrap();
+        for gap in [
+            next.x0 - current.x1,
+            current.x0 - previous.x1,
+            current.y0 - field.y1,
+            keep.y0 - current.y1,
+        ] {
+            assert!(gap >= 6. * scale, "At {width} the gap is {}px", gap / scale);
+        }
+    }
+    ui.keys("escape");
+}
+
+#[gpui::test]
+fn the_compact_preview_leaves_a_strip_of_wallpaper_above_the_chooser(cx: &mut TestAppContext) {
+    let mut ui = Switcher::open(false, cx);
+    resize(&mut ui, 320., 200.);
+    ui.keys("right");
+    ui.observe(1);
+    for step in ["down", "right", "up"] {
+        ui.keys(step);
+        let panel = visible(&mut ui, Role::Dialog, "Quick Theme Switcher", 290., 100.)
+            .bounds
+            .unwrap();
+        let scale = f64::from(ui.window.update(|w, _| w.scale_factor()));
+        assert!(panel.y0 >= 60. * scale, "{panel:?}");
+    }
+    ui.keys("escape");
+}
