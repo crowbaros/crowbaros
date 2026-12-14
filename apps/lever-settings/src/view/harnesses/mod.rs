@@ -207,7 +207,6 @@ pub(super) fn render_inline_color_strip(
 
     div()
         .w_full()
-        .px(px(16.0))
         .py(px(8.0))
         .flex()
         .flex_col()

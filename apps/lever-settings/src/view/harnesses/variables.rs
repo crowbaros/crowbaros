@@ -92,7 +92,7 @@ pub(super) fn entry(
     };
     div()
         .w_full()
-        .px(px(16.))
+        .when(matches!(target, Target::Instance), |d| d.px(px(16.)))
         .pt(px(16.))
         .pb(px(8.))
         .flex()

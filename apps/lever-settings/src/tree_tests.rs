@@ -46,7 +46,21 @@ fn setup_actions_are_available_at_the_minimum_size(cx: &mut TestAppContext) {
         let tree = assert_window_tree(window);
         let scale = f64::from(window.update(|window, _| window.scale_factor()));
         assert!(!tree.find(Role::Status, step).unwrap().hidden);
+        let heading = tree.find(Role::Heading, "Add harness").unwrap().bounds.unwrap();
+        let first = match scene {
+            "add-step-1" => tree.find(Role::RadioButton, "OpenCode"),
+            "add-step-2" => tree.find(Role::TextInput, "Name"),
+            _ => tree.find(Role::TextInput, "Program path"),
+        }
+        .unwrap()
+        .bounds
+        .unwrap();
         let height = tree.find(Role::Button, action).unwrap().bounds.unwrap().height();
+        let cancel = tree.find(Role::Button, "Cancel").unwrap().bounds.unwrap();
+        assert!(
+            (heading.x0 - first.x0).abs() <= 2. * scale && (cancel.x0 - first.x0).abs() <= 2. * scale,
+            "{scene} {first:?}"
+        );
         for name in ["Cancel", action] {
             let button = tree.find(Role::Button, name).unwrap();
             assert!(!button.hidden && !button.disabled, "{scene} {name}");

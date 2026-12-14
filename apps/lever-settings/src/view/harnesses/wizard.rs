@@ -22,7 +22,7 @@ pub(super) fn render_add_wizard(
     let (page, instruction) = match wizard.step {
         AddStep::Kind => (
             "kind",
-            "Choose a harness. Each instance has its own settings.".to_string(),
+            "Choose a harness. Use a separate settings folder for each account.".to_string(),
         ),
         AddStep::Identity => (
             "identity",
@@ -31,7 +31,10 @@ pub(super) fn render_add_wizard(
                 wizard.kind.label()
             ),
         ),
-        AddStep::Settings => ("settings", format!("Check how Lever starts {}.", wizard.name)),
+        AddStep::Settings => (
+            "settings",
+            format!("Lever checks the program after you add {}.", wizard.name),
+        ),
     };
     let steps = [
         (AddStep::Kind, "1", "Harness"),
@@ -44,7 +47,6 @@ pub(super) fn render_add_wizard(
         .w_full()
         .flex_none()
         .h(px(40.))
-        .px(px(16.))
         .flex()
         .items_center()
         .gap(px(12.));
@@ -153,10 +155,10 @@ pub(super) fn render_add_wizard(
             for kind in HarnessKind::ALL {
                 let title = kind.label();
                 let desc = match kind {
-                    HarnessKind::OpenCode => "Use a separate config folder and sign-in for OpenCode.",
-                    HarnessKind::Codex => "Keep Codex settings, sign-in and sessions separate.",
-                    HarnessKind::ClaudeCode => "Use a separate config folder and sign-in for Claude Code.",
-                    HarnessKind::Antigravity => "Use a separate settings folder. Sign in from a terminal.",
+                    HarnessKind::OpenCode => "Choose a provider or enable free hosted Models.",
+                    HarnessKind::Codex => "The config folder holds your sign-in and sessions.",
+                    HarnessKind::ClaudeCode => "Install Claude Code if needed, then sign in.",
+                    HarnessKind::Antigravity => "Sign in from a terminal. Separate folders can share a sign-in.",
                     HarnessKind::Acp => "Connect a command that speaks the Agent Client Protocol.",
                 };
                 let active = wizard.kind == kind;
@@ -296,7 +298,6 @@ pub(super) fn render_add_wizard(
                 env_list = env_list.child(
                     div()
                         .w_full()
-                        .px(px(16.0))
                         .py(px(4.0))
                         .flex()
                         .items_center()
@@ -330,7 +331,6 @@ pub(super) fn render_add_wizard(
                 env_list = env_list.child(
                     div()
                         .w_full()
-                        .px(px(16.0))
                         .py(px(4.0))
                         .flex()
                         .items_center()
@@ -381,7 +381,6 @@ pub(super) fn render_add_wizard(
                     .child(
                         div()
                             .w_full()
-                            .px(px(16.0))
                             .pt(px(10.0))
                             .pb(px(4.0))
                             .text_size(px(TEXT_BODY))

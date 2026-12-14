@@ -436,29 +436,32 @@ fn render_setup(
                 ),
         )
         .when(view.editor() == Some(&Editor::Accent), |d| {
-            d.child(render_inline_color_strip(
-                view,
-                ColorStripSpec {
-                    id_prefix: "detail-accent",
-                    current_hex: accent,
-                    input: view.accent_input.clone(),
-                    enabled: connected,
-                },
-                palette,
-                window,
-                cx,
-                |this, hex, window, cx| {
-                    if this.state.set_draft_accent_and_save(hex, this.backend.as_ref()) {
-                        this.accent_input.update(cx, |i, cx| {
-                            if i.text() != hex {
-                                i.set_text(hex.to_string(), cx);
-                            }
-                        });
-                        this.finish_editor(window, cx);
-                    }
-                    cx.notify();
-                },
-            ))
+            d.child(
+                render_inline_color_strip(
+                    view,
+                    ColorStripSpec {
+                        id_prefix: "detail-accent",
+                        current_hex: accent,
+                        input: view.accent_input.clone(),
+                        enabled: connected,
+                    },
+                    palette,
+                    window,
+                    cx,
+                    |this, hex, window, cx| {
+                        if this.state.set_draft_accent_and_save(hex, this.backend.as_ref()) {
+                            this.accent_input.update(cx, |i, cx| {
+                                if i.text() != hex {
+                                    i.set_text(hex.to_string(), cx);
+                                }
+                            });
+                            this.finish_editor(window, cx);
+                        }
+                        cx.notify();
+                    },
+                )
+                .px(px(16.)),
+            )
         });
 
     let delegation_id = format!("harness-delegation-{id}");
@@ -561,6 +564,7 @@ fn render_setup(
             [&view.program_input, &view.config_dir_input, &view.args_input],
             palette,
         )
+        .px(px(16.))
         .when(roomy, |d| d.gap(px(8.))),
     )
 }
@@ -889,7 +893,6 @@ pub(super) fn flat_input_row(
 ) -> Div {
     div()
         .w_full()
-        .px(px(16.0))
         .pt(px(8.))
         .flex()
         .flex_col()
