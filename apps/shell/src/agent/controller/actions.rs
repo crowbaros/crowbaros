@@ -427,30 +427,27 @@ impl AgentController {
                 let Some(turn) = self.in_hand.review.evidence.as_ref().map(|e| e.assigned.turn) else {
                     return false;
                 };
-                self.set_composer_text(review::recheck_message(turn), effects);
+                self.set_composer_text(review::recheck_message(&self.state, turn), effects);
                 effects.push(AgentEffect::ScrollToBottom);
                 effects.push(AgentEffect::Focus(FocusTarget::Composer));
             }
             ThreadAction::ClearRecheck(thread) => {
                 if !self.open_assignment(&thread)
                     || !active_ask_queue(&self.state).is_empty()
-                    || !self
-                        .in_hand
-                        .review
-                        .evidence
-                        .as_ref()
-                        .is_some_and(|e| self.composer.current_draft == review::recheck_message(e.assigned.turn))
+                    || !self.in_hand.review.evidence.as_ref().is_some_and(|e| {
+                        self.composer.current_draft == review::recheck_message(&self.state, e.assigned.turn)
+                    })
                 {
                     return false;
                 }
                 self.set_composer_text("", effects);
                 effects.push(AgentEffect::Focus(FocusTarget::Composer));
             }
-            ThreadAction::ReviewSource { child, parent } => {
+            ThreadAction::ReviewSource { child, target } => {
                 if !self.open_assignment(&child) || !self.state.connected() {
                     return false;
                 }
-                let (thread, turn) = if parent {
+                let (thread, turn) = if target == ReviewTarget::Parent {
                     let Some(link) = self.state.visible_parent() else {
                         return false;
                     };
@@ -466,8 +463,14 @@ impl AgentController {
                     effects.push(AgentEffect::ResetScroll);
                     (child, turn)
                 };
-                self.unfolded.opened_turns.insert(turn);
-                self.unfolded.expanded_context.insert(turn);
+                if target == ReviewTarget::Answer {
+                    self.in_hand.review.details = false;
+                    self.unfolded.opened_turns.remove(&turn);
+                    self.unfolded.expanded_context.remove(&turn);
+                } else {
+                    self.unfolded.opened_turns.insert(turn);
+                    self.unfolded.expanded_context.insert(turn);
+                }
                 self.in_hand.remember(
                     thread,
                     ReadingPlace {

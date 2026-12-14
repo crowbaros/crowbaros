@@ -503,6 +503,23 @@ impl Turn {
         true
     }
 
+    pub(crate) fn finding_excerpt(&self) -> Option<&str> {
+        let answer = self.parts().answer.into_iter().find_map(|part| match part {
+            AnswerPart::Text(text) if !text.trim().is_empty() => Some(text.trim_start()),
+            _ => None,
+        })?;
+        let line = answer.lines().next()?.trim();
+        let lead = line
+            .strip_prefix("**")
+            .and_then(|text| text.split_once("**").map(|(s, _)| s))
+            .unwrap_or_else(|| line.find(". ").map_or(line, |end| &line[..=end]));
+        (!lead.is_empty()
+            && lead.chars().count() <= 96
+            && !lead.contains(['“', '”', '\t'])
+            && !lead.starts_with(['#', '`', '>', '[', '<']))
+        .then_some(lead)
+    }
+
     /// The turn's work and its answer. What the Agent said before an act is
     /// work, with the act; what it said after its last act is the answer.
     /// While the turn works, the words coming now are so the answer until

@@ -56,7 +56,7 @@ fn headline(evidence: &ReviewEvidence) -> (String, bool) {
     }
     (
         source.revision.as_deref().map_or_else(
-            || "Revision unknown · No file change detected".into(),
+            || "No file changes observed".into(),
             |id| format!("Revision {} · No change detected", short(id)),
         ),
         false,
@@ -67,19 +67,21 @@ fn short(id: &str) -> &str {
     &id[..id.floor_char_boundary(8)]
 }
 
-fn finding_lead(turn: &agent::Turn) -> Option<String> {
-    let answer = turn.parts().answer.into_iter().find_map(|part| match part {
-        agent::AnswerPart::Text(text) => Some(text),
-        agent::AnswerPart::Steered(_) => None,
-    })?;
-    let first = answer.trim_start().lines().next()?;
-    let parsed = crate::markdown::line(&first[..first.floor_char_boundary(256)]);
-    let lead = parsed
-        .spans
-        .first()
-        .filter(|s| s.look.strong && s.range.start == 0)
-        .map_or(parsed.text.as_str(), |s| &parsed.text[s.range.clone()]);
-    (!lead.is_empty()).then(|| quotes::preview_snippet(lead, 96))
+pub(super) fn shared_path(controller: &AgentRenderSnapshot) -> Option<&str> {
+    let record = controller.review_evidence.as_ref()?;
+    let link = controller.state.task_parent().filter(|link| record.task == link.task)?;
+    let review = controller
+        .state
+        .turns()
+        .iter()
+        .find(|t| t.turn == record.assigned.turn)?;
+    let parent = controller
+        .review_parent
+        .as_ref()?
+        .turns()
+        .iter()
+        .find(|t| t.turn == link.turn)?;
+    shared_edit(review, parent)
 }
 
 fn shared_edit<'a>(assigned: &'a agent::Turn, parent: &agent::Turn) -> Option<&'a str> {
@@ -232,7 +234,25 @@ impl AgentSurface {
         let child = state.thread()?;
         let source = record.assigned.source.as_ref()?;
         let access = access_label(&source.access).unwrap_or("Access unknown");
-        let mut block = div().w_full().flex().flex_col().child(line(
+        let mut block = div().w_full().flex().flex_col();
+        if let Some(path) = shared_path(controller) {
+            let path = path.to_owned();
+            block = block.child(
+                row()
+                    .mb(px(6.))
+                    .child(
+                        line(path.clone(), p)
+                            .font_family("IBM Plex Mono")
+                            .text_color(rgb(p.text))
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .text_ellipsis()
+                            .id("evidence-path")
+                            .tooltip(move |_, cx| cx.new(|_| style::Tip::new(path.clone(), p)).into()),
+                    )
+                    .child(line("Read here, edited in parent", p).flex_none()),
+            );
+        }
+        block = block.child(line(
             format!("Observed by Lever · {} · {access}", when(source.observed)),
             p,
         ));
@@ -249,12 +269,14 @@ impl AgentSurface {
                 )
                 .ml(px(-4.))
                 .flex_none()
-                .child(icon("copy", link_ink(p), 13.))
+                .text_color(rgb(p.text))
+                .font_weight(FontWeight::NORMAL)
+                .child(icon("copy", p.muted, 13.))
                 .aria_label(format!("Copy the observed revision {id}"))
                 .tooltip(move |_, cx| cx.new(|_| style::Tip::new(format!("Copy {full}"), p)).into()),
             );
         } else {
-            revision = revision.child(line("No Git revision recorded", p).flex_none());
+            revision = revision.child(line("Revision unavailable", p).flex_none());
         }
         if let Some(path) = state.cwd() {
             let path = display_folder_path(path, controller.project.browse_home.as_deref());
@@ -345,18 +367,7 @@ impl AgentSurface {
             detail = detail.child(line(format!("Follow-up {} · {text}", follow.turn), p));
         }
         let assigned = state.turns().iter().find(|t| t.turn == turn);
-        if let Some((review, parent)) = assigned.zip(parent)
-            && let Some(path) = shared_edit(review, parent)
-        {
-            detail = detail.child(
-                row().child(line("Read here, edited in parent", p).flex_none()).child(
-                    line(path.to_owned(), p)
-                        .font_family("IBM Plex Mono")
-                        .text_color(rgb(p.text))
-                        .text_ellipsis(),
-                ),
-            );
-        }
+        let mut links = div().w_full().mt(px(4.)).mb(px(4.)).flex().flex_col();
         for (is_parent, label, source) in [
             (false, format!("Turn {turn} · {result}"), assigned),
             (true, format!("Parent turn {}", link.turn), parent),
@@ -369,11 +380,15 @@ impl AgentSurface {
             } else {
                 "Inspect the assignment and its work"
             };
-            detail = detail.child(
+            links = links.child(
                 self.evidence_action(
                     ThreadAction::ReviewSource {
                         child: child.into(),
-                        parent: is_parent,
+                        target: if is_parent {
+                            agent::ReviewTarget::Parent
+                        } else {
+                            agent::ReviewTarget::Assignment
+                        },
                     },
                     label,
                     available,
@@ -384,13 +399,14 @@ impl AgentSurface {
                 .ml(px(-4.))
                 .min_h(px(28.))
                 .aria_description(format!("{description} · {summary}"))
-                .child(div().flex_1())
                 .when(!summary.is_empty(), |d| {
-                    d.child(line(summary, p).font_weight(FontWeight::NORMAL).text_right())
+                    d.child(line(summary, p).ml(px(8.)).font_weight(FontWeight::NORMAL))
                 })
+                .child(div().flex_1())
                 .child(div().flex_none().child(icon("chevron-right", tone, 13.))),
             );
         }
+        detail = detail.child(links);
         if record.assigned.answer_bytes > REVIEW_EXCERPT_BYTES as u64 && record.outcome == TaskState::Done {
             detail = detail.child(line("Only an excerpt of this answer fits in the parent.", p));
         }
@@ -458,7 +474,7 @@ impl AgentSurface {
             .filter(|_| short_window && expanded)
             .and_then(|e| state.turns().iter().find(|t| t.turn == e.assigned.turn))
             .filter(|t| t.answer.len() > 96)
-            .and_then(|t| finding_lead(t).map(|text| (t.turn, text)));
+            .and_then(|t| t.finding_excerpt().map(|text| (t.turn, text)));
         let mut panel = div()
             .w_full()
             .rounded(px(style::RADIUS_M))
@@ -469,12 +485,30 @@ impl AgentSurface {
             .flex_col()
             .gap(px(3.))
             .when_some(lead, |d, (turn, lead)| {
-                let source = if link.kind.is_review() {
-                    "Reviewer’s answer"
+                let label = if link.kind.is_review() {
+                    "Review excerpt"
                 } else {
-                    "Answer"
+                    "Excerpt"
                 };
-                d.child(line(format!("{source} · Turn {turn}"), p)).child(
+                d.child(
+                    row()
+                        .justify_between()
+                        .child(line(format!("{label} · Turn {turn}"), p))
+                        .child(
+                            self.evidence_action(
+                                ThreadAction::ReviewSource {
+                                    child: child.into(),
+                                    target: agent::ReviewTarget::Answer,
+                                },
+                                "Full answer".into(),
+                                enabled,
+                                p,
+                                cx,
+                            )
+                            .child(icon("arrow-up", link_ink(p), 12.)),
+                        ),
+                )
+                .child(
                     line(format!("“{lead}”"), p)
                         .mb(px(3.))
                         .text_color(rgb(p.text))
@@ -543,7 +577,14 @@ impl AgentSurface {
                     .tooltip(move |_, cx| cx.new(|_| style::Tip::new(tip, p)).into()),
                 );
             } else if !controller.draft.is_empty() && controller.pending_ask.is_none() {
-                actions = actions.child(line("Draft in composer", p).text_color(rgb(link_ink(p))));
+                actions = actions.child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap(px(4.))
+                        .child(icon("check", p.muted, 13.))
+                        .child(line("Draft in composer", p)),
+                );
             }
         } else if enabled && !controller.checking_review {
             actions = actions.child(self.evidence_action(

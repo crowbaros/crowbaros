@@ -390,7 +390,7 @@ impl AgentSurface {
                     .iter()
                     .find(|t| t.thread == parent.thread)
                     .map_or_else(|| "Parent thread".into(), |t| rows::row_title_or_untitled(&t.title));
-                if beside && width < 440. {
+                if beside {
                     format!("Parent turn {}", parent.turn)
                 } else {
                     format!("Parent turn {} · {name}", parent.turn)
@@ -459,7 +459,7 @@ impl AgentSurface {
                     .aria_label(label)
                     .aria_disabled(!enabled)
                     .text_size(px(style::SMALL))
-                    .text_color(rgb(p.muted))
+                    .text_color(rgb(if enabled { p.text } else { p.muted }))
                     .h(px(style::CONTROL))
                     .px(px(8.))
                     .flex()
@@ -1910,6 +1910,19 @@ impl AgentSurface {
                                                     .font_weight(FontWeight::SEMIBOLD)
                                                     .child("Recheck draft"),
                                             )
+                                            .when_some(evidence::shared_path(controller), |row, path| {
+                                                row.child(
+                                                    div()
+                                                        .flex_1()
+                                                        .min_w_0()
+                                                        .px(px(10.))
+                                                        .font_family("IBM Plex Mono")
+                                                        .text_size(px(style::META))
+                                                        .text_color(rgb(p.muted))
+                                                        .text_ellipsis()
+                                                        .child(path.to_owned()),
+                                                )
+                                            })
                                             .child(
                                                 self.evidence_action(
                                                     ThreadAction::ClearRecheck(child.into()),

@@ -4,8 +4,18 @@ use crate::agent::types::{AgentCommand, AgentEvent, ResumedThread};
 use crowbar_protocol::lever::ReviewEvidence;
 use std::sync::Arc;
 
-pub(super) fn recheck_message(turn: u64) -> String {
-    format!("Recheck the finding from turn {turn} against the current files. What changed and what still holds?")
+pub(super) fn recheck_message(state: &AgentState, turn: u64) -> String {
+    let finding = state
+        .turns()
+        .iter()
+        .find(|t| t.turn == turn)
+        .filter(|t| t.cut_answer.is_none() && matches!(t.state, crate::agent::TurnState::Done))
+        .and_then(crate::agent::Turn::finding_excerpt);
+    let focus = finding.map_or_else(
+        || format!("Recheck the finding from turn {turn} against the current files."),
+        |quote| format!("In turn {turn} you wrote “{quote}” Recheck this against the current files."),
+    );
+    format!("{focus} What changed and what still holds?")
 }
 
 #[derive(Debug, Default)]

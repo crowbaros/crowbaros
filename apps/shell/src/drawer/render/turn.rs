@@ -954,7 +954,7 @@ impl AgentSurface {
                                     .text_size(px(style::SMALL))
                                     .line_height(px(17.))
                                     .text_color(rgb(p.muted))
-                                    .child("Messages and files sent to a Model can’t be recalled."),
+                                    .child("The brief sent to the Model can’t be recalled."),
                             )
                         },
                     ),

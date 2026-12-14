@@ -2429,6 +2429,10 @@ fn review_group_pages_keep_an_older_childs_follow_up_question_reachable(cx: &mut
 }
 
 fn open_review(cx: &mut gpui::TestAppContext) -> gpui::Entity<crate::model::Model> {
+    review_with_answer(cx, "Checked the tests.")
+}
+
+fn review_with_answer(cx: &mut gpui::TestAppContext, answer: &str) -> gpui::Entity<crate::model::Model> {
     use crate::agent::{AgentIntent, ThreadAction, wire::parse_agent_event};
     use serde_json::json;
     let model = review_drawer(cx);
@@ -2439,7 +2443,7 @@ fn open_review(cx: &mut gpui::TestAppContext) -> gpui::Entity<crate::model::Mode
         ctrl.handle_event(parse_agent_event(&json!({
             "reply":"resumed","thread":"child","title":"Check the tests",
             "parent":{"thread":"parent","turn":1,"group":"check","task":"test"},
-            "turns":[{"turn":1,"message":"Review brief","state":"done","answer":"Checked the tests."}]
+            "turns":[{"turn":1,"message":"Review brief","state":"done","answer":answer}]
         })).unwrap());
         ctrl.handle_event(parse_agent_event(&json!({
             "reply":"review-parent","thread":"child","parent":{"thread":"parent","title":"Review the work",
@@ -3264,12 +3268,13 @@ fn review_evidence_keeps_the_actions_in_reach_and_the_recheck_in_the_composer(cx
     use crate::agent::{AgentIntent, wire::parse_agent_event};
     use gpui::{Focusable, px, size};
     use serde_json::json;
-    let model = open_review(cx);
+    let answer = "**The retry count resets.** Reproduce it by restarting the worker after the second failure. Save the count with each job.";
+    let model = review_with_answer(cx, answer);
     let surface_model = model.clone();
     let report = |settings: bool| {
         parse_agent_event(&json!({
             "reply":"review-evidence","thread":"child",
-            "evidence":{"task":"test","outcome":"done","assigned":{"turn":1,"answer_bytes":18,
+            "evidence":{"task":"test","outcome":"done","assigned":{"turn":1,"answer_bytes":answer.len(),
                 "source":{"observed":127,"access":"read-only+never","revision":"ab".repeat(20),"entries":10,
                 "folder_changed":!settings,"settings_changed":settings}},"checked":140,"revision":"ab".repeat(20)}
         }))
@@ -3328,6 +3333,28 @@ fn review_evidence_keeps_the_actions_in_reach_and_the_recheck_in_the_composer(cx
             "{id}: {rect:?}"
         );
     }
+    let full = control(win, "review-answer").unwrap();
+    view.read_with(win, |v, _| {
+        let area = v.frame.borrow().thread_area.unwrap();
+        assert!(full.center().y >= area.top() + px(20.), "{full:?} in {area:?}");
+    });
+    win.simulate_click(full.center(), Default::default());
+    win.run_until_parked();
+    assert!(control(win, "review-answer").is_none());
+    model.read_with(win, |m, _| {
+        let snapshot = m.agent.render_snapshot();
+        assert!(!snapshot.review_details);
+        assert_eq!(snapshot.state.turns()[0].answer, answer);
+        assert_eq!(snapshot.place.unwrap().turn, 1);
+    });
+    let show = control(win, "review-evidence").unwrap();
+    win.simulate_click(show.center(), Default::default());
+    win.run_until_parked();
+    model.update(win, |m, _| {
+        m.agent.handle_event(report(true));
+    });
+    win.update(|w, _| w.refresh());
+    win.run_until_parked();
     let draft = control(win, "draft-recheck").unwrap();
     win.simulate_click(draft.center(), Default::default());
     win.run_until_parked();

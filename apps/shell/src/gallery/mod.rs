@@ -557,7 +557,11 @@ mod tests {
                     let display = controller.render_snapshot();
                     assert_eq!(display.review_evidence.as_deref().unwrap().task, "restart");
                     assert_eq!(display.review_details, name == "review-proof");
-                    assert_eq!(display.draft.starts_with("Recheck"), name == "review-recheck");
+                    assert_eq!(display.prepared_recheck(), name == "review-recheck");
+                    if name == "review-recheck" {
+                        assert_eq!(display.state.thread(), Some("restart"));
+                        assert!(display.draft.contains("A restart resets the retry count."));
+                    }
                 }
                 "review-child" | "review-question" => {
                     assert!(controller.render_snapshot().review_parent.is_some(), "{name}");

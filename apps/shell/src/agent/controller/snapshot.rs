@@ -79,7 +79,7 @@ impl AgentRenderSnapshot {
             && self
                 .review_evidence
                 .as_ref()
-                .is_some_and(|e| self.draft == review::recheck_message(e.assigned.turn))
+                .is_some_and(|e| self.draft == review::recheck_message(&self.state, e.assigned.turn))
     }
 }
 

@@ -82,8 +82,11 @@ pub(super) fn control_id(action: &ThreadAction) -> String {
         ThreadAction::CheckReview(_) => "check-review".into(),
         ThreadAction::DraftRecheck(_) => "draft-recheck".into(),
         ThreadAction::ClearRecheck(_) => "clear-recheck".into(),
-        ThreadAction::ReviewSource { parent: true, .. } => "review-origin".into(),
-        ThreadAction::ReviewSource { parent: false, .. } => "review-assigned".into(),
+        ThreadAction::ReviewSource { target, .. } => match target {
+            agent::ReviewTarget::Parent => "review-origin".into(),
+            agent::ReviewTarget::Assignment => "review-assigned".into(),
+            agent::ReviewTarget::Answer => "review-answer".into(),
+        },
         ThreadAction::ReadAnswer { turn, .. } => format!("read-answer:{turn}"),
         ThreadAction::ReviewGroup { group, .. } => format!("reviews:{group}"),
         ThreadAction::Waits => "waits".into(),

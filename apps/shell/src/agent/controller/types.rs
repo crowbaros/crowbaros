@@ -138,6 +138,13 @@ pub(crate) struct ShareGrant {
     pub(crate) token: Option<String>,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum ReviewTarget {
+    Answer,
+    Assignment,
+    Parent,
+}
+
 /// Actions triggered by the person from the Agent drawer's controls and shortcuts.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) enum ThreadAction {
@@ -195,7 +202,7 @@ pub(crate) enum ThreadAction {
     ClearRecheck(String),
     ReviewSource {
         child: String,
-        parent: bool,
+        target: ReviewTarget,
     },
     ReadAnswer {
         thread: String,

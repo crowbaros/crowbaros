@@ -8769,6 +8769,7 @@ fn review_evidence_stays_with_its_assignment_and_a_recheck_begins_as_an_editable
     assert!(draft.contains(&AgentEffect::Focus(FocusTarget::Composer)));
     assert!(!has_command(&draft, |cmd| matches!(cmd, AgentCommand::Send { .. })));
     assert!(ctrl.current_draft().contains("turn 1"));
+    assert!(!ctrl.current_draft().contains("café"));
     assert_eq!(ctrl.state().turns().len(), 1);
     assert!(ctrl.render_snapshot().prepared_recheck());
     act(&mut ctrl, ThreadAction::ClearRecheck("other".into()));
@@ -8798,20 +8799,52 @@ fn review_evidence_stays_with_its_assignment_and_a_recheck_begins_as_an_editable
 }
 
 #[test]
+fn review_evidence_quotes_only_the_assigned_answer_in_an_editable_recheck() {
+    let mut ctrl = connected_controller();
+    ctrl.handle_intent(AgentIntent::DrawerOpened);
+    act(&mut ctrl, ThreadAction::Open("child".into()));
+    let work = "Checking files.";
+    let answer = "**The retry count resets.** Persist the count.";
+    ctrl.handle_event(super::wire::parse_agent_event(&serde_json::json!({
+        "reply":"resumed","thread":"child","parent":{"thread":"parent","turn":2,"task":"retry","group":"retry-group"},
+        "turns":[{"turn":1,"message":"Check retry","state":"done","answer":format!("{work}{answer}"),
+          "acts":[{"act":"a","kind":"read","title":"sample.txt","detail":"file contents","state":"done","at":work.len()}]},
+          {"turn":2,"message":"Other question","state":"done","answer":"Later answer."}]
+    })).unwrap());
+    ctrl.handle_event(finding("child", "retry"));
+    let draft = act(&mut ctrl, ThreadAction::DraftRecheck("child".into()));
+    assert!(!has_command(&draft, |cmd| matches!(cmd, AgentCommand::Send { .. })));
+    assert_eq!(
+        ctrl.current_draft(),
+        "In turn 1 you wrote “The retry count resets.” Recheck this against the current files. What changed and what still holds?"
+    );
+    assert!(ctrl.render_snapshot().prepared_recheck());
+    assert_eq!(ctrl.state().turns()[0].answer, format!("{work}{answer}"));
+}
+
+#[test]
 fn review_evidence_reopens_only_the_linked_turn_even_when_it_is_on_an_earlier_page() {
     let mut ctrl = connected_controller();
     ctrl.handle_intent(AgentIntent::DrawerOpened);
     act(&mut ctrl, ThreadAction::Open("child".into()));
     ctrl.handle_event(completed_assignment("child"));
     ctrl.handle_event(finding("child", "retry"));
-    let source = |parent| ThreadAction::ReviewSource {
+    use super::ReviewTarget;
+    let source = |target| ThreadAction::ReviewSource {
         child: "child".into(),
-        parent,
+        target,
     };
-    act(&mut ctrl, source(false));
+    act(&mut ctrl, source(ReviewTarget::Assignment));
     assert_eq!(ctrl.render_snapshot().place.unwrap().turn, 1);
+    assert!(ctrl.render_snapshot().opened_turns.contains(&1));
+    act(&mut ctrl, ThreadAction::ReviewDetails("child".into()));
+    assert!(ctrl.render_snapshot().review_details);
+    act(&mut ctrl, source(ReviewTarget::Answer));
+    let answer = ctrl.render_snapshot();
+    assert!(!answer.review_details && !answer.opened_turns.contains(&1) && !answer.expanded_context.contains(&1));
+    assert_eq!(answer.place.unwrap().turn, 1);
     ctrl.handle_intent(AgentIntent::DraftChanged("Mine".into()));
-    act(&mut ctrl, source(true));
+    act(&mut ctrl, source(ReviewTarget::Parent));
     let effects = ctrl.handle_event(
         super::wire::parse_agent_event(&serde_json::json!({
             "reply":"resumed","thread":"parent","more":true,"turns":[{"turn":30,"message":"Later"}]
