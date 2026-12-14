@@ -1,8 +1,18 @@
 // SPDX-License-Identifier: MIT
 
-use super::{Beside, Card, EDGE, Layout, WIDTH, body_text, word_for_lever};
-use crate::agent::types::AgentCommand;
+use super::{Beside, Card, EDGE, Layout, WIDTH, body_text, cards_window, follow_agent, sync, word_for_lever};
+use crate::{
+    agent::types::AgentCommand,
+    launcher_client::LauncherClient,
+    model::Model,
+    tests::test_model,
+    ui::{BAR_HEIGHT, DOCK_HEIGHT},
+};
 use crowbar_protocol::notifications::Urgency;
+use gpui::{
+    Bounds, DevicePixels, DisplayId, Entity, MouseButton, MouseDownEvent, MouseUpEvent, TestAppContext,
+    VisualTestContext, point, px, size,
+};
 
 fn card(summary: &str, body: &str) -> Card {
     Card {
@@ -80,18 +90,6 @@ fn lever_hears_which_app_sent_a_notification_and_nothing_more() {
     }
     assert_eq!(word_for_lever(" \u{7} "), None);
 }
-
-use super::{cards_window, follow_agent, sync};
-use crate::{
-    launcher_client::LauncherClient,
-    model::Model,
-    tests::test_model,
-    ui::{BAR_HEIGHT, DOCK_HEIGHT},
-};
-use gpui::{
-    Bounds, DevicePixels, DisplayId, Entity, MouseButton, MouseDownEvent, MouseUpEvent, TestAppContext,
-    VisualTestContext, point, px, size,
-};
 
 fn show(model: &Entity<Model>, id: u32, summary: &str, body: &str, cx: &mut TestAppContext) {
     model.update(cx, |m, _| {
@@ -228,4 +226,42 @@ fn an_idle_stack_does_not_wake_or_replace_its_window(cx: &mut TestAppContext) {
         model.read_with(cx, |m, _| m.notify_window.map(|(w, _)| w))
     );
     assert_eq!(cx.frame_wake_count(handle), wakes);
+}
+
+#[gpui::test]
+fn a_position_from_another_window_does_not_highlight_a_card(cx: &mut TestAppContext) {
+    let model = test_model(LauncherClient::default(), cx);
+    show(&model, 1, "Copy paused", "", cx);
+    let mut win = window(&model, cx);
+    win.simulate_mouse_move(point(px(65.), px(22.)), None, Default::default());
+    win.run_until_parked();
+    win.update(|w, cx| {
+        assert!(!w.is_window_hovered());
+        let p = model.read(cx).palette();
+        let quads = w.painted_quads();
+        let painted = |color| {
+            quads
+                .iter()
+                .any(|q| q.background.as_solid() == Some(gpui::rgb(color).into()))
+        };
+        assert!(painted(p.canvas));
+        assert!(!painted(p.surface));
+    });
+}
+
+#[gpui::test]
+fn a_click_near_the_bottom_of_a_short_stack_dismisses_only_the_oldest_card(cx: &mut TestAppContext) {
+    let model = test_model(LauncherClient::default(), cx);
+    resize(320, 196, cx);
+    for id in 1..=3 {
+        show(&model, id, "Copy finished", "All files are ready.", cx);
+    }
+    let mut win = window(&model, cx);
+    let at = win.update(|w, _| point(px(84.), w.viewport_size().height - px(9.)));
+    win.simulate_mouse_move(at, None, Default::default());
+    win.simulate_click(at, Default::default());
+    model.read_with(cx, |m, _| {
+        let shown: Vec<_> = m.notifications.shown().iter().map(|card| card.id).collect();
+        assert_eq!(shown, [3, 2]);
+    });
 }
