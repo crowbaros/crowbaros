@@ -216,7 +216,7 @@ fn shortest_match(pattern: &str, at: &str) -> String {
             c
         };
         assert!(
-            one.is_ascii_alphanumeric() || one == '/',
+            one.is_ascii_alphanumeric() || matches!(one, '/' | '#'),
             "{at}: this test cannot write a string for `{one}` in the pattern {pattern:?}"
         );
         let least = match chars.peek().copied() {
@@ -466,6 +466,30 @@ fn this_test_decodes_each_actions_arguments_into_the_type_dispatch_decodes_them_
             id.thing(),
             id.act()
         );
+    }
+}
+
+#[test]
+fn the_accent_revision_guard_needs_a_setting_in_the_discovered_input() {
+    let id = ActionId::AppearanceSet;
+    let schema = descriptor_for(id).input_schema;
+    assert_eq!(schema["type"], "object");
+    for keyword in ["anyOf", "allOf", "oneOf"] {
+        assert!(schema.get(keyword).is_none(), "tool input has top-level {keyword}");
+    }
+    assert_eq!(schema["minProperties"], 1);
+    assert!(
+        schema["properties"]["expected_revision"]["description"]
+            .as_str()
+            .unwrap()
+            .contains("Include a setting to change")
+    );
+    for mut args in smallest_objects(id, &schema) {
+        assert_eq!(args.as_object().unwrap().len(), 1);
+        let guard_only = args.get("expected_revision").is_some();
+        args["expected_revision"] = json!(0);
+        let edit: AppearanceSetArgs = serde_json::from_value(args.clone()).unwrap();
+        assert_eq!(edit.is_empty(), guard_only, "{args}");
     }
 }
 

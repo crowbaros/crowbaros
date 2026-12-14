@@ -29,7 +29,7 @@ pub(super) fn lock(path: &Path) -> io::Result<File> {
         .custom_flags((OFlags::NOFOLLOW | OFlags::NONBLOCK).bits() as i32)
         .open(path)?;
     let meta = file.metadata()?;
-    if !meta.is_file() || !owned(&meta) {
+    if !meta.is_file() || !owned(&meta) || meta.nlink() != 1 {
         return Err(invalid("Invalid appearance lock."));
     }
     let deadline = Instant::now() + Duration::from_secs(1);
@@ -51,18 +51,28 @@ pub(super) fn lock(path: &Path) -> io::Result<File> {
 }
 
 fn owned(meta: &fs::Metadata) -> bool {
-    meta.uid() == rustix::process::geteuid().as_raw() && meta.nlink() == 1
+    meta.uid() == rustix::process::geteuid().as_raw()
 }
 
 pub(super) fn open(path: &Path, limit: u64) -> io::Result<Option<(File, fs::Metadata)>> {
+    open_owned(path, |root, relative| {
+        crowbar_fs::open_regular_beneath_nofollow(root, relative, Some(limit))
+    })
+}
+
+fn open_owned(
+    path: &Path,
+    mut open_regular: impl FnMut(&Path, &Path) -> Result<(File, fs::Metadata), ReadError>,
+) -> io::Result<Option<(File, fs::Metadata)>> {
     let (root, relative) = match path.strip_prefix("/") {
         Ok(relative) => (Path::new("/"), relative),
         Err(_) => (Path::new("."), path),
     };
+    let active = path.ends_with(super::ACTIVE_FILE_NAME);
     for _ in 0..8 {
-        match crowbar_fs::open_regular_beneath_nofollow(root, relative, Some(limit)) {
-            Ok((_, meta)) if meta.nlink() == 0 => continue,
-            Ok((file, meta)) if owned(&meta) => return Ok(Some((file, meta))),
+        match open_regular(root, relative) {
+            Ok((_, meta)) if meta.nlink() == 0 && !active => continue,
+            Ok((file, meta)) if owned(&meta) && meta.nlink() <= 1 => return Ok(Some((file, meta))),
             Ok(_) => {
                 return Err(invalid(
                     "The saved file must belong to the person and have a single link.",
@@ -135,4 +145,28 @@ pub(super) fn json_bytes(value: &impl Serialize) -> io::Result<Vec<u8>> {
     let mut bytes = serde_json::to_vec_pretty(value)?;
     bytes.push(b'\n');
     Ok(bytes)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::store::ACTIVE_FILE_NAME;
+
+    #[test]
+    fn a_reader_can_finish_the_active_reference_even_if_every_open_overlaps_publication() {
+        let root = tempfile::tempdir().unwrap();
+        let path = root.path().join(ACTIVE_FILE_NAME);
+        replace(&path, b"first").unwrap();
+        let (file, meta) = open_owned(&path, |dir, name| {
+            let (file, _) = crowbar_fs::open_regular_beneath_nofollow(dir, name, Some(32))?;
+            replace(&path, b"second").unwrap();
+            let meta = file.metadata().unwrap();
+            assert_eq!(meta.nlink(), 0);
+            Ok((file, meta))
+        })
+        .unwrap()
+        .unwrap();
+        assert_eq!(contents(file, &meta).unwrap(), b"first");
+        assert_eq!(read(&path, 32).unwrap().unwrap(), b"second");
+    }
 }

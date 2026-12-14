@@ -1,7 +1,23 @@
 // SPDX-License-Identifier: MIT
 //! Window-tree audit and tree-driven click tests for Studio Settings (#542).
 
+mod accents;
 mod history;
+
+pub(crate) fn publish_accent(
+    paths: &crowbar_actions::appearance::AppearancePaths,
+    choice: &str,
+) -> crowbar_actions::appearance::Appearance {
+    use crowbar_actions::appearance::{self, AppearanceSetArgs};
+    appearance::set(
+        paths,
+        &AppearanceSetArgs {
+            accent: Some(choice.to_owned().try_into().unwrap()),
+            ..Default::default()
+        },
+    )
+    .unwrap()
+}
 
 pub(crate) fn add_harbor(paths: &crowbar_actions::appearance::AppearancePaths) -> crowbar_theme::Theme {
     let temp = tempfile::tempdir().unwrap();
@@ -370,6 +386,40 @@ mod tests {
             },
         };
         (paths, backends)
+    }
+
+    pub(super) fn capture(paths: &AppearancePaths) -> crowbar_actions::watch::AppearanceSnapshot {
+        use crowbar_actions::appearance;
+        let (revision, active_theme) = appearance::load_for_edit(paths).unwrap();
+        crowbar_actions::watch::AppearanceSnapshot {
+            revision: Ok(revision),
+            preferences: appearance::load_preferences(paths),
+            appearance: appearance::get(paths),
+            active_theme,
+        }
+    }
+
+    pub(super) fn notify(cx: &mut VisualTestContext, view: &gpui::Entity<Settings>, paths: &AppearancePaths) {
+        deliver(cx, view, paths, capture(paths));
+    }
+
+    pub(super) fn deliver(
+        cx: &mut VisualTestContext,
+        view: &gpui::Entity<Settings>,
+        paths: &AppearancePaths,
+        snapshot: crowbar_actions::watch::AppearanceSnapshot,
+    ) {
+        use crowbar_actions::appearance;
+        cx.update(|_, cx| {
+            view.update(cx, |settings, cx| {
+                settings
+                    .pages
+                    .appearance
+                    .observe(snapshot, appearance::theme_catalog(paths), cx);
+                cx.notify();
+            });
+        });
+        cx.run_until_parked();
     }
 
     pub(super) fn click_control(cx: &mut VisualTestContext, role: Role, name: &str) {
@@ -887,7 +937,7 @@ mod tests {
 
     #[gpui::test]
     fn live_search_and_clear_keep_the_draft_through_close_confirmation(cx: &mut TestAppContext) {
-        use crowbar_actions::{appearance, watch::AppearanceWatcher};
+        use crowbar_actions::watch::AppearanceWatcher;
         let dir = tempfile::tempdir().unwrap();
         let (paths, backends) = fake_backends(&dir);
         let store = paths.theme_store();
@@ -901,16 +951,7 @@ mod tests {
         cx.run_until_parked();
         let observe = |cx: &mut VisualTestContext| {
             let snapshot = rx.recv_timeout(std::time::Duration::from_secs(2)).unwrap();
-            cx.update(|_, cx| {
-                view.update(cx, |settings, cx| {
-                    settings
-                        .pages
-                        .appearance
-                        .observe(snapshot, appearance::theme_catalog(&paths));
-                    cx.notify();
-                });
-            });
-            cx.run_until_parked();
+            deliver(cx, &view, &paths, snapshot);
         };
         cx.simulate_keystrokes("right ctrl-f");
         cx.simulate_input("harbor");
@@ -1625,16 +1666,7 @@ mod tests {
         )
         .unwrap();
         let snapshot = watcher.wait_change(std::time::Duration::from_secs(2)).unwrap();
-        cx.update(|_, cx| {
-            view.update(cx, |settings, cx| {
-                settings
-                    .pages
-                    .appearance
-                    .observe(snapshot, appearance::theme_catalog(&paths));
-                cx.notify();
-            });
-        });
-        cx.run_until_parked();
+        deliver(cx, &view, &paths, snapshot);
         assert_eq!(focused_name(cx), before);
         assert!(
             assert_window_tree(cx)
@@ -1681,7 +1713,7 @@ mod tests {
 
     #[gpui::test]
     fn replacing_a_previewed_picture_requires_a_fresh_choice_before_saving(cx: &mut TestAppContext) {
-        use crowbar_actions::{appearance, watch::AppearanceWatcher};
+        use crowbar_actions::watch::AppearanceWatcher;
         let dir = tempfile::tempdir().unwrap();
         let (paths, backends) = fake_backends(&dir);
         let harbor = super::add_harbor(&paths);
@@ -1702,16 +1734,7 @@ mod tests {
             .save(&file)
             .unwrap();
         let snapshot = rx.recv_timeout(std::time::Duration::from_secs(2)).unwrap();
-        cx.update(|_, cx| {
-            view.update(cx, |settings, cx| {
-                settings
-                    .pages
-                    .appearance
-                    .observe(snapshot, appearance::theme_catalog(&paths));
-                cx.notify();
-            });
-        });
-        cx.run_until_parked();
+        deliver(cx, &view, &paths, snapshot);
         cx.simulate_keystrokes("ctrl-s");
         cx.run_until_parked();
         assert_eq!(store.display_appearance().unwrap(), start);

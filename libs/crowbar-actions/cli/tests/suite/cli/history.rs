@@ -622,3 +622,190 @@ fn pin_and_unpin_reject_a_stale_history_review() {
     let unpinned = result(&home, &["appearance", "pin", "1", "--expected-revision=2", "--remove"]);
     assert_eq!(unpinned, json!({"revision": 1, "pinned": false}));
 }
+
+#[test]
+fn an_accent_has_the_same_source_in_the_terminal_and_action_results() {
+    let home = TempHome::new("accent");
+    let help = run(&home, &["appearance", "set", "--help"], None);
+    for flag in ["--accent", "inherit", "--lock-accent", "--expected-revision"] {
+        assert!(help.contains(flag), "{help}");
+    }
+    let first = result(
+        &home,
+        &["appearance", "set", "--accent", "#FF8C42", "--expected-revision=0"],
+    );
+    assert_eq!(first["accent"]["value"], "#ff8c42");
+    assert_eq!(first["accent"]["source"], "adjustment");
+    assert_eq!(first["theme_accent"], "#ff8c42");
+    assert_eq!(first["revision"], 1);
+    let local = run(&home, &["appearance", "get"], None);
+    assert!(local.contains("#ff8c42 · This theme"), "{local}");
+    let locked = result(&home, &["appearance", "set", "--lock-accent=true", "--studio", "true"]);
+    assert_eq!(locked["accent"]["source"], "studio");
+    assert_eq!(locked["accent"]["choice_source"], "locked");
+    let human = run(&home, &["appearance", "get"], None);
+    assert!(
+        human.contains("Studio Mode") && human.contains("#ff8c42 · Locked across themes"),
+        "{human}"
+    );
+    let cleared = result(&home, &["appearance", "set", "--accent=inherit", "--studio=false"]);
+    assert_eq!(cleared["accent"]["source"], "locked");
+    assert!(cleared["theme_accent"].is_null());
+    let returned = result(
+        &home,
+        &[
+            "appearance",
+            "set",
+            "--input",
+            r#"{"lock_accent":false,"expected_revision":3}"#,
+        ],
+    );
+    assert_eq!(returned["accent"]["source"], "author");
+    let page = result(&home, &["appearance", "history"]);
+    assert_eq!(page["entries"][0]["fields"], json!(["accent"]));
+    assert_eq!(page["entries"][0]["before"]["accent"], cleared["accent"]);
+    let report = run(&home, &["appearance", "history"], None);
+    assert!(
+        report.contains("#ff8c42 · Locked across themes") && report.contains("Theme default"),
+        "{report}"
+    );
+    for word in ["red", "#123", "ff8c42", "#01020304", "#00000g", " #FF00FF"] {
+        refused(&home, &["appearance", "set", "--accent", word], ErrorKind::InvalidInput);
+    }
+    refused(
+        &home,
+        &["appearance", "set", "--expected-revision", "0", "--lock-accent", "true"],
+        ErrorKind::Conflict,
+    );
+    refused(
+        &home,
+        &["appearance", "set", "--expected-revision", "4"],
+        ErrorKind::InvalidInput,
+    );
+    assert_eq!(result(&home, &["appearance", "get"])["revision"], 4);
+    let undo = result(&home, &["theme", "undo"]);
+    assert_eq!(undo["accent"], cleared["accent"]);
+    assert_eq!(undo["applications"]["revision"], 5);
+}
+
+#[test]
+fn accent_history_names_inactive_designs_even_when_the_active_colors_do_not_change() {
+    use crowbar_actions::appearance::{AppearanceEdits, NoAnimations, Theme, load_for_edit, save_checked};
+    let home = TempHome::new("other-accents");
+    let paths = home.appearance_paths();
+    let (previous, _) = load_for_edit(&paths).unwrap();
+    let mut draft = previous.choice().personalization().draft();
+    let mut light = Theme::Light.builtin();
+    draft.values.set_accent(&light, Some("#587dfb".parse().unwrap()));
+    light.builtin = false;
+    draft.values.set_accent(&light, Some("#46c992".parse().unwrap()));
+    let edits = AppearanceEdits {
+        personalization: Some(draft),
+        ..Default::default()
+    };
+    save_checked(&paths, previous.preferences(), &previous, edits, &NoAnimations).unwrap();
+    let page = result(&home, &["appearance", "history"]);
+    let row = &page["entries"][0];
+    assert_eq!(row["before"], row["after"]);
+    assert_eq!(row["after"]["theme_id"], "nullkeel-dark");
+    assert_eq!(
+        row["accent_changes"],
+        json!([
+            {"scope":"theme","theme_id":"nullkeel-light","personal_theme":false,"before":null,"after":"#587dfb"},
+            {"scope":"theme","theme_id":"nullkeel-light","personal_theme":true,"before":null,"after":"#46c992"}
+        ])
+    );
+    let report = run(&home, &["appearance", "history"], None);
+    assert!(
+        report.contains("Accent for installed nullkeel-light · inherited → #587dfb"),
+        "{report}"
+    );
+    assert!(
+        report.contains("Accent for personal nullkeel-light · inherited → #46c992"),
+        "{report}"
+    );
+    assert!(!report.contains("updated accent"), "{report}");
+}
+
+#[test]
+fn undo_distinguishes_an_accent_lock_from_a_later_local_change() {
+    for decision in ["keep", "replace"] {
+        let home = TempHome::new("accent-undo");
+        result(
+            &home,
+            &["appearance", "set", "--accent", "#ff8c42", "--lock-accent", "true"],
+        );
+        result(&home, &["appearance", "set", "--accent", "#46c992"]);
+        let head = home.appearance_paths().theme_store().active_path();
+        let before = fs::read(&head).unwrap();
+        let question = result(&home, &["theme", "undo", "1"]);
+        assert_eq!(question["status"], "needs-decision");
+        let lock = json!({"scope":"lock","before":"#ff8c42","after":null});
+        let local =
+            json!({"scope":"theme","theme_id":"nullkeel-dark","personal_theme":false,"before":"#46c992","after":null});
+        assert_eq!(question["accent_changes"], json!([lock]));
+        assert_eq!(question["accent_conflicts"], json!([local]));
+        let report = run(&home, &["theme", "undo", "1"], None);
+        assert!(report.contains("Accent lock · #ff8c42 → unlocked"), "{report}");
+        assert!(
+            report.contains("Accent for installed nullkeel-dark · #46c992 → inherited"),
+            "{report}"
+        );
+        assert!(!report.contains("undo accent separately"), "{report}");
+        assert_eq!(fs::read(&head).unwrap(), before);
+        let answer = result(
+            &home,
+            &["theme", "undo", "1", "--overlap", decision, "--expected-revision", "2"],
+        );
+        assert_eq!(answer["status"], "applied");
+        if decision == "keep" {
+            assert_eq!(answer["accent_changes"], json!([lock]));
+            assert_eq!(answer["accent_conflicts"], json!([local]));
+            assert_eq!(answer["theme_accent"], "#46c992");
+        } else {
+            assert_eq!(answer["accent_changes"], json!([lock, local]));
+            assert!(answer["theme_accent"].is_null());
+            assert_eq!(answer["accent"]["choice_source"], "author");
+        }
+    }
+}
+
+#[test]
+fn keeping_a_newer_accent_marks_the_proposed_replacement_as_skipped() {
+    let home = TempHome::new("keep-accent");
+    result(&home, &["appearance", "set", "--accent", "#ff8c42"]);
+    result(&home, &["appearance", "set", "--accent", "#46c992"]);
+    let report = run(
+        &home,
+        &["theme", "undo", "1", "--overlap", "keep", "--expected-revision", "2"],
+        None,
+    );
+    assert!(
+        report.contains("Skipped Accent for installed nullkeel-dark · #46c992 → inherited."),
+        "{report}"
+    );
+    let current = result(&home, &["appearance", "get"]);
+    assert_eq!(current["theme_accent"], "#46c992");
+    assert_eq!(current["revision"], 2);
+}
+
+#[test]
+fn a_masked_accent_edit_remains_visible_in_history_before_unlocking() {
+    let home = TempHome::new("hidden-accent");
+    let first = result(
+        &home,
+        &["appearance", "set", "--accent", "#ff8c42", "--lock-accent", "true"],
+    );
+    let next = result(&home, &["appearance", "set", "--accent", "#46c992"]);
+    assert_eq!(first["accent"], next["accent"]);
+    let page = result(&home, &["appearance", "history"]);
+    let row = &page["entries"][0];
+    assert_eq!(row["before"]["theme_accent"], first["theme_accent"]);
+    assert_eq!(row["after"]["theme_accent"], next["theme_accent"]);
+    assert_eq!(row["fields"], json!(["accent"]));
+    let report = run(&home, &["appearance", "history"], None);
+    assert!(report.contains("This theme: #46c992"), "{report}");
+    let undo = result(&home, &["theme", "undo"]);
+    assert_eq!(undo["accent"], first["accent"]);
+    assert_eq!(undo["theme_accent"], first["theme_accent"]);
+}

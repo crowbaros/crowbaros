@@ -29,6 +29,8 @@ Fulcrum of their own (`tests/suite/cli.rs`, `tests/suite/windows.rs`, and
 `tests/suite/vendor_apps_actions.rs`). The [history tests](tests/suite/cli/history.rs)
 exercise [appearance commands](../README.md#history-and-undo) with
 terminal arguments and JSON input, including removal of a reviewed entry.
+They also compare [personal accents](../README.md#personal-accents) in
+the terminal and action replies, including a local edit under a lock.
 
 The vendor-app installer's tests are here too, since this is the program
 that installs at a terminal: `tests/suite/vendor_apps_install.rs`,

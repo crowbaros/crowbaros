@@ -109,6 +109,7 @@ impl AppearanceState {
         let Some(theme) = self.chosen_design().filter(|_| self.can_reset()).cloned() else {
             return false;
         };
+        self.set_theme_accent(None);
         let locked = self.photo_lock();
         let first = theme.backgrounds.first();
         let at_default = self
@@ -137,20 +138,6 @@ impl AppearanceState {
         }
         self.mark_changed();
         true
-    }
-
-    pub(super) fn chosen_design(&self) -> Option<&Design> {
-        if let Some(choice) = &self.catalog_draft {
-            return Some(&choice.theme);
-        }
-        if self.targets_theme() {
-            return self
-                .catalog
-                .iter()
-                .find(|entry| preset(entry) == Some(self.draft.theme));
-        }
-        let latest = self.latest_revision()?;
-        self.catalog.iter().find(|entry| latest.choice().matches_theme(entry))
     }
 
     pub(super) fn selected_picture(&self) -> Option<&str> {

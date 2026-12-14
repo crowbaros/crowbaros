@@ -19,7 +19,7 @@ mod tests;
 
 pub use crowbar_protocol::launcher::{TRIAL_INVITATION_ENV, TrialCanceled, TrialInfo};
 pub use crowbar_theme::preferences::{AppearanceIdentity, WallpaperSource};
-pub use crowbar_theme::store::{ChangeSource, HistoryEntry, HistoryValues};
+pub use crowbar_theme::store::{AccentChange, ChangeSource, HistoryEntry, HistoryValues};
 pub use crowbar_theme::wallpaper::Origin as WallpaperOrigin;
 pub use favorites::{FavoriteResult, ThemeFavoriteArgs, ThemeHints, favorite_theme};
 pub(crate) use history::HISTORY_PAGE_SIZE;
@@ -49,8 +49,8 @@ pub use trials::{
     current_trial, preview_theme,
 };
 pub use types::{
-    APPEARANCE_SCHEMA_VERSION, Appearance, AppearanceEdits, AppearanceGetArgs, AppearancePaths, AppearancePreferences,
-    AppearanceResetArgs, AppearanceSetArgs, Motion, NoAnimations, Theme, ThemeApplyArgs, ThemeCancelArgs, ThemeEntry,
-    ThemeList, ThemeListArgs, ThemePreviewArgs, Wallpaper, WallpaperFollowArgs, WallpaperKind, WallpaperNextArgs,
-    WallpaperPinArgs, WallpaperSetArgs,
+    APPEARANCE_SCHEMA_VERSION, AccentEdit, Appearance, AppearanceEdits, AppearanceGetArgs, AppearancePaths,
+    AppearancePreferences, AppearanceResetArgs, AppearanceSetArgs, Motion, NoAnimations, Theme, ThemeApplyArgs,
+    ThemeCancelArgs, ThemeEntry, ThemeList, ThemeListArgs, ThemePreviewArgs, Wallpaper, WallpaperFollowArgs,
+    WallpaperKind, WallpaperNextArgs, WallpaperPinArgs, WallpaperSetArgs,
 };

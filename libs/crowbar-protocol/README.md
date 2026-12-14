@@ -75,7 +75,10 @@ links none of what is here (`xtask` checks it,
   reply before displaying the snapshot. Omission means false. The flag
   identifies a shell preview. Trial IDs stay private.
   The shell's `browse_themes` and `theme_thumbnail`
-  return a bounded `ThemeGuide` and `ThemePicture`. `favorite_theme`
+  return a bounded `ThemeGuide` and `ThemePicture`. Each `ThemeHint` can
+  carry an `AccentHint` with three sRGB bytes and a lock flag. The hint
+  represents the requested color before Studio Mode or contrast adjustment.
+  Omission means the card uses the author's accent. `favorite_theme`
   verifies the displayed design. `TrialCommand` supports preview, current,
   apply and cancel. The shell's connected `browse` adds a `TrialReview`
   to check the staged choice. `customize_theme` invites Studio Settings

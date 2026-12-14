@@ -12,6 +12,7 @@ use records::{Card, Change, Comparison, Position, Step};
 #[derive(Clone, Copy)]
 pub(super) enum Command {
     Back,
+    NextAccent,
     Move(Step),
     Edit(Change),
     Confirm,
@@ -21,6 +22,7 @@ pub(super) enum Command {
 struct Controls {
     back: FocusHandle,
     compare: FocusHandle,
+    next_accent: FocusHandle,
     older: FocusHandle,
     newer: FocusHandle,
     pin: FocusHandle,
@@ -35,6 +37,7 @@ pub(super) struct Browser {
     controls: Controls,
     wanted: Position,
     comparison: Option<Comparison>,
+    accent_index: usize,
     loading: Option<Task<()>>,
     prompt: Option<Reviewed>,
     note: Option<String>,
@@ -47,6 +50,7 @@ impl Browser {
             controls: Controls {
                 back: tab_focus(cx),
                 compare: tab_focus(cx),
+                next_accent: tab_focus(cx),
                 older: tab_focus(cx),
                 newer: tab_focus(cx),
                 pin: tab_focus(cx),
@@ -58,6 +62,7 @@ impl Browser {
             },
             wanted: Position::default(),
             comparison: None,
+            accent_index: 0,
             loading: None,
             prompt: None,
             note: None,
@@ -88,6 +93,7 @@ impl Browser {
                     history.load(page.state.paths.clone(), current, cx);
                     return;
                 }
+                history.accent_index = 0;
                 match result {
                     Ok(compare) => {
                         history.wanted = compare.as_ref().map_or_default(|c| c.position.clone());
@@ -141,7 +147,9 @@ impl Browser {
             ]
             .into_iter()
             .any(|handle| handle.is_focused(window));
-        if lost_prompt || lost_undo || lost_page {
+        let lost_accent = controls.next_accent.is_focused(window)
+            && self.comparison.as_ref().is_none_or(|page| page.accent_count() < 2);
+        if lost_prompt || lost_undo || lost_page || lost_accent {
             window.focus(&controls.compare, cx);
         }
     }
@@ -202,6 +210,7 @@ impl Browser {
             "pagedown" => Step::NextPage,
             "pageup" => Step::PreviousPage,
             _ if event.is_held => return None,
+            "a" => return Some(Command::NextAccent),
             "p" => return Some(Command::Edit(self.toggle_pin())),
             "delete" => return Some(Command::Edit(Change::Remove)),
             "u" => return Some(Command::Edit(Change::Undo)),
@@ -225,6 +234,14 @@ impl Browser {
         }
         let page = self.comparison.as_ref()?;
         let write = match (self.prompt, command) {
+            (None, Command::NextAccent) if self.loading.is_none() => {
+                let count = page.accent_count();
+                if count > 1 {
+                    self.accent_index = (self.accent_index + 1) % count;
+                    cx.notify();
+                }
+                return None;
+            }
             (None, Command::Move(step)) => {
                 let next = page.step(&self.wanted, step)?;
                 self.wanted = next;

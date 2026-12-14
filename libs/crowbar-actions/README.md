@@ -285,8 +285,10 @@ conventions:
    event. Appearance uses the [theme store's watcher](../crowbar-theme/README.md#change-notifications)
    and shares [snapshot delivery](../crowbar-fs/src/dir_watcher/snapshot.rs)
    with the other settings. A published revision is visible even while the
-   writer still holds the lock. A duplicate or older revision leaves an
-   open draft alone. Idle windows do no polling.
+   writer still holds the lock. The catalog watcher also reports a
+   replacement store whose revision numbers start over. Studio Settings
+   verifies changed choices in the background before updating a draft.
+   Idle windows do no polling.
 
 ## Acts as root off the desktop
 
@@ -712,6 +714,8 @@ These fields identify the saved choice even under Studio Mode.
 | `wallpaper_origin`, `wallpaper_revision` | [Pixel origin](../crowbar-theme/tests/fixtures/saved-appearance/README.md) and revision. The origin is `built-in` with a null revision, or `bundled`, `personal` or `ambiguous` with a pixel revision. |
 | `custom_wallpaper` | Whether the revision includes separate pixels, including bundled artwork. |
 | `wallpaper_pinned` | True for personal pictures and pictures of unverified origin. The saved theme background remains available underneath the pin. |
+| `accent` | Displayed hex color and its source, plus the requested color and its source. See [Personal accents](#personal-accents). |
+| `theme_accent` | The selected design's local accent, or null for inheritance. A lock can hide this on screen. |
 | `studio`, `reduced_motion` | Studio Mode and motion preferences. |
 | `automation_paused` | Whether recovery has paused automatic appearance changes. |
 
@@ -727,6 +731,51 @@ and GTK entry files and preserves existing ones. Each app gets its own
 result. A warning about one app leaves the saved revision active and
 the other updates can finish.
 
+### Personal accents
+
+Read the current choice with `crowbar appearance get`. The terminal
+and the [Settings inspector](../../apps/studio-settings/README.md#personal-accents)
+explain the same value. In JSON, `accent.value` and `accent.source`
+describe the displayed color. `accent.choice` and `accent.choice_source`
+describe the color you chose before Studio Mode or a contrast adjustment.
+The choice comes from the theme author, a local adjustment or a lock.
+
+```sh
+crowbar appearance set --accent '#ff8c42' --lock-accent true
+crowbar appearance set --accent '#46c992'
+crowbar appearance get --json
+crowbar appearance set --lock-accent false
+crowbar appearance set --accent inherit
+```
+
+This locks orange, then sets green for the current theme. The query
+shows `#ff8c42` as the locked choice and `#46c992` in `theme_accent`.
+Unlocking reveals green. Inheriting clears that theme's adjustment and
+leaves any lock in place. Quote the six-digit hex value so the shell
+passes the leading `#` to the command.
+
+A lock captures the requested color even in Studio Mode. To change the
+lock and the local choice together, supply both in one edit. A theme or
+wallpaper flag selects the built-in design for that edit. An accent-only
+edit targets the saved design, even if it has left the catalog. The
+[store](../crowbar-theme/README.md#personal-accents) remembers up to 128
+adjusted designs and distinguishes installed and personal designs with
+the same ID.
+
+For an edit based on a reviewed appearance, pass the revision from
+`appearance get` as `--expected-revision`. A fresh account uses zero.
+Include at least one setting to change. The action rejects a revision
+number by itself. The writer checks the revision under the lock and
+refuses stale edits. Revision numbers belong to one store. After replacing
+the store, read the choice again because a number may be reused.
+The equivalent JSON input for a first save is
+`{"accent":"#ff8c42","lock_accent":true,"expected_revision":0}`.
+Omit settings you want to keep. The fields `accent`, `lock_accent`
+and `expected_revision` reject an explicit `null`.
+When selecting a preset, an explicit accent or lock request conflicts
+with a concurrent edit to that choice, even if the request was to
+inherit an already inherited accent or release an absent lock.
+
 ### Recover a readable desktop
 
 Run `crowbar appearance reset` from a terminal, including a text console
@@ -736,10 +785,11 @@ with no protected ask showing, **Super+Ctrl+Shift+R** also restores the
 frames and shell immediately.
 
 The new revision uses embedded Nullkeel Dark and Signal Feather. It
-turns off Studio Mode, retains reduced motion and pauses appearance
-rules. The desktop uses its standard opaque surfaces, frame geometry,
-fonts, sizes, icons and cursor. Personal themes and their files stay
-in place. A trial ends and a draft started before recovery needs review.
+clears personal accent adjustments and the lock, turns off Studio Mode,
+retains reduced motion and pauses appearance rules. The desktop uses
+its standard opaque surfaces, frame geometry, fonts, sizes, icons and
+cursor. Personal themes and their files stay in place. A trial ends
+and a draft started before recovery needs review.
 Use [history](#history-and-undo) to inspect or restore an earlier choice.
 Restoring an appearance leaves automation paused.
 
@@ -826,7 +876,8 @@ for the installed Nord family. `wallpaper next` wraps from the last
 background to the first and refuses to replace a pin. Both commands
 check the saved design against the catalog. Unknown IDs, paths and names
 outside the chosen theme are refused before saving. These commands
-preserve Studio Mode and reduced motion.
+preserve Studio Mode, reduced motion and any accent changes saved while
+the background loads.
 
 In `crowbar_actions::appearance`, `list_themes` reads a catalog page.
 `apply_theme_result`, `set_background` and `cycle_background_result`
@@ -885,7 +936,9 @@ returns the saved choice and omits `trial`. The other fields and
 - `crowbar theme apply nord --trial TRIAL_ID` commits exactly the
   previewed selection, including its picture. Supply the receipt's
   `trial_id` in JSON alongside `id`. A replaced, canceled, expired or
-  already used ID fails. A changed design or image needs a fresh preview.
+  already used ID fails. A changed design, image, local accent for that
+  design or accent lock needs a fresh preview. The same checks apply
+  when keeping a wallpaper preview.
 - `crowbar theme cancel TRIAL_ID` discards the preview and reports the
   latest saved `revision`. Motion and other edits made during the trial
   survive. Another preview by the same owner replaces the first and
@@ -971,7 +1024,8 @@ a yes or no for the thread hint. It never saves a thread ID or relies
 on the hint for authorization. History labels both `wallpaper set` and
 `wallpaper next` as wallpaper edits. It shows the catalog filename when
 the saved picture matches that selection. Personal pictures have no
-source path in history. In JSON, pass `next_before` as `before` to read
+source path in history. Large sets of accent edits can shorten a page.
+In JSON, pass `next_before` as `before` to read
 the next page, stopping when the cursor is null.
 
 ```sh
@@ -1021,7 +1075,23 @@ an earlier wallpaper change on its own. When Undo combines a built-in
 theme and wallpaper from different edits, `wallpaper next` advances from
 the picture on display.
 
-To restore an entire retained appearance, use a command such as
+History includes the active design's `accent` and `theme_accent` before
+and after each edit. When a save changes an accent, `accent_changes`
+lists every adjustment, including edits to inactive designs. Each item
+gives the `before` and `after` colors. A `theme` scope names the design
+by `theme_id` and `personal_theme`. A `lock` scope applies across themes.
+A null color means inherited for a design or unlocked for the lock.
+
+Undo checks each edited design and the lock separately. In a
+`needs-decision` result, `accent_changes` lists what can be undone
+without disturbing later edits. Each entry in `accent_conflicts` shows
+the current color in `before` and what replacing it would restore in
+`after`. Choosing `keep` skips those changes. Choosing `replace` includes
+them in the applied changes. Empty lists are omitted. Restore brings
+back the recorded design's local accent and the saved lock while
+keeping the adjustments for other designs.
+
+To restore a retained appearance, use a command such as
 `crowbar appearance restore 28 --expected-revision 36` while 28 is
 retained and 36 is still current. Restore verifies the original pixels
 even if their catalog entry has gone away. Missing or damaged pixels
@@ -1033,7 +1103,7 @@ Restore and Undo return the same saved choice as `appearance get` along
 with `source_revision`, `status`, `fields`, `conflicts` and `warnings`.
 An `applied` result describes the new revision. Both `unchanged` and
 `needs-decision` describe the current revision without adding an entry.
-When Restore or Undo changes the theme or Studio Mode, `applications`
+When Restore or Undo changes the theme, accent or Studio Mode, `applications`
 reports each app's result for that revision and `warnings` names apps
 that need attention or a restart. A theme change under Studio Mode
 leaves a matching Ghostty palette alone. A missing palette is repaired.

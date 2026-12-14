@@ -71,10 +71,10 @@ unreadable files and a newer selection leave the saved choice alone.
 **Inspect** shows the variant, source and ID, the wallpaper choice and
 whether you edited either global switch. From a switch or a wallpaper,
 **Ctrl+I** moves focus to **Hide details** so the next keypress reaches
-a visible control. **Reset theme** tries the
-selected design's first wallpaper. It keeps a locked personal picture,
-Studio Mode and reduced motion, including changes to the switches that
-you have yet to save. Undo can still return you to the saved desktop.
+a visible control. **Reset theme** clears the selected design's local
+accent and tries its first wallpaper. It keeps a locked accent, a pinned
+picture, Studio Mode and reduced motion, including changes you have
+yet to save. Undo can still return you to the saved desktop.
 
 **Theme Studio** opens the [editor](../theme-studio/README.md) in a
 separate window. The draft stays in Settings, even if the launch fails.
@@ -100,13 +100,46 @@ the shell's own artwork. Choosing the same theme again keeps the pending
 wallpaper. An error keeps the draft open. **Reload saved** discards the
 draft after a successful read.
 
+### Personal accents
+
+Choose **Inspect** or press **Ctrl+I**. The **Accent** line names the
+color on screen and what sets it. **This theme** shows the local choice
+even under a lock. Try Blue, Orange, Green, Violet or Rose. Tab enters
+the group at the selected swatch or at Blue if none matches. Use the
+arrow keys to change the color, Home or End to reach the first or last swatch,
+or Enter or Space to select the focused swatch. A line under the name
+marks the selection. The [command line](../../libs/crowbar-actions/README.md#personal-accents)
+accepts any six-digit hex color.
+
+**Lock across themes** keeps the color you chose. If a theme needs a
+different fill for contrast, the inspector shows the adjusted color
+and the one you chose. Studio Mode hides the color dots and shows the
+neutral accent. You can still edit an individual theme under the lock.
+**Unlock accent** reveals that theme's choice. **Use inherited value**
+removes its local adjustment and leaves any lock alone.
+
+Save changes to recall your choices next time. A personal copy has
+its own accent even when the installed theme has the same ID. If
+another app changes an accent in your draft, review the saved and
+draft colors in the inspector. A lock conflict has its own line.
+Select each affected theme to see its two choices. Choosing the
+original color, unlocking or returning to inheritance keeps your draft
+visible. If the other app restores the original choice, you can save
+normally. Otherwise, **Undo** or **Reload saved** discards the entire
+draft. To keep your edits, note them first, then choose them again
+against the latest saved appearance and save.
+
 ### Appearance history
 
 Choose **History** or press **Ctrl+H** on Appearance after saving or
 undoing your draft. The left card shows the current revision. The right
 card starts on the preceding one when available. Each shows local time,
 the theme, the source of the change, its pin and any Agent attribution.
-The sample desktops use saved colors. They never show your windows,
+Each card explains its accent and shows any local choice beneath a lock.
+If a save also changed other themes, the card names the affected theme,
+its origin and both colors. Choose **Next accent** to see each edit.
+Restore brings back the selected design's adjustment and the saved lock.
+Other designs keep their adjustments. The samples never show your windows,
 documents or personal pictures.
 
 | Key | In history |
@@ -114,6 +147,7 @@ documents or personal pictures.
 | Right / Down, Left / Up | Browse older or newer choices |
 | Home / End | First or last entry on this page |
 | Page Down / Page Up | Older or newer page |
+| A | Cycle through changes to other themes' accents |
 | P | Pin the selection or ask to unpin it |
 | Delete | Ask to remove a prior unpinned entry |
 | Enter on the comparison | Review a restore |
@@ -229,7 +263,11 @@ and the draft stays open. A catalog selection checks both the design and
 the displayed picture. An explicit preset can keep the current picture.
 Reload to pick up the saved choice. If a newer choice arrives while
 Settings is saving, Settings checks the saved values again and keeps
-any warning about the save visible.
+any warning about the save visible. When a catalog notification reports
+a different saved choice, Settings checks the store in the background.
+This distinguishes a replacement store from a delayed notification,
+even when revision numbers start over. A delayed conflict cannot dismiss
+a read error. Settings checks the store again before allowing another save.
 
 **Reduced motion preference** is on by default. Leave it on to switch
 wallpapers immediately. Turn it off and save to allow a brief

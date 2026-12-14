@@ -33,13 +33,21 @@ impl LiveTheme {
     }
 
     pub(crate) fn from_active(active: ActiveTheme, revision: Option<&AppearanceRevision>) -> Self {
-        let colors = revision.map_or(&active.colors, |revision| revision.choice().colors());
+        let fallback = Preferences::beside(&active, None);
+        let colors = revision.map_or(active.colors, |revision| {
+            let choice = revision.choice();
+            choice.accents().colors(choice.colors(), false)
+        });
         Self {
-            palette: Palette::from_colors(colors, active.appearance.is_dark()),
-            fallback: Preferences::beside(&active, None),
+            palette: Palette::from_colors(&colors, active.appearance.is_dark()),
+            fallback,
             id: active.theme_id,
             name: active.theme_name,
         }
+    }
+
+    pub(crate) fn is_dark(&self) -> bool {
+        self.palette.is_dark
     }
 
     pub(crate) fn resolve(&self, preview: Option<&Preferences>, builtin_selected: bool) -> Palette {

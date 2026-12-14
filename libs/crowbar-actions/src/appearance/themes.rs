@@ -299,7 +299,10 @@ impl PreparedTheme {
     }
 
     pub(super) fn commit(self, paths: &AppearancePaths) -> Result<SaveResult, AppearanceError> {
-        let mut lock = revision::lock(paths)?;
+        self.publish(paths, revision::lock(paths)?)
+    }
+
+    fn publish(&self, paths: &AppearancePaths, mut lock: AppearanceLock) -> Result<SaveResult, AppearanceError> {
         let (current, before) = revision::read_locked(paths, &lock);
         self.commit_locked(paths, &current, &mut lock)?;
         Ok(finish(paths, lock, &before))

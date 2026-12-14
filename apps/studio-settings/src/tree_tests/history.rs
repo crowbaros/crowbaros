@@ -2,7 +2,7 @@
 
 use super::{
     add_harbor,
-    tests::{click_control, fake_backends, keypress},
+    tests::{click_control, fake_backends, keypress, notify},
 };
 use crate::{Settings, pages::Backends};
 use crowbar_actions::appearance::{self, AppearancePaths, ChangeSource};
@@ -34,26 +34,6 @@ fn status(cx: &mut VisualTestContext, text: &str) {
         "Expected {text}: {:?}",
         report.controls.iter().map(|c| &c.name).collect::<Vec<_>>()
     );
-}
-
-fn notify(cx: &mut VisualTestContext, view: &gpui::Entity<Settings>, paths: &AppearancePaths) {
-    let (revision, active_theme) = appearance::load_for_edit(paths).unwrap();
-    let snapshot = crowbar_actions::watch::AppearanceSnapshot {
-        revision: Ok(revision),
-        preferences: appearance::load_preferences(paths),
-        appearance: appearance::get(paths),
-        active_theme,
-    };
-    cx.update(|_, cx| {
-        view.update(cx, |settings, cx| {
-            settings
-                .pages
-                .appearance
-                .observe(snapshot, appearance::theme_catalog(paths));
-            cx.notify();
-        });
-    });
-    cx.run_until_parked();
 }
 
 #[gpui::test]
@@ -533,4 +513,98 @@ fn a_failed_restore_keeps_the_selected_entry_for_repair(cx: &mut TestAppContext)
     status(cx, "Picture unavailable");
     assert!(assert_window_tree(cx).find(Role::Button, "Restore").unwrap().disabled);
     assert_eq!(store.display_appearance().unwrap().revision(), 4);
+}
+
+#[gpui::test]
+fn history_explains_the_same_accent_as_the_inspector_and_restores_its_source(cx: &mut TestAppContext) {
+    let root = tempfile::tempdir().unwrap();
+    let (paths, backends) = fake_backends(&root);
+    let original = appearance::get(&paths).unwrap();
+    let locked = appearance::set(
+        &paths,
+        &appearance::AppearanceSetArgs {
+            accent: Some(appearance::AccentEdit::Set("#ff8c42".parse().unwrap())),
+            lock_accent: Some(true),
+            studio: Some(true),
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    let cx = open(paths.clone(), backends, cx);
+    let earlier = format!("Accent: {}", original.accent.explanation());
+    let later = format!("Accent: {}", locked.accent.explanation());
+    status(cx, &earlier);
+    status(cx, &later);
+    keypress(cx, "enter");
+    keypress(cx, "enter");
+    let restored = appearance::get(&paths).unwrap();
+    assert_eq!(restored.accent, original.accent);
+    assert_eq!(restored.theme_accent, original.theme_accent);
+    keypress(cx, "u");
+    keypress(cx, "enter");
+    assert_eq!(appearance::get(&paths).unwrap().accent, locked.accent);
+    keypress(cx, "escape");
+    keypress(cx, "ctrl-i");
+    status(cx, &later);
+}
+
+#[gpui::test]
+fn history_cycles_through_inactive_accents_with_the_keyboard_and_pointer(cx: &mut TestAppContext) {
+    let root = tempfile::tempdir().unwrap();
+    let (paths, backends) = fake_backends(&root);
+    let (base, _) = appearance::load_for_edit(&paths).unwrap();
+    let mut draft = base.choice().personalization().draft();
+    let mut design = appearance::Theme::Light.builtin();
+    draft.values.set_accent(&design, Some("#587dfb".parse().unwrap()));
+    design.builtin = false;
+    draft.values.set_accent(&design, Some("#46c992".parse().unwrap()));
+    let edits = appearance::AppearanceEdits {
+        personalization: Some(draft),
+        ..Default::default()
+    };
+    appearance::save_checked(&paths, base.preferences(), &base, edits, &appearance::NoAnimations).unwrap();
+    let cx = open(paths.clone(), backends, cx);
+    let installed = "Accent for installed nullkeel-light · inherited → #587dfb";
+    let personal = "Accent for personal nullkeel-light · inherited → #46c992";
+    status(cx, installed);
+    keypress(cx, "a");
+    status(cx, personal);
+    click_control(cx, Role::Button, "Next accent");
+    status(cx, installed);
+    keypress(cx, "escape");
+    assert!(assert_window_tree(cx).find(Role::Button, "History").is_some());
+    assert_eq!(appearance::get(&paths).unwrap().revision, base.choice().revision() + 1);
+}
+
+#[gpui::test]
+fn history_compares_masked_accent_edits_and_restores_them_with_the_lock_intact(cx: &mut TestAppContext) {
+    let root = tempfile::tempdir().unwrap();
+    let (paths, backends) = fake_backends(&root);
+    let change = |color: &str, lock| {
+        appearance::set(
+            &paths,
+            &appearance::AppearanceSetArgs {
+                accent: Some(appearance::AccentEdit::Set(color.parse().unwrap())),
+                lock_accent: lock,
+                ..Default::default()
+            },
+        )
+        .unwrap()
+    };
+    let first = change("#ff8c42", Some(true));
+    let latest = change("#46c992", None);
+    assert_eq!(first.accent, latest.accent);
+    let cx = open(paths.clone(), backends, cx);
+    status(cx, "This theme: #46c992");
+    status(cx, "This theme: #ff8c42");
+    keypress(cx, "enter");
+    keypress(cx, "enter");
+    let restored = appearance::get(&paths).unwrap();
+    assert_eq!(restored.accent, first.accent);
+    assert_eq!(restored.theme_accent, first.theme_accent);
+    keypress(cx, "u");
+    keypress(cx, "enter");
+    let undone = appearance::get(&paths).unwrap();
+    assert_eq!(undone.accent, latest.accent);
+    assert_eq!(undone.theme_accent, latest.theme_accent);
 }

@@ -44,6 +44,40 @@ fn catalog_watcher_reports_personal_designs_without_an_appearance_save() {
 }
 
 #[test]
+fn catalog_watcher_reports_a_replacement_accent_without_an_intermediate_empty_store() {
+    let (root, paths) = temp_paths("replacement-accent");
+    let publish = |color: &str| {
+        set(
+            &paths,
+            &AppearanceSetArgs {
+                accent: Some(color.to_owned().try_into().unwrap()),
+                ..Default::default()
+            },
+        )
+        .unwrap()
+    };
+    assert_eq!(publish("#ff8c42").revision, 1);
+    let (send, receive) = std::sync::mpsc::channel();
+    let (resume, paused) = std::sync::mpsc::channel();
+    let timeout = Duration::from_secs(5);
+    let mut first = true;
+    let handle = AppearanceWatcher::spawn_with_catalog(paths.clone(), move |snapshot| {
+        send.send(snapshot.appearance).is_ok() && (!std::mem::take(&mut first) || paused.recv_timeout(timeout).is_ok())
+    })
+    .unwrap();
+    let blue = publish("#587dfb");
+    assert_eq!(receive.recv_timeout(timeout).unwrap().unwrap(), blue);
+    fs::rename(paths.theme_store().appearance_directory(), root.join("prior")).unwrap();
+    let green = publish("#46c992");
+    assert!(green.revision < blue.revision);
+    resume.send(()).unwrap();
+    let observed = receive.recv_timeout(timeout);
+    drop(handle);
+    fs::remove_dir_all(root).unwrap();
+    assert_eq!(observed.unwrap().unwrap(), green);
+}
+
+#[test]
 fn watcher_detects_first_save_and_subsequent_reduced_motion_only_change() {
     let (root, paths) = temp_paths("first-and-motion");
     let (handle, rx) = AppearanceWatcher::spawn(paths.clone()).unwrap();

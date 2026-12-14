@@ -1009,3 +1009,61 @@ fn both_recovery_paths_discard_a_connected_preview_and_disable_its_receipt() {
         assert_eq!(next(&mut native)["active"]["theme_id"], "harbor");
     }
 }
+
+#[test]
+fn a_locked_accent_reaches_the_switcher_trial_clients_and_saved_app_files() {
+    use serde_json::json;
+    let d = Desktop::new();
+    let paths = d.paths();
+    let saved = appearance::set(
+        &paths,
+        &AppearanceSetArgs {
+            accent: Some(appearance::AccentEdit::Set("#ff8c42".parse().unwrap())),
+            lock_accent: Some(true),
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    let guide = next(&mut d.shell(Request::BrowseThemes {}));
+    assert_eq!(guide["revision"], saved.revision);
+    let harbor = guide["choices"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|entry| entry["id"] == "harbor")
+        .unwrap();
+    assert_eq!(harbor["accent"], json!({"rgb":[255, 140, 66],"locked":true}));
+    let before = d.home.store().get_theme("harbor").unwrap();
+    assert_eq!(
+        harbor["design"],
+        json!(appearance::catalog_fingerprint(&before).unwrap())
+    );
+    let _watch = d.watch();
+    let mut native = d.person(PersonRequest::WatchThemeTrial {});
+    assert!(next(&mut native)["active"].is_null());
+    let trial = d.command(preview(false));
+    let shell = d.snapshot();
+    let palette = next(&mut native);
+    assert_eq!(shell["active"]["colors"]["accent"], "#ff9149");
+    assert_eq!(shell["active"]["colors"], palette["active"]["colors"]);
+    assert_eq!(appearance::get(&paths).unwrap(), saved);
+    let applied = d.command(TrialCommand::Apply {
+        id: "harbor".into(),
+        background: None,
+        trial_id: Some(trial["trial_id"].as_str().unwrap().into()),
+    });
+    assert_eq!(applied["ok"], true, "{applied}");
+    assert_eq!(applied["appearance"]["accent"]["value"], "#ff9149");
+    assert_eq!(applied["appearance"]["accent"]["choice"], "#ff8c42");
+    assert_eq!(applied["appearance"]["accent"]["choice_source"], "locked");
+    let store = d.home.store();
+    assert_eq!(store.get_theme("harbor").unwrap(), before);
+    assert_eq!(d.snapshot()["active"]["colors"], shell["active"]["colors"]);
+    assert_eq!(store.appearance_history().unwrap().len(), 2);
+    let ghostty = std::fs::read_to_string(d.home.folder().join("ghostty.conf")).unwrap();
+    assert!(ghostty.contains("#ff9149"));
+    for gtk in ["gtk-3.0", "gtk-4.0"] {
+        let css = std::fs::read_to_string(store.xdg_config_dir().join(gtk).join("colors.css")).unwrap();
+        assert!(css.contains("accent_bg_color #ff9149"));
+    }
+}

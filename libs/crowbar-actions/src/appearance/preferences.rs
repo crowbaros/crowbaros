@@ -1,13 +1,13 @@
 // SPDX-License-Identifier: MIT
 
-use super::revision::{AppearanceError, AppearanceField, AppearanceRevision, lock, read_locked};
+use super::revision::{AppearanceError, AppearanceField, AppearanceRevision, lock_at, read_locked, store_error};
 use super::store::{SaveResult, saved, with_motion};
 use super::types::{
-    APPEARANCE_SCHEMA_VERSION, Appearance, AppearanceEdits, AppearancePaths, AppearancePreferences, AppearanceSetArgs,
-    Motion, NoAnimations,
+    APPEARANCE_SCHEMA_VERSION, AccentEdit, Appearance, AppearanceEdits, AppearancePaths, AppearancePreferences,
+    AppearanceSetArgs, Motion, NoAnimations,
 };
 use crate::error::ActionError;
-use crowbar_theme::store::{AppearanceLock, WallpaperEdit};
+use crowbar_theme::store::{AppearanceLock, PersonalizationDraft, SavedAppearance, WallpaperEdit};
 
 /// Apply a partial appearance update (`appearance set`) using CrowbarOS's
 /// default [`NoAnimations`] motion adapter.
@@ -24,21 +24,82 @@ pub fn set_with_motion(
 ) -> Result<SaveResult, ActionError> {
     if args.is_empty() {
         return Err(ActionError::invalid_input(
-            "Provide at least one setting to change: theme, wallpaper, studio, or reduced_motion.",
+            "Choose a theme, wallpaper, accent, accent lock, Studio Mode or reduced motion setting.",
         ));
     }
     if args.theme.is_some() && args.wallpaper.is_none() {
         let (expected, _) = super::load_for_edit(paths)?;
-        return save_changes(paths, &expected, args.clone(), motion)
+        return args
+            .save_preset(paths, &expected, motion)
             .map_err(|error| ActionError::new(error.kind(), error.to_string()));
     }
-    commit_preferences(paths, lock(paths)?, args, motion)
+    let mut lock = lock_at(paths, args.expected_revision)?;
+    let edits = args.adjustments(lock.current());
+    if let Some(draft) = &edits {
+        let base = lock.current().clone();
+        lock.stage_personalization(&base, draft).map_err(store_error)?;
+    }
+    commit_preferences(paths, lock, args, edits.is_some(), motion)
+}
+
+impl AppearanceSetArgs {
+    pub(super) fn save_preset(
+        &self,
+        paths: &AppearancePaths,
+        expected: &AppearanceRevision,
+        motion: &(impl Motion + ?Sized),
+    ) -> Result<SaveResult, AppearanceError> {
+        let edits = self.adjustments(expected.choice());
+        save_changes(paths, expected, self.clone(), edits.as_ref(), motion)
+    }
+
+    fn adjustments(&self, base: &SavedAppearance) -> Option<PersonalizationDraft> {
+        if self.accent.is_none() && self.lock_accent.is_none() {
+            return None;
+        }
+        let selected = self
+            .theme
+            .or_else(|| self.wallpaper.map(|_| base.preferences().theme))
+            .map(super::Theme::builtin);
+        let mut draft = base.personalization().draft();
+        let next = &mut draft.values;
+        if let Some(edit) = self.accent {
+            let value = match edit {
+                AccentEdit::Set(color) => Some(color),
+                AccentEdit::Inherit => None,
+            };
+            if let Some(design) = &selected {
+                next.set_accent(design, value);
+            } else {
+                next.set_saved_accent(base, value);
+            }
+        }
+        if let Some(lock) = self.lock_accent {
+            if !lock {
+                next.locked_accent = None;
+            } else if self.accent.is_some() || next.locked_accent.is_none() {
+                next.locked_accent = None;
+                let local = match &selected {
+                    Some(design) => next.accents(design).resolve(&design.colors, false),
+                    None => next.saved_accents(base).resolve(base.colors(), false),
+                };
+                next.locked_accent = Some(local.choice);
+            }
+        }
+        if self.theme.is_some() {
+            draft.include_requested_accents(
+                selected.as_ref().filter(|_| self.accent.is_some()),
+                self.lock_accent.is_some(),
+            );
+        }
+        Some(draft)
+    }
 }
 
 impl AppearanceEdits {
     /// A wallpaper-only edit keeps a built-in theme. It replaces a catalog
     /// theme that the built-in picker cannot represent.
-    pub fn targets_theme(self, initial: &AppearanceRevision, latest: &AppearanceRevision) -> bool {
+    pub fn targets_theme(&self, initial: &AppearanceRevision, latest: &AppearanceRevision) -> bool {
         self.theme || (self.wallpaper && (!initial.uses_builtin_theme() || !latest.uses_builtin_theme()))
     }
 }
@@ -57,6 +118,7 @@ pub fn save_checked(
     }
     let base = expected.preferences();
     let selected = AppearanceEdits {
+        personalization: selection.personalization,
         theme: base.theme != draft.theme || selection.theme,
         wallpaper: base.wallpaper != draft.wallpaper || selection.wallpaper,
         studio: base.studio != draft.studio || selection.studio,
@@ -67,14 +129,16 @@ pub fn save_checked(
         wallpaper: selected.wallpaper.then_some(draft.wallpaper),
         studio: selected.studio.then_some(draft.studio),
         reduced_motion: selected.reduced_motion.then_some(draft.reduced_motion),
+        ..Default::default()
     };
-    save_changes(paths, expected, changes, motion)
+    save_changes(paths, expected, changes, selected.personalization.as_ref(), motion)
 }
 
 fn save_changes(
     paths: &AppearancePaths,
     expected: &AppearanceRevision,
     mut changes: AppearanceSetArgs,
+    personalization: Option<&PersonalizationDraft>,
     motion: &(impl Motion + ?Sized),
 ) -> Result<SaveResult, AppearanceError> {
     if let Some(preset) = changes.theme
@@ -86,6 +150,8 @@ fn save_changes(
         let Some(wallpaper) = expected.choice().preset_wallpaper(preset) else {
             let edit = super::CatalogEdit {
                 theme: &preset.builtin(),
+                personalization,
+                expected_revision: changes.expected_revision,
                 background: Some(name),
                 digest: None,
                 studio: changes.studio,
@@ -95,7 +161,7 @@ fn save_changes(
         };
         changes.wallpaper = Some(wallpaper);
     }
-    let lock = lock(paths)?;
+    let mut lock = lock_at(paths, changes.expected_revision)?;
     let (current, _) = read_locked(paths, &lock);
     let selection = AppearanceEdits {
         theme: changes.theme.is_some(),
@@ -116,13 +182,21 @@ fn save_changes(
         fields.push(AppearanceField::ReducedMotion);
     }
     expected.check(&current, &fields)?;
-    Ok(commit_preferences(paths, lock, &changes, motion)?)
+    expected.stage_edits(&mut lock, &current, personalization)?;
+    Ok(commit_preferences(
+        paths,
+        lock,
+        &changes,
+        personalization.is_some(),
+        motion,
+    )?)
 }
 
 fn commit_preferences(
     paths: &AppearancePaths,
     mut lock: AppearanceLock,
     changes: &AppearanceSetArgs,
+    personalized: bool,
     motion: &(impl Motion + ?Sized),
 ) -> Result<SaveResult, ActionError> {
     let current = lock.current().preferences();
@@ -140,7 +214,7 @@ fn commit_preferences(
     } else {
         WallpaperEdit::Keep
     };
-    let sync_apps = selected || changes.studio.is_some() || lock.current().revision() == 0;
+    let sync_apps = selected || personalized || changes.studio.is_some() || lock.current().revision() == 0;
     with_motion(motion, draft.reduced_motion, || {
         if selected {
             lock.commit_builtin(&draft, picture)

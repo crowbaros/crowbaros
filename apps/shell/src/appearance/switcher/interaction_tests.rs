@@ -25,6 +25,8 @@ enum Reply {
     Withhold,
     WithholdSecond,
     Unavailable,
+    LockedAccent,
+    LocalAccent,
 }
 
 struct Switcher {
@@ -56,7 +58,9 @@ impl Switcher {
             .map(|(index, theme)| {
                 json!({
                     "id":theme.id, "design":catalog_fingerprint(theme).unwrap(), "background":theme.backgrounds.first(),
-                    "personal_theme":false, "favorite":index == 2, "recent_rank":([2,1,3][index])
+                    "personal_theme":false, "favorite":index == 2, "recent_rank":([2,1,3][index]),
+                    "accent": (scenario == Reply::LockedAccent || scenario == Reply::LocalAccent && index == 0)
+                        .then_some(json!({"rgb": [255, 140, 66], "locked": scenario == Reply::LockedAccent}))
                 })
             })
             .collect::<Vec<_>>();
@@ -504,6 +508,102 @@ fn centered_gallery_names_both_rows_and_an_outside_click_relinquishes_the_keyboa
     assert!(ui.model.read_with(cx, |m, _| m.active_popover.is_none()));
     ui.assert_disconnected();
     assert_eq!(ui.trials().len(), 1);
+}
+
+#[gpui::test]
+fn theme_cards_show_the_adjusted_lock_and_compare_author_colors_without_a_trial(cx: &mut TestAppContext) {
+    use gpui::{Modifiers, Role, px, size};
+    let mut ui = Switcher::fixture(false, Reply::LockedAccent, cx);
+    ui.window.simulate_resize(size(px(800.), px(640.)));
+    ui.window.run_until_parked();
+    for (title, personal) in [("See theme defaults", true), ("Show my choices", false)] {
+        let report = crowbar_ui::assert_window_tree(&mut ui.window);
+        let card = |id: &str| {
+            &report
+                .controls
+                .iter()
+                .find(|c| c.role == Role::RadioButton && c.name.contains(id))
+                .unwrap()
+                .name
+        };
+        assert_eq!(
+            card("nullkeel-dark").contains("Accent: #ff8c42 · Locked across themes"),
+            personal
+        );
+        assert_eq!(
+            card("· nord ·").contains("Accent: #ff9149 · Adjusted for contrast (keeps #ff8c42 · Locked across themes)"),
+            personal
+        );
+        ui.window.update(|w, _| {
+            let quads = w.painted_quads();
+            let has = |color| {
+                quads
+                    .iter()
+                    .any(|q| q.background.as_solid() == Some(gpui::rgb(color).into()))
+            };
+            assert_eq!(has(0xff9149), personal);
+            assert_eq!(has(nord().colors.accent), !personal);
+        });
+        let scale = ui.window.update(|w, _| w.scale_factor());
+        let at = report.find(Role::Button, title).unwrap().center_logical(scale).unwrap();
+        ui.window.simulate_click(at, Modifiers::none());
+        ui.window.run_until_parked();
+    }
+    let report = crowbar_ui::assert_window_tree(&mut ui.window);
+    assert_eq!(
+        report
+            .controls
+            .iter()
+            .filter(|c| c.role == Role::RadioButton && c.name.contains("Locked across themes"))
+            .count(),
+        3
+    );
+    ui.window.update(|_, cx| {
+        ui.model.update(cx, |model, _| {
+            model.preferences.studio = true;
+            model.themes.as_mut().unwrap().active.colors = crowbar_theme::ThemeColors::studio_neutral();
+        });
+        cx.refresh_windows();
+    });
+    ui.window.run_until_parked();
+    let report = crowbar_ui::assert_window_tree(&mut ui.window);
+    assert_eq!(
+        report
+            .controls
+            .iter()
+            .filter(|c| c.role == Role::RadioButton
+                && c.name.contains("Studio Mode (keeps #ff8c42 · Locked across themes)"))
+            .count(),
+        3
+    );
+    ui.window.update(|w, _| {
+        assert!(
+            !w.painted_quads()
+                .iter()
+                .any(|q| q.background.as_solid() == Some(gpui::rgb(0xff9149).into()))
+        );
+    });
+    assert!(ui.trials().is_empty());
+}
+
+#[gpui::test]
+fn a_local_accent_only_changes_its_own_card(cx: &mut TestAppContext) {
+    let mut ui = Switcher::fixture(false, Reply::LocalAccent, cx);
+    let report = crowbar_ui::assert_window_tree(&mut ui.window);
+    assert!(
+        report
+            .find(gpui::Role::Status, "Accent: #ff8c42 · This theme")
+            .is_some()
+    );
+    let cards: Vec<_> = report
+        .controls
+        .iter()
+        .filter(|c| c.role == gpui::Role::RadioButton && c.name.contains("Accent:"))
+        .collect();
+    assert_eq!(cards.len(), 1);
+    assert!(cards[0].name.contains("nullkeel-dark"));
+    assert!(cards[0].name.contains("#ff8c42 · This theme"));
+    assert!(ui.trials().is_empty());
 }
 
 #[gpui::test]

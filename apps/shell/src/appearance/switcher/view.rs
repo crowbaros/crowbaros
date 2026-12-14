@@ -212,8 +212,11 @@ impl ThemeSwitcher {
                 .and_then(|key| self.pictures.get(&key))
                 .map(|tile| tile.image.clone())
         };
+        let accents = self.browser.accents(index);
         let palette = if studio {
             m.palette().ui
+        } else if let Some(accents) = accents {
+            UiPalette::from_colors(&accents.colors(&theme.colors, false), theme.appearance.is_dark())
         } else {
             UiPalette::from_theme(theme)
         };
@@ -245,7 +248,12 @@ impl ThemeSwitcher {
             ""
         };
         let title = format!("{star}{name}");
-        let desc = format!("Theme: {title} · {source} · {id} · {status}");
+        let mut desc = format!("Theme: {title} · {source} · {id} · {status}");
+        if let Some(accents) = accents {
+            let accent = accents.resolve(&theme.colors, studio);
+            desc.push_str(" · Accent: ");
+            desc.push_str(&accent.explanation());
+        }
         let muted = m.palette().muted;
         self.tile(Control::Theme(id), desc, selected, w, cx)
             .child(desktop_scene(image, palette))
@@ -344,6 +352,24 @@ impl ThemeSwitcher {
             themes = themes.child(self.theme_card(index, w, cx));
         }
         content = content.child(themes.child(self.arrow(Control::NextTheme, w, cx)));
+        if let Some(index) = self.browser.index()
+            && let Some(accents) = self.browser.accents(index)
+        {
+            let accent = accents.resolve(
+                &self.browser.themes[index].colors,
+                self.model.read(cx).preferences.studio,
+            );
+            let text = format!("Accent: {}", accent.explanation());
+            content = content.child(
+                div()
+                    .id("accent-hint")
+                    .role(Role::Status)
+                    .aria_label(text.clone())
+                    .text_size(px(12.))
+                    .text_center()
+                    .child(text),
+            );
+        }
         if let Some(info) = &self.browser.pin {
             let source = wallpaper_label(Some(Status {
                 revision: self.browser.revision,

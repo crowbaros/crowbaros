@@ -12,14 +12,17 @@ enum Choice {
 }
 
 impl Choice {
-    fn save(self, paths: &appearance::AppearancePaths, shown: Status) -> Result<SavedAppearance, String> {
-        let expected = appearance::load_wallpaper_for_edit(paths, shown).map_err(|e| e.message)?;
+    fn save(
+        self,
+        paths: &appearance::AppearancePaths,
+        shown: Status,
+    ) -> Result<SavedAppearance, appearance::AppearanceError> {
+        let expected = appearance::load_wallpaper_for_edit(paths, shown)?;
         match self {
             Self::Pin(path) => appearance::pin_wallpaper(paths, &expected, &path),
             Self::Follow => appearance::follow_theme_wallpaper(paths, &expected),
         }
         .map(SavedAppearance::from)
-        .map_err(|e| e.to_string())
     }
 }
 
@@ -107,7 +110,9 @@ pub(super) fn save(paths: appearance::AppearancePaths, shown: Status, follow: bo
             Some(picker) => match picker.await {
                 Ok(Ok(Some(mut files))) if files.len() == 1 => Ok(files.pop().map(Choice::Pin)),
                 Ok(Ok(None)) => Ok(None),
-                _ => Err("Could not choose a picture. Try Files or Viewer.".to_owned()),
+                _ => Err(crowbar_actions::ActionError::unavailable(
+                    "Could not choose a picture. Try Files or Viewer.",
+                )),
             },
         };
         let result = match choice {
@@ -117,13 +122,14 @@ pub(super) fn save(paths: appearance::AppearancePaths, shown: Status, follow: bo
                     .await,
             ),
             Ok(None) => None,
-            Err(e) => Some(Err(e)),
+            Err(e) => Some(Err(e.into())),
         };
         let _ = this.update(cx, |this, cx| {
             let page = &mut this.pages.appearance;
             if page.state.finish_picture(result) {
                 page.refresh(cx);
             }
+            page.check_store(cx);
             cx.notify();
         });
     })

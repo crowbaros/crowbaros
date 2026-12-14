@@ -1,0 +1,314 @@
+// SPDX-License-Identifier: MIT
+
+use super::{AppearanceLock, SavedAppearance, invalid};
+use crate::{
+    Theme,
+    personalization::{Accent, Accents},
+    validate_slug,
+};
+use serde::{Deserialize, Serialize};
+use std::{collections::BTreeMap, fmt, io};
+
+const LIMIT: usize = 128;
+
+fn key(id: &str, personal: bool) -> String {
+    let origin = if personal { "personal" } else { "installed" };
+    format!("{origin}:{id}")
+}
+
+fn valid(key: &str) -> bool {
+    matches!(key.split_once(':'), Some(("personal" | "installed", id)) if validate_slug(id).is_ok())
+}
+
+/// The person's choices, independent of the palette and files supplied by the author.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Personalization {
+    pub locked_accent: Option<Accent>,
+    accents: BTreeMap<String, Accent>,
+}
+
+/// A draft follows other writers on untouched fields and keeps the reviewed values of edited fields.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PersonalizationDraft {
+    reviewed: Personalization,
+    retained: AccentChanges,
+    pub values: Personalization,
+}
+
+impl PersonalizationDraft {
+    /// Keep explicit action inputs in the next save even when their values match the reviewed choice.
+    pub fn include_requested_accents(&mut self, theme: Option<&Theme>, lock: bool) {
+        if let Some(theme) = theme {
+            let id = key(&theme.id, !theme.builtin);
+            let value = self.values.accents.get(&id).copied();
+            self.retained.themes.insert(id, value);
+        }
+        if lock {
+            self.retained.lock = Some(Lock {
+                accent: self.values.locked_accent,
+            });
+        }
+    }
+
+    pub fn changed(&self) -> bool {
+        self.reviewed != self.values || !self.retained.is_empty()
+    }
+
+    fn edits(&self) -> AccentChanges {
+        let mut edits = self.retained.clone();
+        let choices = AccentChanges::between(&self.reviewed, &self.values);
+        edits.lock = choices.lock.or(edits.lock);
+        edits.themes.extend(choices.themes);
+        edits
+    }
+
+    /// Describe a competing lock and the inspected design's conflict, or the first other affected design.
+    pub fn conflicts(&self, latest: &SavedAppearance, inspected: Option<&Theme>) -> Vec<String> {
+        let edits = self.edits();
+        let updates = AccentChanges::between(&self.reviewed, latest.personalization());
+        let selected = inspected.map_or_else(
+            || key(latest.theme_id(), latest.personal_theme()),
+            |theme| key(&theme.id, !theme.builtin),
+        );
+        let describe = |name: &str, saved: Option<Accent>, draft: Option<Accent>, empty: &str| {
+            let color = |value: Option<Accent>| value.map_or_else(|| empty.to_owned(), |v| v.to_string());
+            format!("{name} · Saved {} · Draft {}", color(saved), color(draft))
+        };
+        let mut labels = Vec::new();
+        if let Some((edited, saved)) = edits.lock.zip(updates.lock) {
+            labels.push(describe("Accent lock", saved.accent, edited.accent, "unlocked"));
+        }
+        let mut label = None;
+        let mut count = 0;
+        for (design, edited) in &edits.themes {
+            let Some(saved) = updates.themes.get(design) else {
+                continue;
+            };
+            count += 1;
+            if label.is_some() && design != &selected {
+                continue;
+            }
+            let Some((origin, id)) = design.split_once(':') else {
+                continue;
+            };
+            let scope = if origin == "personal" {
+                "Personal accent"
+            } else {
+                "Accent"
+            };
+            label = Some(describe(&format!("{scope} for {id}"), *saved, *edited, "inherited"));
+        }
+        if let Some(label) = label {
+            labels.push(if count > 1 {
+                format!("{label} · {} more", count - 1)
+            } else {
+                label
+            });
+        }
+        labels
+    }
+
+    pub fn follow(&mut self, latest: &Personalization) {
+        let mut updates = AccentChanges::between(&self.reviewed, latest);
+        updates.exclude_overlaps(&self.edits());
+        updates.apply(&mut self.reviewed);
+        updates.apply(&mut self.values);
+        self.retained = AccentChanges::between(latest, &self.reviewed);
+    }
+}
+
+impl Personalization {
+    pub fn draft(&self) -> PersonalizationDraft {
+        PersonalizationDraft {
+            reviewed: self.clone(),
+            retained: AccentChanges::default(),
+            values: self.clone(),
+        }
+    }
+
+    pub(super) fn is_empty(&self) -> bool {
+        self.locked_accent.is_none() && self.accents.is_empty()
+    }
+
+    pub(super) fn check_capacity(&self) -> io::Result<()> {
+        if self.accents.len() > LIMIT {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "Clear an adjustment before customizing another theme.",
+            ));
+        }
+        Ok(())
+    }
+
+    pub(super) fn validate(&self) -> io::Result<()> {
+        if self.accents.len() > LIMIT || !self.accents.keys().all(|name| valid(name)) {
+            return Err(invalid("Invalid saved theme adjustments."));
+        }
+        Ok(())
+    }
+
+    fn for_id(&self, id: &str, personal: bool) -> Accents {
+        Accents {
+            locked: self.locked_accent,
+            adjustment: self.accents.get(&key(id, personal)).copied(),
+        }
+    }
+
+    pub fn accents(&self, theme: &Theme) -> Accents {
+        self.for_id(&theme.id, !theme.builtin)
+    }
+
+    pub fn saved_accents(&self, saved: &SavedAppearance) -> Accents {
+        self.for_id(saved.theme_id(), saved.personal_theme())
+    }
+
+    pub fn set_accent(&mut self, theme: &Theme, accent: Option<Accent>) {
+        self.adjust(key(&theme.id, !theme.builtin), accent);
+    }
+
+    pub fn set_saved_accent(&mut self, saved: &SavedAppearance, accent: Option<Accent>) {
+        self.adjust(key(saved.theme_id(), saved.personal_theme()), accent);
+    }
+
+    fn adjust(&mut self, key: String, value: Option<Accent>) {
+        if let Some(value) = value {
+            self.accents.insert(key, value);
+        } else {
+            self.accents.remove(&key);
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Lock {
+    accent: Option<Accent>,
+}
+
+/// The local adjustment or cross-theme lock affected by a history operation.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "scope", rename_all = "lowercase")]
+pub enum AccentChange {
+    Lock {
+        before: Option<Accent>,
+        after: Option<Accent>,
+    },
+    Theme {
+        theme_id: String,
+        personal_theme: bool,
+        before: Option<Accent>,
+        after: Option<Accent>,
+    },
+}
+
+impl fmt::Display for AccentChange {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let (from, to, absent) = match self {
+            Self::Lock { before, after } => {
+                f.write_str("Accent lock")?;
+                (before, after, "unlocked")
+            }
+            Self::Theme {
+                theme_id,
+                personal_theme,
+                before,
+                after,
+            } => {
+                let origin = if *personal_theme { "personal" } else { "installed" };
+                write!(f, "Accent for {origin} {theme_id}")?;
+                (before, after, "inherited")
+            }
+        };
+        let color = |value: &Option<Accent>| value.map_or_else(|| absent.to_owned(), |c| c.to_string());
+        write!(f, " · {} → {}", color(from), color(to))
+    }
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct AccentChanges {
+    lock: Option<Lock>,
+    themes: BTreeMap<String, Option<Accent>>,
+}
+
+impl AccentChanges {
+    pub(super) fn describe(&self, from: &Personalization) -> Vec<AccentChange> {
+        let lock = self.lock.iter().map(|change| AccentChange::Lock {
+            before: from.locked_accent,
+            after: change.accent,
+        });
+        let themes = self.themes.iter().filter_map(|(key, after)| {
+            let (origin, id) = key.split_once(':')?;
+            Some(AccentChange::Theme {
+                theme_id: id.to_owned(),
+                personal_theme: origin == "personal",
+                before: from.accents.get(key).copied(),
+                after: *after,
+            })
+        });
+        lock.chain(themes).collect()
+    }
+
+    pub(super) fn is_empty(&self) -> bool {
+        self.lock.is_none() && self.themes.is_empty()
+    }
+
+    pub(super) fn validate(&self) -> io::Result<()> {
+        if self.themes.len() > LIMIT * 2 || !self.themes.keys().all(|name| valid(name)) {
+            return Err(invalid("Invalid previous theme adjustments."));
+        }
+        Ok(())
+    }
+
+    pub(super) fn between(from: &Personalization, to: &Personalization) -> Self {
+        let lock = (from.locked_accent != to.locked_accent).then_some(Lock {
+            accent: to.locked_accent,
+        });
+        let themes = from
+            .accents
+            .keys()
+            .chain(to.accents.keys())
+            .filter(|id| from.accents.get(*id) != to.accents.get(*id))
+            .map(|id| (id.clone(), to.accents.get(id).copied()))
+            .collect();
+        Self { lock, themes }
+    }
+
+    pub(super) fn apply(&self, target: &mut Personalization) {
+        if let Some(lock) = &self.lock {
+            target.locked_accent = lock.accent;
+        }
+        for (id, value) in &self.themes {
+            target.adjust(id.clone(), *value);
+        }
+    }
+
+    pub(super) fn exclude_overlaps(&mut self, other: &Self) -> bool {
+        let shared_lock = other.lock.is_some() && self.lock.take().is_some();
+        let original = self.themes.len();
+        self.themes.retain(|id, _| !other.themes.contains_key(id));
+        shared_lock || self.themes.len() != original
+    }
+}
+
+impl AppearanceLock {
+    /// Merge the reviewed adjustments into the next commit attempt under the writer lock.
+    pub fn stage_personalization(&mut self, base: &SavedAppearance, draft: &PersonalizationDraft) -> io::Result<()> {
+        self.staged = None;
+        let mut edits = draft.edits();
+        let concurrent = AccentChanges::between(&draft.reviewed, self.current.personalization());
+        if base.last_reset() != self.current.last_reset() || edits.exclude_overlaps(&concurrent) {
+            return Err(io::Error::new(
+                io::ErrorKind::WouldBlock,
+                "The accent changed. Review it before saving.",
+            ));
+        }
+        let mut next = self.current.personalization.clone();
+        edits.apply(&mut next);
+        next.check_capacity()?;
+        next.validate()?;
+        self.staged = Some(next);
+        Ok(())
+    }
+}

@@ -330,6 +330,8 @@ fn corrupt_or_future_revisions_are_preserved_and_display_defaults() {
     for fault in [
         "missing head",
         "bad head",
+        "hard-linked head",
+        "symlinked head",
         "mismatched number",
         "missing record",
         "damaged record",
@@ -348,6 +350,12 @@ fn corrupt_or_future_revisions_are_preserved_and_display_defaults() {
         match fault {
             "missing head" => fs::remove_file(&head).unwrap(),
             "bad head" => fs::write(&head, b"{").unwrap(),
+            "hard-linked head" => fs::hard_link(&head, root.path().join("alias")).unwrap(),
+            "symlinked head" => {
+                let target = root.path().join("target");
+                fs::rename(&head, &target).unwrap();
+                std::os::unix::fs::symlink(target, &head).unwrap();
+            }
             "mismatched number" => {
                 reference["revision"] = 99.into();
                 fs::write(&head, serde_json::to_vec(&reference).unwrap()).unwrap();

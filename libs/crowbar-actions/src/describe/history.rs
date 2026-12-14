@@ -11,7 +11,28 @@ fn revision() -> Value {
 fn fields() -> Value {
     json!({
         "type": "array",
-        "items": { "type": "string", "enum": ["theme", "wallpaper", "studio", "reduced-motion"] }
+        "items": { "type": "string", "enum": ["theme", "accent", "wallpaper", "studio", "reduced-motion"] }
+    })
+}
+
+fn accent_changes() -> Value {
+    let value = json!({"type":["string","null"],"pattern":"^#[0-9a-f]{6}$"});
+    json!({
+        "type":"array",
+        "description":"Each changed lock or theme adjustment, from its prior value to its target. Null means unlocked or inherited.",
+        "items":{"oneOf":[
+            {
+                "type":"object", "additionalProperties":false, "required":["scope","before","after"],
+                "properties":{"scope":{"const":"lock"},"before":value,"after":value}
+            },
+            {
+                "type":"object", "additionalProperties":false, "required":["scope","theme_id","personal_theme","before","after"],
+                "properties":{
+                    "scope":{"const":"theme"},"theme_id":settings::theme_id_schema(),
+                    "personal_theme":{"type":"boolean"},"before":value,"after":value
+                }
+            }
+        ]}
     })
 }
 
@@ -20,12 +41,14 @@ fn choices() -> Value {
         "type": "object",
         "additionalProperties": false,
         "required": [
-            "theme_id", "personal_theme", "background", "background_revision",
+            "theme_id", "personal_theme", "accent", "theme_accent", "background", "background_revision",
             "wallpaper", "picture", "studio", "reduced_motion"
         ],
         "properties": {
             "theme_id": { "type": "string" },
             "personal_theme": { "type": "boolean" },
+            "accent": settings::accent_schema(),
+            "theme_accent": settings::theme_accent_schema(),
             "background": { "type": ["string", "null"] },
             "background_revision": { "type": ["string", "null"] },
             "wallpaper": { "type": "string", "enum": settings::wallpaper_slugs() },
@@ -58,6 +81,7 @@ fn entry() -> Value {
             "source": { "type": "string", "enum": ["appearance", "theme", "wallpaper", "restore", "undo", "reset"] },
             "from_agent": { "type": "boolean", "description": "Whether the change was marked as coming from an Agent thread." },
             "fields": fields(),
+            "accent_changes": accent_changes(),
             "before": choices(),
             "after": choices()
         }
@@ -124,6 +148,11 @@ fn outcome(statuses: &[&str]) -> Value {
     props["revision"] = revision();
     props["fields"] = fields();
     props["conflicts"] = fields();
+    props["accent_changes"] = accent_changes();
+    props["accent_conflicts"] = accent_changes();
+    props["accent_conflicts"]["description"] = json!(
+        "Later edits kept by default. Each before is the current value, each after the value that replacement would restore."
+    );
     props["warnings"]["description"] =
         json!("Application settings that need attention or a restart after the change was saved.");
     if let Some(required) = schema["required"].as_array_mut() {
@@ -170,7 +199,7 @@ pub(super) fn restore(id: ActionId) -> ActionDescriptor {
         thing: id.thing().into(),
         act: id.act().into(),
         summary: "Restore a saved appearance as a new revision.".into(),
-        description: "Restore the complete saved theme, wallpaper, Studio Mode and reduced motion choices. If they already match, nothing changes. Supply the current revision you reviewed as expected_revision to reject a stale restore.".into(),
+        description: "Restore the saved theme, its accent adjustment, the accent lock, wallpaper, Studio Mode and reduced motion. Keep other themes' adjustments. If they already match, nothing changes. Supply the current revision you reviewed as expected_revision to reject a stale restore.".into(),
         mutates: true,
         needs_root: false,
         input_schema: target(),

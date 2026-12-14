@@ -85,7 +85,8 @@ impl SnapshotWatcher for AppearanceWatcher {
 
     fn capture_if_changed(&mut self) -> Option<Self::Snapshot> {
         let next = AppearanceSnapshot::capture(&self.paths);
-        if let Ok(current) = &next.revision
+        if !self.include_catalog
+            && let Ok(current) = &next.revision
             && !self.watcher.observe(current.choice())
         {
             return None;
@@ -124,6 +125,7 @@ impl AppearanceWatcher {
     }
 
     /// Also deliver a snapshot after catalog changes, including edits to inactive themes.
+    /// A replacement store can restart revision numbers. Verify changes against the store before updating a draft.
     pub fn spawn_with_catalog<F>(paths: AppearancePaths, on_change: F) -> Result<AppearanceWatchHandle, ActionError>
     where
         F: FnMut(AppearanceSnapshot) -> bool + Send + 'static,

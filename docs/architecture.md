@@ -418,6 +418,13 @@ and retains control of trusted surfaces. Lever discovers the actions in
 the ordinary catalog. [A fresh account](appearance/architecture.md#storage-and-first-save)
 uses the embedded defaults until the first save.
 
+The [field resolver](appearance/architecture.md#which-value-wins) keeps
+the chosen and displayed values with their sources. Studio Settings and
+the action query use the same explanation. Each theme can have a personal
+accent. A cross-theme lock takes priority. Studio Mode and contrast
+requirements preserve the underlying choices. The catalog fingerprint
+continues to describe the author's design.
+
 The [appearance actions](../libs/crowbar-actions/README.md#concurrent-edits)
 serialize catalog, Settings and Viewer writes with one per-person lock.
 An editor keeps a revision with its draft. At commit the action rechecks
@@ -449,7 +456,8 @@ also watches the catalog. Its [local preview](appearance/architecture.md#apply-p
 keeps the saved design distinct from the draft even when both use the
 same name. Filtering and opening Theme Studio leave the draft intact.
 Reset theme affects only the draft and keeps global settings. Saving a
-catalog choice, wallpaper and switches together publishes one revision.
+catalog choice, wallpaper, accent edits and switches together publishes
+one revision.
 
 The shell opens one [launcher subscription](../base/launcher/README.md#what-it-serves-the-shell)
 for appearance and catalog changes. It fetches preferences, active colors,
