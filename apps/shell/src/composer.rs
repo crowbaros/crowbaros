@@ -12,8 +12,10 @@
 //! (`list_open`), Up, Down, Tab, and Escape pass through to whoever holds it,
 //! and Left and Right too while the list has a rail (`rail_open`).
 
+use std::cell::RefCell;
 use std::io::Read as _;
 use std::ops::Range;
+use std::rc::Rc;
 
 use crowbar_ui::TextBuffer;
 use gpui::{prelude::*, *};
@@ -699,13 +701,16 @@ impl Composer {
         self.is_selecting = false;
     }
 
-    pub(crate) fn text_height(&self, window: &Window) -> Pixels {
-        let limit = if self.is_thread_input {
+    fn line_limit(&self, window: &Window) -> usize {
+        if self.is_thread_input {
             (f32::from(window.viewport_size().height) / 110.).clamp(2., MAX_LINES as f32) as usize
         } else {
             MAX_LINES
-        };
-        px(self.rows.clamp(1, limit) as f32 * LINE_HEIGHT)
+        }
+    }
+
+    fn text_height(&self, window: &Window) -> Pixels {
+        px(self.rows.clamp(1, self.line_limit(window)) as f32 * LINE_HEIGHT)
     }
 
     fn on_scroll(&mut self, event: &ScrollEvent, window: &mut Window, cx: &mut Context<Self>) {
@@ -821,57 +826,17 @@ struct ComposerElement {
     input: Entity<Composer>,
 }
 
-struct PrepaintState {
+struct ComposerText {
+    text: SharedString,
+    runs: Vec<TextRun>,
+    wrap: Option<Pixels>,
     lines: Vec<WrappedLine>,
-    starts: Vec<usize>,
-    rows: usize,
-    scroll_y: Pixels,
-    cursor: Option<PaintQuad>,
-    selection: Vec<PaintQuad>,
 }
 
-impl Element for ComposerElement {
-    type RequestLayoutState = ();
-    type PrepaintState = PrepaintState;
-
-    fn id(&self) -> Option<ElementId> {
-        None
-    }
-
-    fn source_location(&self) -> Option<&'static core::panic::Location<'static>> {
-        None
-    }
-
-    fn request_layout(
-        &mut self,
-        _id: Option<&GlobalElementId>,
-        _inspector_id: Option<&gpui::InspectorElementId>,
-        window: &mut Window,
-        cx: &mut App,
-    ) -> (LayoutId, Self::RequestLayoutState) {
-        let height = self.input.read(cx).text_height(window);
-        let mut style = Style::default();
-        style.size.width = relative(1.).into();
-        style.size.height = height.into();
-        (window.request_layout(style, [], cx), ())
-    }
-
-    fn prepaint(
-        &mut self,
-        _id: Option<&GlobalElementId>,
-        _inspector_id: Option<&gpui::InspectorElementId>,
-        bounds: Bounds<Pixels>,
-        _request_layout: &mut Self::RequestLayoutState,
-        window: &mut Window,
-        cx: &mut App,
-    ) -> Self::PrepaintState {
-        let input = self.input.read(cx);
+impl ComposerText {
+    fn new(input: &Composer, window: &Window) -> Self {
         let is_empty = input.state.is_empty();
-        let selected_range = input.state.selected_range();
-        let cursor = input.state.cursor_offset();
         let style = window.text_style();
-        let line_height = px(LINE_HEIGHT);
-
         let (display_text, text_color): (SharedString, Hsla) = if is_empty {
             (
                 input.state.placeholder().to_string().into(),
@@ -913,11 +878,93 @@ impl Element for ComposerElement {
             .collect(),
             None => vec![run],
         };
-        let wrap = (bounds.size.width - px(2.)).max(px(20.));
-        let lines: Vec<WrappedLine> = window
-            .text_system()
-            .shape_text(display_text, px(TEXT_SIZE), &runs, Some(wrap), None)
-            .map_or_default(|lines| lines.into_iter().collect());
+        Self {
+            text: display_text,
+            runs,
+            wrap: None,
+            lines: Vec::new(),
+        }
+    }
+
+    fn lines(&mut self, width: Option<Pixels>, window: &Window) -> &mut Vec<WrappedLine> {
+        let wrap = width.map(|width| (width - px(2.)).max(px(20.)));
+        if self.lines.is_empty() || self.wrap != wrap {
+            self.wrap = wrap;
+            self.lines = window
+                .text_system()
+                .shape_text(self.text.clone(), px(TEXT_SIZE), &self.runs, wrap, None)
+                .unwrap_or_default()
+                .into_vec();
+        }
+        &mut self.lines
+    }
+}
+
+struct PrepaintState {
+    lines: Vec<WrappedLine>,
+    starts: Vec<usize>,
+    rows: usize,
+    scroll_y: Pixels,
+    cursor: Option<PaintQuad>,
+    selection: Vec<PaintQuad>,
+}
+
+impl Element for ComposerElement {
+    type RequestLayoutState = Rc<RefCell<ComposerText>>;
+    type PrepaintState = PrepaintState;
+
+    fn id(&self) -> Option<ElementId> {
+        None
+    }
+
+    fn source_location(&self) -> Option<&'static core::panic::Location<'static>> {
+        None
+    }
+
+    fn request_layout(
+        &mut self,
+        _id: Option<&GlobalElementId>,
+        _inspector_id: Option<&gpui::InspectorElementId>,
+        window: &mut Window,
+        cx: &mut App,
+    ) -> (LayoutId, Self::RequestLayoutState) {
+        let input = self.input.read(cx);
+        let limit = input.line_limit(window);
+        let text = Rc::new(RefCell::new(ComposerText::new(input, window)));
+        let measure = text.clone();
+        let mut style = Style::default();
+        style.size.width = relative(1.).into();
+        let layout = window.request_measured_layout(style, move |known, available, window, _| {
+            let width = known.width.or(match available.width {
+                AvailableSpace::Definite(width) => Some(width),
+                _ => None,
+            });
+            let mut text = measure.borrow_mut();
+            let lines = text.lines(width, window);
+            let rows = lines.iter().map(|line| line.wrap_boundaries().len() + 1).sum::<usize>();
+            let width = width
+                .unwrap_or_else(|| lines.iter().map(|line| line.width()).max().unwrap_or_default().ceil() + px(2.));
+            size(width, px(rows.clamp(1, limit) as f32 * LINE_HEIGHT))
+        });
+        (layout, text)
+    }
+
+    fn prepaint(
+        &mut self,
+        _id: Option<&GlobalElementId>,
+        _inspector_id: Option<&gpui::InspectorElementId>,
+        bounds: Bounds<Pixels>,
+        text: &mut Self::RequestLayoutState,
+        window: &mut Window,
+        cx: &mut App,
+    ) -> Self::PrepaintState {
+        let input = self.input.read(cx);
+        let is_empty = input.state.is_empty();
+        let selected_range = input.state.selected_range();
+        let cursor = input.state.cursor_offset();
+        let line_height = px(LINE_HEIGHT);
+
+        let lines = std::mem::take(text.borrow_mut().lines(Some(bounds.size.width), window));
         let mut starts = Vec::with_capacity(lines.len());
         let mut at = 0;
         for line in &lines {
@@ -1036,17 +1083,14 @@ impl Element for ComposerElement {
 
         let rows = prepaint.rows;
         let starts = std::mem::take(&mut prepaint.starts);
-        self.input.update(cx, |input, cx| {
+        self.input.update(cx, |input, _| {
             input.scroll_y = scroll_y;
             input.laid = Laid {
                 lines,
                 starts,
                 bounds: Some(bounds),
             };
-            if input.rows != rows {
-                input.rows = rows;
-                cx.notify();
-            }
+            input.rows = rows;
         });
     }
 }
@@ -1134,6 +1178,69 @@ mod tests {
     };
     use crowbar_ui::TextBuffer;
     use crowbar_ui::text_input::ime;
+
+    #[gpui::test]
+    fn composer_fits_the_current_draft_on_its_first_frame(cx: &mut gpui::TestAppContext) {
+        use gpui::{AppContext, ParentElement, Styled, div, point, px, size};
+
+        let window = cx.add_empty_window();
+        let input = window.new(|cx| super::Composer::new("Write", 4096, cx));
+        for (draft, width, rows) in [
+            ("First line.\nSecond line.\nThird line.", 300., 3),
+            ("Just one line.", 300., 1),
+            ("One\nTwo\nThree\nFour\nFive\nSix\nSeven\nEight\nNine", 300., 9),
+            ("", 300., 1),
+        ] {
+            input.update(window, |input, cx| input.set_text(draft, cx));
+            window.draw(point(px(0.), px(0.)), size(px(width), px(400.)), |_, _| {
+                div().w(px(width)).child(input.clone())
+            });
+            input.read_with(window, |input, _| {
+                let visible = rows.min(super::MAX_LINES);
+                assert_eq!(input.rows, rows);
+                assert_eq!(
+                    input.laid.bounds.unwrap().size.height,
+                    px(visible as f32 * super::LINE_HEIGHT)
+                );
+                assert_eq!(input.scroll_y, px((rows - visible) as f32 * super::LINE_HEIGHT));
+            });
+        }
+    }
+
+    #[gpui::test]
+    fn thread_draft_wraps_and_respects_the_viewport_limit_on_resize(cx: &mut gpui::TestAppContext) {
+        use gpui::{AppContext, ParentElement, Styled, div, point, px, size};
+
+        let window = cx.add_empty_window();
+        window.simulate_resize(size(px(420.), px(480.)));
+        let input = window.new(|cx| {
+            let mut input = super::Composer::new("", 4096, cx);
+            input.is_thread_input = true;
+            input.set_text(
+                "Recheck turn 1 against the current files. What changed and what still holds?",
+                cx,
+            );
+            input
+        });
+        for width in [90., 380., 90.] {
+            window.draw(point(px(0.), px(0.)), size(px(width), px(480.)), |_, _| {
+                div().w(px(width)).child(input.clone())
+            });
+            input.read_with(window, |input, _| {
+                if width < 100. {
+                    assert!(input.rows > 4);
+                } else {
+                    assert!((2..=4).contains(&input.rows));
+                }
+                let visible = input.rows.min(4);
+                assert_eq!(
+                    input.laid.bounds.unwrap().size.height,
+                    px(visible as f32 * super::LINE_HEIGHT)
+                );
+                assert_eq!(input.scroll_y, px((input.rows - visible) as f32 * super::LINE_HEIGHT));
+            });
+        }
+    }
 
     #[test]
     fn context_menu_enables_only_applicable_actions() {

@@ -118,7 +118,8 @@ impl Service {
         let root_effects = self.process_root_asks(log);
         effects.extend(root_effects);
         effects.replies.extend(self.pending_actions.drain_replies());
-        for (peer_id, check, resolved) in self.checked_projects() {
+        for (peer_id, check, result) in self.checked_projects() {
+            let resolved = result.resolved;
             use super::instances::ProjectCheck;
             use super::mcp_tools::{review_reply, stale_review_caller};
             let outcome = match check {
@@ -143,12 +144,16 @@ impl Service {
                     request,
                     folders,
                 } => self.checked_review_steer(client, turn, &request, &folders, resolved.as_deref(), log),
+                ProjectCheck::Evidence { child, task, cwd } => {
+                    self.review_evidence_reply(child, &task, &cwd, result.observation.as_ref())
+                }
                 ProjectCheck::Prompt { child, turn, folders } => {
                     effects.broadcasts.extend(self.checked_review_prompt(
                         &child,
                         turn,
                         &folders,
                         resolved.as_deref(),
+                        result.observation.as_ref(),
                         log,
                     ));
                     continue;

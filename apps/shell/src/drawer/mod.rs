@@ -592,6 +592,10 @@ impl AgentSurface {
         let leaving = match &intent {
             AgentIntent::Action(
                 ThreadAction::Open(_)
+                | ThreadAction::ReviewSource {
+                    target: agent::ReviewTarget::Parent,
+                    ..
+                }
                 | ThreadAction::OpenDraft(_)
                 | ThreadAction::New
                 | ThreadAction::List

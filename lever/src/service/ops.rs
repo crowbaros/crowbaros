@@ -767,6 +767,19 @@ impl Service {
                 Ok(assignment) => assignment,
                 Err(err) => return error_outcome(ErrorCode::StorageError, &err),
             };
+            if let Some(expected) = &request.recheck {
+                if assignment.as_ref().is_none_or(|(parent, task)| {
+                    &task.id != expected || !self.recorded().review_available(parent, thread)
+                }) {
+                    return error_outcome(ErrorCode::Refused, "This assignment is no longer available.");
+                }
+                if self.thread_busy(thread) || self.recorded().holds_work(thread) {
+                    return error_outcome(
+                        ErrorCode::Working,
+                        "Wait for this reviewer to finish, then send the recheck again.",
+                    );
+                }
+            }
             if let Some((parent, task)) = &assignment {
                 if client.caller == SendCaller::Thread {
                     return error_outcome(
@@ -2066,6 +2079,7 @@ impl Service {
         turn: u64,
         folders: &ReviewFolders,
         resolved: Option<&[bool]>,
+        observation: Option<&crate::observation::Observation>,
         log: &mut Log,
     ) -> Vec<Broadcast> {
         let Some(active) = self.turns.working_turn(child).filter(|active| {
@@ -2087,6 +2101,12 @@ impl Service {
             }
         };
         let message = active.message.clone();
+        let Some(source) = observation else {
+            return self.fail_turn(child, turn, "Could not check the review folder.", log);
+        };
+        if let Err(err) = self.record().record_review_source(child, turn, source) {
+            return self.fail_turn(child, turn, &err, log);
+        }
         if let Some(harness) = self.thread_harness_mut(child) {
             harness.send_prompt(
                 child,

@@ -62,7 +62,7 @@ pub(crate) use dock::run_dock;
 #[cfg(test)]
 use dock::{DOCK_SCENES, dock_apps, dock_options, dock_snapshot};
 
-pub(crate) const SCENES: [&str; 62] = [
+pub(crate) const SCENES: [&str; 67] = [
     "thread",
     "thread-more",
     "quotes-one",
@@ -112,6 +112,11 @@ pub(crate) const SCENES: [&str; 62] = [
     "reviews-failed",
     "review-child",
     "review-question",
+    "review-finding",
+    "review-stale",
+    "review-proof",
+    "review-recheck",
+    "review-unknown",
     "subagents",
     "subagents-open",
     "failed",
@@ -547,6 +552,19 @@ mod tests {
                 }
                 "reviews" | "reviews-done" | "reviews-failed" => {
                     assert_eq!(state.turns()[1].tasks.len(), 3, "{name}");
+                }
+                "review-finding" | "review-stale" | "review-proof" | "review-recheck" | "review-unknown" => {
+                    let display = controller.render_snapshot();
+                    assert_eq!(display.review_evidence.as_deref().unwrap().task, "restart");
+                    assert_eq!(
+                        display.review_details,
+                        matches!(name, "review-proof" | "review-recheck")
+                    );
+                    assert_eq!(display.unedited_recheck, name == "review-recheck");
+                    if name == "review-recheck" {
+                        assert_eq!(display.state.thread(), Some("restart"));
+                        assert!(display.draft.contains("A restart resets the retry count."));
+                    }
                 }
                 "review-child" | "review-question" => {
                     assert!(controller.render_snapshot().review_parent.is_some(), "{name}");

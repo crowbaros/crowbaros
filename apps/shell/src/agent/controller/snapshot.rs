@@ -13,6 +13,11 @@ pub(crate) struct AgentRenderSnapshot {
     pub(crate) place: Option<ReadingPlace>,
     pub(crate) parent_place: Option<ReadingPlace>,
     pub(crate) review_parent: Option<std::sync::Arc<AgentState>>,
+    pub(crate) review_evidence: Option<std::sync::Arc<crowbar_protocol::lever::ReviewEvidence>>,
+    pub(crate) review_details: bool,
+    pub(crate) checking_review: bool,
+    pub(crate) recheck: bool,
+    pub(crate) unedited_recheck: bool,
     pub(crate) draft: String,
     pub(crate) staged_quotes: Vec<StagedQuote>,
     /// How many staged quotes the person just removed and can put back.
@@ -79,11 +84,17 @@ impl AgentController {
         let pending_question = self.asks.pending_question_snapshot(&self.state);
         let pending_ask = self.asks.pending_ask_snapshot(&self.state, pending_question.as_ref());
         let review_parent = self.in_hand.review.parent(&self.state);
+        let recheck = self.state.thread().and_then(|id| self.composer.rechecks.get(id));
         AgentRenderSnapshot {
             state: self.state.clone(),
             place: self.in_hand.place(&self.state),
             parent_place: review_parent.as_deref().and_then(|p| self.in_hand.place(p)),
             review_parent,
+            review_evidence: self.in_hand.review.evidence.clone(),
+            review_details: self.in_hand.review.details,
+            recheck: recheck.is_some(),
+            unedited_recheck: recheck.is_some_and(|draft| draft.original == self.composer.current_draft),
+            checking_review: self.in_hand.review.checking,
             draft: self.composer.current_draft.clone(),
             staged_quotes: self.composer.current_quotes(&self.state),
             removed_quotes: self.composer.removed_quotes(&self.state),

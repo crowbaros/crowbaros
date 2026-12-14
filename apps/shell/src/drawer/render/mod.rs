@@ -37,6 +37,7 @@ mod asks;
 mod beside;
 mod chrome;
 mod controls;
+mod evidence;
 mod markdown_view;
 mod picker;
 mod quotes;
@@ -76,6 +77,20 @@ use turn::{
     acts_folded, can_offer_send_again, context_label, offers_send_again, settled_status, turn_context_label,
     turn_contexts, turn_header_context_label, work_shown,
 };
+
+fn top_fade(p: Palette) -> Div {
+    div()
+        .absolute()
+        .top_0()
+        .left_0()
+        .w_full()
+        .h(px(14.))
+        .bg(linear_gradient(
+            180.,
+            linear_color_stop(rgb(p.canvas), 0.46),
+            linear_color_stop(rgba(p.canvas << 8), 1.),
+        ))
+}
 
 impl Render for AgentSurface {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
@@ -179,13 +194,10 @@ impl Render for AgentSurface {
             style::layout_for(viewport_width)
         };
         let column = main_width.min(style::COLUMN_MAX);
-        self.scroll.active.prepare(
-            in_thread.then_some(state),
-            column,
-            controller.place,
-            std::mem::take(&mut self.scroll_to_bottom),
-            window,
-        );
+        let to_bottom = std::mem::take(&mut self.scroll_to_bottom);
+        self.scroll
+            .active
+            .prepare(in_thread.then_some(state), column, controller.place, to_bottom, window);
         if let Some(parent) = parent {
             let follow = self.scroll.beside.near_bottom();
             self.scroll
@@ -203,7 +215,13 @@ impl Render for AgentSurface {
             .mx_auto()
             .px(px(style::GUTTER))
             .pt(px(16.))
-            .pb(px(if inline_question { 14. } else { 24. }))
+            .pb(px(if controller.review_details {
+                12.
+            } else if inline_question {
+                14.
+            } else {
+                24.
+            }))
             .flex()
             .flex_col()
             .gap(px(match view {
@@ -382,6 +400,7 @@ impl Render for AgentSurface {
             };
             let sel_ctx = self.selection_render_ctx(sel_bg, cx);
             let turn_view = TurnView {
+                short: window.viewport_size().height < px(560.),
                 compact: layout == Layout::Single || column < 520.,
                 now,
                 palette: p,
@@ -578,7 +597,7 @@ impl Render for AgentSurface {
             );
         }
 
-        let show_newest = in_thread && !state.turns().is_empty() && !self.near_bottom();
+        let show_newest = in_thread && !to_bottom && !state.turns().is_empty() && !self.near_bottom();
         let error = if showing_project_form {
             None
         } else {
@@ -656,19 +675,7 @@ impl Render for AgentSurface {
                         .size_full(),
                     )
                     .when(self.scroll.active.handle.offset().y < px(-1.), |area| {
-                        area.child(
-                            div()
-                                .absolute()
-                                .top_0()
-                                .left_0()
-                                .w_full()
-                                .h(px(20.))
-                                .bg(linear_gradient(
-                                    180.,
-                                    linear_color_stop(rgb(p.canvas), 0.),
-                                    linear_color_stop(rgba(p.canvas << 8), 1.),
-                                )),
-                        )
+                        area.child(top_fade(p))
                     })
                     .when(show_newest, |area| {
                         area.child(

@@ -1698,6 +1698,57 @@ If the child has no available parent, either thread is archived, or the
 record cannot be read, the reply omits `parent`. A reply for a child the
 person has left must not select a thread or replace the new view.
 
+#### `review-evidence`
+
+On the surface socket, send `{"op":"review-evidence","thread":"t-abcdef012345"}`
+with the child ID. The reply names that thread. Its optional `evidence`
+gives the task ID, outcome and `assigned` turn. When a group returns,
+`return_turn` identifies its own result in the parent, even when the parent
+assigned several groups in a single turn. A later answer in the child
+appears in `latest`. Comparing a review starts no harness and
+sends nothing to a Model. Only the surface socket accepts this request.
+
+Each turn has its number and `answer_bytes`, the length in UTF-8 bytes.
+The optional `source` describes the folder at the prompt check, before
+Lever sent the message. It records the time in Unix seconds, the effective
+access, and the Git revision and number of folder entries when available.
+A turn without that observation has no `source`. The service keeps the
+observation on that turn. A follow-up gets its own. A deleted child takes
+those observations with it. Lever verifies the task and folder again before
+returning a comparison. If the child or parent is archived, being deleted
+or missing, the reply omits `evidence`.
+
+`checked` and the outer `revision` refer to the latest comparison.
+`folder_changed` and `settings_changed` on each source compare its record
+to that check. An absent value means unknown. A difference can make a
+finding stale. Matching metadata cannot establish what the reviewer
+read or whether the conclusion still holds.
+
+- Lever reads the root repository’s Git HEAD, including a loose or packed
+  branch reference. A plain folder, a linked worktree or an unsupported
+  reference can have no revision.
+- Lever compares a digest of names and metadata in a folder the person
+  owns. It skips the home directory itself, the filesystem root and
+  world-writable roots. It skips Git internals, never follows symbolic
+  links and reads no project file contents. A different device, a read
+  failure or a scan past 16,384 entries, 32 levels or 250 milliseconds
+  leaves the comparison unknown. Each prompt to a reviewer waits for
+  the background project check, including the Git reads and the bounded
+  scan. Up to three of the eight project workers can compare reviews for
+  the drawer. If the check cannot run, the reply has no `checked` time.
+- Lever compares file metadata for its own settings separately. Neither
+  the settings values nor file names, command output, answers or images
+  are part of the observation. It grants no new Share. Open the recorded
+  turn to inspect what its harness reported.
+
+#### `recheck`
+
+The surface socket accepts `{"op":"recheck","thread":"t-abcdef012345","task":"task-id","text":"Does the retry limit survive a restart?"}`.
+Lever verifies the child, task and parent before it accepts the message.
+The request takes text only. If the reviewer is busy, Lever refuses it so
+the person can retry. An accepted recheck starts its own turn with a new
+observation. The assigned answer and the group’s return stay intact.
+
 #### `research`
 
 Ask the Agent to research a question in a separate thread, or use

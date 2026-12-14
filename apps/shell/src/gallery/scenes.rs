@@ -1453,7 +1453,8 @@ pub(super) fn scene(name: &str) -> Scene {
             events: with(trouble_thread()),
             then: vec![action(ThreadAction::Subagent("sub-1".into()))],
         },
-        "reviews" | "reviews-done" | "reviews-failed" | "review-child" | "review-question" => reviews(name),
+        "reviews" | "reviews-done" | "reviews-failed" | "review-child" | "review-question" | "review-finding"
+        | "review-stale" | "review-proof" | "review-recheck" | "review-unknown" => reviews(name),
         "subagents" => Scene {
             events: with(subagents_thread()),
             then: Vec::new(),
@@ -1560,7 +1561,11 @@ fn reviews(name: &str) -> Scene {
     use crowbar_protocol::lever::{TaskChild, TaskKind, TaskParent, TaskState, TaskSummary};
     let cwd = "/home/crowbar/checkouts/tide";
     let title = "Review the retry limit";
-    let done = name == "reviews-done";
+    let evidence = matches!(
+        name,
+        "review-finding" | "review-stale" | "review-proof" | "review-recheck" | "review-unknown"
+    );
+    let done = name == "reviews-done" || evidence;
     let failed = name == "reviews-failed";
     let now = unix_now();
     let mut threads = vec![summary("parent", title, cwd, "done", 75, 0)];
@@ -1637,7 +1642,7 @@ fn reviews(name: &str) -> Scene {
             ended: (!row.working).then_some(now - 80 + secs),
             error: (status == "failed").then(|| "The connection closed before the review finished.".into()),
         });
-        if (name == "review-child" && id == "restart") || (name == "review-question" && id == "tests") {
+        if ((name == "review-child" || evidence) && id == "restart") || (name == "review-question" && id == "tests") {
             let mut work = turn(
                 1,
                 "Check how a restart affects a job with two failed attempts.",
@@ -1663,6 +1668,23 @@ fn reviews(name: &str) -> Scene {
                     &work.answer,
                     vec![act("a3", "read", "tests/test_recovery.py", ActState::Working, None)],
                 ));
+            }
+            if evidence {
+                work = turn(
+                    1,
+                    "Check how a restart affects a job with two failed attempts.",
+                    "**A restart resets the retry count.** The worker saves the next retry time in `next_attempt`, but keeps the count in memory. A job that failed twice can get three more attempts.\n\nSave the count with the job and test a restart after the second failure.",
+                    TurnState::Done,
+                    (80, 26),
+                );
+                work.acts = after(
+                    "",
+                    vec![
+                        act("a1", "read", "worker/retry.py", ActState::Done, None),
+                        act("a2", "read", "worker/store.py", ActState::Done, None),
+                        act("a3", "read", "tests/test_recovery.py", ActState::Done, None),
+                    ],
+                );
             }
             work.mode.clone_from(&row.mode);
             work.context = None;
@@ -1700,6 +1722,21 @@ fn reviews(name: &str) -> Scene {
     );
     intro.context = None;
     ask.context = None;
+    if evidence {
+        ask.acts = after(
+            "",
+            vec![
+                act("edit-1", "edit", "worker/retry.py", ActState::Done, None),
+                act(
+                    "test-1",
+                    "command",
+                    "pytest tests/test_recovery.py",
+                    ActState::Done,
+                    Some("3 passed"),
+                ),
+            ],
+        );
+    }
     let mut parent = resumed("parent", title, cwd, vec![intro, ask]);
     if done {
         let mut result = turn(
@@ -1734,6 +1771,47 @@ fn reviews(name: &str) -> Scene {
         offer(),
         efforts(),
     ]);
+    if evidence {
+        use crowbar_protocol::lever::{ReviewEvidence, ReviewSource, ReviewTurn};
+        let revision = (name != "review-unknown").then(|| "aed1c7d06b0bf184d3b283e0547c4f906fe7a552".to_string());
+        let report = AgentEvent::ReviewEvidence {
+            thread: "restart".into(),
+            evidence: Some(Box::new(ReviewEvidence {
+                task: "restart".into(),
+                return_turn: Some(3),
+                outcome: TaskState::Done,
+                checked: Some(now),
+                revision: revision.clone(),
+                assigned: ReviewTurn {
+                    turn: 1,
+                    answer_bytes: 260,
+                    source: Some(ReviewSource {
+                        access: "read-only+never".into(),
+                        observed: now - 80,
+                        revision,
+                        entries: Some(126),
+                        folder_changed: Some(!matches!(name, "review-finding" | "review-unknown")),
+                        settings_changed: Some(false),
+                    }),
+                },
+                latest: None,
+            })),
+        };
+        events.push(report.clone());
+        let mut then = vec![Then::Event(Box::new(report.clone()))];
+        if matches!(name, "review-proof" | "review-recheck") {
+            then.push(Then::Intent(AgentIntent::Action(ThreadAction::ReviewDetails(
+                "restart".into(),
+            ))));
+            then.push(Then::Event(Box::new(report)));
+        }
+        if name == "review-recheck" {
+            then.push(Then::Intent(AgentIntent::Action(ThreadAction::DraftRecheck(
+                "restart".into(),
+            ))));
+        }
+        return Scene { events, then };
+    }
     Scene {
         events,
         then: if name == "review-question" {

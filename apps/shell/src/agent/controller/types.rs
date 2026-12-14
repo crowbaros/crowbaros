@@ -138,6 +138,13 @@ pub(crate) struct ShareGrant {
     pub(crate) token: Option<String>,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum ReviewTarget {
+    Answer,
+    Assignment,
+    Parent,
+}
+
 /// Actions triggered by the person from the Agent drawer's controls and shortcuts.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) enum ThreadAction {
@@ -188,6 +195,19 @@ pub(crate) enum ThreadAction {
     /// Fold or show again the list of a turn's subagents.
     Subagents(u64),
     EarlierTurns,
+    ReviewDetails(String),
+    CheckReview(String),
+    CopyRevision(String),
+    DraftRecheck(String),
+    ClearRecheck(String),
+    ReviewSource {
+        child: String,
+        target: ReviewTarget,
+    },
+    ReadAnswer {
+        thread: String,
+        turn: u64,
+    },
     ReviewGroup {
         group: String,
         open: bool,

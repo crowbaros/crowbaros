@@ -118,6 +118,7 @@ fn an_answered_request_is_told_in_its_acts_row_and_a_waiting_one_is_not() {
         from_harness: false,
         from_wait: false,
         from_task: false,
+        cut_answer: None,
         steered: Vec::new(),
         queued: Vec::new(),
     };
@@ -227,6 +228,7 @@ fn a_failed_newest_turn_offers_to_send_its_message_again() {
         from_harness: false,
         from_wait: false,
         from_task: false,
+        cut_answer: None,
         steered: Vec::new(),
         queued: Vec::new(),
     };
@@ -584,6 +586,7 @@ fn turn_contexts_include_steer_deltas_in_delivery_order() {
         from_harness: false,
         from_wait: false,
         from_task: false,
+        cut_answer: None,
         steered: vec![crate::agent::types::Steer {
             text: "look at ws 2".into(),
             at: 4,
@@ -837,6 +840,7 @@ fn visual_share_popover_prefers_requested_then_active_window_and_maps_scroll_ind
         from_harness: false,
         from_wait: false,
         from_task: false,
+        cut_answer: None,
         steered: Vec::new(),
         queued: Vec::new(),
     });
@@ -2425,6 +2429,10 @@ fn review_group_pages_keep_an_older_childs_follow_up_question_reachable(cx: &mut
 }
 
 fn open_review(cx: &mut gpui::TestAppContext) -> gpui::Entity<crate::model::Model> {
+    review_with_answer(cx, "Checked the tests.")
+}
+
+fn review_with_answer(cx: &mut gpui::TestAppContext, answer: &str) -> gpui::Entity<crate::model::Model> {
     use crate::agent::{AgentIntent, ThreadAction, wire::parse_agent_event};
     use serde_json::json;
     let model = review_drawer(cx);
@@ -2435,7 +2443,7 @@ fn open_review(cx: &mut gpui::TestAppContext) -> gpui::Entity<crate::model::Mode
         ctrl.handle_event(parse_agent_event(&json!({
             "reply":"resumed","thread":"child","title":"Check the tests",
             "parent":{"thread":"parent","turn":1,"group":"check","task":"test"},
-            "turns":[{"turn":1,"message":"Review brief","state":"done","answer":"Checked the tests."}]
+            "turns":[{"turn":1,"message":"Review brief","state":"done","answer":answer}]
         })).unwrap());
         ctrl.handle_event(parse_agent_event(&json!({
             "reply":"review-parent","thread":"child","parent":{"thread":"parent","title":"Review the work",
@@ -2494,6 +2502,9 @@ fn review_navigation_keeps_the_child_while_the_drawer_gains_room_for_the_parent_
         });
         assert_eq!(count, usize::from(beside));
         if beside {
+            let hide = control(win, "review-hide").unwrap();
+            let pop = control(win, "pop-out").unwrap();
+            assert!(hide.right() + px(12.) < pop.left() && hide.top() > pop.top());
             let sibling = control(win, "task:other").unwrap();
             let reply = control(win, "review-back").unwrap();
             assert!(reply.top() > sibling.bottom());
@@ -3252,5 +3263,240 @@ fn a_narrow_thread_list_prioritizes_a_disconnect_over_a_waiting_count(cx: &mut g
         };
         assert_eq!(badge("1 waiting"), !offline);
         assert_eq!(badge("Offline"), offline);
+    }
+}
+
+#[gpui::test]
+fn review_evidence_keeps_the_actions_in_reach_and_the_recheck_in_the_composer(cx: &mut gpui::TestAppContext) {
+    use crate::agent::{AgentIntent, wire::parse_agent_event};
+    use gpui::{Focusable, px, size};
+    use serde_json::json;
+    let answer = "**The retry count resets.** Reproduce it by restarting the worker after the second failure. Save the count with each job.";
+    let model = review_with_answer(cx, answer);
+    let surface_model = model.clone();
+    let report = |settings: bool| {
+        parse_agent_event(&json!({
+            "reply":"review-evidence","thread":"child",
+            "evidence":{"task":"test","outcome":"done","assigned":{"turn":1,"answer_bytes":answer.len(),
+                "source":{"observed":127,"access":"read-only+never","revision":"ab".repeat(20),"entries":10,
+                "folder_changed":!settings,"settings_changed":settings}},"checked":140,"revision":"ab".repeat(20)}
+        }))
+        .unwrap()
+    };
+    model.update(cx, |m, _| {
+        m.agent.handle_intent(AgentIntent::DraftChanged(String::new()));
+        m.agent.handle_event(report(false));
+    });
+    let (view, win) =
+        cx.add_window_view(|_, cx| super::AgentSurface::new(surface_model, "Virtual-1".into(), 0., 1280., true, cx));
+    let control = |win: &mut gpui::VisualTestContext, id: &str| {
+        view.read_with(win, |view, _| {
+            view.frame
+                .borrow()
+                .controls
+                .iter()
+                .find(|(name, _, _)| name == id)
+                .map(|(_, bounds, _)| *bounds)
+        })
+    };
+    win.simulate_resize(size(px(420.), px(480.)));
+    win.run_until_parked();
+    let tree = win.activate_a11y().unwrap();
+    assert!(tree.nodes.iter().any(|(_, n)| {
+        n.label()
+            .is_some_and(|s| s.contains("Files changed") && s.contains("stale"))
+    }));
+    assert!(control(win, "review-origin").is_none());
+    let show = control(win, "review-evidence").unwrap();
+    win.simulate_click(show.center(), Default::default());
+    win.run_until_parked();
+    assert!(model.read_with(win, |m, _| m.agent.render_snapshot().checking_review));
+    model.update(win, |m, _| {
+        m.agent.handle_event(report(true));
+    });
+    win.update(|w, _| w.refresh());
+    win.run_until_parked();
+    let tree = win.activate_a11y().unwrap();
+    assert!(
+        tree.nodes
+            .iter()
+            .any(|(_, n)| n.label().is_some_and(|s| s.contains("settings changed")))
+    );
+    for id in [
+        "copy-revision",
+        "review-assigned",
+        "review-origin",
+        "check-review",
+        "review-evidence",
+        "draft-recheck",
+    ] {
+        let rect = control(win, id).unwrap_or_else(|| panic!("{id}"));
+        assert!(
+            rect.left() >= px(0.) && rect.right() <= px(420.) && rect.top() >= px(72.) && rect.bottom() <= px(390.),
+            "{id}: {rect:?}"
+        );
+    }
+    let full = control(win, "review-answer").unwrap();
+    view.read_with(win, |v, _| {
+        let area = v.frame.borrow().thread_area.unwrap();
+        assert!(full.center().y >= area.top() + px(20.), "{full:?} in {area:?}");
+    });
+    win.simulate_click(full.center(), Default::default());
+    win.run_until_parked();
+    assert!(control(win, "review-answer").is_none());
+    model.read_with(win, |m, _| {
+        let snapshot = m.agent.render_snapshot();
+        assert!(!snapshot.review_details);
+        assert_eq!(snapshot.state.turns()[0].answer, answer);
+        assert_eq!(snapshot.place.unwrap().turn, 1);
+    });
+    let show = control(win, "review-evidence").unwrap();
+    win.simulate_click(show.center(), Default::default());
+    win.run_until_parked();
+    model.update(win, |m, _| {
+        m.agent.handle_event(report(true));
+    });
+    win.update(|w, _| w.refresh());
+    win.run_until_parked();
+    let draft = control(win, "draft-recheck").unwrap();
+    win.simulate_click(draft.center(), Default::default());
+    win.run_until_parked();
+    win.update(|w, cx| assert!(view.read(cx).input.focus_handle(cx).is_focused(w)));
+    model.read_with(win, |m, _| {
+        assert!(m.agent.current_draft().contains("turn 1"));
+        assert!(m.agent.render_snapshot().review_details);
+        assert_eq!(m.agent.state().turns().len(), 1);
+        assert_eq!(m.agent.draft_for("parent"), Some("Note in the parent"));
+    });
+    let tree = win.activate_a11y().unwrap();
+    assert!(
+        tree.nodes
+            .iter()
+            .any(|(_, n)| n.label().is_some_and(|s| s.contains("can’t be recalled")))
+    );
+    assert!(control(win, "draft-recheck").is_none());
+    view.read_with(win, |v, _| {
+        assert!(
+            crate::drawer::controls_on_display(&v.frame.borrow(), 0.)
+                .iter()
+                .any(|c| c.id == "clear-recheck")
+        );
+    });
+    let parent = control(win, "review-origin").unwrap();
+    view.read_with(win, |v, _| {
+        let frame = v.frame.borrow();
+        let area = frame.thread_area.unwrap();
+        assert!(
+            parent.top() >= area.top()
+                && parent.bottom() <= area.bottom()
+                && !frame
+                    .controls
+                    .iter()
+                    .any(|(id, rect, _)| id == "newest" && rect.contains(&parent.center())),
+            "{parent:?} inside {area:?}"
+        );
+    });
+    win.simulate_click(parent.center(), Default::default());
+    win.run_until_parked();
+    model.read_with(win, |m, _| {
+        assert_eq!(m.agent.state().thread(), Some("parent"));
+        assert_eq!(m.agent.current_draft(), "Note in the parent");
+        assert!(m.agent.draft_for("child").unwrap().contains("turn 1"));
+        assert_eq!(m.agent.render_snapshot().place.unwrap().turn, 1);
+    });
+}
+
+#[gpui::test]
+fn the_review_footer_has_no_newest_overlay_on_the_frame_that_returns_to_the_end(cx: &mut gpui::TestAppContext) {
+    use gpui::{point, px, size};
+    let model = review_with_answer(cx, &"Try a restart after the second failure. ".repeat(180));
+    let (view, win) =
+        cx.add_window_view(|_, cx| super::AgentSurface::new(model, "Virtual-1".into(), 0., 1280., true, cx));
+    win.simulate_resize(size(px(420.), px(480.)));
+    win.run_until_parked();
+    win.update(|w, cx| {
+        let v = view.read(cx);
+        assert!(v.scroll.active.handle.max_offset().y > px(500.));
+        v.scroll.active.handle.set_offset(point(px(0.), px(-420.)));
+        w.refresh();
+    });
+    win.run_until_parked();
+    let newest = |win: &mut gpui::VisualTestContext| {
+        view.read_with(win, |v, _| {
+            v.frame.borrow().controls.iter().any(|(id, _, _)| id == "newest")
+        })
+    };
+    assert!(newest(win));
+    win.update(|w, cx| {
+        view.update(cx, |v, _| {
+            v.scroll_to_bottom = true;
+            w.refresh();
+        });
+    });
+    win.run_until_parked();
+    view.read_with(win, |v, _| assert!(v.near_bottom()));
+    assert!(!newest(win));
+}
+
+#[gpui::test]
+fn a_review_brief_keeps_the_send_warning_without_a_saved_observation(cx: &mut gpui::TestAppContext) {
+    use crate::agent::{AgentIntent, ThreadAction};
+    let model = review_with_answer(cx, "Check the limits.");
+    model.update(cx, |m, _| {
+        m.agent.handle_intent(AgentIntent::Action(ThreadAction::Acts(1)));
+    });
+    let (_, win) = cx.add_window_view(|_, cx| super::AgentSurface::new(model, "Virtual-1".into(), 0., 1280., true, cx));
+    win.run_until_parked();
+    let tree = win.activate_a11y().unwrap();
+    assert!(
+        tree.nodes
+            .iter()
+            .any(|(_, n)| n.label() == Some("Messages and files sent to a Model can’t be recalled."))
+    );
+}
+
+#[gpui::test]
+fn the_review_confirmation_and_its_history_explain_what_cannot_be_recalled(cx: &mut gpui::TestAppContext) {
+    use crate::agent::wire::parse_agent_event;
+    use gpui::{px, size};
+    use serde_json::json;
+    let model = review_drawer(cx);
+    let panel = model.clone();
+    let (view, win) =
+        cx.add_window_view(|_, cx| super::AgentSurface::new(panel, "Virtual-1".into(), 0., 1280., true, cx));
+    win.simulate_resize(size(px(420.), px(480.)));
+    for (title, waiting) in ["delegate", "crowbar_delegate", "mcp__crowbar__delegate"]
+        .into_iter()
+        .flat_map(|t| [(t, true), (t, false)])
+    {
+        model.update(win, |m, _| {
+            m.agent.handle_event(
+                parse_agent_event(&json!({
+                    "reply":"resumed","thread":"parent","title":"Review the work","working":waiting,
+                    "turns":[{"turn":1,"state":if waiting {"working"} else {"done"},"message":"Check the limit",
+                    "requests":[{"request":"assign","title":title,"kind":"other","detail":"Review the retry limit",
+                        "state":if waiting {"waiting"} else {"answered"},"answer":if waiting {None} else {Some("once")},
+                        "answers":[{"answer":"once","name":"Allow once"},{"answer":"no","name":"Decline"}]}]}]
+                }))
+                .unwrap(),
+            );
+        });
+        win.update(|w, _| w.refresh());
+        win.run_until_parked();
+        let tree = win.activate_a11y().unwrap();
+        assert!(
+            tree.nodes
+                .iter()
+                .any(|(_, n)| n.label().is_some_and(|s| s.contains("You can’t recall"))),
+            "{waiting}"
+        );
+        view.read_with(win, |view, _| {
+            let frame = view.frame.borrow();
+            let confirm = frame.controls.iter().find(|(name, _, _)| name == "answer:assign:once");
+            assert_eq!(confirm.is_some(), waiting);
+            if let Some((_, rect, _)) = confirm {
+                assert!(rect.bottom() < px(480.), "{rect:?}");
+            }
+        });
     }
 }

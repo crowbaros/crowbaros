@@ -69,7 +69,7 @@ impl AgentSurface {
             .w(column)
             .mx_auto()
             .px(px(style::GUTTER))
-            .pt(px(16.))
+            .pt(px(4.))
             .pb(px(24.))
             .flex()
             .flex_col()
@@ -93,7 +93,17 @@ impl AgentSurface {
                     .when(parent.turns().first().is_some_and(|t| t.turn != turn.turn), |d| {
                         d.mt(px(-10.))
                     })
-                    .child(super::turn::result_heading(&turn.message, p));
+                    .child({
+                        let mut heading = super::turn::result_heading(&turn.message, p);
+                        if let Some(link) = controller.state.visible_parent()
+                            && controller.review_evidence.as_deref().is_some_and(|e| {
+                                e.task == link.task && e.return_turn == Some(turn.turn) && evidence::stale(e)
+                            })
+                        {
+                            heading = heading.flex_wrap().child(evidence::stale_note(p));
+                        }
+                        heading
+                    });
             } else if let Some(origin) = origin {
                 record = record.child(div().text_size(px(style::SMALL)).text_color(rgb(p.muted)).child(origin));
             } else if !turn.message.is_empty() {
@@ -226,12 +236,20 @@ impl AgentSurface {
             .children(self.waiting_reviews(&controller.state, parent.thread(), reading.width().into(), p, cx))
             .child(
                 div()
-                    .id("review-parent")
+                    .relative()
                     .flex_1()
                     .min_h_0()
-                    .overflow_y_scroll()
-                    .track_scroll(&reading.handle)
-                    .child(body),
+                    .child(
+                        div()
+                            .id("review-parent")
+                            .size_full()
+                            .overflow_y_scroll()
+                            .track_scroll(&reading.handle)
+                            .on_scroll(cx.listener(|_, _, _, cx| cx.notify()))
+                            .child(body),
+                    )
+                    .when(reading.handle.offset().y < px(-1.), |area| area.child(top_fade(p)))
+                    .mt(px(12.)),
             )
             .child(
                 div()

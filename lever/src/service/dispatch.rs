@@ -284,6 +284,7 @@ impl Service {
                 documents,
             } => {
                 let request = SendRequest {
+                    recheck: None,
                     thread,
                     text,
                     cwd,
@@ -313,11 +314,31 @@ impl Service {
             ClientRequest::EndWait { wait } => self.handle_end_wait(&wait, log),
             ClientRequest::Unqueue { thread, queued } => self.handle_unqueue(&thread, &queued, log),
             ClientRequest::Resume { thread } => self.handle_resume(peer_id, &thread, log),
-            ClientRequest::ReviewParent { .. } if from_thread => error_outcome(
-                ErrorCode::Unauthorized,
-                "Only the drawer can open a review beside its parent.",
-            ),
+            ClientRequest::ReviewParent { .. }
+            | ClientRequest::ReviewEvidence { .. }
+            | ClientRequest::Recheck { .. }
+                if from_thread =>
+            {
+                error_outcome(
+                    ErrorCode::Unauthorized,
+                    "Only the drawer can open, check or recheck this review.",
+                )
+            }
             ClientRequest::ReviewParent { thread } => self.handle_review_parent(thread, log),
+            ClientRequest::ReviewEvidence { thread } => self.handle_review_evidence(peer_id, thread),
+            ClientRequest::Recheck { thread, task, text } => {
+                let mut request = match SendRequest::to_thread(&thread, &text) {
+                    Ok(request) => request,
+                    Err(outcome) => return outcome,
+                };
+                request.recheck = Some(task);
+                let client = SendClient {
+                    peer_id,
+                    caller: SendCaller::Person,
+                    from_surface: true,
+                };
+                self.send_from_client(client, &request, None, None, log)
+            }
             ClientRequest::Tasks { thread, before } => self.handle_tasks(&thread, before),
             ClientRequest::ReadTurns { thread, before } => self.handle_read_turns(&thread, before),
             ClientRequest::ReadText {
@@ -482,7 +503,7 @@ fn taken_from_a_client(op: &str, is_person: bool) -> bool {
         | "remove-instance-secret"
         | "set-new-thread"
         | "terminal-text" => is_person,
-        "notified" | "review-parent" => !is_person,
+        "notified" | "review-parent" | "review-evidence" | "recheck" => !is_person,
         "mcp-list-tools" | "mcp-call" => false,
         _ => true,
     }

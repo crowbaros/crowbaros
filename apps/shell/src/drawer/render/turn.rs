@@ -346,6 +346,7 @@ fn failure_card_body(content: AnyElement, action: Option<Stateful<Div>>, p: Pale
 
 /// Per-frame rendering parameters passed into [`AgentSurface::turn`].
 pub(super) struct TurnView<'a> {
+    pub(super) short: bool,
     pub(super) compact: bool,
     pub(super) now: i64,
     pub(super) palette: Palette,
@@ -370,13 +371,12 @@ pub(super) fn result_heading(message: &str, p: Palette) -> Div {
                 .child(title.to_owned()),
         )
         .when_some(turn, |row, n| {
-            row.child(div().text_size(px(style::SMALL)).text_color(rgb(p.muted)).child("·"))
-                .child(
-                    div()
-                        .text_size(px(style::SMALL))
-                        .text_color(rgb(p.muted))
-                        .child(format!("From turn {n}")),
-                )
+            row.child(
+                div()
+                    .text_size(px(style::SMALL))
+                    .text_color(rgb(p.muted))
+                    .child(format!("·  From turn {n}")),
+            )
         })
 }
 
@@ -885,6 +885,7 @@ impl AgentSurface {
         cx: &mut Context<Self>,
     ) -> Div {
         let TurnView {
+            short,
             compact,
             now,
             palette: p,
@@ -934,11 +935,31 @@ impl AgentSurface {
                     .gap(px(4.))
                     .child(
                         div()
+                            .w_full()
+                            .flex()
+                            .flex_wrap()
+                            .justify_between()
+                            .gap_x(px(8.))
                             .text_size(px(style::SMALL))
-                            .line_height(px(16.))
+                            .line_height(px(17.))
                             .text_color(rgb(p.muted))
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .child(format!("{} brief", parent.kind.label())),
+                            .child(
+                                div()
+                                    .font_weight(FontWeight::SEMIBOLD)
+                                    .child(format!("{} brief", parent.kind.label())),
+                            )
+                            .when(
+                                controller.opened_turns.contains(&turn.turn) || turn.acts.is_empty(),
+                                |row| {
+                                    row.child(
+                                        div()
+                                            .id("brief-effect")
+                                            .role(Role::Label)
+                                            .aria_label("Messages and files sent to a Model can’t be recalled.")
+                                            .child("Can’t be recalled once sent"),
+                                    )
+                                },
+                            ),
                     )
                     .child(sel.selectable_plain("assignment", turn.message.clone(), "")),
             );
@@ -1039,7 +1060,7 @@ impl AgentSurface {
             let opened = acts_open && !turn.acts.is_empty();
             let mut header = div()
                 .w_full()
-                .when(!opened, |header| {
+                .when(!opened && controller.state.task_parent().is_none(), |header| {
                     header.pb(px(8.)).border_b_1().border_color(rgb(style::hairline(p)))
                 })
                 .flex()
@@ -1216,7 +1237,7 @@ impl AgentSurface {
                 });
             }
             turn_col = turn_col.child(list);
-            if !working {
+            if !working && controller.state.task_parent().is_none() {
                 turn_col = turn_col.child(div().w_full().h(px(1.)).bg(rgb(style::hairline(p))));
             }
         } else {
@@ -1271,6 +1292,27 @@ impl AgentSurface {
         for req in turn.share_requests.iter().filter(|req| !is_active_share(req)) {
             turn_col = turn_col.child(self.share_request_card(controller, &turn.state, req, p));
         }
+        if !working
+            && parts.has_answer_text()
+            && let Some(parent) = controller.state.task_parent()
+        {
+            let heading = if turn.turn != 1 {
+                "Follow-up"
+            } else if parent.kind.is_review() {
+                "Reviewer’s answer"
+            } else {
+                "Research answer"
+            };
+            turn_col = turn_col.child(
+                div()
+                    .w_full()
+                    .mb(px(-6.))
+                    .text_size(px(style::SMALL))
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .text_color(rgb(p.muted))
+                    .child(format!("{heading} · Turn {}", turn.turn)),
+            );
+        }
         for (part_ix, part) in parts.answer.into_iter().enumerate() {
             turn_col = turn_col.child(match part {
                 agent::AnswerPart::Text(text) if part_ix == 0 => {
@@ -1292,6 +1334,34 @@ impl AgentSurface {
                     cx,
                 ),
             });
+        }
+        if turn.next_answer_offset().is_some()
+            && controller.state.task_parent().is_some()
+            && let Some(thread) = controller.state.thread()
+        {
+            turn_col = turn_col.child(
+                div()
+                    .w_full()
+                    .flex()
+                    .items_center()
+                    .gap(px(8.))
+                    .child(
+                        div()
+                            .text_size(px(style::SMALL))
+                            .text_color(rgb(p.muted))
+                            .child("Partial answer"),
+                    )
+                    .child(self.evidence_action(
+                        ThreadAction::ReadAnswer {
+                            thread: thread.into(),
+                            turn: turn.turn,
+                        },
+                        "Read more".into(),
+                        controller.state.connected(),
+                        p,
+                        cx,
+                    )),
+            );
         }
         for group in turn.tasks.chunk_by(|a, b| a.group == b.group) {
             turn_col = turn_col.child(self.review_group(controller, group, p, now, cx));
@@ -1411,6 +1481,16 @@ impl AgentSurface {
                     )
                     .child(note),
             );
+        }
+        if !working
+            && controller
+                .state
+                .turns()
+                .last()
+                .is_some_and(|last| last.turn == turn.turn)
+            && let Some(detail) = self.review_evidence(controller, short, p, cx)
+        {
+            turn_col = turn_col.child(detail);
         }
         turn_col
     }

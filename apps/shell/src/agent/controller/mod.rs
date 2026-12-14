@@ -19,7 +19,7 @@ mod handle;
 mod project;
 mod questions;
 mod reconcile;
-mod review;
+pub(crate) mod review;
 mod send;
 mod shares;
 mod slash_menu;

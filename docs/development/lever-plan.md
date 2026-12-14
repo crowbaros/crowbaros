@@ -57,13 +57,17 @@ can pass one check without passing the other. The person can also
   4,096 bytes of untrusted evidence. Open the assigned turn for more.
   The parent weighs the evidence. A restart holds an unclaimed return
   and never repeats a turn already claimed.
+- **[Trace a finding][L12].** In the child, choose **Show evidence** to
+  compare the saved observation with the folder and Lever settings.
+  Follow the work in either turn. **Draft recheck** lets the person
+  ask about the same finding without replacing the original answer.
 
 ## Where to start
 
 1. [Reuse an idle child][L08], [promote a branch][L09] or
    [move the parent][L10] while the child works.
-2. [Trace a finding][L12] to the assigned turn and what the reviewer
-   could see. Keep the original answer when asking for a fresh check.
+2. [Stop one group][L13] or [resume interrupted work][L14] while
+   keeping the other assignments independent.
 
 ## Eight goals
 
@@ -76,7 +80,7 @@ goal is complete.
 | Goal | Progress | Decisions |
 | --- | --- | --- |
 | [1. Threads working together](lever-issues.md#1-threads-working-together) | A parent can give a fresh child a review or research question and get its answer. Reuse, promotion and moving the parent remain. | Q1–13, Q21–22, Q28 |
-| [2. Seeing the work](lever-issues.md#2-seeing-the-work) | The [desktop walkthrough](lever-drawer-2026-12-14.md) covers following and answering a review beside its parent. Links from findings to evidence remain. | Q4–5, Q18–19, Q38–44 |
+| [2. Seeing the work](lever-issues.md#2-seeing-the-work) | [Follow and answer a review](lever-drawer-2026-12-14.md) beside its parent, [inspect the evidence](../../lever/README.md#review-evidence) and request a fresh check. | Q4–5, Q18–19, Q38–44, Q50–51, Q60 |
 | [3. Coordinating work](lever-issues.md#3-coordinating-work) | Parallel reviews return together. Group controls, deliberate recovery, dependencies, messaging and nesting remain. | Q9, Q13, Q16, Q22–29, Q47–51 |
 | [4. Teams and roles](lever-issues.md#4-teams-and-roles) | The council skill works with explicit choices. Saved roles, teams and project members remain. | Q29–36 |
 | [5. Managing activity](lever-issues.md#5-managing-activity) | The mark and Stop cover the machine. Direct navigation, Activity, budgets and Pause remain. | Q37, Q41, Q45–46, Q52 |
@@ -168,7 +172,7 @@ Keep these numbers stable when updating status.
 | **Q15** | Ask Fulcrum for a live preview only while visible. Visit the workspace, step in or bring a window over. The person’s input takes priority. | **Planned** · First visit an existing workspace. Handle hidden and revoked previews separately. [L29] [L30] |
 | **Q16** | Let collaborators send direct messages across harnesses and share a discussion visible to the parent and the person. | **Planned** · Independent reviews cannot use the Crowbar bridge. Continue to block communication between them when other groups gain it. [L17] |
 | **Q17** | Use declared work and observed file activity to warn about overlapping edits. Explain uncertainty and offer a separate copy. | **Planned** · Keep ordinary filesystem operations available. Never promise isolation in a shared folder. [L31] [L33] |
-| **Q18** | A result links to findings, decisions, files, tests, captures, open questions and recommendations where available. The parent weighs the evidence. | **Partial** · Assigned turns are linked. Richer evidence and revision checks remain. [B3] [C1] [L12] |
+| **Q18** | A result links to findings, decisions, files, tests, captures, open questions and recommendations where available. The parent weighs the evidence. | **In use** · A finding links to the assigned turn and the parent’s work. Inspect recorded edits, test commands and permitted captures alongside the revision when available. [B3] [C1] [L12] |
 | **Q19** | Let the person redirect or stop work at any level, visit it or make an attached branch independent. Keep emergency Stop available. | **Partial** · Child, parent and global Stop work. Group control, promotion, nesting and visits remain. [B5] [C5] [L09] [L13] [L18] [L29] |
 | **Q20** | Keep the record and policy on each thread’s own machine. Hand work across paired machines and let the person answer remote requests. | **Planned** · Start with a single remote task. Prove ownership on reconnect before distributing a group. [L40] [L41] |
 | **Q21** | Rework the parts of Lever that block a safe assignment. Preserve ordinary thread and harness behavior. The drawer, terminal and bridge share Lever operations. | **In use** · Turn preparation, the durable write and launch are separate. The caller’s authority is distinct from the message origin. [A1] [A2] [A4] [C2] |
@@ -203,7 +207,7 @@ Keep these numbers stable when updating status.
 
 | Decision | What the person can expect | Status and evidence |
 | --- | --- | --- |
-| **Q38** | Lead with the purpose and a harness icon. Let a person inspect Model, effort and permissions in the details. | **In use** · Expanding a review group reveals the harness icon, Model, effort and the child’s access label when available. A finding still needs links to its evidence. [C4] [L11] [L12] |
+| **Q38** | Lead with the purpose and a harness icon. Let a person inspect Model, effort and permissions in the details. | **In use** · Expanding a review group reveals the harness icon, Model, effort and the child’s access label when available. Open the evidence for the observed access and outcome. [C4] [L11] [L12] |
 | **Q39** | Show progress as work happens. Fold completed work unless the person expanded it or something still needs attention. | **In use** · Questions, failures and interrupted work stay visible. A stopped group can be folded by hand. [C4] |
 | **Q40** | Use Back when narrow, parent and child side by side when wide, and add the thread list when space permits. Keep focus, drafts and reading position. | **In use** · The shell remembers reading position and composer focus for the last 16 threads. The [desktop walkthrough](lever-drawer-2026-12-14.md) covers navigation, drafts, earlier turns and reconnect. [C5] [L11] |
 | **Q41** | Use the mark to communicate progress without opening the drawer. Offer a brief summary on hover or by keyboard and go straight to the chosen request. | **Partial** · The mark and parent row show activity. Direct navigation from a summary still needs work. [C4] [L23] |
@@ -220,8 +224,8 @@ Keep these numbers stable when updating status.
 | **Q47** | Keep the origin of a relayed request. No other thread can grant it access, answer a protected ask or transfer a share. | **Partial** · Current review children have no Crowbar bridge. Future collaboration must preserve authority on each hop. [B6] [C2] [L17] [L18] [L04] [L05] |
 | **Q48** | Bound retries with backoff for safe transient failures. Respect denial. Report usage limits, seek a decision before replacing a Model, preserve crash progress and hold failed dependents. | **Partial** · Independent tasks can finish after a refusal. Return partial outcomes as they become available outside independent councils. Never guess whether an external effect happened. [C3] [L14] [L15] [L16] |
 | **Q49** | Reject dependency cycles, bound repeated delegation and automatic replies, and show the parent what is stuck. | **Planned** · Exercise a circular wait and a pair of threads that keep waking each other. Stop must break the loop. [L16] [L17] [L18] |
-| **Q50** | Identify the revision or snapshot examined. Flag possibly stale evidence and allow a focused recheck, including observable files or settings outside Git. | **Partial** · The skill asks for revisions. Lever still needs to distinguish observed facts from a reviewer’s claims. [C6] [L12] |
-| **Q51** | Keep a local history of assignments, actual targets, instructions, messages, requests, outcomes and changes. Respect deletion and retention. Exclude credentials and private Model reasoning. | **Partial** · The assigned turn anchors a result. Extend attribution to messages, evidence and edits without rebuilding deleted records. [B3] [C1] [L12] [L17] [L36] |
+| **Q50** | Identify the revision or snapshot examined. Flag possibly stale evidence and allow a focused recheck, including observable files or settings outside Git. | **In use** · Lever labels the reviewer’s answer separately from its own comparison of the revision, folder metadata and Lever settings. A recheck gets its own turn. [C6] [L12] |
+| **Q51** | Keep a local history of assignments, actual targets, instructions, messages, requests, outcomes and changes. Respect deletion and retention. Exclude credentials and private Model reasoning. | **Partial** · The assigned turn keeps its own observation. Deleting a child removes the observation and the link. Attribution of messages and shared edits remains. [B3] [C1] [L12] [L17] [L36] |
 | **Q52** | Pause new starts immediately. Suspend active work at safe points where supported. Distinguish paused work from an operation still finishing. Let the person resume or stop the group. | **Planned** · A paused group must survive restart without granting access or replaying work. [L27] |
 
 ### Q53 to Q61. Copies, integration and undo
@@ -235,7 +239,7 @@ Keep these numbers stable when updating status.
 | **Q57** | Allow automatic integration only within the assignment and permissions, with a recovery point, reversible effects and no unresolved conflicts. | **Planned** · Check the combined result. Escalate conflicts and protected acts. Always wait for the person’s selection when they requested alternatives. [L35] |
 | **Q58** | Reverse only the work attributable to the selection. Preserve intervening edits by the person and other threads. | **Planned** · When contributions cannot be separated, show the conflict before making changes. [L36] |
 | **Q59** | Preview undo for an individual change, turn, task, group or thread. Show what goes, what stays and what cannot be reversed. | **Planned** · Recheck a preview against later edits. Let the person recover the undo itself where practical. [L36] [L37] |
-| **Q60** | Identify known irreversible effects before acting. Wait for the person’s yes where required. Keep those limits visible in history and recovery. | **Planned** · Restoring files cannot retract a message, a submission to a Model or a purchase. [L12] [L35] [L36] [L39] |
+| **Q60** | Identify known irreversible effects before acting. Wait for the person’s yes where required. Keep those limits visible in history and recovery. | **Partial** · Review confirmations, briefs and follow-ups explain that messages sent to a Model cannot be recalled. Other external effects and recovery remain. [L12] [L35] [L36] [L39] |
 | **Q61** | Reclaim disposable copies only after safe integration or explicit discard. Keep unique work. Show storage, retention and cleanup choices in Lever Settings. | **Planned** · Test dirty and unpushed work, ordinary folders and interrupted cleanup. [L38] |
 
 ### Q62 to Q65. How to deliver the work

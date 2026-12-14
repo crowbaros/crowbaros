@@ -678,6 +678,7 @@ fn rapid_send_guard_stopped_interrupted_failed_and_no_thread_recovery() {
         from_harness: false,
         from_wait: false,
         from_task: false,
+        cut_answer: None,
         steered: Vec::new(),
         queued: Vec::new(),
         turn: 1,
@@ -702,6 +703,7 @@ fn rapid_send_guard_stopped_interrupted_failed_and_no_thread_recovery() {
         from_harness: false,
         from_wait: false,
         from_task: false,
+        cut_answer: None,
         steered: Vec::new(),
         queued: Vec::new(),
         turn: 2,
@@ -1742,6 +1744,7 @@ fn turn_finishing_during_disconnect_lights_done_on_reconnect() {
                     from_harness: false,
                     from_wait: false,
                     from_task: false,
+                    cut_answer: None,
                     steered: Vec::new(),
                     queued: Vec::new(),
                     turn: 1,
@@ -1931,6 +1934,7 @@ fn preserved_thread_reconnect_unwedges_working_turn_and_keeps_done_memory() {
                     from_harness: false,
                     from_wait: false,
                     from_task: false,
+                    cut_answer: None,
                     steered: Vec::new(),
                     queued: Vec::new(),
                     turn: 1,
@@ -2467,6 +2471,7 @@ fn a_request_comes_back_with_its_thread_after_a_restart() {
                     from_harness: false,
                     from_wait: false,
                     from_task: false,
+                    cut_answer: None,
                     steered: Vec::new(),
                     queued: Vec::new(),
                     turn: 1,
@@ -3635,6 +3640,7 @@ fn how_long_a_turn_worked_reads_as_seconds_minutes_and_hours() {
         from_harness: false,
         from_wait: false,
         from_task: false,
+        cut_answer: None,
         steered: Vec::new(),
         queued: Vec::new(),
     };
@@ -5438,6 +5444,117 @@ fn ending_a_wait_that_already_ended_disturbs_nothing() {
         "reply": "error", "code": "working", "message": "This thread is already working on a turn."
     }));
     assert!(matches!(other, Some(AgentEvent::Error { .. })));
+}
+
+#[test]
+fn review_evidence_keeps_the_cut_marker_out_of_recorded_offsets() {
+    let text = "Checking café…";
+    for gap in 0..=3 {
+        let at = text.len() + gap;
+        let mut turn = parse_turn(&serde_json::json!({
+            "turn":1,"message":"Check retries","state":"done","answer":text,
+            "acts":[{"act":"read","kind":"read","title":"worker","state":"done","at":at}],
+            "cut":[{"text":"answer","bytes":at + 40}]
+        }))
+        .unwrap();
+        let parts = turn.parts();
+        assert!(parts.answer.is_empty(), "gap {gap}: {:?}", parts.answer);
+        assert_eq!(turn.next_answer_offset(), Some(text.len() as u64));
+        turn.acts.clear();
+        turn.steered.push(Steer {
+            text: "Check the count".into(),
+            at,
+            context: None,
+            shares: Vec::new(),
+            images: Vec::new(),
+            documents: Vec::new(),
+        });
+        assert_eq!(
+            turn.answer_parts(),
+            vec![AnswerPart::Text(&turn.answer), AnswerPart::Steered(&turn.steered[0])],
+            "gap {gap}"
+        );
+    }
+}
+
+#[test]
+fn review_evidence_orders_messages_and_acts_before_and_after_paging() {
+    let progress = "Checking café…";
+    let rest = "1234Found it.";
+    let offset = progress.len();
+    let bytes = offset + rest.len();
+    for (message, action) in [(0, 1), (1, 4), (2, 2), (3, 1), (4, 0)] {
+        let mut turn = parse_turn(&serde_json::json!({
+            "turn":1,"message":"Check retries","state":"done","answer":progress,
+            "steered":[{"text":"Also check the count","at":offset+message}],
+            "acts":[{"act":"read","kind":"read","title":"worker","state":"done","at":offset+action}],
+            "cut":[{"text":"answer","bytes":bytes}]
+        }))
+        .unwrap();
+        for loaded in [false, true] {
+            if loaded {
+                assert!(
+                    turn.append_answer(
+                        serde_json::from_value(serde_json::json!({
+                            "thread":"child","turn":1,"text":"answer","offset":offset,"bytes":bytes,"slice":rest
+                        }))
+                        .unwrap()
+                    )
+                );
+            }
+            let parts = turn.parts();
+            assert_eq!(parts.has_answer_text(), loaded);
+            let events: Vec<_> = parts
+                .work
+                .iter()
+                .copied()
+                .filter(|p| !matches!(p, WorkPart::Said(_)))
+                .collect();
+            let mut expected = Vec::new();
+            if message < action {
+                expected.push(WorkPart::Steered(&turn.steered[0]));
+            }
+            expected.push(WorkPart::Act(&turn.acts[0]));
+            assert_eq!(events, expected, "message {message}, act {action}, loaded {loaded}");
+            assert_eq!(
+                parts.answer.iter().any(|p| matches!(p, AnswerPart::Steered(_))),
+                message >= action
+            );
+            if loaded {
+                assert!(matches!(parts.answer.last(),Some(AnswerPart::Text(t)) if t.ends_with("Found it.")));
+            } else {
+                assert!(parts.answer.iter().all(|part| matches!(part, AnswerPart::Steered(_))));
+            }
+        }
+    }
+}
+
+#[test]
+fn review_evidence_waits_for_the_answer_after_an_act_beyond_the_first_page() {
+    let progress = "I will look for the saved count. ";
+    let rest = "Opening the worker.";
+    let finding = "The count resets after a restart.";
+    let before = progress.len() + rest.len();
+    let bytes = before + finding.len();
+    let mut turn = parse_turn(&serde_json::json!({
+        "turn":1,"message":"Check retries","state":"done","answer":progress,
+        "acts":[{"act":"read","kind":"read","title":"worker","state":"done","at":before}],
+        "cut":[{"text":"answer","bytes":bytes}]
+    }))
+    .unwrap();
+    assert!(turn.parts().answer.is_empty());
+    assert_eq!(turn.finding_excerpt(), None);
+    let append = |offset: usize, slice: &str| {
+        serde_json::from_value(serde_json::json!({
+            "thread":"child","turn":1,"text":"answer","offset":offset,"bytes":bytes,"slice":slice
+        }))
+        .unwrap()
+    };
+    assert!(turn.append_answer(append(progress.len(), rest)));
+    assert_eq!(turn.finding_excerpt(), None);
+    assert!(turn.append_answer(append(before, finding)));
+    assert_eq!(turn.parts().answer, vec![AnswerPart::Text(finding)]);
+    assert_eq!(turn.finding_excerpt(), Some(finding));
 }
 
 #[test]

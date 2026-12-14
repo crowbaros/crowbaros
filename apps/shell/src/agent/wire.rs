@@ -194,6 +194,10 @@ pub(super) fn agent_event_of_reply(reply: WireReply) -> Option<AgentEvent> {
             finished: false,
         }),
         WireReply::Resumed(resumed) => Some(AgentEvent::Resumed(resumed_from_wire(resumed))),
+        WireReply::ReviewEvidence { thread, evidence } => Some(AgentEvent::ReviewEvidence { thread, evidence }),
+        WireReply::Text(slice) if slice.text == crowbar_protocol::lever::TurnText::Answer => {
+            Some(AgentEvent::AnswerSlice(slice))
+        }
         WireReply::ReviewParent { thread, parent } => Some(AgentEvent::ReviewParent {
             thread,
             parent: parent.map(|p| Box::new(resumed_from_wire(*p))),
@@ -550,12 +554,19 @@ fn subagent_from_event_wire(s: SubagentEventWire) -> Subagent {
 }
 
 fn turn_from_wire(mut t: TurnWire) -> Turn {
+    let cut_answer = t
+        .cut
+        .iter()
+        .find(|c| c.text == crowbar_protocol::lever::TurnText::Answer)
+        .map(|c| c.bytes);
     for cut in std::mem::take(&mut t.cut) {
         if let Some(text) = t.text_mut(cut.name()) {
             text.push('…');
         }
     }
-    let answer_len = t.answer.len();
+    let answer_len = cut_answer
+        .and_then(|size| usize::try_from(size).ok())
+        .unwrap_or(t.answer.len());
     let state = match t.state {
         WireTurnState::Working => TurnState::Working,
         WireTurnState::Stopped => TurnState::Stopped,
@@ -578,6 +589,7 @@ fn turn_from_wire(mut t: TurnWire) -> Turn {
         tasks: t.tasks,
         mode: t.mode,
         answer: t.answer,
+        cut_answer,
         state,
         started: t.started,
         ended: t.ended,

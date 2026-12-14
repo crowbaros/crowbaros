@@ -374,6 +374,29 @@ impl AgentController {
             return;
         }
         let thread = self.state.thread().map(str::to_string);
+        let recheck = thread.as_ref().and_then(|id| {
+            self.composer
+                .rechecks
+                .get(id)
+                .map(|draft| (id.clone(), draft.task.clone()))
+        });
+        if let Some((_, task)) = &recheck {
+            if self.state.task_parent().is_none_or(|link| &link.task != task) {
+                self.refuse("This assignment is no longer available.".into(), effects);
+                return;
+            }
+            if self.state.working() || self.state.can_stop() {
+                self.refuse(
+                    "Wait for this reviewer to finish, then send the recheck again.".into(),
+                    effects,
+                );
+                return;
+            }
+            if staged_image_count > 0 || !staged_documents.is_empty() {
+                self.refuse("Send text only for a recheck.".into(), effects);
+                return;
+            }
+        }
         // Validate staged visual targets before consuming them so workspace switches preserve them for retry.
         let staged_visual_to_attach =
             self.shares
@@ -445,16 +468,20 @@ impl AgentController {
         } else {
             None
         };
-        let cmd = AgentCommand::Send {
-            thread,
-            instance,
-            text,
-            mode,
-            model,
-            effort,
-            shares,
-            images,
-            documents,
+        let cmd = if let Some((thread, task)) = recheck {
+            AgentCommand::Recheck { thread, task, text }
+        } else {
+            AgentCommand::Send {
+                thread,
+                instance,
+                text,
+                mode,
+                model,
+                effort,
+                shares,
+                images,
+                documents,
+            }
         };
         if self.state.hands_stopped() {
             // Keep `hands_stopped` until Fulcrum confirms `stopped: false` so a failed resume retries on next send.

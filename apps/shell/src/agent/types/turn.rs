@@ -385,6 +385,8 @@ pub(crate) struct Turn {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub(crate) mode: Option<String>,
     pub(crate) answer: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) cut_answer: Option<u64>,
     pub(crate) state: TurnState,
     /// When the turn began and ended, in seconds: Lever's for a turn read
     /// from its record, and the shell's clock for one it watched.
@@ -471,12 +473,87 @@ pub(crate) struct TurnParts<'a> {
     pub(crate) answer: Vec<AnswerPart<'a>>,
 }
 
+impl TurnParts<'_> {
+    pub(crate) fn has_answer_text(&self) -> bool {
+        self.answer
+            .iter()
+            .any(|part| matches!(part, AnswerPart::Text(text) if !text.trim().is_empty()))
+    }
+}
+
 pub(super) fn words(text: &str) -> Option<&str> {
     let text = text.trim_matches(['\n', '\r']);
     (!text.trim().is_empty()).then_some(text)
 }
 
 impl Turn {
+    pub(crate) fn answer_bytes(&self) -> usize {
+        self.cut_answer
+            .and_then(|size| usize::try_from(size).ok())
+            .unwrap_or(self.answer.len())
+    }
+
+    pub(crate) fn next_answer_offset(&self) -> Option<u64> {
+        let bytes = self.cut_answer?;
+        let offset = self.answer.strip_suffix('…')?.len() as u64;
+        (offset < bytes).then_some(offset)
+    }
+
+    fn display_offset(&self, from: usize, at: usize) -> usize {
+        if self.next_answer_offset().is_some_and(|loaded| at as u64 >= loaded) {
+            self.answer.len()
+        } else {
+            crowbar_protocol::lever::steer_offset(&self.answer, from, at)
+        }
+    }
+
+    pub(crate) fn append_answer(&mut self, part: crowbar_protocol::lever::TextSliceWire) -> bool {
+        if self.cut_answer != Some(part.bytes)
+            || self.next_answer_offset() != Some(part.offset)
+            || part.slice.is_empty()
+            || part.slice.len() as u64 > part.bytes.saturating_sub(part.offset)
+        {
+            return false;
+        }
+        self.answer.pop();
+        self.answer.push_str(&part.slice);
+        if self.answer.len() as u64 == part.bytes {
+            self.cut_answer = None;
+        } else {
+            self.answer.push('…');
+        }
+        true
+    }
+
+    pub(crate) fn finding_excerpt(&self) -> Option<&str> {
+        if self.cut_answer.is_some() || !matches!(self.state, TurnState::Done) {
+            return None;
+        }
+        let answer = self.parts().answer.into_iter().find_map(|part| match part {
+            AnswerPart::Text(text) if !text.trim().is_empty() => Some(text.trim_start()),
+            _ => None,
+        })?;
+        let line = answer.lines().next()?.trim();
+        let line = line
+            .split_once(' ')
+            .filter(|(prefix, _)| {
+                matches!(*prefix, "-" | "*" | "+")
+                    || prefix
+                        .strip_suffix(['.', ')'])
+                        .is_some_and(|n| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit()))
+            })
+            .map_or(line, |(_, text)| text.trim_start());
+        let lead = line
+            .strip_prefix("**")
+            .and_then(|text| text.split_once("**").map(|(s, _)| s))
+            .unwrap_or_else(|| line.find(". ").map_or(line, |end| &line[..=end]));
+        (!lead.is_empty()
+            && lead.chars().count() <= 96
+            && !lead.contains(['“', '”', '\t'])
+            && !lead.starts_with(['#', '`', '>', '[', '<']))
+        .then_some(lead)
+    }
+
     /// The turn's work and its answer. What the Agent said before an act is
     /// work, with the act; what it said after its last act is the answer.
     /// While the turn works, the words coming now are so the answer until
@@ -494,14 +571,18 @@ impl Turn {
             };
         }
         let whole = self.answer.as_str();
-        let place = |from: usize, at: usize| crowbar_protocol::lever::steer_offset(whole, from, at);
+        let loaded = self.next_answer_offset();
         let mut work = Vec::new();
         let mut steers = self.steered.iter().peekable();
         let mut from = 0;
         for act in &self.acts {
-            let at = act.at.map_or(from, |at| place(from, at));
-            while let Some(steer) = steers.next_if(|steer| place(from, steer.at) < at) {
-                let taken = place(from, steer.at);
+            let at = act.at.map_or(from, |at| self.display_offset(from, at));
+            let beyond = act.at.filter(|pos| loaded.is_some_and(|end| *pos as u64 >= end));
+            while let Some(steer) = steers.next_if(|steer| match beyond {
+                Some(recorded) => steer.at < recorded,
+                None => self.display_offset(from, steer.at) < at,
+            }) {
+                let taken = self.display_offset(from, steer.at);
                 work.extend(words(&whole[from..taken]).map(WorkPart::Said));
                 work.push(WorkPart::Steered(steer));
                 from = taken;
@@ -512,21 +593,22 @@ impl Turn {
         }
         let mut answer = Vec::new();
         for steer in steers {
-            let taken = place(from, steer.at);
+            let taken = self.display_offset(from, steer.at);
             answer.extend(words(&whole[from..taken]).map(AnswerPart::Text));
             answer.push(AnswerPart::Steered(steer));
             from = taken;
         }
         answer.extend(words(&whole[from..]).map(AnswerPart::Text));
-        let said_after = answer.iter().any(|part| matches!(part, AnswerPart::Text(_)));
-        if !said_after
+        let mut parts = TurnParts { work, answer };
+        if !parts.has_answer_text()
+            && self.cut_answer.is_none()
             && !matches!(self.state, TurnState::Working)
-            && let Some(last) = work.iter().rposition(|part| matches!(part, WorkPart::Said(_)))
-            && let WorkPart::Said(text) = work.remove(last)
+            && let Some(last) = parts.work.iter().rposition(|part| matches!(part, WorkPart::Said(_)))
+            && let WorkPart::Said(text) = parts.work.remove(last)
         {
-            answer.insert(0, AnswerPart::Text(text));
+            parts.answer.insert(0, AnswerPart::Text(text));
         }
-        TurnParts { work, answer }
+        parts
     }
 
     /// The turn's answer, with each message the harness took into the turn
@@ -536,7 +618,7 @@ impl Turn {
         let mut parts = Vec::new();
         let mut from = 0;
         for steer in &self.steered {
-            let at = crowbar_protocol::lever::steer_offset(&self.answer, from, steer.at);
+            let at = self.display_offset(from, steer.at);
             if at > from {
                 parts.push(AnswerPart::Text(&self.answer[from..at]));
             }

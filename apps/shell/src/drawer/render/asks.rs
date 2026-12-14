@@ -258,6 +258,22 @@ impl AgentSurface {
     }
 
     fn append_request_meta_and_body<E: ParentElement>(&self, mut container: E, req: &agent::Request, p: Palette) -> E {
+        use crowbar_protocol::lever::{TOOL_DELEGATE, names_tool};
+        let title = req.title.trim().to_ascii_lowercase();
+        if title == TOOL_DELEGATE || names_tool(&title, TOOL_DELEGATE) {
+            container = container.child(
+                div()
+                    .id(SharedString::from(format!("delegation-effect-{}", req.id)))
+                    .role(Role::Label)
+                    .aria_label("A Model can receive the brief and files it reads. You can’t recall them.")
+                    .flex_none()
+                    .w_full()
+                    .text_size(px(style::UI))
+                    .line_height(px(19.))
+                    .text_color(rgb(p.warning()))
+                    .child("A Model can receive the brief and files it reads. You can’t recall them."),
+            );
+        }
         if let Some(action) = self.action_request(req) {
             container = container.child(
                 div()
@@ -626,6 +642,7 @@ impl AgentSurface {
 
         div()
             .id("docked-ask-header")
+            .flex_none()
             .w_full()
             .px(px(12.))
             .py(px(7.))
@@ -731,19 +748,11 @@ impl AgentSurface {
         &self,
         controller: &AgentRenderSnapshot,
         ask: &agent::PendingAskSnapshot,
-        room: Pixels,
         p: Palette,
         cx: &mut Context<Self>,
     ) -> Div {
         match &ask.kind {
-            agent::PendingAskKind::Question(pq) => {
-                let alert = controller.state.error().is_some()
-                    || controller.state.missing_model().is_some()
-                    || !controller.state.connected();
-                let reserved = if alert { 362. } else { 304. };
-                let limit = (room - px(reserved)).clamp(px(72.), px(280.));
-                self.pending_question_panel(pq, ask.pending_count, limit, p, cx)
-            }
+            agent::PendingAskKind::Question(pq) => self.pending_question_panel(pq, ask.pending_count, p, cx),
             agent::PendingAskKind::Request {
                 request,
                 subagent_title,
@@ -1035,7 +1044,6 @@ impl AgentSurface {
         &self,
         pq: &agent::PendingQuestionSnapshot,
         pending_count: usize,
-        limit: Pixels,
         p: Palette,
         cx: &mut Context<Self>,
     ) -> Div {
@@ -1104,7 +1112,7 @@ impl AgentSurface {
         let mut body = div()
             .id("pending-question-scroll")
             .w_full()
-            .max_h(limit)
+            .max_h(px(280.))
             .overflow_y_scroll()
             .px(px(12.))
             .pb(px(10.))

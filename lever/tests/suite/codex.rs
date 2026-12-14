@@ -969,6 +969,172 @@ fn review_on_one_turn_is_recorded_once_and_the_child_gets_only_the_brief() {
 }
 
 #[test]
+fn review_evidence_compares_the_assigned_turn_and_a_focused_follow_up_without_copying_answers() {
+    let dir = TempDir::new();
+    let project = dir.0.join("work");
+    let head = project.join(".git/HEAD");
+    std::fs::create_dir_all(head.parent().unwrap()).unwrap();
+    let old = "12".repeat(20);
+    let new = "ae".repeat(20);
+    std::fs::write(&head, &old).unwrap();
+    std::fs::write(project.join("private"), "one").unwrap();
+    let finding = "é".repeat(3000);
+    std::fs::write(dir.0.join("finding"), &finding).unwrap();
+    let (lever, mut peer, parent) = review_parent_in(&dir.0, Vec::new(), &project);
+    let mut surface = handshake(&lever.surface);
+    let receipt = call(&mut peer, review(&parent, "evidence", "Read one file"));
+    let child = receipt["child"].as_str().unwrap();
+    assert_eq!(review_ended(&mut peer, &receipt)["state"], "done");
+    let delivered = turn_events(&mut peer, &parent, 2);
+    let prompt = delivered.iter().find(|v| v["event"] == "message").unwrap()["text"]
+        .as_str()
+        .unwrap();
+    assert!(prompt.contains("\"truncated\":true") && !prompt.contains(&old));
+    let query = json!({"op":"review-evidence", "thread":child});
+    assert_eq!(call(&mut peer, query.clone())["code"], "unsupported");
+    let check = |peer: &mut UnixStream| call(peer, query.clone())["evidence"].clone();
+    let before = check(&mut surface);
+    assert_eq!(before["task"], receipt["task"]);
+    assert_eq!(before["outcome"], "done");
+    assert_eq!(before["assigned"]["turn"], 1);
+    assert_eq!(before["assigned"]["answer_bytes"], finding.len());
+    let source = &before["assigned"]["source"];
+    assert_eq!(source["access"], "read-only+never");
+    assert_eq!(source["revision"], old);
+    assert_eq!(source["folder_changed"], false);
+    assert_eq!(source["settings_changed"], false);
+    for omitted in [
+        "é",
+        "Read one file",
+        "private",
+        "never-persist",
+        "Private parent",
+        "settings.json",
+    ] {
+        assert!(!before.to_string().contains(omitted));
+    }
+    std::fs::write(project.join("private"), "two changes").unwrap();
+    let changed = check(&mut surface);
+    assert_eq!(changed["revision"], old);
+    assert_eq!(changed["assigned"]["source"]["folder_changed"], true);
+    let settings = dir.0.join("settings.json");
+    let mut text = std::fs::read_to_string(&settings).unwrap();
+    text.push('\n');
+    std::fs::write(settings, text).unwrap();
+    std::fs::write(&head, &new).unwrap();
+    let changed = check(&mut surface);
+    assert_eq!(changed["assigned"]["source"]["settings_changed"], true);
+    assert_eq!(changed["revision"], new);
+    std::fs::write(dir.0.join("finding"), "New conclusion").unwrap();
+    let sent = call(
+        &mut surface,
+        json!({"op":"send","thread":child,"text":"Recheck just the retry count"}),
+    );
+    assert_eq!(sent["turn"], 2, "{sent}");
+    assert_eq!(text_of(&turn_events(&mut surface, child, 2)), "New conclusion");
+    let after = check(&mut surface);
+    assert_eq!(after["assigned"], changed["assigned"]);
+    assert_eq!(after["latest"]["turn"], 2);
+    assert_eq!(after["latest"]["source"]["revision"], new);
+    assert_eq!(after["latest"]["source"]["folder_changed"], false);
+    assert_eq!(resume(&mut peer, child)["turns"][0]["answer"], finding);
+    assert_eq!(resume(&mut peer, &parent)["turns"][1]["message"], prompt);
+    for target in [parent.as_str(), child] {
+        for archived in [true, false] {
+            assert_eq!(
+                call(&mut peer, json!({"op":"archive","thread":target,"archived":archived}))["reply"],
+                "archived"
+            );
+            assert_eq!(check(&mut surface).is_null(), archived);
+        }
+    }
+    let db = rusqlite::Connection::open(lever.state.join("lever.sqlite")).unwrap();
+    db.execute(
+        "UPDATE turns SET review_source=NULL WHERE thread_id=?1 AND turn_number=1",
+        [child],
+    )
+    .unwrap();
+    let earlier = check(&mut surface);
+    assert!(earlier["assigned"]["source"].is_null());
+    assert_eq!(earlier["assigned"]["turn"], 1);
+    assert_eq!(earlier["latest"]["source"]["revision"], new);
+    assert_eq!(
+        call(&mut peer, json!({"op":"delete","thread":child}))["reply"],
+        "deleted"
+    );
+    assert!(check(&mut surface).is_null());
+}
+
+#[test]
+fn review_evidence_identifies_its_own_result_among_groups_on_one_parent_turn() {
+    let dir = TempDir::new();
+    let project = dir.0.join("project");
+    std::fs::create_dir(&project).unwrap();
+    let (lever, mut peer, parent) = review_parent_in(&dir.0, Vec::new(), &project);
+    let mut surface = handshake(&lever.surface);
+    let mut reports = Vec::new();
+    for (key, returned) in [("before", 2), ("after", 3)] {
+        let receipt = call(&mut peer, review(&parent, key, "Check the worker"));
+        assert_eq!(review_ended(&mut peer, &receipt)["state"], "done");
+        assert_eq!(
+            turn_events(&mut peer, &parent, returned).last().unwrap()["event"],
+            "done"
+        );
+        reports.push(json!({"op":"review-evidence","thread":receipt["child"]}));
+        if returned == 2 {
+            std::fs::write(project.join("worker"), "patched").unwrap();
+        }
+    }
+    let first = call(&mut surface, reports[0].clone());
+    let second = call(&mut surface, reports[1].clone());
+    assert_eq!(first["evidence"]["assigned"]["source"]["folder_changed"], true);
+    assert_eq!(second["evidence"]["assigned"]["source"]["folder_changed"], false);
+    assert_eq!(first["evidence"]["return_turn"], 2);
+    assert_eq!(second["evidence"]["return_turn"], 3);
+}
+
+#[test]
+fn review_evidence_recheck_refuses_to_steer_an_intervening_turn() {
+    let dir = TempDir::new();
+    let (lever, mut peer, parent) = review_parent(&dir.0);
+    let mut surface = handshake(&lever.surface);
+    let first = call(&mut peer, review(&parent, "first", "Check this change"));
+    let child = first["child"].as_str().unwrap();
+    assert_eq!(review_ended(&mut peer, &first)["state"], "done");
+    turn_events(&mut peer, &parent, 2);
+    let recheck = json!({"op":"recheck","thread":child,"task":first["task"],"text":"Check this again"});
+    let follow = call(&mut peer, json!({"op":"send","thread":child,"text":"wait"}));
+    assert_eq!(follow["turn"], 2, "{follow}");
+    read_until(&mut peer, |v| v["event"] == "text" && v["text"] == "waiting");
+    let refused = call(&mut surface, recheck.clone());
+    assert_eq!(refused["code"], "working", "{refused}");
+    assert!(!dir.0.join("review-steer").exists());
+    assert_eq!(call(&mut peer, json!({"op":"stop","thread":child}))["reply"], "ok");
+    read_until(&mut peer, |v| v["event"] == "stopped");
+    assert_eq!(call(&mut peer, recheck.clone())["code"], "unsupported");
+    for (key, value) in [
+        ("text", json!("  ")),
+        ("task", json!("")),
+        ("shares", json!([])),
+        ("model", json!("example")),
+    ] {
+        let mut invalid = recheck.clone();
+        invalid[key] = value;
+        assert_eq!(call(&mut surface, invalid)["code"], "invalid-request");
+    }
+    let mut wrong = recheck.clone();
+    wrong["task"] = json!("other");
+    assert_eq!(call(&mut surface, wrong)["code"], "refused");
+    let sent = call(&mut surface, recheck);
+    assert_eq!(sent["reply"], "sent", "{sent}");
+    assert_eq!(sent["turn"], 3);
+    assert_eq!(turn_events(&mut surface, child, 3).last().unwrap()["event"], "done");
+    let report = call(&mut surface, json!({"op":"review-evidence","thread":child}));
+    assert_eq!(report["evidence"]["latest"]["turn"], 3);
+    assert!(report["evidence"]["latest"]["source"].is_object());
+}
+
+#[test]
 fn review_commit_failure_creates_neither_a_group_nor_a_child_and_launches_nothing() {
     let dir = TempDir::new();
     let (lever, mut peer, parent) = review_parent(&dir.0);
@@ -1078,6 +1244,10 @@ fn review_keeps_its_access_when_codex_cannot_honour_it() {
         let child = receipt["child"].as_str().unwrap();
         assert_eq!(review_ended(&mut watcher, &receipt)["state"], "failed");
         assert_eq!(resume(&mut peer, child)["mode"], "read-only+never", "{marker}");
+        let mut surface = handshake(&lever.surface);
+        let evidence = call(&mut surface, json!({"op":"review-evidence","thread":child}));
+        assert_eq!(evidence["evidence"]["outcome"], "failed");
+        assert!(evidence["evidence"]["assigned"]["source"].is_null());
         std::fs::remove_file(path).unwrap();
         let follow = call(&mut peer, json!({"op":"send","thread":child,"text":"Try again"}));
         assert_eq!(follow["reply"], "sent", "{marker} {follow}");

@@ -22,6 +22,7 @@ pub(crate) mod harness_process;
 pub mod keyring;
 pub mod log;
 pub mod mcp;
+pub(crate) mod observation;
 pub(crate) mod opencode;
 pub mod probe;
 pub(crate) mod project;

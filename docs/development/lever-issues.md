@@ -229,6 +229,15 @@ harnesses in a graphical guest. The live provider trial is separate.
 
 [#1059](https://github.com/crowbaros/crowbaros/issues/1059) · **Needs** [C1](lever-plan.md#the-first-council), [C5](lever-plan.md#the-first-council) · [Q18](lever-plan.md#q14-to-q21-what-the-operating-system-contributes), [Q38](lever-plan.md#q38-to-q44-progressive-disclosure), [Q50](lever-plan.md#q45-to-q52-limits-trust-and-recovery), [Q51](lever-plan.md#q45-to-q52-limits-trust-and-recovery), [Q60](lever-plan.md#q53-to-q61-copies-integration-and-undo)
 
+The [desktop walkthrough](lever-evidence-2026-12-14.md) checks a finding
+in a Git project and a folder without Git using scripted harnesses.
+The [recheck walkthrough](lever-recheck-2026-12-14.md) follows the draft
+through a window change and a reconnect. The
+[follow-up walkthrough](lever-follow-up-2026-12-14.md) checks a changed
+follow-up, a long progress report and an unanswered assignment.
+The [page boundary check](lever-paging-2026-12-14.md) puts a command
+one byte beyond the first page.
+
 Show the source task, effective access and outcome behind a finding. Link the
 assigned turn, observed revision, changes, tests and permitted captures. Mark
 known irreversible effects in advance and in history. Distinguish observed

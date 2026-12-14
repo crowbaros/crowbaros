@@ -1,12 +1,76 @@
 // SPDX-License-Identifier: MIT
 use super::{AgentEffect, AgentState};
 use crate::agent::types::{AgentCommand, AgentEvent, ResumedThread};
+use crowbar_protocol::lever::{ReviewEvidence, ReviewSource, ReviewTurn, TaskSummary};
 use std::sync::Arc;
+
+pub(crate) fn changed(source: &ReviewSource, evidence: &ReviewEvidence) -> Option<&'static str> {
+    if revision_changed(source, evidence) {
+        Some("Revision changed")
+    } else {
+        metadata_change(source)
+    }
+}
+
+pub(crate) fn revision_changed(source: &ReviewSource, evidence: &ReviewEvidence) -> bool {
+    source.revision.is_some() && evidence.revision.is_some() && source.revision != evidence.revision
+}
+
+pub(crate) fn metadata_change(source: &ReviewSource) -> Option<&'static str> {
+    if source.folder_changed == Some(true) && source.settings_changed == Some(true) {
+        Some("Files and settings changed")
+    } else if source.folder_changed == Some(true) {
+        Some("Files changed")
+    } else if source.settings_changed == Some(true) {
+        Some("Lever settings changed")
+    } else {
+        None
+    }
+}
+
+pub(crate) fn recheck_target(record: &ReviewEvidence) -> &ReviewTurn {
+    let assigned = &record.assigned;
+    let Some(latest) = record.latest.as_ref().filter(|turn| turn.answer_bytes > 0) else {
+        return assigned;
+    };
+    let differs = |turn: &ReviewTurn| {
+        turn.source
+            .as_ref()
+            .is_some_and(|source| changed(source, record).is_some())
+    };
+    if assigned.answer_bytes == 0 || (!differs(assigned) && differs(latest)) {
+        latest
+    } else {
+        assigned
+    }
+}
+
+pub(super) fn recheck_message(state: &AgentState, target: &ReviewTurn) -> String {
+    let turn = target.turn;
+    if target.answer_bytes == 0 {
+        return format!("Review the assignment from turn {turn} against the current files. What did you find?");
+    }
+    let finding = state
+        .turns()
+        .iter()
+        .find(|t| t.turn == turn)
+        .and_then(crate::agent::Turn::finding_excerpt);
+    let focus = finding.map_or_else(
+        || format!("Recheck turn {turn} against the current files."),
+        |quote| format!("In turn {turn} you wrote “{quote}” Recheck this against the current files."),
+    );
+    format!("{focus} What changed and what still holds?")
+}
 
 #[derive(Debug, Default)]
 pub(super) struct Review {
     waiting: Option<(String, String)>,
     parent: Option<Arc<AgentState>>,
+    pub(super) evidence: Option<Arc<ReviewEvidence>>,
+    pub(super) details: bool,
+    pub(super) checking: bool,
+    in_flight: Option<String>,
+    again: bool,
 }
 
 impl Review {
@@ -19,7 +83,32 @@ impl Review {
     }
 
     pub(super) fn clear(&mut self) {
-        *self = Self::default();
+        *self = Self {
+            in_flight: self.in_flight.take(),
+            ..Self::default()
+        };
+    }
+
+    pub(super) fn check(&mut self, state: &AgentState, effects: &mut Vec<AgentEffect>) {
+        if state.connected()
+            && state.task_parent().is_some()
+            && !state.list_view()
+            && let Some(thread) = state.thread()
+        {
+            self.request(thread, effects);
+        }
+    }
+
+    fn request(&mut self, thread: &str, effects: &mut Vec<AgentEffect>) {
+        self.checking = true;
+        if self.in_flight.is_some() {
+            self.again = true;
+            return;
+        }
+        self.in_flight = Some(thread.to_owned());
+        effects.push(AgentEffect::SendLeverCommand(AgentCommand::ReviewEvidence {
+            thread: thread.to_owned(),
+        }));
     }
 
     fn open(&mut self, child: &ResumedThread, effects: &mut Vec<AgentEffect>) {
@@ -29,6 +118,9 @@ impl Review {
             effects.push(AgentEffect::SendLeverCommand(AgentCommand::ReviewParent {
                 thread: child.thread.clone(),
             }));
+            if !child.working {
+                self.request(&child.thread, effects);
+            }
         }
     }
 
@@ -53,15 +145,60 @@ impl Review {
     }
 
     pub(super) fn update(&mut self, state: &AgentState, event: &AgentEvent, effects: &mut Vec<AgentEffect>) -> bool {
+        let changed = self.apply_event(state, event, effects);
+        if changed
+            && let Some(evidence) = self.evidence.as_mut().filter(|e| e.outcome.is_active())
+            && let Some(task) = assigned_task(self.parent.as_deref(), state, evidence)
+            && !task.state.is_active()
+        {
+            Arc::make_mut(evidence).outcome = task.state.clone();
+        }
+        if changed
+            && matches!(event, AgentEvent::Message {thread, origin:Some(crowbar_protocol::lever::TurnOrigin::TaskResult), ..} if state.task_parent().is_some_and(|link| &link.thread == thread))
+            && self.evidence.as_ref().is_none_or(|e| e.return_turn.is_none())
+            && !state.working()
+        {
+            self.check(state, effects);
+        }
+        changed
+    }
+
+    fn apply_event(&mut self, state: &AgentState, event: &AgentEvent, effects: &mut Vec<AgentEffect>) -> bool {
         match event {
             AgentEvent::Connected {
                 resumed: Some(record), ..
-            } => self.open(record, effects),
+            } => {
+                *self = Self::default();
+                self.open(record, effects);
+            }
             AgentEvent::Resumed(r) | AgentEvent::Recovered(r) if state.thread() == Some(&r.thread) => {
                 self.open(r, effects);
             }
+            AgentEvent::ReviewEvidence { thread, evidence } => {
+                if self.in_flight.as_deref() != Some(thread) {
+                    return false;
+                }
+                self.in_flight = None;
+                if !std::mem::take(&mut self.checking) {
+                    return false;
+                }
+                if std::mem::take(&mut self.again) {
+                    self.check(state, effects);
+                    return true;
+                }
+                if state.thread() != Some(thread)
+                    || state
+                        .task_parent()
+                        .is_none_or(|link| evidence.as_ref().is_some_and(|e| e.task != link.task))
+                {
+                    return true;
+                }
+                self.evidence = evidence.clone().map(Arc::from);
+                effects.push(AgentEffect::ScrollToBottomIfNearBottom);
+                return true;
+            }
             AgentEvent::ReviewParent { thread, parent } => return self.receive(state, thread, parent.as_deref()),
-            AgentEvent::Connected { resumed: None, .. } | AgentEvent::Disconnected => self.clear(),
+            AgentEvent::Connected { resumed: None, .. } | AgentEvent::Disconnected => *self = Self::default(),
             AgentEvent::Lifecycle { thread, .. }
                 if state.thread() == Some(thread) || state.task_parent().is_some_and(|p| &p.thread == thread) =>
             {
@@ -80,4 +217,26 @@ impl Review {
         }
         false
     }
+}
+
+fn assigned_task<'a>(
+    parent: Option<&'a AgentState>,
+    state: &AgentState,
+    evidence: &ReviewEvidence,
+) -> Option<&'a TaskSummary> {
+    let link = state.task_parent().filter(|link| link.task == evidence.task)?;
+    let parent = parent.filter(|p| p.thread() == Some(&link.thread))?;
+    let tasks = parent
+        .turns()
+        .iter()
+        .find(|t| t.turn == link.turn)
+        .map_or_else(|| parent.earlier_tasks(), |t| t.tasks.as_slice());
+    tasks.iter().find(|t| {
+        t.id == link.task
+            && t.group == link.group
+            && t.turn == link.turn
+            && t.child
+                .as_ref()
+                .is_some_and(|c| c.turn == evidence.assigned.turn && state.thread() == Some(&c.thread))
+    })
 }

@@ -12,8 +12,8 @@ use super::serde_helpers::{
 };
 use super::thread::{
     ActWire, DirListing, DocumentAttachmentWire, ImageAttachmentWire, NoteWire, PendingMoveWire, QueuedWire,
-    RequestWire, ResumedWire, SendDocument, SendImage, SteerWire, SubagentEventWire, TaskHistory, TaskSummary,
-    TextSliceWire, ThreadMoveWire, ThreadSummary, TurnText, TurnsWire, WaitWire,
+    RequestWire, ResumedWire, ReviewEvidence, SendDocument, SendImage, SteerWire, SubagentEventWire, TaskHistory,
+    TaskSummary, TextSliceWire, ThreadMoveWire, ThreadSummary, TurnText, TurnsWire, WaitWire,
 };
 use super::words::{ClosedWhy, ErrorCode, TurnOrigin};
 use serde::{Deserialize, Deserializer, Serialize};
@@ -103,6 +103,14 @@ pub enum ClientRequest {
     },
     ReviewParent {
         thread: String,
+    },
+    ReviewEvidence {
+        thread: String,
+    },
+    Recheck {
+        thread: String,
+        task: String,
+        text: String,
     },
     Tasks {
         thread: String,
@@ -396,6 +404,11 @@ pub enum Reply {
         thread: String,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         parent: Option<Box<ResumedWire>>,
+    },
+    ReviewEvidence {
+        thread: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        evidence: Option<Box<ReviewEvidence>>,
     },
     Turns(TurnsWire),
     Tasks(TaskHistory),

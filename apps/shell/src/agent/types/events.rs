@@ -76,6 +76,11 @@ pub(crate) enum AgentEvent {
     Status(StatusInfo),
     Resumed(ResumedThread),
     Recovered(ResumedThread),
+    ReviewEvidence {
+        thread: String,
+        evidence: Option<Box<crowbar_protocol::lever::ReviewEvidence>>,
+    },
+    AnswerSlice(crowbar_protocol::lever::TextSliceWire),
     ReviewParent {
         thread: String,
         parent: Option<Box<ResumedThread>>,
@@ -298,6 +303,19 @@ pub(crate) const DISCONNECTED: &str = "disconnected";
 /// Commands sent from the shell's UI/controller to the surface-socket adapter.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) enum AgentCommand {
+    Recheck {
+        thread: String,
+        task: String,
+        text: String,
+    },
+    ReviewEvidence {
+        thread: String,
+    },
+    ReadAnswer {
+        thread: String,
+        turn: u64,
+        offset: u64,
+    },
     ReviewParent {
         thread: String,
     },

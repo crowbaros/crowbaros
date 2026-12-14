@@ -127,6 +127,9 @@ impl AgentController {
         }
         let sign_in_finished =
             self.drawer_up && was_sign_in_launched && !self.state.sign_in_launched() && self.state.error().is_none();
+        if changed && turn_ended && self.drawer_up && !self.state.working() {
+            self.in_hand.review.check(&self.state, &mut effects);
+        }
         let needs_status_refresh = changed && (turn_ended || (is_sent && !self.state.harness_started()));
         if needs_status_refresh && self.state.configured() {
             effects.push(AgentEffect::SendLeverCommand(AgentCommand::RefreshStatus));
@@ -194,6 +197,7 @@ impl AgentController {
             let submitted_images = self.composer.submitted_images.take();
             let submitted_documents = self.composer.submitted_documents.take();
             if let Some((key, submitted_text)) = self.composer.submitted.take() {
+                self.composer.rechecks.remove(&key);
                 let sent_quote_ids = submitted_quotes
                     .as_ref()
                     .filter(|(q_key, _)| q_key == &key)
@@ -291,6 +295,9 @@ impl AgentController {
             AgentIntent::DrawerOpened => {
                 self.drawer_up = true;
                 self.reset_ephemeral_drawer_ui();
+                if !self.state.working() {
+                    self.in_hand.review.check(&self.state, &mut effects);
+                }
                 let prev_mark = self.state.mark();
                 if self.state.on_drawer_opened() {
                     effects.push(AgentEffect::LogMarkChange {
@@ -829,6 +836,7 @@ impl AgentController {
         self.in_hand.forget_place(thread);
         self.asks.forget_thread(thread);
         self.composer.drafts.remove(thread);
+        self.composer.rechecks.remove(thread);
         self.composer.quotes.remove(thread);
         self.composer.attached_images.remove(thread);
         self.composer.attached_documents.remove(thread);
