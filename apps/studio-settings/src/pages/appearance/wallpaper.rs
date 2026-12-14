@@ -50,15 +50,21 @@ impl Controls {
         let source = crowbar_ui::wallpaper_label(state.wallpaper_status());
         let tools = Tools { palette: p, window, cx };
         let enabled = state.can_change_picture();
-        let heading = div().flex().items_center().gap_3().child(
-            div()
-                .id("saved-picture-source")
-                .role(Role::Status)
-                .aria_label(source)
-                .text_size(px(13.))
-                .font_weight(FontWeight::SEMIBOLD)
-                .child(if state.photo_lock() { "Pinned" } else { "Wallpapers" }),
-        );
+        let compact = super::narrow_window(window) && super::short_window(window);
+        let heading = div()
+            .flex()
+            .items_center()
+            .gap(px(if compact { 6. } else { 12. }))
+            .child(
+                div()
+                    .id("saved-picture-source")
+                    .role(Role::Status)
+                    .aria_label(source)
+                    .flex_shrink_0()
+                    .text_size(px(13.))
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .child(if state.photo_lock() { "Pinned" } else { "Wallpapers" }),
+            );
         if state.has_unsaved_edits() {
             let message = if state.photo_lock() {
                 "Save or undo to change the pin"
@@ -70,6 +76,7 @@ impl Controls {
                     .id("pin-help")
                     .role(Role::Status)
                     .aria_label(message)
+                    .line_height(px(16.))
                     .text_size(px(12.))
                     .text_color(gpui::rgb(p.muted))
                     .min_w_0()

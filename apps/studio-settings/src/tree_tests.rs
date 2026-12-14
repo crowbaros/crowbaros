@@ -1030,9 +1030,21 @@ pub(crate) mod tests {
         cx.simulate_resize(size(px(800.), px(640.)));
         cx.run_until_parked();
         let report = assert_window_tree(cx);
-        let right = cx.update(|window, _| f64::from(window.scale_factor()) * 778.);
+        let scale = cx.update(|window, _| f64::from(window.scale_factor()));
+        let right = scale * 778.;
         let pager = report.find(Role::Button, "Next wallpapers").unwrap().bounds.unwrap();
         assert!(pager.x1 < right, "{pager:?} beyond {right}");
+        let unpin = report
+            .find(Role::Button, "Unpin and follow theme wallpaper")
+            .unwrap()
+            .bounds
+            .unwrap();
+        let previous = report
+            .find(Role::Button, "Previous wallpapers")
+            .unwrap()
+            .bounds
+            .unwrap();
+        assert!(unpin.x1 + 32. * scale < previous.x0, "{unpin:?} {previous:?}");
         click_control(cx, Role::Button, "Next wallpapers");
         assert!(
             assert_window_tree(cx)
@@ -1402,7 +1414,7 @@ pub(crate) mod tests {
             let switch = controls.find(Role::Switch, name).unwrap();
             assert_eq!(switch.toggled, Some(expected));
             let (_, node) = tree.nodes.iter().find(|(id, _)| *id == switch.id).unwrap();
-            assert_eq!(node.description(), Some("Skip the fade when switching wallpapers."));
+            assert_eq!(node.description(), Some("Skip the fade between wallpapers."));
             if expected == Toggled::True {
                 assert_eq!(tree.focus, switch.id);
                 assert!(switch.bounds.is_some());
@@ -2027,6 +2039,27 @@ pub(crate) mod tests {
         cx.run_until_parked();
         cx.simulate_keystrokes("end");
         focused_radio(cx, "Theme: Sky");
+        let scale = cx.update(|window, _| f64::from(window.scale_factor()));
+        for width in [716., 800., 980.] {
+            cx.simulate_resize(size(px(width), px(640.)));
+            cx.run_until_parked();
+            let report = assert_window_tree(cx);
+            let next = report.find(Role::Button, "Next wallpapers").unwrap().bounds.unwrap();
+            let previous = report
+                .find(Role::Button, "Previous wallpapers")
+                .unwrap()
+                .bounds
+                .unwrap();
+            let hint = report
+                .find(Role::Status, "Save or undo to pin a picture")
+                .unwrap()
+                .bounds
+                .unwrap();
+            assert!(next.x1 <= (f64::from(width) - 23.) * scale, "{next:?}");
+            assert!(hint.x1 + 32. * scale < previous.x0, "{hint:?} {previous:?}");
+        }
+        cx.simulate_resize(size(px(800.), px(640.)));
+        cx.run_until_parked();
         click_control(cx, Role::Button, "Next wallpapers");
         assert!(
             assert_window_tree(cx)

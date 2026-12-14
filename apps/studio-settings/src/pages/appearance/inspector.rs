@@ -401,7 +401,7 @@ impl AppearancePage {
         };
         let available = super::content_width(window);
         let narrow = super::narrow_window(window);
-        let short = narrow && super::short_window(window);
+        let short = narrow && super::short_window(window) && available >= 568.;
         let stack = narrow && !short;
         let width = if short {
             212.

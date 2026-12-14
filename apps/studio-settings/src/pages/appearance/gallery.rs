@@ -573,11 +573,14 @@ impl AppearancePage {
                             .w(px(204.)),
                     )
             })
-            .when(!themes, |d| d.child(self.wallpaper.render(&self.state, p, window, cx)))
-            .child(div().flex_1())
+            .when(themes, |d| d.child(div().flex_1()))
+            .when(!themes, |d| {
+                d.child(self.wallpaper.render(&self.state, p, window, cx).flex_1().min_w_0())
+            })
             .when(count > self.gallery.strip(row).capacity, |d| {
                 d.child(
                     div()
+                        .flex_shrink_0()
                         .text_size(px(12.))
                         .text_color(rgb(p.muted))
                         .child(format!("{}–{end} of {count}", first + 1)),
