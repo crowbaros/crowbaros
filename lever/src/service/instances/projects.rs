@@ -239,7 +239,11 @@ impl Service {
                     .as_deref()
                     .filter(|_| observe)
                     .map(|path| Observation::take(path, settings.as_deref(), super::super::wire::unix_now()));
-                let resolved = resolve(cwd, folders, require_real, process_cwd);
+                let resolved = if evidence {
+                    None
+                } else {
+                    resolve(cwd, folders, require_real, process_cwd)
+                };
                 let _ = tx.send(ProjectResult { resolved, observation });
                 drop(signal);
             })

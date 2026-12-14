@@ -3374,7 +3374,13 @@ fn review_evidence_keeps_the_actions_in_reach_and_the_recheck_in_the_composer(cx
             .any(|(_, n)| n.label().is_some_and(|s| s.contains("can’t be recalled")))
     );
     assert!(control(win, "draft-recheck").is_none());
-    assert!(control(win, "clear-recheck").is_some());
+    view.read_with(win, |v, _| {
+        assert!(
+            crate::drawer::controls_on_display(&v.frame.borrow(), 0.)
+                .iter()
+                .any(|c| c.id == "clear-recheck")
+        );
+    });
     let parent = control(win, "review-origin").unwrap();
     view.read_with(win, |v, _| {
         let frame = v.frame.borrow();

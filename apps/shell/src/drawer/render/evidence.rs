@@ -207,6 +207,7 @@ impl AgentSurface {
         cx: &mut Context<Self>,
     ) -> Stateful<Div> {
         let id = controls::control_id(&action);
+        let in_thread = !matches!(action, ThreadAction::ClearRecheck(_));
         let click = action.clone();
         let hover = if matches!(action, ThreadAction::DraftRecheck(_)) {
             style::mix(style::block_fill(p), p.accent, 0.21)
@@ -244,7 +245,7 @@ impl AgentSurface {
                     }))
             })
             .child(text)
-            .child(self.thread_control(id))
+            .child(self.control(id, in_thread))
     }
 
     fn review_observation(
@@ -302,7 +303,7 @@ impl AgentSurface {
                 .tooltip(move |_, cx| cx.new(|_| style::Tip::new(format!("Copy {full}"), p)).into()),
             );
         } else {
-            revision = revision.child(line("No revision", p));
+            revision = revision.child(line("Revision unknown", p));
         }
         block = block.child(revision.child(line(format!("·  {}", when(source.observed)), p)));
         let mut folder = field("Folder", p);
@@ -502,7 +503,9 @@ impl AgentSurface {
             evidence.map_or_else(|| ("Evidence unavailable".into(), false), headline)
         };
         let observed = evidence.and_then(|e| e.assigned.source.as_ref());
-        let (symbol, color) = if caution {
+        let (symbol, color) = if !state.connected() {
+            ("clock", p.muted)
+        } else if caution {
             ("alert", p.warning())
         } else if observed.is_some_and(|s| s.revision.is_some()) {
             ("check", p.success())
@@ -649,6 +652,38 @@ mod tests {
     use crate::agent::types::ActState;
     use crate::agent::wire::parse_agent_event;
     use serde_json::json;
+
+    #[test]
+    fn an_unknown_revision_or_incomplete_comparison_never_certifies_the_answer() {
+        let mut report: super::ReviewEvidence = serde_json::from_value(json!({
+            "task":"t","outcome":"done","assigned":{"turn":1,"answer_bytes":9}
+        }))
+        .unwrap();
+        assert_eq!(super::headline(&report).0, "No observation for this turn");
+        report.assigned.source = Some(
+            serde_json::from_value(json!({
+                "observed":2,"access":"read-only+never","folder_changed":false,"settings_changed":false
+            }))
+            .unwrap(),
+        );
+        assert_eq!(super::headline(&report).0, "No file changes observed");
+        report.revision = Some("12".repeat(20));
+        assert_eq!(super::headline(&report).0, "Couldn’t verify the folder");
+        report.assigned.source.as_mut().unwrap().revision = report.revision.clone();
+        assert_eq!(super::headline(&report).0, "Revision 12121212 · No change detected");
+        report.assigned.source.as_mut().unwrap().settings_changed = None;
+        assert_eq!(super::headline(&report).0, "Couldn’t check Lever settings");
+        report.assigned.source.as_mut().unwrap().folder_changed = None;
+        assert_eq!(super::headline(&report).0, "Couldn’t verify the folder");
+        report.revision = Some("34".repeat(20));
+        assert!(super::stale(&report));
+        report.latest = Some(crowbar_protocol::lever::ReviewTurn {
+            turn: 2,
+            answer_bytes: 7,
+            source: None,
+        });
+        assert_eq!(super::headline(&report).0, "Revision changed · Turn 1 may be stale");
+    }
 
     #[test]
     fn review_work_surfaces_only_a_project_path_recorded_in_both_turns_and_counts_completed_captures() {
