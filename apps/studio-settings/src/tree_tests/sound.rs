@@ -608,3 +608,19 @@ fn a_clipped_device_name_stays_in_the_footer_while_its_control_has_focus(cx: &mu
     visible(cx, Role::Status, "Changes are live");
     assert!(devices.changes().is_empty());
 }
+
+#[gpui::test]
+fn dragging_into_the_sidebar_previews_the_level_that_release_will_set(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let (devices, _, cx) = open(cx, &dir);
+    let center = at(cx, Role::Slider, "Speakers volume", 0.5);
+    press(cx, center);
+    let outside = point(px(40.), center.y);
+    cx.simulate_mouse_move(outside, MouseButton::Left, Modifiers::none());
+    cx.run_until_parked();
+    assert_eq!(volume(cx, "Speakers"), 0.);
+    assert!(devices.changes().is_empty());
+    release(cx, outside);
+    assert_eq!(devices.changes(), vec![Change::Volume(1, 0)]);
+    focused(cx, Role::Slider, "Speakers volume");
+}
