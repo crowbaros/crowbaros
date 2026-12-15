@@ -3671,6 +3671,37 @@ fn a_thread_s_model_keeps_its_name_while_its_harness_s_offer_is_fetched_again() 
     state.clear_instance_offers_for_test();
     assert_eq!(state.model_label("opus"), "Opus 5.5");
     assert_eq!(state.model_label("gone/model-x"), "model-x");
+    assert_eq!(
+        state.offered_model_label(Some("claude"), "opus").as_deref(),
+        Some("Opus 5.5")
+    );
+}
+
+#[test]
+fn a_model_can_use_the_catalogue_spelling_of_its_bare_versioned_id() {
+    let mut state = connected_state(true);
+    let mut catalogue = offer();
+    catalogue.instance = Some("other".into());
+    catalogue.models[0].id = "acme/scribe-pro-3-2".into();
+    catalogue.models[0].name = "Scribe Pro 3.2".into();
+    catalogue.models[1].id = "acme/lab-pro-3-2".into();
+    catalogue.models[1].name = "Custom name".into();
+    state.apply(AgentEvent::Offer(catalogue.clone()), true);
+    assert_eq!(state.model_label_for(Some("work"), "scribe-pro-3-2"), "Scribe Pro 3.2");
+    assert_eq!(state.model_label_for(Some("work"), "lab-pro-3-2"), "lab-pro-3-2");
+    assert_eq!(
+        state.model_label_for(Some("work"), "personal/scribe-pro-3-2"),
+        "scribe-pro-3-2"
+    );
+    let mut own = offer();
+    own.instance = Some("work".into());
+    own.models[0].id = "scribe-pro-3-2".into();
+    own.models[0].name = "My Model".into();
+    state.apply(AgentEvent::Offer(own), true);
+    state.apply(AgentEvent::Offer(catalogue), true);
+    assert_eq!(state.model_label_for(Some("work"), "scribe-pro-3-2"), "My Model");
+    state.clear_instance_offers_for_test();
+    assert_eq!(state.model_label_for(Some("work"), "scribe-pro-3-2"), "My Model");
 }
 
 #[test]

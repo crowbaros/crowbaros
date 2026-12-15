@@ -102,10 +102,35 @@ pub(crate) fn settings_line(configured: bool, no_harness: bool, connected: bool)
 /// 5.5" and "Gemini 4 Neon" stays whole.
 pub(crate) fn short_model_name(name: &str) -> &str {
     let word = |word: &str| !word.is_empty() && word.chars().all(char::is_alphabetic);
-    match name.split_once(' ') {
-        Some((maker, rest)) if word(maker) && rest.split(' ').next().is_some_and(word) => rest,
-        _ => name,
+    if let Some((maker, rest)) = name.split_once(' ')
+        && let Some((family, version)) = rest.split_once(' ')
+        && word(maker)
+        && word(family)
+        && version.starts_with(|c: char| c.is_ascii_digit())
+    {
+        return rest;
     }
+    name
+}
+
+fn composer_harness(state: &agent::AgentState) -> Option<rows::HarnessMark> {
+    let id = state.active_instance()?;
+    let instances = state.instances();
+    if let Some(instance) = instances.iter().find(|inst| inst.config.id == id) {
+        return Some(rows::instance_mark(instance, instances));
+    }
+    if let Some(pending) = state.pending_move().filter(|m| m.to_instance == id) {
+        return Some(rows::move_endpoint_mark(
+            id,
+            &pending.to_harness_name,
+            pending.to_kind,
+            pending.to_accent.as_deref(),
+            instances,
+        ));
+    }
+    let name = state.enabled_harness_name(id)?;
+    let kind = crowbar_protocol::lever::HarnessKind::from_word(id).filter(|k| k.label() == name);
+    Some(rows::move_endpoint_mark(id, name, kind, None, instances))
 }
 
 /// The most room the picker's lists take, on a surface this tall: what is
@@ -742,9 +767,14 @@ impl AgentSurface {
             SettingsLine::Controls { live } => live,
         };
         let model = state.shown_model();
+        let harness = composer_harness(state);
         let mut runs_on = match &model {
             Some(model) => state.model_label(model),
-            None => state.harnesses().first().cloned().unwrap_or_else(|| "Model".into()),
+            None => harness
+                .as_ref()
+                .map(|mark| mark.name.clone())
+                .or_else(|| state.harnesses().first().cloned())
+                .unwrap_or_else(|| "Model".into()),
         };
         let mut description = runs_on.clone();
         if compact {
@@ -768,19 +798,23 @@ impl AgentSurface {
         }
         let mode = state.shown_mode();
         let full_access = mode.as_deref().is_some_and(unrestricted_writes);
-        let harness = state
-            .active_instance()
-            .and_then(|id| state.instances().iter().find(|inst| inst.config.id == id))
-            .map(|inst| rows::instance_mark(inst, state.instances()));
-        if let Some(pending) = state
-            .pending_move()
-            .filter(|m| state.active_instance() == Some(&m.to_instance))
+        if let Some(mark) = &harness
+            && state
+                .pending_move()
+                .is_some_and(|m| state.active_instance() == Some(&m.to_instance))
         {
-            let name = harness.as_ref().map_or(&pending.to_harness_name, |mark| &mark.name);
-            description = format!("Next message to {name} · {description}");
-            let next = if column < 400. { "" } else { "Next · " };
-            runs_on = format!("{next}{name} · {runs_on}");
-        } else if let Some(mark) = &harness {
+            let name = &mark.name;
+            if model.is_some() {
+                description = format!("{name} · {description}");
+                runs_on = format!("{name} · {runs_on}");
+            }
+            description = format!("Next message to {description}");
+            if column >= 400. {
+                runs_on.insert_str(0, "Next · ");
+            }
+        } else if let Some(mark) = &harness
+            && model.is_some()
+        {
             description = format!("{} · {description}", mark.name);
         }
         let chip = |id: &'static str, control: &'static str| {

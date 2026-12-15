@@ -1354,6 +1354,54 @@ fn move_divider_helpers_format_tips_aria_labels_and_removed_instance_marks() {
 }
 
 #[gpui::test]
+fn a_new_thread_names_the_selected_harness_before_its_inventory_arrives(cx: &mut gpui::TestAppContext) {
+    use crate::agent::{AgentEvent, AgentIntent, ThreadAction, types::StatusInfo, wire::parse_agent_event};
+    use gpui::{Role, px, size};
+    use serde_json::json;
+
+    let model = drawer_test_model(cx);
+    model.update(cx, |m, _| {
+        let ctrl = &mut m.agent;
+        let mut status = StatusInfo {
+            lever_version: "test".into(),
+            harness_started: true,
+            harnesses: vec!["Work".into(), "OpenCode".into()],
+            harness_ids: vec!["custom".into(), "opencode".into()],
+            free_hosted_models: true,
+            models_chosen: true,
+            default_mode: None,
+            new_thread: Default::default(),
+            last_pick: Default::default(),
+            settings_error: None,
+        };
+        status.new_thread.instance = Some("opencode".into());
+        ctrl.handle_event(AgentEvent::Connected {
+            status,
+            resumed: None,
+            preserved_thread: None,
+            resume_error: None,
+        });
+        ctrl.handle_intent(AgentIntent::DrawerOpened);
+        ctrl.handle_intent(AgentIntent::Action(ThreadAction::New));
+        ctrl.handle_event(
+            parse_agent_event(&json!({"reply":"models","instance":"opencode","supported":true,
+            "models":[{"id":"zen/big-pickle","name":"Big Pickle"}],"default":"zen/big-pickle"}))
+            .unwrap(),
+        );
+    });
+    let (_, win) =
+        cx.add_window_view(|_, cx| super::AgentSurface::new(model, "Virtual-1".into(), 0., 1080., false, cx));
+    win.simulate_resize(size(px(360.), px(800.)));
+    win.run_until_parked();
+    let tree = crowbar_ui::capture_window_tree(win).unwrap();
+    assert!(
+        tree.nodes
+            .iter()
+            .any(|(_, node)| node.role() == Role::Button && node.label() == Some("OpenCode · Big Pickle"))
+    );
+}
+
+#[gpui::test]
 fn a_narrow_picker_names_the_destination_and_keeps_settings_in_reach(cx: &mut gpui::TestAppContext) {
     use crate::agent::{AgentEvent, wire::parse_agent_event};
     use gpui::{Role, px, size};
@@ -1906,6 +1954,9 @@ fn a_models_name_drops_its_makers_where_room_is_short_and_another_word_follows()
     assert_eq!(short_model_name("GPT 6.2 Sol"), "GPT 6.2 Sol");
     assert_eq!(short_model_name("claude-sonnet-5-5"), "claude-sonnet-5-5");
     assert_eq!(short_model_name("OpenCode"), "OpenCode");
+    assert_eq!(short_model_name("Big Pickle"), "Big Pickle");
+    assert_eq!(short_model_name("Big Pickle · High"), "Big Pickle · High");
+    assert_eq!(short_model_name("Grok Code Fast"), "Grok Code Fast");
 }
 
 #[test]

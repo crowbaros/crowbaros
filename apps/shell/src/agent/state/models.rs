@@ -99,12 +99,7 @@ impl AgentState {
     /// the drawer's active offer, or the last any offer gave, else what its ID
     /// has after its provider.
     pub(crate) fn model_label_for(&self, instance: Option<&str>, id: &str) -> String {
-        let named = |models: &[ModelInfo]| models.iter().find(|m| m.id == id).map(|m| m.label().to_string());
-        instance
-            .and_then(|inst| self.instance_offers.get(inst))
-            .and_then(|offer| named(&offer.models))
-            .or_else(|| named(&self.models))
-            .or_else(|| self.model_names.get(id).cloned())
+        self.offered_model_label(instance, id)
             .unwrap_or_else(|| id.split_once('/').map_or(id, |(_, rest)| rest).to_string())
     }
 
@@ -119,6 +114,16 @@ impl AgentState {
         for model in &offer.models {
             if !model.name.trim().is_empty() {
                 self.model_names.insert(model.id.clone(), model.name.clone());
+                if let Some((_, bare)) = model.id.split_once('/')
+                    && bare.contains('-')
+                    && !bare.contains('/')
+                    && bare.bytes().any(|b| b.is_ascii_digit())
+                    && model.name.to_ascii_lowercase().replace([' ', '.'], "-") == bare
+                {
+                    self.model_names
+                        .entry(bare.to_string())
+                        .or_insert_with(|| model.name.clone());
+                }
             }
         }
     }
@@ -328,6 +333,11 @@ impl AgentState {
         }
     }
 
+    pub(crate) fn enabled_harness_name(&self, instance: &str) -> Option<&str> {
+        let index = self.enabled_instance_ids.iter().position(|id| id == instance)?;
+        self.harnesses.get(index).map(String::as_str).filter(|s| !s.is_empty())
+    }
+
     /// The harness instance to save with a new-thread pick: the active
     /// instance, or the one that supplied the current offer.
     pub(crate) fn last_pick_instance(&self) -> Option<&str> {
@@ -350,19 +360,13 @@ impl AgentState {
         false
     }
 
-    /// The label of `model` when `instance`'s cached offer or the drawer's
-    /// current offer lists it.
-    pub(crate) fn offered_model_label(&self, instance: Option<&str>, model: &str) -> Option<String> {
+    pub(crate) fn offered_model_label(&self, instance: Option<&str>, id: &str) -> Option<String> {
+        let named = |models: &[ModelInfo]| models.iter().find(|m| m.id == id).map(|m| m.label().to_string());
         instance
-            .and_then(|instance| self.instance_offers.get(instance))
-            .and_then(|offer| offer.models.iter().find(|m| m.id == model))
-            .map(|m| m.label().to_string())
-            .or_else(|| {
-                self.models
-                    .iter()
-                    .any(|m| m.id == model)
-                    .then(|| self.model_label(model))
-            })
+            .and_then(|inst| self.instance_offers.get(inst))
+            .and_then(|offer| named(&offer.models))
+            .or_else(|| named(&self.models))
+            .or_else(|| self.model_names.get(id).cloned())
     }
 
     /// The harnesses on the Model picker's rail: each that is on, and the
