@@ -1084,6 +1084,50 @@ fn opencode_ask_first_allows_readonly_and_root_os_actions_and_asks_for_non_root_
 }
 
 #[test]
+fn large_action_permissions_fit_the_spawn_environment_without_changing_a_rule() {
+    let spec = McpServerSpec::crowbar(
+        PathBuf::from("/usr/local/bin/crowbar-lever"),
+        Path::new("/tmp/tools.sock"),
+        "fixture",
+        "",
+    )
+    .with_action_permissions(
+        (0..4096)
+            .map(|i| crate::actions::ActionPermission {
+                tool_name: format!("sensor_read_{i:04}"),
+                mutates: i % 2 == 0,
+                needs_root: i % 3 == 0,
+            })
+            .collect(),
+    );
+    let existing = json!({
+        "model":"{env:MY_MODEL}",
+        "permission":{"crowbar_sensor_read_4095":"deny","edit":{"{env:MY_FOLDER}/résumé":"ask"}},
+        "agent":{ASK_FIRST_GENERAL_SUBAGENT:{"permission":{"crowbar_sensor_read_0001":"ask"}}}
+    })
+    .to_string();
+    let expected = opencode_config_content_with_mcp(Some(&existing), &[], Some(&spec), None);
+    assert!(expected.len() > 2 * 128 * 1024);
+    let (env, _) = build_harness_env_with_mcp(&[], Some(&existing), &[], false, None, Some(&spec));
+    let mut content = env
+        .iter()
+        .find(|(k, _)| k == "OPENCODE_CONFIG_CONTENT")
+        .unwrap()
+        .1
+        .clone();
+    assert!(content.contains("{env:MY_MODEL}"));
+    assert_eq!(content.matches("{env:MY_FOLDER}").count(), 3);
+    for (key, value) in env {
+        assert!(key.len() + value.len() + 2 <= 128 * 1024, "{key}");
+        if key.starts_with("CROWBAR_OPENCODE_RULES_") {
+            assert!(!value.contains("CROWBAR_MCP_AUTH"));
+        }
+        content = content.replace(&format!("{{env:{key}}}"), &value);
+    }
+    assert_eq!(content, expected);
+}
+
+#[test]
 fn build_discovery_env_strips_crowbar_thread_id() {
     let config = HarnessConfig {
         id: "opencode".into(),

@@ -478,10 +478,10 @@ impl Service {
                 return mcp_error("Could not identify the calling thread for this tool call.");
             }
         }
+        if !mcp::is_builtin_tool(tool) {
+            self.refresh_actions();
+        }
         if confirmation.is_some() || review.is_some() {
-            if review.is_none() {
-                self.refresh_actions();
-            }
             let changes = matches!(
                 tool,
                 mcp::TOOL_SET_WAIT
@@ -861,7 +861,6 @@ impl Service {
                 }
             }
             other => {
-                self.refresh_actions();
                 let Some(action) = self.actions.get(other).cloned() else {
                     return mcp_error(&format!("Unknown tool: {other}"));
                 };

@@ -155,14 +155,14 @@ pub(super) fn describe(id: ActionId, action: Action) -> ActionDescriptor {
         Action::PowerRestart | Action::PowerOff | Action::PowerSleep => {
             let (summary, description) = match action {
                 Action::PowerRestart => (
-                    "Restart the machine.",
+                    "Restart the machine. Apps close without saving.",
                     format!(
                         "Restart the machine now ({}) via Base's root helper behind Fulcrum's ask. Apps close without saving.",
                         PowerAct::Restart.program()
                     ),
                 ),
                 Action::PowerOff => (
-                    "Power off the machine.",
+                    "Power off the machine. Apps close without saving.",
                     format!(
                         "Power off the machine now ({}) via Base's root helper behind Fulcrum's ask. Apps close without saving.",
                         PowerAct::Off.program()
@@ -202,12 +202,12 @@ pub(super) fn describe(id: ActionId, action: Action) -> ActionDescriptor {
         Action::SnapshotsCreate | Action::SnapshotsRestore => {
             let (summary, description) = if action == Action::SnapshotsCreate {
                 (
-                    "Make a read-only system snapshot.",
+                    "Take a read-only snapshot of system files, excluding home.",
                     "Make a read-only Btrfs snapshot of the system files, named by its label, via Base's root helper behind Fulcrum's ask. The person's home is not in it.",
                 )
             } else {
                 (
-                    "Restore the system from a snapshot at the next boot.",
+                    "Restore system files from a snapshot at the next boot. Home stays intact.",
                     "Stage a read-only system snapshot so the system files return to it at the next boot, via Base's root helper behind Fulcrum's ask. The person's home stays as it is.",
                 )
             };
@@ -376,7 +376,7 @@ pub(super) fn describe(id: ActionId, action: Action) -> ActionDescriptor {
         Action::SoftwareRemove => ActionDescriptor {
             thing: id.thing().to_string(),
             act: id.act().to_string(),
-            summary: "Remove one or more Void packages.".to_string(),
+            summary: "Remove Void packages and their unused dependencies.".to_string(),
             description: "Remove one or more Void Linux packages recursively (xbps-remove -R) via Base's root helper behind Fulcrum's ask, with no password and no terminal.".to_string(),
             mutates: true,
             needs_root: true,
@@ -461,10 +461,13 @@ pub(super) fn describe(id: ActionId, action: Action) -> ActionDescriptor {
             let (summary, what) = match action {
                 Action::ServicesStart => ("Start a service.", "Start a runit service (sv start)"),
                 Action::ServicesStop => (
-                    "Stop a service.",
+                    "Stop a service unless Base keeps it up.",
                     "Stop a runit service (sv stop) until it is started again or the machine restarts",
                 ),
-                _ => ("Restart a service.", "Stop a runit service and start it again (sv restart)"),
+                _ => (
+                    "Restart a service unless Base keeps it up.",
+                    "Stop a runit service and start it again (sv restart)",
+                ),
             };
             ActionDescriptor {
                 thing: id.thing().to_string(),
@@ -492,7 +495,7 @@ pub(super) fn describe(id: ActionId, action: Action) -> ActionDescriptor {
         Action::DiagnosticsCore => ActionDescriptor {
             thing: id.thing().to_string(),
             act: id.act().to_string(),
-            summary: "Copy a core dump to the person.".to_string(),
+            summary: "Copy a core dump into home. Its contents may expose secrets to apps and the Agent.".to_string(),
             description: format!(
                 "Copy one core dump from {CORES_DIR}, where Base keeps them for root alone, to ~/{CORES_IN_HOME}/<name>, written by the person's own account, which every program running as the person can read, the Agent among them, via Base's root helper behind Fulcrum's ask. The ask names the core, the program that dumped it, its size, and where the copy goes, and says that a core holds what its program held: a core of the shell, the unlock helper, or the root helper may hold the person's password, and one of Lever, a harness, or the keyring's daemon values from the keyring. The socklog group, the person among it, may list {CORES_DIR}, and the system's log says when a program dumped core and where. A name that is not core.<program>.<process>.<time>, or a core that is not there, is invalid input, refused before any ask."
             ),

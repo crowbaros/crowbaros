@@ -13,9 +13,11 @@ use crate::version::{LEVER_VERSION, PROTOCOL_VERSION};
 use crowbar_ipc::frames::{self, DEFAULT_MAX_FRAME, LARGE_MAX_FRAME};
 use crowbar_protocol::lever::{ClientRequest, McpImageBlock, Reply};
 use serde_json::{Value, json};
+use std::collections::HashSet;
 use std::io::{self, BufRead, Write};
 use std::os::unix::net::UnixStream;
 use std::path::{Path, PathBuf};
+use std::sync::LazyLock;
 use std::time::Duration;
 
 pub use crowbar_protocol::lever::{
@@ -235,10 +237,15 @@ pub(crate) fn review_tool_definitions() -> Vec<Value> {
 
 /// Whether `name` is one of Lever's built-in MCP tool names.
 pub fn is_builtin_tool(name: &str) -> bool {
-    is_review_tool(name)
-        || tool_definitions()
+    static NAMES: LazyLock<HashSet<String>> = LazyLock::new(|| {
+        tool_definitions()
             .as_array()
-            .is_some_and(|arr| arr.iter().any(|t| t.get("name").and_then(Value::as_str) == Some(name)))
+            .into_iter()
+            .flatten()
+            .filter_map(|tool| tool["name"].as_str().map(str::to_owned))
+            .collect()
+    });
+    is_review_tool(name) || NAMES.contains(name)
 }
 
 /// What a call to one of the OS actions Lever serves shows the person: its
@@ -280,7 +287,7 @@ pub fn tool_definitions() -> Value {
     json!([
         {
             "name": TOOL_MAKE_PROJECT,
-            "description": "Make the current thread a project by tying it to a folder. Creates the folder if it does not exist, or uses an existing folder as-is without changing anything in it. Defaults to ~/Projects/<name> unless 'place' is given (for example '~/Code' puts the project at '~/Code/<name>'). After this call, subsequent turns run in the project's folder automatically with the thread's prior conversation preserved; if you run a command in the same turn, use the returned path.",
+            "description": "Tie the main thread to an existing or new project folder. Use the returned path for this turn. Later turns start there.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
@@ -305,7 +312,7 @@ pub fn tool_definitions() -> Value {
         },
         {
             "name": TOOL_DESKTOP_CONTEXT,
-            "description": "Inspect the current desktop state from Fulcrum: active workspace, active window, all open windows (with stable IDs, app_id, title, workspace, display, layout mode, rect geometry, attention flag, and minimized flag), connected displays, pointer display, and whether the desktop is locked. Returns metadata only — never window contents or clipboard.",
+            "description": "List windows and their IDs, workspaces, displays, keyboard focus and lock state. Returns metadata only.",
             "inputSchema": {
                 "type": "object",
                 "properties": {},
@@ -320,7 +327,7 @@ pub fn tool_definitions() -> Value {
         },
         {
             "name": TOOL_READ_CLIPBOARD,
-            "description": "Read a clipboard (UTF-8 text up to 64 KiB, or a PNG image). By default (source='person') reads the person's clipboard, which is isolated from the Agent's own clipboard and requires a Clipboard Share (asking inline if not yet shared). Pass source='agent' to read this thread's own isolated Agent clipboard (populated when the Agent copies with Ctrl+C, Ctrl+Shift+C, or an app's Copy button inside a shared window); source='agent' never reads the person's clipboard and needs no separate Clipboard Share. Always unavailable while the desktop is locked.",
+            "description": "Read clipboard text (up to 64 KiB) or a PNG. The person's clipboard needs a share. This thread's own clipboard needs none. Unavailable while locked.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
@@ -341,7 +348,7 @@ pub fn tool_definitions() -> Value {
         },
         {
             "name": TOOL_READ_SELECTION,
-            "description": "Read a primary selection (highlighted UTF-8 text up to 64 KiB). By default (source='person') reads the person's primary selection, which is isolated from the Agent's own selection and requires a Clipboard Share (asking inline if not yet shared). Pass source='agent' to read this thread's own isolated Agent primary selection (populated when the Agent highlights text via drag or double-click inside a shared window); source='agent' never reads the person's selection and needs no separate Clipboard Share. Always unavailable while the desktop is locked.",
+            "description": "Read the highlighted text in a primary selection (up to 64 KiB). The person's selection needs a share. This thread's own selection needs none. Unavailable while locked.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
@@ -362,7 +369,7 @@ pub fn tool_definitions() -> Value {
         },
         {
             "name": TOOL_CAPTURE_WINDOW,
-            "description": "Alias for capture: capture one open window by its window ID (from desktop_context) as lossless PNG (up to 512 KiB) or lossy JPEG above 512 KiB. When the window has not changed since this thread's last capture, returns a plain text unchanged statement with no image unless fresh: true is passed. Prefer capture (or capture: true on click/type/key/drag/scroll) when driving a window. For the person's windows, requires an active Share or pinned Window Allowance and is unavailable while locked. A window this thread opened (desktop_context marks it as yours) needs no share, even while the desktop is locked.",
+            "description": "Alias for capture. Read one window as an image. The person's windows need a capture or use share.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
@@ -387,7 +394,7 @@ pub fn tool_definitions() -> Value {
         },
         {
             "name": TOOL_CAPTURE_DISPLAY,
-            "description": "Capture a connected display by its display name (from desktop_context), replacing the wallpaper with the theme's flat canvas colour and excluding the Agent's surface, mark overlay, and ask cards, downscaled to at most 1920px on the longest edge. Returns lossless PNG up to 512 KiB or lossy JPEG above 512 KiB; when unchanged since this thread's last capture, returns a plain text unchanged statement with no image unless fresh: true is passed. Requires an active Share or Display Allowance for that display; if not yet shared, the person is asked inline in the Agent's surface. Always unavailable while the desktop is locked.",
+            "description": "Capture a display without the Agent's surface, mark or asks. Requires a display share and an unlocked desktop.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
@@ -412,7 +419,7 @@ pub fn tool_definitions() -> Value {
         },
         {
             "name": TOOL_CAPTURE,
-            "description": "Capture one open window by its window ID (from desktop_context), excluding the Agent's surface, mark overlay, and ask cards, downscaled to at most 1920px on the longest edge. Returns lossless PNG up to 512 KiB or lossy JPEG above 512 KiB; when unchanged since this thread's last capture, returns a plain text unchanged statement with no image unless fresh: true is passed. Pixel coordinates in click, double_click, drag, scroll, and zoom map from this capture. For the person's windows, satisfied by a capture share or a live use share. A window this thread opened (desktop_context marks it as yours) needs no share, even while the desktop is locked.",
+            "description": "Capture a window as an image for inspection or pointer coordinates. The person's windows need a capture or use share. This thread's own windows need none.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
@@ -437,7 +444,7 @@ pub fn tool_definitions() -> Value {
         },
         {
             "name": TOOL_CLICK,
-            "description": "Click inside a shared open app window with the Agent's pointer at pixel coordinates (x, y) from the last capture of that window (or those a capture would have now, before the thread's first) (id must be a window ID like '0x5' from desktop_context, never a display name). For the person's windows, requires a live use share (window or display); if not yet shared for use, pauses on an inline share card in the Agent's surface. A window this thread opened (desktop_context marks it as yours) needs no share, even while the desktop is locked.",
+            "description": "Click once in a window at capture coordinates. The person's windows need a use share. This thread's own windows need none.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
@@ -460,7 +467,7 @@ pub fn tool_definitions() -> Value {
         },
         {
             "name": TOOL_DOUBLE_CLICK,
-            "description": "Double-click inside a shared open app window with the Agent's pointer at pixel coordinates (x, y) from the last capture of that window (or those a capture would have now, before the thread's first) (id must be a window ID like '0x5' from desktop_context, never a display name). For the person's windows, requires a live use share (window or display). A window this thread opened (desktop_context marks it as yours) needs no share, even while the desktop is locked.",
+            "description": "Double-click in a window at capture coordinates. The person's windows need a use share. This thread's own windows need none.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
@@ -483,7 +490,7 @@ pub fn tool_definitions() -> Value {
         },
         {
             "name": TOOL_DRAG,
-            "description": "Drag with the Agent's pointer from (from_x, from_y) to (to_x, to_y) in pixel coordinates of an open app window's last capture (or those a capture would have now, before the thread's first) (id must be a window ID like '0x5' from desktop_context, never a display name). For the person's windows, requires a live use share (window or display). A window this thread opened (desktop_context marks it as yours) needs no share, even while the desktop is locked.",
+            "description": "Drag between two points in a window at capture coordinates. The person's windows need a use share. This thread's own windows need none.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
@@ -508,7 +515,7 @@ pub fn tool_definitions() -> Value {
         },
         {
             "name": TOOL_SCROLL,
-            "description": "Scroll inside a shared open app window at pixel coordinates (x, y) from the last capture (or those a capture would have now, before the thread's first) using wheel steps (dx, dy). Positive dy scrolls down, negative dy scrolls up. id must be a window ID like '0x5' from desktop_context, never a display name. For the person's windows, requires a live use share (window or display). A window this thread opened (desktop_context marks it as yours) needs no share, even while the desktop is locked.",
+            "description": "Scroll by wheel steps in a window at capture coordinates. The person's windows need a use share. This thread's own windows need none.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
@@ -532,7 +539,7 @@ pub fn tool_definitions() -> Value {
         },
         {
             "name": TOOL_TYPE,
-            "description": "Type plain UTF-8 text into a shared open app window using the Agent's keyboard (never moving the person's keyboard focus). id must be a window ID like '0x5' from desktop_context, never a display name. For the person's windows, requires a live use share (window or display). A window this thread opened (desktop_context marks it as yours) needs no share, even while the desktop is locked.",
+            "description": "Type text in a window with the Agent's keyboard. The person's windows need a use share. This thread's own windows need none.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
@@ -553,7 +560,7 @@ pub fn tool_definitions() -> Value {
         },
         {
             "name": TOOL_KEY,
-            "description": "Press a named key or key chord (for example 'Return', 'Tab', 'Escape', 'Ctrl+c', 'Ctrl+Shift+v') in a shared open app window using the Agent's keyboard. Never triggers Fulcrum's own compositor bindings. id must be a window ID like '0x5' from desktop_context, never a display name. For the person's windows, requires a live use share (window or display). A window this thread opened (desktop_context marks it as yours) needs no share, even while the desktop is locked.",
+            "description": "Press a key or chord in a window without triggering Fulcrum bindings. The person's windows need a use share. This thread's own windows need none.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
@@ -574,7 +581,7 @@ pub fn tool_definitions() -> Value {
         },
         {
             "name": TOOL_RUN_AS_ROOT,
-            "description": "Run one command as root on this machine, behind the person's yes. CrowbarOS shows the person the exact command in an ask over the Agent's surface, and it runs only if they say yes; it never brings the surface up, so the person may answer later. Give 'argv' as the program and each argument as its own string (never a shell string: no pipes, redirections, or globs), and 'cwd' as an absolute path (default '/'). A program named without '/' is found in the usual root paths. Returns the person's answer and the command's result and output. If the person has not answered within about three minutes, the tool says the ask still waits: end your turn, and the answer comes as your next message. Prefer a named action (such as software_install) where one exists.",
+            "description": "Run one command as root behind a protected ask. Prefer a named action. Pass literal arguments without shell syntax. A pending answer can resume the thread in a later turn.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
@@ -592,7 +599,7 @@ pub fn tool_definitions() -> Value {
         },
         {
             "name": TOOL_RUN_AS_ROOT_IN_ORDER,
-            "description": "Run an ordered list of acts as root behind one yes from the person. Each act is a command ({\"argv\": [...], \"cwd\": \"/...\"}) or a named action ({\"action\": \"software install\", \"args\": {\"packages\": [\"ripgrep\"]}}). The person sees the whole list in one ask over the Agent's surface. The acts run in order and stop at the first that fails, naming which. Returns as run_as_root does.",
+            "description": "Run commands and named actions as root under one protected ask. Each item pairs argv with optional cwd or an action name such as 'software install' with args. Stop at the first failure.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
@@ -616,7 +623,7 @@ pub fn tool_definitions() -> Value {
         },
         {
             "name": TOOL_WAIT,
-            "description": "Wait within the current turn for something to happen on the machine instead of sleeping and looking again. Pass 'on' to wait for an event: 'window_opened' or 'window_closed' (matching optional 'id', 'app_id', or 'title' substring on windows visible in desktop_context; returns metadata only, never contents), 'window_drawn' (waits for a shared window 'id' to draw a new frame, optionally returning a capture), 'process_exited' (waits for a process in this thread's own control group, optionally matching 'pid' or 'command', returning its exit_code or signal), 'service_started' or 'service_failed' (a service of the machine, optionally matching its 'service' name; Lever reads the machine's service report every 5 s, so an event can come up to 5 s late, and a restart shows as failed then started), 'notification_arrived' (a notification comes, optionally matching the 'app' that sent it; returns the app and the time, never the text), or 'file_changed' (a file changes in this thread's project folder, optionally under 'path', relative to the folder; returns its path in the folder and whether it was created, written, or removed; only changes after the wait began count). Returns the matched event or timed_out when timeout_ms elapses (default 30000 ms, cap 180000 ms; capped at 5000 ms for 'window_drawn'). Calling wait(id, wait_ms?, capture?) without 'on' is a shorthand for 'window_drawn' on that shared window.",
+            "description": "Wait in this turn for a window, process, service, notification or project file event. Returns the event or timed_out. Notifications omit the text.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
@@ -686,7 +693,7 @@ pub fn tool_definitions() -> Value {
         },
         {
             "name": TOOL_ZOOM,
-            "description": "Capture a zoomed-in cropped image (lossless PNG up to 512 KiB, or lossy JPEG above 512 KiB) of a rectangle (x, y, width, height) in pixel coordinates of an open app window's last capture (or those a capture would have now, before the thread's first) so you can inspect small text or controls clearly. id must be a window ID like '0x5' from desktop_context, never a display name. For the person's windows, satisfied by a capture share or a live use share. A window this thread opened (desktop_context marks it as yours) needs no share, even while the desktop is locked.",
+            "description": "Enlarge a rectangle in a window's capture to inspect small details. The person's windows need a capture or use share. This thread's own windows need none.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
@@ -708,7 +715,7 @@ pub fn tool_definitions() -> Value {
         },
         {
             "name": TOOL_READ_TERMINAL,
-            "description": "Read a shared foot terminal window as exact plain UTF-8 text (up to 64 KiB), returning either the visible screen ('visible', default) or the full scrollback plus visible lines ('scrollback', truncated to the most recent 64 KiB if larger). Requires a live use share for the foot window (or its display); if not yet shared for use, pauses on an inline share card in the Agent's surface. Refuses windows that are not foot (use capture for other apps). While a full-screen program is active in foot, 'visible' works and 'scrollback' is unavailable.",
+            "description": "Read up to 64 KiB from a foot terminal. The person's windows need a use share. Full-screen programs expose only the visible rows.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
@@ -734,7 +741,7 @@ pub fn tool_definitions() -> Value {
         },
         {
             "name": TOOL_READ_TREE,
-            "description": "Read the controls of an app window as text: each control's role, name, text, state, the acts it takes, and its place, in the same pixel coordinates the pointer tools take (those of the window's capture). Use it to find a button, field, or tab and then click or type there with the pointer tools; this tool takes no act itself. For the person's windows, requires a share that lets the Agent see the window (shared to look at or to use); if not yet shared, pauses on an inline share card in the Agent's surface. A window this thread opened (desktop_context marks it as yours) needs no share, even while the desktop is locked. GTK and Qt apps and CrowbarOS's own apps give their controls, and a Chromium the thread started gives its pages too. Chromium started by the person gives its window alone, and foot gives none: use capture or read_terminal there. Capped at 600 controls.",
+            "description": "Inspect up to 600 controls and their capture coordinates in a window. The person's windows need a capture or use share. Use read_terminal for foot.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
@@ -755,7 +762,7 @@ pub fn tool_definitions() -> Value {
         },
         {
             "name": TOOL_SET_WAIT,
-            "description": "Set a wait that outlasts this turn, so this thread's next turn starts when something happens on the machine, instead of looking again and again. The turn it starts is told which event it was. 'on' is one of: 'window_opened' or 'window_closed' (with 'app_id', 'title' substring, or window 'id', as in desktop_context; 'repeat': true to come each time, as for a service, a notification, or a file), 'process_exited' (with the 'pid' of a process in this thread's own control group, as a background build you started), 'service_started' or 'service_failed' (optionally one 'service' by name), 'notification_arrived' (optionally from one 'app'; never its text), 'file_changed' (in this thread's project folder, optionally under 'path'), or 'time' (a schedule: 'at' an RFC 3339 time with its offset, or 'in_minutes', for once; 'every_minutes', at least 5, for again and again, starting 'at' or one interval from now). A thread has at most 8 waits, and a wait starts at most one turn a minute and 12 an hour: one that comes more often is held. A Stop by the person holds every wait until their next message. To wait within this turn, use 'wait' instead. Returns the wait's ID; end it with end_wait.",
+            "description": "Start a future turn on an event or schedule. Each thread can keep eight waits. Stop holds them until the person's next message. Returns a wait ID.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
@@ -791,7 +798,7 @@ pub fn tool_definitions() -> Value {
         },
         {
             "name": TOOL_LIST_WAITS,
-            "description": "List this thread's waits that outlast their turn: each wait's ID, what it waits on, whether it repeats, whether it is held (by the person's Stop, or for coming too often), and when a schedule next comes.",
+            "description": "List this thread's saved waits, including their IDs, conditions, schedules and whether they repeat or are held.",
             "inputSchema": {
                 "type": "object",
                 "properties": {},
@@ -806,7 +813,7 @@ pub fn tool_definitions() -> Value {
         },
         {
             "name": TOOL_END_WAIT,
-            "description": "End one of this thread's waits that outlast their turn, by its ID from set_wait or list_waits.",
+            "description": "Cancel one saved wait in this thread by its ID.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
@@ -824,7 +831,7 @@ pub fn tool_definitions() -> Value {
         },
         {
             "name": TOOL_READ_THREAD,
-            "description": "Read recorded turns of a thread in Lever (defaulting to the calling thread, or any thread by 'thread_id'). Returns bounded JSON (up to 64 KiB) with thread metadata, newest-first turns (including harness move records), pagination cursors, and Unicode character text offsets. Use view='messages' (default) for conversation or view='activity' to also include acts, requests, subagents, and notes. Never returns raw Share payloads.",
+            "description": "Read messages or activity from a recorded thread, one page at a time. Returns up to 64 KiB with text offsets and no raw shares.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
@@ -881,7 +888,7 @@ pub fn tool_definitions() -> Value {
         },
         {
             "name": TOOL_LIST_THREADS,
-            "description": "List recorded threads in Lever, most recently updated first, with pagination ('limit', 'cursor') and optional 'include_archived'. Returns bounded JSON (up to 64 KiB) with each thread's ID, title, project folder, harness instance, model, state, updated timestamp, and turn count.",
+            "description": "Find recorded threads and their IDs, project folders, harnesses and status. Returns a page of up to 64 KiB, most recently updated first.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
@@ -1069,6 +1076,7 @@ where
                         "capabilities": {
                             "tools": {}
                         },
+                        "instructions": "CrowbarOS actions for the desktop, apps, settings, software, services and threads. The crowbar describe command gives full OS action details and schemas.",
                         "serverInfo": {
                             "name": MCP_SERVER_NAME,
                             "version": LEVER_VERSION

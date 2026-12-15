@@ -40,6 +40,7 @@ const INVOKE_TIMEOUT: Duration = Duration::from_secs(170);
 pub(crate) const IN_TURN_ROOT_WAIT: Duration = Duration::from_secs(170);
 const _: () = assert!(INVOKE_TIMEOUT.as_secs() == IN_TURN_ROOT_WAIT.as_secs());
 const _: () = assert!(INVOKE_TIMEOUT.as_secs() < crate::mcp::BRIDGE_LONG_CALL_TIMEOUT.as_secs());
+const MAX_CATALOG_BYTES: usize = crowbar_ipc::frames::DEFAULT_MAX_FRAME;
 const MAX_OUTPUT_BYTES: usize = 256 * 1024;
 
 /// One OS action discovered from `crowbar describe`.
@@ -48,7 +49,6 @@ pub(crate) struct ActionTool {
     pub tool_name: String,
     pub thing: String,
     pub act: String,
-    pub summary: String,
     pub description: String,
     pub mutates: bool,
     pub needs_root: bool,
@@ -59,14 +59,9 @@ pub(crate) struct ActionTool {
 impl ActionTool {
     /// Renders this OS action as an MCP `tools/list` entry.
     pub(crate) fn to_mcp_tool_json(&self) -> Value {
-        let description = if self.description.is_empty() {
-            self.summary.as_str()
-        } else {
-            self.description.as_str()
-        };
         json!({
             "name": self.tool_name,
-            "description": description,
+            "description": self.description,
             "inputSchema": self.input_schema,
             "annotations": {
                 "readOnlyHint": !self.mutates,
@@ -120,12 +115,20 @@ pub(crate) fn parse_description(bytes: &[u8]) -> Result<Vec<ActionTool>, String>
                 "OS action '{tool_name}' input_schema must be a JSON Schema object."
             ));
         }
+        let summary = [action.summary.trim(), action.description.trim()]
+            .into_iter()
+            .find(|s| !s.is_empty())
+            .unwrap_or(&tool_name);
+        let description = match (action.needs_root, action.mutates) {
+            (true, true) => format!("{summary} Runs as root and may require the person's yes."),
+            (true, false) => format!("{summary} Reads as root."),
+            (false, _) => summary.to_owned(),
+        };
         tools.push(ActionTool {
             tool_name,
             thing: action.thing,
             act: action.act,
-            summary: action.summary,
-            description: action.description,
+            description,
             mutates: action.mutates,
             needs_root: action.needs_root,
             input_schema: action.input_schema,
@@ -202,19 +205,10 @@ fn run_bounded(
     program: &Path,
     args: &[&str],
     stdin_bytes: Option<&[u8]>,
-    log: Option<&mut Log>,
-    timeout: Duration,
-) -> Result<(i32, Vec<u8>, Vec<u8>), String> {
-    run_bounded_cancellable(program, args, stdin_bytes, ActionRunContext::default(), log, timeout)
-}
-
-fn run_bounded_cancellable(
-    program: &Path,
-    args: &[&str],
-    stdin_bytes: Option<&[u8]>,
     ctx: ActionRunContext<'_>,
     mut log: Option<&mut Log>,
     timeout: Duration,
+    stdout_limit: usize,
 ) -> Result<(i32, Vec<u8>, Vec<u8>), String> {
     let build_cmd = || {
         let mut cmd = Command::new(program);
@@ -266,7 +260,7 @@ fn run_bounded_cancellable(
 
     let stdout_pipe = worker.child().stdout.take();
     let stderr_pipe = worker.child().stderr.take();
-    let out_thread = std::thread::spawn(move || read_bounded_pipe(stdout_pipe, MAX_OUTPUT_BYTES));
+    let out_thread = std::thread::spawn(move || read_bounded_pipe(stdout_pipe, stdout_limit));
     let err_thread = std::thread::spawn(move || read_bounded_pipe(stderr_pipe, MAX_OUTPUT_BYTES));
     let stdin_thread = if let Some(bytes) = stdin_bytes
         && let Some(mut stdin) = worker.child().stdin.take()
@@ -325,7 +319,11 @@ fn run_bounded_cancellable(
     let (stdout, out_overflow) = out_thread.join().unwrap_or_default();
     let (stderr, err_overflow) = err_thread.join().unwrap_or_default();
     if out_overflow || err_overflow {
-        return Err("The crowbar command exceeded the 256 KiB output limit.".to_string());
+        let limit = if err_overflow { MAX_OUTPUT_BYTES } else { stdout_limit };
+        return Err(format!(
+            "The crowbar command exceeded the {} KiB output limit.",
+            limit / 1024
+        ));
     }
     let code = status.code().unwrap_or(-1);
     Ok((code, stdout, stderr))
@@ -458,21 +456,28 @@ impl ActionCatalog {
         if fp == self.last_fingerprint {
             return Ok(false);
         }
+        let previous = std::mem::take(&mut self.tools);
+        self.last_fingerprint = None;
         if fp.is_none() {
-            self.last_fingerprint = None;
-            let changed = !self.tools.is_empty();
-            self.tools.clear();
-            return Ok(changed);
+            return Ok(!previous.is_empty());
         }
 
-        let (code, stdout, stderr) = run_bounded(bin, &["describe"], None, None, DESCRIBE_TIMEOUT)?;
+        let (code, stdout, stderr) = run_bounded(
+            bin,
+            &["describe"],
+            None,
+            ActionRunContext::default(),
+            None,
+            DESCRIBE_TIMEOUT,
+            MAX_CATALOG_BYTES,
+        )?;
         if code != 0 {
             let err_text = String::from_utf8_lossy(&stderr).trim().to_string();
             return Err(format!("crowbar describe exited with status {code}: {err_text}"));
         }
         let next = parse_description(&stdout)?;
         self.last_fingerprint = fp;
-        let changed = next != self.tools;
+        let changed = next != previous;
         self.tools = next;
         Ok(changed)
     }
@@ -533,13 +538,14 @@ pub(crate) fn invoke_binary(
         Ok(b) => b,
         Err(e) => return (false, format!("Failed to encode arguments: {e}")),
     };
-    match run_bounded_cancellable(
+    match run_bounded(
         bin,
         &[&action.thing, &action.act, "--json", "--input", "-"],
         Some(&bytes),
         ctx,
         log,
         INVOKE_TIMEOUT,
+        MAX_OUTPUT_BYTES,
     ) {
         Ok((0, stdout, _)) => {
             let text = String::from_utf8_lossy(&stdout).trim().to_string();
@@ -631,6 +637,27 @@ mod tests {
         assert_eq!(tools[1].tool_name, "appearance_set");
         assert_eq!(tools[1].to_mcp_tool_json()["annotations"]["readOnlyHint"], false);
         assert_eq!(tools[1].to_mcp_tool_json()["annotations"]["destructiveHint"], true);
+    }
+
+    #[test]
+    fn descriptions_prefer_the_summary_and_keep_actions_without_one_discoverable() {
+        let doc = json!({
+            "schema_version": 1,
+            "actions": [
+                {"thing":"apps", "act":"list", "summary":" List apps. ", "description":"Long guide.",
+                 "mutates":false, "needs_root":false, "input_schema":{"type":"object"}},
+                {"thing":"snapshots", "act":"list", "summary":" ", "description":" List snapshots. ",
+                 "mutates":false, "needs_root":true, "input_schema":{"type":"object"}},
+                {"thing":"night-light", "act":"set", "mutates":true, "needs_root":false, "input_schema":{"type":"object"}}
+            ]
+        });
+        let tools = parse_description(&serde_json::to_vec(&doc).unwrap()).unwrap();
+        assert_eq!(tools[0].to_mcp_tool_json()["description"], "List apps.");
+        assert_eq!(
+            tools[1].to_mcp_tool_json()["description"],
+            "List snapshots. Reads as root."
+        );
+        assert_eq!(tools[2].to_mcp_tool_json()["description"], "night_light_set");
     }
 
     #[test]
@@ -740,7 +767,7 @@ mod tests {
             "#!/bin/sh\nif [ ! -f \"{}\" ]; then\n  echo 'busy' >&2\n  exit 1\nfi\ncat <<'EOF'\n{{\"schema_version\":1,\"actions\":[{{\"thing\":\"appearance\",\"act\":\"get\",\"summary\":\"Read\",\"description\":\"Read\",\"mutates\":false,\"needs_root\":false,\"input_schema\":{{\"type\":\"object\",\"properties\":{{}}}}}}]}}\nEOF\n",
             flag.display()
         );
-        fs::write(&bin, body).unwrap();
+        fs::write(&bin, &body).unwrap();
         fs::set_permissions(&bin, fs::Permissions::from_mode(0o755)).unwrap();
 
         let mut catalog = ActionCatalog::new(Some(bin.clone()));
@@ -750,6 +777,15 @@ mod tests {
         assert!(catalog.refresh().unwrap());
         assert_eq!(catalog.tools().len(), 1);
         assert_eq!(catalog.tools()[0].tool_name, "appearance_get");
+
+        fs::remove_file(&flag).unwrap();
+        fs::write(&bin, format!("{body}\n")).unwrap();
+        assert!(catalog.refresh().is_err());
+        assert!(catalog.mcp_tool_definitions().is_empty());
+        assert!(catalog.permission_specs().is_empty());
+        fs::write(&flag, b"ok").unwrap();
+        assert!(catalog.refresh().unwrap());
+        assert!(catalog.get("appearance_get").is_some());
 
         let _ = fs::remove_dir_all(&dir);
     }
@@ -992,8 +1028,10 @@ printf '{{"thread":"%s","wayland":"%s"}}\n' "${{CROWBAR_THREAD_ID:-UNSET}}" "${{
             Path::new("/bin/sh"),
             &["-c", "sleep 5"],
             Some(&large_stdin),
+            ActionRunContext::default(),
             None,
             Duration::from_millis(150),
+            MAX_OUTPUT_BYTES,
         )
         .unwrap_err();
         assert!(err.contains("timed out"), "{err}");
@@ -1001,15 +1039,24 @@ printf '{{"thread":"%s","wayland":"%s"}}\n' "${{CROWBAR_THREAD_ID:-UNSET}}" "${{
     }
 
     #[test]
-    fn run_bounded_errors_when_output_exceeds_limit() {
-        let err = run_bounded(
-            Path::new("/bin/sh"),
-            &["-c", "dd if=/dev/zero bs=1024 count=300 2>/dev/null | tr '\\0' 'a'"],
-            None,
-            None,
-            Duration::from_secs(3),
-        )
-        .unwrap_err();
-        assert!(err.contains("256 KiB output limit"), "{err}");
+    fn only_catalog_stdout_gets_the_larger_output_limit() {
+        for (stdout_limit, redirect, limit_kib) in [
+            (MAX_OUTPUT_BYTES, "", 256),
+            (MAX_CATALOG_BYTES, "", 4096),
+            (MAX_CATALOG_BYTES, "1>&2", 256),
+        ] {
+            let command = format!("dd if=/dev/zero bs=1024 count={} {redirect} 2>/dev/null", limit_kib + 1);
+            let err = run_bounded(
+                Path::new("/bin/sh"),
+                &["-c", &command],
+                None,
+                ActionRunContext::default(),
+                None,
+                Duration::from_secs(3),
+                stdout_limit,
+            )
+            .unwrap_err();
+            assert!(err.contains(&format!("{limit_kib} KiB output limit")), "{err}");
+        }
     }
 }

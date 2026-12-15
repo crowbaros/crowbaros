@@ -5,6 +5,7 @@ use super::jsonc::parse_jsonc;
 use crate::mcp::{self, McpServerSpec};
 use crowbar_protocol::lever::{OPENCODE_CONFIG_DIR_ENV, prefixed_tool_name};
 use serde_json::{Map, Value, json};
+use std::fmt::Write as _;
 use std::path::PathBuf;
 
 /// OpenCode MCP request timeout (5 minutes) so inline Share ask cards and
@@ -251,10 +252,9 @@ pub(crate) fn build_harness_env_with_mcp(
         })
         .cloned()
         .collect();
-    env_set.push((
-        "OPENCODE_CONFIG_CONTENT".to_string(),
-        opencode_config_content_with_mcp(existing_config_content, person, mcp_server, background_compaction),
-    ));
+    let config = opencode_config(existing_config_content, person, mcp_server, background_compaction);
+    let content = config_for_spawn(config, &mut env_set);
+    env_set.push(("OPENCODE_CONFIG_CONTENT".to_string(), content));
     let mut env_remove = Vec::new();
     if free_hosted_models {
         env_remove.push("OPENCODE_DISABLE_FREE_MODELS");
@@ -263,6 +263,41 @@ pub(crate) fn build_harness_env_with_mcp(
         env_set.push(("OPENCODE_DISABLE_MODELS_FETCH".to_string(), "1".to_string()));
     }
     (env_set, env_remove)
+}
+
+const MAX_ENV_ENTRY: usize = 128 * 1024;
+
+fn config_for_spawn(config: Value, env: &mut Vec<(String, String)>) -> String {
+    let mut content = config.to_string();
+    if content.len() + "OPENCODE_CONFIG_CONTENT=\0".len() <= MAX_ENV_ENTRY {
+        return content;
+    }
+    for agent in [ASK_FIRST_AGENT, ASK_FIRST_GENERAL_SUBAGENT] {
+        let rules = config["agent"][agent]["permission"].to_string();
+        let references = permission_references(&rules, env);
+        content = content.replacen(&rules, &references, 1);
+    }
+    content
+}
+
+fn permission_references(mut rules: &str, env: &mut Vec<(String, String)>) -> String {
+    let mut references = String::new();
+    while !rules.is_empty() {
+        let substitution = ["{env:", "{file:"].into_iter().filter_map(|s| rules.find(s)).min();
+        if substitution == Some(0) {
+            let end = rules.find('}').map_or(rules.len(), |i| i + 1);
+            references.push_str(&rules[..end]);
+            rules = &rules[end..];
+            continue;
+        }
+        let key = format!("CROWBAR_OPENCODE_RULES_{}", crate::sys::random_hex(8));
+        let limit = MAX_ENV_ENTRY - key.len() - 2;
+        let end = rules.floor_char_boundary(substitution.unwrap_or(rules.len()).min(limit));
+        let _ = write!(references, "{{env:{key}}}");
+        env.push((key, rules[..end].to_owned()));
+        rules = &rules[end..];
+    }
+    references
 }
 
 fn ask_first_primary_permission(person: &[Value], actions: &[crate::actions::ActionPermission]) -> Value {
@@ -359,15 +394,22 @@ pub(crate) fn opencode_config_content(existing: Option<&str>, person: &[Value]) 
     opencode_config_content_with_mcp(existing, person, None, None)
 }
 
-/// Like [`opencode_config_content`], also configuring `mcp_server` (when
-/// provided) under `"mcp"` with `"codemode": false` so all Lever tools stay
-/// directly callable rather than hidden behind OpenCode's Code Mode catalog.
+#[cfg(test)]
 pub(crate) fn opencode_config_content_with_mcp(
     existing: Option<&str>,
     person: &[Value],
     mcp_server: Option<&McpServerSpec>,
     background_compaction: Option<bool>,
 ) -> String {
+    opencode_config(existing, person, mcp_server, background_compaction).to_string()
+}
+
+fn opencode_config(
+    existing: Option<&str>,
+    person: &[Value],
+    mcp_server: Option<&McpServerSpec>,
+    background_compaction: Option<bool>,
+) -> Value {
     let existing_doc = existing.and_then(parse_jsonc);
     let mut map = existing_doc
         .as_ref()
@@ -443,5 +485,5 @@ pub(crate) fn opencode_config_content_with_mcp(
         );
         map.insert("mcp".to_string(), Value::Object(mcp_map));
     }
-    Value::Object(map).to_string()
+    Value::Object(map)
 }

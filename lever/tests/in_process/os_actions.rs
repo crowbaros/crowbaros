@@ -64,7 +64,7 @@ fn subagent_os_action_mcp_call_passes_owning_threads_id() {
         DEFAULT_WAKE_QUIET,
         DEFAULT_DISCOVERY_DEBOUNCE,
     );
-    svc.set_crowbar_bin_for_test(crowbar_bin);
+    svc.set_crowbar_bin_for_test(crowbar_bin.clone());
     let root = FakeRootHelper::always_yes(&dir.0.join("root-helper.sock"));
     svc.set_root_helper_socket(root.path.clone());
 
@@ -109,20 +109,15 @@ fn subagent_os_action_mcp_call_passes_owning_threads_id() {
     });
     svc.on_harness_readable(&mut log);
 
-    let sub_call = svc.handle_request(
-        99,
-        false,
-        true,
-        &json!({
-            "op": "mcp-call",
-            "auth": auth,
-            "session": session_tok,
-            "meta_session": "s-sub",
-            "tool": "software_install",
-            "arguments": { "packages": ["ripgrep"] }
-        }),
-        &mut log,
-    );
+    let request = json!({
+        "op": "mcp-call",
+        "auth": auth,
+        "session": session_tok,
+        "meta_session": "s-sub",
+        "tool": "software_install",
+        "arguments": { "packages": ["ripgrep"] }
+    });
+    let sub_call = svc.handle_request(99, false, true, &request, &mut log);
     assert!(sub_call.reply.is_none(), "an act as root waits for the person");
     let deadline = Instant::now() + Duration::from_secs(5);
     let reply = loop {
@@ -138,4 +133,18 @@ fn subagent_os_action_mcp_call_passes_owning_threads_id() {
     assert_eq!(out["action"], "software_install");
     assert_eq!(out["thread"], tid);
     assert_eq!(out["leak"], "NONE");
+
+    let mut check_unavailable = |peer| {
+        let missing = svc
+            .handle_request(peer, false, true, &request, &mut log)
+            .reply
+            .expect("a stale action must not start another root ask");
+        assert_eq!(missing["ok"], false);
+        assert_eq!(missing["text"], "Unknown tool: software_install");
+        assert_eq!(root.requests().len(), 1);
+    };
+    std::fs::write(&crowbar_bin, "#!/bin/sh\necho invalid\n").unwrap();
+    check_unavailable(100);
+    std::fs::remove_file(crowbar_bin).unwrap();
+    check_unavailable(101);
 }
