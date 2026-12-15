@@ -5,6 +5,7 @@ import json
 import os
 from pathlib import Path
 import re
+import signal
 import subprocess
 import tempfile
 import unittest
@@ -987,6 +988,30 @@ class Runs(unittest.TestCase):
             rows = json.loads((vm.work / 'results.json').read_text())
             self.assertEqual([row['passed'] for row in rows], [True, False])
             self.assertEqual(code, 1 if isinstance(stopped, Exception) else stopped)
+
+    def test_termination_stops_the_guest_and_records_an_incomplete_run(self):
+        previous = signal.getsignal(signal.SIGTERM)
+
+        def terminate():
+            handler = signal.getsignal(signal.SIGTERM)
+            if handler is not previous:
+                handler(signal.SIGTERM, None)
+
+        with patch.object(self.Guest, 'wait_ssh', side_effect=terminate), \
+                patch.object(self.Guest, 'running', return_value=True), \
+                patch.object(self.Guest, 'stop', create=True) as stop, \
+                patch.object(desktop_session.DesktopSession, 'diagnostics') as diagnostics:
+            vm, code, _, log = self.main()
+        self.assertIs(signal.getsignal(signal.SIGTERM), previous)
+        self.assertIsInstance(code, SystemExit)
+        self.assertEqual(code.code, 128 + signal.SIGTERM)
+        stop.assert_called_once_with()
+        diagnostics.assert_not_called()
+        self.assertFalse(vm.discarded)
+        self.assertIn('RESULT: 0 passed, 1 failed', log)
+        self.assertEqual(json.loads((vm.work / 'results.json').read_text()), [
+            {'name': 'smoke run completed', 'passed': False, 'detail': 'SIGTERM'},
+        ])
 
     def test_a_run_with_no_build_leaves_nothing_that_reads_as_evidence(self):
         vm, code, build_base, log = self.main('--no-build')
