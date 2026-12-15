@@ -1,0 +1,20 @@
+import hashlib
+import json
+import subprocess
+import sys
+
+
+def desktop_key(revision):
+    config = json.loads(subprocess.check_output(['git', 'show', f'{revision}:base/config.json']))
+    keys = ('rust_sha256', 'build_packages', 'void_repository', 'xbps_static_sha256')
+    inputs = {key: config[key] for key in keys}
+    digest = hashlib.sha256(json.dumps(inputs, sort_keys=True).encode())
+    digest.update(subprocess.check_output([
+        'git', 'ls-tree', '-z', revision, '--', 'Cargo.lock', 'compositor/Cargo.lock',
+        'base/host/build.sh', 'third_party/gpui/packaging', 'third_party/gpui/patches',
+    ]))
+    return digest.hexdigest()
+
+
+if __name__ == '__main__':
+    print(desktop_key(sys.argv[1]))

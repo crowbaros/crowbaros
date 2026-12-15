@@ -63,6 +63,7 @@ BOOT_ROOT_EXACT = {
     b"Cargo.lock",
     b".github/workflows/ci.yml",
     b".github/workflows/classify.py",
+    b".github/workflows/desktop_key.py",
     b"base/config.json",
 }
 SAFE_LOG_RE = re.compile(rb"[^A-Za-z0-9._/-]")

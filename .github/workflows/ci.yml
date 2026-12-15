@@ -485,13 +485,17 @@ jobs:
           df -h / .lab/base/
 
       # Cache the Void root by rootfs inputs and week, and its packages by week; void_base.py preserves userns owners/groups.
-      - name: Name the Void root
+      - name: Name the Void root and desktop build
         id: name
         run: |
           digest=$(python3 base/void_base.py root key)
+          desktop=$(python3 .github/workflows/desktop_key.py HEAD)
           week=$(date -u +%G-W%V)
-          echo "root=$digest-$week" >> "$GITHUB_OUTPUT"
-          echo "week=$week" >> "$GITHUB_OUTPUT"
+          {
+            echo "root=$digest-$week"
+            echo "week=$week"
+            echo "desktop=$desktop"
+          } >> "$GITHUB_OUTPUT"
 
       - name: Restore the Void root
         id: root
@@ -521,10 +525,8 @@ jobs:
             ~/.cargo/git
             ~/.cache/crowbaros/gpui
             .lab/base/target
-          key: base-build-${{ hashFiles('base/config.json', 'Cargo.lock', 'compositor/Cargo.lock') }}-${{ github.sha }}
-          restore-keys: |
-            base-build-${{ hashFiles('base/config.json', 'Cargo.lock', 'compositor/Cargo.lock') }}-
-            base-build-
+          key: base-build-${{ steps.name.outputs.desktop }}
+          restore-keys: base-build-
 
       # Reset unchanged file mtimes to @946684800 so Cargo reuses restored target artifacts (tested in test_ci.py).
       - name: Give the files the cached build was made from an old time
@@ -533,8 +535,13 @@ jobs:
           PRIMARY: ${{ steps.build.outputs.cache-primary-key }}
           RESTORED: ${{ steps.build.outputs.cache-matched-key }}
         run: |
-          built=${RESTORED##*-}
-          if [ -z "$RESTORED" ] || ! git fetch -q --no-tags --depth=1 origin "$built"; then
+          built=
+          if [[ "$RESTORED" =~ ^base-build-[0-9a-f]{64}-([0-9a-f]{40})$ ]]; then
+            built=${BASH_REMATCH[1]}
+          elif [ -n "$RESTORED" ] && [ -f .lab/base/target/.ci-built-sha ]; then
+            built=$(cat .lab/base/target/.ci-built-sha)
+          fi
+          if [[ ! "$built" =~ ^[0-9a-f]{40}$ ]] || ! git fetch -q --no-tags --depth=1 origin "$built"; then
             echo "No cached build to match, so the desktop builds from the start."
             exit 0
           fi
@@ -546,7 +553,7 @@ jobs:
           git ls-files -z | xargs -0 -r touch -h -c -d "$old" --
           if ! grep -qzE '^third_party/gpui/(packaging|patches)/' "$changed"; then
             find third_party/gpui/gpui-source -exec touch -h -d "$old" {} +
-            if [[ "${RESTORED%-*}" == "${PRIMARY%-*}" ]]; then
+            if digest=$(python3 .github/workflows/desktop_key.py "$built") && [ "base-build-$digest" = "$PRIMARY" ]; then
               echo "reuse=$RESTORED" >> "$GITHUB_OUTPUT"
             fi
           fi
@@ -554,7 +561,9 @@ jobs:
           echo "Files changed since $built: $(tr -cd '\0' < "$changed" | wc -c)"
 
       - name: Build, boot, and check Base
-        run: python3 base/void_base.py check
+        run: |
+          python3 base/void_base.py check
+          git rev-parse HEAD > .lab/base/target/.ci-built-sha
 
       - name: Show the space the build took
         if: always()
@@ -588,7 +597,6 @@ jobs:
           path: ~/.cache/crowbaros/root.tar.zst
           key: ${{ steps.root.outputs.cache-primary-key }}
 
-      # Weekly runs may hit an already-saved build key for the same commit.
       - name: Save the desktop's build
         if: steps.build.outputs.cache-hit != 'true' && steps.align.outputs.reuse == ''
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
