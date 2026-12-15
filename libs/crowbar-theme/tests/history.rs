@@ -517,28 +517,31 @@ fn a_history_reader_can_finish_one_snapshot_while_a_writer_evicts_old_revisions(
     for _ in 0..30 {
         toggle(&mut writer);
     }
-    let start = std::sync::Barrier::new(2);
-    std::thread::scope(|scope| {
-        let saves = scope.spawn(|| {
-            start.wait();
-            for _ in 0..40 {
-                toggle(&mut writer);
-            }
-        });
-        start.wait();
-        loop {
-            let entries = first.appearance_history().unwrap();
-            assert_eq!(entries.len(), 30);
-            for pair in entries.windows(2) {
-                assert_eq!(pair[0].revision, pair[1].revision + 1);
-                assert_eq!(pair[0].before, pair[1].after);
-            }
-            if saves.is_finished() {
-                break;
-            }
+    let snapshot = || {
+        let entries = first.appearance_history().unwrap();
+        assert_eq!(entries.len(), 30);
+        for pair in entries.windows(2) {
+            assert_eq!(pair[0].revision, pair[1].revision + 1);
+            assert_eq!(pair[0].before, pair[1].after);
         }
-        saves.join().unwrap();
-    });
+        entries[0].revision
+    };
+    for _ in 0..10 {
+        let before = writer.current().revision();
+        let start = std::sync::Barrier::new(2);
+        let observed = std::thread::scope(|scope| {
+            scope.spawn(|| {
+                start.wait();
+                for _ in 0..4 {
+                    toggle(&mut writer);
+                }
+            });
+            start.wait();
+            snapshot()
+        });
+        assert!((before..=writer.current().revision()).contains(&observed));
+    }
+    assert_eq!(snapshot(), 70);
 }
 
 #[test]
