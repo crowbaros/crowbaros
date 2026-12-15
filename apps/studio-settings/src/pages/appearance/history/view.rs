@@ -78,7 +78,22 @@ fn switches(entry: &HistoryEntry) -> String {
     )
 }
 
-fn card(card: &Card, current: bool, p: Palette, accent_index: usize, width: f32, focus: bool, shared: bool) -> Div {
+fn card(
+    card: &Card,
+    current: bool,
+    p: Palette,
+    accent_index: usize,
+    window: &Window,
+    focus: bool,
+    shared: bool,
+) -> Div {
+    let available = super::super::content_width(window);
+    let stacked = available < 460.;
+    let width = if stacked {
+        (available - 20.).clamp(1., 320.)
+    } else {
+        ((available - 12.) / 2. - 28.).min(430.)
+    };
     let side = if current { "Current" } else { "Selected" };
     let entry = &card.entry;
     let other = card
@@ -104,6 +119,7 @@ fn card(card: &Card, current: bool, p: Palette, accent_index: usize, width: f32,
         .flex_1()
         .gap_1()
         .p_3()
+        .when(stacked, |d| d.flex_none().p_2())
         .rounded(px(12.))
         .border_2()
         .border_color(gpui::transparent_black())
@@ -115,11 +131,14 @@ fn card(card: &Card, current: bool, p: Palette, accent_index: usize, width: f32,
                 .flex()
                 .items_center()
                 .gap_2()
+                .when(stacked, |d| d.flex_col().items_start().gap_0())
+                .map(|d| crate::scroll::target(d, focus, window))
                 .child(
                     status(label, card.scene.name.clone(), p.text)
                         .aria_label(name)
-                        .flex_1()
-                        .text_size(px(18.))
+                        .when(!stacked, gpui::Styled::flex_1)
+                        .when(stacked, gpui::Styled::w_full)
+                        .text_size(px(if stacked { 14. } else { 18. }))
                         .font_weight(FontWeight::BOLD)
                         .truncate(),
                 )
@@ -208,6 +227,9 @@ impl Browser {
         window: &Window,
         cx: &Context<Settings>,
     ) -> Div {
+        let available = super::super::content_width(window);
+        let compact = crate::frame::Layout::fit(window) == crate::frame::Layout::Compact;
+        let stacked = available < 460.;
         let controls = &self.controls;
         let tools = Tools { palette: p, window, cx };
         let button = |id: &'static str,
@@ -239,12 +261,21 @@ impl Browser {
                 .h(px(34.))
                 .whitespace_nowrap()
                 .rounded(px(8.))
+                .when(compact, crate::frame::small)
                 .when(focus.is_focused(window), |b| focus_ring(b, p))
+                .map(|d| crate::scroll::target(d, focus.is_focused(window), window))
             } else {
                 tools.link(id, focus, label, enabled && !busy, activate)
             }
         };
-        let row = || div().flex().items_center().gap_2().flex_shrink_0();
+        let row = || {
+            div()
+                .flex()
+                .items_center()
+                .gap_2()
+                .when(stacked, gpui::Styled::gap_1)
+                .flex_shrink_0()
+        };
         let accents = self.comparison.as_ref().map_or(0, Comparison::accent_count);
         let header = row()
             .flex_wrap()
@@ -257,9 +288,9 @@ impl Browser {
             )
             .child(
                 div()
-                    .text_size(px(21.))
+                    .text_size(px(if stacked { 16. } else { 21. }))
                     .font_weight(FontWeight::BOLD)
-                    .child("Appearance history"),
+                    .child(if stacked { "History" } else { "Appearance history" }),
             )
             .child(div().flex_1())
             .when(accents > 1 && self.prompt.is_none(), |row| {
@@ -316,15 +347,16 @@ impl Browser {
                 && page.current.entry.after.studio == page.selected.entry.after.studio
                 && page.current.entry.after.reduced_motion == page.selected.entry.after.reduced_motion;
             let can_browse = page.step(&page.position, Step::Older).is_some() || !same;
-            let width = ((super::super::content_width(window) - 12.) / 2. - 28.).clamp(196., 430.);
-            let mut browse = row().h(px(32.)).child(
+            let private = || {
                 div()
-                    .flex_1()
-                    .min_w_0()
                     .text_size(px(12.))
                     .text_color(rgb(p.muted))
-                    .child("Your windows and personal pictures stay private."),
-            );
+                    .child("Your windows and personal pictures stay private.")
+            };
+            let mut browse = row()
+                .h(px(if stacked { 26. } else { 32. }))
+                .when(!compact, |d| d.child(private().flex_1().min_w_0()))
+                .when(compact, gpui::Styled::justify_between);
             if can_browse && self.prompt.is_none() {
                 if let Some(position) = page.position_label() {
                     browse = browse.child(status("history-position", position, p.muted));
@@ -340,13 +372,13 @@ impl Browser {
                     );
                 }
             }
-            let compare = compare.child(browse);
-            let cards = div().flex().gap_3().child(card(
+            let compare = compare.when(!compact || (can_browse && self.prompt.is_none()), |d| d.child(browse));
+            let cards = div().flex().gap_3().when(stacked, gpui::Styled::flex_col).child(card(
                 &page.current,
                 true,
                 p,
                 self.accent_index,
-                width,
+                window,
                 same && focus,
                 shared,
             ));
@@ -360,6 +392,7 @@ impl Browser {
                         .items_center()
                         .gap_2()
                         .p_3()
+                        .when(stacked, gpui::Styled::flex_none)
                         .child(
                             status(
                                 "history-first",
@@ -380,7 +413,15 @@ impl Browser {
                         })),
                 )
             } else {
-                cards.child(card(&page.selected, false, p, self.accent_index, width, focus, shared))
+                cards.when(stacked, gpui::Styled::flex_col_reverse).child(card(
+                    &page.selected,
+                    false,
+                    p,
+                    self.accent_index,
+                    window,
+                    focus,
+                    shared,
+                ))
             }));
             if shared {
                 let text = format!("Shared settings · {}", switches(&page.current.entry));
@@ -419,6 +460,9 @@ impl Browser {
                 } else {
                     prompt.prompt()
                 };
+                if compact {
+                    panel = div().flex().flex_col();
+                }
                 panel = panel.child(
                     div()
                         .flex()
@@ -429,19 +473,23 @@ impl Browser {
                         .bg(gpui::rgba((signal(p) << 8) | 0x18))
                         .px_4()
                         .py_3()
+                        .when(compact, |d| d.p_0().gap_1().bg(rgb(p.canvas)))
                         .child(
                             status("history-question", title, p.text)
                                 .aria_description(prompt.prompt())
-                                .text_size(px(15.))
+                                .text_size(px(if compact { 13. } else { 15. }))
                                 .font_weight(FontWeight::SEMIBOLD),
                         )
                         .child(
                             row()
-                                .child(div().flex_1().min_w_0().when(restore, |d| {
-                                    d.text_size(px(12.))
-                                        .text_color(rgb(p.muted))
-                                        .child(format!("{} stays in history.", page.current.scene.name))
-                                }))
+                                .when(compact, |d| d.flex_row_reverse().justify_between())
+                                .when(!compact, |row| {
+                                    row.child(div().flex_1().min_w_0().when(restore, |d| {
+                                        d.text_size(px(12.))
+                                            .text_color(rgb(p.muted))
+                                            .child(format!("{} stays in history.", page.current.scene.name))
+                                    }))
+                                })
                                 .child(
                                     button(
                                         "history-cancel",
@@ -523,6 +571,9 @@ impl Browser {
                         true,
                     ))
                 }));
+                if compact {
+                    panel = panel.child(private().flex_none());
+                }
             }
         } else {
             panel = panel.child(

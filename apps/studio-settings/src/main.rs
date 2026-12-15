@@ -461,7 +461,11 @@ impl Render for Settings {
         let status = active.footer_status();
         let show_footer = self.page != PageId::Appearance
             || self.close_guard.confirming_close
-            || self.pages.appearance.needs_footer();
+            || if compact && self.pages.appearance.browsing_history() {
+                save_busy || (footer_mode == FooterMode::Refresh && live_comparison.is_none())
+            } else {
+                self.pages.appearance.needs_footer()
+            };
         let inset = if self.page == PageId::Appearance {
             ((f32::from(window.viewport_size().width) - layout.sidebar() - pages::appearance::content_width(window))
                 * 0.5)
