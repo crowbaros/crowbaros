@@ -1,0 +1,318 @@
+use super::compact::{focused, resize, visible, wheel};
+use super::tests::{click_control, fake_backends, keypress};
+use crate::Settings;
+use crate::sound::{AudioBackend, AudioEndpoint, SoundError, SoundSnapshot};
+use crowbar_ui::assert_window_tree;
+use gpui::{
+    Entity, Modifiers, MouseButton, Pixels, Point, Role, TestAppContext, Toggled, VisualTestContext, point, px,
+};
+use std::sync::{Arc, Mutex, mpsc::Sender};
+
+#[derive(Clone, Debug, PartialEq)]
+enum Change {
+    Volume(u32, u32),
+    Mute(u32, bool),
+    Default(u32),
+}
+
+struct Devices {
+    snapshot: Mutex<SoundSnapshot>,
+    changes: Mutex<Vec<Change>>,
+    failure: Mutex<Option<SoundError>>,
+}
+
+impl Devices {
+    fn record(&self, change: Change) -> Result<(), SoundError> {
+        self.changes.lock().unwrap().push(change);
+        if let Some(error) = self.failure.lock().unwrap().take() {
+            return Err(error);
+        }
+        Ok(())
+    }
+
+    fn update(&self, id: u32, update: impl FnOnce(&mut AudioEndpoint)) {
+        let mut state = self.snapshot.lock().unwrap();
+        let SoundSnapshot { sinks, sources } = &mut *state;
+        update(sinks.iter_mut().chain(sources).find(|ep| ep.id == id).unwrap());
+    }
+
+    fn sync(&self, view: &Entity<Settings>, cx: &mut VisualTestContext) {
+        let snapshot = self.fetch().unwrap();
+        view.update(cx, |settings, cx| {
+            if settings.pages.sound.state.apply_synced_snapshot(snapshot) {
+                cx.notify();
+            }
+        });
+        cx.run_until_parked();
+    }
+
+    fn changes(&self) -> Vec<Change> {
+        self.changes.lock().unwrap().clone()
+    }
+}
+
+impl AudioBackend for Devices {
+    fn fetch(&self) -> Result<SoundSnapshot, SoundError> {
+        Ok(self.snapshot.lock().unwrap().clone())
+    }
+
+    fn set_default(&self, id: u32) -> Result<(), SoundError> {
+        self.record(Change::Default(id))?;
+        let mut snapshot = self.snapshot.lock().unwrap();
+        let SoundSnapshot { sinks, sources } = &mut *snapshot;
+        let endpoints = if sinks.iter().any(|e| e.id == id) {
+            sinks
+        } else {
+            sources
+        };
+        for device in endpoints {
+            device.is_default = device.id == id;
+        }
+        Ok(())
+    }
+
+    fn set_volume(&self, id: u32, volume: f32) -> Result<(), SoundError> {
+        self.record(Change::Volume(id, (volume * 100.).round() as u32))?;
+        self.update(id, |ep| ep.volume = volume);
+        Ok(())
+    }
+
+    fn set_mute(&self, id: u32, muted: bool) -> Result<(), SoundError> {
+        self.record(Change::Mute(id, muted))?;
+        self.update(id, |ep| ep.muted = muted);
+        Ok(())
+    }
+
+    fn spawn_watcher(&self, _: Sender<SoundSnapshot>) {}
+}
+
+fn open<'a>(
+    app: &'a mut TestAppContext,
+    dir: &tempfile::TempDir,
+) -> (Arc<Devices>, Entity<Settings>, &'a mut VisualTestContext) {
+    let (paths, mut backends) = fake_backends(dir);
+    let devices = Arc::new(Devices {
+        snapshot: Mutex::new(backends.audio.fetch().unwrap()),
+        changes: Mutex::default(),
+        failure: Mutex::default(),
+    });
+    backends.audio = devices.clone();
+    app.update(crate::bind_settings_keys);
+    let (view, cx) = app.add_window_view(|w, cx| Settings::new(paths, backends, w, cx));
+    resize(cx, 980., 720.);
+    click_control(cx, Role::Tab, "Sound");
+    (devices, view, cx)
+}
+
+fn volume(cx: &mut VisualTestContext, device: &str) -> f64 {
+    assert_window_tree(cx)
+        .find(Role::Slider, &format!("{device} volume"))
+        .unwrap()
+        .numeric_value
+        .unwrap()
+}
+
+fn at(cx: &mut VisualTestContext, role: Role, name: &str, fraction: f32) -> Point<Pixels> {
+    let bounds = assert_window_tree(cx).find(role, name).unwrap().bounds.unwrap();
+    let scale = cx.update(|w, _| w.scale_factor());
+    point(
+        px((bounds.x0 as f32 + bounds.width() as f32 * fraction) / scale),
+        px(((bounds.y0 + bounds.y1) * 0.5) as f32 / scale),
+    )
+}
+
+fn press(cx: &mut VisualTestContext, pos: Point<Pixels>) {
+    cx.simulate_mouse_move(pos, None, Modifiers::none());
+    cx.simulate_mouse_down(pos, MouseButton::Left, Modifiers::none());
+    cx.run_until_parked();
+}
+
+fn release(cx: &mut VisualTestContext, pos: Point<Pixels>) {
+    cx.simulate_mouse_up(pos, MouseButton::Left, Modifiers::none());
+    cx.run_until_parked();
+}
+
+#[gpui::test]
+fn the_first_output_is_ready_at_high_scale_and_the_keyboard_can_operate_every_control(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let (devices, _, cx) = open(cx, &dir);
+    resize(cx, 213., 133.);
+    visible(cx, Role::Group, "Default output: Speakers");
+    visible(cx, Role::Slider, "Speakers volume");
+    visible(cx, Role::Switch, "Mute Speakers");
+    visible(cx, Role::Status, "Changes are live");
+    keypress(cx, "tab");
+    keypress(cx, "tab");
+    focused(cx, Role::Slider, "Speakers volume");
+    for (key, expected) in [
+        ("left", 70),
+        ("up", 75),
+        ("home", 0),
+        ("end", 100),
+        ("right", 100),
+        ("down", 95),
+    ] {
+        keypress(cx, key);
+        assert_eq!(volume(cx, "Speakers"), f64::from(expected));
+        focused(cx, Role::Slider, "Speakers volume");
+    }
+    keypress(cx, "tab");
+    focused(cx, Role::Switch, "Mute Speakers");
+    keypress(cx, "space");
+    assert_eq!(
+        assert_window_tree(cx)
+            .find(Role::Switch, "Mute Speakers")
+            .unwrap()
+            .toggled,
+        Some(Toggled::True)
+    );
+    keypress(cx, "tab");
+    focused(cx, Role::Slider, "HDMI Output volume");
+    keypress(cx, "right");
+    assert_eq!(volume(cx, "HDMI Output"), 125.);
+    keypress(cx, "left");
+    assert_eq!(volume(cx, "HDMI Output"), 120.);
+    keypress(cx, "tab");
+    focused(cx, Role::Switch, "Mute HDMI Output");
+    keypress(cx, "enter");
+    keypress(cx, "tab");
+    focused(cx, Role::Button, "Set HDMI Output as default");
+    keypress(cx, "space");
+    focused(cx, Role::Slider, "HDMI Output volume");
+    assert!(
+        assert_window_tree(cx)
+            .find(Role::Button, "Set HDMI Output as default")
+            .is_none()
+    );
+    assert_eq!(
+        devices.changes(),
+        vec![
+            Change::Volume(1, 70),
+            Change::Volume(1, 75),
+            Change::Volume(1, 0),
+            Change::Volume(1, 100),
+            Change::Volume(1, 95),
+            Change::Mute(1, true),
+            Change::Volume(2, 120),
+            Change::Mute(2, false),
+            Change::Default(2),
+        ]
+    );
+}
+
+#[gpui::test]
+fn a_volume_drag_previews_the_level_and_commits_once_on_release(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let (devices, _, cx) = open(cx, &dir);
+    let slider = "Speakers volume";
+    let halfway = at(cx, Role::Slider, slider, 0.5);
+    let beyond = at(cx, Role::Slider, slider, 1.04);
+    press(cx, halfway);
+    focused(cx, Role::Slider, slider);
+    assert_eq!(volume(cx, "Speakers"), 50.);
+    cx.simulate_mouse_move(beyond, MouseButton::Left, Modifiers::none());
+    cx.run_until_parked();
+    assert_eq!(volume(cx, "Speakers"), 100.);
+    assert!(devices.changes().is_empty());
+    release(cx, beyond);
+    assert_eq!(devices.changes(), vec![Change::Volume(1, 100)]);
+    press(cx, halfway);
+    keypress(cx, "escape");
+    release(cx, halfway);
+    assert_eq!(volume(cx, "Speakers"), 100.);
+    assert_eq!(devices.changes().len(), 1);
+    click_control(cx, Role::Slider, "USB Mic volume");
+    click_control(cx, Role::Switch, "Mute USB Mic");
+    assert_eq!(volume(cx, "USB Mic"), 50.);
+    assert_eq!(
+        devices.changes(),
+        vec![Change::Volume(1, 100), Change::Volume(3, 50), Change::Mute(3, true)]
+    );
+}
+
+#[gpui::test]
+fn a_replacement_device_cannot_inherit_a_drag_or_a_focused_switch(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let (devices, view, cx) = open(cx, &dir);
+    let slider = "Speakers volume";
+    let halfway = at(cx, Role::Slider, slider, 0.5);
+    press(cx, halfway);
+    devices.update(1, |ep| ep.name = "Headphones".into());
+    devices.sync(&view, cx);
+    release(cx, halfway);
+    focused(cx, Role::Button, "Refresh");
+    assert_eq!(volume(cx, "Headphones"), 75.);
+    assert!(devices.changes().is_empty());
+    click_control(cx, Role::Switch, "Mute Headphones");
+    focused(cx, Role::Switch, "Mute Headphones");
+    devices.snapshot.lock().unwrap().sinks.swap(0, 1);
+    devices.sync(&view, cx);
+    focused(cx, Role::Switch, "Mute Headphones");
+    devices.snapshot.lock().unwrap().sinks.pop();
+    devices.sync(&view, cx);
+    focused(cx, Role::Button, "Refresh");
+    keypress(cx, "space");
+    assert_eq!(devices.changes(), vec![Change::Mute(1, true)]);
+}
+
+#[gpui::test]
+fn a_reused_audio_id_is_checked_before_a_watch_update_arrives(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let (devices, _, cx) = open(cx, &dir);
+    devices.update(2, |ep| ep.name = "Other output".into());
+    click_control(cx, Role::Button, "Set HDMI Output as default");
+    assert!(devices.changes().is_empty());
+    visible(cx, Role::Status, "Audio devices changed. Choose Refresh and try again.");
+    keypress(cx, "f5");
+    click_control(cx, Role::Button, "Set Other output as default");
+    assert_eq!(devices.changes(), vec![Change::Default(2)]);
+    focused(cx, Role::Slider, "Other output volume");
+}
+
+#[gpui::test]
+fn a_failed_mute_can_be_retried_and_a_watch_update_does_not_discard_the_error(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let (devices, view, cx) = open(cx, &dir);
+    *devices.failure.lock().unwrap() = Some(SoundError::Failed("Could not mute the microphone.".into()));
+    click_control(cx, Role::Switch, "Mute USB Mic");
+    focused(cx, Role::Switch, "Mute USB Mic");
+    devices.update(3, |ep| ep.volume = 0.35);
+    devices.sync(&view, cx);
+    visible(cx, Role::Status, "Could not mute the microphone.");
+    assert_eq!(volume(cx, "USB Mic"), 35.);
+    keypress(cx, "space");
+    assert!(
+        assert_window_tree(cx)
+            .find(Role::Status, "Could not mute the microphone.")
+            .is_none()
+    );
+    assert_eq!(devices.changes(), vec![Change::Mute(3, true), Change::Mute(3, true)]);
+}
+
+#[gpui::test]
+fn empty_audio_lists_and_scrolling_off_a_slider_leave_no_hidden_actions(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let (devices, view, cx) = open(cx, &dir);
+    resize(cx, 213., 133.);
+    keypress(cx, "tab");
+    keypress(cx, "tab");
+    focused(cx, Role::Slider, "Speakers volume");
+    wheel(cx, -50.);
+    keypress(cx, "up");
+    assert!(devices.changes().is_empty());
+    devices.snapshot.lock().unwrap().sinks.clear();
+    devices.sync(&view, cx);
+    keypress(cx, "home");
+    visible(cx, Role::Slider, "USB Mic volume");
+    devices.snapshot.lock().unwrap().sources.clear();
+    devices.sync(&view, cx);
+    resize(cx, 980., 720.);
+    visible(cx, Role::Status, "No outputs or microphones connected.");
+    visible(cx, Role::Button, "Refresh");
+    assert!(
+        !assert_window_tree(cx)
+            .controls
+            .iter()
+            .any(|node| node.role == Role::Slider || node.role == Role::Switch)
+    );
+}
