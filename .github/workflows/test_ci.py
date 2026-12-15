@@ -721,7 +721,6 @@ class Changes(unittest.TestCase):
         self.assertEqual(text.count('--component clippy'), 2)
         self.assertIn('cargo clippy --locked --all-targets --all-features "${args[@]}" -- -D warnings', text)
         self.assertIn('cargo test --locked --all-features "${args[@]}"', text)
-        self.assertIn('ci-rust-${{ hashFiles(\'Cargo.lock\') }}', text)
         self.assertIn('ci-interface-${{ hashFiles(\'Cargo.lock\'', text)
 
     def test_guardrails_reuse_only_the_same_checker_and_scan_current_sources(self):
@@ -770,7 +769,10 @@ class Changes(unittest.TestCase):
         for name in (step, 'Save Cargo cache'):
             self.assertIn(f'- name: {name}\n        {guard}\n', job)
         self.assertLess(job.index(step), job.index('Save Cargo cache'))
-        self.assertIn("key: ci-rust-${{ hashFiles('Cargo.lock') }}-${{ steps.rustc.outputs.key }}-lever", job)
+        locked = "ci-rust-${{ hashFiles('Cargo.lock') }}-"
+        manifests = "${{ hashFiles('Cargo.toml', 'lever/Cargo.toml') }}"
+        self.assertIn("key: " + locked + "${{ steps.rustc.outputs.key }}-lever-" + manifests + "\n", job)
+        self.assertIn(f'restore-keys: |\n            {locked}\n            ci-rust-\n', job)
         stamp = self.repo / 'target/.ci-built-sha'
         stamp.parent.mkdir()
         script = step_script(step)
