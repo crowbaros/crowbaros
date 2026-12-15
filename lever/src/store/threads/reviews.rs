@@ -74,11 +74,15 @@ fn receipt(request: &ReviewGroup, group: String, tasks: &[TaskSummary]) -> Revie
 fn review_result(row: &rusqlite::Row<'_>) -> rusqlite::Result<ReviewResult> {
     let bytes = row.get::<_, Option<Vec<u8>>>("excerpt")?;
     let truncated = bytes.as_ref().is_some_and(|b| b.len() > REVIEW_EXCERPT_BYTES);
+    let mut task = task_summary(row)?;
     let answer = bytes.map(|bytes| {
         let text = String::from_utf8_lossy(&bytes);
-        text[..text.floor_char_boundary(REVIEW_EXCERPT_BYTES)].to_owned()
+        if task.ended.is_none() {
+            text[text.ceil_char_boundary(text.len().saturating_sub(REVIEW_EXCERPT_BYTES))..].to_owned()
+        } else {
+            text[..text.floor_char_boundary(REVIEW_EXCERPT_BYTES)].to_owned()
+        }
     });
-    let mut task = task_summary(row)?;
     if task.state != TaskState::Refused {
         task.error = None;
     }
@@ -119,6 +123,13 @@ impl Store {
         };
         let tasks = self.group_tasks(&group)?;
         Ok(Some((receipt(request, group, &tasks), hash == request_hash(request))))
+    }
+
+    pub(crate) fn awaiting_review_results(&self, thread: &str) -> Result<bool, String> {
+        self.conn.query_row(
+            "SELECT EXISTS(SELECT 1 FROM task_groups WHERE parent_thread=?1 AND delivery IN ('collecting','ready'))",
+            [thread], |row| row.get(0),
+        ).map_err(|e| format!("could not check outstanding groups: {e}"))
     }
 
     pub(crate) fn active_reviews(&self, thread: &str) -> Result<HashSet<String>, String> {
@@ -455,8 +466,9 @@ impl Store {
             .conn
             .prepare(&format!(
                 "SELECT g.parent_thread,{TASK_COLUMNS},t.cwd AS folder,
-                CASE WHEN (t.state='done' AND c.state='done') OR (t.ended_at IS NULL AND c.state='working')
-                     THEN substr(CAST(c.answer AS BLOB),1,?2) END AS excerpt,
+                CASE WHEN t.state='done' AND c.state='done' THEN substr(CAST(c.answer AS BLOB),1,?2)
+                     WHEN t.ended_at IS NULL AND c.state='working' THEN substr(CAST(c.answer AS BLOB),-?2)
+                     END AS excerpt,
                 CASE WHEN t.ended_at IS NULL THEN
                     (SELECT substr(a.title,1,256) FROM acts a WHERE a.thread_id=t.child_thread
                      AND a.turn_number=t.child_turn ORDER BY a.seq DESC LIMIT 1) END AS activity

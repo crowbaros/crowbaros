@@ -562,7 +562,7 @@ impl Store {
             };
             self.conn
                 .execute(
-                    "UPDATE threads SET cwd = ?1, harness_session_id = NULL, needs_handoff = ?2, \
+                    "UPDATE threads SET cwd = ?1, harness_session_id = NULL, access_session_id = NULL, needs_handoff = ?2, \
                      handoff_kind = ?3, handoff_from_harness = ?4, updated_at = ?5 WHERE id = ?6",
                     params![new_cwd, needs_handoff, next_kind, next_from, now, thread_id],
                 )
@@ -658,7 +658,7 @@ impl Store {
         self.all_or_none("mark deleted session", || {
             self.conn
                 .execute(
-                    "UPDATE threads SET harness_session_id = NULL \
+                    "UPDATE threads SET harness_session_id = NULL, access_session_id = NULL \
                      WHERE id = ?1 AND harness_session_id = ?2 \
                        AND COALESCE(session_instance, harness_instance, ?3) = ?4",
                     params![thread_id, session_id, OPENCODE_INSTANCE_ID, instance_id],
@@ -1533,6 +1533,42 @@ impl Store {
             )
             .map_err(|e| format!("could not forget a quiet session: {e}"))?;
         Ok(())
+    }
+
+    pub(crate) fn task_session_available(
+        &self,
+        thread: &str,
+        session: &str,
+        peers: &[String],
+        key: &str,
+    ) -> Result<bool, String> {
+        let instances = placeholders(5, peers.len());
+        let args = [session, thread, OPENCODE_INSTANCE_ID, key]
+            .into_iter()
+            .chain(peers.iter().map(String::as_str));
+        self.conn
+            .query_row(
+                &format!(
+                    "SELECT NOT EXISTS (
+                        SELECT 1 FROM threads WHERE harness_session_id=?1 AND id<>?2
+                          AND (COALESCE(session_instance,harness_instance,?3) IN ({instances})
+                               OR (?4<>'' AND session_continuation_key=?4))
+                        UNION ALL
+                        SELECT 1 FROM subagents s JOIN threads t ON s.thread_id=t.id
+                        WHERE s.harness_session_id=?1
+                          AND (COALESCE(s.harness_instance,t.session_instance,t.harness_instance,?3) IN ({instances})
+                               OR (?4<>'' AND t.session_continuation_key=?4
+                                   AND (s.harness_instance IS NULL OR s.harness_instance=COALESCE(t.session_instance,t.harness_instance,?3))))
+                        UNION ALL
+                        SELECT 1 FROM ignored_sessions WHERE harness_session_id=?1
+                          AND NOT (reason='moved' AND thread_id IS ?2)
+                          AND (harness_instance IN ({instances}) OR (?4<>'' AND continuation_key=?4))
+                    )"
+                ),
+                params_from_iter(args),
+                |row| row.get(0),
+            )
+            .map_err(|e| format!("could not check the parent session owner: {e}"))
     }
 
     /// Looks up a thread by its owning session instance and `harness_session_id`,

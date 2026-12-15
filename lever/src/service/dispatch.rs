@@ -210,7 +210,7 @@ impl Service {
             _ => None,
         };
         if let Some((thread, instance, mode)) = selection
-            && let Err((code, message)) = self.check_review_selection(thread, instance, mode, !from_thread)
+            && let Err((code, message)) = self.check_review_selection(thread, instance, mode, None, !from_thread)
         {
             return error_outcome(code, &message);
         }

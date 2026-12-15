@@ -170,6 +170,13 @@ for line in sys.stdin:
         continue
     elif method == "config/read":
         full = (home / "full").exists() or params["cwd"] == "/var"
+        if owner and not review and (home / "opened").exists():
+            if (home / "tighten-before-prompt").exists():
+                full = False
+            if (home / "hold-check").exists():
+                (home / "checking-parent").touch()
+                while (home / "hold-check").exists():
+                    time.sleep(.01)
         result = {"config": {"sandbox_mode": "danger-full-access" if full else "read-only",
                              "approval_policy": "never" if full else "on-request"}}
         if review:
@@ -278,10 +285,12 @@ for line in sys.stdin:
             result["model"] = "other"
         if review and (home / "different-effort").exists():
             result["reasoningEffort"] = "low"
-        if review and (home / "different-session").exists():
+        if (home / "different-session").exists():
             result["thread"]["parentThreadId"] = "another"
         if review and (home / "different-id").exists():
             result["thread"]["id"] = "replacement"
+        if (home / "subagent-source").exists():
+            result["thread"]["source"] = {"subAgent": "review"}
         if (home / "extra-root").exists():
             result["runtimeWorkspaceRoots"].append("/elsewhere")
         if (home / "extra-network").exists():
@@ -380,6 +389,11 @@ for line in sys.stdin:
             send(id="pick-part", method="item/tool/requestUserInput", params={
                 "threadId": sid, "turnId": str(turn), "itemId": "ask",
                 "questions": [{"id": "part", "question": "Which change should I check?"}]})
+        elif text == "Many questions":
+            send(id="many", method="item/tool/requestUserInput", params={
+                "threadId": sid, "turnId": str(turn), "itemId": "ask",
+                "questions": [{"id": str(n), "question": f"Question {n}? " + "漢" * 200,
+                               "options": [{"label": "Only in the child"}]} for n in range(1, 10)]})
         elif text == "private":
             send(id="private", method="item/tool/requestUserInput", params={
                 "threadId": sid, "turnId": str(turn), "itemId": "ask",

@@ -148,6 +148,12 @@ impl Service {
                 ProjectCheck::Evidence { child, task, cwd } => {
                     self.review_evidence_reply(child, &task, &cwd, result.observation.as_ref())
                 }
+                ProjectCheck::Result {
+                    caller,
+                    thread,
+                    task,
+                    cwd,
+                } => self.checked_task_result(&caller, &thread, &task, resolved.is_some().then_some(cwd.as_str())),
                 ProjectCheck::Parent {
                     thread,
                     turn,

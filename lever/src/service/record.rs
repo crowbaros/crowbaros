@@ -93,7 +93,13 @@ impl<'a> Recorded<'a> {
     }
 
     pub(super) fn needs_task_handoff(&self, thread: &str) -> Result<bool, String> {
-        Ok(self.journal.has_return(thread) || self.review_count(thread, None)? != 0)
+        Ok(self.store.awaiting_review_results(thread)? || self.review_count(thread, None)? != 0)
+    }
+
+    pub(super) fn task_session_available(&self, thread: &str, session: &str, peers: &[String], key: &str) -> bool {
+        self.store
+            .task_session_available(thread, session, peers, key)
+            .unwrap_or(false)
     }
 
     pub(super) fn attachments_dir(&self, thread: &str) -> Option<std::path::PathBuf> {
@@ -375,13 +381,15 @@ impl<'a> Recorded<'a> {
         self.store.task_progress(parent, cwd)
     }
 
-    pub(super) fn task_decisions(&self, child: &TaskChild) -> impl Iterator<Item = &'a crate::store::RequestRecord> {
-        let turn = child.turn;
-        let thread = child.thread.clone();
-        self.turns
+    pub(super) fn task_decisions(&self, child: &TaskChild) -> Vec<&'a crate::store::RequestRecord> {
+        let mut requests: Vec<_> = self
+            .turns
             .waiting_requests()
-            .filter(move |waiting| waiting.thread_id == thread && waiting.turn == turn)
+            .filter(|waiting| waiting.thread_id == child.thread && waiting.turn == child.turn)
             .map(|waiting| &waiting.record)
+            .collect();
+        requests.sort_unstable_by_key(|r| &r.id);
+        requests
     }
 
     pub(super) fn task_result(&self, parent: &str, task: &str) -> Result<Option<ReviewResult>, String> {

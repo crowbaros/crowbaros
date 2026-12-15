@@ -100,7 +100,7 @@ struct Codex {
 struct Protocol {
     background_compaction: Option<bool>,
     review: Option<review::Review>,
-    require_review_access: bool,
+    checked_task: Option<(String, u64)>,
     initialized: bool,
     instance: String,
     store: String,
@@ -205,6 +205,7 @@ enum Work {
         servers: Vec<McpServerSpec>,
         recovered: bool,
     },
+    CheckTask(u64),
     Send {
         message: String,
         input: Value,
@@ -266,7 +267,7 @@ impl Protocol {
                 model,
                 result: Err(message),
             },
-            Some(Work::Open { turn, .. }) => Event::SessionFailed {
+            Some(Work::Open { turn, .. } | Work::CheckTask(turn)) => Event::SessionFailed {
                 thread_id,
                 turn,
                 message,
@@ -441,8 +442,11 @@ impl Harness for Codex {
     fn prepare_access(&mut self, mode: &str) {
         mode.clone_into(&mut self.protocol.requested);
     }
-    fn require_review_access(&mut self) {
-        self.protocol.require_review_access = true;
+    fn prepare_task_access(&mut self, turn: u64) -> std::task::Poll<()> {
+        self.protocol.checked_task = None;
+        self.protocol.work = Some(Work::CheckTask(turn));
+        self.config();
+        std::task::Poll::Pending
     }
     fn bridge_requires_confirmation(&self) -> Option<bool> {
         Some(!self.protocol.access.as_ref().is_some_and(Access::full_access))
@@ -451,7 +455,7 @@ impl Harness for Codex {
         self.protocol.account.as_deref()
     }
     fn opening_session(&self) -> bool {
-        matches!(self.protocol.work, Some(Work::Open { .. }))
+        matches!(self.protocol.work, Some(Work::Open { .. } | Work::CheckTask(_)))
     }
     fn allows_fresh_fallback(&self) -> bool {
         false
@@ -505,6 +509,7 @@ impl Harness for Codex {
         self.protocol.child_turns.clear();
         self.protocol.withdraw(None);
         self.protocol.work = None;
+        self.protocol.checked_task = None;
         self.protocol.loading = None;
         self.protocol.extras = Extras::default();
     }
@@ -538,7 +543,7 @@ impl Harness for Codex {
         &mut self,
         _: &str,
         turn: u64,
-        _: &str,
+        session: &str,
         context: Option<&str>,
         attachments: PromptAttachments<'_>,
         text: &str,
@@ -552,12 +557,16 @@ impl Harness for Codex {
         p.streamed.clear();
         p.completed.clear();
         p.items.clear();
+        let require_review_access = p
+            .checked_task
+            .take()
+            .is_some_and(|(sid, n)| sid == session && n == turn);
         p.work = Some(Work::Send {
             message: text.into(),
             input: input(context, attachments, text),
-            require_review_access: std::mem::take(&mut p.require_review_access),
+            require_review_access,
         });
-        if p.review.is_some() {
+        if p.review.is_some() || require_review_access {
             if let Err(message) = self.submit() {
                 self.protocol.fail(&message);
             }

@@ -399,8 +399,14 @@ pub enum HarnessEvent {
     },
     AccessChanged {
         thread_id: String,
+        session_id: Option<String>,
         mode: String,
         configured: String,
+    },
+    TaskAccessReady {
+        thread_id: String,
+        session_id: String,
+        turn: u64,
     },
     SessionDeleted {
         thread_id: String,
@@ -793,7 +799,9 @@ pub trait Harness {
 
     fn prepare_access(&mut self, _mode: &str) {}
 
-    fn require_review_access(&mut self) {}
+    fn prepare_task_access(&mut self, _turn: u64) -> std::task::Poll<()> {
+        std::task::Poll::Ready(())
+    }
 
     /// Ensures `thread_id` has a live harness session (resuming `existing_session_id`
     /// when supported and free, or creating a fresh one).

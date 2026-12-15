@@ -65,10 +65,13 @@ struct Assignment<'a> {
     #[serde(flatten)]
     task: &'a crate::store::TaskProgress,
     decisions: Vec<Decision<'a>>,
+    decisions_truncated: bool,
 }
 
-fn excerpt(text: &str) -> &str {
-    &text[..text.floor_char_boundary(512)]
+fn excerpt<'a>(text: &'a str, truncated: &mut bool) -> &'a str {
+    let end = text.floor_char_boundary(512);
+    *truncated |= end < text.len();
+    &text[..end]
 }
 
 pub(super) fn access_covers_review(kind: HarnessKind, mode: &str) -> bool {
@@ -163,17 +166,26 @@ impl Service {
         thread: &str,
         instance: Option<&str>,
         mode: Option<&str>,
+        cwd: Option<&str>,
         person: bool,
     ) -> Result<(), (ErrorCode, String)> {
         let record = self.recorded();
         let storage = |err| (ErrorCode::StorageError, err);
         check_review_change(self.recorded(), thread, false)?;
-        if (instance.is_none() && mode.is_none()) || !record.needs_task_handoff(thread).map_err(storage)? {
+        if (instance.is_none() && mode.is_none() && cwd.is_none())
+            || !record.needs_task_handoff(thread).map_err(storage)?
+        {
             return Ok(());
         }
         let Some(parent) = record.meta(thread).map_err(storage)? else {
             return Ok(());
         };
+        if cwd.is_some_and(|path| path != parent.cwd) {
+            return Err((
+                ErrorCode::Refused,
+                "Finish the active task before changing this thread’s folder.".into(),
+            ));
+        }
         let target = instance.or(parent.harness_instance.as_deref());
         if !person && (target != parent.harness_instance.as_deref() || parent.has_pending_move()) {
             return Err((
@@ -465,6 +477,16 @@ impl Service {
         }
     }
 
+    pub(super) fn task_session_available(&self, instance: &str, thread: &str, session: &str) -> bool {
+        let (peers, key) = self.continuation_peers(instance);
+        let store = self
+            .session_store_key(&super::HarnessKey::Thread(thread.into()))
+            .unwrap_or(&key);
+        !session.is_empty()
+            && !self.instance_has_harness_child(instance, session)
+            && self.recorded().task_session_available(thread, session, &peers, store)
+    }
+
     pub(super) fn verify_task_recipient(
         &self,
         thread: &str,
@@ -476,10 +498,13 @@ impl Service {
         let invalid = "The parent session, folder or access changed before the tasks could be handed over.";
         let parent = record.meta(thread)?.ok_or(invalid)?;
         let instance = self.review_parent_slot(thread).ok_or(invalid)?;
-        let kind = self.instance_config(instance).ok_or(invalid)?.kind;
+        let kind = self
+            .instance_config(instance)
+            .filter(|inst| inst.enabled)
+            .ok_or(invalid)?
+            .kind;
         let harness = self.thread_harness(thread).ok_or(invalid)?;
-        if session.is_empty()
-            || active.unsaved
+        if active.unsaved
             || active.stop_asked.is_some()
             || record.stop_pending(Some(thread))
             || record.being_deleted(thread)
@@ -495,12 +520,15 @@ impl Service {
             || harness.thread_for_session(session) != Some(thread)
             || harness.is_subagent_session(session)
             || self.session_owned_or_loading_elsewhere(instance, thread, session)
+            || !self.task_session_available(instance, thread, session)
         {
             return Err(invalid.into());
         }
         let compatible = if let Some(pending) = active.move_commit.as_ref().filter(|mc| !mc.committed) {
             parent.has_pending_move()
                 && parent.session_instance.as_deref() == Some(&pending.from_instance)
+                && pending.old_session_id.as_deref()
+                    == parent.harness_session_id.as_deref().filter(|sid| !sid.is_empty())
                 && pending.to_instance == instance
                 && pending.ready_session.as_deref() == Some(session)
                 && (!kind.configured_access()
@@ -517,6 +545,7 @@ impl Service {
     }
 
     pub(super) fn task_handoff(&self, thread: &str, cwd: &str) -> Result<Option<String>, String> {
+        const MAX_DECISION_ITEMS: usize = 8;
         let record = self.recorded();
         let tasks = record.task_progress(thread, cwd)?;
         if tasks.is_empty() {
@@ -525,18 +554,30 @@ impl Service {
         let mut assignments = Vec::new();
         for task in &tasks {
             let mut decisions = Vec::new();
+            let mut decisions_truncated = false;
             if let Some(child) = &task.result.task.child {
-                for request in record.task_decisions(child).take(8) {
+                let requests = record.task_decisions(child);
+                decisions_truncated = requests.len() > MAX_DECISION_ITEMS;
+                for request in requests.into_iter().take(MAX_DECISION_ITEMS) {
+                    decisions_truncated |= request.questions.len() > MAX_DECISION_ITEMS;
                     decisions.push(Decision {
                         request: &request.id,
                         kind: &request.kind,
-                        title: excerpt(&request.title),
-                        questions: request.questions.iter().take(8).map(|q| excerpt(&q.prompt)).collect(),
+                        title: excerpt(&request.title, &mut decisions_truncated),
+                        questions: request
+                            .questions
+                            .iter()
+                            .take(MAX_DECISION_ITEMS)
+                            .map(|q| excerpt(&q.prompt, &mut decisions_truncated))
+                            .collect(),
                     });
                 }
-                decisions.sort_by_key(|decision| decision.request);
             }
-            assignments.push(Assignment { task, decisions });
+            assignments.push(Assignment {
+                task,
+                decisions,
+                decisions_truncated,
+            });
         }
         let data = evidence_json(&assignments)?;
         Ok(Some(format!(

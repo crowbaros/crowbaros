@@ -124,6 +124,84 @@ fn a_verified_destination_receives_live_assignments_then_one_group_report() {
 }
 
 #[test]
+fn the_handoff_marks_shortened_questions_and_leaves_response_choices_in_the_child() {
+    let dir = TempDir::new();
+    let other = TempDir::new();
+    let (_lever, mut peer, parent) = setup(&dir.0, &other.0);
+    let task = call(&mut peer, review(&parent, "questions", "Many questions"));
+    let child = task["child"].as_str().unwrap();
+    wait_until("the questions", || {
+        resume(&mut peer, child)["turns"][0]["requests"][0]["state"] == "waiting"
+    });
+    let n = open(&mut peer, &parent);
+    assert_eq!(text_of(&turn_events(&mut peer, &parent, n)), "answered");
+    let received = prompts(&other.0);
+    let prompt = &received[0];
+    assert!(!prompt.contains("Only in the child"));
+    assert!(!prompt.contains('�'));
+    let tasks: Vec<Value> = serde_json::from_str(prompt.lines().find(|line| line.starts_with("[{")).unwrap()).unwrap();
+    let questions = tasks[0]["decisions"][0]["questions"].as_array().unwrap();
+    assert_eq!(questions.len(), 8);
+    assert!(questions[0].as_str().unwrap().starts_with("Question 1?"));
+    assert!(questions.iter().all(|q| q.as_str().unwrap().len() <= 512));
+    assert_eq!(tasks[0]["decisions_truncated"], true);
+    assert_eq!(resume(&mut peer, child)["turns"][0]["requests"][0]["state"], "waiting");
+    assert_eq!(call(&mut peer, json!({"op":"stop","thread":parent}))["reply"], "ok");
+}
+
+#[test]
+fn the_terminal_changes_model_and_moves_the_parent_without_restarting_research() {
+    let dir = TempDir::new();
+    let other = TempDir::new();
+    let (lever, mut peer, parent) = setup(&dir.0, &other.0);
+    let mut request = review(&parent, "one", "part 1");
+    request["op"] = json!("research");
+    let task = call(&mut peer, request.clone());
+    assert_eq!(task["reply"], "research-accepted", "{task}");
+    wait_until("research to start", || dir.0.join("ready-1").exists());
+    let socket_dir = dir.0.join("crowbar-lever");
+    std::fs::create_dir(&socket_dir).unwrap();
+    std::os::unix::fs::symlink(&lever.person, socket_dir.join("person")).unwrap();
+    let terminal = |args: &[&str]| {
+        let output = std::process::Command::new(crate::common::built_example("terminal-client"))
+            .env("XDG_RUNTIME_DIR", &dir.0)
+            .current_dir(&dir.0)
+            .args(["--resume", &parent])
+            .args(args)
+            .output()
+            .unwrap();
+        assert!(output.status.success(), "{output:?}");
+    };
+    terminal(&["--model", "basic"]);
+    let same = resume(&mut peer, &parent);
+    assert_eq!(same["model"], "basic");
+    assert_eq!(same["session_instance"], "fixture");
+    assert!(same["pending_move"].is_null());
+    let targets = call(
+        &mut peer,
+        json!({"op":"review-targets","thread":parent,"instance":"fixture"}),
+    );
+    assert_eq!(targets["targets"][0]["status"], "available", "{targets}");
+    terminal(&["--harness", "other", "--model", "fixture"]);
+    terminal(&["--mode", "unrestricted"]);
+    assert!(!other.0.join("parent-prompts").exists());
+    terminal(&["Continue here"]);
+    let received = prompts(&other.0);
+    assert_eq!(received.len(), 1);
+    assert!(received[0].contains(task["task"].as_str().unwrap()));
+    assert!(received[0].contains("\"kind\":\"research\""));
+    assert_eq!(call(&mut peer, request), task);
+    std::fs::write(dir.0.join("release-1"), "").unwrap();
+    let results = report(&mut peer, &parent, 2);
+    assert_eq!(results[0]["id"], task["task"]);
+    assert_eq!(results[0]["kind"], "research");
+    assert_eq!(results[0]["answer"], "Finding 1");
+    assert_eq!(std::fs::read_to_string(dir.0.join("reviews")).unwrap(), "part 1\n");
+    assert_eq!(prompts(&other.0).len(), 2);
+    expect_delivery(&store(&lever), "delivered");
+}
+
+#[test]
 fn a_group_that_finishes_during_selection_follows_only_a_confirmed_move() {
     for cancel in [true, false] {
         let dir = TempDir::new();
@@ -158,6 +236,145 @@ fn a_group_that_finishes_during_selection_follows_only_a_confirmed_move() {
 }
 
 #[test]
+fn the_destination_cannot_take_a_saved_session_from_an_idle_thread() {
+    let dir = TempDir::new();
+    let other = TempDir::new();
+    let (lever, mut peer, parent) = setup(&dir.0, &other.0);
+    let task = working(&mut peer, &parent);
+    let db = store(&lever);
+    let session = format!("native-{parent}");
+    db.execute(
+        "INSERT INTO threads (id,title,cwd,created_at,updated_at,harness_instance,session_instance,harness_session_id)
+         VALUES ('elsewhere','Elsewhere','/tmp',1,1,'other','other',?1)",
+        [&session],
+    )
+    .unwrap();
+    let n = open(&mut peer, &parent);
+    let events = turn_events(&mut peer, &parent, n);
+    assert_eq!(events.last().unwrap()["event"], "failed", "{events:?}");
+    assert!(!other.0.join("parent-prompts").exists());
+    assert_eq!(
+        db.query_row(
+            "SELECT harness_session_id FROM threads WHERE id='elsewhere'",
+            [],
+            |row| row.get::<_, String>(0)
+        )
+        .unwrap(),
+        session
+    );
+    assert_eq!(resume(&mut peer, &parent)["session_instance"], "fixture");
+    assert_eq!(
+        resume(&mut peer, task["child"].as_str().unwrap())["turns"][0]["state"],
+        "working"
+    );
+    assert_eq!(call(&mut peer, json!({"op":"stop","thread":parent}))["reply"], "ok");
+    expect_delivery(&db, "suppressed");
+}
+
+#[test]
+fn a_saved_subagent_identified_during_the_last_check_never_receives_a_handoff() {
+    let dir = TempDir::new();
+    let other = TempDir::new();
+    let (lever, mut peer, parent) = setup(&dir.0, &other.0);
+    working(&mut peer, &parent);
+    let db = store(&lever);
+    let hold = other.0.join("hold-check");
+    std::fs::write(&hold, "").unwrap();
+    let n = open(&mut peer, &parent);
+    wait_until("the last access check", || other.0.join("checking-parent").exists());
+    db.execute(
+        "INSERT INTO ignored_sessions (harness_instance,harness_session_id,reason,created_at)
+         VALUES ('other',?1,'subagent',1)",
+        [format!("native-{parent}")],
+    )
+    .unwrap();
+    std::fs::remove_file(hold).unwrap();
+    let events = turn_events(&mut peer, &parent, n);
+    assert_eq!(events.last().unwrap()["event"], "failed", "{events:?}");
+    assert!(!other.0.join("parent-prompts").exists());
+    assert_eq!(resume(&mut peer, &parent)["session_instance"], "fixture");
+    assert_eq!(call(&mut peer, json!({"op":"stop","thread":parent}))["reply"], "ok");
+    expect_delivery(&db, "suppressed");
+}
+
+#[test]
+fn a_destination_reporting_a_helper_session_cannot_receive_the_parent_prompt() {
+    for marker in ["different-session", "subagent-source"] {
+        let dir = TempDir::new();
+        let other = TempDir::new();
+        let (lever, mut peer, parent) = setup(&dir.0, &other.0);
+        let task = working(&mut peer, &parent);
+        std::fs::write(other.0.join(marker), "").unwrap();
+        let n = open(&mut peer, &parent);
+        let events = turn_events(&mut peer, &parent, n);
+        assert_eq!(events.last().unwrap()["event"], "failed", "{events:?}");
+        assert!(!other.0.join("parent-prompts").exists());
+        let record = resume(&mut peer, &parent);
+        assert_eq!(record["session_instance"], "fixture");
+        assert!(record["pending_move"].is_object());
+        assert_eq!(
+            resume(&mut peer, task["child"].as_str().unwrap())["turns"][0]["state"],
+            "working"
+        );
+        assert_eq!(call(&mut peer, json!({"op":"stop","thread":parent}))["reply"], "ok");
+        expect_delivery(&store(&lever), "suppressed");
+    }
+}
+
+#[test]
+fn a_wait_cannot_start_the_move_and_runs_once_after_the_person_continues() {
+    let dir = TempDir::new();
+    let other = TempDir::new();
+    let (lever, mut peer, parent) = setup(&dir.0, &other.0);
+    let n = send_calls(
+        &dir.0,
+        &mut peer,
+        &parent,
+        json!([{"name":"set_wait","arguments":{"on":"notification_arrived"}}]),
+    );
+    let reply = tool_results(&mut peer, &parent, n);
+    assert!(reply["replies"][0]["wait"].is_string(), "{reply}");
+    working(&mut peer, &parent);
+    select(&mut peer, &parent, "other", "fixture");
+    assert_eq!(
+        call(
+            &mut peer,
+            json!({"op":"set-mode","thread":parent,"mode":"unrestricted"})
+        )["reply"],
+        "mode-set"
+    );
+    let mut surface = handshake(&lever.surface);
+    assert_eq!(
+        call(&mut surface, json!({"op":"notified","app":"Editor"}))["reply"],
+        "ok"
+    );
+    let db = store(&lever);
+    wait_until("the notification to be saved", || {
+        db.query_row(
+            "SELECT count(*) FROM waits WHERE pending LIKE '%Editor%' AND turns=0",
+            [],
+            |r| r.get::<_, i64>(0),
+        )
+        .unwrap()
+            == 1
+    });
+    assert!(resume(&mut peer, &parent)["pending_move"].is_object());
+    assert!(!other.0.join("opened").exists());
+    let sent = call(&mut peer, json!({"op":"send","thread":parent,"text":"Continue here"}));
+    assert_eq!(sent["turn"], n + 1, "{sent}");
+    assert_eq!(text_of(&turn_events(&mut peer, &parent, n + 1)), "answered");
+    let wait = turn_events(&mut peer, &parent, n + 2);
+    assert_eq!(text_of(&wait), "answered");
+    assert!(wait.iter().any(|e| e["origin"] == "wait"));
+    let received = prompts(&other.0);
+    assert_eq!(received.len(), 2);
+    assert!(received[0].contains("Continue here"));
+    assert!(received[1].contains("Editor"));
+    assert_eq!(call(&mut peer, json!({"op":"stop","thread":parent}))["reply"], "ok");
+    expect_delivery(&db, "suppressed");
+}
+
+#[test]
 fn an_incompatible_or_failed_destination_leaves_the_child_with_the_original_parent() {
     let dir = TempDir::new();
     let other = TempDir::new();
@@ -188,29 +405,73 @@ fn an_incompatible_or_failed_destination_leaves_the_child_with_the_original_pare
 
 #[test]
 fn stop_while_the_destination_is_opening_reaches_the_child_and_suppresses_the_report() {
+    for (hold, marker) in [("hold-open", "opened"), ("hold-check", "checking-parent")] {
+        let dir = TempDir::new();
+        let other = TempDir::new();
+        let (lever, mut peer, parent) = setup(&dir.0, &other.0);
+        let task = working(&mut peer, &parent);
+        let mut watcher = handshake(&lever.person);
+        resume(&mut watcher, &parent);
+        std::fs::write(other.0.join(hold), "").unwrap();
+        let n = open(&mut peer, &parent);
+        wait_until("the destination to reach the check", || other.0.join(marker).exists());
+        let mut surface = handshake(&lever.surface);
+        assert_eq!(call(&mut surface, json!({"op":"stop","thread":parent}))["reply"], "ok");
+        assert_eq!(review_ended(&mut watcher, &task)["state"], "stopped");
+        let record = resume(&mut peer, &parent);
+        assert_eq!(record["turns"][n as usize - 1]["state"], "stopped");
+        assert_eq!(record["turns"][0]["tasks"][0]["child"]["thread"], task["child"]);
+        assert!(record["pending_move"].is_object());
+        assert!(!other.0.join("parent-prompts").exists());
+        select(&mut peer, &parent, "fixture", "fixture");
+        assert_eq!(
+            resume(&mut peer, &parent)["turns"].as_array().unwrap().len(),
+            n as usize
+        );
+        expect_delivery(&store(&lever), "suppressed");
+    }
+}
+
+#[test]
+fn restart_before_confirmation_keeps_the_source_and_holds_the_interrupted_assignment() {
     let dir = TempDir::new();
     let other = TempDir::new();
-    let (lever, mut peer, parent) = setup(&dir.0, &other.0);
+    let (mut lever, mut peer, parent) = setup(&dir.0, &other.0);
     let task = working(&mut peer, &parent);
-    let mut watcher = handshake(&lever.person);
-    resume(&mut watcher, &parent);
-    std::fs::write(other.0.join("hold-open"), "").unwrap();
+    let child = task["child"].as_str().unwrap();
+    std::fs::write(other.0.join("hold-check"), "").unwrap();
     let n = open(&mut peer, &parent);
-    wait_until("the new session to begin opening", || other.0.join("opened").exists());
-    let mut surface = handshake(&lever.surface);
-    assert_eq!(call(&mut surface, json!({"op":"stop","thread":parent}))["reply"], "ok");
-    assert_eq!(review_ended(&mut watcher, &task)["state"], "stopped");
+    wait_until("the final access check", || other.0.join("checking-parent").exists());
+    lever.kill_and_wait();
+    std::fs::remove_file(other.0.join("hold-check")).unwrap();
+    let lever = start_with_instances(&dir.0, vec![codex_instance("other", "Other", &other.0)]);
+    let mut peer = handshake(&lever.person);
     let record = resume(&mut peer, &parent);
-    assert_eq!(record["turns"][n as usize - 1]["state"], "stopped");
-    assert_eq!(record["turns"][0]["tasks"][0]["child"]["thread"], task["child"]);
-    assert!(record["pending_move"].is_object());
-    assert!(!other.0.join("parent-prompts").exists());
+    assert_eq!(record["session_instance"], "fixture");
+    assert_eq!(record["pending_move"]["to_instance"], "other");
+    assert_eq!(record["turns"][n as usize - 1]["state"], "interrupted");
+    let original = &record["turns"][0]["tasks"][0];
+    assert_eq!(original["state"], "interrupted");
+    assert_eq!(original["id"], task["task"]);
+    assert_eq!(resume(&mut peer, child)["parent"]["thread"], parent);
+    call(&mut peer, json!({"op":"instances"}));
+    call(&mut peer, json!({"op":"models","instance":"fixture","cwd":"/tmp"}));
     select(&mut peer, &parent, "fixture", "fixture");
+    let db = store(&lever);
+    assert!(
+        db.query_row(
+            "SELECT access_instance='fixture' AND access_session_id=harness_session_id FROM threads WHERE id=?1",
+            [&parent],
+            |r| r.get::<_, bool>(0)
+        )
+        .unwrap()
+    );
     assert_eq!(
         resume(&mut peer, &parent)["turns"].as_array().unwrap().len(),
         n as usize
     );
-    expect_delivery(&store(&lever), "suppressed");
+    assert!(!other.0.join("parent-prompts").exists());
+    expect_delivery(&db, "held");
 }
 
 #[test]
@@ -303,24 +564,85 @@ fn an_unsaved_move_never_replaces_the_source_confirmation_or_discloses_the_snaps
     expect_delivery(&db, "suppressed");
 }
 
+fn named_destination(dir: &Path, confirms: bool, delay: u64) -> Value {
+    let script = dir.join("receiving.json");
+    let log = dir.join("receiving.log");
+    std::fs::write(
+        &script,
+        json!({
+            "modes":confirms, "mode_values":["ask-first","full-access"],
+            "models":[{"id":"other-model","name":"Other"}], "default_model":"other-model",
+            "set_config_delay_ms": delay,
+            "turns":[{"steps":[{"kind":"text","text":"other answer"}]}]
+        })
+        .to_string(),
+    )
+    .unwrap();
+    json!({"id":"other","kind":"acp","name":"Other","enabled":true,
+        "program":crate::common::stub_bin(),"args":["--script",script,"--log",log]})
+}
+
+#[test]
+fn stop_during_a_mode_change_releases_the_parent_before_the_destination_replies() {
+    let dir = TempDir::new();
+    let other = named_destination(&dir.0, true, 30_000);
+    let (lever, mut peer, parent) = review_parent_with_instances(&dir.0, vec![other]);
+    let task = working(&mut peer, &parent);
+    let mut watcher = handshake(&lever.person);
+    resume(&mut watcher, &parent);
+    select(&mut peer, &parent, "other", "other-model");
+    let sent = call(
+        &mut peer,
+        json!({"op":"send","thread":parent,"mode":"full-access","text":"Continue here"}),
+    );
+    assert_eq!(sent["reply"], "sent", "{sent}");
+    let log = dir.0.join("receiving.log");
+    wait_until("the mode request to begin", || {
+        std::fs::read_to_string(&log).is_ok_and(|s| s.contains("session/set_config_option"))
+    });
+    assert_eq!(call(&mut peer, json!({"op":"stop","thread":parent}))["reply"], "ok");
+    assert_eq!(review_ended(&mut watcher, &task)["state"], "stopped");
+    select(&mut peer, &parent, "fixture", "fixture");
+    let record = resume(&mut peer, &parent);
+    assert!(record["pending_move"].is_null());
+    assert_eq!(record["session_instance"], "fixture");
+    assert_eq!(record["turns"][1]["state"], "stopped");
+    assert!(!std::fs::read_to_string(log).unwrap().contains("session/prompt"));
+    expect_delivery(&store(&lever), "suppressed");
+}
+
+#[test]
+fn the_first_ordinary_message_gets_the_assignments_after_a_slash_command() {
+    let dir = TempDir::new();
+    let other = TempDir::new();
+    let (lever, mut peer, parent) = setup(&dir.0, &other.0);
+    let task = working(&mut peer, &parent);
+    let sent = call(
+        &mut peer,
+        json!({"op":"send","thread":parent,"instance":"other",
+        "model":"fixture","mode":"unrestricted","text":"/custom"}),
+    );
+    assert_eq!(sent["reply"], "sent", "{sent}");
+    assert_eq!(text_of(&turn_events(&mut peer, &parent, 2)), "answered");
+    let next = call(&mut peer, json!({"op":"send","thread":parent,"text":"Continue here"}));
+    assert_eq!(next["reply"], "sent", "{next}");
+    assert_eq!(text_of(&turn_events(&mut peer, &parent, 3)), "answered");
+    let received = prompts(&other.0);
+    assert_eq!(received.len(), 2);
+    assert_eq!(received[0], "/custom");
+    assert!(received[1].contains("<thread-history>"));
+    assert!(received[1].contains(task["task"].as_str().unwrap()));
+    assert!(received[1].contains("waiting"));
+    assert_eq!(call(&mut peer, json!({"op":"stop","thread":parent}))["reply"], "ok");
+    expect_delivery(&store(&lever), "suppressed");
+}
+
 #[test]
 fn moving_between_access_policies_requires_a_live_confirmation_of_the_new_mode() {
     for confirms in [true, false] {
         let dir = TempDir::new();
-        let script = dir.0.join("receiving.json");
+        let other = named_destination(&dir.0, confirms, 0);
         let log = dir.0.join("receiving.log");
-        std::fs::write(
-            &script,
-            json!({
-                "modes":confirms, "mode_values":["ask-first","full-access"],
-                "models":[{"id":"other-model","name":"Other"}], "default_model":"other-model",
-                "turns":[{"steps":[{"kind":"text","text":"other answer"}]}]
-            })
-            .to_string(),
-        )
-        .unwrap();
-        let other = json!({"id":"other","kind":"acp","name":"Other","enabled":true,
-            "program":crate::common::stub_bin(),"args":["--script",script,"--log",log]});
         let (lever, mut peer, parent) = review_parent_with_instances(&dir.0, vec![other]);
         let task = working(&mut peer, &parent);
         select(&mut peer, &parent, "other", "other-model");
@@ -389,4 +711,230 @@ fn the_children_can_finish_and_take_direction_while_a_different_parent_is_select
     assert_eq!(results[0]["id"], task["task"]);
     expect_delivery(&store(&lever), "delivered");
     assert!(!other.0.join("parent-prompts").exists());
+}
+
+#[test]
+fn a_session_that_cannot_cover_the_task_may_not_read_its_answer_through_the_bridge() {
+    let dir = TempDir::new();
+    let other = TempDir::new();
+    let (_lever, mut peer, parent) = setup(&dir.0, &other.0);
+    let task = call(&mut peer, review(&parent, "original", "Private review"));
+    assert_eq!(report(&mut peer, &parent, 1)[0]["answer"], "Independent answer");
+    let sent = call(
+        &mut peer,
+        json!({"op":"send","thread":parent,"instance":"other","mode":"read-only",
+        "model":"fixture","text":"Continue here"}),
+    );
+    assert_eq!(sent["reply"], "sent", "{sent}");
+    let n = sent["turn"].as_u64().unwrap();
+    assert_eq!(text_of(&turn_events(&mut peer, &parent, n)), "answered");
+    assert!(!prompts(&other.0)[0].contains("Independent answer"));
+    let read = json!({"name":"task_result","arguments":{"task":task["task"]}});
+    let n = send_calls(&other.0, &mut peer, &parent, json!([read]));
+    let result = tool_results(&mut peer, &parent, n);
+    assert!(!result.to_string().contains("Independent answer"), "{result}");
+    assert!(result["replies"][0]["error"].is_string(), "{result}");
+}
+
+#[test]
+fn task_result_rechecks_the_real_folder_after_a_successful_handoff() {
+    let dir = TempDir::new();
+    let other = TempDir::new();
+    let project = dir.0.join("project");
+    let saved = dir.0.join("saved");
+    std::fs::create_dir(&project).unwrap();
+    std::fs::write(other.0.join("full"), "").unwrap();
+    let (_lever, mut peer, parent) =
+        review_parent_in(&dir.0, vec![codex_instance("other", "Other", &other.0)], &project);
+    call(&mut peer, json!({"op":"models","instance":"other","cwd":project}));
+    let task = call(&mut peer, review(&parent, "one", "part 1"));
+    wait_until("the child to start", || dir.0.join("ready-1").exists());
+    let n = open(&mut peer, &parent);
+    assert_eq!(text_of(&turn_events(&mut peer, &parent, n)), "answered");
+    std::fs::write(dir.0.join("release-1"), "").unwrap();
+    assert_eq!(report(&mut peer, &parent, n)[0]["answer"], "Finding 1");
+    let read = json!({"name":"task_result","arguments":{"task":task["task"]}});
+    let n = send_calls(&other.0, &mut peer, &parent, json!([read]));
+    let good = tool_results(&mut peer, &parent, n);
+    assert_eq!(good["replies"][0]["answer"], "Finding 1", "{good}");
+    std::fs::rename(&project, &saved).unwrap();
+    std::os::unix::fs::symlink(&saved, &project).unwrap();
+    let n = send_calls(&other.0, &mut peer, &parent, json!([read]));
+    let blocked = tool_results(&mut peer, &parent, n);
+    assert!(!blocked.to_string().contains("Finding 1"), "{blocked}");
+    assert!(blocked["replies"][0]["error"].is_string(), "{blocked}");
+}
+
+#[test]
+fn a_tighter_configuration_at_the_last_check_keeps_the_task_prompt_in_lever() {
+    let dir = TempDir::new();
+    let other = TempDir::new();
+    let (lever, mut peer, parent) = setup(&dir.0, &other.0);
+    let task = working(&mut peer, &parent);
+    std::fs::write(other.0.join("tighten-before-prompt"), "").unwrap();
+    let n = open(&mut peer, &parent);
+    let events = turn_events(&mut peer, &parent, n);
+    assert_eq!(events.last().unwrap()["event"], "failed", "{events:?}");
+    assert!(!other.0.join("parent-prompts").exists());
+    let record = resume(&mut peer, &parent);
+    assert_eq!(record["session_instance"], "fixture");
+    assert!(record["pending_move"].is_object());
+    let child = resume(&mut peer, task["child"].as_str().unwrap());
+    assert_eq!(child["parent"]["thread"], parent);
+    assert_eq!(child["turns"][0]["state"], "working");
+    select(&mut peer, &parent, "fixture", "fixture");
+    assert_eq!(call(&mut peer, json!({"op":"stop","thread":parent}))["reply"], "ok");
+    expect_delivery(&store(&lever), "suppressed");
+}
+
+#[test]
+fn queued_person_messages_precede_both_groups_that_finish_while_the_new_session_opens() {
+    let dir = TempDir::new();
+    let other = TempDir::new();
+    let (lever, mut peer, parent) = setup(&dir.0, &other.0);
+    let one = call(&mut peer, review(&parent, "one", "part 1"));
+    let two = call(&mut peer, review(&parent, "two", "part 2"));
+    wait_until("two children", || {
+        dir.0.join("ready-1").exists() && dir.0.join("ready-2").exists()
+    });
+    let mut watcher = handshake(&lever.person);
+    resume(&mut watcher, &parent);
+    let hold = other.0.join("hold-open");
+    std::fs::write(&hold, "").unwrap();
+    let n = open(&mut peer, &parent);
+    wait_until("opening the destination", || other.0.join("opened").exists());
+    let mut surface = handshake(&lever.surface);
+    let queued = call(
+        &mut surface,
+        json!({"op":"send","thread":parent,"text":"Read my note first"}),
+    );
+    assert_eq!(queued["reply"], "queued", "{queued}");
+    for (task, index) in [(&two, 2), (&one, 1)] {
+        std::fs::write(dir.0.join(format!("release-{index}")), "").unwrap();
+        assert_eq!(review_ended(&mut watcher, task)["state"], "done");
+    }
+    assert!(!other.0.join("parent-prompts").exists());
+    std::fs::remove_file(hold).unwrap();
+    for turn in n..=n + 3 {
+        assert_eq!(text_of(&turn_events(&mut watcher, &parent, turn)), "answered");
+    }
+    let received = prompts(&other.0);
+    assert_eq!(received.len(), 4);
+    assert!(received[0].contains("Continue here"));
+    assert!(received[1].contains("Read my note first"));
+    assert!(received[2].contains("Finding 2"));
+    assert!(received[3].contains("Finding 1"));
+    for answer in ["Finding 1", "Finding 2"] {
+        assert_eq!(received.iter().filter(|p| p.contains(answer)).count(), 1);
+    }
+    let db = store(&lever);
+    assert_eq!(
+        db.query_row(
+            "SELECT count(DISTINCT return_turn) FROM task_groups WHERE delivery='delivered'",
+            [],
+            |row| row.get::<_, i64>(0)
+        )
+        .unwrap(),
+        2
+    );
+}
+
+#[test]
+fn a_replaced_folder_is_refused_even_if_the_destination_echoes_the_requested_path() {
+    let dir = TempDir::new();
+    let other = TempDir::new();
+    let project = dir.0.join("project");
+    let saved = dir.0.join("saved");
+    std::fs::create_dir(&project).unwrap();
+    std::fs::write(other.0.join("full"), "").unwrap();
+    std::fs::write(other.0.join("record-parent"), "").unwrap();
+    let (lever, mut peer, parent) =
+        review_parent_in(&dir.0, vec![codex_instance("other", "Other", &other.0)], &project);
+    call(&mut peer, json!({"op":"models","instance":"other","cwd":project}));
+    let task = working(&mut peer, &parent);
+    std::fs::rename(&project, &saved).unwrap();
+    std::os::unix::fs::symlink(&saved, &project).unwrap();
+    let n = open(&mut peer, &parent);
+    let events = turn_events(&mut peer, &parent, n);
+    assert_eq!(events.last().unwrap()["event"], "failed", "{events:?}");
+    assert!(!other.0.join("parent-prompts").exists());
+    assert!(resume(&mut peer, &parent)["pending_move"].is_object());
+    assert_eq!(
+        resume(&mut peer, task["child"].as_str().unwrap())["turns"][0]["state"],
+        "working"
+    );
+    assert_eq!(call(&mut peer, json!({"op":"stop","thread":parent}))["reply"], "ok");
+    expect_delivery(&store(&lever), "suppressed");
+}
+
+#[test]
+fn the_snapshot_uses_recent_progress_and_only_the_assigned_answers() {
+    let dir = TempDir::new();
+    let other = TempDir::new();
+    let (lever, mut peer, parent) = setup(&dir.0, &other.0);
+    let (_, receipt) = group(&mut peer, &dir.0, &parent, &["wait", "Private review"]);
+    let working = receipt["tasks"][0]["child"].as_str().unwrap();
+    let done = receipt["tasks"][1]["child"].as_str().unwrap();
+    let db = store(&lever);
+    wait_until("an answer and a working child", || {
+        resume(&mut peer, working)["turns"][0]["answer"] == "waiting"
+            && db
+                .query_row("SELECT COUNT(*) FROM tasks WHERE state='done'", [], |r| {
+                    r.get::<_, i64>(0)
+                })
+                .unwrap()
+                == 1
+    });
+    let follow = call(
+        &mut peer,
+        json!({"op":"send","thread":done,"text":"A personal follow-up"}),
+    );
+    assert_eq!(follow["reply"], "sent", "{follow}");
+    assert_eq!(text_of(&turn_events(&mut peer, done, 2)), "answered");
+    let progress = format!("old progress {} latest <progress> $tool @mention", "é".repeat(3000));
+    let answer = format!("finding {} omitted tail", "漢".repeat(2000));
+    db.execute(
+        "UPDATE turns SET answer=?1 WHERE thread_id=?2 AND turn_number=1",
+        (&progress, working),
+    )
+    .unwrap();
+    db.execute(
+        "UPDATE turns SET answer=?1 WHERE thread_id=?2 AND turn_number=1",
+        (&answer, done),
+    )
+    .unwrap();
+    db.execute(
+        "UPDATE turns SET answer='Personal answer' WHERE thread_id=?1 AND turn_number=2",
+        [done],
+    )
+    .unwrap();
+    let n = open(&mut peer, &parent);
+    assert_eq!(text_of(&turn_events(&mut peer, &parent, n)), "answered");
+    let received = prompts(&other.0);
+    let prompt = &received[0];
+    for withheld in [
+        "old progress",
+        "omitted tail",
+        "Personal answer",
+        "A personal follow-up",
+        "Private review",
+        "<progress>",
+        "$tool",
+        "@mention",
+        "�",
+    ] {
+        assert!(!prompt.contains(withheld), "unexpected {withheld}");
+    }
+    let tasks: Vec<Value> = serde_json::from_str(prompt.lines().find(|line| line.starts_with("[{")).unwrap()).unwrap();
+    let latest = tasks[0]["progress"].as_str().unwrap();
+    assert!(latest.ends_with(" latest <progress> $tool @mention"));
+    assert!(latest.len() <= 4096);
+    assert_eq!(tasks[0]["truncated"], true);
+    assert!(tasks[0]["answer"].is_null());
+    let result = tasks[1]["answer"].as_str().unwrap();
+    assert!(result.starts_with("finding "));
+    assert!(result.len() <= 4096);
+    assert_eq!(tasks[1]["truncated"], true);
+    assert!(tasks[1]["progress"].is_null());
+    assert_eq!(call(&mut peer, json!({"op":"stop","thread":parent}))["reply"], "ok");
 }

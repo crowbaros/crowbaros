@@ -191,6 +191,103 @@ fn working_parent(svc: &mut Service, handle: &FakeHarnessHandle, log: &mut Log) 
 }
 
 #[test]
+fn a_thread_cannot_choose_the_destination_or_answer_a_relayed_child_request() {
+    let dir = TempDir::new();
+    let (mut svc, handle, mut log, _db, child) = collecting(&dir);
+    let request = ask_from_task_helper(&mut svc, &handle, &mut log, &child);
+    let answer = json!({"op":"answer","thread":child,"request":request,"answer":"once"});
+    let select = json!({"op":"set-model","thread":"parent","instance":"other","model":"example"});
+    let send = json!({"op":"send","thread":"parent","instance":"other","text":"Move"});
+    handle.take_calls();
+    for (op, code) in [(&select, "refused"), (&send, "refused"), (&answer, "unauthorized")] {
+        let agent = crowbar_lever::channel::PeerProcess {
+            pid: std::process::id(),
+            start_time: None,
+        };
+        let refused = svc
+            .handle_request_from(2, true, false, Some(agent), op, &mut log)
+            .reply
+            .unwrap();
+        assert_eq!(refused["code"], code, "{refused}");
+    }
+    assert!(handle.take_calls().is_empty());
+    let accepted = svc.handle_request(1, false, false, &answer, &mut log).reply.unwrap();
+    assert_eq!(accepted["reply"], "ok");
+    assert!(
+        handle
+            .take_calls()
+            .iter()
+            .any(|call| matches!(call, RecordedCall::AnswerPermission { handle:77,answer:Some(a) } if a=="once"))
+    );
+    svc.shutdown(&mut log).unwrap();
+}
+
+#[test]
+fn another_sessions_access_event_cannot_change_the_parent_or_stop_its_child() {
+    let dir = TempDir::new();
+    let (mut svc, handle, mut log, db, child) = collecting(&dir);
+    working_parent(&mut svc, &handle, &mut log);
+    handle.take_calls();
+    handle.push_event(HarnessEvent::AccessChanged {
+        thread_id: "parent".into(),
+        session_id: Some("stale".into()),
+        mode: "ask-first".into(),
+        configured: "old".into(),
+    });
+    svc.on_harness_readable(&mut log);
+    let (mode, confirmed): (String, Option<String>) = db
+        .query_row("SELECT mode, access_config FROM threads WHERE id='parent'", [], |r| {
+            Ok((r.get(0)?, r.get(1)?))
+        })
+        .unwrap();
+    assert_eq!(mode, "full-access");
+    assert!(confirmed.is_none());
+    assert!(
+        !handle
+            .calls()
+            .iter()
+            .any(|call| matches!(call, RecordedCall::CancelSession { .. }))
+    );
+    finish_turn(&mut svc, &handle, &mut log, &child, 1);
+    finish_turn(&mut svc, &handle, &mut log, "parent", 2);
+    assert_eq!(returns(&mut svc, &mut log).len(), 1);
+    svc.shutdown(&mut log).unwrap();
+}
+
+#[test]
+fn a_report_claimed_before_the_session_becomes_a_helper_is_withheld_and_never_replayed() {
+    let dir = TempDir::new();
+    let (mut svc, handle, mut log, db, child) = collecting(&dir);
+    finish_turn(&mut svc, &handle, &mut log, &child, 1);
+    assert_eq!(returns(&mut svc, &mut log).len(), 1);
+    drive_init_and_session(&mut svc, &handle, &mut log, "parent", "s-parent", "full-access");
+    handle.register_subagent("s-parent", None);
+    let deadline = std::time::Instant::now() + Duration::from_secs(2);
+    loop {
+        assert!(returns(&mut svc, &mut log).is_empty());
+        let state: String = db
+            .query_row("SELECT state FROM turns WHERE origin='task-result'", [], |r| r.get(0))
+            .unwrap();
+        if state != "working" {
+            assert_eq!(state, "failed");
+            break;
+        }
+        assert!(std::time::Instant::now() < deadline);
+        std::thread::sleep(Duration::from_millis(1));
+    }
+    assert!(returns(&mut svc, &mut log).is_empty());
+    assert!(
+        !handle
+            .calls()
+            .iter()
+            .any(|call| matches!(call, RecordedCall::SendPrompt { .. }))
+    );
+    assert_eq!(saved_returns(&db), 1);
+    assert_eq!(task_delivery(&db), "delivered");
+    svc.shutdown(&mut log).unwrap();
+}
+
+#[test]
 fn a_research_return_leaves_the_parents_queued_clipboard_share_with_its_message() {
     let dir = TempDir::new();
     let desktop = FakeShareFulcrum::start(&dir.0);

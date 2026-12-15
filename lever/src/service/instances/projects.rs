@@ -40,6 +40,12 @@ pub(in super::super) enum ProjectCheck {
         session: String,
         cwd: String,
     },
+    Result {
+        caller: Box<ReviewCaller>,
+        thread: String,
+        task: String,
+        cwd: String,
+    },
     Prompt {
         child: String,
         turn: u64,
@@ -62,7 +68,9 @@ pub(in super::super) enum ProjectCheck {
 impl ProjectCheck {
     fn folders(&self) -> (Option<PathBuf>, Vec<PathBuf>) {
         match self {
-            Self::Evidence { cwd, .. } | Self::Parent { cwd, .. } => (Some(PathBuf::from(cwd)), Vec::new()),
+            Self::Evidence { cwd, .. } | Self::Parent { cwd, .. } | Self::Result { cwd, .. } => {
+                (Some(PathBuf::from(cwd)), Vec::new())
+            }
             Self::Assign { folders, .. } | Self::Prompt { folders, .. } | Self::Steer { folders, .. } => (
                 Some(PathBuf::from(&folders.cwd)),
                 folders.rules.iter().map(|r| PathBuf::from(&r.folder)).collect(),
@@ -216,7 +224,9 @@ impl Service {
 
     pub(in super::super) fn start_project_check(&mut self, peer: Option<u64>, check: ProjectCheck) -> RequestOutcome {
         let process_cwd = match &check {
-            ProjectCheck::Prompt { child, .. } | ProjectCheck::Parent { thread: child, .. } => self
+            ProjectCheck::Prompt { child, .. }
+            | ProjectCheck::Parent { thread: child, .. }
+            | ProjectCheck::Result { thread: child, .. } => self
                 .thread_harness(child)
                 .and_then(crate::harness::Harness::review_process_cwd),
             _ => None,
@@ -241,6 +251,7 @@ impl Service {
                 | ProjectCheck::Prompt { .. }
                 | ProjectCheck::Steer { .. }
                 | ProjectCheck::Parent { .. }
+                | ProjectCheck::Result { .. }
         );
         let observe = evidence || matches!(check, ProjectCheck::Prompt { .. });
         let settings = self.instances.settings.path().map(Path::to_path_buf);

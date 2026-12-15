@@ -365,9 +365,8 @@ impl Service {
         kind: HandoffKind,
         from_harness: Option<&str>,
     ) -> Option<String> {
-        let att_dir = self.recorded().attachments_dir(thread_id);
-        let rec = self.recorded().as_stored(thread_id).ok().flatten()?;
         let reason = match kind {
+            HandoffKind::Tasks => return None,
             HandoffKind::Project => handoff::HandoffReason::Project { new_cwd: cwd },
             HandoffKind::Harness => handoff::HandoffReason::Harness {
                 from_harness: from_harness.unwrap_or("the previous harness"),
@@ -379,6 +378,8 @@ impl Service {
                 to_harness,
             },
         };
+        let att_dir = self.recorded().attachments_dir(thread_id);
+        let rec = self.recorded().as_stored(thread_id).ok().flatten()?;
         handoff::render_thread_handoff_for_reason(
             &rec,
             reason,
@@ -831,16 +832,13 @@ impl Service {
                 || request.mode.is_some()
                 || request.cwd.is_some()
                 || assignment.is_some() && (request.model.is_some() || request.effort.is_some()))
-                && let Err((code, message)) = if request.cwd.is_some() {
-                    super::delegation::check_review_change(self.recorded(), thread, true)
-                } else {
-                    self.check_review_selection(
-                        thread,
-                        request.instance.as_deref(),
-                        request.mode.as_deref(),
-                        client.caller == SendCaller::Person,
-                    )
-                }
+                && let Err((code, message)) = self.check_review_selection(
+                    thread,
+                    request.instance.as_deref(),
+                    request.mode.as_deref(),
+                    request.cwd.as_deref(),
+                    client.caller == SendCaller::Person,
+                )
             {
                 return error_outcome(code, &message);
             }
@@ -1714,51 +1712,53 @@ impl Service {
         let mode = parsed.requested_mode.map(str::to_string).unwrap_or(meta.mode.clone());
 
         let handoff_kind = meta.effective_handoff_kind();
-        let (move_commit, existing_session_id) =
-            if let Some(from_id) = meta.session_instance.as_deref().filter(|s| *s != instance_id.as_str()) {
-                let old_sid = meta.harness_session_id.clone().filter(|s| !s.is_empty());
-                let shared_resume = shared_continuation_key && old_sid.is_some() && !meta.needs_handoff;
-                let from_cfg = self.instance_config(from_id);
-                let snap = meta.pending_move.as_ref();
-                let from_harness_name = snap
-                    .and_then(|p| p.harness_name.clone())
-                    .filter(|s| !s.is_empty())
-                    .or_else(|| self.resolve_thread_harness_name(Some(from_id), None))
-                    .unwrap_or_else(|| from_id.to_string());
-                let from_kind = snap.and_then(|p| p.kind).or_else(|| from_cfg.map(|c| c.kind));
-                let from_accent = snap
-                    .and_then(|p| p.accent.clone())
-                    .or_else(|| from_cfg.map(|c| c.accent.clone()).filter(|s| !s.is_empty()));
-                let from_model = snap.and_then(|p| p.model.clone());
-                let mode_changed_to = snap
-                    .is_some_and(|p| p.mode_tightened && parsed.requested_mode.is_none())
-                    .then(|| mode.clone());
-                let commit = PendingMoveCommit {
-                    from_instance: from_id.to_string(),
-                    from_harness_name,
-                    from_kind,
-                    from_accent,
-                    from_model,
-                    to_instance: instance_id.clone(),
-                    to_harness_name: inst.name.clone(),
-                    to_kind: Some(inst.kind),
-                    to_accent: (!inst.accent.is_empty()).then(|| inst.accent.clone()),
-                    to_model: model.clone(),
-                    old_session_id: old_sid.clone(),
-                    old_continuation_key: old_ck,
-                    mode_changed_to,
-                    shared_resume,
-                    retried_fresh: false,
-                    committed: false,
-                    had_needs_history,
-                    confirmed_access: None,
-                    ready_session: None,
-                };
-                let sess = if shared_resume { old_sid } else { None };
-                (Some(commit), sess)
-            } else {
-                (None, meta.harness_session_id)
+        let (move_commit, existing_session_id) = if let Some(from_id) =
+            meta.session_instance.as_deref().filter(|s| *s != instance_id.as_str())
+        {
+            let old_sid = meta.harness_session_id.clone().filter(|s| !s.is_empty());
+            let shared_resume =
+                shared_continuation_key && old_sid.is_some() && matches!(handoff_kind, None | Some(HandoffKind::Tasks));
+            let from_cfg = self.instance_config(from_id);
+            let snap = meta.pending_move.as_ref();
+            let from_harness_name = snap
+                .and_then(|p| p.harness_name.clone())
+                .filter(|s| !s.is_empty())
+                .or_else(|| self.resolve_thread_harness_name(Some(from_id), None))
+                .unwrap_or_else(|| from_id.to_string());
+            let from_kind = snap.and_then(|p| p.kind).or_else(|| from_cfg.map(|c| c.kind));
+            let from_accent = snap
+                .and_then(|p| p.accent.clone())
+                .or_else(|| from_cfg.map(|c| c.accent.clone()).filter(|s| !s.is_empty()));
+            let from_model = snap.and_then(|p| p.model.clone());
+            let mode_changed_to = snap
+                .is_some_and(|p| p.mode_tightened && parsed.requested_mode.is_none())
+                .then(|| mode.clone());
+            let commit = PendingMoveCommit {
+                from_instance: from_id.to_string(),
+                from_harness_name,
+                from_kind,
+                from_accent,
+                from_model,
+                to_instance: instance_id.clone(),
+                to_harness_name: inst.name.clone(),
+                to_kind: Some(inst.kind),
+                to_accent: (!inst.accent.is_empty()).then(|| inst.accent.clone()),
+                to_model: model.clone(),
+                old_session_id: old_sid.clone(),
+                old_continuation_key: old_ck,
+                mode_changed_to,
+                shared_resume,
+                retried_fresh: false,
+                committed: false,
+                had_needs_history,
+                confirmed_access: None,
+                ready_session: None,
             };
+            let sess = if shared_resume { old_sid } else { None };
+            (Some(commit), sess)
+        } else {
+            (None, meta.harness_session_id)
+        };
 
         Ok(SendTarget {
             thread_id,
@@ -2088,7 +2088,9 @@ impl Service {
         if let Err(message) = self.verify_task_recipient(thread, active, &session, cwd) {
             return self.fail_turn(thread, turn, &message, log);
         }
-        let tasks = if active.task_context == Some(TaskContext::Handoff) {
+        let tasks = if active.task_context == Some(TaskContext::Handoff)
+            && !handoff::is_harness_slash_command(&active.message)
+        {
             match self.task_handoff(thread, cwd) {
                 Ok(context) => context,
                 Err(message) => return self.fail_turn(thread, turn, &message, log),
@@ -2423,16 +2425,18 @@ impl Service {
             self.revoke_alias_shares(&evicted_alias);
         }
 
-        let handoff_pending = handoff_prompt.is_some();
-        let task_context = if matches!(origin, SendOrigin::TaskResult(_)) {
-            Some(TaskContext::Report)
-        } else if (target.move_commit.is_some() || target.needs_handoff)
+        let task_context = if (target.move_commit.is_some() || target.needs_handoff)
             && self.recorded().needs_task_handoff(&target.thread_id).unwrap_or(true)
         {
             Some(TaskContext::Handoff)
+        } else if matches!(origin, SendOrigin::TaskResult(_)) {
+            Some(TaskContext::Report)
         } else {
             None
         };
+        let handoff_pending = handoff_prompt.is_some()
+            || !is_slash
+                && (target.handoff_kind == Some(HandoffKind::Tasks) || task_context == Some(TaskContext::Handoff));
         self.clear_idle_since(&thread_key);
         if origin.uses_surface() || !attached.audits.is_empty() {
             self.turns.shares_mut().turn_reached_fulcrum(&target.thread_id);

@@ -60,10 +60,20 @@ impl Service {
             }
             HarnessEvent::AccessChanged {
                 thread_id,
+                session_id,
                 mode,
                 configured,
             } => {
                 let mut effects = Effects::default();
+                if key.thread_id() != Some(thread_id.as_str())
+                    || session_id.as_deref().is_some_and(|sid| {
+                        self.thread_harness(&thread_id)
+                            .and_then(|h| h.session_for_thread(&thread_id))
+                            != Some(sid)
+                    })
+                {
+                    return effects;
+                }
                 let opening = self
                     .turns
                     .working_turn(&thread_id)
@@ -74,13 +84,9 @@ impl Service {
                         .broadcasts
                         .extend(self.stop_incompatible_reviews(&thread_id, &mode, log));
                 }
-                let session = self
-                    .thread_harness(&thread_id)
-                    .and_then(|h| h.session_for_thread(&thread_id))
-                    .map(str::to_owned);
                 match self
                     .record()
-                    .effective_access(&thread_id, session.as_deref(), &mode, &configured)
+                    .effective_access(&thread_id, session_id.as_deref(), &mode, &configured)
                 {
                     Ok(true) => effects.broadcasts.push(thread_updated(
                         &thread_id,
@@ -96,6 +102,20 @@ impl Service {
                     }
                 }
                 effects
+            }
+            HarnessEvent::TaskAccessReady {
+                thread_id,
+                session_id,
+                turn,
+            } => {
+                if key.thread_id() == Some(thread_id.as_str())
+                    && let Some(active) = self.turns.working_turn_mut(&thread_id)
+                    && active.turn == turn
+                    && matches!(&active.dispatch, TurnDispatch::WaitingForTaskAccess { session_id: expected } if expected == &session_id)
+                {
+                    active.dispatch = TurnDispatch::ReviewReady;
+                }
+                Effects::default()
             }
             HarnessEvent::SessionDeleted { thread_id, result } => self.finish_delete(&thread_id, result, log),
             HarnessEvent::SteerAnswered { steer, taken } => self.steer_answered(steer, taken, log),
@@ -502,7 +522,13 @@ impl Service {
         }
         let session_key = self.session_store_key(&thread_key).map(str::to_string);
         let scope_instance = instance_id.as_deref().unwrap_or(crate::settings::OPENCODE_INSTANCE_ID);
-        if self.session_owned_or_loading_elsewhere(scope_instance, thread_id, session_id) {
+        let protected = self
+            .turns
+            .working_turn(thread_id)
+            .is_some_and(|active| active.task_context.is_some());
+        if self.session_owned_or_loading_elsewhere(scope_instance, thread_id, session_id)
+            || (protected && !self.task_session_available(scope_instance, thread_id, session_id))
+        {
             if let Some(harness) = self.thread_harness_mut(thread_id) {
                 harness.forget_session(thread_id);
             }

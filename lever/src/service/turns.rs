@@ -41,6 +41,9 @@ pub(super) enum TaskContext {
 
 pub(super) enum TurnDispatch {
     WaitingForInit,
+    WaitingForTaskAccess {
+        session_id: String,
+    },
     ReviewReady,
     WaitingForReview,
     WaitingForSession,
@@ -1464,6 +1467,7 @@ impl Service {
             return broadcasts;
         }
 
+        let stop_uncommitted_move = active.move_commit.as_ref().is_some_and(|mc| !mc.committed);
         let ended = match &active.dispatch {
             // HarnessStarted turns share cancel_session + stop_timeout handling since they have no Lever prompt.
             TurnDispatch::PromptInFlight { session_id } | TurnDispatch::HarnessStarted { session_id, .. } => {
@@ -1476,7 +1480,7 @@ impl Service {
                 }
                 Vec::new()
             }
-            TurnDispatch::WaitingForMode | TurnDispatch::WaitingForEffort => {
+            TurnDispatch::WaitingForMode | TurnDispatch::WaitingForEffort if !stop_uncommitted_move => {
                 // End unprompted turn now, but track modes_in_flight so the thread stays busy until the mode/effort RPC settles.
                 let turn = active.turn;
                 self.turns.take_working_turn(thread_id);
@@ -1490,19 +1494,16 @@ impl Service {
                 ended
             }
             TurnDispatch::WaitingForInit
+            | TurnDispatch::WaitingForTaskAccess { .. }
             | TurnDispatch::ReviewReady
             | TurnDispatch::WaitingForReview
             | TurnDispatch::WaitingForSession
+            | TurnDispatch::WaitingForMode
+            | TurnDispatch::WaitingForEffort
             | TurnDispatch::WaitingForModel
             | TurnDispatch::WaitingForSubagentAnswer => {
-                let waiting_for_model = matches!(active.dispatch, TurnDispatch::WaitingForModel);
-                let stop_uncommitted_move = matches!(
-                    active.dispatch,
-                    TurnDispatch::WaitingForInit
-                        | TurnDispatch::WaitingForSession
-                        | TurnDispatch::ReviewReady
-                        | TurnDispatch::WaitingForReview
-                ) && active.move_commit.as_ref().is_some_and(|mc| !mc.committed);
+                let waiting_for_model =
+                    !stop_uncommitted_move && matches!(active.dispatch, TurnDispatch::WaitingForModel);
                 let desired_model = active.desired_model.clone().unwrap_or_default();
                 let before_switch = active.model_before_switch.clone();
                 let turn = active.turn;
@@ -1593,8 +1594,13 @@ impl Service {
                     })
             })
             .flatten();
-        let handoff_spec = (!continued_session && !mc.had_needs_history)
-            .then_some((HandoffKind::Harness, Some(mc.from_harness_name.as_str())));
+        let handoff_spec = if !continued_session && !mc.had_needs_history {
+            Some((HandoffKind::Harness, Some(mc.from_harness_name.as_str())))
+        } else if active.task_context == Some(TaskContext::Handoff) {
+            Some((HandoffKind::Tasks, None))
+        } else {
+            None
+        };
         let commit_payload = CommitThreadMove {
             new_instance: &mc.to_instance,
             new_harness_name: &mc.to_harness_name,
@@ -1831,10 +1837,22 @@ impl Service {
         }
 
         self.catalog.forget_pending_effort(thread_id);
-        if let Some(active) = self.turns.working_turn_mut(thread_id)
-            && active.task_context.is_some()
+        if self
+            .turns
+            .working_turn(thread_id)
+            .is_some_and(|a| a.task_context.is_some())
         {
-            active.dispatch = TurnDispatch::ReviewReady;
+            let Some(harness) = self.thread_harness_mut(thread_id) else {
+                return self.fail_turn(thread_id, turn, "The parent session ended before the handoff.", log);
+            };
+            let ready = harness.prepare_task_access(turn);
+            if let Some(active) = self.turns.working_turn_mut(thread_id) {
+                active.dispatch = if ready.is_ready() {
+                    TurnDispatch::ReviewReady
+                } else {
+                    TurnDispatch::WaitingForTaskAccess { session_id }
+                };
+            }
             return Vec::new();
         }
         self.send_ready_prompt(thread_id, session_id, None, log)
@@ -1858,7 +1876,6 @@ impl Service {
             share_audits,
             user_images,
             user_documents,
-            protected,
         ) = {
             let Some(active) = self.turns.working_turn(thread_id) else {
                 return Vec::new();
@@ -1874,7 +1891,6 @@ impl Service {
                 active.share_audits.clone(),
                 active.user_images.clone(),
                 active.user_documents.clone(),
-                active.task_context.is_some(),
             )
         };
         let mut share_audits = share_audits;
@@ -1954,9 +1970,6 @@ impl Service {
             suggestion.start(&session_id, turn, &message, from_person);
         }
         if let Some(harness) = self.thread_harness_mut(thread_id) {
-            if protected {
-                harness.require_review_access();
-            }
             harness.send_prompt(
                 thread_id,
                 turn,
@@ -2039,6 +2052,10 @@ impl Service {
             && let Some(mc) = active.move_commit
         {
             if !mc.committed {
+                let key = HarnessKey::Thread(thread_id.to_owned());
+                if active.task_context.is_some() && self.slot_instance_id(&key).as_deref() == Some(&mc.to_instance) {
+                    self.stop_harness_slot(&key, "after a failed parent handoff", log);
+                }
                 let failed_move = NewThreadMove {
                     turn_number: turn,
                     from_instance: &mc.from_instance,

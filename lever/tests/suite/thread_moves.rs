@@ -564,6 +564,62 @@ fn move_between_instances_sharing_continuation_key_resumes_session_and_resets_de
 }
 
 #[test]
+fn a_shared_session_gets_task_progress_after_a_slash_command_without_repeating_history() {
+    let dir = TempDir::new();
+    let shared = dir.0.join("shared");
+    let log = dir.0.join("destination.log");
+    let script = write_named_script(
+        &dir.0,
+        "shared.json",
+        &json!({
+            "modes":true,
+            "models":[{"id":"worker","name":"Worker"}],"default_model":"worker",
+            "turns":[{"steps":[{"kind":"text","text":"Answered"}]}]
+        }),
+    );
+    let instances = vec![
+        opencode_instance("first", "First", &shared, &script, None, None, json!({})),
+        opencode_instance("next", "Next", &shared, &script, Some(&log), None, json!({})),
+    ];
+    let (_lever, mut peer, parent) = super::codex::review_parent_with_instances(&dir.0, instances);
+    write_frame(
+        &mut peer,
+        &json!({"op":"review","thread":parent,"turn":1,"key":"one",
+        "instance":"fixture","model":"fixture","effort":"high","brief":"wait"}),
+    )
+    .unwrap();
+    let task = read_reply(&mut peer);
+    assert_eq!(task["reply"], "review-accepted", "{task}");
+    let child = task["child"].as_str().unwrap();
+    wait_until("the child to make progress", || {
+        resume(&mut peer, child)["turns"][0]["answer"] == "waiting"
+    });
+    for request in [
+        json!({"op":"send","thread":parent,"instance":"first","mode":"full-access","model":"worker","text":"Continue here"}),
+        json!({"op":"send","thread":parent,"instance":"next","mode":"full-access","model":"worker","text":"/custom"}),
+        json!({"op":"send","thread":parent,"text":"Check progress"}),
+        json!({"op":"send","thread":parent,"text":"Continue"}),
+    ] {
+        let (_, turn) = send_req(&mut peer, &request);
+        let events = turn_events(&mut peer, &parent, turn);
+        assert_eq!(events.last().unwrap()["event"], "done", "{events:?}");
+    }
+    assert_eq!(rpc_loads(&log).len(), 1);
+    assert_eq!(resume(&mut peer, &parent)["session_instance"], "next");
+    let messages = rpc_prompts(&log);
+    assert_eq!(messages.len(), 3, "{messages:?}");
+    assert_eq!(messages[0], "/custom");
+    assert!(
+        messages[1].contains(child) && messages[1].contains("waiting"),
+        "{messages:?}"
+    );
+    assert!(messages.iter().all(|text| !text.contains("<thread-history>")));
+    assert_eq!(messages[2], "Continue");
+    write_frame(&mut peer, &json!({"op":"stop","thread":parent})).unwrap();
+    assert_eq!(read_reply(&mut peer)["reply"], "ok");
+}
+
+#[test]
 fn shared_continuation_key_falls_back_to_handoff_when_resume_fails_or_starts_afresh() {
     let dir = TempDir::new();
     let shared_cfg_dir = dir.0.join("shared-oc");

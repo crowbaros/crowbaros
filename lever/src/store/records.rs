@@ -207,6 +207,7 @@ pub enum HandoffKind {
     Project,
     Harness,
     ProjectAndHarness,
+    Tasks,
 }
 
 impl HandoffKind {
@@ -215,6 +216,7 @@ impl HandoffKind {
             Self::Project => "project",
             Self::Harness => "harness",
             Self::ProjectAndHarness => "project-and-harness",
+            Self::Tasks => "tasks",
         }
     }
 
@@ -223,12 +225,14 @@ impl HandoffKind {
             Some("project") => Some(Self::Project),
             Some("harness") => Some(Self::Harness),
             Some("project-and-harness") => Some(Self::ProjectAndHarness),
+            Some("tasks") => Some(Self::Tasks),
             _ => None,
         }
     }
 
     pub const fn combine(self, other: Self) -> Self {
         match (self, other) {
+            (Self::Tasks, kind) | (kind, Self::Tasks) => kind,
             (Self::Project, Self::Project) => Self::Project,
             (Self::Harness, Self::Harness) => Self::Harness,
             _ => Self::ProjectAndHarness,

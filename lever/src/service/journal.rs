@@ -99,10 +99,6 @@ impl WriteBehindJournal {
             .push((target, retry.then(|| Instant::now() + UNSAVED_RETRY)));
     }
 
-    pub(super) fn has_return(&self, thread: &str) -> bool {
-        self.returns.iter().any(|(target, _)| target.parent == thread)
-    }
-
     pub(super) fn move_returns(&mut self, thread: &str, from: &str, to: &str) {
         for (target, _) in &mut self.returns {
             if target.parent == thread && target.instance.as_deref() == Some(from) {
