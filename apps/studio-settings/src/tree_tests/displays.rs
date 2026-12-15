@@ -178,3 +178,95 @@ fn undo_while_browsing_scale_closes_the_list_and_keeps_the_active_value(cx: &mut
     assert!(assert_window_tree(cx).find(Role::RadioButton, "Scale: 300%").is_none());
     visible(cx, Role::Button, "Refresh");
 }
+
+#[gpui::test]
+fn closely_spaced_rates_are_distinct_and_the_active_mode_is_still_available(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let (paths, mut backends) = fake_backends(&dir);
+    let mut outputs = backends.fulcrum.fetch_outputs().unwrap();
+    outputs.truncate(1);
+    let output = &mut outputs[0];
+    output.refresh = 59_951;
+    output.modes = vec![DisplayMode {
+        width: 1920,
+        height: 1080,
+        refresh: 59_949,
+    }];
+    let monitors = Arc::new(Monitors(Mutex::new(outputs)));
+    backends.fulcrum = monitors.clone();
+    cx.update(crate::bind_settings_keys);
+    let (_, cx) = cx.add_window_view(|w, cx| Settings::new(paths, backends, w, cx));
+    resize(cx, 980., 720.);
+    click_control(cx, Role::Tab, "Displays");
+    let current = "Resolution: 1920×1080 · 59.951 Hz";
+    let other = "Resolution: 1920×1080 · 59.949 Hz";
+    let tree = assert_window_tree(cx);
+    assert!(tree.find(Role::Button, current).is_some());
+    click_control(cx, Role::Button, current);
+    focused(cx, Role::RadioButton, current);
+    click_control(cx, Role::RadioButton, other);
+    focused(cx, Role::Button, other);
+    assert_eq!(monitors.fetch_outputs().unwrap()[0].refresh, 59_951);
+    keypress(cx, "enter");
+    focused(cx, Role::RadioButton, other);
+    keypress(cx, "home");
+    focused(cx, Role::RadioButton, current);
+    keypress(cx, "space");
+    focused(cx, Role::Button, current);
+    visible(cx, Role::Button, "Refresh");
+}
+
+#[test]
+fn the_display_summary_and_focused_rows_fit_above_the_footer() {
+    let platform = gpui_platform::current_platform(true);
+    let mut app = TestAppContext::build_with_text_system(gpui::TestDispatcher::new(0), None, platform.text_system());
+    app.update(crowbar_ui::load_fonts);
+    app.update(crate::bind_settings_keys);
+    let dir = tempfile::tempdir().unwrap();
+    let (paths, mut backends) = fake_backends(&dir);
+    let mut outputs = backends.fulcrum.fetch_outputs().unwrap();
+    outputs[0].name = "Virtual-1".into();
+    outputs[0].identity = "LongDisplayNameWithNoSpacesToUseForALineBreak".into();
+    outputs[0].refresh = 119_880;
+    outputs[0].scale = 360;
+    backends.fulcrum = Arc::new(Monitors(Mutex::new(outputs)));
+    let (view, cx) = app.add_window_view(|w, cx| Settings::new(paths, backends, w, cx));
+    resize(cx, 980., 720.);
+    click_control(cx, Role::Tab, "Displays");
+    let scroll = cx.read(|cx| view.read(cx).navigation.content.clone());
+    for width in [209., 213., 284., 356., 456., 640., 704., 980.] {
+        resize(cx, width, if width < 704. { 133. } else { 480. });
+        keypress(cx, "home");
+        let viewport = scroll.bounds();
+        let summary = cx.debug_bounds("Display summary").unwrap();
+        assert!(
+            summary.top() >= viewport.top() && summary.bottom() <= viewport.bottom(),
+            "summary at {width}: {summary:?} in {viewport:?}"
+        );
+        for name in [
+            "Display summary",
+            "Display arrangement",
+            "Display",
+            "Scale",
+            "Resolution",
+            "Position",
+        ] {
+            let bounds = cx.debug_bounds(name).unwrap();
+            assert!(
+                bounds.left() >= viewport.left() && bounds.right() <= viewport.right() - gpui::px(16.),
+                "{name} at {width}: {bounds:?} in {viewport:?}"
+            );
+        }
+    }
+    resize(cx, 213., 133.);
+    keypress(cx, "tab");
+    for name in ["Display", "Scale", "Resolution", "Position"] {
+        keypress(cx, "tab");
+        let bounds = cx.debug_bounds(name).unwrap();
+        let viewport = scroll.bounds();
+        assert!(
+            bounds.top() >= viewport.top() && bounds.bottom() <= viewport.bottom(),
+            "{name}: {bounds:?} in {viewport:?}"
+        );
+    }
+}
