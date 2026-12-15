@@ -139,7 +139,7 @@ fn connected_ethernet_comes_first_and_long_addresses_wrap() {
             "eth0",
             "192.0.2.10/24",
             ipv6,
-            "02:00:00:00:00:01",
+            "MAC 02:00:00:00:00:01",
             "enp0s31f6",
             "Wi-Fi unavailable",
         ] {
@@ -158,7 +158,7 @@ fn connected_ethernet_comes_first_and_long_addresses_wrap() {
     }
     let tree = assert_window_tree(cx);
     let description = description(cx, Role::Group, "Ethernet connected");
-    for detail in ["eth0", "192.0.2.10/24", ipv6, "02:00:00:00:00:01"] {
+    for detail in ["eth0", "192.0.2.10/24", ipv6, "MAC 02:00:00:00:00:01"] {
         assert!(description.contains(detail));
     }
     assert!(tree.find(Role::Group, "Ethernet disconnected").is_some());
