@@ -1,4 +1,4 @@
-use super::compact::{focused, resize, visible};
+use super::compact::{focused, resize, visible, wheel};
 use super::tests::{click_control, fake_backends, keypress};
 use crate::{Settings, pages::PageId};
 use crowbar_ui::{assert_window_tree, bind_text_input_keys, capture_window_tree};
@@ -247,4 +247,133 @@ fn refreshing_after_undo_shows_the_display_read_in_progress(cx: &mut TestAppCont
     cx.run_until_parked();
     visible(cx, Role::Status, "Reading displays…");
     assert!(assert_window_tree(cx).find(Role::Button, "Refresh").unwrap().disabled);
+}
+
+fn natural_in_view(cx: &mut VisualTestContext) -> bool {
+    let tree = assert_window_tree(cx);
+    let switch = tree.find(Role::Switch, "Natural scrolling").unwrap();
+    let refresh = tree.find(Role::Button, "Refresh").unwrap().bounds.unwrap();
+    let top = tree
+        .find(Role::Button, "Settings pages: Input")
+        .unwrap()
+        .bounds
+        .unwrap()
+        .y1;
+    switch
+        .bounds
+        .is_some_and(|b| !switch.hidden && b.y0 >= top && b.y1 <= refresh.y0)
+}
+
+#[gpui::test]
+fn page_keys_scroll_the_contents_without_moving_the_footer(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let (paths, backends) = fake_backends(&dir);
+    cx.update(crate::bind_settings_keys);
+    let (_, cx) = cx.add_window_view(|w, cx| Settings::new(paths, backends, w, cx));
+    resize(cx, 980., 720.);
+    click_control(cx, Role::Tab, "Input");
+    resize(cx, 640., 240.);
+    let refresh = |cx: &mut VisualTestContext| {
+        assert_window_tree(cx)
+            .find(Role::Button, "Refresh")
+            .unwrap()
+            .bounds
+            .unwrap()
+    };
+    let initial = refresh(cx);
+    assert!(!natural_in_view(cx));
+    for (down, up) in [
+        ("end", "home"),
+        ("pagedown", "pageup"),
+        ("shift-pagedown", "shift-pageup"),
+    ] {
+        for _ in 0..8 {
+            keypress(cx, down);
+            if natural_in_view(cx) {
+                break;
+            }
+        }
+        assert!(natural_in_view(cx), "{down}");
+        assert_eq!(refresh(cx), initial);
+        keypress(cx, up);
+        assert!(!natural_in_view(cx), "{up}");
+        keypress(cx, "home");
+        assert_eq!(refresh(cx), initial);
+    }
+    focused(cx, Role::Button, "Settings pages: Input");
+    keypress(cx, "end");
+    keypress(cx, "ctrl-l");
+    keypress(cx, "end");
+    focused(cx, Role::Tab, "Storage");
+    keypress(cx, "escape");
+    assert!(natural_in_view(cx));
+    keypress(cx, "ctrl-l");
+    keypress(cx, "down");
+    keypress(cx, "enter");
+    focused(cx, Role::Button, "Settings pages: Power");
+    let tree = assert_window_tree(cx);
+    let scope = tree
+        .find(Role::Status, "Live via Fulcrum")
+        .or_else(|| tree.find(Role::Status, "Saved locally"))
+        .unwrap();
+    visible(cx, Role::Status, &scope.name);
+}
+
+#[gpui::test]
+fn the_page_thumb_and_wheel_can_browse_away_from_a_focused_switch(cx: &mut TestAppContext) {
+    use gpui::{Modifiers, MouseButton, point, px};
+    let dir = tempfile::tempdir().unwrap();
+    let (paths, backends) = fake_backends(&dir);
+    cx.update(crate::bind_settings_keys);
+    let (_, cx) = cx.add_window_view(|w, cx| Settings::new(paths, backends, w, cx));
+    resize(cx, 980., 720.);
+    click_control(cx, Role::Tab, "Input");
+    resize(cx, 640., 240.);
+    let start = point(px(632.), px(43.));
+    let end = point(px(567.), px(209.));
+    cx.simulate_mouse_move(start, None, Modifiers::none());
+    cx.simulate_mouse_down(start, MouseButton::Left, Modifiers::none());
+    cx.simulate_mouse_move(end, MouseButton::Left, Modifiers::none());
+    cx.simulate_mouse_up(end, MouseButton::Left, Modifiers::none());
+    cx.run_until_parked();
+    assert!(natural_in_view(cx));
+    wheel(cx, 24.);
+    assert!(!natural_in_view(cx));
+    keypress(cx, "tab");
+    focused(cx, Role::Switch, "Natural scrolling");
+    assert!(natural_in_view(cx));
+    wheel(cx, 24.);
+    assert!(!natural_in_view(cx));
+    wheel(cx, -24.);
+    assert!(natural_in_view(cx));
+    one_refresh(cx);
+}
+
+#[gpui::test]
+fn tab_reveals_each_storage_control_above_the_footer(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let (paths, backends) = fake_backends(&dir);
+    cx.update(crate::bind_settings_keys);
+    cx.update(bind_text_input_keys);
+    let (_, cx) = cx.add_window_view(|w, cx| Settings::new(paths, backends, w, cx));
+    resize(cx, 980., 720.);
+    click_control(cx, Role::Tab, "Storage");
+    resize(cx, 640., 222.);
+    for (role, name) in [
+        (Role::TextInput, "Snapshot name"),
+        (Role::Button, "Create snapshot…"),
+        (Role::Button, "Restore snapshot pre-upgrade"),
+        (Role::Button, "Refresh"),
+    ] {
+        keypress(cx, "tab");
+        focused(cx, role, name);
+        if role == Role::TextInput {
+            keypress(cx, "home");
+            keypress(cx, "end");
+            focused(cx, role, name);
+        }
+    }
+    keypress(cx, "home");
+    keypress(cx, "shift-tab");
+    focused(cx, Role::Button, "Restore snapshot pre-upgrade");
 }

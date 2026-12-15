@@ -255,7 +255,7 @@ fn accented_choices_leave_space_for_their_labels_in_a_small_window(cx: &mut Test
     }
 }
 
-fn wheel(cx: &mut VisualTestContext, lines: f32) {
+pub(super) fn wheel(cx: &mut VisualTestContext, lines: f32) {
     use gpui::{ScrollDelta, ScrollEvent, ScrollSource, TouchPhase, point};
     cx.simulate_event(ScrollEvent {
         position: point(px(60.), px(46.)),
