@@ -601,7 +601,7 @@ impl Render for DockMenu {
     fn render(&mut self, w: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let model = self.model.read(cx);
         let p = model.palette();
-        let Some(mut menu) = Menu::for_target(&self.target, model, Some(f32::from(w.viewport_size().width))) else {
+        let Some(mut menu) = Menu::for_target(&self.target, model, super::display_width(w, cx)) else {
             cx.defer_in(w, Self::close);
             return div().size_full().into_any_element();
         };

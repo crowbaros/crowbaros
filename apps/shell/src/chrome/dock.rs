@@ -213,6 +213,12 @@ impl Render for DockDrag {
     }
 }
 
+fn display_width(window: &Window, cx: &App) -> Option<f32> {
+    layer_display_size(window, cx)
+        .map(|display| f32::from(display.width))
+        .filter(|width| *width >= 1.)
+}
+
 impl Render for Dock {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let m = self.model.read(cx);
@@ -240,9 +246,7 @@ impl Render for Dock {
             .collect();
         let menu_for = m.dock_menu_for.clone();
 
-        let display_width = layer_display_size(window, cx)
-            .map(|display| f32::from(display.width))
-            .filter(|width| *width >= 1.);
+        let display_width = display_width(window, cx);
         let fit = DockFit::for_model(m, &shelf_entries, display_width, menu_for.as_ref());
         let width = fit.layer_width(display_width);
         let viewport = window.viewport_size();
