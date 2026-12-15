@@ -332,6 +332,7 @@ impl Browser {
                 .when(compact, |d| d.p_0().gap_1().bg(rgb(p.canvas)))
                 .child(
                     status("history-question", title, p.text)
+                        .debug_selector(|| "History question".into())
                         .aria_description(prompt.prompt())
                         .text_size(px(if compact { 13. } else { 15. }))
                         .font_weight(FontWeight::SEMIBOLD),

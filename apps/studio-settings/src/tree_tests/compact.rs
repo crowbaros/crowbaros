@@ -1120,3 +1120,76 @@ fn the_accent_lock_and_its_focus_ring_clear_the_scrollbar() {
         keypress(cx, "space");
     }
 }
+
+#[test]
+fn read_a_long_restore_question_without_losing_the_actions() {
+    let platform = gpui_platform::current_platform(true);
+    let mut app = TestAppContext::build_with_text_system(gpui::TestDispatcher::new(0), None, platform.text_system());
+    app.update(crowbar_ui::load_fonts);
+    app.update(crate::bind_settings_keys);
+    let dir = tempfile::tempdir().unwrap();
+    let (paths, backends) = fake_backends(&dir);
+    let store = paths.theme_store();
+    let name = "Green islands in a quiet sea under the winter sun with the last of the morning mist above the harbour";
+    let theme = store
+        .save_custom_theme(
+            name,
+            crowbar_theme::builtin::nord().colors,
+            crowbar_theme::Appearance::Dark,
+            &[],
+        )
+        .unwrap();
+    crowbar_actions::appearance::apply_theme(&paths, &theme.id, None).unwrap();
+    crowbar_actions::appearance::reset(&paths).unwrap();
+    let before = store.display_appearance().unwrap();
+    let (_, cx) = app.add_window_view(|w, cx| Settings::new(paths, backends, w, cx));
+    resize(cx, 213., 133.);
+    keypress(cx, "ctrl-h");
+    let question = format!("Restore {name} with its saved artwork?");
+    let bounds = |cx: &mut VisualTestContext| {
+        let tree = assert_window_tree(cx);
+        let title = cx.debug_bounds("History question").unwrap();
+        let cancel = tree.find(Role::Button, "Cancel").unwrap().bounds.unwrap();
+        let confirm = tree.find(Role::Button, "Confirm restore").unwrap().bounds.unwrap();
+        (title, cancel, confirm)
+    };
+    for (width, height) in [(213., 133.), (316., 94.)] {
+        resize(cx, width, height);
+        keypress(cx, "enter");
+        focused(cx, Role::Button, "Cancel");
+        visible(cx, Role::Button, "Confirm restore");
+        let scale = cx.update(|w, _| f64::from(w.scale_factor()));
+        let (first, cancel, confirm) = bounds(cx);
+        let actions = px((cancel.y0 / scale) as f32);
+        assert!(
+            first.top() >= px(crate::layout::Layout::PAGE_BAR) && first.top() < actions,
+            "{first:?} at {width}×{height}"
+        );
+        let mut last = first;
+        for _ in 0..16 {
+            keypress(cx, "shift-pagedown");
+            let (next, next_cancel, next_confirm) = bounds(cx);
+            assert_eq!((next_cancel, next_confirm), (cancel, confirm));
+            assert!(
+                next.top() < last.top() && last.top() - next.top() < actions - first.top(),
+                "{last:?} to {next:?}, Cancel at {cancel:?}"
+            );
+            last = next;
+            if last.bottom() <= actions {
+                break;
+            }
+        }
+        assert!(last.bottom() <= actions);
+        focused(cx, Role::Button, "Cancel");
+        keypress(cx, "tab");
+        focused(cx, Role::Button, "Confirm restore");
+        for _ in 0..16 {
+            keypress(cx, "shift-pageup");
+        }
+        assert_eq!(bounds(cx), (first, cancel, confirm));
+        focused(cx, Role::Button, "Confirm restore");
+        keypress(cx, "escape");
+        assert!(assert_window_tree(cx).find(Role::Status, &question).is_none());
+        assert_eq!(store.display_appearance().unwrap(), before);
+    }
+}
