@@ -102,6 +102,15 @@ fn a_draft_survives_resizing_and_the_close_prompt_stays_in_reach(cx: &mut TestAp
     resize(cx, 800., 640.);
     keypress(cx, "right");
     assert!(cx.read(|cx| view.read(cx).pages.appearance.state.has_unsaved_edits()));
+    keypress(cx, "ctrl-q");
+    keypress(cx, "tab");
+    focused(cx, Role::Button, "Discard & close");
+    keypress(cx, "tab");
+    focused(cx, Role::Tab, "Appearance");
+    resize(cx, 636., 294.);
+    focused(cx, Role::Button, "Keep editing");
+    keypress(cx, "escape");
+    focused(cx, Role::Button, "Save changes");
     for (width, height) in [(213., 133.), (316., 94.), (636., 294.)] {
         resize(cx, width, height);
         visible(cx, Role::Button, "Undo");
