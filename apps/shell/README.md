@@ -550,9 +550,10 @@ historical behavior evidence, not a current Fedora workflow.
   Model. During a pending move **Next** marks the new destination.
   A fill shows the harness and provider being browsed. Keyboard focus
   has its own outline.
-  A search looks through every enabled harness and shows the harness and
-  provider for each match. The provider sits under the Model name
-  so two versions of the same Model are easier to tell apart.
+  A search on an idle thread looks through every enabled harness. Each
+  match names its provider and harness under the Model. Point to a result
+  or focus it with Tab to see where a move goes and how access will change.
+  During search, **Current settings** keeps effort and mode in reach.
   On an idle thread, picking a harness lets
   the person browse its Models without moving the thread. A note
   names the destination and says when to choose access or how the mode

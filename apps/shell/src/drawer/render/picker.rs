@@ -216,10 +216,10 @@ pub(crate) fn picker_move_hint(
         .pending_move()
         .is_some_and(|pm| pm.from_instance == target_id || state.session_instance() == Some(target_id))
     {
-        return Some(format!("Pick a Model to stay on {target_name}"));
+        return Some(format!("Pick a Model to stay on {target_name}."));
     }
-    let mut text = format!("Pick a Model to move to {target_name}");
-    let separator = if stacked { ".\n" } else { ". " };
+    let mut text = format!("Pick a Model to move to {target_name}.");
+    let separator = if stacked { "\n" } else { " " };
     if state.configured_access(Some(target_id)) || state.configured_access(state.thread_instance()) {
         text.push_str(separator);
         text.push_str("Choose access before sending.");
@@ -369,9 +369,15 @@ fn picker_action(button: Stateful<Div>, intent: AgentIntent, cx: &mut Context<Ag
         }))
 }
 
-fn track_picker_focus(button: Stateful<Div>, window: &mut Window, cx: &mut App) -> (Stateful<Div>, bool) {
+#[derive(Default)]
+struct PickerFocus {
+    focused: bool,
+    reveal: bool,
+}
+
+fn track_picker_focus(button: Stateful<Div>, window: &mut Window, cx: &mut App) -> (Stateful<Div>, PickerFocus) {
     let Some(id) = Element::id(&button) else {
-        return (button, false);
+        return (button, PickerFocus::default());
     };
     let state = window.use_keyed_state(id, cx, |_, cx| {
         (cx.focus_handle().tab_stop(true), std::cell::Cell::new(None))
@@ -380,13 +386,16 @@ fn track_picker_focus(button: Stateful<Div>, window: &mut Window, cx: &mut App) 
     let size = focus.is_focused(window).then(|| window.viewport_size());
     (
         button.track_focus(focus),
-        previous.replace(size) != size && size.is_some(),
+        PickerFocus {
+            focused: size.is_some(),
+            reveal: previous.replace(size) != size && size.is_some(),
+        },
     )
 }
 
 fn picker_tab(button: Stateful<Div>, scrolls: &[&ScrollHandle], window: &mut Window, cx: &mut App) -> Stateful<Div> {
-    let (button, reveal) = track_picker_focus(button, window, cx);
-    button.when(reveal, |d| d.child(reveal_picker_row(scrolls)))
+    let (button, focus) = track_picker_focus(button, window, cx);
+    button.when(focus.reveal, |d| d.child(reveal_picker_row(scrolls)))
 }
 
 fn reveal_picker_row(scrolls: &[&ScrollHandle]) -> Canvas<()> {
@@ -1098,24 +1107,28 @@ impl AgentSurface {
                 .text_color(rgb(p.muted))
                 .child(text)
         };
-        let row = |id: String,
-                   control: String,
-                   label: String,
-                   detail: Option<String>,
-                   on: bool,
-                   run: Run,
-                   window: &mut Window,
-                   cx: &mut Context<Self>| {
+        let mut focused_move = None;
+        let mut row = |id: String,
+                       control: String,
+                       label: String,
+                       detail: Option<String>,
+                       hint: Option<&str>,
+                       on: bool,
+                       run: Run,
+                       window: &mut Window,
+                       cx: &mut Context<Self>| {
             let name = detail
                 .as_ref()
-                .map_or_else(|| label.clone(), |provider| format!("{label} · {provider}"));
+                .map_or_else(|| label.clone(), |source| format!("{label} · {source}"));
+            let tip = hint.map_or_else(|| name.clone(), |hint| format!("{name}\n{hint}"));
             div()
                 .id(SharedString::from(id))
                 .role(Role::Button)
-                .aria_label(name.clone())
+                .aria_label(name)
+                .when_some(hint, |r, hint| r.aria_description(hint.to_string()))
                 .aria_toggled(if on { Toggled::True } else { Toggled::False })
                 .aria_disabled(locked)
-                .tooltip(move |_, cx| cx.new(|_| style::Tip::new(name.clone(), p)).into())
+                .tooltip(move |_, cx| cx.new(|_| style::Tip::new(tip.clone(), p)).into())
                 .relative()
                 .flex_none()
                 .w_full()
@@ -1161,8 +1174,15 @@ impl AgentSurface {
                 .when(on, |r| r.child(div().flex_none().child(icon("check", p.focus, 14.))))
                 .child(tracked(&self.frame, control, false))
                 .when(!locked, |button| {
-                    let button = picker_tab(button, &[&models_scroll, &lists_scroll, &panel_scroll], window, cx)
-                        .focus(move |s| s.border_color(rgb(p.focus)));
+                    let (button, focus) = track_picker_focus(button, window, cx);
+                    if focus.focused {
+                        focused_move = hint.map(str::to_owned);
+                    }
+                    let button = button
+                        .focus(move |s| s.border_color(rgb(p.focus)))
+                        .when(focus.reveal, |b| {
+                            b.child(reveal_picker_row(&[&models_scroll, &lists_scroll, &panel_scroll]))
+                        });
                     picker_action(button, AgentIntent::Pick(run), cx)
                 })
         };
@@ -1173,7 +1193,7 @@ impl AgentSurface {
         let list_room = picker_list_room(lists_room);
         let stacked = column < 512.;
         let inline_harness = stacked && short;
-        let min_lists = if inline_harness && !searching {
+        let min_lists = if inline_harness || searching {
             MIN_LISTS_ROOM
         } else if stacked {
             MIN_LISTS_ROOM + PICKER_HEADING + 6.
@@ -1444,50 +1464,38 @@ impl AgentSurface {
                     continue;
                 }
                 found = true;
-                if let Some(inst) = inst.filter(|_| offering.len() > 1) {
-                    models = models.child(
-                        div()
-                            .flex_none()
-                            .px(px(8.))
-                            .pt(px(6.))
-                            .pb(px(2.))
-                            .flex()
-                            .items_center()
-                            .gap(px(6.))
-                            .child(thread_list::harness_icon(
-                                &rows::instance_mark(inst, state.instances()),
-                                14.,
-                                p.elevated(),
-                                p,
-                            ))
-                            .child(
-                                div()
-                                    .min_w_0()
-                                    .text_ellipsis()
-                                    .text_size(px(style::META))
-                                    .font_weight(FontWeight::SEMIBOLD)
-                                    .text_color(rgb(p.muted))
-                                    .child(inst.config.name.clone()),
-                            ),
-                    );
-                }
+                let source = inst.map(|inst| {
+                    let name = &inst.config.name;
+                    if offering
+                        .iter()
+                        .any(|other| other.config.id != inst.config.id && other.config.name == *name)
+                    {
+                        format!("{name} ({})", inst.config.id)
+                    } else {
+                        name.clone()
+                    }
+                });
+                let hint = picker_move_hint(state, of, source.as_deref(), stacked);
                 for model in hits {
-                    // Scope element IDs by harness when off the active rail because two harnesses can share a model ID.
-                    let (id, control) = match of.filter(|of| Some(*of) != harness_id) {
-                        Some(of) => (
-                            format!("picker-model-{of}-{}", model.id),
-                            format!("picker-model:{of}:{}", model.id),
-                        ),
-                        None => (
-                            format!("picker-model-{}", model.id),
-                            format!("picker-model:{}", model.id),
-                        ),
+                    let id = match of {
+                        Some(of) => format!("picker-search-{}-{of}-{}", of.len(), model.id),
+                        None => format!("picker-search-{}", model.id),
+                    };
+                    let control = match of.filter(|of| Some(*of) != harness_id) {
+                        Some(of) => format!("picker-model:{of}:{}", model.id),
+                        None => format!("picker-model:{}", model.id),
+                    };
+                    let provider = model.provider_name.as_deref().filter(|name| !name.trim().is_empty());
+                    let detail = match (provider, source.as_deref()) {
+                        (Some(provider), Some(harness)) => Some(format!("{provider} · {harness}")),
+                        _ => provider.or(source.as_deref()).map(str::to_owned),
                     };
                     models = models.child(row(
                         id,
                         control,
                         model.label().to_string(),
-                        model.provider_name.clone().filter(|name| !name.trim().is_empty()),
+                        detail,
+                        hint.as_deref(),
                         (of.is_none() || of == active) && current.as_deref() == Some(model.id.as_str()),
                         pick(of, &model.id),
                         window,
@@ -1509,6 +1517,7 @@ impl AgentSurface {
                     format!("picker-model-{}", model.id),
                     format!("picker-model:{}", model.id),
                     model.label().to_string(),
+                    None,
                     None,
                     on_active && current.as_deref() == Some(model.id.as_str()),
                     pick(harness_id, &model.id),
@@ -1646,8 +1655,8 @@ impl AgentSurface {
             .and_then(|id| state.free_models_instance(id));
         let mut reveal_sources = false;
         let mut source_tab = |button, cx: &mut Context<Self>| {
-            let (button, reveal) = track_picker_focus(button, window, cx);
-            reveal_sources |= reveal;
+            let (button, focus) = track_picker_focus(button, window, cx);
+            reveal_sources |= focus.reveal;
             button
         };
         let hosted = switch.map(|inst| {
@@ -1673,13 +1682,13 @@ impl AgentSurface {
             .pb(px(if short { 0. } else { 4. }))
             .when(reveal_sources, |row| row.child(reveal_picker_row(&[&panel_scroll])));
         let move_hint = if searching {
-            None
+            focused_move
         } else {
             picker_move_hint(state, harness_id, harness.map(|h| h.config.name.as_str()), stacked)
         };
-        let moving = move_hint.is_some();
-        let show_effort = !moving || !levels.is_empty() || effort.as_deref().is_none_or(str::is_empty);
-        let harnesses = (!harnesses.is_empty()).then_some(harness_rail);
+        let summarize_settings = !locked && (searching || move_hint.is_some());
+        let show_effort = !summarize_settings || !levels.is_empty() || effort.as_deref().is_none_or(str::is_empty);
+        let harnesses = (!searching && !harnesses.is_empty()).then_some(harness_rail);
         let (above, beside) = if stacked { (harnesses, None) } else { (None, harnesses) };
         let columns = div()
             .w_full()
@@ -1687,7 +1696,7 @@ impl AgentSurface {
             .flex()
             .gap(px(8.))
             .children(beside)
-            .when(show_providers, |d| d.child(rail))
+            .when(!searching && show_providers, |d| d.child(rail))
             .child(
                 div()
                     .flex_1()
@@ -1763,7 +1772,7 @@ impl AgentSurface {
                     .flex_none()
                     .w_full()
                     .px(px(8.))
-                    .py(px(match (short, moving && !self.picker_show_current) {
+                    .py(px(match (short, summarize_settings && !self.picker_show_current) {
                         (true, true) => 0.,
                         (false, false) => 8.,
                         _ => 4.,
@@ -1772,7 +1781,7 @@ impl AgentSurface {
                     .flex_col()
                     .gap(px(4.))
                     .when(locked, |d| d.opacity(0.55))
-                    .when(moving, |d| {
+                    .when(summarize_settings, |d| {
                         d.child(picker_tab(
                             self.current_settings(state, short, p, cx),
                             &[&panel_scroll],
@@ -1780,7 +1789,7 @@ impl AgentSurface {
                             cx,
                         ))
                     })
-                    .when(!moving || self.picker_show_current, |d| {
+                    .when(!summarize_settings || self.picker_show_current, |d| {
                         d.when(show_effort, |d| d.child(efforts)).child(modes).when_some(
                             mode.as_deref().and_then(crowbar_protocol::lever::AccessMode::parse),
                             |row, policy| {

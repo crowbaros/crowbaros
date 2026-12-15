@@ -1148,7 +1148,7 @@ fn picker_move_hint_predicts_mode_tightening_and_back_to_session_instance() {
     assert_eq!(harness_position(&state, "custom-acp"), None);
     assert_eq!(
         picker_move_hint(&state, Some("claude-code"), Some("Claude Code"), false).as_deref(),
-        Some("Pick a Model to stay on Claude Code")
+        Some("Pick a Model to stay on Claude Code.")
     );
     assert_eq!(
         picker_move_hint(&state, Some("custom-acp"), Some("Custom ACP"), false).as_deref(),
@@ -1217,7 +1217,7 @@ fn picker_move_hint_predicts_mode_tightening_and_back_to_session_instance() {
     );
     assert_eq!(
         picker_move_hint(&new_thread_state, Some("claude-code"), Some("Claude Code"), false).as_deref(),
-        Some("Pick a Model to stay on Claude Code")
+        Some("Pick a Model to stay on Claude Code.")
     );
 
     let mut fallback_only = agent::AgentState::new(true);
@@ -1275,7 +1275,7 @@ fn picker_move_hint_predicts_mode_tightening_and_back_to_session_instance() {
     assert_eq!(fallback_only.session_instance(), Some("claude-code"));
     assert_eq!(
         picker_move_hint(&fallback_only, Some("claude-code"), Some("Claude Code"), false).as_deref(),
-        Some("Pick a Model to stay on Claude Code")
+        Some("Pick a Model to stay on Claude Code.")
     );
 }
 
@@ -1630,6 +1630,73 @@ fn offline_model_and_mode_labels_stay_out_of_the_tab_order(cx: &mut gpui::TestAp
 }
 
 #[gpui::test]
+fn search_identifies_each_harness_and_the_access_change_before_a_pick(cx: &mut gpui::TestAppContext) {
+    use crate::agent::wire::parse_agent_event;
+    use gpui::{Focusable, Role, px, size};
+    use serde_json::json;
+    let (view, win) = picker_for_move(cx);
+    win.update(|_, cx| {
+        view.read(cx).model.clone().update(cx, |m, _| {
+            m.agent.handle_event(
+                parse_agent_event(&json!({"reply":"models", "instance":"work", "supported":true,
+                "models":[{"id":"zen/18", "name":"Model 18", "provider":"zen", "provider_name":"OpenCode Zen"}],
+                "modes":[{"id":"accept-edits","name":"Accept edits"}]}))
+                .unwrap(),
+            );
+        });
+        view.read(cx)
+            .picker_search
+            .clone()
+            .update(cx, |input, cx| input.set_text("Model", cx));
+    });
+    let scale = f64::from(win.update(|w, _| w.scale_factor()));
+    for (width, height) in [(360., 480.), (360., 800.), (880., 800.)] {
+        win.simulate_resize(size(px(width), px(height)));
+        win.update(|w, cx| w.focus(&view.read(cx).picker_search.focus_handle(cx), cx));
+        win.run_until_parked();
+        for harness in ["Work", "OpenCode"] {
+            let label = format!("Model 18 · OpenCode Zen · {harness}");
+            let mut reached = false;
+            for _ in 0..26 {
+                win.simulate_keystrokes("tab");
+                win.update(gpui::Window::simulate_next_frame);
+                let tree = crowbar_ui::capture_window_tree(win).unwrap();
+                let (_, node) = tree.nodes.iter().find(|(id, _)| *id == tree.focus).unwrap();
+                if node.label() != Some(label.as_str()) {
+                    continue;
+                }
+                reached = true;
+                assert!(node.bounds().unwrap().height() >= 38. * scale);
+                let hint = tree.nodes.iter().find(|(_, n)| {
+                    n.role() == Role::Status && n.label().is_some_and(|s| s.starts_with("Pick a Model to"))
+                });
+                if harness == "Work" {
+                    assert!(hint.is_none());
+                } else {
+                    let (_, hint) = hint.expect("The move is visible before Enter");
+                    let text = hint.label().unwrap();
+                    assert!(text.contains("move to OpenCode") && text.contains("“Accept edits” becomes “Ask first”"));
+                    assert!(node.description().is_some_and(|s| s.contains("Ask first")));
+                    assert!(
+                        tree.nodes.iter().any(|(_, n)| n.role() == Role::Button
+                            && n.label() == Some("Lever Settings")
+                            && n.bounds().is_some_and(|b| b.height() >= 24. * scale)),
+                        "Hidden settings at {width} × {height}"
+                    );
+                    assert!(
+                        hint.bounds().is_some_and(|b| b.height() >= 34. * scale),
+                        "{width} {:?}",
+                        hint.bounds()
+                    );
+                }
+                break;
+            }
+            assert!(reached, "Missing {label} at {width} × {height}");
+        }
+    }
+}
+
+#[gpui::test]
 fn a_narrow_search_gives_the_model_and_provider_their_own_lines(cx: &mut gpui::TestAppContext) {
     use gpui::{Role, px, size};
     let (view, win) = picker_for_move(cx);
@@ -1646,7 +1713,7 @@ fn a_narrow_search_gives_the_model_and_provider_their_own_lines(cx: &mut gpui::T
         let (_, node) = tree
             .nodes
             .iter()
-            .find(|(_, node)| node.role() == Role::Button && node.label() == Some("Model 12 · OpenCode Zen"))
+            .find(|(_, node)| node.role() == Role::Button && node.label() == Some("Model 12 · OpenCode Zen · OpenCode"))
             .expect("The result keeps both names");
         let scale = f64::from(win.update(|w, _| w.scale_factor()));
         let rect = node.bounds().unwrap();
