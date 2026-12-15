@@ -276,6 +276,108 @@ impl Browser {
                 .when(stacked, gpui::Styled::gap_1)
                 .flex_shrink_0()
         };
+        let question = self.prompt.zip(self.comparison.as_ref()).map(|(prompt, page)| {
+            let label = match prompt.change {
+                Change::Unpin => "Unpin",
+                Change::Pin => "Pin",
+                Change::Remove => "Remove",
+                Change::Restore => "Confirm restore",
+                Change::Undo => "Undo restore",
+            };
+            let restore = prompt.change == Change::Restore;
+            let title = if restore {
+                let selected = &page.selected;
+                let artwork = if selected.entry.after.personal_theme {
+                    "its saved artwork".into()
+                } else if selected
+                    .entry
+                    .after
+                    .picture
+                    .as_ref()
+                    .is_some_and(|pic| pic.origin != WallpaperOrigin::Bundled)
+                {
+                    "your pinned picture".into()
+                } else {
+                    picture(selected)
+                };
+                format!("Restore {} with {artwork}?", selected.scene.name)
+            } else {
+                prompt.prompt()
+            };
+            div()
+                .flex()
+                .flex_col()
+                .flex_shrink_0()
+                .gap_2()
+                .rounded(px(12.))
+                .bg(gpui::rgba((signal(p) << 8) | 0x18))
+                .px_4()
+                .py_3()
+                .when(compact, |d| d.p_0().gap_1().bg(rgb(p.canvas)))
+                .child(
+                    status("history-question", title, p.text)
+                        .aria_description(prompt.prompt())
+                        .text_size(px(if compact { 13. } else { 15. }))
+                        .font_weight(FontWeight::SEMIBOLD),
+                )
+                .child(
+                    row()
+                        .when(compact, |d| d.flex_row_reverse().justify_between())
+                        .when(!compact, |row| {
+                            row.child(div().flex_1().min_w_0().when(restore, |d| {
+                                d.text_size(px(12.))
+                                    .text_color(rgb(p.muted))
+                                    .child(format!("{} stays in history.", page.current.scene.name))
+                            }))
+                        })
+                        .child(
+                            button(
+                                "history-cancel",
+                                "Cancel",
+                                &controls.cancel,
+                                Command::Cancel,
+                                true,
+                                false,
+                            )
+                            .when(controls.cancel.is_focused(window), |b| {
+                                b.shadow_none().border_2().border_color(rgb(p.text))
+                            }),
+                        )
+                        .child(
+                            button(
+                                "history-confirm",
+                                label,
+                                &controls.confirm,
+                                Command::Confirm,
+                                true,
+                                true,
+                            )
+                            .map(crate::pages::common::fresh_click),
+                        ),
+                )
+        });
+        let with_note = |panel: Div| {
+            panel.when_some(self.note.as_ref(), |d, message| {
+                d.child(status("history-note", message.clone(), p.text))
+            })
+        };
+        let panel = div()
+            .key_context("AppearanceHistory")
+            .flex()
+            .flex_col()
+            .gap_3()
+            .on_key_down(cx.listener(|this, event: &KeyDownEvent, w, cx| {
+                if this.close_guard.confirming_close || this.pages.any_save_busy() {
+                    return;
+                }
+                if let Some(command) = this.pages.appearance.history.as_ref().and_then(|h| h.command(event, w)) {
+                    cx.stop_propagation();
+                    this.pages.appearance.history_command(command, w, cx);
+                }
+            }));
+        if compact && let Some(question) = question {
+            return with_note(panel.child(question));
+        }
         let accents = self.comparison.as_ref().map_or(0, Comparison::accent_count);
         let header = row()
             .flex_wrap()
@@ -326,21 +428,7 @@ impl Browser {
             .gap_3()
             .flex_shrink_0();
         let focus = controls.compare.is_focused(window) && window.last_input_was_keyboard();
-        let mut panel = div()
-            .key_context("AppearanceHistory")
-            .flex()
-            .flex_col()
-            .gap_3()
-            .on_key_down(cx.listener(|this, event: &KeyDownEvent, w, cx| {
-                if this.close_guard.confirming_close || this.pages.any_save_busy() {
-                    return;
-                }
-                if let Some(command) = this.pages.appearance.history.as_ref().and_then(|h| h.command(event, w)) {
-                    cx.stop_propagation();
-                    this.pages.appearance.history_command(command, w, cx);
-                }
-            }))
-            .child(header);
+        let mut panel = panel.child(header);
         if let Some(page) = &self.comparison {
             let same = page.current.entry.revision == page.selected.entry.revision;
             let shared = !same
@@ -432,90 +520,8 @@ impl Browser {
                         .text_size(px(13.)),
                 );
             }
-            if let Some(prompt) = self.prompt {
-                let label = match prompt.change {
-                    Change::Unpin => "Unpin",
-                    Change::Pin => "Pin",
-                    Change::Remove => "Remove",
-                    Change::Restore => "Confirm restore",
-                    Change::Undo => "Undo restore",
-                };
-                let restore = prompt.change == Change::Restore;
-                let title = if restore {
-                    let selected = &page.selected;
-                    let artwork = if selected.entry.after.personal_theme {
-                        "its saved artwork".into()
-                    } else if selected
-                        .entry
-                        .after
-                        .picture
-                        .as_ref()
-                        .is_some_and(|pic| pic.origin != WallpaperOrigin::Bundled)
-                    {
-                        "your pinned picture".into()
-                    } else {
-                        picture(selected)
-                    };
-                    format!("Restore {} with {artwork}?", selected.scene.name)
-                } else {
-                    prompt.prompt()
-                };
-                if compact {
-                    panel = div().flex().flex_col();
-                }
-                panel = panel.child(
-                    div()
-                        .flex()
-                        .flex_col()
-                        .flex_shrink_0()
-                        .gap_2()
-                        .rounded(px(12.))
-                        .bg(gpui::rgba((signal(p) << 8) | 0x18))
-                        .px_4()
-                        .py_3()
-                        .when(compact, |d| d.p_0().gap_1().bg(rgb(p.canvas)))
-                        .child(
-                            status("history-question", title, p.text)
-                                .aria_description(prompt.prompt())
-                                .text_size(px(if compact { 13. } else { 15. }))
-                                .font_weight(FontWeight::SEMIBOLD),
-                        )
-                        .child(
-                            row()
-                                .when(compact, |d| d.flex_row_reverse().justify_between())
-                                .when(!compact, |row| {
-                                    row.child(div().flex_1().min_w_0().when(restore, |d| {
-                                        d.text_size(px(12.))
-                                            .text_color(rgb(p.muted))
-                                            .child(format!("{} stays in history.", page.current.scene.name))
-                                    }))
-                                })
-                                .child(
-                                    button(
-                                        "history-cancel",
-                                        "Cancel",
-                                        &controls.cancel,
-                                        Command::Cancel,
-                                        true,
-                                        false,
-                                    )
-                                    .when(controls.cancel.is_focused(window), |b| {
-                                        b.shadow_none().border_2().border_color(rgb(p.text))
-                                    }),
-                                )
-                                .child(
-                                    button(
-                                        "history-confirm",
-                                        label,
-                                        &controls.confirm,
-                                        Command::Confirm,
-                                        true,
-                                        true,
-                                    )
-                                    .map(crate::pages::common::fresh_click),
-                                ),
-                        ),
-                );
+            if let Some(question) = question {
+                panel = panel.child(question);
             } else {
                 let edit = |change| self.loading.is_none() && page.action(change).is_some();
                 let pin = self.toggle_pin();
@@ -594,9 +600,6 @@ impl Browser {
                 ),
             );
         }
-        if let Some(message) = &self.note {
-            panel = panel.child(status("history-note", message.clone(), p.text));
-        }
-        panel
+        with_note(panel)
     }
 }
