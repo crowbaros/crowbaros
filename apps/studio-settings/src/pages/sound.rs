@@ -262,12 +262,22 @@ fn run_audio_mutation(
     backend.fetch()
 }
 
+fn device_layout(snapshot: &SoundSnapshot) -> impl Iterator<Item = (EndpointKind, u32, &str, bool)> {
+    endpoints(snapshot).map(|(kind, ep)| (kind, ep.id, ep.name.as_str(), ep.is_default))
+}
+
 impl Settings {
     pub(crate) fn sync_sound(&mut self, snapshot: SoundSnapshot, cx: &mut Context<Self>) {
         let sinks = snapshot.sinks.len();
         let sources = snapshot.sources.len();
-        if self.pages.sound.state.apply_synced_snapshot(snapshot) {
-            if self.page == PageId::Sound {
+        let state = &mut self.pages.sound.state;
+        let rearranged = state
+            .async_state
+            .value()
+            .is_some_and(|before| device_layout(before).ne(device_layout(&snapshot)));
+        if state.apply_synced_snapshot(snapshot) {
+            if self.page == PageId::Sound && rearranged {
+                self.navigation.browsing = false;
                 self.navigation.reveal = true;
             }
             log::info!("STUDIO event=sound-synced sinks={sinks} sources={sources}");
@@ -439,6 +449,7 @@ impl Controls {
                 .child("Set default");
             choices::activate(button, enabled, cx, move |this, w, cx| {
                 w.focus(&focus, cx);
+                this.navigation.browsing = false;
                 this.navigation.reveal = true;
                 this.pages.sound.mutate_sound(target.clone(), AudioOp::Default, cx);
             })
