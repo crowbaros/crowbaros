@@ -388,3 +388,25 @@ fn reference_identifiers_can_span_lines_and_contain_escaped_brackets() {
         assert_eq!(words(Prose::Markdown, text), expected, "{text}");
     }
 }
+
+#[test]
+fn a_new_blockquote_outside_a_list_starts_its_own_context() {
+    for text in [
+        "- > item\n> ~~~\n> hidden\n> ~~~\n> Visible",
+        "- > item\n> ~~~\n> hidden\n> ~~~\nVisible",
+        "- > item\n  > ~~~\n  > hidden\n  > ~~~\n> ~~~\n> hidden\n> ~~~\nVisible",
+        "10. > item\n> ```rs\n> hidden\n> ```\nVisible",
+        "> - > item\n> > ~~~\n> > hidden\n> > ~~~\n> Visible",
+        "- > item\n  > ~~~\n> ~~~\n> hidden\n> ~~~\nVisible",
+    ] {
+        assert_eq!(words(Prose::Markdown, text), ["item", "Visible"], "{text}");
+    }
+}
+
+#[test]
+fn an_unfinished_reference_identifier_stops_at_a_heading() {
+    assert_eq!(
+        words(Prose::Markdown, "text ][ oops\n# Heading mistkae"),
+        ["text", "Heading", "mistkae"]
+    );
+}

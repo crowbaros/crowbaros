@@ -117,7 +117,8 @@ pub(super) fn line<'a>(format: Prose, context: &mut Context, text: &'a str) -> O
     };
     if level != *quotes {
         if quoted_list.is_some_and(|(depth, _)| level <= depth) {
-            *quoted_list = None;
+            *context = Context::default();
+            return line(format, context, text);
         }
         *list_indent = 0;
         *quotes = level;
@@ -133,6 +134,9 @@ pub(super) fn line<'a>(format: Prose, context: &mut Context, text: &'a str) -> O
     }
     if spaces < *list_indent {
         *list_indent = 0;
+    }
+    if *region == Region::ReferenceLabel && heading(start) {
+        *region = Region::Text;
     }
     if *region == Region::Reference {
         if let Some(next) = reference_tail(start) {
