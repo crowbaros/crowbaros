@@ -325,6 +325,8 @@ while you use its controls. If the device disappears, focus returns to
 **Refresh** or, during a close confirmation, **Keep editing**. Press F5
 to read the device list again.
 
+![Two outputs and two microphones with their volume bars, levels and mute switches aligned in One Light](docs/assets/sound-devices.webp)
+
 | Default output | Another output | Default microphone |
 | --- | --- | --- |
 | ![Studio Speakers at 65% with Mute off in One Light](docs/assets/sound-output.webp) | ![Muted HDMI Output at 125% with Set default focused in One Dark](docs/assets/sound-default.webp) | ![Muted Headset Mic at 42% with the volume bar focused in One Light](docs/assets/sound-microphone.webp) |
