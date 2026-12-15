@@ -1318,3 +1318,35 @@ fn reviewing_with_the_pointer_in_a_short_sidebar_keeps_the_question_in_view(cx: 
     visible(cx, Role::Status, "Selected · Revision 2 · Harbor");
     assert_eq!(store.display_appearance().unwrap(), saved);
 }
+
+#[gpui::test]
+fn scrolling_a_confirmation_out_of_view_prevents_a_hidden_restore(cx: &mut TestAppContext) {
+    use gpui::{ScrollDelta, ScrollEvent, ScrollSource, TouchPhase, point};
+    let dir = tempfile::tempdir().unwrap();
+    let (paths, backends) = super::history::setup(&dir);
+    let store = paths.theme_store();
+    let before = store.display_appearance().unwrap();
+    cx.update(crate::bind_settings_keys);
+    let (_, cx) = cx.add_window_view(|w, cx| Settings::new(paths, backends, w, cx));
+    resize(cx, 704., 460.);
+    keypress(cx, "ctrl-h");
+    keypress(cx, "enter");
+    keypress(cx, "tab");
+    focused(cx, Role::Button, "Confirm restore");
+    cx.simulate_event(ScrollEvent {
+        position: point(px(400.), px(185.)),
+        delta: ScrollDelta::Lines(point(0., 24.)),
+        modifiers: Default::default(),
+        touch_phase: TouchPhase::Moved,
+        source: ScrollSource::Pointer,
+    });
+    cx.run_until_parked();
+    let tree = assert_window_tree(cx);
+    assert!(tree.find(Role::Button, "Confirm restore").unwrap().bounds.is_none());
+    keypress(cx, "enter");
+    assert!(store.display_appearance().unwrap() == before);
+    keypress(cx, "tab");
+    focused(cx, Role::Button, "Cancel");
+    keypress(cx, "escape");
+    assert!(store.display_appearance().unwrap() == before);
+}
