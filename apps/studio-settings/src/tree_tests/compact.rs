@@ -1275,3 +1275,25 @@ fn empty_search_reveals_the_selection_after_paging_away(cx: &mut TestAppContext)
         focused(cx, Role::RadioButton, first);
     }
 }
+
+#[gpui::test]
+fn reviewing_with_the_pointer_in_a_short_sidebar_keeps_the_question_in_view(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let (paths, backends) = super::history::setup(&dir);
+    let store = paths.theme_store();
+    let saved = store.display_appearance().unwrap();
+    cx.update(crate::bind_settings_keys);
+    let (_, cx) = cx.add_window_view(|w, cx| Settings::new(paths, backends, w, cx));
+    resize(cx, 704., 460.);
+    keypress(cx, "ctrl-h");
+    for _ in 0..3 {
+        keypress(cx, "shift-pagedown");
+    }
+    visible(cx, Role::Button, "Review restore…");
+    click_control(cx, Role::Button, "Review restore…");
+    focused(cx, Role::Button, "Cancel");
+    visible(cx, Role::Status, "Restore Harbor with its saved artwork?");
+    click_control(cx, Role::Button, "Cancel");
+    visible(cx, Role::Status, "Selected · Revision 2 · Harbor");
+    assert_eq!(store.display_appearance().unwrap(), saved);
+}
