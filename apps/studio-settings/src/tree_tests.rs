@@ -5,6 +5,7 @@ mod about;
 mod accents;
 mod choices;
 mod compact;
+mod default_apps;
 mod device_pages;
 mod history;
 
