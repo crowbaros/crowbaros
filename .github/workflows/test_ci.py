@@ -201,7 +201,7 @@ class Changes(unittest.TestCase):
         self.assertIn(
             "  guardrails:\n    name: Guardrails\n    needs: changes\n    if: needs.changes.outputs.code == 'true'\n",
             WORKFLOW.read_text())
-        self.assertIn('cargo test --locked -p xtask\n',
+        self.assertIn('cargo test --locked -p xtask --all-features\n',
                       step_script('Check formatting, bans, unused deps, and layering') + '\n')
         mod = load_classify()
         dir_to_pkg, _, _ = mod.load_workspace_graph(REPO_ROOT)
@@ -490,10 +490,37 @@ class Changes(unittest.TestCase):
         self.assertEqual(needs['rust_packages'].split(), ['crowbar-agent', 'crowbar-lever'])
         self.assertEqual(needs['interface_packages'], '')
 
-    def test_the_rust_jobs_test_step_builds_only_what_cargo_test_builds(self):
-        script = step_script('Test')
-        self.assertIn('cargo test --locked --all-features $args', script)
-        self.assertEqual([line for line in script.splitlines() if 'cargo ' in line and 'cargo test' not in line], [])
+    def test_every_change_checks_the_workflow_once_before_using_its_selection(self):
+        workflow = WORKFLOW.read_text()
+        command = 'python3 -m unittest discover -s .github/workflows -p "test_*.py"'
+        self.assertEqual(workflow.count(command), 1)
+        changes = workflow.split('  changes:\n', 1)[1].split('  check:\n', 1)[0]
+        self.assertIn(f'        run: {command}\n', changes)
+        self.assertLess(changes.index(command), changes.index('run: python3 .github/workflows/classify.py'))
+        self.assertNotIn('    if:', changes)
+
+    def test_the_guardrails_own_formatting_and_the_xtask_suite(self):
+        workflow = WORKFLOW.read_text()
+        guardrails = step_script('Check formatting, bans, unused deps, and layering')
+        self.assertEqual(guardrails.count('cargo fmt --all --check'), 2)
+        self.assertEqual(workflow.count('cargo fmt --all --check'), 2)
+        self.assertNotIn('cargo fmt', COMPOSITOR_WORKFLOW.read_text())
+        self.assertIn('cargo test --locked -p xtask --all-features', guardrails)
+        for event, hit, affected, tested in [
+            ('pull_request', 'false', 'xtask', []),
+            ('pull_request', 'true', 'crowbar-fs xtask', ['crowbar-fs']),
+            ('push', 'true', 'crowbar-fs', ['crowbar-fs']),
+            ('push', 'false', 'xtask', ['crowbar-fs', 'crowbar-lever']),
+            ('schedule', 'true', 'crowbar-fs crowbar-lever xtask', ['crowbar-fs', 'crowbar-lever']),
+        ]:
+            with self.subTest(event=event, hit=hit, affected=affected):
+                env = dict(os.environ, EVENT=event, CACHE_HIT=hit, AFFECTED=affected,
+                           RUST_PACKAGES_ALL='crowbar-fs crowbar-lever xtask')
+                cargo = 'cargo() { printf "%s\\n" "$*"; }\n'
+                args = ''.join(f' -p {package}' for package in tested)
+                result = subprocess.run(['bash', '-eo', 'pipefail', '-c', cargo + step_script('Test')],
+                                        env=env, check=True, text=True, capture_output=True)
+                self.assertEqual(result.stdout.splitlines(), [f'test --locked --all-features{args}'] if tested else [])
 
     def test_shared_libs_propagate_to_their_dependents(self):
         head = self.commit({'libs/crowbar-theme/src/lib.rs': 'pub fn ok() {}\n'})
@@ -616,14 +643,14 @@ class Changes(unittest.TestCase):
 
     def test_rust_and_interface_jobs_lint_with_all_features_and_cache(self):
         text = WORKFLOW.read_text()
-        self.assertEqual(text.count('--component clippy,rustfmt'), 2)
-        self.assertIn('cargo clippy --locked --all-targets --all-features $args -- -D warnings', text)
-        self.assertIn('cargo test --locked --all-features $args', text)
+        self.assertEqual(text.count('--component clippy'), 2)
+        self.assertIn('cargo clippy --locked --all-targets --all-features "${args[@]}" -- -D warnings', text)
+        self.assertIn('cargo test --locked --all-features "${args[@]}"', text)
         self.assertIn('ci-rust-${{ hashFiles(\'Cargo.lock\') }}', text)
         self.assertIn('ci-interface-${{ hashFiles(\'Cargo.lock\'', text)
 
     def test_what_ships_is_linted_without_the_features_a_test_turns_on(self):
-        self.assertEqual(WORKFLOW.read_text().count('          cargo clippy --locked $args -- -D warnings\n'), 2)
+        self.assertEqual(WORKFLOW.read_text().count('          cargo clippy --locked "${args[@]}" -- -D warnings\n'), 2)
         self.assertIn('        run: cargo clippy --locked -- -D warnings\n', COMPOSITOR_WORKFLOW.read_text())
 
     def test_the_void_package_cache_starts_again_each_week(self):
@@ -754,7 +781,7 @@ class Changes(unittest.TestCase):
                                  text=True, check=True)
             self.assertIn('Skipped tests: 3\n', ran.stdout)
             self.assertIn('2 skipped: no EGL (x)', ran.stdout)
-            self.assertIn('Skipped tests: 3\n\n```\n', (Path(temporary) / 'summary').read_text())
+            self.assertIn('Skipped tests: 3\n\n~~~\n', (Path(temporary) / 'summary').read_text())
             (Path(temporary) / 'test.log').write_text('test a ... ok\ntest result: ok. 1 passed\n')
             ran = subprocess.run(['bash', '-eo', 'pipefail', '-c', count], env=env, capture_output=True,
                                  text=True, check=True)

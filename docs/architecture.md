@@ -1496,9 +1496,10 @@ its one reader of Rust source ([`xtask/src/source.rs`](../xtask/src/source.rs)).
 
 ### The CI classifier
 
-CI's `changes` job runs [`classify.py`](../.github/workflows/classify.py),
-which reads the root workspace's manifests and decides which jobs a change
-needs.
+Every `What changed` job runs the [workflow tests](../.github/workflows/test_ci.py)
+before [`classify.py`](../.github/workflows/classify.py) reads the root
+workspace's manifests and selects jobs. A missing entry for a file read by
+another crate can therefore fail the run that introduces the reader.
 
 - **Fixtures run both ends.** CI's classifier names the crates that read each
   directory, so a change to a fixture runs both ends' tests. Its own test
@@ -1514,7 +1515,10 @@ needs.
   `compositor/src/policy.rs` does.
 - **A file the classifier does not know** runs every crate and the lab's
   scripts.
-- **A change to docs alone** runs no job but `changes` and `CI passed`.
+- **Documentation changes** run only `What changed` and `CI passed` unless
+  the files are inputs to code or tests. For example, `LICENSE` runs the
+  theme checks and their dependents. Shipped skills run `Lab scripts` and
+  select the boot check on `main`.
 
 ### Base's tests
 
@@ -1535,8 +1539,8 @@ Base's unit tests are
 
 ## Running the checks
 
-Run these before a push, for each crate a change touches and each crate that
-calls an API it changed ([`AGENTS.md`](../AGENTS.md)):
+Run these before a push for each crate a change touches and each crate that
+calls an API it changed:
 
 ```sh
 cargo fmt --all --check

@@ -42,6 +42,9 @@ jobs:
           fetch-depth: 0
           persist-credentials: false
 
+      - name: Check the workflow and its inputs
+        run: python3 -m unittest discover -s .github/workflows -p "test_*.py"
+
       - name: Classify the changed files
         id: classify
         env:
@@ -113,7 +116,6 @@ jobs:
           sh -n base/desktop/zzz-lock
           python3 -m unittest discover -s base -p "test_*.py"
           python3 -m unittest discover -s lab/void -p "test_*.py"
-          python3 -m unittest discover -s .github/workflows -p "test_*.py"
           python3 -m unittest discover -s third_party/gpui/packaging -p "test_*.py"
 
   guardrails:
@@ -177,7 +179,7 @@ jobs:
           cargo deny --manifest-path compositor/Cargo.toml --config compositor/deny.toml check
           cargo machete
           cargo machete compositor
-          cargo test --locked -p xtask
+          cargo test --locked -p xtask --all-features
 
   # Non-GPUI crates; bus tests start dbus-daemon only when CROWBAR_HOST_BUS_TESTS=1.
   rust:
@@ -198,7 +200,7 @@ jobs:
       - name: Install Rust
         id: rustc
         run: |
-          rustup toolchain install stable --profile minimal --component clippy,rustfmt
+          rustup toolchain install stable --profile minimal --component clippy
           rustup default stable
           echo "key=$(rustc -Vv | sha256sum | cut -c1-16)" >> "$GITHUB_OUTPUT"
 
@@ -247,19 +249,17 @@ jobs:
           EVENT: ${{ github.event_name }}
           CACHE_HIT: ${{ steps.cache.outputs.cache-hit }}
         run: |
-          cargo fmt --all --check
           # Warm all non-GPUI crates on main cache misses so PRs hit cache.
           pkgs="$AFFECTED"
           if [ "$EVENT" != pull_request ] && [ "$CACHE_HIT" != true ]; then
             pkgs="$RUST_PACKAGES_ALL"
           fi
-          args=""
-          for p in $pkgs; do args="$args -p $p"; done
-          # shellcheck disable=SC2086
-          cargo clippy --locked --all-targets --all-features $args -- -D warnings
+          read -ra packages <<< "$pkgs"
+          args=()
+          for p in "${packages[@]}"; do args+=(-p "$p"); done
+          cargo clippy --locked --all-targets --all-features "${args[@]}" -- -D warnings
           # What ships: the libraries and programs alone, with no feature a test turns on.
-          # shellcheck disable=SC2086
-          cargo clippy --locked $args -- -D warnings
+          cargo clippy --locked "${args[@]}" -- -D warnings
 
       - name: Test
         env:
@@ -271,10 +271,14 @@ jobs:
           if [ "$EVENT" != pull_request ] && [ "$CACHE_HIT" != true ]; then
             pkgs="$RUST_PACKAGES_ALL"
           fi
-          args=""
-          for p in $pkgs; do args="$args -p $p"; done
-          # shellcheck disable=SC2086
-          cargo test --locked --all-features $args
+          read -ra packages <<< "$pkgs"
+          args=()
+          for p in "${packages[@]}"; do
+            if [[ "$p" != xtask ]]; then args+=(-p "$p"); fi
+          done
+          if (( ${#args[@]} )); then
+            cargo test --locked --all-features "${args[@]}"
+          fi
 
       - name: Record cache revision
         if: github.event_name != 'pull_request' && steps.cache.outputs.cache-hit != 'true'
@@ -309,7 +313,7 @@ jobs:
       - name: Install Rust
         id: rustc
         run: |
-          rustup toolchain install stable --profile minimal --component clippy,rustfmt
+          rustup toolchain install stable --profile minimal --component clippy
           rustup default stable
           echo "key=$(rustc -Vv | sha256sum | cut -c1-16)" >> "$GITHUB_OUTPUT"
 
@@ -363,21 +367,19 @@ jobs:
 
       - name: Lint
         run: |
-          cargo fmt --all --check
-          args=""
-          for p in $INTERFACE_PACKAGES_ALL; do args="$args -p $p"; done
-          # shellcheck disable=SC2086
-          cargo clippy --locked --all-targets --all-features $args -- -D warnings
+          read -ra packages <<< "$INTERFACE_PACKAGES_ALL"
+          args=()
+          for p in "${packages[@]}"; do args+=(-p "$p"); done
+          cargo clippy --locked --all-targets --all-features "${args[@]}" -- -D warnings
           # What ships: the libraries and programs alone, with no feature a test turns on.
-          # shellcheck disable=SC2086
-          cargo clippy --locked $args -- -D warnings
+          cargo clippy --locked "${args[@]}" -- -D warnings
 
       - name: Test
         run: |
-          args=""
-          for p in $INTERFACE_PACKAGES_ALL; do args="$args -p $p"; done
-          # shellcheck disable=SC2086
-          cargo test --locked --all-features $args
+          read -ra packages <<< "$INTERFACE_PACKAGES_ALL"
+          args=()
+          for p in "${packages[@]}"; do args+=(-p "$p"); done
+          cargo test --locked --all-features "${args[@]}"
 
       # Four apps document a build with no GPUI for testing their logic alone; run it so it cannot rot.
       - name: Test the apps that build without GPUI
@@ -385,15 +387,14 @@ jobs:
           AFFECTED: ${{ needs.changes.outputs.interface_packages }}
           HEADLESS_PACKAGES: "crowbaros-calc crowbaros-monitor crowbaros-software crowbaros-theme-studio"
         run: |
-          args=""
-          for p in $HEADLESS_PACKAGES; do
-            case " $AFFECTED " in *" $p "*) args="$args -p $p" ;; esac
+          read -ra packages <<< "$HEADLESS_PACKAGES"
+          args=()
+          for p in "${packages[@]}"; do
+            case " $AFFECTED " in *" $p "*) args+=(-p "$p") ;; esac
           done
-          if [ -n "$args" ]; then
-            # shellcheck disable=SC2086
-            cargo clippy --locked --no-default-features --all-targets $args -- -D warnings
-            # shellcheck disable=SC2086
-            cargo test --locked --no-default-features $args
+          if (( ${#args[@]} )); then
+            cargo clippy --locked --no-default-features --all-targets "${args[@]}" -- -D warnings
+            cargo test --locked --no-default-features "${args[@]}"
           fi
 
       - name: Record cache revision
