@@ -118,10 +118,14 @@ historical behavior evidence, not a current Fedora workflow.
 - [Desktop style and density](../studio-settings/README.md#desktop-style-and-density)
   change the bar and dock within those reservations. The bar can be 20,
   22 or 24 logical pixels high. Dock icons start at 16, 20 or 24 pixels
-  and shrink to fit a crowded display. The dock keeps its 40-pixel
-  height as the outline and corners change. Only the background can
-  become translucent. A solid fill keeps labels and focus readable
-  over light and dark wallpaper.
+  and shrink to fit a crowded display. A shorter bar leaves the
+  wallpaper visible below it within the same 24-pixel strip. The bar
+  uses the frame border along its lower edge when the controls leave
+  room. The dock keeps its 40-pixel height as the outline and corners
+  change. Only the background can become translucent. A solid fill
+  keeps labels and focus readable over light and dark wallpaper.
+  The timer uses the focus or text color if the accent would be hard
+  to read.
   [Sharp and Compact at 300%](docs/assets/dock-sharp-compact.webp) ·
   [Soft and Spacious at 300%](docs/assets/dock-soft-spacious.webp)
 - The dock shows Applications, then the person's pinned apps in pin order,

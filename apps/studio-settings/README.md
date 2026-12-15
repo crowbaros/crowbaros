@@ -172,6 +172,12 @@ to see the sample. **Theme details** takes you back to the accent and
 wallpaper information. The [command line](../../libs/crowbar-actions/README.md#desktop-style-and-density)
 offers the same eight choices.
 
+If another app changes a setting you edited, compare **Saved** and
+**Draft** above the sample. Changes to other settings appear in your
+draft automatically. To start from the latest saved choices, note the
+edits you want to keep, choose **Undo** to discard the entire draft,
+then reapply those edits.
+
 | Sample at 300% | Frame border at 300% |
 | --- | --- |
 | ![Keyboard focus around the entire sample in a local Glass preview](docs/assets/style-sample.webp) | ![The focused Frame border row shows Bold above Undo and Save](docs/assets/style-border.webp) |
