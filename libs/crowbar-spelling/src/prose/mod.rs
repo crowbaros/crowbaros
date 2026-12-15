@@ -28,6 +28,7 @@ pub struct Context {
     region: Region,
     list_indent: usize,
     quotes: usize,
+    quoted_list: Option<(usize, usize)>,
 }
 
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
@@ -45,6 +46,7 @@ enum Region {
         depth: usize,
         quote: Option<char>,
     },
+    ReferenceLabel,
     Reference,
     PossibleTitle,
 }
@@ -97,6 +99,11 @@ impl Prose {
         while !rest.is_empty() {
             let skip = match region {
                 Region::Fence(_) | Region::Paragraph | Region::Reference | Region::PossibleTitle => break,
+                Region::ReferenceLabel => {
+                    let Some(end) = reference_end(rest) else { break };
+                    region = Region::Text;
+                    end + 1
+                }
                 Region::Inline(width) => {
                     let Some(end) = rest.find('`') else { break };
                     let run = rest[end..].len() - rest[end..].trim_start_matches('`').len();
@@ -132,7 +139,8 @@ impl Prose {
                     2
                 }
                 Region::Text if markdown && (rest.starts_with("[^") || rest.starts_with("][")) => {
-                    rest[2..].find(']').map_or(rest.len(), |end| end + 3)
+                    region = Region::ReferenceLabel;
+                    2
                 }
                 Region::Text
                     if markdown
@@ -140,7 +148,7 @@ impl Prose {
                         && rest.starts_with('<')
                         && rest[1..].starts_with(|c: char| c.is_ascii_alphabetic() || matches!(c, '/' | '!' | '?')) =>
                 {
-                    match rest[1..].find(['<', '>', '`']) {
+                    match tag_boundary(&rest[1..]) {
                         Some(end) if rest.as_bytes()[end + 1] == b'>' => {
                             let tag = &rest[1..end + 1];
                             region = element(tag, first == rest.len());
@@ -167,6 +175,40 @@ impl Prose {
         }
         Context { region, ..context }
     }
+}
+
+fn reference_end(text: &str) -> Option<usize> {
+    let mut chars = text.char_indices();
+    while let Some((i, ch)) = chars.next() {
+        match ch {
+            ']' => return Some(i),
+            '\\' => {
+                chars.next();
+            }
+            _ => {}
+        }
+    }
+    None
+}
+
+fn tag_boundary(text: &str) -> Option<usize> {
+    let mut quote = None;
+    let mut value = false;
+    for (i, ch) in text.char_indices() {
+        if let Some(end) = quote {
+            if ch == end {
+                quote = None;
+            }
+        } else if value && matches!(ch, '\'' | '"') {
+            quote = Some(ch);
+            value = false;
+        } else if matches!(ch, '<' | '>' | '`') {
+            return Some(i);
+        } else if !ch.is_ascii_whitespace() {
+            value = ch == '=';
+        }
+    }
+    None
 }
 
 fn element(tag: &str, first: bool) -> Region {

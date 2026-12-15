@@ -9,16 +9,21 @@ pub(super) struct Fence {
     max_indent: usize,
 }
 
-fn unquote(mut line: &str, limit: usize) -> (usize, &str) {
-    let mut quotes = 0;
-    while quotes < limit
-        && !line.starts_with("    ")
-        && let Some(rest) = line.trim_start_matches(' ').strip_prefix('>')
-    {
+fn unquote(mut line: &str, limit: usize, quoted_list: Option<(usize, usize)>) -> (usize, &str) {
+    let mut depth = 0;
+    while depth < limit {
+        let start = line.trim_start_matches([' ', '\t']);
+        let Some(rest) = start.strip_prefix('>') else { break };
+        let indent = quoted_list
+            .filter(|(level, _)| *level == depth)
+            .map_or(0, |(_, width)| width);
+        if !(indent..=indent + 3).contains(&margin(line, start)) {
+            break;
+        }
         line = rest.strip_prefix(' ').unwrap_or(rest);
-        quotes += 1;
+        depth += 1;
     }
-    (quotes, line)
+    (depth, line)
 }
 
 pub(super) fn heading(line: &str) -> bool {
@@ -85,9 +90,10 @@ pub(super) fn line<'a>(format: Prose, context: &mut Context, text: &'a str) -> O
         region,
         list_indent,
         quotes,
+        quoted_list,
     } = context;
     if let Region::Fence(fence) = *region {
-        let (level, body) = unquote(text, *quotes);
+        let (level, body) = unquote(text, *quotes, *quoted_list);
         let start = body.trim_start_matches([' ', '\t']);
         let spaces = margin(body, start);
         if level == *quotes && (body.trim().is_empty() || spaces >= *list_indent) {
@@ -101,11 +107,18 @@ pub(super) fn line<'a>(format: Prose, context: &mut Context, text: &'a str) -> O
         *list_indent = 0;
     }
     let limit = match region {
-        Region::Until { .. } | Region::Inline(_) | Region::Destination { .. } => *quotes,
+        Region::Until { .. } | Region::Inline(_) | Region::Destination { .. } | Region::ReferenceLabel => *quotes,
         _ => usize::MAX,
     };
-    let (level, base) = if markdown { unquote(text, limit) } else { (0, text) };
+    let (level, mut base) = if markdown {
+        unquote(text, limit, *quoted_list)
+    } else {
+        (0, text)
+    };
     if level != *quotes {
+        if quoted_list.is_some_and(|(depth, _)| level <= depth) {
+            *quoted_list = None;
+        }
         *list_indent = 0;
         *quotes = level;
         *region = Region::Text;
@@ -150,8 +163,17 @@ pub(super) fn line<'a>(format: Prose, context: &mut Context, text: &'a str) -> O
         }
         let mut last = None;
         while let Some(body) = list_body(start) {
-            last = Some(body);
-            start = body.trim_start_matches([' ', '\t']);
+            let (nested, inner) = unquote(body, usize::MAX, None);
+            if nested == 0 {
+                last = Some(body);
+            } else {
+                *quoted_list = Some((*quotes, margin(base, body)));
+                *quotes += nested;
+                *list_indent = 0;
+                base = inner;
+                last = None;
+            }
+            start = inner.trim_start_matches([' ', '\t']);
         }
         if let Some(body) = last {
             *list_indent = margin(base, body);

@@ -136,3 +136,25 @@ fn changing_a_list_margin_rechecks_the_fence_continuation() {
     assert!(doc.words[2].is_empty() && doc.words[3].is_empty());
     assert_eq!(doc.words[6][0], 0..7);
 }
+
+#[test]
+fn edits_to_quotes_and_reference_identifiers_recheck_the_suffix() {
+    let mut doc = Document::default();
+    let mut text = [
+        "- > ~~~",
+        "  > hidden",
+        "  > ~~~",
+        "[label][ref",
+        "key] visible",
+        "After",
+    ];
+    doc.edit(0..0, text.len(), &text);
+    assert!(doc.words[1].is_empty());
+    assert_eq!(doc.words[4], vec![5..12]);
+    for (row, replacement) in [(0, "- > item"), (0, "- > ~~~"), (3, "label"), (3, "[label][ref")] {
+        text[row] = replacement;
+        doc.edit(row..row + 1, 1, &text);
+        doc.check(&text);
+    }
+    assert_eq!(doc.words[4], vec![5..12]);
+}

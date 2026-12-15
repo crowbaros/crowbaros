@@ -344,3 +344,47 @@ fn ordinary_prose_after_a_label_is_not_a_link_definition() {
         assert_eq!(words(format, "[ref]: <a long path> 'title text'\nVisible"), ["Visible"]);
     }
 }
+
+#[test]
+fn tag_attributes_cannot_end_tags_or_open_code() {
+    for format in [Prose::Drawer, Prose::Markdown] {
+        for text in [
+            r#"<span title="a > mistkae">visible</span>"#,
+            "<span title='a > mistkae ` more'>visible</span>",
+            "<span data-a = \"a `\" data-b='a < b'>visible</span>",
+            "<code title='a > b'>hidden</code>visible",
+        ] {
+            assert_eq!(words(format, text), ["visible"], "{text}");
+        }
+    }
+}
+
+#[test]
+fn list_items_can_contain_blockquotes_with_code_fences() {
+    for text in [
+        "- > ~~~\n  > hidden\n  > ~~~\nVisible",
+        "> - > ```rs\n>   > hidden\n>   > ```\nVisible",
+        "10. > ~~~\n    > hidden\n    > ~~~\nVisible",
+        "- > - ~~~\n  >   hidden\n  >   ~~~\nVisible",
+        "- > ~~~\n  > hidden\n> Visible",
+    ] {
+        assert_eq!(words(Prose::Markdown, text), ["Visible"], "{text}");
+    }
+}
+
+#[test]
+fn reference_identifiers_can_span_lines_and_contain_escaped_brackets() {
+    for text in [
+        "[visible][private\nkey]\n\n[private key]: /target",
+        "[visible][private\\] another\nkey]",
+        "[visible][multi\npart\nkey]",
+        "[visible][private\nkey] and more",
+    ] {
+        let expected = if text.ends_with("more") {
+            &["visible", "and", "more"][..]
+        } else {
+            &["visible"]
+        };
+        assert_eq!(words(Prose::Markdown, text), expected, "{text}");
+    }
+}
