@@ -250,14 +250,15 @@ impl Render for Dock {
         let fit = DockFit::for_model(m, &shelf_entries, display_width, menu_for.as_ref());
         let width = fit.layer_width(display_width);
         let viewport = window.viewport_size();
-        let changed = (width - self.width).abs() > 0.5;
+        let needs_resize =
+            (width - self.width).abs() > 0.5 || (width - f32::from(window.bounds().size.width)).abs() >= 1.;
         let tip = self.hovered.as_ref().and_then(|hover| {
-            if m.active_popover.is_some() || cx.has_active_drag() || changed {
+            if m.active_popover.is_some() || cx.has_active_drag() || needs_resize {
                 return None;
             }
             hover.label(m, &shelf_entries, fit)
         });
-        self.paging.layout(fit, changed);
+        self.paging.layout(fit, needs_resize);
         if m.dock_first != fit.first {
             self.model.update(cx, |m, _| m.dock_first = fit.first);
         }
@@ -272,7 +273,7 @@ impl Render for Dock {
                     cx.notify();
                 });
             });
-        } else if changed || (width - f32::from(window.bounds().size.width)).abs() >= 1. {
+        } else if needs_resize {
             self.width = width;
             cx.defer_in(window, move |_, window, _| {
                 window.resize(size(px(width), px(DOCK_LAYER_HEIGHT)));
