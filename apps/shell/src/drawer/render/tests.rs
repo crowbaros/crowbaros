@@ -2925,6 +2925,38 @@ fn research_in_a_plain_thread_shows_the_parent_and_opens_the_brief_and_answer(cx
 }
 
 #[gpui::test]
+fn opening_a_review_by_keyboard_leaves_the_parents_picker_behind(cx: &mut gpui::TestAppContext) {
+    use gpui::{px, size};
+    cx.update(crate::ui::bind_keys);
+    let model = review_drawer(cx);
+    let (view, win) =
+        cx.add_window_view(|_, cx| super::AgentSurface::new(model, "Virtual-1".into(), 0., 440., false, cx));
+    win.simulate_resize(size(px(440.), px(950.)));
+    win.run_until_parked();
+    click_review_control(&view, win, "reviews:check");
+    win.update(|w, cx| view.update(cx, |v, cx| v.toggle_picker(w, cx)));
+    win.run_until_parked();
+    assert!(view.read_with(win, |v, _| v.picker_open));
+    for _ in 0..24 {
+        win.simulate_keystrokes("shift-tab");
+        let tree = crowbar_ui::capture_window_tree(win).unwrap();
+        if tree
+            .nodes
+            .iter()
+            .any(|(id, n)| *id == tree.focus && n.label().is_some_and(|name| name.starts_with("Check the tests ·")))
+        {
+            win.simulate_keystrokes("enter");
+            break;
+        }
+    }
+    win.run_until_parked();
+    view.read_with(win, |v, cx| {
+        assert_eq!(v.model.read(cx).agent.state().thread(), Some("child"));
+        assert!(!v.picker_open);
+    });
+}
+
+#[gpui::test]
 fn review_group_controls_expand_collapse_and_open_the_selected_child(cx: &mut gpui::TestAppContext) {
     use gpui::{Focusable, px, size};
     let model = review_drawer(cx);

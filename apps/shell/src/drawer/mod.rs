@@ -629,6 +629,7 @@ impl AgentSurface {
         };
         if leaving {
             self.remember_place(Some(window), cx);
+            self.close_picker(false, window, cx);
         }
         let effects = self.model.update(cx, |m, _| m.agent.handle_intent(intent));
         let had_effects = !effects.is_empty();
