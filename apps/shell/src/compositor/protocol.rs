@@ -877,6 +877,37 @@ pub(crate) struct SharesGrantRequest<'a> {
     pub(crate) use_token: Option<&'a str>,
 }
 
+#[derive(Deserialize)]
+#[serde(tag = "reply", rename_all = "snake_case")]
+pub(super) enum FrameReply {
+    FrameCapabilities(FrameCapabilities),
+    Ok,
+}
+
+#[derive(Debug, Deserialize)]
+pub(super) struct FrameCapabilities {
+    pub(super) version: u8,
+    pub(super) blur: bool,
+    pub(super) shadows: bool,
+}
+
+#[derive(Serialize)]
+pub(super) struct FrameColors {
+    focused: String,
+    unfocused: String,
+    background: String,
+}
+
+impl From<&crowbar_theme::ThemeColors> for FrameColors {
+    fn from(colors: &crowbar_theme::ThemeColors) -> Self {
+        Self {
+            focused: crowbar_theme::hex(colors.focus),
+            unfocused: crowbar_theme::hex(colors.line),
+            background: crowbar_theme::hex(colors.canvas),
+        }
+    }
+}
+
 /// One request of the shell's control channel, as Fulcrum reads it: `op`
 /// names it, and its fields follow in the order the contract writes them
 /// (`compositor/tests/fixtures/shell-control/`). A field that is `None` is
@@ -913,10 +944,16 @@ pub(super) enum ControlRequest<'a> {
         id: &'a str,
     },
     Launching,
-    SetTheme {
-        focused: String,
-        unfocused: String,
-        background: String,
+    SetTheme(FrameColors),
+    FrameCapabilities,
+    SetFrameStyle {
+        version: u8,
+        #[serde(flatten)]
+        colors: FrameColors,
+        border: u8,
+        radius: u8,
+        shadow: u8,
+        opacity: u8,
     },
     Lock,
     Unlock,
@@ -985,7 +1022,7 @@ pub(crate) trait Adapter: Send + Sync {
     fn prepare_screenshot(&self) -> Result<Target>;
     fn clipboard_start(&self) -> Result<()>;
     fn clipboard_history(&self, clear: bool) -> Result<Vec<String>>;
-    fn set_theme(&self, colors: &crowbar_theme::ThemeColors) -> Result<()>;
+    fn set_frames(&self, theme: &crowbar_theme::ActiveTheme) -> Result<()>;
     fn snapshot(&self) -> Result<Snapshot>;
     fn focus_workspace(&self, id: i32) -> Result<()>;
     fn focus_window(&self, address: &str) -> Result<()>;

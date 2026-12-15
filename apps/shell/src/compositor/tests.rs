@@ -698,6 +698,15 @@ fn each_request_is_written_with_its_op_first_and_its_fields_in_the_contracts_ord
                 ..crowbar_theme::ThemeColors::studio_neutral()
             })
             .unwrap();
+        let _ = compositor.frame_capabilities();
+        let mut glass = crowbar_theme::ActiveTheme::fallback();
+        glass.visuals.style = crowbar_theme::style::Style::Glass;
+        glass.colors.focus = 0x49d7e8;
+        glass.colors.line = 0x3b4a58;
+        glass.colors.canvas = 0x11161c;
+        compositor
+            .set_frame_style(&glass.colors, glass.visuals.resolve(false))
+            .unwrap();
         compositor.lock(true).unwrap();
         compositor.lock(false).unwrap();
         compositor.agent_keyboard(true).unwrap();
@@ -797,6 +806,11 @@ fn each_request_is_written_with_its_op_first_and_its_fields_in_the_contracts_ord
             r#"{"op":"return_window","id":"0x4"}"#,
             r#"{"op":"launching"}"#,
             r##"{"op":"set_theme","focused":"#49d7e8","unfocused":"#3b4a58","background":"#11161c"}"##,
+            r#"{"op":"frame_capabilities"}"#,
+            concat!(
+                r##"{"op":"set_frame_style","version":1,"focused":"#49d7e8","unfocused":"#3b4a58","background":"#11161c","##,
+                r#""border":1,"radius":10,"shadow":8,"opacity":100}"#,
+            ),
             r#"{"op":"lock"}"#,
             r#"{"op":"unlock"}"#,
             r#"{"op":"focus_agent"}"#,
@@ -1198,7 +1212,20 @@ fn every_reply_fixture_is_read_with_its_exact_outcome() {
     );
     covered.insert("error.reply.json".to_string());
 
-    let ack_cases: [(&str, ReplyCall); 27] = [
+    let (caps, closed) = run_reply("frame_capabilities.reply.json", |c| {
+        let caps = c.frame_capabilities()?;
+        Ok(format!("{} {} {}", caps.version, caps.blur, caps.shadows))
+    });
+    assert!(!closed);
+    assert_eq!(caps.unwrap(), "1 false true");
+    covered.insert("frame_capabilities.reply.json".to_string());
+
+    let ack_cases: [(&str, ReplyCall); 28] = [
+        ("set_frame_style.reply.json", |c| {
+            let theme = crowbar_theme::ActiveTheme::fallback();
+            c.set_frame_style(&theme.colors, theme.visuals.resolve(false))
+                .map(|()| String::new())
+        }),
         ("window_icon.reply.json", |c| {
             c.window_icon("0x1", "").map(|()| String::new())
         }),

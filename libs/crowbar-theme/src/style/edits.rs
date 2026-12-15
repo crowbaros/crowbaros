@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: MIT
 
-use super::{Border, Corners, Density, Opacity, Shadow, Size, Style, StyleSettings};
+use super::{Border, Corners, Density, Effects, Opacity, Shadow, Size, Style, StyleSettings};
 use serde::{Deserialize, Deserializer, Serialize};
 
 /// One independent setting for conflict detection, selective Undo and inspection.
@@ -15,10 +15,11 @@ pub enum StyleField {
     Corners,
     Shadow,
     Opacity,
+    Effects,
 }
 
 impl StyleField {
-    pub const ALL: [Self; 8] = [
+    pub const ALL: [Self; 9] = [
         Self::Style,
         Self::Density,
         Self::BarHeight,
@@ -27,6 +28,7 @@ impl StyleField {
         Self::Corners,
         Self::Shadow,
         Self::Opacity,
+        Self::Effects,
     ];
 
     pub fn label(self) -> &'static str {
@@ -39,6 +41,7 @@ impl StyleField {
             Self::Corners => "Corners",
             Self::Shadow => "Shadow",
             Self::Opacity => "Opacity",
+            Self::Effects => "Effects",
         }
     }
 
@@ -93,6 +96,11 @@ impl StyleField {
                 Opacity::Tinted => "Tinted",
                 Opacity::Glass => "Glass",
             },
+            Self::Effects => match settings.effects {
+                Effects::Automatic => "Automatic",
+                Effects::Full => "Full",
+                Effects::Minimal => "Minimal",
+            },
         }
     }
 }
@@ -121,6 +129,8 @@ pub struct StyleEdits {
     pub shadow: Option<Shadow>,
     #[serde(skip_serializing_if = "Option::is_none", deserialize_with = "present")]
     pub opacity: Option<Opacity>,
+    #[serde(skip_serializing_if = "Option::is_none", deserialize_with = "present")]
+    pub effects: Option<Effects>,
 }
 
 impl StyleEdits {
@@ -138,6 +148,7 @@ impl StyleEdits {
             self.corners.map(|_| StyleField::Corners),
             self.shadow.map(|_| StyleField::Shadow),
             self.opacity.map(|_| StyleField::Opacity),
+            self.effects.map(|_| StyleField::Effects),
         ]
         .into_iter()
         .flatten()
@@ -153,6 +164,7 @@ impl StyleEdits {
             corners: (from.corners != to.corners).then_some(to.corners),
             shadow: (from.shadow != to.shadow).then_some(to.shadow),
             opacity: (from.opacity != to.opacity).then_some(to.opacity),
+            effects: (from.effects != to.effects).then_some(to.effects),
         }
     }
 
@@ -181,6 +193,9 @@ impl StyleEdits {
         if let Some(value) = self.opacity {
             target.opacity = value;
         }
+        if let Some(value) = self.effects {
+            target.effects = value;
+        }
     }
 
     pub(crate) fn with_defaults(self, other: Self) -> Self {
@@ -193,6 +208,7 @@ impl StyleEdits {
             corners: self.corners.or(other.corners),
             shadow: self.shadow.or(other.shadow),
             opacity: self.opacity.or(other.opacity),
+            effects: self.effects.or(other.effects),
         }
     }
 
@@ -221,6 +237,9 @@ impl StyleEdits {
         }
         if other.opacity.is_some() && self.opacity.take().is_some() {
             conflicts.push(StyleField::Opacity);
+        }
+        if other.effects.is_some() && self.effects.take().is_some() {
+            conflicts.push(StyleField::Effects);
         }
         conflicts
     }

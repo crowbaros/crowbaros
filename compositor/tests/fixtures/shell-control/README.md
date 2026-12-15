@@ -22,6 +22,25 @@ again here.
 The `window_icon` request carries 16 × 16 straight RGBA pixels in row order,
 two hexadecimal digits per byte. Empty text selects the built-in icon.
 
+## Window frames
+
+The shell remembers the `frame_capabilities` reply for the connection.
+On timeout it uses `set_theme` and asks for capabilities again on the
+next frame update.
+
+Version 1 supports a border of 0–2 logical pixels, a top corner radius of 0–14
+and a shadow of 0–12. A renderer without shadows gets zero shadow.
+Opacity is a whole percentage from 90 to 100. A value below 100 needs
+blur. Both current renderers report `blur: false` and require 100. The
+example shows Glass on such a renderer.
+
+A `set_frame_style` request carries the version, three opaque colors and
+all four measurements together. Fulcrum rejects the whole request if
+any field is missing, unknown, out of range or unsupported. With an older
+peer, an unknown version or a refused request, the shell sends
+`set_theme`. This selects the original square, two-pixel frame with no
+shadow. Both operations leave input, placement and trusted surfaces alone.
+
 ## The desk
 
 The replies and events that say what the desktop holds are written for one
@@ -53,6 +72,8 @@ more. The last column says what such a reply is written for.
 | `show_agent_workspace` | [`show_agent_workspace.request.json`](show_agent_workspace.request.json) | [`show_agent_workspace.reply.json`](show_agent_workspace.reply.json) | The person goes to a thread's Agent's workspace |  |
 | `return_window` | [`return_window.request.json`](return_window.request.json) | [`return_window.reply.json`](return_window.reply.json) | Sends a thread's window back to its Agent's workspace |  |
 | `launching` | [`launching.request.json`](launching.request.json) | [`launching.reply.json`](launching.reply.json) | Says the person started an app |  |
+| `frame_capabilities` | [`frame_capabilities.request.json`](frame_capabilities.request.json) | [`frame_capabilities.reply.json`](frame_capabilities.reply.json) | Reports support for frame style version 1, blur and shadows | Both renderers |
+| `set_frame_style` | [`set_frame_style.request.json`](set_frame_style.request.json) | [`set_frame_style.reply.json`](set_frame_style.reply.json) | Sets colors, border, radius, shadow and opacity together | |
 | `set_theme` | [`set_theme.request.json`](set_theme.request.json) | [`set_theme.reply.json`](set_theme.reply.json) | Sets the colours of the frames and the background |  |
 | `lock` | [`lock.request.json`](lock.request.json) | [`lock.reply.json`](lock.reply.json) | Locks the desktop. `locked` comes before the reply |  |
 | `unlock` | [`unlock.request.json`](unlock.request.json) | [`unlock.reply.json`](unlock.reply.json) | Unlocks the desktop, where no unlock authority listens. `unlocked` comes before the reply |  |
@@ -121,6 +142,10 @@ test compares parsed JSON, so the spacing here means nothing.
 | --- | --- | --- |
 | Fulcrum | `fulcrum_takes_and_answers_every_message_of_the_shells_control_channel`, in [`tests/suite/contract_shell.rs`](../../suite/contract_shell.rs) | On the desk, each request is taken and does what it names, each reply is what Fulcrum sends, and each event is what Fulcrum sends when what it tells of happens |
 | The shell | `the_shell_sends_each_request_of_fulcrums_control_contract_and_reads_each_reply` and `the_shell_reads_each_event_of_fulcrums_control_contract_as_what_it_tells_of`, in [`apps/shell/src/compositor/contract.rs`](../../../../apps/shell/src/compositor/contract.rs) | `Compositor` sends each request, and reads the desk, the screenshot's display, the clipboard history, the shares, and the refusal from their replies. `shell_event` reads each event as what it tells of |
+
+The [theme library](../../../../libs/crowbar-theme/tests/style.rs) also
+checks that resolving Glass on the advertised renderer gives the
+measurements in the request.
 
 An op, an event, or a field renamed at one end fails that end's test. Renamed
 here to match, it fails the tests at the other end. The tests at each end

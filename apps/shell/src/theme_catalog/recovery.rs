@@ -3,7 +3,7 @@
 use super::previews::{Preview, Previews};
 use super::{LauncherClient, LockReporter, Subscription, Update};
 use crate::theme::{Appearance, Preferences, ThemeCatalog};
-use crowbar_theme::ThemeColors;
+use crowbar_theme::ActiveTheme;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError, Weak};
 
 enum Outcome {
@@ -29,7 +29,7 @@ impl State {
     }
 }
 
-type FrameWriter = dyn FnMut(&ThemeColors) -> anyhow::Result<()> + Send;
+type FrameWriter = dyn FnMut(&ActiveTheme) -> anyhow::Result<()> + Send;
 
 #[derive(Clone, Default)]
 pub(crate) struct Recovery {
@@ -43,10 +43,10 @@ impl gpui::Global for Recovery {}
 impl Recovery {
     pub(super) fn new(
         locks: LockReporter,
-        set_theme: impl FnMut(&ThemeColors) -> anyhow::Result<()> + Send + 'static,
+        set_frames: impl FnMut(&ActiveTheme) -> anyhow::Result<()> + Send + 'static,
     ) -> Self {
         Self {
-            frames: Some(Arc::new(Mutex::new(set_theme))),
+            frames: Some(Arc::new(Mutex::new(set_frames))),
             locks: Some(locks),
             ..Self::default()
         }
@@ -140,11 +140,11 @@ impl Recovery {
             }
     }
 
-    pub(super) fn frame(&self, saved: Option<&Appearance>, colors: &ThemeColors) -> anyhow::Result<()> {
+    pub(super) fn frame(&self, saved: Option<&Appearance>, theme: &ActiveTheme) -> anyhow::Result<()> {
         if let Some(frames) = &self.frames {
             let mut write = frames.lock().unwrap_or_else(PoisonError::into_inner);
             if saved.is_none_or(|choice| self.accepts_snapshot(choice)) {
-                write(colors)?;
+                write(theme)?;
             }
         }
         Ok(())
@@ -208,7 +208,7 @@ impl Recovery {
         let worker = std::thread::Builder::new()
             .name("shell-recover-appearance".into())
             .spawn(move || {
-                let defaults = crowbar_theme::ActiveTheme::fallback().colors;
+                let defaults = ActiveTheme::fallback();
                 let retry = recovery.frame(None, &defaults).is_err();
                 let outcome = match launcher.reset_appearance() {
                     Ok(saved) => {

@@ -471,6 +471,8 @@ class Changes(unittest.TestCase):
                 self.assertEqual(needs['rust_packages'].split(), sorted(readers[contract] - gpui_pkgs))
                 self.assertEqual(needs['interface_packages'].split(), sorted(readers[contract] & gpui_pkgs))
 
+        self.assertEqual(readers[f'{classify.CONTRACTS.decode()}shell-control/'],
+                         {'crowbar-theme', 'crowbaros-shell'})
         self.assertEqual(readers[f'{classify.CONTRACTS.decode()}settings-bridge/'],
                          {'crowbar-actions', 'crowbar-protocol', 'crowbaros-shell'})
         elsewhere = self.commit({f'{classify.CONTRACTS.decode()}other/message.json': '{}\n'})

@@ -166,20 +166,26 @@ clears all adjustments and the lock.
 
 [`StyleSettings`](src/style.rs) keeps the style, density and individual
 overrides across palette changes. The default is Crowbar at Comfortable
-density. The style supplies borders, corners, shadows and surface opacity.
-Density supplies gaps, bar and title heights and dock icon size. An
-override stays in effect until the person selects **Inherit** or
-**Reset style**. A solid background protects contrast without changing
-the requested opacity.
+density with Automatic effects. The style supplies borders, corners,
+shadows and surface opacity. Density supplies gaps, bar height, dock
+icon size and the sample's title height. Fulcrum owns the actual
+titlebar height. An override stays in effect until the person selects
+**Inherit** or **Reset style**. A solid background protects contrast
+without changing the requested opacity. Automatic and Full resolve to
+supported effects.
+Minimal suppresses shadows and forces opaque surfaces without changing
+either underlying choice.
 
-Records without style settings load with the defaults. Update readers
-and writers together. A build that predates these settings will reject
-a record containing a style choice or a change to one in history.
+Records without style settings load with the defaults. An older style
+record with no `effects` field uses Automatic. Upgrade readers and writers
+together. Older readers reject the new field in saved settings and
+history, even when its value is Automatic. To roll back, restore a
+copy of the store made before the upgrade.
 
 The [edit](src/style/edits.rs) names only the settings to write. A draft
 follows saved changes to the other controls. A later edit to the same
 control needs review before saving or undoing a change. Restore brings
-back the style, density and overrides at the selected revision.
+back the style, density, effects and overrides at the selected revision.
 
 ### Pictures across themes
 

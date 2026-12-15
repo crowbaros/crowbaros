@@ -852,3 +852,32 @@ fn synchronized_subsurface_held_commits_invalidate_whole_buffer_when_needed() {
         assert_eq!(drawn[0].pixel(80, 80), Some(green));
     }
 }
+
+#[test]
+fn frame_materials_erase_old_shadows_and_do_no_work_when_unchanged() {
+    let compositor = Compositor::start();
+    let mut control = common::control::Control::connect(&compositor);
+    let mut client = compositor.app();
+    client
+        .open_toplevel("work", "org.example.Work", (200, 120), 0xff00_8000)
+        .unwrap();
+    client.roundtrip().unwrap();
+    let legacy = include_str!("../fixtures/shell-control/set_theme.request.json");
+    assert_eq!(control.ask(legacy), r#"{"reply":"ok"}"#);
+    let Some((base, _, _)) = next_frame(&compositor) else {
+        return;
+    };
+    let styled = include_str!("../fixtures/shell-control/set_frame_style.request.json");
+    for request in [styled, legacy] {
+        assert_eq!(control.ask(request), r#"{"reply":"ok"}"#);
+        let (drawn, damage, whole) = next_frame(&compositor).unwrap();
+        assert!(same(&drawn, &whole));
+        assert_eq!(same(&drawn, &base), request == legacy);
+        assert!(damage.iter().any(|r| r.contains(43, 80)));
+        assert!(damage.iter().all(|r| !r.contains(400, 260)));
+        assert_eq!(control.ask(request), r#"{"reply":"ok"}"#);
+        let (still, damage, whole) = next_frame(&compositor).unwrap();
+        assert!(same(&still, &whole));
+        assert!(damage.is_empty(), "{damage:?}");
+    }
+}

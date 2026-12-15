@@ -176,7 +176,7 @@ class Account:
         assert current["theme_id"] == active["theme_id"] == theme
         if revision:
             assert current["visuals"] == active["visuals"] == {
-                **self.defaults, "style": "classic", "density": "compact", "dock_icons": "large",
+                **self.defaults, "style": "classic", "density": "compact", "dock_icons": "large", "effects": "minimal",
             }
         assert current["reduced_motion"] == desktop["motion"] == (revision <= 1)
         assert current["studio"] == active["studio"] == (revision == 3)
@@ -272,7 +272,7 @@ class Account:
                     assert int(settings.readline()) == revision
                     current = self.saved(shell, revision, "harbor")
                     settings.write(b"+")
-                print("Settings retried a blocked first save. Style, density and dock icons survived motion and Studio Mode changes.")
+                print("Settings retried a blocked first save. Style, density, dock icons and effects survived motion and Studio Mode changes.")
                 assert settings.readline() == b"draft\n"
                 self.previews(shell, current)
                 self.run("crowbar", "theme", "apply", "missing-design", "--json", error="invalid-input")

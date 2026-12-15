@@ -150,27 +150,36 @@ Minimal, Glass, Sharp, Soft or Classic. Choose Compact, Comfortable or
 Spacious density to set the spacing and sizes. You can change the
 palette without giving up these choices.
 
-![Glass with Spacious density, a small bar and large dock icons in Nullkeel Light](docs/assets/desktop-style.webp)
+![Saved Glass style with Minimal effects in Nullkeel Light. Deep shadow and Glass opacity stay selected.](docs/assets/desktop-style.webp)
 
 Open **Fine-tune style** to set the bar height, dock icon size, frame
-border, corners, shadow or opacity. These choices survive a change of
-style or density. Choose **Inherit** on a row to follow the style or
-density again. **Reset style** restores Crowbar and Comfortable density
-and clears the overrides. It keeps your colors and wallpaper.
+border, corners, shadow, opacity and effects. These choices survive a
+change of style or density. Choose **Inherit** on a size or material row
+to follow the style or density again. **Reset style** restores Crowbar,
+Comfortable density and Automatic effects. It clears the overrides and
+keeps your colors and wallpaper.
 
 The sample shows the bar, dock and two windows. It gives the bar height,
 dock icon size and opacity. **Opaque for contrast** means the desktop
 needs a solid background to keep text and focus readable. The desktop
 uses your chosen opacity again when the palette allows it. **Save
-changes** applies the style to the bar and dock. Window frames appear
-in the sample only.
+changes** applies the style to the bar, dock and window frames.
+
+**Automatic** and **Full** look the same on both current renderers.
+They support shadows and keep titlebars opaque because they lack blur.
+**Minimal** also makes the bar and dock opaque and hides shadows.
+Switch back to restore the opacity and shadow you chose.
+
+Floating windows show the selected top corners and shadow. Snapped and
+maximized windows have square corners and no shadow. If you choose
+**None** for the border, look for the focus line below the titlebar.
 
 Tab to a row and press Enter or Space. Browse with the arrows, Home or
 End. Press Enter or Space to choose, or Escape to leave the row alone.
 In a narrow window, press Shift+Tab twice from the closed **Style** row
 to see the sample. **Theme details** takes you back to the accent and
 wallpaper information. The [command line](../../libs/crowbar-actions/README.md#desktop-style-and-density)
-offers the same eight choices.
+offers the same nine choices.
 
 If another app changes a setting you edited, compare **Saved** and
 **Draft** above the sample. Changes to other settings appear in your
@@ -178,9 +187,9 @@ draft automatically. To start from the latest saved choices, note the
 edits you want to keep, choose **Undo** to discard the entire draft,
 then reapply those edits.
 
-| Sample at 300% | Frame border at 300% |
-| --- | --- |
-| ![Keyboard focus around the entire sample in a local Glass preview](docs/assets/style-sample.webp) | ![The focused Frame border row shows Bold above Undo and Save](docs/assets/style-border.webp) |
+| Sample at 300% | Frame border at 300% | Effects at 300% |
+| --- | --- | --- |
+| ![Keyboard focus around the entire sample in a local Glass preview](docs/assets/style-sample.webp) | ![The focused Frame border row shows Bold above Undo and Save](docs/assets/style-border.webp) | ![Full is selected and Minimal has keyboard focus](docs/assets/style-effects.webp) |
 
 ### Personal accents
 
@@ -219,9 +228,9 @@ card starts on the preceding one when available. The current choice
 appears just once at the head of the list. Each card shows local time,
 the theme, the source of the change, its pin and any Agent attribution.
 Each card explains its accent and shows any local choice beneath a lock.
-Compare the style, density and overrides on each card. If both revisions
+Compare the style, density, effects and overrides on each card. If both revisions
 use the same custom style settings, they appear once below the samples.
-Restore brings back the selected revision's style and overrides.
+Restore brings back those settings from the selected revision.
 Shared Studio Mode and reduced motion choices appear together there too.
 The comparison updates when the saved appearance changes.
 Press **F5** in the comparison to check again. **Refresh** appears when a
@@ -235,7 +244,7 @@ use a color sample. Your windows, documents and personal pictures stay
 private. For a single page of history, the position counts the remaining
 entries from oldest to newest. Revision numbers stay the same after removal.
 
-![Nullkeel Light and Nullkeel Dark sharing one set of Glass overrides in History](docs/assets/style-history.webp)
+![Nullkeel Light and Nullkeel Dark sharing Glass overrides and Minimal effects in History](docs/assets/style-history.webp)
 
 | Key | In history |
 | --- | --- |

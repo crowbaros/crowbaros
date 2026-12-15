@@ -2298,3 +2298,41 @@ fn only_a_layer_on_the_agents_surfaces_own_display_holds_its_ask_back() {
         shown.region
     );
 }
+
+#[test]
+fn frame_materials_cannot_change_an_open_ask_or_its_confirmation() {
+    let (compositor, socket) = start_with_root_helper(own_uid());
+    let mut control = Control::connect(&compositor);
+    let mut app = compositor.app();
+    app.open_toplevel("work", "org.example.Work", (250, 140), 0xff20_8040)
+        .unwrap();
+    let mut rh = RootHelperClient::connect(&socket);
+    rh.send(&person_ask("frames", &install_act("tree")));
+    let pending = wait_for_ask(&compositor);
+    assert!(!pending.ready);
+    let request = include_str!("../fixtures/shell-control/set_frame_style.request.json");
+    assert_eq!(control_reply(&mut control, request), r#"{"reply":"ok"}"#);
+    press_confirm_chord(&compositor, InputSource::Human);
+    assert!(rh.try_recv(Duration::from_millis(60)).is_none());
+    let ready = wait_for_ask_ready(&compositor);
+    let before = compositor.screen(0);
+    let light = r##"{"op":"set_frame_style","version":1,"focused":"#ee1144","unfocused":"#666666",
+        "background":"#eeeeee","border":0,"radius":14,"shadow":12,"opacity":100}"##;
+    assert_eq!(control_reply(&mut control, light), r#"{"reply":"ok"}"#);
+    assert_eq!(wait_for_ask(&compositor), ready);
+    let after = compositor.screen(0);
+    let card = ready.card_rect;
+    for y in card.y..card.y + card.height {
+        for x in card.x + 20..card.x + card.width - 20 {
+            assert_eq!(before.pixel(x, y), after.pixel(x, y), "{x}, {y}");
+        }
+    }
+    for source in [InputSource::Agent, InputSource::Virtual] {
+        press_confirm_chord(&compositor, source);
+        assert!(rh.try_recv(Duration::from_millis(60)).is_none());
+    }
+    assert_eq!(wait_for_ask(&compositor), ready);
+    press_confirm_chord(&compositor, InputSource::Human);
+    assert!(rh.recv().contains(r#""decision":"yes""#));
+    wait_for_no_ask(&compositor);
+}
