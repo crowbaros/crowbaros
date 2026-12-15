@@ -405,7 +405,7 @@ impl AppearancePage {
             ..
         } = super::HeaderLayout::new(window);
         let compact = super::content_width(window) < 456.;
-        let tight = compact && self.compact_content_height(window) < 96.;
+        let tight = compact && super::compact_content_height(state, window) < 96.;
         let width = if tight { width.min(56.) } else { width };
         let summary = div()
             .min_w_0()
@@ -491,7 +491,7 @@ impl AppearancePage {
             .flex()
             .flex_col()
             .gap_2()
-            .when(tight, |d| d.gap_1())
+            .when(tight, gpui::Styled::gap_1)
             .child(
                 div()
                     .flex()

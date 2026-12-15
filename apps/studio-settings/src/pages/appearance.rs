@@ -54,6 +54,16 @@ pub(crate) fn content_width(window: &Window) -> f32 {
     (f32::from(viewport.width) - layout.sidebar() - 2. * layout.inset(window)).clamp(1., limit)
 }
 
+fn compact_content_height(state: &AppearanceState, window: &Window) -> f32 {
+    use crate::layout::Layout;
+    let footer = if state.needs_footer() || state.error.is_some() {
+        Layout::ACTIONS
+    } else {
+        0.
+    };
+    Layout::height(window) - Layout::PAGE_BAR - footer
+}
+
 struct HeaderLayout {
     narrow: bool,
     short: bool,
@@ -1144,16 +1154,6 @@ impl AppearancePage {
 
     pub(crate) fn needs_footer(&self) -> bool {
         self.history.is_some() || self.state.needs_footer()
-    }
-
-    fn compact_content_height(&self, window: &Window) -> f32 {
-        use crate::layout::Layout;
-        let footer = if self.state.needs_footer() || self.state.error.is_some() {
-            Layout::ACTIONS
-        } else {
-            0.
-        };
-        Layout::height(window) - Layout::PAGE_BAR - footer
     }
 
     fn show_switch_descriptions(&self, window: &Window) -> bool {

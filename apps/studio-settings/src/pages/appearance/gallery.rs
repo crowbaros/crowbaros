@@ -743,7 +743,7 @@ impl AppearancePage {
         } else {
             0.
         };
-        Some((self.compact_content_height(window) - search).clamp(26., 46.))
+        Some((super::compact_content_height(&self.state, window) - search).clamp(26., 46.))
     }
 
     fn radio(&self, row: Row, index: usize, p: Palette, window: &Window, cx: &Context<Settings>) -> Stateful<Div> {
