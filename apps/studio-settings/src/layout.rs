@@ -34,7 +34,7 @@ impl Layout {
     pub(crate) fn inset(self, window: &Window) -> f32 {
         match self {
             Self::Sidebar => 24.,
-            _ if window.viewport_size().width < px(356.) => 12.,
+            _ if window.viewport_size().width < px(356.) => 16.,
             _ => 18.,
         }
     }

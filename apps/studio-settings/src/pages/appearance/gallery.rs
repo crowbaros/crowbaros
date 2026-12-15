@@ -21,6 +21,7 @@ const PICTURES: usize = 3;
 const SCROLL_WIDTH: f32 = 18.;
 const SEARCH_HEIGHT: f32 = 38.;
 const ROW_GAP: f32 = 4.;
+const FOCUS_OUTSET: f32 = 4.;
 
 fn theme_grid(window: &Window, expanded: bool, count: usize) -> (usize, usize) {
     let width = super::content_width(window);
@@ -742,7 +743,11 @@ impl AppearancePage {
         } else {
             0.
         };
-        let search = if row == Row::Theme { SEARCH_HEIGHT + ROW_GAP } else { 0. };
+        let search = if row == Row::Theme {
+            SEARCH_HEIGHT + ROW_GAP + FOCUS_OUTSET
+        } else {
+            0.
+        };
         Some((height - Layout::PAGE_BAR - footer - search).clamp(26., 46.))
     }
 

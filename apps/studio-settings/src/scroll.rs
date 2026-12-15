@@ -63,7 +63,16 @@ fn track(
             let hover = hit.is_hovered(window) || dragging.read(cx).is_some();
             let width = px(if hover { 7. } else { 5. });
             let bounds = Bounds::new(point(track.center().x - width * 0.5, top), size(width, thumb));
-            let color = rgba((p.text << 8) | if hover { 0x90 } else { 0x55 });
+            let color = if crate::layout::Layout::fit(window) == crate::layout::Layout::Compact {
+                let base = crowbar_theme::mix(p.canvas, p.text, if hover { 0.6 } else { 0.4 });
+                gpui::rgb(crowbar_theme::ensure_contrast(
+                    base,
+                    p.canvas,
+                    if hover { 4.5 } else { 3.1 },
+                ))
+            } else {
+                rgba((p.text << 8) | if hover { 0x90 } else { 0x55 })
+            };
             window.paint_quad(fill(bounds, color).corner_radii(width * 0.5));
             let grab = dragging.clone();
             let jump = scroll_to.clone();
