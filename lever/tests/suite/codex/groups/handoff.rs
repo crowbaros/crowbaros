@@ -167,7 +167,7 @@ fn a_move_keeps_full_assignment_conditions_separate_from_the_history_budget() {
     let input = &prompts(&other.0)[0];
     assert!(input.ends_with("Continue here"));
     let snapshot = input.lines().find(|line| line.starts_with("[{")).unwrap();
-    assert!(snapshot.len() > crowbar_lever::handoff::MAX_HANDOFF_BYTES);
+    assert!(snapshot.len() > 64 * 1024);
     let live: Vec<Value> = serde_json::from_str(snapshot).unwrap();
     assert_eq!(live.len(), 3);
     assert_eq!(call(&mut peer, json!({"op":"stop","thread":busy}))["reply"], "ok");
