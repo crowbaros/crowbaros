@@ -32,6 +32,17 @@ Opening, inspecting and writing files run off the UI thread. Edits made
 during a write remain unsaved. The buffer and syntax colors follow the
 active CrowbarOS theme.
 
+## Text size and weight
+
+In Studio Settings, open [Appearance → Customize → Typography](../studio-settings/README.md#typography).
+The interface font controls tabs and tools. Use the monospace font to
+change the document text. Save the choices to see them in the open
+editor. The file stays the same.
+
+| Small, Regular | Large, Bold |
+| --- | --- |
+| ![Small document text beneath a large toolbar](docs/assets/code-small.webp) | ![The same toolbar with larger, bold document text](docs/assets/code-large.webp) |
+
 ## Build and run on Void
 
 From this directory, with the GPUI build dependencies used by Base installed:

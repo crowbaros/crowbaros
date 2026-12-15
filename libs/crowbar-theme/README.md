@@ -187,6 +187,31 @@ follows saved changes to the other controls. A later edit to the same
 control needs review before saving or undoing a change. Restore brings
 back the style, density, effects and overrides at the selected revision.
 
+### Typography
+
+[Typography](src/typography.rs) keeps a family, size and weight for each
+of two roles. A [pair](../../apps/studio-settings/README.md#typography)
+chooses both families. Per-role edits keep the other role intact.
+Manrope and IBM Plex Mono at Medium and Regular are the defaults.
+
+The [store](src/store/revisions/personalization/fonts.rs) tracks up to
+128 designs by ID and installed or personal origin, plus a separate
+lock for each role. A lock holds the requested font even if this app
+has to use a bundled family. `Typography::requested` returns the saved
+choices. `Typography::resolve` takes a local availability check and can
+replace a family for display while retaining the size and weight.
+
+Changes to different roles, locks or designs can be saved and undone
+independently. A concurrent change to the same role in the same place
+requires review. Restore takes the selected revision's locks and its
+design's own settings. Other designs retain their choices. Recovery
+clears all font adjustments and locks.
+
+Empty font maps are omitted. Records without font settings use the
+defaults. Earlier readers reject font fields in saved settings and
+history. Upgrade readers and writers together and keep a copy of the
+store from before the first font edit if you need to roll back.
+
 ### Pictures across themes
 
 A personal picture or an image with an unverified origin stays pinned
@@ -308,6 +333,8 @@ record before publishing embedded Nullkeel Dark. It leaves damaged objects
 in place. `last_reset` holds the latest reset revision, or zero. A later
 save, Restore or Undo keeps that number and the pause on automation.
 
+Recovery also clears font adjustments and locks. The interface uses
+Manrope and technical text uses IBM Plex Mono. Both are bundled.
 Displaying the reset revision needs no catalog lookup. The person can
 choose another wallpaper immediately. That edit checks that the catalog
 still lists the saved design and wallpaper. If a personal theme shadows

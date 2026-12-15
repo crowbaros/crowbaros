@@ -71,14 +71,16 @@ without the driver.
    first save during staging. History stays empty. The launcher and shell
    read the defaults.
 2. Studio Settings chooses Classic, Compact density and large dock
-   icons, then selects the second picture by keyboard. A writer holding
-   the lock prevents Save. The draft survives. After retry,
+   icons, Minimal effects and the second picture. It locks large Inter
+   across themes and gives Harbor semibold JetBrains Mono. A writer
+   holding the lock prevents Save. The draft survives. After retry,
    the person changes only reduced motion and turns Studio Mode on and
    off. At each revision, compare Settings, the shell's transferred
    pixels, the frame command sent to a test peer, a newly opened Viewer,
    the terminal query and the generated Foot and Ghostty background colors.
 3. Preview Light and verify the command's trial ID. Cancel and check the
    returned revision. Repeat with a connected editor killed during Preview.
+   Both previews use the interface lock with Light's default monospace.
    Both paths must keep the style choices and restore Harbor before expiry.
    Check the desktop revision, saved history, file contents, permissions
    and modification times.
@@ -90,7 +92,7 @@ without the driver.
    Restart the launcher and shell peers. Check the repaired palette,
    Harbor's second picture and the motion choice. Stop both peers and
    run recovery from the terminal. Verify the original desktop style,
-   density and overrides return.
+   density, overrides and both bundled fonts return.
 
 The check uses GPUI test windows, the launcher's request handlers and
 a synthetic Agent thread hint. A live conversation, a real Fulcrum

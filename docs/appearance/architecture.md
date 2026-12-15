@@ -160,6 +160,16 @@ desktop trial checks its design's adjustment and the lock again on Keep,
 including a wallpaper trial. An ordinary wallpaper change preserves
 accent edits saved while the picture loads.
 
+[Typography](../../libs/crowbar-theme/README.md#typography) has an
+interface role and a monospace role. Each has its own lock across
+designs, local adjustment and bundled default. A desktop trial carries
+the target design's adjustments and the current locks. The store,
+launcher and action query preserve the requested choices. The
+[client](../../libs/crowbar-ui/src/typography.rs) checks local faces
+and metrics before displaying a family. A missing family affects only
+that role. The shell keeps font settings out of the frame protocol,
+and protected prompts retain their own typography.
+
 [Desktop style and density](../../libs/crowbar-theme/README.md#desktop-style-and-density)
 apply across designs. The style supplies the shape and materials. The
 density supplies spacing and sizes. Each override has its own history
@@ -182,8 +192,9 @@ The [versioned store](../../libs/crowbar-theme/README.md#saved-revisions)
 lives in the person's CrowbarOS configuration directory. An account without
 a store reads the embedded defaults as revision zero. Each save records
 the theme ID, installed or personal origin, name, tone, unmasked palette,
-selected background, wallpaper choice, personal accents, the accent lock,
-desktop style, density, overrides, effects, Studio Mode and reduced motion.
+selected background, wallpaper choice, personal accents, font choices,
+locks, desktop style, density, overrides, effects, Studio Mode and
+reduced motion.
 Records without style settings use Crowbar and Comfortable density.
 Missing effects settings mean Automatic.
 The record binds any displayed pixels to their own origin and revision.
@@ -508,7 +519,7 @@ crowbar theme undo
 A second preview from the same terminal replaces its first trial. Bind
 a trial to the invoking client context and verify ownership on replacement,
 Apply or Cancel. Applying a different selection resolves it afresh.
-Use `appearance set` for common fields such as accent and style. Give new operations
+Use `appearance set` for common fields such as accent, style and typography. Give new operations
 such as rule editing and pinning the same typed coverage as their controls. Mark
 queries read-only and changes, including temporary trials, as mutating.
 Personal appearance changes require no root. Never let a package request

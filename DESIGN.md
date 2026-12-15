@@ -197,11 +197,11 @@ The sidecar's tonal ramps are generated swatch illustrations, not additional app
 
 ## Typography
 
-**Interface:** Manrope Regular, Semibold and Bold, bundled as local static fonts. **Technical text:** bundled IBM Plex Mono Regular. The native application loads these fonts directly through GPUI. Browser-side component samples name the same families with generic fallbacks; they illustrate native styling, not a web implementation.
+The default interface face is Manrope. Technical text uses IBM Plex Mono. GPUI loads Regular, Semibold and Bold for both families from the application. Browser samples show the defaults with generic fallbacks.
 
 Page headings use the title role, setting names use section, and explanations and status use supporting. Appearance names the current choice in 23px bold type. Theme and wallpaper names use 13px and 12px semibold type. On [About](apps/studio-settings/README.md#about), muted labels sit beside values in technical type. In narrow windows, the values stack below the labels. Long values wrap, and spacing separates the rows. The Studio Settings version and software each have their own row.
 
-**The Human Type Rule.** Use Manrope for the interface and IBM Plex Mono for technical information. Use the supplied outlined logo master when a wordmark is required; typed UI text is not a substitute for that asset.
+Use the person's [interface and monospace choices](apps/studio-settings/README.md#typography) for ordinary text. Keep the two sizes independent. In a preview, set the family name and example in the face the person can actually see. When a family is missing, name it beside its bundled fallback. Keep the lock screen and Fulcrum's confirmation prompts independent of personal fonts. Use the supplied outlined logo master for the wordmark.
 
 ## Layout
 
@@ -289,7 +289,7 @@ The Quick Theme Switcher sits at the bottom edge of the desktop. The **Themes** 
 
 On a narrow or short desktop, show one choice between the arrows. Put the sample beside the name when space allows and leave just the name and selection mark when it does not. Keep the bar clear. Move **Customize** into the options menu and group the filters in one row on short screens. Name the theme each action affects, since the filtered choice and the desktop can differ. Offer **Keep** only while the visible choice identifies the live preview.
 
-The switcher and Settings share a 16∶9 desktop with two sample windows, a bar and a dock. Settings scales it from 160 to 464px wide where space permits. Narrow windows use a thumbnail next to the name. Keep the wallpaper choices under the sample and the tools close to the name. Distinguish a live **Desktop preview** from a local **Settings preview** even when a trial ends. **Customize** reveals the accent, sources, locks, Reset theme, Theme Studio and Style in place. Keep History close to the name. Place search beside the Themes heading and use the field alone when space is tight. An empty result preserves the preview and keeps search in place. Keep **Clear search** inside the field.
+The switcher and Settings share a 16∶9 desktop with two sample windows, a bar and a dock. Settings scales it from 160 to 464px wide where space permits. Narrow windows use a thumbnail next to the name. Keep the wallpaper choices under the sample and the tools close to the name. Distinguish a live **Desktop preview** from a local **Settings preview** even when a trial ends. **Customize** reveals the accent, sources, locks, Reset theme, Theme Studio, Style and Typography in place. Keep History close to the name. Place search beside the Themes heading and use the field alone when space is tight. An empty result preserves the preview and keeps search in place. Keep **Clear search** inside the field.
 
 Keep [desktop style and density](apps/studio-settings/README.md#desktop-style-and-density) independent of the palette. Show one sample next to the Style and Density rows or above them in a narrow window. Keep the individual controls under **Fine-tune style**. Name the effective sizes and opacity. Keep labels and icons opaque. When the wallpaper could compromise contrast, use a solid fill and explain it under the sample. Keep the bar and dock inside their existing work area reservations. Show the frame in the sample. **Save changes** applies it to ordinary windows. Keep the titlebar opaque without blur. **Minimal** effects also make the bar and dock opaque and remove shadows while preserving the person’s choices.
 
