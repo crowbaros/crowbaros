@@ -251,11 +251,10 @@ impl Render for Dock {
         let fit = DockFit::for_model(m, &shelf_entries, display_width, menu_for.as_ref());
         let width = fit.layer_width(display_width);
         let viewport = window.viewport_size();
-        let top = (viewport.height - px(DOCK_HEIGHT)).max(px(0.)).ceil();
-        let region = Bounds::from_corners(point(px(0.), top), point(viewport.width.ceil(), viewport.height.ceil()));
-        if self.drawn && self.input_region != Some(region) {
-            self.input_region = Some(region);
-            window.set_input_region(Some(self.input_region.as_slice()));
+        if self.input_region.is_some() {
+            self.update_input_region(window);
+        } else if self.drawn {
+            cx.on_next_frame(window, |dock, window, _| dock.update_input_region(window));
         }
         let changed = (width - self.width).abs() > 0.5;
         let needs_resize = changed || (width - f32::from(window.bounds().size.width)).abs() >= 1.;
@@ -611,6 +610,16 @@ impl Dock {
             input_region: None,
             drawn: false,
             pulse_redraw: None,
+        }
+    }
+
+    fn update_input_region(&mut self, window: &Window) {
+        let viewport = window.viewport_size();
+        let top = (viewport.height - px(DOCK_HEIGHT)).max(px(0.)).ceil();
+        let region = Bounds::from_corners(point(px(0.), top), point(viewport.width.ceil(), viewport.height.ceil()));
+        if self.input_region != Some(region) {
+            self.input_region = Some(region);
+            window.set_input_region(Some(self.input_region.as_slice()));
         }
     }
 
