@@ -100,6 +100,15 @@ fn names(files: BTreeSet<&str>) -> BTreeSet<String> {
     files.into_iter().map(str::to_string).collect()
 }
 
+fn glass() -> crowbar_theme::ActiveTheme {
+    let mut theme = crowbar_theme::ActiveTheme::fallback();
+    theme.colors.focus = 0x49d7e8;
+    theme.colors.line = 0x3b4a58;
+    theme.colors.canvas = 0x11161c;
+    theme.visuals.style = crowbar_theme::style::Style::Glass;
+    theme
+}
+
 #[test]
 fn the_shell_sends_each_request_of_fulcrums_control_contract_and_reads_each_reply() {
     let (mut script, mut read) = exchanges![
@@ -115,6 +124,8 @@ fn the_shell_sends_each_request_of_fulcrums_control_contract_and_reads_each_repl
         "return_window",
         "launching",
         "set_theme",
+        "frame_capabilities",
+        "set_frame_style",
         "lock",
         "unlock",
         "focus_agent",
@@ -156,14 +167,8 @@ fn the_shell_sends_each_request_of_fulcrums_control_contract_and_reads_each_repl
     compositor.show_agent_workspace(THREAD).unwrap();
     compositor.return_window(THREADS_WINDOW).unwrap();
     compositor.launching().unwrap();
-    compositor
-        .set_theme(&crowbar_theme::ThemeColors {
-            focus: 0x49d7e8,
-            line: 0x3b4a58,
-            canvas: 0x11161c,
-            ..crowbar_theme::ThemeColors::studio_neutral()
-        })
-        .unwrap();
+    compositor.set_theme(&glass().colors).unwrap();
+    compositor.set_frames(&glass()).unwrap();
     compositor.lock(true).unwrap();
     compositor.lock(false).unwrap();
     compositor.agent_keyboard(true).unwrap();
@@ -359,4 +364,127 @@ fn the_shell_reads_each_event_of_fulcrums_control_contract_as_what_it_tells_of()
         .filter(|file| file.ends_with(".event.json") && !written.iter().any(|(read, _)| read == file))
         .collect();
     assert_eq!(unread, BTreeSet::new());
+}
+
+#[test]
+fn the_shell_asks_once_per_connection_and_falls_back_to_colors_on_old_or_unknown_peers() {
+    for reply in [
+        &[r#"{"reply":"error","message":"unknown op"}"#] as &'static [&'static str],
+        &[r#"{"reply":"ok"}"#],
+        &[r#"{"reply":"ok","version":1,"blur":true,"shadows":true}"#],
+        &[r#"{"reply":"frame_capabilities","version":2,"blur":true,"shadows":true}"#],
+        &[r#"{"reply":"frame_capabilities","version":1,"blur":"yes","shadows":true}"#],
+        &[r#"{"reply":"frame_capabilities","version":1,"shadows":true}"#],
+    ] {
+        let (compositor, peer) = scripted(vec![
+            (contract!("frame_capabilities", ".request"), reply),
+            (contract!("set_theme", ".request"), &[contract!("set_theme", ".reply")]),
+            (contract!("set_theme", ".request"), &[contract!("set_theme", ".reply")]),
+        ]);
+        compositor.set_frames(&glass()).unwrap();
+        compositor.set_frames(&glass()).unwrap();
+        peer.join().unwrap();
+    }
+}
+
+#[test]
+fn a_late_capability_reply_only_delays_materials_until_the_next_update() {
+    let colors = contract!("set_theme", ".request");
+    let probe = contract!("frame_capabilities", ".request");
+    let apply = (
+        contract!("set_frame_style", ".request"),
+        &[contract!("set_frame_style", ".reply")] as &'static [&'static str],
+    );
+    let (compositor, peer) = scripted(vec![
+        (probe, &[]),
+        (
+            colors,
+            &[
+                contract!("frame_capabilities", ".reply"),
+                contract!("set_theme", ".reply"),
+            ],
+        ),
+        (probe, &[contract!("frame_capabilities", ".reply")]),
+        apply,
+        apply,
+    ]);
+    for _ in 0..3 {
+        compositor.set_frames(&glass()).unwrap();
+    }
+    peer.join().unwrap();
+}
+
+#[test]
+fn a_refused_style_retries_just_colors_and_reports_a_failed_fallback() {
+    let refused = &[r#"{"reply":"error","message":"unsupported"}"#];
+    let (compositor, peer) = scripted(vec![
+        (
+            contract!("frame_capabilities", ".request"),
+            &[contract!("frame_capabilities", ".reply")],
+        ),
+        (contract!("set_frame_style", ".request"), refused),
+        (contract!("set_theme", ".request"), &[contract!("set_theme", ".reply")]),
+        (contract!("set_frame_style", ".request"), refused),
+        (contract!("set_theme", ".request"), refused),
+        (
+            contract!("set_frame_style", ".request"),
+            &[contract!("frame_capabilities", ".reply")],
+        ),
+        (
+            contract!("set_theme", ".request"),
+            &[contract!("frame_capabilities", ".reply")],
+        ),
+    ]);
+    compositor.set_frames(&glass()).unwrap();
+    assert!(compositor.set_frames(&glass()).is_err());
+    assert!(compositor.set_frames(&glass()).is_err());
+    peer.join().unwrap();
+}
+
+#[test]
+fn changing_glass_effects_reuses_the_connection_and_restores_shadows_without_blur() {
+    use crowbar_theme::style::Effects;
+    let (compositor, peer) = scripted(vec![
+        (
+            contract!("frame_capabilities", ".request"),
+            &[contract!("frame_capabilities", ".reply")],
+        ),
+        (
+            contract!("set_frame_style", ".request"),
+            &[contract!("set_frame_style", ".reply")],
+        ),
+        (
+            r##"{"op":"set_frame_style","version":1,"focused":"#49d7e8","unfocused":"#3b4a58",
+              "background":"#11161c","border":1,"radius":10,"shadow":0,"opacity":100}"##,
+            &[contract!("set_frame_style", ".reply")],
+        ),
+        (
+            contract!("set_frame_style", ".request"),
+            &[contract!("set_frame_style", ".reply")],
+        ),
+    ]);
+    let mut theme = glass();
+    for effects in [Effects::Automatic, Effects::Minimal, Effects::Full] {
+        theme.visuals.effects = effects;
+        compositor.set_frames(&theme).unwrap();
+        assert_eq!(theme.visuals.resolve(true).opacity.choice, 90);
+    }
+    peer.join().unwrap();
+}
+
+#[test]
+fn the_shell_negotiates_translucency_and_shadows_independently() {
+    let (compositor, peer) = scripted(vec![
+        (
+            contract!("frame_capabilities", ".request"),
+            &[r#"{"reply":"frame_capabilities","version":1,"blur":true,"shadows":false}"#],
+        ),
+        (
+            r##"{"op":"set_frame_style","version":1,"focused":"#49d7e8","unfocused":"#3b4a58",
+              "background":"#11161c","border":1,"radius":10,"shadow":0,"opacity":90}"##,
+            &[contract!("set_frame_style", ".reply")],
+        ),
+    ]);
+    compositor.set_frames(&glass()).unwrap();
+    peer.join().unwrap();
 }

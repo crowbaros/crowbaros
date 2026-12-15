@@ -6,6 +6,7 @@ use common::*;
 use crowbar_ipc::frames::DEFAULT_MAX_FRAME;
 use serde_json::{Value, json};
 use std::io::{self, Read, Write};
+use std::os::unix::net::UnixStream;
 use std::path::Path;
 use std::process::Command;
 use std::time::{Duration, Instant};
@@ -1975,6 +1976,12 @@ fn a_harness_that_writes_a_line_with_no_end_is_stopped_and_its_turn_interrupted(
     assert_eq!(lever.wait().code(), Some(0));
 }
 
+fn large_event_peer(socket: &Path) -> UnixStream {
+    let peer = handshake(socket);
+    peer.set_read_timeout(Some(Duration::from_secs(10))).unwrap();
+    peer
+}
+
 #[test]
 fn one_event_longer_than_the_backlog_reaches_a_peer_that_reads() {
     const LONG: usize = 5 * 1024 * 1024;
@@ -1984,15 +1991,17 @@ fn one_event_longer_than_the_backlog_reaches_a_peer_that_reads() {
         &json!({ "turns": [{ "steps": [{ "kind": "text", "text": "x".repeat(LONG) }] }] }),
     );
     let mut lever = RunningLever::start_with_stub(&dir.0, my_uid(), &script, None, None);
-    let mut peer = handshake(&lever.person);
+    let mut peer = large_event_peer(&lever.person);
     let (thread, turn) = send(&mut peer, None, "Say it all at once");
 
-    let mut got = 0;
+    let mut text_events = 0;
     loop {
-        let frame = read_frame_up_to(&mut peer, 2 * LONG)
-            .unwrap_or_else(|err| panic!("Lever closed a peer that was reading: {err}"));
+        let frame = read_frame_up_to(&mut peer, 2 * LONG).expect("read a complete event from Lever");
         if frame["event"] == "text" {
-            got += frame["text"].as_str().unwrap().len();
+            let text = frame["text"].as_str().unwrap();
+            assert_eq!(text.len(), LONG);
+            assert!(text.bytes().all(|byte| byte == b'x'));
+            text_events += 1;
         }
         if frame["event"] == "done" {
             assert_eq!(
@@ -2002,7 +2011,7 @@ fn one_event_longer_than_the_backlog_reaches_a_peer_that_reads() {
             break;
         }
     }
-    assert_eq!(got, LONG);
+    assert_eq!(text_events, 1);
 
     lever.signal(libc::SIGTERM);
     assert_eq!(lever.wait().code(), Some(0));
@@ -2219,7 +2228,7 @@ fn a_long_event_a_peer_has_read_gives_it_no_more_room_to_fall_behind() {
     };
 
     // Within 4 MiB over the longest queued event (6 MiB), so Lever keeps the peer.
-    let mut peer = handshake(&lever.person);
+    let mut peer = large_event_peer(&lever.person);
     send(&mut peer, None, "Say a great deal");
     std::thread::sleep(Duration::from_millis(700));
     assert!(!closed(&lever), "{}", lever.log_text());

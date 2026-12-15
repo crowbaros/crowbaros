@@ -510,7 +510,7 @@ fn run() -> anyhow::Result<()> {
     let unlock_client = UnlockClient::from_env();
 
     let frames = compositor.clone();
-    let appearance = theme_catalog::watch(launcher_client.clone(), move |colors| frames.set_theme(colors))
+    let appearance = theme_catalog::watch(launcher_client.clone(), move |theme| frames.set_frames(theme))
         .unwrap_or_else(|error| {
             log::warn!("Starting the appearance watcher: {error}");
             None

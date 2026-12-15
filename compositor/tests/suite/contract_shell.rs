@@ -184,6 +184,10 @@ fn windows_and_workspaces(contract: &mut Contract) {
         &Json::Number(0)
     );
 
+    answered(contract, &mut control, "frame_capabilities");
+    answered(contract, &mut control, "set_frame_style");
+    desk.compositor.wait_until_still();
+    assert_eq!(desk.compositor.screen(0).pixel(0, 0), Some(0xff11_161c));
     answered(contract, &mut control, "set_theme");
     desk.compositor.wait_until_still();
     assert_eq!(desk.compositor.screen(0).pixel(0, 0), Some(0xff11_161c));

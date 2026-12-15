@@ -86,8 +86,8 @@ impl CompositorClient {
         self.adapter()?.clipboard_history(clear)
     }
 
-    pub(crate) fn set_theme(&self, colors: &crowbar_theme::ThemeColors) -> Result<()> {
-        self.adapter()?.set_theme(colors)
+    pub(crate) fn set_frames(&self, theme: &crowbar_theme::ActiveTheme) -> Result<()> {
+        self.adapter()?.set_frames(theme)
     }
 
     pub(crate) fn snapshot(&self) -> Result<Snapshot> {

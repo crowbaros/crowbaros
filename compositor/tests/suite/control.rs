@@ -1014,3 +1014,121 @@ fn super_q_reports_too_large_empty_and_cancels_in_flight_capture_on_lock() {
         "lock must cancel in-flight quote capture before unlock: {reply}"
     );
 }
+
+#[test]
+fn frame_materials_reject_the_whole_update_outside_the_negotiated_bounds() {
+    let compositor = Compositor::start();
+    let mut control = Control::connect(&compositor);
+    let _app = window(&compositor, "org.example.Frame");
+    let valid = r##"{"op": "set_frame_style", "version": 1, "focused": "#49d7e8", "unfocused": "#3b4a58",
+        "background": "#11161c", "border": 1, "radius": 10, "shadow": 8, "opacity": 100}"##;
+    let plain = include_str!("../fixtures/shell-control/set_theme.request.json");
+    let ok = r#"{"reply":"ok"}"#;
+    assert_eq!(control.ask(valid), ok);
+    let still = compositor.wait_until_still();
+    assert_eq!(control.ask(valid), ok);
+    let different = valid.replace("#11161c", "#efefef");
+    for (from, to) in [
+        (r#""version": 1"#, r#""version": 2"#),
+        (r##""#49d7e8""##, r##""#49d7e800""##),
+        (r##""#3b4a58""##, "null"),
+        (r#""border": 1"#, r#""border": -1"#),
+        (r#""border": 1"#, r#""border": 3"#),
+        (r#""radius": 10"#, r#""radius": -1"#),
+        (r#""radius": 10"#, r#""radius": 15"#),
+        (r#""radius": 10,"#, ""),
+        (r#""shadow": 8"#, r#""shadow": -1"#),
+        (r#""shadow": 8"#, r#""shadow": 13"#),
+        (r#""shadow": 8"#, r#""shadow": 4294967296"#),
+        (r#""shadow": 8"#, r#""shadow": "soft""#),
+        ("100", "0"),
+        ("100", "90"),
+        ("100", "101"),
+        ("100", "true"),
+        ("100", r#"100, "blur": true"#),
+        ("100", r#"100, "opacity": 100"#),
+    ] {
+        let bad = different.replacen(from, to, 1);
+        assert_ne!(bad, different);
+        assert!(control.ask(&bad).contains("error"), "{bad}");
+    }
+    assert!(control.ask(&plain.replace('}', r#", "radius": 10}"#)).contains("error"));
+    assert!(
+        control
+            .ask(r#"{"op":"frame_capabilities","version":1}"#)
+            .contains("error")
+    );
+    assert_eq!(compositor.wait_until_still(), still);
+    assert_eq!(compositor.screen(0).pixel(0, 0), Some(0xff11_161c));
+    let path = compositor.dir.join("frame-authority");
+    let socket = path.clone();
+    compositor.with(move |state| state.listen_for_unlock_authority(&socket, own_uid()).unwrap());
+    assert!(Control::at(&path).ask(valid).contains("error"));
+}
+
+#[test]
+fn frame_materials_change_only_decoration_and_one_update_draws_one_frame() {
+    let compositor = Compositor::start();
+    let mut control = Control::connect(&compositor);
+    let _app = window(&compositor, "org.example.Frame");
+    let request = include_str!("../fixtures/shell-control/set_frame_style.request.json");
+    let legacy = include_str!("../fixtures/shell-control/set_theme.request.json");
+    let ok = r#"{"reply":"ok"}"#;
+    assert_eq!(control.ask(legacy), ok);
+    let original = compositor.screen(0);
+    let windows = compositor.with(|s| s.window_rects());
+    let (frames, _) = compositor.wait_until_still();
+    assert_eq!(control.ask(request), ok);
+    let settled = compositor.wait_until_still();
+    assert_eq!(settled.0, frames + 1);
+    assert_eq!(compositor.with(|s| s.window_rects()), windows);
+    let image = compositor.screen(0);
+    let canvas = 0xff11_161c;
+    let focus = 0xff49_d7e8;
+    assert_eq!(image.pixel(120, 17), Some(focus));
+    assert_eq!(image.pixel(47, 80), Some(focus));
+    assert_ne!(image.pixel(46, 80), Some(focus));
+    assert_ne!(image.pixel(48, 18), image.pixel(120, 18));
+    assert_eq!(image.pixel(120, 18), original.pixel(120, 18));
+    assert_eq!(image.pixel(144, 33), original.pixel(144, 33));
+    assert_eq!(image.pixel(39, 80), Some(canvas));
+    assert!(image.pixel(46, 80).unwrap() < image.pixel(43, 80).unwrap());
+    assert!(image.pixel(43, 80).unwrap() < canvas);
+    for y in 48..148 {
+        for x in 48..248 {
+            assert_eq!(image.pixel(x, y), Some(0xffc0_2020));
+        }
+    }
+    assert_eq!(control.ask(request), ok);
+    assert_eq!(compositor.wait_until_still(), settled);
+    assert_eq!(control.ask(legacy), ok);
+    assert_eq!(compositor.screen(0), original);
+    assert_eq!(control.ask(request), ok);
+    compositor.chord(&RECOVERY);
+    assert_eq!(control.message(), r#"{"event":"reset_appearance"}"#);
+    let recovered = compositor.screen(0);
+    assert_eq!(recovered.pixel(46, 80), Some(crowbar_compositor::FRAME_FOCUSED));
+    assert_eq!(recovered.pixel(45, 80), Some(crowbar_compositor::BACKGROUND));
+    assert_eq!(recovered.pixel(48, 18), recovered.pixel(120, 18));
+}
+
+#[test]
+fn a_borderless_window_keeps_focus_and_the_same_titlebar_targets() {
+    let compositor = Compositor::start();
+    let mut control = Control::connect(&compositor);
+    let _app = window(&compositor, "org.example.Frame");
+    let request = r##"{"op":"set_frame_style","version":1,"focused":"#ff5577","unfocused":"#778899",
+        "background":"#fbfbfb","border":0,"radius":14,"shadow":0,"opacity":100}"##;
+    assert_eq!(control.ask(request), r#"{"reply":"ok"}"#);
+    let frame = compositor.screen(0);
+    assert_eq!(frame.pixel(48, 18), Some(0xfffb_fbfb));
+    assert_eq!(frame.pixel(47, 80), Some(0xfffb_fbfb));
+    assert_eq!(frame.pixel(120, 47), Some(0xffff_5577));
+    assert_eq!(frame.pixel(144, 33), Some(0xff22_2222));
+    compositor.pointer(228, 33);
+    let close = compositor.screen(0);
+    assert_eq!(close.pixel(220, 25), Some(0xffbf_3844));
+    assert_eq!(close.pixel(228, 33), Some(0xffff_ffff));
+    compositor.click(144, 33);
+    assert!(compositor.with(|s| s.window_rects().is_empty()));
+}

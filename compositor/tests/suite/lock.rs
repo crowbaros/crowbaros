@@ -35,9 +35,9 @@ const KEY_ENTER: u32 = 28;
 
 /// The shell's lock screen over the whole of the first output, taking the
 /// keyboard.
-fn lock_screen(shell: &mut Client) {
+fn lock_screen(shell: &mut Client) -> u32 {
     shell.listen_to_keyboard().unwrap();
-    shell
+    let layer = shell
         .open_layer(
             LayerRequest {
                 namespace: crowbar_compositor::lock::LOCK_NAMESPACE,
@@ -51,6 +51,7 @@ fn lock_screen(shell: &mut Client) {
         )
         .unwrap();
     shell.roundtrip().unwrap();
+    layer.surface
 }
 
 /// An app's window at 48,48 that has the keyboard.
@@ -528,4 +529,45 @@ fn a_display_that_never_shows_a_frame_holds_the_lock_reply_only_so_long() {
     assert!(waited >= LOCK_SHOWN_WITHIN, "answered after {waited:?}");
     assert!(waited < Duration::from_secs(3), "answered after {waited:?}");
     assert!(compositor.with(|state| state.locked()));
+}
+
+#[test]
+fn frame_materials_do_not_wake_or_repaint_locked_outputs_or_redirect_the_keyboard() {
+    let compositor = Compositor::start();
+    let mut control = Control::connect(&compositor);
+    let mut app = focused_window(&compositor);
+    let mut shell = compositor.shell();
+    control.send(r#"{"op":"lock"}"#);
+    assert_eq!(control.message(), r#"{"event":"locked"}"#);
+    assert_eq!(control.message(), r#"{"reply":"ok"}"#);
+    let apply = |control: &mut Control, request, expected| {
+        let before = compositor.wait_until_still();
+        assert_eq!(control.ask(request), r#"{"reply":"ok"}"#);
+        assert_eq!(compositor.wait_until_still(), before);
+        assert!(compositor.screen(0).pixels.iter().all(|&pixel| pixel == expected));
+    };
+    apply(
+        &mut control,
+        include_str!("../fixtures/shell-control/set_frame_style.request.json"),
+        LOCKED_BACKGROUND,
+    );
+    let overlay = lock_screen(&mut shell);
+    apply(
+        &mut control,
+        r##"{"op":"set_frame_style","version":1,"focused":"#ee1144","unfocused":"#666666",
+             "background":"#eeeeee","border":0,"radius":14,"shadow":12,"opacity":100}"##,
+        BLUE,
+    );
+    shell.take_keys().unwrap();
+    compositor.chord(&[KEY_A]);
+    shell.roundtrip().unwrap();
+    app.roundtrip().unwrap();
+    assert_eq!(pressed(&mut shell), [KEY_A]);
+    assert!(pressed(&mut app).is_empty());
+    control.send(r#"{"op":"unlock"}"#);
+    assert_eq!(control.message(), r#"{"event":"unlocked"}"#);
+    assert_eq!(control.message(), r#"{"reply":"ok"}"#);
+    shell.show(overlay, None).unwrap();
+    shell.roundtrip().unwrap();
+    assert_eq!(compositor.screen(0).pixel(120, 47), Some(0xffee_1144));
 }

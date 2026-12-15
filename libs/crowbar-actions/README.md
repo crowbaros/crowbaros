@@ -785,7 +785,7 @@ change keeps individual overrides. Use `inherit` to return a control
 to the selected style or density.
 
 ```sh
-crowbar appearance set --style glass --density compact --dock-icons large
+crowbar appearance set --style glass --density compact --dock-icons large --effects automatic
 crowbar appearance set --input '{"visuals":{"bar_height":"medium","opacity":"opaque"}}'
 crowbar appearance set --dock-icons inherit
 crowbar appearance get --json
@@ -801,10 +801,15 @@ crowbar appearance get --json
 | `--corners` | `corners` | `inherit`, `square`, `rounded`, `soft` |
 | `--shadow` | `shadow` | `inherit`, `none`, `soft`, `deep` |
 | `--opacity` | `opacity` | `inherit`, `opaque`, `tinted`, `glass` |
+| `--effects` | `effects` | `automatic`, `full`, `minimal` |
+
+`--effects minimal` makes the bar and dock opaque and hides shadows.
+It preserves your style, opacity and shadow settings. Both `automatic`
+and `full` use opaque titlebars on desktops without blur.
 
 Send one or more choices in `visuals`. Omitted keys keep their saved
 values. An empty object, `null` and unknown settings are refused. The
-reply and the before and after choices in history include all eight
+reply and the before and after choices in history include all nine
 settings. Undo checks for later edits to each control separately.
 
 ### Recover a readable desktop
@@ -816,8 +821,8 @@ with no protected ask showing, **Super+Ctrl+Shift+R** also restores the
 frames and shell immediately.
 
 The new revision uses embedded Nullkeel Dark and Signal Feather. It
-restores Crowbar style and Comfortable density, clears style overrides,
-personal accent adjustments and the lock, turns off Studio Mode,
+restores Crowbar style, Comfortable density and Automatic effects.
+It clears style overrides, personal accents and the lock, turns off Studio Mode,
 retains reduced motion and pauses appearance rules. The desktop uses
 its standard opaque surfaces, frame geometry, fonts, sizes, icons and
 cursor. Personal themes and their files stay in place. A trial ends

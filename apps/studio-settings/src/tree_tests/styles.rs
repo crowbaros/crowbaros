@@ -3,7 +3,9 @@
 use super::tests::{click_control, fake_backends, keypress, notify};
 use crate::Settings;
 use crowbar_actions::appearance::{self, AppearanceSetArgs};
-use crowbar_theme::style::{Border, Corners, Density, Opacity, Shadow, Size, Style, StyleEdits, StyleSettings};
+use crowbar_theme::style::{
+    Border, Corners, Density, Effects, Opacity, Shadow, Size, Style, StyleEdits, StyleSettings,
+};
 use crowbar_ui::{assert_window_tree, audit_tree, capture_window_tree};
 use gpui::{Role, TestAppContext, VisualTestContext, px, size};
 
@@ -93,6 +95,12 @@ fn keyboard_edits_survive_theme_switch_and_theme_reset_until_reset_style(cx: &mu
         }
         focused(cx, Role::Button, &format!("{name}: {last}"));
     }
+    keypress(cx, "tab");
+    focused(cx, Role::Button, "Effects: Automatic");
+    for key in ["enter", "end", "enter"] {
+        keypress(cx, key);
+    }
+    focused(cx, Role::Button, "Effects: Minimal");
     let expected = StyleSettings {
         style: Style::Glass,
         density: Density::Compact,
@@ -102,6 +110,7 @@ fn keyboard_edits_survive_theme_switch_and_theme_reset_until_reset_style(cx: &mu
         corners: Corners::Soft,
         shadow: Shadow::Deep,
         opacity: Opacity::Glass,
+        effects: Effects::Minimal,
     };
     keypress(cx, "ctrl-s");
     assert_eq!(appearance::get(&paths).unwrap().visuals, expected);
@@ -244,6 +253,14 @@ fn every_style_control_fits_above_save_with_desktop_fonts_and_an_open_list_keeps
             }
             in_view(cx, field);
         }
+        keypress(cx, "tab");
+        focused(cx, Role::Button, "Effects: Automatic");
+        in_view(cx, "Effects");
+        for key in ["enter", "end", "enter"] {
+            keypress(cx, key);
+        }
+        focused(cx, Role::Button, "Effects: Minimal");
+        in_view(cx, "Effects");
         keypress(cx, "escape");
         focused(cx, Role::Button, "Fine-tune style");
         keypress(cx, "escape");
@@ -265,6 +282,7 @@ fn history_compares_the_actual_style_and_overrides_of_each_revision(cx: &mut Tes
             visuals: StyleEdits {
                 style: Some(Style::Sharp),
                 frame_border: Some(Border::Bold),
+                effects: Some(Effects::Full),
                 ..Default::default()
             },
             ..Default::default()
@@ -278,14 +296,17 @@ fn history_compares_the_actual_style_and_overrides_of_each_revision(cx: &mut Tes
     let report = assert_window_tree(cx);
     assert!(
         report
-            .find(Role::Status, "Current style: Sharp · Comfortable · Frame border: Bold")
+            .find(
+                Role::Status,
+                "Current style: Sharp · Comfortable · Frame border: Bold · Effects: Full"
+            )
             .is_some()
     );
     assert!(
         report
             .find(
                 Role::Status,
-                "Selected style: Crowbar · Comfortable · Frame border: Inherit"
+                "Selected style: Crowbar · Comfortable · Frame border: Inherit · Effects: Automatic"
             )
             .is_some()
     );
@@ -420,7 +441,7 @@ fn the_reset_style_focus_ring_clears_the_full_screen_frame(cx: &mut TestAppConte
         keypress(cx, key);
     }
     focused(cx, Role::Button, "Fine-tune style");
-    for _ in 0..7 {
+    for _ in 0..8 {
         keypress(cx, "tab");
     }
     super::compact::focused(cx, Role::Button, "Reset style");

@@ -119,7 +119,10 @@ terminal, and Void's own `foot` and `wayland-info` run on it. What is built:
   left button to move or the right button to resize from the nearest corner.
   No client hears the pointer while it drives a window. A resize keeps within
   the size the client can take, and the edge it did not grab stays put.
-- **A frame around every window.** The 2px line shows keyboard focus.
+- **A frame around every window.** The border shows keyboard focus.
+  With no border, a 2px line beneath the titlebar identifies the focused
+  window. Floating windows can have rounded top corners and a shadow.
+  Maximized and snapped windows have square corners and no shadow.
   Fulcrum offers version 1 of `zxdg_decoration_manager_v1` and
   `org_kde_kwin_server_decoration_manager`. Both default to Fulcrum drawing
   the [titlebar](../DESIGN.md#window-titlebar-and-controls) above the client.
@@ -533,6 +536,9 @@ request below is answered `{"reply":"ok"}` unless the table gives its reply.
 | `{"op":"focus_workspace","id":2}` | Shows a workspace, from 1 to 9 |
 | `{"op":"focus_window","id":"0x2"}` | Shows a window's workspace, unminimizes the window if minimized, raises the window, and gives it the keyboard. For a window in an Agent's workspace, the person goes there. A window a display shows already is focused where it is |
 | `{"op":"window_icon","id":"0x2","rgba":"…"}` | Supplies a 16 × 16 icon as hexadecimal RGBA, or an empty string to restore the built-in icon |
+| `{"op":"frame_capabilities"}` | Reports the [frame protocol](tests/fixtures/shell-control/README.md#window-frames) version, blur and shadow support |
+| [`set_frame_style`](tests/fixtures/shell-control/set_frame_style.request.json) | Applies colors and validated frame measurements together |
+| [`set_theme`](tests/fixtures/shell-control/set_theme.request.json) | Applies the colors with a square 2px border and no shadow |
 | `{"op":"minimize_window","id":"0x2"}` | Minimizes a window (and its parent/child family) in place on its workspace. Refused while locked |
 | `{"op":"show_agent_workspace","thread":"t-1"}` | The person goes to a thread's Agent's workspace, on the display the pointer is on. Refused while locked, with no display, or for a thread with no window. `focus_workspace` ends the visit |
 | `{"op":"move_window","id":"0x2","workspace":3}` | Moves an app's window to one of the nine, a thread's window too. It takes no keyboard, and the workspace that shows stays. Refused while locked |
@@ -581,6 +587,24 @@ Each message follows the
 [Milestone 3 spec](https://github.com/crowbaros/crowbaros/issues/291). The spec names requests to show and hide the surface;
 the shell asks for those through layer shell, by making the surface and
 destroying it, so the control channel carries only the keyboard's two.
+
+### Window frames
+
+The shell supplies `focused`, `unfocused` and `background` as opaque
+`#rrggbb` colors. The background determines the titlebar surface, control
+ink and hover fill. Built-in app symbols use the same ink. An icon from
+`window_icon` keeps its own colors until the shell clears it or the app ID
+changes. Only the shell control channel accepts frame updates.
+
+The CPU and GLES renderers draw the same bounded corner and edge tiles.
+GLES shares identical textures across displays on one GPU and keeps each
+texture until the last display using it changes frames or disconnects.
+A filtered display capture can reuse those textures without dropping
+any that only the live display needs.
+Both renderers support shadows and require opaque titlebars. The shell can
+send `set_theme` if the [frame protocol](tests/fixtures/shell-control/README.md#window-frames)
+is unavailable. A rejected request leaves the last frame intact. A repeated
+choice schedules no redraw. Changes while locked take effect on unlock.
 
 ### Clipboard history
 
@@ -1247,11 +1271,3 @@ in these docs, such as #41, are its own, not CrowbarOS's.
 Code adapted from an MIT-licensed project keeps its attribution, in a
 `LICENSE-*.txt` file beside Fulcrum's own [`LICENSE`](LICENSE). Code under GPL-3.0 is read
 for ideas, and none of it is copied.
-
-The shell control channel also accepts `set_theme` with `focused`, `unfocused`,
-and `background` colors, each an opaque `#rrggbb` string. All three validate
-before repainting. The background determines the titlebar surface, control
-ink and hover fill. Built-in app symbols use the same ink. An icon from
-`window_icon` keeps its own colors until the shell clears it or the app ID
-changes. Ordinary apps and the unlock authority cannot use `set_theme`.
-The locked background and frame geometry stay unchanged.

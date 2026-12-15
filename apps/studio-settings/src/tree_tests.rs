@@ -2032,7 +2032,7 @@ pub(crate) mod tests {
         mut saved: impl FnMut(u64),
         switch: impl FnOnce(),
     ) {
-        use crowbar_theme::style::{Density, Size, Style, StyleSettings};
+        use crowbar_theme::style::{Density, Effects, Size, Style, StyleSettings};
 
         let dir = tempfile::tempdir().unwrap();
         let (_, backends) = fake_backends(&dir);
@@ -2049,6 +2049,7 @@ pub(crate) mod tests {
         super::styles::choose(cx, "Density", "Compact");
         click_control(cx, Role::Button, "Fine-tune style");
         super::styles::choose(cx, "Dock icons", "Large");
+        super::styles::choose(cx, "Effects", "Minimal");
         cx.simulate_keystrokes("ctrl-i ctrl-f");
         keypress(cx, "enter");
         cx.simulate_keystrokes("end down right");
@@ -2088,6 +2089,7 @@ pub(crate) mod tests {
                     style: Style::Classic,
                     density: Density::Compact,
                     dock_icons: Size::Large,
+                    effects: Effects::Minimal,
                     ..Default::default()
                 }
             );
