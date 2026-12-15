@@ -564,6 +564,7 @@ impl Browser {
                         false,
                     ));
                 }
+                panel = panel.when(compact, |d| d.child(private().flex_none()));
                 panel = panel.child(actions.when(!same, |row| {
                     row.child(button(
                         "history-restore",
@@ -574,9 +575,6 @@ impl Browser {
                         true,
                     ))
                 }));
-                if compact {
-                    panel = panel.child(private().flex_none());
-                }
             }
         } else {
             panel = panel.child(
