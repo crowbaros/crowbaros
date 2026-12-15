@@ -419,7 +419,12 @@ fn the_pending_restore_stays_clear_when_the_reread_fails(cx: &mut TestAppContext
     );
     resize(cx, 213., 133.);
     click_control(cx, Role::Button, "Error details");
-    visible(cx, Role::Alert, "Could not read mounted volumes.");
+    let report = "Restore pre-upgrade at next boot\nCould not read mounted volumes.";
+    visible(cx, Role::Alert, report);
+    data.lock().unwrap().read_error = Some("Could not read mounted volumes.".into());
+    keypress(cx, "f5");
+    click_control(cx, Role::Button, "Error details");
+    visible(cx, Role::Alert, report);
     keypress(cx, "f5");
     visible(cx, Role::Status, "Restore pending");
     assert_eq!(data.lock().unwrap().requests.len(), 1);
@@ -517,4 +522,48 @@ fn tab_skips_the_disabled_snapshot_form_while_a_restore_is_pending(cx: &mut Test
     click_control(cx, Role::Button, "Refresh");
     click_control(cx, Role::TextInput, "Snapshot name");
     focused(cx, Role::Button, "Refresh");
+}
+
+#[gpui::test]
+fn a_created_snapshot_is_named_in_the_compact_error_when_the_reread_fails(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let (data, _, cx) = actions(cx, &dir);
+    resize(cx, 213., 133.);
+    keypress(cx, "tab");
+    keypress(cx, "tab");
+    cx.simulate_input("before_update");
+    keypress(cx, "tab");
+    data.lock().unwrap().read_error = Some("Could not read mounted volumes.".into());
+    keypress(cx, "enter");
+    assert_eq!(field(cx), "");
+    click_control(cx, Role::Button, "Error details");
+    visible(
+        cx,
+        Role::Alert,
+        "Created 'before_update'.\nCould not read mounted volumes.",
+    );
+    keypress(cx, "f5");
+    keypress(cx, "end");
+    assert!(
+        assert_window_tree(cx)
+            .find(Role::Button, "Restore snapshot before_update")
+            .is_some()
+    );
+    assert_eq!(data.lock().unwrap().requests, ["create before_update"]);
+}
+
+#[gpui::test]
+fn a_new_validation_error_does_not_repeat_the_last_snapshot_success(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let (data, _, cx) = actions(cx, &dir);
+    click_control(cx, Role::TextInput, "Snapshot name");
+    cx.simulate_input("before");
+    click_control(cx, Role::Button, "Create snapshot…");
+    click_control(cx, Role::TextInput, "Snapshot name");
+    cx.simulate_input("before");
+    click_control(cx, Role::Button, "Create snapshot…");
+    assert_eq!(data.lock().unwrap().requests, ["create before"]);
+    resize(cx, 640., 360.);
+    click_control(cx, Role::Button, "Error details");
+    visible(cx, Role::Alert, "A snapshot already has this name.");
 }
