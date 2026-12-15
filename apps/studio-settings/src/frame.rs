@@ -71,8 +71,11 @@ impl Settings {
             self.navigation.panel = None;
             window.focus(self.page_focus(window), cx);
         }
+        let lost_screen = self.navigation.fullscreen.is_focused(window) && !show_screen_button(window);
         if self.navigation.panel == Some(Panel::Pages) {
-            if let Some(index) = focused {
+            if lost_screen {
+                self.focus_current_page(window, cx);
+            } else if let Some(index) = focused {
                 let scroll = &self.navigation.scroll;
                 if window.last_input_was_keyboard() {
                     scroll.scroll_to_item(index);
@@ -87,10 +90,15 @@ impl Settings {
                     || self.navigation.list.is_focused(window)
                     || self.navigation.details.is_focused(window)))
             || (layout == Layout::Compact && self.navigation.panel.is_none() && self.reload_focus.is_focused(window))
-            || (self.navigation.fullscreen.is_focused(window) && !show_screen_button(window))
+            || lost_screen
         {
             window.focus(self.page_focus(window), cx);
         }
+    }
+
+    fn focus_current_page(&self, window: &mut Window, cx: &mut Context<Self>) {
+        self.navigation.scroll.scroll_to_item(self.page.index());
+        window.focus(&self.sidebar_focus[self.page.index()], cx);
     }
 
     pub(crate) fn toggle_pages(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -99,8 +107,7 @@ impl Settings {
         }
         if self.navigation.panel != Some(Panel::Pages) && Layout::fit(window) == Layout::Compact {
             self.navigation.panel = Some(Panel::Pages);
-            self.navigation.scroll.scroll_to_item(self.page.index());
-            window.focus(&self.sidebar_focus[self.page.index()], cx);
+            self.focus_current_page(window, cx);
         } else {
             self.navigation.panel = None;
             window.focus(self.page_focus(window), cx);
