@@ -2,15 +2,17 @@
 //! Network page: wired Ethernet inspection and Wi-Fi management via `NetworkBackend`
 //! and the shared masked `crowbar_ui::TextInput`.
 
+mod view;
+
 use crate::Settings;
 use crate::async_state::AsyncState;
 use crate::network::{LinkState, NetworkBackend, NetworkError, NetworkSnapshot, WifiNetwork, WifiState, WifiStation};
 use crate::pages::SettingsPage;
-use crate::pages::common::{message_card, page_button, page_header, tab_focus, toggled, unavailable_card};
+use crate::pages::common::{message_card, page_header, tab_focus, toggled};
 use crate::theme::Palette;
 use crowbar_ui::{
-    FONT_MONO, TEXT_BODY, TEXT_LABEL, TEXT_SECTION, TEXT_SUPPORTING, TEXT_TECHNICAL, TextInput, TextInputEvent,
-    action_chip, badge, card, divider, section_header,
+    FONT_MONO, TEXT_BODY, TEXT_LABEL, TEXT_TECHNICAL, TextInput, TextInputEvent, action_chip, badge, divider,
+    section_header,
 };
 use gpui::{Context, Div, Entity, FocusHandle, Focusable, FontWeight, Subscription, Window, div, prelude::*, px, rgb};
 use std::sync::Arc;
@@ -85,33 +87,53 @@ impl NetworkState {
         }
     }
 
+    pub(crate) fn compact_notice(&self) -> Option<&'static str> {
+        if self.async_state.is_loading() {
+            return Some("Reading…");
+        }
+        if self.async_state.busy {
+            return Some("Working…");
+        }
+        if !self.async_state.status.is_empty() {
+            return None;
+        }
+        let net = self.async_state.value()?;
+        let wired = net.ethernet.iter().any(|link| link.state == LinkState::Up);
+        Some(match &net.wifi {
+            WifiState::Unavailable(_) if wired => "Wi-Fi unavailable",
+            WifiState::Unavailable(_) => "Not connected",
+            WifiState::Available(st) if !st.powered => "Wi-Fi off",
+            WifiState::Available(st) if st.scanning => "Scanning…",
+            WifiState::Available(st) if st.connected_ssid.is_some() => "Wi-Fi connected",
+            WifiState::Available(_) => "Wi-Fi ready",
+        })
+    }
+
     pub(crate) fn footer_status(&self) -> String {
         if !self.async_state.status.is_empty() {
-            self.async_state.status.clone()
-        } else if self.async_state.is_loading() {
-            "Reading network interfaces…".into()
-        } else if let Some(net) = self.async_state.value() {
-            match &net.wifi {
-                WifiState::Available(st) if st.connected_ssid.is_some() => {
-                    format!("Wi-Fi connected · {}", st.connected_ssid.as_deref().unwrap_or(""))
-                }
-                WifiState::Available(_) => {
-                    if net.ethernet.iter().any(|e| e.state == LinkState::Up) {
-                        "Ethernet connected · Wi-Fi ready".into()
-                    } else {
-                        "Wi-Fi ready".into()
-                    }
-                }
-                WifiState::Unavailable(_) => {
-                    if net.ethernet.iter().any(|e| e.state == LinkState::Up) {
-                        "Ethernet connected · No Wi-Fi adapter".into()
-                    } else {
-                        "No active network connection".into()
-                    }
-                }
+            return self.async_state.status.clone();
+        }
+        if self.async_state.is_loading() {
+            return "Reading network interfaces…".into();
+        }
+        let Some(net) = self.async_state.value() else {
+            return "Network ready".into();
+        };
+        let wired = net.ethernet.iter().any(|link| link.state == LinkState::Up);
+        let wireless = match &net.wifi {
+            WifiState::Available(st) if !st.powered => "Wi-Fi off",
+            WifiState::Available(st) if st.connected_ssid.is_some() => {
+                return format!("Wi-Fi connected · {}", st.connected_ssid.as_deref().unwrap_or_default());
             }
+            WifiState::Available(st) if st.scanning => "Scanning for Wi-Fi networks…",
+            WifiState::Available(_) => "Wi-Fi ready",
+            WifiState::Unavailable(_) if wired => "Wi-Fi unavailable",
+            WifiState::Unavailable(_) => "No active network connection",
+        };
+        if wired {
+            format!("Ethernet connected · {wireless}")
         } else {
-            "Network ready".into()
+            wireless.into()
         }
     }
 }
@@ -328,95 +350,39 @@ impl NetworkPage {
         let dev_path_disc = station.device_path.clone();
         let is_connected = station.connected_ssid.is_some();
         let busy = self.state.async_state.busy;
-        let state_badge = if station.scanning {
-            "Scanning"
-        } else if is_connected {
-            "Connected"
-        } else if station.powered {
-            "Disconnected"
-        } else {
-            "Off"
-        };
-        let scan_focus_click = self.scan_focus.clone();
-
-        let mut wifi_card = card(p).child(
+        let mut wifi_card = view::section(p, window).child(view::wireless(station, p)).child(
             div()
                 .flex()
                 .items_center()
-                .justify_between()
-                .gap_3()
-                .child(
-                    div()
-                        .flex()
-                        .flex_col()
-                        .gap_1()
-                        .child(
-                            div()
-                                .flex()
-                                .items_center()
-                                .gap_2()
-                                .child(
-                                    div()
-                                        .text_size(px(TEXT_SECTION))
-                                        .font_weight(FontWeight::SEMIBOLD)
-                                        .child("Wi-Fi"),
-                                )
-                                .child(
-                                    div()
-                                        .font_family(FONT_MONO)
-                                        .text_size(px(TEXT_TECHNICAL))
-                                        .text_color(rgb(p.muted))
-                                        .child(station.device_name.clone()),
-                                )
-                                .child(badge(state_badge, p, is_connected)),
-                        )
-                        .child(div().text_size(px(TEXT_SUPPORTING)).text_color(rgb(p.muted)).child(
-                            if let Some(ssid) = &station.connected_ssid {
-                                if station.addresses.is_empty() {
-                                    format!("Connected to {ssid}")
-                                } else {
-                                    format!("Connected to {ssid} · {}", station.addresses.join(", "))
-                                }
-                            } else {
-                                "Choose a network below or scan to discover nearby access points.".into()
-                            },
-                        )),
-                )
-                .child(
-                    div()
-                        .flex()
-                        .items_center()
-                        .gap_2()
-                        .when(is_connected, |d| {
-                            d.child(
-                                action_chip("wifi-disconnect-top", "Disconnect", p, false)
-                                    .aria_label("Disconnect Wi-Fi")
-                                    .on_click(cx.listener(move |this, _, _, cx| {
-                                        this.pages.network.disconnect_wifi_station(dev_path_disc.clone(), cx);
-                                    })),
-                            )
-                        })
-                        .child(
-                            page_button(
-                                "wifi-scan",
-                                &self.scan_focus,
-                                if station.scanning || busy {
-                                    "Scanning…"
-                                } else {
-                                    "Scan"
-                                },
-                                p,
-                                window,
-                                false,
-                                !busy && station.powered,
-                            )
-                            .h(px(32.))
-                            .px_3()
-                            .on_click(cx.listener(move |this, _, w, cx| {
-                                w.focus(&scan_focus_click, cx);
-                                this.pages.network.trigger_wifi_scan(dev_path_scan.clone(), cx);
+                .gap_2()
+                .when(is_connected, |d| {
+                    d.child(
+                        action_chip("wifi-disconnect-top", "Disconnect", p, false)
+                            .aria_label("Disconnect Wi-Fi")
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                this.pages.network.disconnect_wifi_station(dev_path_disc.clone(), cx);
                             })),
-                        ),
+                    )
+                })
+                .child(
+                    crate::pages::common::page_action_button(
+                        crate::pages::common::PageAction {
+                            id: "wifi-scan".into(),
+                            focus: &self.scan_focus,
+                            label: if station.scanning { "Scanning…" } else { "Scan" }.into(),
+                            p,
+                            primary: false,
+                            enabled: !busy && station.powered && !station.scanning,
+                        },
+                        window,
+                        cx,
+                        move |this, w, cx| {
+                            w.focus(&this.pages.network.scan_focus, cx);
+                            this.pages.network.trigger_wifi_scan(dev_path_scan.clone(), cx);
+                        },
+                    )
+                    .map(crate::layout::small)
+                    .map(|d| crate::scroll::target(d, self.scan_focus.is_focused(window))),
                 ),
         );
 
@@ -688,9 +654,9 @@ impl SettingsPage for NetworkPage {
     }
 
     fn render(&self, p: Palette, window: &Window, cx: &Context<Settings>) -> Div {
-        let mut page = div().flex().flex_col().gap_5().children(page_header(
+        let page = div().flex().flex_col().gap_4().children(page_header(
             "Network",
-            "Wired Ethernet and Wi-Fi connections through iwd.",
+            "Check your connection and choose a Wi-Fi network.",
             None,
             p,
             window,
@@ -704,95 +670,18 @@ impl SettingsPage for NetworkPage {
             return page.child(message_card(p, "Network state has not loaded yet."));
         };
 
-        let mut eth_card = card(p).child(section_header(
-            "Ethernet",
-            Some("Wired network adapters and active IP addresses."),
-            p,
-        ));
-        if snapshot.ethernet.is_empty() {
-            eth_card = eth_card.child(
-                div()
-                    .text_size(px(TEXT_BODY))
-                    .text_color(rgb(p.muted))
-                    .child("No wired Ethernet adapter detected."),
-            );
+        let ethernet = view::ethernet(&snapshot.ethernet, p, window);
+        let wireless = match &snapshot.wifi {
+            WifiState::Unavailable(reason) => view::unavailable(reason, p, window),
+            WifiState::Available(station) => self.wifi_station_card(station, p, window, cx),
+        };
+        if matches!(&snapshot.wifi, WifiState::Available(_))
+            && !snapshot.ethernet.iter().any(|link| link.state == LinkState::Up)
+        {
+            page.child(wireless).child(ethernet)
         } else {
-            for (i, iface) in snapshot.ethernet.iter().enumerate() {
-                let connected = iface.state == LinkState::Up;
-                let addr_text = if iface.addresses.is_empty() {
-                    if connected {
-                        "Waiting for IP address".to_string()
-                    } else {
-                        "Cable unplugged".to_string()
-                    }
-                } else {
-                    iface.addresses.join("  ·  ")
-                };
-                if i > 0 {
-                    eth_card = eth_card.child(divider(p));
-                }
-                eth_card = eth_card.child(
-                    div()
-                        .flex()
-                        .items_center()
-                        .justify_between()
-                        .gap_3()
-                        .py_1()
-                        .child(
-                            div()
-                                .flex()
-                                .flex_col()
-                                .gap_1()
-                                .child(
-                                    div()
-                                        .flex()
-                                        .items_center()
-                                        .gap_2()
-                                        .child(
-                                            div()
-                                                .text_size(px(TEXT_SECTION))
-                                                .font_weight(FontWeight::SEMIBOLD)
-                                                .child(iface.name.clone()),
-                                        )
-                                        .when_some(iface.mac.clone(), |d, mac| {
-                                            d.child(
-                                                div()
-                                                    .font_family(FONT_MONO)
-                                                    .text_size(px(TEXT_TECHNICAL))
-                                                    .text_color(rgb(p.muted))
-                                                    .child(mac),
-                                            )
-                                        }),
-                                )
-                                .child(
-                                    div()
-                                        .font_family(FONT_MONO)
-                                        .text_size(px(TEXT_SUPPORTING))
-                                        .text_color(rgb(if connected { p.text } else { p.muted }))
-                                        .child(addr_text),
-                                ),
-                        )
-                        .child(badge(iface.state.label(), p, connected)),
-                );
-            }
+            page.child(ethernet).child(wireless)
         }
-        page = page.child(eth_card);
-
-        match &snapshot.wifi {
-            WifiState::Unavailable(reason) => {
-                page = page.child(unavailable_card(
-                    "Wi-Fi unavailable",
-                    reason,
-                    "Wired Ethernet remains available. Connect a supported Wi-Fi adapter to manage wireless networks here.",
-                    p,
-                ));
-            }
-            WifiState::Available(station) => {
-                page = page.child(self.wifi_station_card(station, p, window, cx));
-            }
-        }
-
-        page
     }
 }
 

@@ -116,6 +116,7 @@ fn connected_ethernet_comes_first_and_long_addresses_wrap() {
         if width < 284. {
             assert!(cx.debug_bounds(ipv6).unwrap().size.height >= px(32.));
             visible(cx, Role::Status, "Wi-Fi unavailable");
+            super::device_pages::compact_status_fits(cx, "Ethernet connected · Wi-Fi unavailable");
         }
     }
     let tree = assert_window_tree(cx);
