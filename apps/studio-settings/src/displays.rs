@@ -68,12 +68,7 @@ pub(crate) fn format_refresh(mhz: i32) -> String {
     if mhz <= 0 {
         return "Default".into();
     }
-    if mhz % 1000 == 0 {
-        return format!("{} Hz", mhz / 1000);
-    }
-    let formatted = format!("{:.2}", f64::from(mhz) / 1000.0);
-    let trimmed = formatted.trim_end_matches('0').trim_end_matches('.');
-    format!("{trimmed} Hz")
+    format!("{} Hz", f64::from(mhz) / 1000.0)
 }
 
 pub(crate) fn logical_size(width: i32, height: i32, scale_120: i32) -> (i32, i32) {
@@ -234,7 +229,8 @@ mod tests {
 
         assert_eq!(format_refresh(60000), "60 Hz");
         assert_eq!(format_refresh(120000), "120 Hz");
-        assert_eq!(format_refresh(59951), "59.95 Hz");
+        assert_eq!(format_refresh(59950), "59.95 Hz");
+        assert_eq!(format_refresh(59951), "59.951 Hz");
         assert_eq!(format_refresh(59900), "59.9 Hz");
         assert_eq!(format_refresh(0), "Default");
     }
