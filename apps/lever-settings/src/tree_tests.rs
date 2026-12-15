@@ -490,6 +490,29 @@ fn models_can_be_reordered_and_shown_without_changing_the_chosen_harness(cx: &mu
 }
 
 #[gpui::test]
+fn empty_project_limits_are_announced_only_when_the_settings_are_known(cx: &mut TestAppContext) {
+    let (view, window) = open("project-limits", cx);
+    click(window, Role::Button, "Manage");
+    let status = "No project limits. All folders follow your delegation and harness settings.";
+    assert!(assert_window_tree(window).find(Role::Status, status).is_none());
+    for (connected, error) in [(true, None), (false, None), (true, Some("Invalid settings"))] {
+        view.update(window, |v, cx| {
+            let mut snapshot = v.state.snapshot().clone();
+            snapshot.project_delegation.clear();
+            snapshot.settings_error = error.map(str::to_owned);
+            v.state.apply_snapshot(snapshot);
+            v.state.connected = connected;
+            cx.notify();
+        });
+        let tree = assert_window_tree(window);
+        assert_eq!(
+            tree.find(Role::Status, status).is_some_and(|item| !item.hidden),
+            connected && error.is_none()
+        );
+    }
+}
+
+#[gpui::test]
 fn manage_keeps_folder_rules_in_view_and_requires_confirmation_to_remove_one(cx: &mut TestAppContext) {
     let (view, window) = open("project-limits", cx);
     click(window, Role::Button, "Manage");

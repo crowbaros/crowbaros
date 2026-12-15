@@ -232,6 +232,16 @@ fn project_limits(
                     .child("Enter a full path. New limits block delegation until you choose a harness."),
             ),
     );
+    if rules.is_empty() && state.connected && snapshot.settings_error.is_none() {
+        let detail = "All folders follow your delegation and harness settings.";
+        rows = rows.child(
+            settings_group(palette)
+                .id("no-project-limits")
+                .role(gpui::Role::Status)
+                .aria_label(format!("No project limits. {detail}"))
+                .child(settings_row("No project limits", Some(detail), div(), palette)),
+        );
+    }
     for (i, project) in rules.iter().enumerate() {
         let remove_id = format!("remove-limit-{i}");
         let remove = view.focus_for(&remove_id, cx);
