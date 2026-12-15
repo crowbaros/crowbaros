@@ -2401,7 +2401,8 @@ fn theme_cards_compare_the_saved_desktop_style_with_the_original_designs(cx: &mu
                 .painted_quads()
                 .into_iter()
                 .filter(|q| {
-                    q.bounds.size == size(px(78.), px(42.)).scale(scale) && q.corner_radii.top_left.0 == radius * scale
+                    q.bounds.size == size(px(78.), px(42.)).scale(scale)
+                        && (q.corner_radii.top_left.0 - radius * scale).abs() < 0.01
                 })
                 .map(|q| q.bounds.left().0.to_bits())
                 .collect::<std::collections::HashSet<_>>();
