@@ -31,20 +31,27 @@ is retained as dated evidence.
 
 ## Small windows
 
-Click the page name or press **Ctrl+L** to open the page list when the
-sidebar is hidden. Use the arrow keys, Home or End to find a page, then
-press Enter. **Back** or Escape returns to the current page.
-
 If only one row fits, choose **Expand** or **Full screen** to use the
 whole display. **F11** switches in and out of full screen. Choose
 **Exit** or **Exit full screen** to return to the window.
 
+When the sidebar is hidden, click the page name or press **Ctrl+L** to
+open the page list. Use the arrow keys, Home or End to find a page,
+then press Enter. **Back** or Escape returns to the current page.
+
+![The page list with Appearance selected in One Dark](docs/assets/compact-pages.webp)
+
 In Appearance, the page scrolls between the page name and the draft
-actions. **Live** means the preview is on the desktop. **Local** means
-only Settings is showing the draft. **Error details** opens the full
-message. Go back to keep editing or choose **Reload saved** to discard
-the draft. When you close Settings with unsaved changes, Escape keeps
-the draft open. **Discard** closes the window without saving.
+actions. **Desktop preview** means you’re trying the draft on the
+desktop. **Settings preview** means only Settings shows the draft.
+When space is tight, look for **Live** or **Local** by the page name.
+
+**Error details** opens the full message. Go back to keep editing or
+choose **Reload saved** to discard the draft. If you close Settings
+with unsaved changes, Escape keeps the draft open. **Discard** closes
+the window without saving.
+
+![A live Porcelain preview with One Light still saved](docs/assets/compact-preview.webp)
 
 ## Appearance
 
