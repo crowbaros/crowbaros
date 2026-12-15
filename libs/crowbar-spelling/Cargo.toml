@@ -6,7 +6,12 @@ license = "MIT"
 publish = false
 
 [dependencies]
+crowbar-fs = { path = "../crowbar-fs" }
+sha2 = { workspace = true }
 unicode-properties = { version = "0.1", default-features = false, features = ["emoji", "general-category"] }
+
+[dev-dependencies]
+tempfile = { workspace = true }
 
 [lints]
 workspace = true

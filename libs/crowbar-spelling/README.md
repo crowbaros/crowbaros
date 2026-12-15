@@ -1,9 +1,45 @@
 # crowbar-spelling
 
-This headless library locates editable prose. It has no UI, harness or
-settings dependency. A control decides whether to opt in before passing
-any text. Never pass a password, masked field, read-only content, hint,
-attachment or quoted material.
+This headless library locates prose, checks it offline and suggests
+corrections. It has no UI, harness or settings dependency. A control
+decides whether to opt in before passing any text. Never pass a password,
+masked field, read-only content, hint, attachment or quoted material.
+
+## Checking a word
+
+On a background worker call `Checker::load()`. Concurrent callers share
+one successful load per process. On `Err(Unavailable)` keep editing with
+no marks, and retry on the next refresh. Only Base's verified English
+pair and reviewed vocabulary are accepted. The embedded checksums come
+from [the same pins](../../base/desktop/spelling/SHA256SUMS) as the
+image build.
+
+Call `with_personal` with the person's complete list of preferred
+spellings on each change. The result is a new snapshot. Drop results
+from workers using an older snapshot. The first spelling of a duplicate
+wins. Shipped words cannot become personal entries. `word_key` compares
+Unicode lowercase forms and treats straight and curly apostrophes alike.
+It accepts one word of up to 128 UTF-8 bytes, with combining marks after
+letters and apostrophes between letters.
+
+Call `check` on each eligible slice. Mark only `Check::Misspelled`.
+`Check::Learned` identifies a removable word. A known shipped word or
+an ineligible input needs no action. Only call `suggestions` on a menu
+request. It can return zero to five choices. Edits include adjacent
+swaps, insertions, deletions and substitutions, with one edit for short
+words and up to two from five characters onwards. Swaps and repeated
+letters win ties before vocabulary source and shared prefix. Distance
+counts Unicode scalar values. A word marked `NOSUGGEST` stays hidden
+even if another entry shares its comparison key.
+
+Ordinary English corrections follow the typed initial capital, all
+capitals and curly apostrophe. This includes names that double as
+ordinary words such as `lever`. Distinctive names such as `CrowbarOS`
+and learned words retain their preferred spelling. Keep the person's
+original text until they choose a replacement.
+
+See [the engine choice](../../docs/development/spelling-plan.md#the-english-engine)
+for the supported rules, limitations and measurements.
 
 ## Finding words
 
