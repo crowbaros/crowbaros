@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MIT
 use super::turn::field_fill;
 use super::*;
+use crowbar_protocol::lever::HarnessInstanceStatus;
 use std::fmt::Write as _;
 
 pub(crate) fn shown_list<T>(picker_open: bool, list: Option<T>) -> Option<T> {
@@ -156,10 +157,7 @@ pub(crate) fn picker_list_room(lists_room: f32) -> f32 {
 /// Why a harness has no Models to pick, where its state says, as the
 /// picker's rail and its list tell the person. `offer_known` is whether
 /// Lever has said what the harness offers.
-pub(crate) fn instance_trouble(
-    inst: &crowbar_protocol::lever::HarnessInstanceStatus,
-    offer_known: bool,
-) -> Option<&'static str> {
+pub(crate) fn instance_trouble(inst: &HarnessInstanceStatus, offer_known: bool) -> Option<&'static str> {
     use crowbar_protocol::lever::InstanceState;
     let free_hosted = inst.config.kind.supports_free_hosted_models() && inst.config.free_hosted_models;
     match inst.state {
@@ -232,13 +230,33 @@ pub(crate) fn picker_move_hint(
     Some(text)
 }
 
+fn free_models_description(instance: &HarnessInstanceStatus) -> String {
+    format!("Applies to {}. Requests go to OpenCode’s makers.", instance.config.name)
+}
+
+fn free_models_note(instance: &HarnessInstanceStatus, p: Palette) -> Stateful<Div> {
+    let note = free_models_description(instance);
+    div()
+        .id("free-hosted-models-note")
+        .role(Role::Label)
+        .aria_label(note.clone())
+        .w_full()
+        .px(px(6.))
+        .text_size(px(style::META))
+        .line_height(px(16.))
+        .text_color(rgb(p.muted))
+        .child(note)
+}
+
 /// The switch for free hosted Models, as the picker and the Model list both
 /// show it: its knob is to the right while they are on.
-pub(super) fn free_models_switch(id: &'static str, on: bool, p: Palette) -> Stateful<Div> {
+fn free_models_switch(id: &'static str, instance: &HarnessInstanceStatus, p: Palette) -> Stateful<Div> {
+    let on = instance.config.free_hosted_models;
     div()
         .id(id)
         .role(Role::Switch)
         .aria_label("Free hosted Models")
+        .aria_description(free_models_description(instance))
         .aria_toggled(if on { Toggled::True } else { Toggled::False })
         .relative()
         .flex_none()
@@ -320,48 +338,54 @@ fn picker_footer_action(button: Stateful<Div>, intent: AgentIntent, cx: &mut Con
         }))
 }
 
-fn picker_tab(button: Stateful<Div>, scrolls: &[&ScrollHandle], window: &mut Window, cx: &mut App) -> Stateful<Div> {
+fn track_picker_focus(button: Stateful<Div>, window: &mut Window, cx: &mut App) -> (Stateful<Div>, bool) {
     let Some(id) = Element::id(&button) else {
-        return button;
+        return (button, false);
     };
     let state = window.use_keyed_state(id, cx, |_, cx| {
         (cx.focus_handle().tab_stop(true), std::cell::Cell::new(None))
     });
     let (focus, previous) = state.read(cx);
     let size = focus.is_focused(window).then(|| window.viewport_size());
-    let button = button.track_focus(focus);
-    if previous.replace(size) == size || size.is_none() {
-        return button;
-    }
-    let scrolls = scrolls.iter().copied().cloned().collect::<Vec<_>>();
-    button.child(
-        canvas(
-            move |mut target, window, _| {
-                for scroll in scrolls {
-                    let clip = scroll.bounds();
-                    let top = clip.top() + px(2.);
-                    let bottom = clip.bottom() - px(2.);
-                    let dy = if target.top() < top {
-                        top - target.top()
-                    } else if target.bottom() > bottom {
-                        bottom - target.bottom()
-                    } else {
-                        continue;
-                    };
-                    let old = scroll.offset().y;
-                    let y = (old + dy).clamp(-scroll.max_offset().y, px(0.));
-                    if y != old {
-                        scroll.set_offset(point(px(0.), y));
-                        target.origin.y += y - old;
-                        window.request_animation_frame();
-                    }
-                }
-            },
-            |_, (), _, _| {},
-        )
-        .absolute()
-        .inset_0(),
+    (
+        button.track_focus(focus),
+        previous.replace(size) != size && size.is_some(),
     )
+}
+
+fn picker_tab(button: Stateful<Div>, scrolls: &[&ScrollHandle], window: &mut Window, cx: &mut App) -> Stateful<Div> {
+    let (button, reveal) = track_picker_focus(button, window, cx);
+    button.when(reveal, |d| d.child(reveal_picker_row(scrolls)))
+}
+
+fn reveal_picker_row(scrolls: &[&ScrollHandle]) -> Canvas<()> {
+    let scrolls = scrolls.iter().copied().cloned().collect::<Vec<_>>();
+    canvas(
+        move |mut target, window, _| {
+            for scroll in scrolls {
+                let clip = scroll.bounds();
+                let top = clip.top() + px(2.);
+                let bottom = clip.bottom() - px(2.);
+                let dy = if target.top() < top || target.size.height > bottom - top {
+                    top - target.top()
+                } else if target.bottom() > bottom {
+                    bottom - target.bottom()
+                } else {
+                    continue;
+                };
+                let old = scroll.offset().y;
+                let y = (old + dy).clamp(-scroll.max_offset().y, px(0.));
+                if y != old {
+                    scroll.set_offset(point(px(0.), y));
+                    target.origin.y += y - old;
+                    window.request_animation_frame();
+                }
+            }
+        },
+        |_, (), _, _| {},
+    )
+    .absolute()
+    .inset_0()
 }
 
 impl AgentSurface {
@@ -552,7 +576,7 @@ impl AgentSurface {
                         .when_some(free, |row, inst| {
                             let free = inst.config.free_hosted_models;
                             row.child(picker_footer_action(
-                                free_models_switch("model-picker-free-models", free, p).child(tracked(
+                                free_models_switch("model-picker-free-models", inst, p).child(tracked(
                                     &self.frame,
                                     "toggle-free-models".into(),
                                     false,
@@ -573,7 +597,8 @@ impl AgentSurface {
                             )),
                             AgentIntent::Pick(Run::Settings),
                             cx,
-                        )),
+                        ))
+                        .when_some(free, |row, inst| row.child(free_models_note(inst, p))),
                 )
             })
             .child(
@@ -1346,10 +1371,7 @@ impl AgentSurface {
                 .child(div().flex_1().min_w_0().child(self.picker_search.clone())),
         );
         if searching {
-            let groups: Vec<(
-                Option<&crowbar_protocol::lever::HarnessInstanceStatus>,
-                &[agent::types::ModelInfo],
-            )> = if offering.is_empty() {
+            let groups: Vec<(Option<&HarnessInstanceStatus>, &[agent::types::ModelInfo])> = if offering.is_empty() {
                 vec![(None, state.models())]
             } else {
                 offering
@@ -1575,7 +1597,15 @@ impl AgentSurface {
         let switch = harness_id
             .filter(|_| !searching)
             .and_then(|id| state.free_models_instance(id));
+        let mut reveal_sources = false;
+        let mut source_tab = |button, cx: &mut Context<Self>| {
+            let (button, reveal) = track_picker_focus(button, window, cx);
+            reveal_sources |= reveal;
+            button
+        };
         let sources = div()
+            .relative()
+            .pb(px(4.))
             .w_full()
             .flex()
             .items_center()
@@ -1583,8 +1613,8 @@ impl AgentSurface {
             .when_some(switch, |row, inst| {
                 let free = inst.config.free_hosted_models;
                 row.child(picker_footer_action(
-                    free_models_switch("picker-free-models", free, p)
-                        .map(|b| picker_tab(b, &[&panel_scroll], window, cx))
+                    free_models_switch("picker-free-models", inst, p)
+                        .map(|b| source_tab(b, cx))
                         .child(tracked(&self.frame, "toggle-free-models".into(), false)),
                     AgentIntent::Pick(Run::SetFreeModels {
                         instance: inst.config.id.clone(),
@@ -1596,11 +1626,13 @@ impl AgentSurface {
             .child(div().flex_1())
             .child(picker_footer_action(
                 settings_control("picker-settings", p)
-                    .map(|b| picker_tab(b, &[&panel_scroll], window, cx))
+                    .map(|b| source_tab(b, cx))
                     .child(tracked(&self.frame, "picker-settings".into(), false)),
                 AgentIntent::Pick(Run::Settings),
                 cx,
-            ));
+            ))
+            .when_some(switch, |row, inst| row.child(free_models_note(inst, p)))
+            .when(reveal_sources, |row| row.child(reveal_picker_row(&[&panel_scroll])));
         let move_hint = if searching {
             None
         } else {
@@ -1655,7 +1687,13 @@ impl AgentSurface {
                     .max_h(px(lists_room))
                     .overflow_y_scroll()
                     .px(px(8.))
-                    .py(px(if short { 4. } else { 12. }))
+                    .py(px(if short {
+                        4.
+                    } else if stacked {
+                        8.
+                    } else {
+                        12.
+                    }))
                     .flex()
                     .flex_col()
                     .gap(px(if short { 4. } else { 8. }))
@@ -1690,7 +1728,11 @@ impl AgentSurface {
                     .flex_none()
                     .w_full()
                     .px(px(8.))
-                    .py(px(if short { 4. } else { 8. }))
+                    .py(px(if short || (moving && !self.picker_show_current) {
+                        4.
+                    } else {
+                        8.
+                    }))
                     .flex()
                     .flex_col()
                     .gap(px(4.))
@@ -1729,7 +1771,7 @@ impl AgentSurface {
                         .child("The Agent is working on this thread. These can change once it stops."),
                 )
             })
-            .child(div().flex_none().w_full().px(px(8.)).pb(px(4.)).child(sources))
+            .child(div().flex_none().w_full().px(px(8.)).child(sources))
             .child(
                 div()
                     .flex_none()

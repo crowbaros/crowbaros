@@ -574,8 +574,9 @@ historical behavior evidence, not a current Fedora workflow.
   **Lever Settings** link when fixable there, or replaces the picker with a
   compact **Open Lever Settings** button when no harness is on. The picker
   includes the effort levels of the thread's Model, the modes and **Lever
-  Settings**. The free hosted Models switch belongs to the OpenCode instance
-  selected in the picker. A harness's icon is the mark of its kind in the mark's own colour,
+  Settings**. The free hosted Models switch names the OpenCode instance
+  it affects. This applies across threads. Requests for these Models go
+  to OpenCode’s makers. A harness's icon is the mark of its kind in the mark's own colour,
   with the instance's accent colour at its corner where the person has two
   of that kind, and a harness with no mark shows its letters on its accent.
   The thread list shows the same icon on each row. A pick there sets the thread as `/model`, `/effort`, and `/mode` do,

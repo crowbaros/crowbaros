@@ -1567,6 +1567,15 @@ fn a_narrow_picker_names_the_destination_and_keeps_settings_in_reach(cx: &mut gp
         }
     }
     let tree = crowbar_ui::capture_window_tree(win).unwrap();
+    let hosted = tree
+        .nodes
+        .iter()
+        .find(|(_, n)| n.role() == Role::Switch && n.label() == Some("Free hosted Models"))
+        .unwrap();
+    assert_eq!(
+        hosted.1.description(),
+        Some("Applies to OpenCode. Requests go to OpenCode’s makers.")
+    );
     for (role, label) in [
         (Role::Button, "OpenCode Zen"),
         (Role::Button, "Model 1"),
@@ -1637,10 +1646,22 @@ fn a_narrow_picker_names_the_destination_and_keeps_settings_in_reach(cx: &mut gp
     assert!(focused(win, "Lever Settings"));
     for height in [540., 480.] {
         win.simulate_resize(size(px(360.), px(height)));
-        win.simulate_keystrokes("shift-tab tab");
-        win.update(gpui::Window::simulate_next_frame);
-        win.run_until_parked();
-        assert!(focused(win, "Lever Settings"));
+        for (key, action) in [("shift-tab", "Free hosted Models"), ("tab", "Lever Settings")] {
+            win.simulate_keystrokes(key);
+            win.update(gpui::Window::simulate_next_frame);
+            win.run_until_parked();
+            assert!(focused(win, action));
+            let tree = crowbar_ui::capture_window_tree(win).unwrap();
+            let note = tree
+                .nodes
+                .iter()
+                .find(|(_, node)| node.role() == Role::Label && node.label() == hosted.1.description())
+                .unwrap()
+                .1
+                .bounds()
+                .expect("The free Models explanation stays visible beside its controls");
+            assert!(note.height() >= 15. * scale, "{height} {note:?}");
+        }
         view.read_with(win, |v, _| {
             let frame = v.frame.borrow();
             let control = |name| frame.controls.iter().find(|(id, _, _)| id == name).unwrap().1;
