@@ -815,3 +815,52 @@ fn a_page_list_keeps_keyboard_navigation_when_full_screen_disappears(cx: &mut Te
     keypress(cx, "escape");
     focused(cx, Role::Button, "Settings pages: Appearance");
 }
+
+#[gpui::test]
+fn full_screen_returns_keyboard_focus_from_the_title_bar(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let (paths, backends) = fake_backends(&dir);
+    cx.update(crate::bind_settings_keys);
+    cx.update(bind_text_input_keys);
+    let (_, cx) = cx.add_window_view(|w, cx| Settings::new(paths, backends, w, cx));
+    let handle = cx.update(|w, _| w.window_handle());
+    cx.simulate_window_decorations_change(
+        handle,
+        gpui::Decorations::Client {
+            tiling: Default::default(),
+        },
+    );
+    resize(cx, 636., 324.);
+    keypress(cx, "ctrl-l");
+    keypress(cx, "escape");
+    keypress(cx, "shift-tab");
+    focused(cx, Role::Button, "Close");
+    keypress(cx, "f11");
+    resize(cx, 640., 400.);
+    focused(cx, Role::Button, "Settings pages: Appearance");
+    keypress(cx, "ctrl-l");
+    focused(cx, Role::Tab, "Appearance");
+    keypress(cx, "escape");
+    keypress(cx, "f11");
+    resize(cx, 636., 324.);
+    keypress(cx, "ctrl-f");
+    cx.simulate_input("warm");
+    cx.run_until_parked();
+    keypress(cx, "enter");
+    keypress(cx, "ctrl-q");
+    focused(cx, Role::Button, "Keep editing");
+    keypress(cx, "shift-tab");
+    focused(cx, Role::Button, "Close");
+    keypress(cx, "f11");
+    resize(cx, 640., 400.);
+    focused(cx, Role::Button, "Keep editing");
+    keypress(cx, "escape");
+    focused(cx, Role::Button, "Save changes");
+    keypress(cx, "f11");
+    resize(cx, 209., crowbar_ui::TITLEBAR_HEIGHT + 27.);
+    focused(cx, Role::Button, "Full screen");
+    keypress(cx, "shift-tab");
+    focused(cx, Role::Button, "Close");
+    keypress(cx, "tab");
+    focused(cx, Role::Button, "Full screen");
+}
