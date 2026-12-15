@@ -180,15 +180,16 @@ Requalify the rules and ranking with each dictionary refresh. A change of
 language or dictionary format needs a separate evaluation.
 
 A local release probe timed loading, verification and expansion in
-25 fresh processes with the files in the OS cache. The median was 44.1 ms
-(35.9–101.4 ms) and the median resident increase was 15,064 KiB using
+25 fresh processes with the files in the OS cache. The median was 68.8 ms
+(47.6–117.1 ms) and the median resident increase was 15,184 KiB using
 the `VmRSS` method above. The index contained 121,258 distinct keys
 including the reviewed names. Spellbook accepted every generated English
 form tested outside the project list. The first choices for `instalation`,
 `teh`, `recieve`, `seperate`, `speling` and `definately` were `installation`,
-`the`, `receive`, `separate`, `spelling` and `definitely`. Those six
-requests took about 3–7 ms each in one run. Ambiguous words can still
-rank poorly, for example `wired` before `weird` for `wierd`.
+`the`, `receive`, `separate`, `spelling` and `definitely`. For those six
+words, the per-word medians across the 25 runs ranged from 9.6 to
+21.4 ms. Times vary with system load. Ambiguous words can still rank
+poorly, for example `wired` before `weird` for `wierd`.
 
 Expansion costs more time and memory at first use than Spellbook.
 It gives the three vocabularies one ranking policy with existing

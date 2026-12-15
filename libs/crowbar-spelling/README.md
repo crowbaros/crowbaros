@@ -28,8 +28,15 @@ an ineligible input needs no action. Only call `suggestions` on a menu
 request. It can return zero to five choices. Edits include adjacent
 swaps, insertions, deletions and substitutions, with one edit for short
 words and up to two from five characters onwards. Swaps and repeated
-letters win ties before vocabulary source and shared prefix. Keep the
-person's original text until they choose a replacement.
+letters win ties before vocabulary source and shared prefix. Distance
+counts Unicode scalar values. A word marked `NOSUGGEST` stays hidden
+even if another entry shares its comparison key.
+
+Ordinary English corrections follow the typed initial capital, all
+capitals and curly apostrophe. This includes names that double as
+ordinary words such as `lever`. Distinctive names such as `CrowbarOS`
+and learned words retain their preferred spelling. Keep the person's
+original text until they choose a replacement.
 
 See [the engine choice](../../docs/development/spelling-plan.md#the-english-engine)
 for the supported rules, limitations and measurements.

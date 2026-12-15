@@ -19,6 +19,14 @@ mod tests;
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct Unavailable;
 
+impl std::fmt::Display for Unavailable {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter.write_str("The spelling dictionary is unavailable.")
+    }
+}
+
+impl std::error::Error for Unavailable {}
+
 /// Whether a single complete word needs attention.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum Check {
@@ -85,12 +93,14 @@ fn insert(words: &mut Words, word: &str, source: Source) -> Result<(), Unavailab
         Entry::Vacant(slot) => {
             slot.insert(form);
         }
-        Entry::Occupied(mut slot)
-            if source < slot.get().source || source == slot.get().source && form.preferred.is_none() =>
-        {
-            slot.insert(form);
+        Entry::Occupied(mut slot) => {
+            let old = slot.get_mut();
+            let project_case = source == Source::Project && word.chars().skip(1).any(char::is_uppercase);
+            if project_case || old.preferred.is_some() && (form.preferred.is_none() || source < old.source) {
+                old.preferred = form.preferred;
+            }
+            old.source = source.min(old.source);
         }
-        Entry::Occupied(_) => {}
     }
     Ok(())
 }
@@ -113,7 +123,7 @@ impl Checker {
         cache: &Mutex<Option<Arc<Words>>>,
         read: impl FnOnce() -> Result<Words, Unavailable>,
     ) -> Result<Self, Unavailable> {
-        let mut slot = cache.lock().map_err(|_| Unavailable)?;
+        let mut slot = cache.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
         let shipped = match &*slot {
             Some(words) => Arc::clone(words),
             None => {
@@ -165,6 +175,6 @@ impl Checker {
         if self.shipped.contains_key(key.as_str()) || self.personal.contains_key(key.as_str()) {
             return Vec::new();
         }
-        suggest::rank(&key, self.personal.iter().chain(self.shipped.iter()))
+        suggest::rank(word, &key, self.personal.iter().chain(self.shipped.iter()))
     }
 }

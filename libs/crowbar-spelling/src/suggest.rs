@@ -47,10 +47,32 @@ fn rank_edit<T: Eq>(a: &[T], b: &[T]) -> Option<(usize, u8, usize)> {
     Some((edits, kind, offset))
 }
 
-pub(super) fn rank<'a>(word: &str, forms: impl Iterator<Item = (&'a Box<str>, &'a Form)>) -> Vec<String> {
+fn replacement(typed: &str, candidate: &str, preferred: bool) -> String {
+    if preferred {
+        return candidate.to_owned();
+    }
+    let mut result = if typed.contains('’') {
+        candidate.replace('\'', "’")
+    } else {
+        candidate.to_owned()
+    };
+    if typed.starts_with(char::is_uppercase) {
+        if typed.contains(char::is_lowercase) {
+            if let Some(initial) = result.get_mut(..1) {
+                initial.make_ascii_uppercase();
+            }
+        } else {
+            result.make_ascii_uppercase();
+        }
+    }
+    result
+}
+
+pub(super) fn rank<'a>(typed: &str, word: &str, forms: impl Iterator<Item = (&'a Box<str>, &'a Form)>) -> Vec<String> {
     let letters = word.chars().collect::<Vec<_>>();
     let ascii = word.is_ascii();
     let mut choices = Vec::new();
+    let mut candidate = Vec::new();
     for (key, form) in forms {
         if form.source == Source::Hidden {
             continue;
@@ -58,7 +80,9 @@ pub(super) fn rank<'a>(word: &str, forms: impl Iterator<Item = (&'a Box<str>, &'
         let score = if ascii && key.is_ascii() {
             rank_edit(word.as_bytes(), key.as_bytes())
         } else {
-            rank_edit(&letters, &key.chars().collect::<Vec<_>>())
+            candidate.clear();
+            candidate.extend(key.chars());
+            rank_edit(&letters, &candidate)
         };
         if let Some((edits, kind, offset)) = score {
             let preferred = form.preferred.as_deref().unwrap_or(key);
@@ -73,5 +97,9 @@ pub(super) fn rank<'a>(word: &str, forms: impl Iterator<Item = (&'a Box<str>, &'
         }
     }
     choices.sort_unstable();
-    choices.into_iter().take(5).map(|choice| choice.5.to_owned()).collect()
+    choices
+        .into_iter()
+        .take(5)
+        .map(|(.., preferred, candidate)| replacement(typed, candidate, preferred))
+        .collect()
 }

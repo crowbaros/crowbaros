@@ -21,7 +21,9 @@ impl<'a> Suffix<'a> {
         };
         let negate = class.starts_with('^');
         let class = class.strip_prefix('^').unwrap_or(class);
-        if !class.bytes().chain(ending.bytes()).all(|ch| ch.is_ascii_alphabetic()) {
+        if (condition.starts_with('[') && class.is_empty())
+            || !class.bytes().chain(ending.bytes()).all(|ch| ch.is_ascii_alphabetic())
+        {
             return Err(Unavailable);
         }
         Ok(Self {

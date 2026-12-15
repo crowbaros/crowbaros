@@ -280,3 +280,49 @@ fn simultaneous_fields_share_one_successful_load() {
     });
     assert_eq!(reads.load(Ordering::SeqCst), 1);
 }
+
+#[test]
+fn ordinary_replacements_follow_the_typed_case_and_names_keep_their_preferred_form() {
+    let checker = checker().with_personal(["Omarchy"]);
+    for (typo, expected) in [
+        ("levr", "lever"),
+        ("Levr", "Lever"),
+        ("teh", "the"),
+        ("Teh", "The"),
+        ("TEH", "THE"),
+        ("Don’tt", "Don’t"),
+        ("don’tt", "don’t"),
+        ("crobwaros", "CrowbarOS"),
+        ("OMACHRY", "Omarchy"),
+        ("gupi", "GPUI"),
+        ("waylnd", "Wayland"),
+    ] {
+        assert_eq!(checker.suggestions(typo)[0], expected, "{typo}");
+    }
+}
+
+#[test]
+fn a_proper_noun_never_overrides_an_ordinary_inflection_in_either_order() {
+    for text in ["2\nReading\nread/G", "2\nread/G\nReading"] {
+        let checker = Checker::shared(&Mutex::new(None), || english::expand(AFFIXES, text)).unwrap();
+        assert_eq!(checker.suggestions("raeding")[0], "reading");
+        assert_eq!(checker.suggestions("Raeding")[0], "Reading");
+    }
+}
+
+#[test]
+fn invalid_empty_suffix_classes_fail_instead_of_becoming_wildcards() {
+    for class in ["[]", "[^]"] {
+        let rules = format!("SET UTF-8\nSFX S Y 1\nSFX S 0 s {class}");
+        assert!(english::expand(&rules, "1\nfield/S").is_err());
+    }
+}
+
+#[test]
+fn an_interrupted_load_leaves_no_snapshot_and_can_retry() {
+    let cache = Mutex::new(None);
+    let interrupted = std::panic::catch_unwind(|| Checker::shared(&cache, || panic!("load interrupted")));
+    assert!(interrupted.is_err());
+    let checker = Checker::shared(&cache, || english::expand(AFFIXES, ENGLISH)).unwrap();
+    assert_eq!(checker.check("installation"), Check::Shipped);
+}
