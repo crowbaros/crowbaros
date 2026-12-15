@@ -262,16 +262,11 @@ pub(super) fn free_models_switch(id: &'static str, on: bool, p: Palette) -> Stat
                         .bg(rgb(if on { p.on_accent } else { p.elevated() })),
                 ),
         )
-        .child(
-            div()
-                .text_size(px(style::SMALL))
-                .text_color(rgb(p.muted))
-                .child(if on { "On" } else { "Off" }),
-        )
 }
 
 /// Quiet link at the foot of the Model picker that opens Lever Settings.
 pub(super) fn settings_control(id: &'static str, p: Palette) -> Stateful<Div> {
+    let ink = crowbar_theme::ensure_contrast(p.accent, p.elevated(), 4.5);
     div()
         .id(id)
         .role(Role::Button)
@@ -291,9 +286,9 @@ pub(super) fn settings_control(id: &'static str, p: Palette) -> Stateful<Div> {
         .cursor_pointer()
         .text_size(px(style::UI))
         .font_weight(FontWeight::MEDIUM)
-        .text_color(rgb(p.muted))
+        .text_color(rgb(ink))
         .hover(move |s| s.bg(rgb(p.surface)).text_color(rgb(p.text)))
-        .child(icon("gear", p.muted, 13.))
+        .child(icon("gear", ink, 13.))
         .child("Lever Settings")
 }
 
@@ -923,6 +918,7 @@ impl AgentSurface {
             .id("picker-current-settings")
             .role(Role::Button)
             .aria_label(summary.clone())
+            .aria_description("Change the current harness’s effort and mode")
             .aria_expanded(self.picker_show_current)
             .relative()
             .w_full()
@@ -945,7 +941,7 @@ impl AgentSurface {
                 } else {
                     "chevron-down"
                 },
-                p.muted,
+                style::accent_ink(p),
                 13.,
             ))
             .when(warning, |row| row.child(icon("shield-off", p.warning(), 13.)))
@@ -1651,8 +1647,9 @@ impl AgentSurface {
                         .flex_none()
                         .role(Role::Status)
                         .aria_label(hint.clone())
-                        .w_full()
-                        .px(px(14.))
+                        .mx(px(8.))
+                        .rounded(px(style::RADIUS_M))
+                        .px(px(8.))
                         .py(px(if short { 4. } else { 8. }))
                         .bg(rgb(style::mix(p.elevated(), p.accent, 0.07)))
                         .flex()
@@ -1709,14 +1706,7 @@ impl AgentSurface {
                         .child("The Agent is working on this thread. These can change once it stops."),
                 )
             })
-            .child(
-                div()
-                    .flex_none()
-                    .w_full()
-                    .px(px(8.))
-                    .py(px(if short { 2. } else { 6. }))
-                    .child(sources),
-            )
+            .child(div().flex_none().w_full().px(px(8.)).pb(px(4.)).child(sources))
             .child(
                 div()
                     .flex_none()
@@ -1726,7 +1716,7 @@ impl AgentSurface {
                     .font_family("IBM Plex Mono")
                     .text_size(px(style::META))
                     .text_color(rgb(p.muted))
-                    .child("Esc to close    /model   /effort   /mode"),
+                    .child("Esc closes    Type /model /effort /mode"),
             )
     }
 }
