@@ -1825,7 +1825,8 @@ fn a_narrow_move_keeps_both_endpoints_together_and_announces_the_mode(cx: &mut g
     let label = format!("Move pending from {from} to {to}, mode will change to Ask first");
     let (_, divider) = tree.nodes.iter().find(|(_, n)| n.label() == Some(&label)).unwrap();
     let bounds = divider.bounds().unwrap();
-    assert!(bounds.height() <= 44. * scale, "{bounds:?}");
+    assert_eq!(divider.description(), Some("Moves on the next turn."));
+    assert!(bounds.height() <= 66. * scale, "{bounds:?}");
     let target = format!("Next message to {to} · Claude Opus 4.7 · High");
     let picker = tree
         .nodes
@@ -1833,6 +1834,58 @@ fn a_narrow_move_keeps_both_endpoints_together_and_announces_the_mode(cx: &mut g
         .find(|(_, n)| n.role() == gpui::Role::Button && n.label() == Some(&target));
     let bounds = picker.expect("Named move destination in composer").1.bounds().unwrap();
     assert!(bounds.x0 >= 16. * scale && bounds.x1 <= 344. * scale, "{bounds:?}");
+}
+
+#[gpui::test]
+fn a_pending_move_explains_how_to_stay_only_while_the_original_models_are_available(cx: &mut gpui::TestAppContext) {
+    use crate::agent::{AgentEvent, wire::parse_agent_event};
+    use serde_json::json;
+    let model = review_drawer(cx);
+    model.update(cx, |m, _| {
+        m.agent.handle_event(AgentEvent::Instances(serde_json::from_value(json!({"instances":[
+            {"id":"home","name":"OpenCode","kind":"opencode","program":"opencode","enabled":true,"state":"signed-in"},
+            {"id":"work","name":"Work","kind":"claude-code","program":"claude","enabled":true,"state":"signed-in"}
+        ]})).unwrap()));
+        m.agent.handle_event(parse_agent_event(&json!({
+            "reply":"resumed","thread":"parent","instance":"work","session_instance":"home",
+            "pending_move":{"from_instance":"home","from_harness_name":"Home","to_instance":"work","to_harness_name":"Work"},
+            "turns":[{"turn":1,"state":"done","message":"Check","answer":"Done"}]
+        })).unwrap());
+    });
+    let (_, win) =
+        cx.add_window_view(|_, cx| super::AgentSurface::new(model.clone(), "Virtual-1".into(), 0., 1080., false, cx));
+    win.simulate_resize(gpui::size(gpui::px(360.), gpui::px(640.)));
+    for available in [true, false] {
+        win.update(|_, cx| {
+            model.update(cx, |m, cx| {
+                let models = if available {
+                    json!([{"id":"local","name":"Local"}])
+                } else {
+                    json!([])
+                };
+                m.agent.handle_event(
+                    parse_agent_event(&json!({
+                        "reply":"models","instance":"home","supported":true,"models":models
+                    }))
+                    .unwrap(),
+                );
+                cx.notify();
+            });
+        });
+        win.run_until_parked();
+        let tree = crowbar_ui::capture_window_tree(win).unwrap();
+        let (_, pending) = tree
+            .nodes
+            .iter()
+            .find(|(_, node)| node.label() == Some("Move pending from OpenCode to Work"))
+            .unwrap();
+        let expected = if available {
+            "Moves on the next turn. Pick a Model on OpenCode to stay."
+        } else {
+            "Moves on the next turn."
+        };
+        assert_eq!(pending.description(), Some(expected));
+    }
 }
 
 fn staged_quote(preview: &str, comment: &str, pictures: usize) -> agent::StagedQuote {

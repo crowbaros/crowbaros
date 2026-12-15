@@ -547,13 +547,16 @@ historical behavior evidence, not a current Fedora workflow.
   A fill shows the harness and provider being browsed. Keyboard focus
   has its own outline.
   A search looks through every enabled harness and shows the harness and
-  provider for each match. On an idle thread, picking a harness lets
+  provider for each match. The provider sits under the Model name
+  so two versions of the same Model are easier to tell apart.
+  On an idle thread, picking a harness lets
   the person browse its Models without moving the thread. A note
   names the destination and says when to choose access or how the mode
   will change. When browsing a destination, expand **Current settings**
-  to adjust effort and mode. This row is called **Next message** during
-  a pending move. Browsing back to the
-  live session during a pending move shows which harness the thread will stay on.
+  to adjust effort and mode. This row reads **Current** in short windows
+  with a setting to show and **Next message** during a pending move.
+  Browsing back to the live session during a pending move shows
+  which harness the thread will stay on.
   Picking a Model sends `set-model` with that instance. While a turn works, other
   harnesses are dimmed and locked until the turn ends. When a
   thread moves between harnesses, a centered heading appears in the
@@ -561,7 +564,10 @@ historical behavior evidence, not a current Fedora workflow.
   committed the move, `Move failed` in danger tone only on move/handoff
   failure, and `Move pending` at the foot of the thread before the next turn
   runs). A clock marks the pending move. It and the composer show the same
-  harness name and mark for the next message. The history keeps each mark's
+  harness name and mark for the next message. Until the next turn starts,
+  picking a Model on the original harness cancels the move. The timeline
+  explains this choice when that harness offers a Model the person can pick.
+  The history keeps each mark's
   own colours. A corner swatch distinguishes two instances of the same kind
   and preserves the saved accent when an instance is gone. The heading
   includes the mode when it tightened. The harness and Model names stay
@@ -574,7 +580,8 @@ historical behavior evidence, not a current Fedora workflow.
   **Lever Settings** link when fixable there, or replaces the picker with a
   compact **Open Lever Settings** button when no harness is on. The picker
   includes the effort levels of the thread's Model, the modes and **Lever
-  Settings**. The free hosted Models switch names the OpenCode instance
+  Settings**. With the free hosted Models switch present, narrower windows
+  show **Lever Settings** as a gear. The switch names the OpenCode instance
   it affects. This applies across threads. Requests for these Models go
   to OpenCode’s makers. A harness's icon is the mark of its kind in the mark's own colour,
   with the instance's accent colour at its corner where the person has two

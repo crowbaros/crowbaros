@@ -1676,7 +1676,7 @@ impl AgentSurface {
         move_divider(
             MoveDividerSpec {
                 key,
-                pending: false,
+                pending_note: None,
                 failed: moved.failed,
                 error: moved.error.as_deref(),
                 from_mark,
@@ -1724,10 +1724,23 @@ impl AgentSurface {
             .as_deref()
             .filter(|m| !m.trim().is_empty())
             .map(|m| agent::mode_name(m, state.modes()));
+        let source = pending.from_instance.as_str();
+        let can_stay = !state.mode_locked()
+            && state.picker_offers(source)
+            && state.offer_models(source).is_some_and(|models| !models.is_empty())
+            && state
+                .instances()
+                .iter()
+                .any(|inst| inst.config.id == source && picker::instance_trouble(inst, true).is_none());
+        let mut note = String::from("Moves on the next turn.");
+        if can_stay {
+            use std::fmt::Write as _;
+            let _ = write!(note, " Pick a Model on {} to stay.", from_mark.name);
+        }
         move_divider(
             MoveDividerSpec {
                 key: "pending".into(),
-                pending: true,
+                pending_note: Some(note),
                 failed: false,
                 error: None,
                 from_mark,
@@ -1743,7 +1756,7 @@ impl AgentSurface {
 
 struct MoveDividerSpec<'a> {
     key: String,
-    pending: bool,
+    pending_note: Option<String>,
     failed: bool,
     error: Option<&'a str>,
     from_mark: rows::HarnessMark,
@@ -1805,9 +1818,10 @@ pub(crate) fn move_divider_aria_label(
 }
 
 fn move_divider(spec: MoveDividerSpec<'_>, p: Palette) -> Stateful<Div> {
+    let pending = spec.pending_note.is_some();
     let (verb, symbol, heading_color) = if spec.failed {
         ("Move failed", "alert", p.danger())
-    } else if spec.pending {
+    } else if pending {
         ("Move pending", "clock", style::accent_ink(p))
     } else {
         ("Moved", "swap", p.muted)
@@ -1822,7 +1836,7 @@ fn move_divider(spec: MoveDividerSpec<'_>, p: Palette) -> Stateful<Div> {
     let from_tip = move_endpoint_tip(&spec.from_mark.name, spec.from_model.as_deref());
     let to_tip = move_endpoint_tip(&spec.to_mark.name, spec.to_model.as_deref());
     let aria = move_divider_aria_label(
-        spec.pending,
+        pending,
         spec.failed,
         (&spec.from_mark.name, spec.from_model.as_deref()),
         (&spec.to_mark.name, spec.to_model.as_deref()),
@@ -1836,7 +1850,7 @@ fn move_divider(spec: MoveDividerSpec<'_>, p: Palette) -> Stateful<Div> {
     let verb_el = div()
         .id(SharedString::from(format!("move-verb-{}", spec.key)))
         .flex_none()
-        .font_weight(if spec.pending || spec.failed {
+        .font_weight(if pending || spec.failed {
             FontWeight::SEMIBOLD
         } else {
             FontWeight::MEDIUM
@@ -1868,8 +1882,9 @@ fn move_divider(spec: MoveDividerSpec<'_>, p: Palette) -> Stateful<Div> {
         .child(icon(symbol, heading_color, 13.))
         .child(verb_el)
         .when_some(spec.mode_label, |d, mode| {
-            let change = move_mode(spec.pending, spec.failed);
-            d.child(div().min_w_0().truncate().child(format!("· {change} {mode}")))
+            let change = move_mode(pending, spec.failed);
+            d.child("·")
+                .child(div().min_w_0().truncate().child(format!("{change} {mode}")))
         });
     div()
         .id(SharedString::from(format!("move-divider-{}", spec.key)))
@@ -1893,4 +1908,8 @@ fn move_divider(spec: MoveDividerSpec<'_>, p: Palette) -> Stateful<Div> {
                 .child(div().flex_none().text_color(rgb(muted_color)).child("→"))
                 .child(endpoint("to", &spec.to_mark, to_label, to_tip)),
         )
+        .when_some(spec.pending_note, |d, note| {
+            d.aria_description(note.clone())
+                .child(div().w_full().text_center().text_color(rgb(p.muted)).child(note))
+        })
 }
