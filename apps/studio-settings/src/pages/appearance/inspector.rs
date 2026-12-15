@@ -261,7 +261,7 @@ fn details(
     let reset = if state.photo_lock() {
         "Reset keeps your picture and locks."
     } else {
-        "Reset restores accent, fonts, icons and wallpaper."
+        "Reset keeps locks and global settings."
     };
     let sources = div()
         .id("theme-details")
@@ -509,7 +509,8 @@ impl AppearancePage {
                         !inspector.opening,
                         |this, _, cx| this.pages.appearance.open_studio(cx),
                     )
-                    .aria_description("Open Theme Studio in another window. Ctrl Shift E"),
+                    .aria_description("Open Theme Studio in another window. Ctrl Shift E")
+                    .map(|b| crate::layout::small(p, b).bg(gpui::transparent_black())),
             )
             .children(
                 [
@@ -540,6 +541,7 @@ impl AppearancePage {
                             this.navigation.reveal = true;
                         })
                         .aria_description(description)
+                        .map(|b| crate::layout::small(p, b).bg(gpui::transparent_black()))
                 }),
             );
         (heading, links)
