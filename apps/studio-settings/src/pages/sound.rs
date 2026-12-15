@@ -379,6 +379,7 @@ impl Controls {
         &self,
         endpoint: &AudioEndpoint,
         page: &SoundPage,
+        default_column: bool,
         p: Palette,
         window: &Window,
         cx: &Context<Settings>,
@@ -463,7 +464,27 @@ impl Controls {
             .flex()
             .flex_col()
             .min_w_0();
-        let device = if stacked && set_default.is_some() {
+        let device = if !compact {
+            device
+                .child(
+                    row()
+                        .justify_start()
+                        .gap_3()
+                        .child(title.flex_initial())
+                        .child(kind.flex_shrink_0()),
+                )
+                .child(
+                    row()
+                        .mt_1()
+                        .gap_2()
+                        .child(slider)
+                        .child(percent.w(px(38.)).text_right())
+                        .child(mute.w(px(88.)).justify_between())
+                        .when(default_column, |d| {
+                            d.child(div().w(px(86.)).flex_shrink_0().children(set_default))
+                        }),
+                )
+        } else if stacked && set_default.is_some() {
             device
                 .child(row().items_start().child(title).child(kind.flex_shrink_0()))
                 .child(row().child(slider).child(percent))
@@ -472,13 +493,7 @@ impl Controls {
             device
                 .child(row().child(title))
                 .child(row().child(kind.min_w_0()).child(percent))
-                .child(
-                    row()
-                        .mt(px(if compact { 1. } else { 5. }))
-                        .child(slider)
-                        .child(mute)
-                        .children(set_default),
-                )
+                .child(row().mt(px(1.)).child(slider).child(mute).children(set_default))
         };
         div().child(device).when(self.focused(window), |container| {
             let settings = cx.weak_entity();
@@ -639,11 +654,12 @@ impl SettingsPage for SoundPage {
         } else {
             card(p)
         };
+        let default_column = endpoints(snapshot).any(|(_, endpoint)| !endpoint.is_default);
         let devices = devices.gap_4().children(
             self.controls
                 .iter()
                 .zip(endpoints(snapshot))
-                .map(|(row, (_, endpoint))| row.render(endpoint, self, p, window, cx)),
+                .map(|(row, (_, endpoint))| row.render(endpoint, self, default_column, p, window, cx)),
         );
         page = page.child(devices);
         if snapshot.sources.is_empty() || snapshot.sinks.is_empty() {
