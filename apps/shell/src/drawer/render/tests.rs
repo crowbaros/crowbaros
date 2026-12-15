@@ -2845,6 +2845,47 @@ fn review_with_answer(cx: &mut gpui::TestAppContext, answer: &str) -> gpui::Enti
 }
 
 #[gpui::test]
+fn the_code_controls_wrap_and_copy_from_the_keyboard_without_sending_the_draft(cx: &mut gpui::TestAppContext) {
+    use gpui::{px, size};
+
+    cx.update(crate::ui::bind_keys);
+    let model = review_with_answer(cx, "Here is the value.\n\n```text\nValue 42\n```");
+    let surface = model.clone();
+    let (view, win) =
+        cx.add_window_view(|_, cx| super::AgentSurface::new(surface, "Virtual-1".into(), 0., 900., false, cx));
+    win.simulate_resize(size(px(440.), px(820.)));
+    win.run_until_parked();
+    win.update(|w, cx| w.focus(&view.read(cx).focus.clone(), cx));
+    let tab_to = |win: &mut gpui::VisualTestContext, label: &str| {
+        let tree = crowbar_ui::capture_window_tree(win).unwrap();
+        assert!(
+            tree.nodes.iter().any(|_| {
+                win.simulate_keystrokes("tab");
+                let tree = crowbar_ui::capture_window_tree(win).unwrap();
+                tree.nodes
+                    .iter()
+                    .any(|(id, node)| *id == tree.focus && node.label() == Some(label))
+            }),
+            "{label}"
+        );
+    };
+    tab_to(win, "Let long lines run");
+    win.simulate_keystrokes("enter");
+    assert_eq!(view.read_with(win, |v, _| v.unwrapped_code.len()), 1);
+    tab_to(win, "Copy");
+    win.simulate_keystrokes("enter");
+    assert!(view.read_with(win, |v, _| v.copied_code.is_some()));
+    assert_eq!(
+        win.read_from_clipboard().and_then(|item| item.text()).as_deref(),
+        Some("Value 42")
+    );
+    model.read_with(win, |m, _| {
+        assert_eq!(m.agent.current_draft(), "Note in this review");
+        assert_eq!(m.agent.state().turns().len(), 1);
+    });
+}
+
+#[gpui::test]
 fn review_navigation_keeps_the_child_while_the_drawer_gains_room_for_the_parent_and_list(
     cx: &mut gpui::TestAppContext,
 ) {

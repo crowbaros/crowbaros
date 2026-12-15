@@ -894,6 +894,17 @@ fn code_colour(kind: code::Kind, p: Palette) -> u32 {
     }
 }
 
+fn code_action(button: Stateful<Div>, activate: impl Fn(&mut App) + 'static) -> Stateful<Div> {
+    let enter = std::rc::Rc::new(activate);
+    let click = enter.clone();
+    button
+        .on_click(move |_, _, cx| click(cx))
+        .on_action(move |_: &SendMessage, _, cx| {
+            cx.stop_propagation();
+            enter(cx);
+        })
+}
+
 struct CodeBlockSpec<'a> {
     scope: &'a str,
     id: String,
@@ -937,7 +948,7 @@ fn code_block(spec: CodeBlockSpec<'_>, view: &CodeView, sel: &SelectionRenderCtx
         .child(code_el);
     let wrap = {
         let (surface, block) = (view.view.clone(), id.clone());
-        style::icon_button(
+        let button = style::icon_button(
             SharedString::from(format!("wrap-{id}")),
             "wrap",
             if wraps { "Let long lines run" } else { "Wrap long lines" },
@@ -945,23 +956,23 @@ fn code_block(spec: CodeBlockSpec<'_>, view: &CodeView, sel: &SelectionRenderCtx
             p,
         )
         .when(wraps, |b| b.bg(rgb(style::mix(style::block_fill(p), p.focus, 0.12))))
-        .child(tracked(view.frame, format!("wrap:{id}"), true))
-        .on_click(move |_, _, cx| {
+        .child(tracked(view.frame, format!("wrap:{id}"), true));
+        code_action(button, move |cx| {
             let _ = surface.update(cx, |this, cx| this.toggle_code_wrap(block.clone(), cx));
         })
     };
     let copy = {
-        let (surface, block, code) = (view.view.clone(), id.clone(), text.clone());
-        style::icon_button(
+        let (surface, block) = (view.view.clone(), id.clone());
+        let button = style::icon_button(
             SharedString::from(format!("copy-{id}")),
             if copied { "check" } else { "copy" },
             if copied { "Copied" } else { "Copy" },
             true,
             p,
         )
-        .child(tracked(view.frame, format!("copy:{id}"), true))
-        .on_click(move |_, _, cx| {
-            let _ = surface.update(cx, |this, cx| this.copy_code(block.clone(), code.clone(), cx));
+        .child(tracked(view.frame, format!("copy:{id}"), true));
+        code_action(button, move |cx| {
+            let _ = surface.update(cx, |this, cx| this.copy_code(block.clone(), text.clone(), cx));
         })
     };
     div()
