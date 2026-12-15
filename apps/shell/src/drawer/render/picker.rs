@@ -231,8 +231,10 @@ pub(crate) fn picker_move_hint(
         && mode != next
     {
         let label = |id: &str, modes: &[agent::types::ModeInfo]| {
-            crowbar_protocol::lever::AccessMode::parse(id)
-                .map_or_else(|| agent::mode_name(id, modes), |access| access.display_name())
+            crowbar_protocol::lever::AccessMode::parse(id).map_or_else(
+                || agent::mode_name(id, modes),
+                crowbar_protocol::lever::AccessMode::display_name,
+            )
         };
         let from = label(mode, state.modes());
         let to = label(next, state.offer_modes(target_id).unwrap_or_default());
