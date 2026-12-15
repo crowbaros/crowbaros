@@ -105,7 +105,7 @@ fn last_pick_note(state: &LeverSettingsState) -> Option<String> {
 }
 
 fn compact(window: &Window) -> bool {
-    window.viewport_size().height < px(720.)
+    window.viewport_size().height < px(680.)
 }
 
 fn thread_row(
@@ -116,10 +116,10 @@ fn thread_row(
     window: &Window,
 ) -> gpui::Div {
     settings_row(title, description, control, palette)
-        .when(compact(window), |d| d.py(px(4.)).line_height(px(17.)))
-        .when(!compact(window) && window.viewport_size().height < px(760.), |d| {
-            d.py(px(6.))
+        .when(window.viewport_size().height < px(760.), |d| {
+            d.py(px(6.)).line_height(px(19.))
         })
+        .when(compact(window), |d| d.py(px(5.)).line_height(px(17.)))
 }
 
 fn manage_limits(
