@@ -476,6 +476,12 @@ fn reading_a_missing_inventory_keeps_a_known_pending_restore_until_a_fresh_read(
     let tree = assert_window_tree(cx);
     assert!(tree.find(Role::Status, "Restore pending").is_none());
     assert!(!tree.find(Role::Button, "Create snapshot…").unwrap().disabled);
+    keypress(cx, "ctrl-l");
+    keypress(cx, "escape");
+    keypress(cx, "tab");
+    focused(cx, Role::Button, "Full screen");
+    keypress(cx, "tab");
+    focused(cx, Role::TextInput, "Snapshot name");
 }
 
 #[test]
