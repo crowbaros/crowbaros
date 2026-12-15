@@ -262,3 +262,73 @@ fn a_dock_press_cannot_open_a_menu_after_scrolling_away_and_back(cx: &mut TestAp
         )
     });
 }
+
+#[gpui::test]
+fn the_menu_and_the_dock_keep_the_same_window_in_view_when_the_display_changes(cx: &mut TestAppContext) {
+    use crate::dock::Target;
+    use gpui::MouseButton;
+    cx.update(crate::ui::bind_keys);
+    let (dock, win) = crowded(cx, 4, 7);
+    let model = win.update(|_, cx| dock.read(cx).model.clone());
+    page(win, "Next dock items");
+    page(win, "Next dock items");
+    let label = "Restore Document 4 · Workspace 1";
+    let position = button(win, label);
+    win.simulate_mouse_move(position, None, Default::default());
+    win.run_until_parked();
+    let target = Target::Window("window-4".into());
+    win.update(|w, cx| {
+        let hover = dock.read(cx).hovered.as_ref().unwrap();
+        assert_eq!(hover.target, target);
+        assert!((position.x - w.viewport_size().width / 2. - px(hover.offset)).abs() <= px(1.));
+    });
+    win.simulate_mouse_down(position, MouseButton::Right, Default::default());
+    win.simulate_mouse_up(position, MouseButton::Right, Default::default());
+    win.run_until_parked();
+    let mut menu = super::open_menu_window(&model, win);
+    menu.simulate_keystrokes("down");
+    for width in [213, 320, 1280, 213] {
+        display(win, width);
+        let layer = super::super::dock_layer_width_with_shelf(4, 6, Some(width as f32));
+        win.simulate_resize(size(px(layer), px(DOCK_LAYER_HEIGHT)));
+        menu.simulate_resize(size(px(width as f32), px(200.)));
+        win.run_until_parked();
+        let icon = button(win, label);
+        assert!(icon.x >= px(18.) && icon.x <= px(layer - 18.));
+        assert_eq!(
+            model.read_with(win, |m, _| m.dock_menu_for.clone()),
+            Some(target.clone())
+        );
+        let report = crowbar_ui::assert_window_tree(&mut menu);
+        assert!(report.find(Role::Heading, "Document 4 · Workspace 1").is_some());
+        super::assert_focused(&mut menu, "Close");
+    }
+    menu.simulate_keystrokes("escape");
+    win.run_until_parked();
+    assert_eq!(button(win, label), position);
+    model.read_with(win, |m, _| {
+        assert!(m.dock_menu_for.is_none());
+        assert_eq!(m.snapshot.clients.len(), 7);
+    });
+}
+
+#[gpui::test]
+fn moving_a_pin_on_a_later_page_reorders_its_actual_slot(cx: &mut TestAppContext) {
+    use gpui::MouseButton;
+    let (dock, win) = crowded(cx, MAX_PINS, 0);
+    page(win, "Next dock items");
+    let start = button(win, "App 5");
+    let end = button(win, "App 7");
+    win.simulate_mouse_move(start, None, Default::default());
+    win.simulate_mouse_down(start, MouseButton::Left, Default::default());
+    win.simulate_mouse_move(start + point(px(5.), px(0.)), MouseButton::Left, Default::default());
+    win.simulate_mouse_move(end, MouseButton::Left, Default::default());
+    win.simulate_mouse_up(end, MouseButton::Left, Default::default());
+    win.run_until_parked();
+    win.update(|_, cx| {
+        let pins = &dock.read(cx).model.read(cx).dock.pins;
+        assert_eq!(pins[0], "app-0.desktop");
+        assert_eq!(&pins[5..8], &["app-6.desktop", "app-7.desktop", "app-5.desktop"]);
+    });
+    assert_eq!(button(win, "App 5"), end);
+}
