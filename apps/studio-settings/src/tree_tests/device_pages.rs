@@ -888,6 +888,10 @@ fn retry_from_watcher(cx: &mut TestAppContext, page: PageId) {
     for _ in PageId::ALL.iter().skip(page.index()) {
         keypress(cx, "tab");
     }
+    if page == PageId::Input {
+        focused(cx, Role::Switch, "Check spelling as I type");
+        keypress(cx, "tab");
+    }
     let failed = assert_window_tree(cx);
     assert!(failed.find(Role::Switch, "Natural scrolling").is_none());
     assert!(!failed.controls.iter().any(|c| c.role == Role::RadioButton));

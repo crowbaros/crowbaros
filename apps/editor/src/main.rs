@@ -2,6 +2,7 @@
 mod appearance;
 mod document;
 mod files;
+mod spelling;
 use crowbar_fs::FileTarget;
 use crowbar_ui::{
     FONT_MONO, FONT_UI, UiPalette, WindowControlFocus, bootstrap_component_app, prompt_bar, titlebar,
@@ -520,6 +521,7 @@ fn main() {
         .with_assets(gpui_kit_assets::Assets)
         .run(crowbar_ui::with_user_theme(move |cx| {
             init(cx);
+            spelling::install(cx);
             let bounds = Bounds::centered(None, size(px(900.), px(600.)), cx);
             #[expect(clippy::expect_used, reason = "startup window creation cannot recover on failure")]
             cx.open_window(

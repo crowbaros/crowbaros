@@ -1,8 +1,6 @@
 // SPDX-License-Identifier: MIT
-//! Input page: keyboard layout, repeat rate/delay, pointer speed, and natural scrolling.
-//!
-//! Reads, changes, and watches input settings exclusively through
-//! `crowbar-actions` (`input get`, `input set`, and `InputWatcher`).
+
+mod spelling;
 
 use crate::Settings;
 use crate::async_state::{AsyncData, AsyncState};
@@ -172,6 +170,7 @@ impl InputState {
 
 pub(crate) struct InputPage {
     pub(crate) state: InputState,
+    spelling: spelling::SpellingControl,
     paths: InputPaths,
     bridge: Arc<dyn FulcrumBridge>,
     choices: Choices,
@@ -183,9 +182,21 @@ pub(crate) struct InputPage {
 }
 
 impl InputPage {
-    pub(crate) fn new(paths: InputPaths, bridge: Arc<dyn FulcrumBridge>, cx: &mut Context<Settings>) -> Self {
+    pub(crate) fn new(
+        paths: InputPaths,
+        bridge: Arc<dyn FulcrumBridge>,
+        watch: bool,
+        probe: fn() -> bool,
+        cx: &mut Context<Settings>,
+    ) -> Self {
         Self {
             state: InputState::new(),
+            spelling: spelling::SpellingControl::new(
+                crowbar_actions::spelling::SpellingPaths::in_dir(paths.config_dir().to_path_buf()),
+                watch,
+                probe,
+                cx,
+            ),
             paths,
             bridge,
             choices: Choices::default(),
@@ -238,10 +249,13 @@ impl SettingsPage for InputPage {
     fn on_enter(&mut self, cx: &mut Context<Settings>) {
         if self.state.async_state.is_idle() {
             self.refresh(cx);
+        } else {
+            self.spelling.refresh(cx);
         }
     }
 
     fn refresh(&mut self, cx: &mut Context<Settings>) -> bool {
+        self.spelling.refresh(cx);
         if !self.state.begin_refresh() {
             return false;
         }
@@ -284,7 +298,7 @@ impl SettingsPage for InputPage {
     }
 
     fn blocks_close(&self) -> bool {
-        self.state.async_state.busy
+        self.state.async_state.busy || self.spelling.saving
     }
 
     fn footer_status(&self) -> String {
@@ -310,18 +324,23 @@ impl SettingsPage for InputPage {
     fn render(&self, p: Palette, window: &Window, cx: &Context<Settings>) -> Div {
         let page = div().flex().flex_col().gap_4().children(page_header(
             "Input",
-            "Keyboard and pointer settings.",
+            "Keyboard, pointer and spelling settings.",
             self.state.live(),
             p,
             window,
         ));
 
+        let spelling = self.spelling.render(p, window, cx);
         if self.state.async_state.is_initial_loading() {
-            return page.child(message_card(p, "Reading keyboard and pointer settings…"));
+            return page
+                .child(message_card(p, "Reading keyboard and pointer settings…"))
+                .child(spelling);
         }
 
         let Some(data) = self.state.async_state.value() else {
-            return page.child(message_card(p, "Choose Refresh to read input settings again."));
+            return page
+                .child(message_card(p, "Choose Refresh to read input settings again."))
+                .child(spelling);
         };
         let current = &data.settings;
         let enabled = !self.state.async_state.is_in_flight();
@@ -439,7 +458,7 @@ impl SettingsPage for InputPage {
                     .text_color(rgb(p.muted))
                     .child("Natural scrolling moves content in the same direction as your fingers."),
             );
-        page.child(keyboard).child(pointer)
+        page.child(keyboard).child(pointer).child(spelling)
     }
 }
 

@@ -47,6 +47,8 @@ fn input_and_power_show_the_current_values_as_one_tab_stop_per_setting(cx: &mut 
             if page == "Input" {
                 keypress(cx, "tab");
                 focused(cx, Role::Switch, "Natural scrolling");
+                keypress(cx, "tab");
+                focused(cx, Role::Switch, "Check spelling as I type");
             }
             keypress(cx, "tab");
             focused(cx, Role::Button, "Refresh");
@@ -353,6 +355,8 @@ fn the_switch_and_each_setting_fit_above_the_footer_at_high_scale() {
             if page == "Input" {
                 keypress(cx, "tab");
                 in_view(cx, &scroll, Role::Switch, "Natural scrolling");
+                keypress(cx, "tab");
+                in_view(cx, &scroll, Role::Switch, "Check spelling as I type");
             }
         }
     }

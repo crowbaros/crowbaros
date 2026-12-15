@@ -5,6 +5,7 @@ use crate::theme::{Preferences, Theme, ThemeCatalog};
 use crowbar_ipc::line::{read_request_line, write_json_line};
 use crowbar_protocol::launcher::{MAX_SHELL_REQUEST_BYTES, Reply, Request};
 use crowbar_theme::ThemeColors;
+use rustix::event::{PollFd, PollFlags, Timespec, poll};
 use serde_json::json;
 use std::io::Read;
 use std::os::unix::net::UnixListener;

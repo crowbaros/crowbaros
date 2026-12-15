@@ -39,6 +39,7 @@ pub(crate) type SystemInfoCollector = Arc<dyn Fn() -> SystemSummary + Send + Syn
 /// Injected OS ports used across Studio Settings pages.
 pub(crate) struct Backends {
     pub(crate) watch_settings: bool,
+    pub(crate) spelling_available: fn() -> bool,
     pub(crate) trial_invitation: Option<String>,
     pub(crate) start_app: AppStarter,
     pub(crate) fulcrum: Arc<dyn FulcrumControl>,
@@ -56,6 +57,7 @@ impl Backends {
     pub(crate) fn system() -> Self {
         Self {
             watch_settings: true,
+            spelling_available: || crowbar_spelling::Checker::load().is_ok(),
             trial_invitation: std::env::var(crowbar_actions::appearance::TRIAL_INVITATION_ENV).ok(),
             start_app: Arc::new(|args| crowbar_actions::apps::start(args).map(drop)),
             fulcrum: Arc::new(SocketFulcrumControl::from_env()),
@@ -225,7 +227,13 @@ impl Pages {
             network: network::NetworkPage::new(backends.network, window, cx),
             sound: sound::SoundPage::new(backends.audio),
             bluetooth: bluetooth::BluetoothPage::new(backends.bluetooth, cx),
-            input: input::InputPage::new(input_paths, Arc::clone(&backends.settings_bridge), cx),
+            input: input::InputPage::new(
+                input_paths,
+                Arc::clone(&backends.settings_bridge),
+                backends.watch_settings,
+                backends.spelling_available,
+                cx,
+            ),
             power: power::PowerPage::new(power_paths, backends.settings_bridge, cx),
             default_apps: default_apps::DefaultAppsPage::new(backends.default_apps_paths, cx),
             storage: storage::StoragePage::new(backends.collect_storage, backends.snapshot_action, cx),

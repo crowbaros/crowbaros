@@ -13,6 +13,9 @@ gpui = { workspace = true }
 gpui_platform = { workspace = true }
 gpui-component = { workspace = true, features = ["tree-sitter-languages"] }
 crowbar-fs = { path = "../../libs/crowbar-fs" }
+async-channel = { workspace = true }
+crowbar-actions = { path = "../../libs/crowbar-actions" }
+crowbar-protocol = { path = "../../libs/crowbar-protocol" }
 crowbar-ui = { path = "../../libs/crowbar-ui", features = ["gpui-component"] }
 [dev-dependencies]
 tempfile = { workspace = true }

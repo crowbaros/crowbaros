@@ -221,6 +221,33 @@ fn deserialize_power_act<'de, D: Deserializer<'de>>(deserializer: D) -> Result<P
     PowerWord::deserialize(deserializer).map(PowerWord::act)
 }
 
+/// One explicitly requested change to the person's private dictionary.
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SpellingEdit {
+    Add(String),
+    Remove(String),
+}
+
+impl fmt::Debug for SpellingEdit {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(match self {
+            Self::Add(_) => "Add",
+            Self::Remove(_) => "Remove",
+        })
+    }
+}
+
+/// The complete state needed for local checking. Disabled checkers need no words.
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SpellingSnapshot {
+    pub enabled: bool,
+    pub words: Vec<String>,
+}
+
+/// A 64 KiB settings file plus the reply envelope and newline.
+pub const MAX_SPELLING_REPLY_BYTES: usize = 64 * 1024 + 64;
+
 /// One request on the shell's socket. `op` names it, and a field it does not
 /// name is refused. The reply is a [`Reply`] of the type each request names.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -272,6 +299,10 @@ pub enum Request {
     /// Follow commits, catalog edits and trials. Send [`TrialLock`] on the same
     /// connection. Receive [`AppearanceChanged`] when armed and after changes.
     WatchAppearance {},
+    /// Receive a [`SpellingSnapshot`] on connection and after each change.
+    WatchSpelling {},
+    /// Change only the personal dictionary. Replies with [`Done`].
+    ChangeSpelling { edit: SpellingEdit },
     /// The saved revision, current trial if any and catalog. Replies with [`AppearanceSnapshot`].
     Appearance {},
     /// The pixels of the person's own wallpaper, if it is still at this
@@ -1026,7 +1057,7 @@ mod tests {
     use serde_json::json;
     use std::collections::BTreeSet;
 
-    const REQUEST_VARIANTS: usize = 38;
+    const REQUEST_VARIANTS: usize = 40;
 
     fn variant(request: &Request) -> usize {
         match request {
@@ -1067,6 +1098,8 @@ mod tests {
             Request::ThemeThumbnail { .. } => 35,
             Request::FavoriteTheme { .. } => 36,
             Request::SaveDrawerColumns { .. } => 37,
+            Request::WatchSpelling {} => 38,
+            Request::ChangeSpelling { .. } => 39,
             Request::OpenTerminal {} => 0,
         }
     }
@@ -1138,6 +1171,13 @@ mod tests {
             (Request::ResetAppearance {}, json!({"op": "reset_appearance"})),
             (Request::Appearance {}, json!({"op": "appearance"})),
             (Request::WatchAppearance {}, json!({"op": "watch_appearance"})),
+            (Request::WatchSpelling {}, json!({"op": "watch_spelling"})),
+            (
+                Request::ChangeSpelling {
+                    edit: SpellingEdit::Add("Northwind".into()),
+                },
+                json!({"op": "change_spelling", "edit":{"add":"Northwind"}}),
+            ),
             (
                 Request::WallpaperData {
                     revision: REVISION.into(),
@@ -1684,6 +1724,7 @@ mod tests {
             "reset_appearance",
             "appearance",
             "watch_appearance",
+            "watch_spelling",
             "input_preferences",
             "power_preferences",
             "drawer_place",
