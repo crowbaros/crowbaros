@@ -671,3 +671,31 @@ fn a_long_name_keeps_volume_mute_and_default_together_when_tabbing_forward(cx: &
     }
     assert!(devices.changes().is_empty());
 }
+
+#[gpui::test]
+fn clicking_set_default_keeps_the_device_name_and_level_with_the_slider(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let (devices, view, cx) = open(cx, &dir);
+    let scroll = cx.read(|cx| view.read(cx).navigation.content.clone());
+    for (width, device) in [(213., "HDMI Output"), (209., "Speakers")] {
+        resize(cx, width, 133.);
+        keypress(cx, "ctrl-l");
+        keypress(cx, "escape");
+        for _ in 0..6 {
+            keypress(cx, "tab");
+        }
+        let button = format!("Set {device} as default");
+        focused(cx, Role::Button, &button);
+        click_control(cx, Role::Button, &button);
+        focused(cx, Role::Slider, &format!("{device} volume"));
+        let title = cx.debug_bounds("Default output name").unwrap();
+        let area = scroll.bounds();
+        assert!(
+            title.top() >= area.top() && title.bottom() <= area.bottom(),
+            "{device}: {title:?} in {area:?}"
+        );
+        visible(cx, Role::Switch, &format!("Mute {device}"));
+        visible(cx, Role::Status, "Updated");
+    }
+    assert_eq!(devices.changes(), vec![Change::Default(2), Change::Default(1)]);
+}
