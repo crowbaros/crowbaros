@@ -10,9 +10,7 @@ use crate::{
     theme::Palette,
 };
 use chrono::{DateTime, Local};
-use crowbar_actions::appearance::{
-    ChangeSource, FontChoices, HistoryEntry, HistoryValues, IconChoices, WallpaperOrigin,
-};
+use crowbar_actions::appearance::{ChangeSource, FontChoices, HistoryEntry, IconChoices, WallpaperOrigin};
 use crowbar_theme::style::{StyleField, StyleSettings};
 use crowbar_ui::compact::{accent_caption, focus_ring, signal};
 use gpui::{Context, Div, FocusHandle, FontWeight, KeyDownEvent, Role, Stateful, Window, div, prelude::*, px, rgb};
@@ -89,67 +87,70 @@ fn shared_style(page: &Comparison) -> bool {
         && !page.current.entry.after.visuals.is_default()
 }
 
-fn personal_choices(values: &HistoryValues) -> [(&'static str, String, bool); 4] {
-    let fonts = FontChoices::from(values.typography);
-    let icons = IconChoices::from_icons(values.icons, values.studio);
-    let defaults = IconChoices::default();
-    [
-        (
-            "Interface",
-            fonts.interface.to_string(),
-            fonts.interface == FontChoices::default().interface,
-        ),
-        (
-            "Monospace",
-            fonts.monospace.to_string(),
-            fonts.monospace == FontChoices::default().monospace,
-        ),
-        ("Icons", icons.treatment_label(), icons.treatment == defaults.treatment),
-        ("Folders", icons.folder_label(), icons.folder == defaults.folder),
-    ]
-}
-
 enum Column {
     Current,
     Selected,
     Shared,
 }
 
+impl Column {
+    fn shows<T: Eq>(&self, [current, selected, default]: [T; 3], single: bool) -> bool {
+        match self {
+            Self::Current | Self::Selected => current != selected || single && current != default,
+            Self::Shared => !single && current == selected && current != default,
+        }
+    }
+}
+
 fn choice_lines(page: &Comparison, p: Palette, side: Column) -> impl Iterator<Item = Stateful<Div>> {
     let current = &page.current.entry;
     let selected = &page.selected.entry;
     let single = current.revision == selected.revision;
-    personal_choices(&current.after)
-        .into_iter()
-        .zip(personal_choices(&selected.after))
-        .filter_map(move |((label, now, default), (_, then, _))| {
-            let key = label.to_ascii_lowercase();
-            match side {
-                Column::Current | Column::Selected if now != then || single && !default => {
-                    let (id, name, text) = if matches!(side, Column::Current) {
-                        ("current", "Current", now)
-                    } else {
-                        ("selected", "Selected", then)
-                    };
-                    Some(
-                        status(
-                            p,
-                            gpui::SharedString::from(format!("{id}-{key}")),
-                            format!("{label} · {text}"),
-                            p.text,
-                        )
-                        .aria_label(format!("{name} {key}: {text}")),
-                    )
-                }
-                Column::Shared if !single && now == then && !default => Some(status(
+    let fonts = [
+        current.after.typography.into(),
+        selected.after.typography.into(),
+        FontChoices::default(),
+    ];
+    let icons = [
+        IconChoices::from_icons(current.after.icons, current.after.studio),
+        IconChoices::from_icons(selected.after.icons, selected.after.studio),
+        IconChoices::default(),
+    ];
+    let index = usize::from(matches!(side, Column::Selected));
+    let line = |label: &str, text: String| {
+        let key = label.to_ascii_lowercase();
+        let (id, name) = match side {
+            Column::Current => ("current", "Current"),
+            Column::Selected => ("selected", "Selected"),
+            Column::Shared => {
+                return status(
                     p,
                     gpui::SharedString::from(format!("shared-{key}")),
-                    format!("Shared {key} · {now}"),
+                    format!("Shared {key} · {text}"),
                     p.muted,
-                )),
-                _ => None,
+                );
             }
-        })
+        };
+        status(
+            p,
+            gpui::SharedString::from(format!("{id}-{key}")),
+            format!("{label} · {text}"),
+            p.text,
+        )
+        .aria_label(format!("{name} {key}: {text}"))
+    };
+    [
+        side.shows(fonts.map(|f| f.interface), single)
+            .then(|| line("Interface", fonts[index].interface.to_string())),
+        side.shows(fonts.map(|f| f.monospace), single)
+            .then(|| line("Monospace", fonts[index].monospace.to_string())),
+        side.shows(icons.map(|i| (i.treatment, i.adjustment.treatment)), single)
+            .then(|| line("Icons", icons[index].treatment_label())),
+        side.shows(icons.map(|i| (i.folder, i.adjustment.folder)), single)
+            .then(|| line("Folders", icons[index].folder_label())),
+    ]
+    .into_iter()
+    .flatten()
 }
 
 fn card(
