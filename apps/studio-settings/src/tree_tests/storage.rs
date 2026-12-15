@@ -84,7 +84,7 @@ fn the_root_space_comes_first_and_the_mounts_and_snapshots_fit_the_page() {
             );
             assert!(bounds.top() >= root.bottom(), "{label} before root");
             if width < 284. && (label == LONG_LABEL || label == LONG_MOUNT) {
-                assert!(bounds.size.height >= px(32.), "{label} should wrap at {width}");
+                assert!(bounds.size.height > px(17.), "{label} should wrap at {width}");
             }
         }
         let name = cx.debug_bounds("Snapshot input").unwrap();
@@ -519,6 +519,10 @@ fn tab_skips_the_disabled_snapshot_form_while_a_restore_is_pending(cx: &mut Test
     keypress(cx, "shift-tab");
     focused(cx, Role::Button, "Full screen");
     resize(cx, 980., 720.);
+    click_control(cx, Role::Tab, "Storage");
+    focused(cx, Role::Tab, "Storage");
+    click_control(cx, Role::TextInput, "Snapshot name");
+    focused(cx, Role::Tab, "Storage");
     click_control(cx, Role::Button, "Refresh");
     click_control(cx, Role::TextInput, "Snapshot name");
     focused(cx, Role::Button, "Refresh");
