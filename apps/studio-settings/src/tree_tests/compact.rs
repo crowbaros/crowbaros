@@ -413,3 +413,72 @@ fn a_repeated_click_cannot_confirm_the_restore_under_the_pointer(cx: &mut TestAp
     click_control(cx, Role::Button, "Confirm restore");
     assert_eq!(store.display_appearance().unwrap().revision(), before.revision() + 1);
 }
+
+#[gpui::test]
+fn theme_search_keeps_the_first_match_and_empty_result_with_the_query(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let (paths, backends) = fake_backends(&dir);
+    cx.update(crate::bind_settings_keys);
+    cx.update(bind_text_input_keys);
+    let (view, cx) = cx.add_window_view(|w, cx| Settings::new(paths, backends, w, cx));
+    resize(cx, 209., 27.);
+    click_control(cx, Role::Button, "Full screen");
+    resize(cx, 213., 133.);
+    for draft in [false, true] {
+        if draft {
+            keypress(cx, "right");
+        }
+        for key in ["ctrl-l", "end", "home", "escape", "ctrl-f"] {
+            keypress(cx, key);
+        }
+        for (query, role, label) in [
+            ("warm", Role::RadioButton, "Theme: Warm Paper"),
+            ("zzz", Role::Status, "No themes match your search"),
+        ] {
+            cx.simulate_input(query);
+            cx.run_until_parked();
+            focused(cx, Role::TextInput, "Search themes");
+            let tree = assert_window_tree(cx);
+            let field = tree.find(Role::TextInput, "Search themes").unwrap().bounds.unwrap();
+            let result = tree
+                .find(role, label)
+                .and_then(|control| control.bounds)
+                .unwrap_or_else(|| panic!("no visible {label} for draft {draft}"));
+            let scale = cx.update(|w, _| f64::from(w.scale_factor()));
+            let viewport = cx.read(|cx| {
+                let page = &view.read(cx).pages.appearance;
+                assert_eq!(page.state.has_unsaved_edits(), draft);
+                page.scroll.bounds()
+            });
+            assert!(
+                field.y0 >= f64::from(f32::from(viewport.top())) * scale
+                    && result.y0 >= field.y1
+                    && result.height() >= 20. * scale
+                    && result.y1 <= f64::from(f32::from(viewport.bottom())) * scale,
+                "{label} draft {draft} {field:?} {result:?} {viewport:?} at {scale}×"
+            );
+        }
+        keypress(cx, "escape");
+    }
+}
+
+#[gpui::test]
+fn the_search_result_in_view_is_the_one_enter_will_try(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let (paths, backends) = fake_backends(&dir);
+    cx.update(crate::bind_settings_keys);
+    cx.update(bind_text_input_keys);
+    let (view, cx) = cx.add_window_view(|w, cx| Settings::new(paths, backends, w, cx));
+    resize(cx, 213., 133.);
+    keypress(cx, "right");
+    focused(cx, Role::RadioButton, "Theme: Nullkeel Light");
+    keypress(cx, "ctrl-f");
+    cx.simulate_input("nullkeel");
+    cx.run_until_parked();
+    focused(cx, Role::TextInput, "Search themes");
+    visible(cx, Role::RadioButton, "Theme: Nullkeel Dark");
+    assert!(cx.read(|cx| view.read(cx).pages.appearance.state.has_unsaved_edits()));
+    keypress(cx, "enter");
+    focused(cx, Role::RadioButton, "Theme: Nullkeel Dark");
+    assert!(!cx.read(|cx| view.read(cx).pages.appearance.state.has_unsaved_edits()));
+}
