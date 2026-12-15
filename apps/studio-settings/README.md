@@ -81,7 +81,8 @@ and designs you make in Theme Studio. A star marks favorites from Quick
 Themes. Settings reads them when the window opens and when you return
 to it. Search by name, catalog ID, variant,
 tone or source. For example, try `personal dark` or `mocha`. Enter tries
-the first match. **Clear search** reveals your choice again, even after
+the first match. With an empty search, Enter returns to the current
+choice. **Clear search** reveals your choice again, even after
 a search with no results. Filtering leaves your draft alone.
 
 Scroll by row, drag the theme scrollbar, or click above or below its

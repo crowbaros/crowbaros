@@ -253,7 +253,10 @@ impl Gallery {
                     cx.notify();
                 }
                 TextInputEvent::Submit => {
-                    if page.choose(Row::Theme, 0, window, cx) {
+                    if input.read(cx).text().trim().is_empty() {
+                        page.focus_choice(window, cx);
+                        cx.notify();
+                    } else if page.choose(Row::Theme, 0, window, cx) {
                         this.close_guard.keep_editing();
                     }
                 }
@@ -400,7 +403,7 @@ impl AppearancePage {
         }
         let grid = theme_grid(window, self.inspector.expanded, self.state.results().len());
         let search = gallery.search.focus_handle(cx);
-        let searching = search.is_focused(window);
+        let searching = search.is_focused(window) && !gallery.search.read(cx).text().trim().is_empty();
         if searching && gallery.last_focus.as_ref() != Some(&search) {
             gallery.themes.reset();
         }
