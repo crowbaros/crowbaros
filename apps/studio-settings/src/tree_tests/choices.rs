@@ -292,3 +292,220 @@ fn an_unsaved_choice_keeps_the_last_live_value_and_offers_retry(cx: &mut TestApp
     focused(cx, Role::Button, "Settings pages: Input");
     assert!(assert_window_tree(cx).find(Role::Button, "Error details").is_none());
 }
+
+fn in_view(cx: &mut gpui::VisualTestContext, scroll: &gpui::ScrollHandle, role: Role, label: &str) {
+    focused(cx, role, label);
+    let scale = cx.update(|window, _| f64::from(window.scale_factor()));
+    let viewport = scroll.bounds();
+    let bounds = assert_window_tree(cx).find(role, label).unwrap().bounds.unwrap();
+    let top = f64::from(f32::from(viewport.top())) * scale;
+    let bottom = f64::from(f32::from(viewport.bottom())) * scale;
+    let right = f64::from(f32::from(viewport.right() - gpui::px(16.))) * scale;
+    assert!(
+        bounds.y0 >= top - 1. && bounds.y1 <= bottom + 1. && bounds.x1 <= right + 1.,
+        "{label} at {bounds:?} in {viewport:?}, scale {scale}"
+    );
+}
+
+#[test]
+fn the_switch_and_each_setting_fit_above_the_footer_at_high_scale() {
+    let platform = gpui_platform::current_platform(true);
+    let mut app = TestAppContext::build_with_text_system(gpui::TestDispatcher::new(0), None, platform.text_system());
+    app.update(crowbar_ui::load_fonts);
+    app.update(crate::bind_settings_keys);
+    let dir = tempfile::tempdir().unwrap();
+    let (paths, backends) = fake_backends(&dir);
+    let (view, cx) = app.add_window_view(|w, cx| Settings::new(paths, backends, w, cx));
+    let scroll = cx.read(|cx| view.read(cx).navigation.content.clone());
+    for width in [209., 213., 284., 356., 520.] {
+        for (page, rows) in [
+            (
+                "Input",
+                &[
+                    "Keyboard layout: English (US)",
+                    "Repeat rate: 25 keys/s",
+                    "Repeat delay: 200 ms",
+                    "Pointer speed: Default",
+                ][..],
+            ),
+            (
+                "Power",
+                &["Automatic screen lock: 5 minutes", "Automatic suspend: Never"][..],
+            ),
+        ] {
+            resize(cx, 980., 720.);
+            click_control(cx, Role::Tab, page);
+            resize(cx, width, 133.);
+            keypress(cx, "tab");
+            for &label in rows {
+                keypress(cx, "tab");
+                in_view(cx, &scroll, Role::Button, label);
+                click_control(cx, Role::Button, label);
+                in_view(cx, &scroll, Role::RadioButton, label);
+                keypress(cx, "escape");
+                in_view(cx, &scroll, Role::Button, label);
+            }
+            if page == "Input" {
+                keypress(cx, "tab");
+                in_view(cx, &scroll, Role::Switch, "Natural scrolling");
+            }
+        }
+    }
+}
+
+#[gpui::test]
+fn browsing_away_from_a_choice_cannot_apply_it_or_hide_the_way_back(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let (paths, backends) = fake_backends(&dir);
+    let input = crowbar_actions::input::InputPaths::in_dir(paths.config_dir().to_owned());
+    let bridge = backends.settings_bridge.clone();
+    let before = bridge.load_input_config().unwrap();
+    cx.update(crate::bind_settings_keys);
+    let (view, cx) = cx.add_window_view(|w, cx| Settings::new(paths, backends, w, cx));
+    let scroll = cx.read(|cx| view.read(cx).navigation.content.clone());
+    resize(cx, 980., 720.);
+    click_control(cx, Role::Tab, "Input");
+    resize(cx, 213., 133.);
+    keypress(cx, "tab");
+    keypress(cx, "tab");
+    let field = "Keyboard layout: English (US)";
+    click_control(cx, Role::Button, field);
+    keypress(cx, "end");
+    in_view(cx, &scroll, Role::RadioButton, "Keyboard layout: Japanese");
+    super::compact::wheel(cx, 50.);
+    assert_eq!(scroll.offset().y, gpui::px(0.));
+    keypress(cx, "enter");
+    assert_eq!(bridge.load_input_config().unwrap(), before);
+    keypress(cx, "escape");
+    in_view(cx, &scroll, Role::Button, field);
+    keypress(cx, "space");
+    keypress(cx, "end");
+    keypress(cx, "f5");
+    focused(cx, Role::Button, "Refresh");
+    assert!(assert_window_tree(cx).find(Role::RadioButton, field).is_none());
+    resize(cx, 980., 720.);
+    click_control(cx, Role::Button, field);
+    keypress(cx, "down");
+    click_control(cx, Role::Tab, "Power");
+    click_control(cx, Role::Tab, "Input");
+    assert!(assert_window_tree(cx).find(Role::RadioButton, field).is_none());
+    assert_eq!(bridge.load_input_config().unwrap(), before);
+    assert!(crowbar_actions::input::load_saved(&input).unwrap().is_none());
+}
+
+#[gpui::test]
+fn holding_enter_or_reselecting_the_current_value_never_writes_a_preference(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let (paths, backends) = fake_backends(&dir);
+    let power = crowbar_actions::power::PowerPaths::in_dir(paths.config_dir().to_owned());
+    let bridge = backends.settings_bridge.clone();
+    let before = bridge.load_power_config().unwrap();
+    cx.update(crate::bind_settings_keys);
+    let (_, cx) = cx.add_window_view(|w, cx| Settings::new(paths, backends, w, cx));
+    resize(cx, 980., 720.);
+    click_control(cx, Role::Tab, "Power");
+    let field = "Automatic screen lock: 5 minutes";
+    click_control(cx, Role::Button, field);
+    keypress(cx, "end");
+    cx.simulate_event(gpui::KeyDownEvent {
+        keystroke: gpui::Keystroke::parse("enter").unwrap(),
+        is_held: true,
+        prefer_character_input: false,
+    });
+    cx.run_until_parked();
+    focused(cx, Role::RadioButton, "Automatic screen lock: 30 minutes");
+    click_control(cx, Role::RadioButton, field);
+    focused(cx, Role::Button, field);
+    keypress(cx, "space");
+    keypress(cx, "enter");
+    focused(cx, Role::Button, field);
+    assert_eq!(bridge.load_power_config().unwrap(), before);
+    assert!(crowbar_actions::power::load_saved(&power).unwrap().is_none());
+}
+
+#[gpui::test]
+fn an_initial_read_error_does_not_offer_unverified_input_or_power_defaults(cx: &mut TestAppContext) {
+    use crate::async_state::AsyncState;
+    let dir = tempfile::tempdir().unwrap();
+    let (paths, backends) = fake_backends(&dir);
+    cx.update(crate::bind_settings_keys);
+    let (view, cx) = cx.add_window_view(|w, cx| Settings::new(paths, backends, w, cx));
+    for (page, label) in [
+        ("Input", "Keyboard layout: English (US)"),
+        ("Power", "Automatic screen lock: 5 minutes"),
+    ] {
+        resize(cx, 980., 720.);
+        click_control(cx, Role::Tab, page);
+        resize(cx, 213., 133.);
+        view.update(cx, |settings, cx| {
+            if page == "Input" {
+                settings.pages.input.state.async_state = AsyncState::new();
+                settings
+                    .pages
+                    .input
+                    .state
+                    .finish_refresh(Err("Could not read Input.".into()));
+            } else {
+                settings.pages.power.state.async_state = AsyncState::new();
+                settings
+                    .pages
+                    .power
+                    .state
+                    .finish_refresh(Err("Could not read Power.".into()));
+            }
+            cx.notify();
+        });
+        cx.run_until_parked();
+        let tree = assert_window_tree(cx);
+        assert!(
+            tree.find(Role::Button, label).is_none(),
+            "{page} offers a fabricated value"
+        );
+        assert!(tree.find(Role::Status, "Saved locally").is_none());
+        assert!(tree.find(Role::Switch, "Natural scrolling").is_none());
+        click_control(cx, Role::Button, "Error details");
+        keypress(cx, "f5");
+        focused(cx, Role::Button, &format!("Settings pages: {page}"));
+        assert!(assert_window_tree(cx).find(Role::Button, label).is_some());
+    }
+}
+
+#[test]
+fn compact_choices_keep_their_scope_in_the_footer_and_the_first_value_in_view() {
+    let platform = gpui_platform::current_platform(true);
+    let mut app = TestAppContext::build_with_text_system(gpui::TestDispatcher::new(0), None, platform.text_system());
+    app.update(crowbar_ui::load_fonts);
+    app.update(crate::bind_settings_keys);
+    let dir = tempfile::tempdir().unwrap();
+    let (paths, backends) = fake_backends(&dir);
+    let (view, cx) = app.add_window_view(|w, cx| Settings::new(paths, backends, w, cx));
+    let scroll = cx.read(|cx| view.read(cx).navigation.content.clone());
+    for (page, label) in [
+        ("Input", "Keyboard layout: English (US)"),
+        ("Power", "Automatic screen lock: 5 minutes"),
+    ] {
+        resize(cx, 980., 720.);
+        click_control(cx, Role::Tab, page);
+        for width in [209., 213., 284.] {
+            resize(cx, width, 133.);
+            keypress(cx, "home");
+            let tree = assert_window_tree(cx);
+            let scope = tree.find(Role::Status, "Live via Fulcrum").unwrap();
+            let scale = cx.update(|w, _| f64::from(w.scale_factor()));
+            let footer_top = f64::from(f32::from(scroll.bounds().bottom())) * scale;
+            assert!(
+                scope.bounds.unwrap().y0 >= footer_top - 1.,
+                "{page} scope at {:?}",
+                scope.bounds
+            );
+            let first = tree.find(Role::Button, label).unwrap().bounds.unwrap();
+            assert!(
+                first.y1 <= footer_top + 1.,
+                "{label} ends at {} with footer at {footer_top}",
+                first.y1
+            );
+            keypress(cx, "end");
+            super::compact::visible(cx, Role::Status, "Live via Fulcrum");
+        }
+    }
+}
