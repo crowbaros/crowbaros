@@ -570,12 +570,50 @@ def run_theme_apps(session, theme):
     shell_scenarios.clipboard_picker_check(session, theme)
 
 
-def studio_settings_appearance_flow(session, terminal):
-    """Launch Studio Settings, verify workspaces/bar timing, preview/Save/Undo, and relaunch."""
-    settings_class = 'com.crowbaros.StudioSettings'
+SETTINGS_PAGES = (
+    ('', 'displays'), ('a', 'network'), ('b', 'sound'), ('c', 'bluetooth'), ('d', 'input'),
+    ('e', 'power'), ('f', 'defaults'), ('g', 'about'), ('h', 'storage'),
+)
+
+
+def launch_settings(session, theme):
+    offset = len(session.app_log())
     session.click(720, 935)
-    settings = session.wait('Settings launched',
-                            lambda: next((c for c in session.snapshot()['clients'] if c['class'] == settings_class), None))
+    session.wait(f'Settings opens in {theme}',
+                 lambda: f'STUDIO event=opened theme={theme} ' in session.app_log()[offset:])
+
+    def focused():
+        active = session.snapshot()['active']
+        return active if active.get('class') == 'com.crowbaros.StudioSettings' else None
+
+    return session.wait('Settings has keyboard focus', focused)
+
+
+def settings_key(session, event, *keys):
+    offset = len(session.app_log())
+    session.key(*keys)
+    session.wait('Settings ' + event, lambda: 'STUDIO event=' + event in session.app_log()[offset:])
+    return offset
+
+
+def visit_settings_pages(session, theme):
+    prefix = '05' if theme == 'light' else '06'
+    for suffix, page in SETTINGS_PAGES:
+        session.key('ctrl', 'l')
+        session.key('tab')
+        event = 'system' if page == 'about' else page
+        offset = settings_key(session, event + '-loaded ', 'ret')
+        if theme == 'light':
+            check_settings_page(session, page, offset)
+        time.sleep(0.3)
+        session.capture(f'{prefix}{suffix}-settings-{page}-{theme}')
+        if theme == 'light' and page == 'sound':
+            check_sound_controls(session, offset)
+
+
+def studio_settings_appearance_flow(session, terminal):
+    """Visit the dark pages, preview and save Light, undo a preview and relaunch."""
+    settings = launch_settings(session, 'Dark')
     session.check('Settings launch through the shell', bool(settings))
     session.capture('02-settings-before')
     session.click(680, 935)
@@ -590,70 +628,86 @@ def studio_settings_appearance_flow(session, terminal):
     shell_scenarios.bar_follows_workspaces(session)
     session.click(720, 935)
     session.wait('Settings focus', lambda: session.snapshot()['active']['address'] == settings['address'])
-    # Settings initially focuses Dark. Tab, Space chooses Light, Ctrl+S saves.
-    session.key('tab')
-    session.key('spc')
-    session.wait('Light preview', lambda: 'event=preview theme=Light' in session.app_log())
+    visit_settings_pages(session, 'dark')
+    session.key('ctrl', 'l')
+    for _ in SETTINGS_PAGES:
+        session.key('shift', 'tab')
+    session.key('ret')
+    session.key('ctrl', 'f')
+    session.key('ret')
+    settings_key(session, 'preview theme=Light ', 'right')
     session.check('preview has not written preferences', session.preferences() is None)
-    # Base's portal check saves Light for a moment too, so count only what the shell logs after this Save.
     shell_offset = len(session.shell_log())
-    session.key('ctrl', 's')
+    settings_key(session, 'saved theme=Light ', 'ctrl', 's')
     saved = session.wait('Settings Save', lambda: session.preferences())
     session.check('Save persists Light appearance', saved['theme'] == 'light')
     session.wait('shell follows saved appearance',
                  lambda: 'SHELL appearance theme=Light' in session.shell_log()[shell_offset:])
     session.capture('03-settings-saved')
-    session.key('tab')
-    session.key('spc')
-    session.wait('Warm Paper preview', lambda: 'event=preview theme=WarmPaper' in session.app_log())
-    session.key('ctrl', 'z')
-    session.wait('Undo acknowledgement', lambda: 'STUDIO event=undo' in session.app_log())
+    settings_key(session, 'preview theme=WarmPaper ', 'right')
+    settings_key(session, 'undo', 'ctrl', 'z')
     session.check('Undo keeps saved preferences unchanged', session.preferences() == saved)
     session.key('ctrl', 'q')
     session.wait('Settings closes cleanly',
                  lambda: not any(c['class'] == settings['class'] for c in session.snapshot()['clients']))
-    session.click(720, 935)
-    session.wait('Settings restores saved appearance', lambda: 'event=opened theme=Light' in session.app_log())
+    settings = launch_settings(session, 'Light')
     session.check('Settings relaunch restores saved appearance', session.preferences() == saved)
     return settings, saved
 
 
 def studio_settings_pages_flow(session, settings, built):
-    """Exercise all Studio Settings pages in Light and Dark themes after reboot."""
-    log_offset = len(session.app_log())
-    session.click(720, 935)
-    session.wait('Settings restored Light after reboot',
-                 lambda: 'event=opened theme=Light' in session.app_log()[log_offset:])
-    session.wait('Settings after reboot',
-                 lambda: any(c['class'] == settings['class'] for c in session.snapshot()['clients']))
+    """Check the saved appearance and the light pages after reboot."""
+    restored = launch_settings(session, 'Light')
+    session.check('Settings opens after reboot', restored['class'] == settings['class'])
     session.check('post-reboot session uses the same built binaries',
                   session.run('sha256sum /usr/local/bin/crowbaros-studio-settings').startswith(
                       built['crowbaros-studio-settings']))
     session.capture('04-restored-after-reboot')
-    session.click(136, 204)  # Displays sidebar button
-    session.wait('Settings Displays page loads outputs',
-                 lambda: 'STUDIO event=displays-loaded count=' in session.app_log()[log_offset:])
-    session.check('Settings Displays page loads live outputs from Fulcrum',
-                  bool(re.search(r'STUDIO event=displays-loaded count=[1-9]', session.app_log()[log_offset:])))
-    session.capture('05-settings-displays-light')
+    visit_settings_pages(session, 'light')
+
+
+def check_settings_page(session, page, log_offset):
+    log = session.app_log()[log_offset:]
+    if page == 'displays':
+        session.check('Settings Displays page loads live outputs from Fulcrum',
+                      bool(re.search(r'STUDIO event=displays-loaded count=[1-9]', log)))
+    elif page == 'network':
+        session.check('Settings Network page loads Ethernet and calm Wi-Fi unavailable state',
+                      'STUDIO event=network-loaded ethernet=1 wifi=unavailable' in log
+                      and 'wifi-scan-failed' not in log)
+    elif page == 'sound':
+        session.check('Settings Sound page loads live PipeWire output',
+                      bool(re.search(r'STUDIO event=sound-loaded sinks=[1-9]', log)))
+        person = session.person()[0]
+        sync_before = session.app_log()[log_offset:].count('STUDIO event=sound-synced ')
+        session.run(f"su -s /bin/sh {person} -c 'XDG_RUNTIME_DIR=/run/user/1003 wpctl set-volume @DEFAULT_AUDIO_SINK@ 0.65'")
+        session.wait('Settings Sound syncs external PipeWire volume change',
+                     lambda: session.app_log()[log_offset:].count('STUDIO event=sound-synced ') > sync_before)
+        session.check('Settings Sound reflects live external PipeWire volume changes', True)
+    elif page == 'bluetooth':
+        session.check('Settings Bluetooth page shows calm unavailable state without adapter',
+                      'STUDIO event=bluetooth-loaded state=unavailable' in log)
+    elif page == 'input':
+        session.check('Settings Input page loads live configuration from Fulcrum',
+                      'STUDIO event=input-loaded live=true' in log)
+    elif page == 'power':
+        session.check('Settings Power page loads live idle timers from Fulcrum',
+                      'STUDIO event=power-loaded live=true' in log)
+    elif page == 'defaults':
+        session.check('Settings Default Apps page loads all six categories',
+                      'STUDIO event=defaults-loaded count=6' in log)
+    elif page == 'about':
+        session.check('Settings About page reports live host summary',
+                      'STUDIO event=system-loaded hostname=' in log)
+    elif page == 'storage':
+        session.check('Settings Storage reads mounted volumes',
+                      bool(re.search(r'STUDIO event=storage-loaded volumes=[1-9]', log)))
+        session.check('Settings Storage loads on the Base Btrfs root',
+                      session.run('findmnt -n -o FSTYPE --target /').strip() == 'btrfs')
+
+
+def check_sound_controls(session, log_offset):
     person = session.person()[0]
-    session.click(136, 252)  # Network sidebar button
-    session.wait('Settings Network page loads', lambda: 'STUDIO event=network-loaded ' in session.app_log()[log_offset:])
-    net_log = session.app_log()[log_offset:]
-    session.check('Settings Network page loads Ethernet and calm Wi-Fi unavailable state',
-                  'STUDIO event=network-loaded ethernet=1 wifi=unavailable' in net_log
-                  and 'wifi-scan-failed' not in net_log)
-    session.capture('05a-settings-network-light')
-    session.click(136, 300)  # Sound sidebar button
-    session.wait('Settings Sound page loads PipeWire', lambda: 'STUDIO event=sound-loaded ' in session.app_log()[log_offset:])
-    session.check('Settings Sound page loads live PipeWire output',
-                  bool(re.search(r'STUDIO event=sound-loaded sinks=[1-9]', session.app_log()[log_offset:])))
-    sync_before = session.app_log()[log_offset:].count('STUDIO event=sound-synced ')
-    session.run(f"su -s /bin/sh {person} -c 'XDG_RUNTIME_DIR=/run/user/1003 wpctl set-volume @DEFAULT_AUDIO_SINK@ 0.65'")
-    session.wait('Settings Sound syncs external PipeWire volume change',
-                 lambda: session.app_log()[log_offset:].count('STUDIO event=sound-synced ') > sync_before)
-    session.check('Settings Sound reflects live external PipeWire volume changes', True)
-    session.capture('05b-settings-sound-light')
     update_before = session.app_log()[log_offset:].count('STUDIO event=sound-updated ')
     for _ in range(7):
         session.key('tab')
@@ -675,54 +729,6 @@ def studio_settings_pages_flow(session, settings, built):
         f"su -s /bin/sh {person} -c 'XDG_RUNTIME_DIR=/run/user/1003 wpctl set-mute @DEFAULT_AUDIO_SINK@ 0 && "
         "XDG_RUNTIME_DIR=/run/user/1003 wpctl set-volume @DEFAULT_AUDIO_SINK@ 1.00'"
     )
-    session.click(136, 348)  # Bluetooth sidebar button
-    session.wait('Settings Bluetooth page loads', lambda: 'STUDIO event=bluetooth-loaded ' in session.app_log()[log_offset:])
-    session.check('Settings Bluetooth page shows calm unavailable state without adapter',
-                  'STUDIO event=bluetooth-loaded state=unavailable' in session.app_log()[log_offset:])
-    session.capture('05c-settings-bluetooth-light')
-    session.click(136, 396)  # Input sidebar button
-    session.wait('Settings Input page loads', lambda: 'STUDIO event=input-loaded ' in session.app_log()[log_offset:])
-    session.check('Settings Input page loads live configuration from Fulcrum',
-                  'STUDIO event=input-loaded live=true' in session.app_log()[log_offset:])
-    session.capture('05d-settings-input-light')
-    session.click(136, 444)  # Power sidebar button
-    session.wait('Settings Power page loads', lambda: 'STUDIO event=power-loaded ' in session.app_log()[log_offset:])
-    session.check('Settings Power page loads live idle timers from Fulcrum',
-                  'STUDIO event=power-loaded live=true' in session.app_log()[log_offset:])
-    session.capture('05e-settings-power-light')
-    session.click(136, 492)  # Default Apps sidebar button
-    session.wait('Settings Default Apps page loads', lambda: 'STUDIO event=defaults-loaded ' in session.app_log()[log_offset:])
-    session.check('Settings Default Apps page loads all six categories',
-                  'STUDIO event=defaults-loaded count=6' in session.app_log()[log_offset:])
-    session.capture('05f-settings-defaults-light')
-    session.click(136, 540)  # About / System sidebar button
-    session.wait('Settings About page loads system summary', lambda: 'STUDIO event=system-loaded ' in session.app_log()[log_offset:])
-    session.check('Settings About page reports live host summary',
-                  'STUDIO event=system-loaded hostname=' in session.app_log()[log_offset:])
-    session.capture('05g-settings-about-light')
-    session.click(136, 588)  # Storage sidebar button
-    session.wait('Settings Storage reads mounted volumes',
-                 lambda: re.search(r'STUDIO event=storage-loaded volumes=[1-9]', session.app_log()[log_offset:]))
-    session.check('Settings Storage loads on the Base Btrfs root',
-                  session.run('findmnt -n -o FSTYPE --target /').strip() == 'btrfs')
-    session.capture('05h-settings-storage-light')
-    session.click(136, 156)
-    session.click(320, 350)
-    session.wait('Dark preview before Displays capture', lambda: 'event=preview theme=Dark' in session.app_log()[log_offset:])
-    for y, name in [
-        (204, '06-settings-displays-dark'),
-        (252, '06a-settings-network-dark'),
-        (300, '06b-settings-sound-dark'),
-        (348, '06c-settings-bluetooth-dark'),
-        (396, '06d-settings-input-dark'),
-        (444, '06e-settings-power-dark'),
-        (492, '06f-settings-defaults-dark'),
-        (540, '06g-settings-about-dark'),
-        (588, '06h-settings-storage-dark'),
-    ]:
-        session.click(136, y)
-        time.sleep(0.3)
-        session.capture(name)
 
 
 def files_archive_roundtrip(session):
