@@ -127,6 +127,51 @@ fn archive_holds_only_attached_waits_and_global_stop_reaches_every_root() {
 }
 
 #[test]
+fn archive_recovery_drops_queued_follow_ups_only_inside_the_attached_branch() {
+    use crowbar_protocol::lever::QueuedState;
+    let store = branch();
+    let path = store.path().to_owned();
+    store.promote("independent", "independent").unwrap().pop().unwrap();
+    for (thread_id, state) in [
+        ("leaf", QueuedState::Queued),
+        ("child", QueuedState::Steering),
+        ("independent", QueuedState::Queued),
+        ("sibling", QueuedState::Queued),
+    ] {
+        store.finish_turn(thread_id, 1, &TurnState::Done, None, 18).unwrap();
+        store.finish_task(thread_id, 1, 19).unwrap().unwrap();
+        store
+            .insert_queued(NewQueuedTurn {
+                thread_id,
+                turn_number: 1,
+                text: "Follow up",
+                context: None,
+                from_surface: true,
+                from_person: true,
+                had_shares: false,
+                images: None,
+                documents: None,
+                state,
+                now: 20,
+            })
+            .unwrap();
+    }
+    store.archive_thread("branch", true).unwrap();
+    store.close().unwrap();
+    let store = Store::open(&path, 30).unwrap();
+    for (thread, expected) in [
+        ("leaf", QueuedState::Dropped),
+        ("child", QueuedState::Dropped),
+        ("independent", QueuedState::Queued),
+        ("sibling", QueuedState::Queued),
+    ] {
+        assert_eq!(store.queued_of(thread, true).unwrap()[0].1.state, expected, "{thread}");
+    }
+    store.close().unwrap();
+    std::fs::remove_dir_all(path.parent().unwrap()).unwrap();
+}
+
+#[test]
 fn promotion_rechecks_the_target_and_never_claims_a_ready_return() {
     let store = branch();
     for update in [

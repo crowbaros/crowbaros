@@ -1,5 +1,6 @@
 //! SQLite schema definition, incremental migrations, and startup crash recovery.
 
+use super::threads::ATTACHED_BRANCH;
 use rusqlite::{Connection, OpenFlags, params};
 use std::path::Path;
 
@@ -513,12 +514,12 @@ pub(super) fn recover_tasks(conn: &Connection, now: i64) -> Result<(), String> {
     )
     .map_err(failed)?;
     tx.execute(
-        "UPDATE queued SET state='dropped' WHERE state IN ('queued','steering') AND thread_id IN
-            (SELECT child_thread FROM tasks WHERE ended_at IS NULL AND stop_scope='thread'
-             UNION ALL SELECT t.child_thread FROM tasks t JOIN threads c ON c.id=t.child_thread
-                       JOIN task_groups g ON g.id=t.group_id JOIN threads p ON p.id=g.parent_thread
-                       WHERE p.archived=1 AND c.waits_stopped=1
-                         AND c.id NOT IN (SELECT child_thread FROM promotions))",
+        &format!(
+            "WITH RECURSIVE roots(id,turn) AS (SELECT id,NULL FROM threads WHERE archived=1), {ATTACHED_BRANCH}
+             UPDATE queued SET state='dropped' WHERE state IN ('queued','steering') AND thread_id IN
+                (SELECT child_thread FROM tasks WHERE ended_at IS NULL AND stop_scope='thread'
+                 UNION ALL SELECT b.child FROM branch b JOIN threads c ON c.id=b.child WHERE c.waits_stopped=1)"
+        ),
         [],
     )
     .map_err(failed)?;

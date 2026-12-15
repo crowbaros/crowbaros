@@ -107,10 +107,13 @@ const REVIEW_THREADS: &str = "WITH reviews AS (
        AND NOT EXISTS (SELECT 1 FROM tasks later WHERE later.child_thread=t.child_thread AND later.child_turn>t.child_turn)
 )";
 
-const ATTACHED_BRANCH: &str = "WITH RECURSIVE branch(child) AS (
-    SELECT t.child_thread FROM task_groups g JOIN tasks t ON t.group_id=g.id
-     WHERE g.parent_thread=?1 AND t.child_thread IS NOT NULL
-       AND (?2 IS NULL OR (g.parent_turn=?2 AND t.ended_at IS NULL))
+const THREAD_ROOT: &str = "WITH RECURSIVE roots(id,turn) AS (VALUES (?1,?2)),";
+
+pub(super) const ATTACHED_BRANCH: &str = "branch(child) AS (
+    SELECT t.child_thread FROM roots r JOIN task_groups g ON g.parent_thread=r.id
+      JOIN tasks t ON t.group_id=g.id
+     WHERE t.child_thread IS NOT NULL
+       AND (r.turn IS NULL OR (g.parent_turn=r.turn AND t.ended_at IS NULL))
        AND t.child_thread NOT IN (SELECT child_thread FROM promotions)
     UNION
     SELECT t.child_thread FROM branch b JOIN task_groups g ON g.parent_thread=b.child
@@ -201,7 +204,7 @@ impl Store {
     pub(crate) fn attached_children(&self, parent: &str, turn: Option<u64>) -> Result<Vec<String>, String> {
         let failed = |e| format!("could not read attached children: {e}");
         self.conn
-            .prepare(&format!("{ATTACHED_BRANCH} SELECT child FROM branch"))
+            .prepare(&format!("{THREAD_ROOT} {ATTACHED_BRANCH} SELECT child FROM branch"))
             .map_err(failed)?
             .query_map(params![parent, turn.map(|n| n as i64)], |r| r.get(0))
             .map_err(failed)?
@@ -238,7 +241,7 @@ impl Store {
         self.conn
             .execute(
                 &format!(
-                    "{ATTACHED_BRANCH}
+                    "{THREAD_ROOT} {ATTACHED_BRANCH}
                  UPDATE tasks SET stop_scope='thread' WHERE ended_at IS NULL AND
                    (?1 IS NULL OR (child_thread=?1 AND (?2 IS NULL OR child_turn<=?2))
                     OR child_thread IN (SELECT child FROM branch))"
@@ -249,7 +252,7 @@ impl Store {
         self.conn
             .execute(
                 &format!(
-                    "{ATTACHED_BRANCH}
+                    "{THREAD_ROOT} {ATTACHED_BRANCH}
                  UPDATE task_groups SET delivery='suppressed'
                  WHERE delivery IN ('collecting','ready','held') AND
                    (?1 IS NULL OR (parent_thread=?1 AND (?3 IS NULL OR parent_turn=?3))
@@ -2261,7 +2264,7 @@ impl Store {
             if archived {
                 self.mark_tasks_stopped(Some(thread), None, None)?;
                 self.conn.execute(
-                    &format!("{ATTACHED_BRANCH} UPDATE threads SET waits_stopped=1 WHERE id IN (SELECT child FROM branch)"),
+                    &format!("{THREAD_ROOT} {ATTACHED_BRANCH} UPDATE threads SET waits_stopped=1 WHERE id IN (SELECT child FROM branch)"),
                     params![thread,None::<i64>],
                 ).map_err(|e| format!("could not stop the children's waits: {e}"))?;
             }
