@@ -95,12 +95,13 @@ pub(crate) struct AppCandidate {
 pub(crate) struct CategoryState {
     pub(crate) category: AppCategory,
     pub(crate) current: Option<String>,
+    varies_by_type: bool,
     pub(crate) candidates: Vec<AppCandidate>,
 }
 
 impl CategoryState {
     pub(crate) fn selected(&self, app: &AppCandidate) -> bool {
-        self.current.as_ref() == Some(&app.desktop_id)
+        !self.varies_by_type && self.current.as_ref() == Some(&app.desktop_id)
     }
 
     pub(crate) fn has_alternatives(&self) -> bool {
@@ -108,7 +109,9 @@ impl CategoryState {
     }
 
     pub(crate) fn current_label(&self) -> String {
-        if let Some(app) = self.candidates.iter().find(|app| self.selected(app)) {
+        if self.varies_by_type {
+            "Varies by type".into()
+        } else if let Some(app) = self.candidates.iter().find(|app| self.selected(app)) {
             app.name.clone()
         } else if let Some(id) = &self.current {
             format!("{} (unavailable)", id.trim_end_matches(".desktop"))
@@ -272,7 +275,9 @@ fn parse_desktop_entry(desktop_id: String, text: &str) -> Option<DesktopInfo> {
         return None;
     }
     Some(DesktopInfo {
-        name: name.unwrap_or_else(|| desktop_id.trim_end_matches(".desktop").to_string()),
+        name: name
+            .filter(|name| !name.is_empty())
+            .unwrap_or_else(|| desktop_id.trim_end_matches(".desktop").to_string()),
         desktop_id,
         mimes,
         categories,
@@ -350,16 +355,18 @@ fn build_category_states(
     AppCategory::ALL
         .into_iter()
         .map(|category| {
-            let primary_mime = category.mimes()[0];
-            let current = user_mime
-                .get_default(primary_mime)
-                .or_else(|| system_mime.get_default(primary_mime))
-                .map(str::to_string);
+            let defaults: Vec<_> = category
+                .mimes()
+                .iter()
+                .map(|mime| user_mime.get_default(mime).or_else(|| system_mime.get_default(mime)))
+                .collect();
+            let current = defaults[0];
+            let varies_by_type = defaults.iter().flatten().any(|id| Some(*id) != current);
 
             let mut candidates: Vec<AppCandidate> = installed
                 .iter()
                 .filter(|d| {
-                    current.as_ref() == Some(&d.desktop_id)
+                    defaults.contains(&Some(d.desktop_id.as_str()))
                         || category.mimes().iter().any(|m| d.mimes.iter().any(|dm| dm == m))
                         || d.categories.iter().any(|c| c == category.desktop_category_hint())
                 })
@@ -373,14 +380,15 @@ fn build_category_states(
             for group in candidates.chunk_by_mut(|a, b| a.name.eq_ignore_ascii_case(&b.name)) {
                 let ambiguous = group.len() > 1;
                 for app in group {
-                    if ambiguous || matches!(app.name.as_str(), "Not set" | "No apps available") {
+                    if ambiguous || matches!(app.name.as_str(), "Not set" | "No apps available" | "Varies by type") {
                         app.name = format!("{} ({})", app.name, app.desktop_id);
                     }
                 }
             }
             CategoryState {
                 category,
-                current,
+                current: current.map(str::to_owned),
+                varies_by_type,
                 candidates,
             }
         })
