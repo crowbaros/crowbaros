@@ -2,38 +2,13 @@
 
 use super::personalization::{AccentChange, AccentChanges};
 use super::{
-    AppearanceLock, Artwork, CatalogBackground, Design, Head, SavedAppearance, ThemeStore, Wallpaper, committed,
-    retention, wallpaper,
+    AppearanceField, AppearanceLock, Artwork, CatalogBackground, Design, Head, SavedAppearance, ThemeStore, Wallpaper,
+    committed, retention, wallpaper,
 };
 use crate::personalization::{Accent, Resolved, Source};
-use crate::style::{StyleEdits, StyleField, StyleSettings};
+use crate::style::{StyleEdits, StyleSettings};
 use serde::{Deserialize, Serialize};
 use std::io;
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "kebab-case")]
-pub enum AppearanceField {
-    Theme,
-    Accent,
-    Wallpaper,
-    Studio,
-    ReducedMotion,
-    #[serde(untagged)]
-    Visual(StyleField),
-}
-
-impl AppearanceField {
-    pub fn label(self) -> &'static str {
-        match self {
-            Self::Theme => "theme",
-            Self::Accent => "accent",
-            Self::Wallpaper => "wallpaper",
-            Self::Studio => "Studio Mode",
-            Self::ReducedMotion => "reduced motion",
-            Self::Visual(field) => field.label(),
-        }
-    }
-}
 
 /// Which operation committed this change.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]

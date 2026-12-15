@@ -22,7 +22,7 @@ pub(super) struct Inspector {
     studio: FocusHandle,
     history: FocusHandle,
     view: View,
-    pub(super) change_view: FocusHandle,
+    change_view: FocusHandle,
     from_gallery: bool,
     opening: bool,
     notice: Option<&'static str>,
@@ -614,7 +614,14 @@ impl AppearancePage {
             })
             .when(self.inspector.expanded(), |d| {
                 let panel = if editing_style {
-                    self.style_panel(image, &self.inspector.reading, p, window, cx)
+                    self.inspector.styles.render(
+                        state,
+                        &self.scroll,
+                        image,
+                        &self.inspector.reading,
+                        &self.inspector.change_view,
+                        Tools { palette: p, window, cx },
+                    )
                 } else {
                     details(
                         state,

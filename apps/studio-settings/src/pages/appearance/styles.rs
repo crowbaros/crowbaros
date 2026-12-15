@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: MIT
 
-use super::{AppearancePage, Palette, Settings, Tools, pictures::Thumbnail, tab_focus};
+use super::{AppearanceState, Palette, Settings, Tools, pictures::Thumbnail, tab_focus};
 use crate::pages::choices::{Choices, Field, Rows};
 use crowbar_theme::style::{
     Border, Corners, Density, Opacity, Shadow, Size, Style, StyleEdits, StyleField, StyleSettings,
@@ -169,21 +169,20 @@ impl Controls {
             )
             .aria_description("Use Crowbar, Comfortable density and inherited sizes and materials. Keep the theme.")
     }
-}
 
-impl AppearancePage {
-    pub(super) fn style_panel(
+    pub(super) fn render(
         &self,
+        state: &AppearanceState,
+        scroll: &gpui::ScrollHandle,
         image: Option<&Thumbnail>,
         reader: &FocusHandle,
-        p: Palette,
-        window: &Window,
-        cx: &Context<Settings>,
+        change_view: &FocusHandle,
+        tools: Tools<'_, '_>,
     ) -> Div {
-        let settings = self.state.visuals();
-        let controls = &self.inspector.styles;
-        let editable = !self.state.in_flight() && !self.state.load_error;
-        let rows = controls
+        let Tools { palette: p, window, cx } = tools;
+        let settings = state.visuals();
+        let editable = !state.in_flight() && !state.load_error;
+        let rows = self
             .choices
             .rows(
                 |this| &mut this.pages.appearance.inspector.styles.choices,
@@ -192,8 +191,7 @@ impl AppearancePage {
                 window,
                 cx,
             )
-            .within(&self.scroll, reader);
-        let tools = Tools { palette: p, window, cx };
+            .within(scroll, reader);
         let available = super::content_width(window);
         let stack = available < 568.;
         let width = if stack {
@@ -201,9 +199,9 @@ impl AppearancePage {
         } else {
             (available * 0.44).min(390.)
         };
-        let max_height = (super::compact_content_height(&self.state, window) - 12.).max(24.);
+        let max_height = (super::compact_content_height(state, window) - 12.).max(24.);
         let preview_width = width.min(max_height * 16. / 9.);
-        let preview_focus = controls.preview.clone().tab_stop(stack || preview_width < width);
+        let preview_focus = self.preview.clone().tab_stop(stack || preview_width < width);
         let can_reset = editable && !settings.is_default();
         let fields = div()
             .flex()
@@ -226,31 +224,27 @@ impl AppearancePage {
                             .font_weight(FontWeight::SEMIBOLD)
                             .child("Desktop style"),
                     )
-                    .child(tools.link(
-                        "show-details",
-                        &self.inspector.change_view,
-                        "‹ Theme details",
-                        true,
-                        |this, w, cx| {
+                    .child(
+                        tools.link("show-details", change_view, "‹ Theme details", true, |this, w, cx| {
                             this.pages.appearance.show_details(w, cx);
                             this.navigation.reveal = true;
-                        },
-                    )),
+                        }),
+                    ),
             )
-            .child(controls.row(&rows, settings, 0))
-            .child(controls.row(&rows, settings, 1))
+            .child(self.row(&rows, settings, 0))
+            .child(self.row(&rows, settings, 1))
             .child(
                 div()
                     .flex()
                     .items_center()
                     .flex_wrap()
                     .gap_1()
-                    .child(controls.adjust(&tools))
-                    .when(!controls.expanded, |d| d.child(controls.reset(&tools, can_reset))),
+                    .child(self.adjust(&tools))
+                    .when(!self.expanded, |d| d.child(self.reset(&tools, can_reset))),
             )
-            .when(controls.expanded, |d| {
-                d.children((2..StyleField::ALL.len()).map(|i| controls.row(&rows, settings, i)))
-                    .child(div().flex().child(controls.reset(&tools, can_reset)))
+            .when(self.expanded, |d| {
+                d.children((2..StyleField::ALL.len()).map(|i| self.row(&rows, settings, i)))
+                    .child(div().flex().child(self.reset(&tools, can_reset)))
             });
         div()
             .flex()
