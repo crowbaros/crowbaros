@@ -805,6 +805,10 @@ impl Render for Settings {
                             .px_3()
                             .rounded(px(8.))
                             .aria_label(primary_label)
+                            .when(
+                                self.page == PageId::Appearance && self.pages.appearance.keep_focus_on_save(window),
+                                |button| button.on_mouse_down(gpui::MouseButton::Left, |_, w, _| w.prevent_default()),
+                            )
                             .when(compact, |b| layout::small(p, b))
                             .when(self.save_focus.is_focused(window), |b| {
                                 crowbar_ui::compact::focus_ring(b, p)

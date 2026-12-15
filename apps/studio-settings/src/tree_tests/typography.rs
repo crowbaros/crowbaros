@@ -445,3 +445,23 @@ fn wide_font_controls_align_across_sizes_and_a_wrapping_lock_status() {
         }
     }
 }
+
+#[gpui::test]
+fn clicking_save_keeps_the_current_font_control_in_view(cx: &mut TestAppContext) {
+    let root = tempfile::tempdir().unwrap();
+    let (paths, backends) = fake_backends(&root);
+    cx.update(crate::bind_settings_keys);
+    let (view, cx) = cx.add_window_view(|w, cx| Settings::new(paths.clone(), backends, w, cx));
+    resize(cx, 980., 720.);
+    keypress(cx, "ctrl-shift-t");
+    choose(cx, "Font pair", "Modern");
+    click_control(cx, Role::Switch, "Lock interface font");
+    let offset = cx.read(|cx| view.read(cx).pages.appearance.scroll.offset());
+    let revision = appearance::get(&paths).unwrap().revision;
+    click_control(cx, Role::Button, "Save changes");
+    assert_eq!(appearance::get(&paths).unwrap().revision, revision + 1);
+    focused(cx, Role::Switch, "Lock interface font");
+    assert_eq!(cx.read(|cx| view.read(cx).pages.appearance.scroll.offset()), offset);
+    keypress(cx, "tab");
+    focused(cx, Role::Button, "Interface family: Inter");
+}

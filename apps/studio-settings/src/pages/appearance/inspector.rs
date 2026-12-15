@@ -273,6 +273,10 @@ impl AppearancePage {
         cx.notify();
     }
 
+    pub(crate) fn keep_focus_on_save(&self, window: &Window) -> bool {
+        self.inspector.view == View::Typography && self.inspector.typography.focused(window)
+    }
+
     pub(crate) fn focus_typography(&mut self, window: &mut Window, cx: &mut Context<Settings>) {
         if !self.inspector.expanded() {
             self.inspect(window, cx);
