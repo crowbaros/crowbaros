@@ -325,6 +325,11 @@ impl Service {
                 )
             }
             ClientRequest::ReviewParent { thread } => self.handle_review_parent(thread, log),
+            ClientRequest::Promote { .. } if from_thread => error_outcome(
+                ErrorCode::Unauthorized,
+                "Only the person can make a thread independent.",
+            ),
+            ClientRequest::Promote { thread, task } => self.handle_promote(&thread, &task),
             ClientRequest::ReviewEvidence { thread } => self.handle_review_evidence(peer_id, thread),
             ClientRequest::Recheck { thread, task, text } => {
                 let mut request = match SendRequest::to_thread(&thread, &text) {

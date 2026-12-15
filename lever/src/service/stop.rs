@@ -159,6 +159,8 @@ impl Service {
     pub(super) fn stop_attached(&mut self, children: &[String], log: &mut Log) -> Vec<Broadcast> {
         let mut broadcasts = Vec::new();
         for child in children {
+            self.cancel_reviews(Some(child), None);
+            broadcasts.extend(self.cancel_suggestions(Some(child)));
             broadcasts.extend(self.stop_thread(child, None, log));
         }
         broadcasts
@@ -197,7 +199,7 @@ impl Service {
                 thread,
                 turn,
                 returns_from,
-                ..
+                children,
             } => {
                 updates.extend(
                     self.recorded()
@@ -206,7 +208,7 @@ impl Service {
                         .map(|parent| thread_updated(parent, ThreadChange::default())),
                 );
                 self.record()
-                    .stop_tasks(thread.as_deref(), *turn, *returns_from)
+                    .stop_tasks(thread.as_deref(), *turn, *returns_from, children)
                     .map(|()| Vec::new())
             }
         };

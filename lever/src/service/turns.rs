@@ -686,7 +686,7 @@ impl TurnTracker {
     }
 
     pub(super) fn remember_parent(&mut self, child: &str, assignment: Option<&(String, TaskSummary)>) {
-        if let Some((parent, task)) = assignment {
+        if let Some((parent, task)) = assignment.filter(|(_, task)| !task.independent) {
             self.task_parents.insert(
                 child.to_owned(),
                 (parent.clone(), task.state.is_active().then_some(task.turn)),
@@ -706,12 +706,32 @@ impl TurnTracker {
             .collect()
     }
 
-    pub(super) fn known_children(&self, thread: &str, turn: Option<u64>) -> Vec<String> {
+    pub(super) fn working_children(&self, thread: &str) -> impl Iterator<Item = String> {
         self.task_parents
             .iter()
-            .filter(|(_, (parent, active))| parent == thread && (turn.is_none() || turn == *active))
+            .filter(move |(child, (parent, _))| thread == parent && self.has_live_session_work(child))
             .map(|(child, _)| child.clone())
-            .collect()
+    }
+
+    pub(super) fn known_children(&self, thread: &str, turn: Option<u64>) -> Vec<String> {
+        let mut attached: HashMap<&str, Vec<&str>> = HashMap::new();
+        for (child, (parent, active)) in &self.task_parents {
+            if parent != thread || turn.is_none() || turn == *active {
+                attached.entry(parent).or_default().push(child);
+            }
+        }
+        let mut children = Vec::new();
+        let mut seen = HashSet::from([thread]);
+        let mut pending = vec![thread];
+        while let Some(owner) = pending.pop() {
+            for child in attached.remove(owner).unwrap_or_default() {
+                if seen.insert(child) {
+                    children.push(child.to_owned());
+                    pending.push(child);
+                }
+            }
+        }
+        children
     }
 
     /// Whether a thread has active work on its current harness session that
@@ -1066,7 +1086,7 @@ impl Service {
             || record.being_deleted(thread)
             || record.archived(thread) != Ok(false)
             || record.latest_turn(thread) != Ok(Some((candidate.turn, TurnState::Done, None)))
-            || record.task_for_child(thread).ok()?.is_some()
+            || record.review_thread(thread).ok()?.is_some()
             || !record.attached_children(thread, None).ok()?.is_empty()
         {
             return None;

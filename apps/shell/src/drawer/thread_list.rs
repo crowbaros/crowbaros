@@ -683,7 +683,7 @@ impl AgentSurface {
         }
         let reviews = rows::review_activity(state.threads(), &controller.draft_threads);
         for (thread, folder) in listed {
-            let parent = query.is_empty() && state.visible_parent().is_some_and(|link| thread.thread == link.thread);
+            let parent = query.is_empty() && state.attached_parent().is_some_and(|link| thread.thread == link.thread);
             let current = !state.list_view() && (parent || state.thread() == Some(thread.thread.as_str()));
             let model_name = thread
                 .model

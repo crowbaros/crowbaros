@@ -43,6 +43,7 @@ crowbar-agent harnesses reset ID       # reset a built-in harness instance
 crowbar-agent modes [--harness ID]     # list access choices for this folder
 crowbar-agent models [--harness ID]    # list the Models a harness offers
 crowbar-agent tasks THREAD             # list a thread’s assignments and its parent
+crowbar-agent promote THREAD           # make a child and its attached work independent
 crowbar-agent reviewers THREAD [--harness ID]
                                        # check which harnesses can review for this thread
 crowbar-agent review THREAD TURN --harness ID --model MODEL --effort LEVEL [--key KEY] BRIEF
@@ -95,6 +96,14 @@ crowbar-agent status                   # Lever's status, what works, and what wa
   child to see the parent link and read the child's answer. Use
   `--stop CHILD` to stop just that thread or `--stop PARENT` to stop the
   parent and all its attached work, even if the parent is idle.
+- **[Make a thread independent](../README.md#promote).** Run
+  `crowbar-agent promote CHILD` with the child ID from `tasks`. Check the
+  source and type `yes` to confirm. Any other answer or Ctrl-D cancels.
+  The child and its attached work keep running with the same read-only
+  access. Use `--stop CHILD` to stop the branch. `--stop PARENT` can still
+  prevent a pending return to that parent. It leaves the branch running.
+  The original task keeps its answer. `tasks` shows the source and marks
+  the child independent. `--list` marks it independent too.
 - **Reviewers.** `crowbar-agent reviewers THREAD` shows the thread's mode,
   when the Agent may delegate, the access a review requires, and each
   harness's cached Models, efforts and reason it cannot review.
@@ -114,7 +123,7 @@ crowbar-agent status                   # Lever's status, what works, and what wa
 
   A direct request counts as asking under each delegation preference.
   Harness and project limits still apply. The terminal gives one review
-  per command. Up to three reviewers can work for the parent at once.
+  per command. Up to three attached reviewers can work for the parent at once.
   The Agent can [give a group](../README.md#reviews-through-the-crowbar-bridge)
   in one request and get one return with results in request order.
   The parent can continue. The reviewer gets the brief
@@ -283,7 +292,7 @@ crowbar-agent status                   # Lever's status, what works, and what wa
   event). The client then says
   that the thread goes on working, with the `--resume ID` that picks it up,
   and exits with status 75.
-- **`status`, `harnesses`, `default-start`, `modes`, `models`, `tasks`, `reviewers`, `review`, `efforts`, `commands`,
+- **`status`, `harnesses`, `default-start`, `modes`, `models`, `tasks`, `promote`, `reviewers`, `review`, `research`, `efforts`, `commands`,
   `free-models`, `default-mode`, and `login` are commands only as the first
   word.** A request that starts with one goes in quotes with the rest of
   it, or after `--`: `crowbar-agent -- status of my disk`.

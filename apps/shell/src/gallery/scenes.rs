@@ -1628,6 +1628,7 @@ fn reviews(name: &str) -> Scene {
             "working"
         };
         let parent = TaskParent {
+            independent: false,
             thread: "parent".into(),
             task: id.into(),
             group: "retry".into(),
@@ -1643,6 +1644,7 @@ fn reviews(name: &str) -> Scene {
         row.working |= row.waiting;
         let state = if row.working { TaskState::Working } else { status.into() };
         ask.tasks.push(TaskSummary {
+            independent: false,
             id: id.into(),
             kind: TaskKind::Review,
             group: "retry".into(),

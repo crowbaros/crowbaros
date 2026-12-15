@@ -155,6 +155,7 @@ pub(super) fn writes_settings(request: &ClientRequest) -> bool {
         | ClientRequest::List { .. }
         | ClientRequest::Resume { .. }
         | ClientRequest::ReviewParent { .. }
+        | ClientRequest::Promote { .. }
         | ClientRequest::ReviewEvidence { .. }
         | ClientRequest::Recheck { .. }
         | ClientRequest::Tasks { .. }
@@ -412,6 +413,17 @@ fn decode(op: &str, value: &Value) -> Decoded<ClientRequest> {
         }
         "resume" => ClientRequest::Resume { thread: thread(value)? },
         "review-parent" => ClientRequest::ReviewParent { thread: thread(value)? },
+        "promote" => {
+            let Some(task) =
+                filled(value, "task").filter(|_| value.as_object().is_some_and(|fields| fields.len() == 3))
+            else {
+                return refused("Confirm the child thread and its current task.");
+            };
+            ClientRequest::Promote {
+                thread: thread(value)?,
+                task: task.into(),
+            }
+        }
         "review-evidence" => ClientRequest::ReviewEvidence { thread: thread(value)? },
         "recheck" => {
             let (Some(task), Some(text)) = (filled(value, "task"), filled(value, "text")) else {
@@ -1040,6 +1052,10 @@ mod tests {
             },
             ClientRequest::Resume { thread: thread() },
             ClientRequest::ReviewParent { thread: thread() },
+            ClientRequest::Promote {
+                thread: thread(),
+                task: "task".into(),
+            },
             ClientRequest::ReviewEvidence { thread: thread() },
             ClientRequest::Recheck {
                 thread: thread(),

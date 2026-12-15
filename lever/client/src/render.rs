@@ -115,8 +115,9 @@ fn task_prefix(kind: &crowbar_protocol::lever::TaskKind) -> String {
 }
 
 pub(crate) fn task_origin(parent: &TaskParent) -> String {
+    let status = if parent.independent { "Independent · " } else { "" };
     format!(
-        "{}{} from {} · turn {} · {}",
+        "{status}{}{} from {} · turn {} · {}",
         task_prefix(&parent.kind),
         plain(&parent.task),
         plain(&parent.thread),
@@ -147,6 +148,9 @@ pub(crate) fn task_line(task: &TaskSummary) -> String {
         target,
         plain(task.state.as_str())
     );
+    if task.independent {
+        line.push_str(" · independent");
+    }
     if let Some(error) = &task.error {
         for detail in plain(error).lines() {
             line.push_str("\n    ");

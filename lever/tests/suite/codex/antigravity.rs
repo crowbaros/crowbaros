@@ -428,3 +428,25 @@ fn antigravity_stops_checks_and_prompts_without_accepting_a_late_answer() {
         assert!(!dir.0.join("state/review-homes").join(child).exists());
     }
 }
+
+#[test]
+fn antigravity_promotion_preserves_the_read_only_session_and_stop_in_the_new_root() {
+    let dir = TempDir::new();
+    let (lever, mut peer, parent) = checked_parent(&dir.0);
+    let mut watcher = handshake(&lever.person);
+    resume(&mut watcher, &parent);
+    let receipt = launch(&mut peer, &parent, &dir.0, "wait");
+    let child = receipt["child"].as_str().unwrap();
+    crate::common::wait_until("Antigravity review", || calls(&dir.0).contains("denied"));
+    let promoted = call(&mut peer, json!({"op":"promote","thread":child,"task":receipt["task"]}));
+    assert_eq!(promoted["reply"], "ok", "{promoted}");
+    assert_eq!(call(&mut peer, json!({"op":"stop","thread":parent}))["reply"], "ok");
+    let record = resume(&mut peer, child);
+    assert_eq!(record["turns"][0]["state"], "working");
+    assert_eq!(record["mode"], "read-only+never");
+    assert_eq!(call(&mut peer, json!({"op":"stop","thread":child}))["reply"], "ok");
+    let outcome = review_ended(&mut watcher, &receipt);
+    assert_eq!(outcome["state"], "stopped");
+    assert_eq!(outcome["independent"], true);
+    assert!(!resume(&mut peer, child).to_string().contains("Late answer"));
+}

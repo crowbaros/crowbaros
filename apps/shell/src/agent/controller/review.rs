@@ -64,6 +64,7 @@ pub(super) fn recheck_message(state: &AgentState, target: &ReviewTurn) -> String
 
 #[derive(Debug, Default)]
 pub(super) struct Review {
+    pub(super) promotion: Option<String>,
     waiting: Option<(String, String)>,
     parent: Option<Arc<AgentState>>,
     pub(super) evidence: Option<Arc<ReviewEvidence>>,
@@ -74,6 +75,14 @@ pub(super) struct Review {
 }
 
 impl Review {
+    pub(super) fn confirming_promotion(&self, state: &AgentState) -> bool {
+        state.connected()
+            && !state.list_view()
+            && state
+                .task_parent()
+                .is_some_and(|link| !link.independent && self.promotion.as_ref() == Some(&link.task))
+    }
+
     pub(super) fn parent(&self, state: &AgentState) -> Option<Arc<AgentState>> {
         let link = state.visible_parent()?;
         self.parent

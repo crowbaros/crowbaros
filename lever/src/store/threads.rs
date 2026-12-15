@@ -97,8 +97,33 @@ fn place_in_kept(answer: &str, kept: &str, at: u64) -> u64 {
     place as u64
 }
 
+const REVIEW_THREADS: &str = "WITH reviews AS (
+    SELECT child_thread,parent_thread,parent_turn,group_id,task_id,kind,instance,model,effort,cwd,access,1 AS independent
+      FROM promotions
+    UNION ALL
+    SELECT t.child_thread,g.parent_thread,g.parent_turn,t.group_id,t.id,g.kind,t.instance,t.model,t.effort,t.cwd,t.access,0
+      FROM tasks t JOIN task_groups g ON g.id=t.group_id
+     WHERE t.child_thread IS NOT NULL AND t.child_thread NOT IN (SELECT child_thread FROM promotions)
+       AND NOT EXISTS (SELECT 1 FROM tasks later WHERE later.child_thread=t.child_thread AND later.child_turn>t.child_turn)
+)";
+
+const THREAD_ROOT: &str = "WITH RECURSIVE roots(id,turn) AS (VALUES (?1,?2)),";
+
+pub(super) const ATTACHED_BRANCH: &str = "branch(child) AS (
+    SELECT t.child_thread FROM roots r JOIN task_groups g ON g.parent_thread=r.id
+      JOIN tasks t ON t.group_id=g.id
+     WHERE t.child_thread IS NOT NULL
+       AND (r.turn IS NULL OR (g.parent_turn=r.turn AND t.ended_at IS NULL))
+       AND t.child_thread NOT IN (SELECT child_thread FROM promotions)
+    UNION
+    SELECT t.child_thread FROM branch b JOIN task_groups g ON g.parent_thread=b.child
+      JOIN tasks t ON t.group_id=g.id
+     WHERE t.child_thread IS NOT NULL AND t.child_thread NOT IN (SELECT child_thread FROM promotions)
+)";
+
 const TASK_COLUMNS: &str = "g.id,g.parent_turn,t.id,t.position,t.state,t.instance,t.model,t.effort,
-                    t.child_thread,t.child_turn,t.created_at,t.ended_at,substr(t.error,1,512),g.purpose,t.purpose,g.kind";
+                    t.child_thread,t.child_turn,t.created_at,t.ended_at,substr(t.error,1,512),g.purpose,t.purpose,g.kind,
+                    EXISTS (SELECT 1 FROM promotions p WHERE p.child_thread=t.child_thread)";
 
 fn task_summary(r: &rusqlite::Row<'_>) -> rusqlite::Result<TaskSummary> {
     let child = match r.get::<_, Option<String>>(9)? {
@@ -109,6 +134,7 @@ fn task_summary(r: &rusqlite::Row<'_>) -> rusqlite::Result<TaskSummary> {
         None => None,
     };
     Ok(TaskSummary {
+        independent: r.get(17)?,
         kind: r.get::<_, String>(16)?.into(),
         group: r.get(1)?,
         turn: r.get::<_, i64>(2)? as u64,
@@ -127,41 +153,59 @@ fn task_summary(r: &rusqlite::Row<'_>) -> rusqlite::Result<TaskSummary> {
     })
 }
 
+fn task_parent(row: &rusqlite::Row<'_>) -> rusqlite::Result<TaskParent> {
+    Ok(TaskParent {
+        thread: row.get("parent_thread")?,
+        turn: row.get::<_, i64>("parent_turn")? as u64,
+        group: row.get("group_id")?,
+        task: row.get("task_id")?,
+        kind: row.get::<_, String>("kind")?.into(),
+        independent: row.get("independent")?,
+        activity: None,
+    })
+}
+
 impl Store {
-    pub(crate) fn task_parent(&self, thread: &str) -> Result<Option<TaskParent>, String> {
+    pub(crate) fn review_thread(&self, thread: &str) -> Result<Option<(TaskParent, String)>, String> {
         self.conn
             .query_row(
-                "SELECT g.parent_thread, g.parent_turn, g.id, t.id, g.kind
-             FROM tasks t JOIN task_groups g ON g.id=t.group_id WHERE t.child_thread=?1
-             ORDER BY t.child_turn DESC LIMIT 1",
+                &format!("{REVIEW_THREADS} SELECT * FROM reviews WHERE child_thread=?1"),
                 [thread],
-                |r| {
-                    Ok(TaskParent {
-                        activity: None,
-                        thread: r.get(0)?,
-                        turn: r.get::<_, i64>(1)? as u64,
-                        group: r.get(2)?,
-                        task: r.get(3)?,
-                        kind: r.get::<_, String>(4)?.into(),
-                    })
-                },
+                |row| Ok((task_parent(row)?, row.get("instance")?)),
             )
             .optional()
             .map_err(|e| format!("could not read the task's parent: {e}"))
     }
 
+    pub(crate) fn task_parent(&self, thread: &str) -> Result<Option<TaskParent>, String> {
+        Ok(self.review_thread(thread)?.map(|(parent, _)| parent))
+    }
+
+    pub(crate) fn promote(&self, thread: &str, task: &str) -> Result<Vec<(String, TaskSummary)>, String> {
+        self.all_or_none("make the thread independent", || {
+            let changed = self.conn.execute(
+                &format!("{REVIEW_THREADS}
+                 INSERT INTO promotions (child_thread,parent_thread,parent_turn,group_id,task_id,kind,instance,model,effort,cwd,access)
+                 SELECT r.child_thread,r.parent_thread,r.parent_turn,r.group_id,r.task_id,r.kind,r.instance,r.model,r.effort,r.cwd,r.access
+                 FROM reviews r JOIN threads c ON c.id=r.child_thread JOIN tasks t ON t.id=r.task_id
+                 WHERE r.child_thread=?1 AND r.task_id=?2 AND r.independent=0 AND c.archived=0
+                   AND (t.ended_at IS NOT NULL OR t.stop_scope IS NULL)
+                   AND c.harness_instance=r.instance AND c.model=r.model AND c.effort=r.effort
+                   AND c.cwd=r.cwd AND c.mode=r.access AND r.access=?3"),
+                params![thread,task,crate::harness::REVIEW_ACCESS.id()],
+            ).map_err(|e| format!("could not make the thread independent: {e}"))?;
+            if changed == 0 {
+                return Ok(Vec::new());
+            }
+            self.assignments_for_child(thread)
+        })
+    }
+
     pub(crate) fn attached_children(&self, parent: &str, turn: Option<u64>) -> Result<Vec<String>, String> {
         let failed = |e| format!("could not read attached children: {e}");
-        let mut statement = self
-            .conn
-            .prepare(
-                "SELECT t.child_thread FROM task_groups g JOIN tasks t ON t.group_id=g.id
-             WHERE g.parent_thread=?1 AND t.child_thread IS NOT NULL
-               AND (?2 IS NULL OR (g.parent_turn=?2 AND t.ended_at IS NULL))
-             GROUP BY t.child_thread ORDER BY min(g.seq),t.position",
-            )
-            .map_err(failed)?;
-        statement
+        self.conn
+            .prepare(&format!("{THREAD_ROOT} {ATTACHED_BRANCH} SELECT child FROM branch"))
+            .map_err(failed)?
             .query_map(params![parent, turn.map(|n| n as i64)], |r| r.get(0))
             .map_err(failed)?
             .collect::<Result<_, _>>()
@@ -170,7 +214,8 @@ impl Store {
 
     pub(crate) fn cancel_task(&self, child: &TaskChild) -> Result<(), String> {
         self.conn.execute(
-            "UPDATE tasks SET stop_scope='task' WHERE child_thread=?1 AND child_turn=?2 AND ended_at IS NULL AND stop_scope IS NULL",
+            "UPDATE tasks SET stop_scope='task' WHERE child_thread=?1 AND child_turn=?2 AND ended_at IS NULL AND stop_scope IS NULL
+             AND child_thread NOT IN (SELECT child_thread FROM promotions)",
             params![child.thread,child.turn as i64],
         ).map(|_| ()).map_err(|e|format!("could not cancel the assignment: {e}"))
     }
@@ -195,18 +240,25 @@ impl Store {
         let turn = turn.map(|n| n as i64);
         self.conn
             .execute(
-                "UPDATE tasks SET stop_scope='thread' WHERE ended_at IS NULL AND
-               (?1 IS NULL OR (child_thread=?1 AND (?2 IS NULL OR child_turn<=?2))
-                OR group_id IN (SELECT id FROM task_groups WHERE parent_thread=?1 AND (?2 IS NULL OR parent_turn=?2)))",
+                &format!(
+                    "{THREAD_ROOT} {ATTACHED_BRANCH}
+                 UPDATE tasks SET stop_scope='thread' WHERE ended_at IS NULL AND
+                   (?1 IS NULL OR (child_thread=?1 AND (?2 IS NULL OR child_turn<=?2))
+                    OR child_thread IN (SELECT child FROM branch))"
+                ),
                 params![thread, turn],
             )
             .map_err(|e| format!("could not record the task Stop: {e}"))?;
         self.conn
             .execute(
-                "UPDATE task_groups SET delivery='suppressed'
-             WHERE delivery IN ('collecting','ready','held') AND (?1 IS NULL OR parent_thread=?1)
-               AND (?2 IS NULL OR parent_turn=?2)",
-                params![thread, returns_from.map(|n| n as i64)],
+                &format!(
+                    "{THREAD_ROOT} {ATTACHED_BRANCH}
+                 UPDATE task_groups SET delivery='suppressed'
+                 WHERE delivery IN ('collecting','ready','held') AND
+                   (?1 IS NULL OR (parent_thread=?1 AND (?3 IS NULL OR parent_turn=?3))
+                    OR parent_thread IN (SELECT child FROM branch))"
+                ),
+                params![thread, turn, returns_from.map(|n| n as i64)],
             )
             .map_err(|e| format!("could not suppress the return: {e}"))?;
         Ok(())
@@ -2148,8 +2200,9 @@ impl Store {
     fn thread_summaries(&self, include_archived: bool, limit: i64, offset: i64) -> Result<Vec<ThreadSummary>, String> {
         let mut stmt = self
             .conn
-            .prepare(
-                "SELECT t.id, t.title, t.cwd, t.model, t.created_at, t.updated_at, \
+            .prepare(&format!(
+                "{REVIEW_THREADS}
+                 SELECT t.id, t.title, t.cwd, t.model, t.created_at, t.updated_at, \
                         (SELECT COUNT(*) FROM turns WHERE thread_id = t.id), \
                         (SELECT state FROM turns WHERE thread_id = t.id ORDER BY turn_number DESC LIMIT 1), \
                         EXISTS (SELECT 1 FROM requests WHERE thread_id = t.id AND state = 'waiting'), \
@@ -2157,15 +2210,12 @@ impl Store {
                         EXISTS (SELECT 1 FROM subagents WHERE thread_id = t.id AND state = 'working'), \
                         (SELECT COUNT(*) FROM subagents WHERE thread_id = t.id), \
                         t.harness_instance, t.harness_name, t.unread, \
-                        g.parent_thread, g.parent_turn, g.id, task.id, g.kind \
-                 FROM threads t \
-                 LEFT JOIN tasks task ON task.child_thread=t.id AND task.child_turn=(\
-                     SELECT max(child_turn) FROM tasks WHERE child_thread=t.id) \
-                 LEFT JOIN task_groups g ON g.id=task.group_id \
+                        r.parent_thread, r.parent_turn, r.group_id, r.task_id, r.kind, r.independent \
+                 FROM threads t LEFT JOIN reviews r ON r.child_thread=t.id \
                  WHERE (?1 OR t.archived = 0) \
                  ORDER BY t.updated_at DESC, t.rowid DESC \
-                 LIMIT ?2 OFFSET ?3",
-            )
+                 LIMIT ?2 OFFSET ?3"
+            ))
             .map_err(|e| format!("could not prepare thread page query: {e}"))?;
         let rows = stmt
             .query_map(params![include_archived, limit, offset], |r| {
@@ -2177,17 +2227,8 @@ impl Store {
                 let state = if working { ThreadState::Working } else { turn_state };
                 Ok(ThreadSummary {
                     parent: r
-                        .get::<_, Option<String>>(17)?
-                        .map(|thread| -> rusqlite::Result<_> {
-                            Ok(TaskParent {
-                                activity: None,
-                                thread,
-                                turn: r.get::<_, i64>(18)? as u64,
-                                group: r.get(19)?,
-                                task: r.get(20)?,
-                                kind: r.get::<_, String>(21)?.into(),
-                            })
-                        })
+                        .get::<_, Option<String>>("parent_thread")?
+                        .map(|_| task_parent(r))
                         .transpose()?,
                     archived: r.get(10)?,
                     id: r.get(0)?,
@@ -2223,9 +2264,8 @@ impl Store {
             if archived {
                 self.mark_tasks_stopped(Some(thread), None, None)?;
                 self.conn.execute(
-                    "UPDATE threads SET waits_stopped=1 WHERE id IN
-                     (SELECT t.child_thread FROM tasks t JOIN task_groups g ON g.id=t.group_id WHERE g.parent_thread=?1)",
-                    [thread],
+                    &format!("{THREAD_ROOT} {ATTACHED_BRANCH} UPDATE threads SET waits_stopped=1 WHERE id IN (SELECT child FROM branch)"),
+                    params![thread,None::<i64>],
                 ).map_err(|e| format!("could not stop the children's waits: {e}"))?;
             }
             self.conn

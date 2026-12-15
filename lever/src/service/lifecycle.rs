@@ -66,7 +66,7 @@ impl Service {
             }
         };
         if let Some(archived) = archive {
-            if let Err(e) = self.record().archive(thread, archived) {
+            if let Err(e) = self.record().archive(thread, archived, &children) {
                 return error_outcome(ErrorCode::StorageError, &e);
             }
             self.flush_pending_session_reset(thread);
@@ -122,7 +122,10 @@ impl Service {
             };
         }
         if !children.is_empty() {
-            return error_outcome(ErrorCode::Working, "Delete the attached child threads first.");
+            return error_outcome(
+                ErrorCode::Working,
+                "Make the attached children independent or delete them first.",
+            );
         }
         let assignment = match self.recorded().task_for_child(thread) {
             Ok(task) => task,
@@ -171,8 +174,11 @@ impl Service {
             && let Some(session_inst) = self.resolve_session_instance(&meta)
         {
             let active_ck = self.effective_session_continuation_key(&meta);
-            let private_review =
-                assignment.is_some() && active_ck.as_deref().is_some_and(crate::factory::private_review_store);
+            let private_review = active_ck.as_deref().is_some_and(crate::factory::private_review_store)
+                && match self.recorded().review_thread(thread) {
+                    Ok(link) => link.is_some(),
+                    Err(err) => return error_outcome(ErrorCode::StorageError, &err),
+                };
             let owned_by_other = self.session_owned_by_other(&session_inst, thread, session);
             if !private_review
                 && !owned_by_other
@@ -233,6 +239,11 @@ impl Service {
             Ok(None) => false,
             Err(err) => return error_outcome(ErrorCode::StorageError, &err),
         };
+        let private_review = private_store
+            && match self.recorded().review_thread(thread) {
+                Ok(link) => link.is_some(),
+                Err(err) => return error_outcome(ErrorCode::StorageError, &err),
+            };
         let ended_waits = self.end_thread_waits(thread, log);
         let tasks = match self.record().thread_deleted(thread) {
             Ok(tasks) => tasks,
@@ -255,10 +266,7 @@ impl Service {
         let ended = self.end_thread_processes(thread, "on thread delete", log);
         self.reply_later_all(ended.replies);
         self.remove_thread_files(thread, log);
-        let warning = if private_store
-            && !tasks.is_empty()
-            && let Err(err) = self.remove_review_home(thread)
-        {
+        let warning = if private_review && let Err(err) = self.remove_review_home(thread) {
             let _ = log.write(
                 Event::Error,
                 &format!("could not remove the private review home for {thread}: {err}"),

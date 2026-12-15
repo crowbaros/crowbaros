@@ -129,6 +129,10 @@ impl AgentController {
         self.in_hand.confirm_delete()
     }
 
+    pub(crate) fn confirm_promotion(&self) -> bool {
+        self.in_hand.review.confirming_promotion(&self.state)
+    }
+
     /// Whether a composer Share popover is currently open.
     pub(crate) fn share_menu_open(&self) -> bool {
         self.shares.share_menu_open()

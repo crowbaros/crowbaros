@@ -1,3 +1,5 @@
+mod promotion;
+
 use super::*;
 use crate::harness::{STARTING_MODE, SessionHistory};
 use crowbar_protocol::lever::{ActState, RequestState, SubagentState, TurnOrigin, TurnState};

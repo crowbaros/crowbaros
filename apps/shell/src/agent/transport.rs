@@ -155,6 +155,7 @@ pub(super) fn start_with_stream_clone(
                 AgentCommand::Select { .. } => "resume",
                 AgentCommand::EarlierTurns { .. } => "read-turns",
                 AgentCommand::ReviewParent { .. } => "review-parent",
+                AgentCommand::Promote { .. } => "promote",
                 AgentCommand::ReviewEvidence { .. } => "review-evidence",
                 AgentCommand::ReadAnswer { .. } => "read-text",
                 AgentCommand::Lifecycle { .. } => "lifecycle",
@@ -188,6 +189,7 @@ pub(super) fn start_with_stream_clone(
             let request = match cmd {
                 AgentCommand::EarlierTurns { thread, before } => ClientRequest::ReadTurns { thread, before },
                 AgentCommand::ReviewParent { thread } => ClientRequest::ReviewParent { thread },
+                AgentCommand::Promote { thread, task } => ClientRequest::Promote { thread, task },
                 AgentCommand::Recheck { thread, task, text } => ClientRequest::Recheck { thread, task, text },
                 AgentCommand::ReviewEvidence { thread } => ClientRequest::ReviewEvidence { thread },
                 AgentCommand::ReadAnswer { thread, turn, offset } => ClientRequest::ReadText {

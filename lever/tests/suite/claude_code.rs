@@ -2562,3 +2562,33 @@ fn claude_surface_compact_on_resume_precedes_the_first_desktop_snapshot() {
         "{events:?}"
     );
 }
+
+#[test]
+fn claude_promotion_keeps_the_verified_session_and_checks_a_followup_after_the_parent_stops() {
+    let dir = TempDir::new();
+    let (_lever, mut peer, parent) = review_parent(&dir.0);
+    let receipt = review(&mut peer, &parent, "keep");
+    let task = read_until(&mut peer, |v| v["event"] == "task" && v["task"]["ended"].is_number());
+    assert_eq!(task["task"]["state"], "done");
+    let child = receipt["child"].as_str().unwrap();
+    let promoted = call(&mut peer, json!({"op":"promote","thread":child,"task":receipt["task"]}));
+    assert_eq!(promoted["reply"], "ok", "{promoted}");
+    assert_eq!(call(&mut peer, json!({"op":"stop","thread":parent}))["reply"], "ok");
+    let send = |peer: &mut UnixStream, text: &str| call(peer, json!({"op":"send","thread":child,"text":text}));
+    assert_eq!(send(&mut peer, "Follow up")["reply"], "sent");
+    assert_eq!(
+        text_of(&turn_events(&mut peer, child, 2)),
+        "Stub reply (prior=1): Follow up"
+    );
+    common::write_script(
+        &dir.0,
+        &json!({"version":"2.1.345","review_init":{"tools":["Read","Write"]}}),
+    );
+    assert_eq!(send(&mut peer, "Withheld")["reply"], "sent");
+    assert_eq!(turn_events(&mut peer, child, 3).last().unwrap()["event"], "failed");
+    assert!(
+        !json!(read_log_entries(&dir.0.join("log")))
+            .to_string()
+            .contains("Withheld")
+    );
+}

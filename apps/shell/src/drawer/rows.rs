@@ -304,7 +304,12 @@ pub(crate) fn thread_row(
         1 => Some("1 subagent".to_string()),
         n => Some(format!("{n} subagents")),
     };
-    let notes: Vec<String> = [subagents, waits].into_iter().flatten().collect();
+    let independent = thread
+        .parent
+        .as_ref()
+        .filter(|p| p.independent)
+        .map(|_| "Independent".to_owned());
+    let notes: Vec<String> = [independent, subagents, waits].into_iter().flatten().collect();
     ThreadRow {
         project,
         has_project,
@@ -380,7 +385,9 @@ pub(crate) fn review_activity<'a>(
 ) -> std::collections::HashMap<&'a str, ReviewActivity> {
     let mut activity = std::collections::HashMap::new();
     for child in threads.iter().filter(|t| !t.archived) {
-        let Some(parent) = &child.parent else { continue };
+        let Some(parent) = child.parent.as_deref().filter(|p| !p.independent) else {
+            continue;
+        };
         let entry = activity
             .entry(parent.thread.as_str())
             .or_insert_with(ReviewActivity::default);
@@ -681,6 +688,7 @@ mod tests {
             let mut child = thread("Review", "");
             child.thread = id.to_owned();
             child.parent = Some(Box::new(crowbar_protocol::lever::TaskParent {
+                independent: false,
                 activity: None,
                 kind: Default::default(),
                 thread: parent.thread.clone(),
@@ -733,6 +741,11 @@ mod tests {
         let view = row(&parent).with_reviews(activity.get("t-1"), parent.updated, NOW);
         assert!(view.name().contains("1 task working"));
         assert!(view.name().contains("1 task draft"));
+        for entry in &mut mixed {
+            entry.parent.as_mut().unwrap().independent = true;
+        }
+        assert!(review_activity(&mixed, &drafts).is_empty());
+        assert!(row(&mixed[0]).name().contains("Independent"));
         let mut done = child("four", "done");
         done.updated = NOW - 120;
         let entries = [done];

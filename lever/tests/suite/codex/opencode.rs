@@ -382,3 +382,38 @@ fn opencode_review_keeps_its_private_store_if_the_instance_changes_during_verifi
     assert!(!home.exists(), "{reply}");
     assert!(reply["warning"].is_null(), "{reply}");
 }
+
+#[test]
+fn opencode_promotion_keeps_a_queued_message_and_the_private_session_after_source_deletion() {
+    let dir = TempDir::new();
+    let (lever, mut peer, parent) = setup(&dir.0);
+    fs::write(dir.0.join("case"), "hold").unwrap();
+    let receipt = launch(&mut peer, &parent, "keep");
+    let child = receipt["child"].as_str().unwrap();
+    wait_until("OpenCode review check", || dir.0.join("checking").exists());
+    let mut watcher = handshake(&lever.person);
+    resume(&mut watcher, child);
+    let queued = call(
+        &mut peer,
+        json!({"op":"send","thread":child,"text":"Personal question"}),
+    );
+    assert_eq!(queued["reply"], "queued", "{queued}");
+    let promoted = call(&mut peer, json!({"op":"promote","thread":child,"task":receipt["task"]}));
+    assert_eq!(promoted["reply"], "ok", "{promoted}");
+    assert_eq!(call(&mut peer, json!({"op":"stop","thread":parent}))["reply"], "ok");
+    fs::write(dir.0.join("release"), "").unwrap();
+    assert_eq!(text_of(&turn_events(&mut watcher, child, 1)), "Reviewed");
+    assert_eq!(text_of(&turn_events(&mut watcher, child, 2)), "Reviewed");
+    assert_eq!(calls(&dir.0).matches("Personal question").count(), 1);
+    let home = dir.0.join("state/review-homes").join(child);
+    assert_eq!(
+        call(&mut peer, json!({"op":"delete","thread":parent}))["reply"],
+        "deleted"
+    );
+    assert!(home.join("saved").exists());
+    assert_eq!(
+        call(&mut peer, json!({"op":"delete","thread":child}))["reply"],
+        "deleted"
+    );
+    assert!(!home.exists());
+}

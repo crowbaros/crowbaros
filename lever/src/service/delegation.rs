@@ -51,7 +51,7 @@ pub(super) fn check_review_change(
     changes_scope: bool,
 ) -> Result<(), (ErrorCode, String)> {
     let storage = |err| (ErrorCode::StorageError, err);
-    if record.task_for_child(thread).map_err(storage)?.is_some() {
+    if record.review_thread(thread).map_err(storage)?.is_some() {
         return Err((
             ErrorCode::Refused,
             "A read-only child keeps its original folder, harness, Model, effort and access.".into(),
@@ -77,6 +77,53 @@ impl ReviewGroup {
 }
 
 impl Service {
+    pub(super) fn handle_promote(&mut self, child: &str, expected: &str) -> RequestOutcome {
+        let record = self.recorded();
+        let (source, instance) = match record.review_thread(child) {
+            Ok(Some(review)) => review,
+            Ok(None) => return refused("Choose a child thread that is still attached."),
+            Err(err) => return storage(err),
+        };
+        if source.task != expected || source.independent {
+            return refused("The assignment changed or this thread is already independent.");
+        }
+        if [child, &source.thread]
+            .into_iter()
+            .any(|id| record.stop_pending(Some(id)) || record.being_deleted(id))
+            || record.working_turn_number(child).is_some() && record.stop_stands(child)
+        {
+            return refused("Wait for Stop or deletion to finish before making this thread independent.");
+        }
+        if let Some(harness) = self.thread_harness(child) {
+            let Some((id, session, false)) = self.review_slot(child) else {
+                return refused("The child’s harness changed. Check its access before making it independent.");
+            };
+            let saved = match record.review_session(child, id) {
+                Ok(saved) => saved,
+                Err(err) => return storage(err),
+            };
+            if id != instance
+                || saved.as_ref() != Some(session)
+                || harness
+                    .session_for_thread(child)
+                    .is_some_and(|sid| harness.session_current_mode(sid) != Some(&REVIEW_ACCESS.id()))
+            {
+                return refused("The child’s session no longer matches its read-only assignment.");
+            }
+        }
+        match self.record().promote(child, expected) {
+            Ok(broadcasts) if broadcasts.is_empty() => {
+                refused("Check the assignment, access and Stop status before making this thread independent.")
+            }
+            Ok(broadcasts) => RequestOutcome {
+                reply: Some(Reply::Ok.into()),
+                subscribe: None,
+                broadcasts,
+            },
+            Err(err) => storage(err),
+        }
+    }
+
     pub(super) fn handle_review(
         &mut self,
         peer: u64,
@@ -142,6 +189,18 @@ impl Service {
         if parent.cwd != cwd {
             return Err(refused("The parent is no longer in the task’s folder."));
         }
+        if !self.review_access_fits(thread, parent).map_err(storage)? {
+            return Err(refused(ReviewStatus::IncompatibleAccess.label()));
+        }
+        self.review_project_limits(cwd, folders, resolved)
+    }
+
+    fn review_project_limits<'a>(
+        &self,
+        cwd: &str,
+        folders: &'a ReviewFolders,
+        resolved: Option<&[bool]>,
+    ) -> Result<Vec<&'a ProjectDelegation>, RequestOutcome> {
         if !self.review_settings_current(folders.revision)
             || cwd != folders.cwd
             || self.project_delegation() != folders.rules
@@ -153,9 +212,6 @@ impl Service {
         let matches = resolved
             .filter(|items| items.len() == folders.rules.len())
             .ok_or_else(|| refused("Check the task folders. The parent needs a real folder without links."))?;
-        if !self.review_access_fits(thread, parent).map_err(storage)? {
-            return Err(refused(ReviewStatus::IncompatibleAccess.label()));
-        }
         Ok(folders
             .rules
             .iter()
@@ -219,7 +275,7 @@ impl Service {
                 && record
                     .task_for_child(child)
                     .map_err(storage)?
-                    .is_some_and(|(parent, _)| parent == request.thread)
+                    .is_some_and(|(parent, task)| parent == request.thread && !task.independent)
             {
                 return Err(refused("This child is busy. Wait for it to finish or start fresh."));
             }
@@ -308,20 +364,24 @@ impl Service {
         resolved: Option<&[bool]>,
     ) -> Result<(), RequestOutcome> {
         let record = self.recorded();
-        let (thread, task) = record
-            .task_for_child(child)
+        let (source, assigned_instance) = record
+            .review_thread(child)
             .map_err(storage)?
-            .ok_or_else(|| refused("The child is no longer attached."))?;
+            .ok_or_else(|| refused("The assignment is no longer available."))?;
         if record.stop_pending(Some(child))
             || record.being_deleted(child)
             || record.archived(child).map_err(storage)?
-            || task.instance != instance
+            || assigned_instance != instance
             || record.review_session(child, instance).map_err(storage)?.as_ref() != Some(session)
         {
             return Err(refused("The task or its harness changed before the message was sent."));
         }
-        let parent = self.review_parent(&thread)?;
-        let limits = self.review_limits(&thread, &parent, &session.cwd, folders, resolved)?;
+        let limits = if source.independent {
+            self.review_project_limits(&session.cwd, folders, resolved)?
+        } else {
+            let parent = self.review_parent(&source.thread)?;
+            self.review_limits(&source.thread, &parent, &session.cwd, folders, resolved)?
+        };
         match self.review_choice(instance, &session.model, &session.effort, &session.cwd, &limits)? {
             ReviewChoice::Available(_) => Ok(()),
             ReviewChoice::Unavailable(message) => Err(refused(message)),
@@ -444,7 +504,7 @@ impl Service {
     }
 
     fn review_parent(&self, thread: &str) -> Result<ThreadMeta, RequestOutcome> {
-        if self.recorded().task_for_child(thread).map_err(storage)?.is_some() {
+        if self.recorded().review_thread(thread).map_err(storage)?.is_some() {
             return Err(refused("A read-only child cannot delegate another task."));
         }
         match self.recorded().meta(thread) {

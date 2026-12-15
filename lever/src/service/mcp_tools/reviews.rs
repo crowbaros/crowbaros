@@ -204,6 +204,8 @@ impl Service {
                     .ok_or_else(|| bad_request("There is no such task in this thread and folder."))?;
                 if call.tool == mcp::TOOL_TASK_RESULT {
                     ReviewTool::Result(Box::new(result))
+                } else if result.task.independent {
+                    return Err(bad_request("This thread is independent. Only the person can stop it."));
                 } else {
                     let child = result
                         .task

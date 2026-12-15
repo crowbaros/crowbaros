@@ -46,13 +46,17 @@ can pass one check without passing the other. The person can also
   The same harness checks apply in a plain folder.
 - **Run the council.** The [skill](../../base/desktop/skills/council/SKILL.md)
   needs three exact choices. The bridge accepts one to three reviewers.
-  A parent can have at most three active across its groups, counting
-  children with running or queued follow-ups. A receipt means the work
-  was recorded. A child can still fail to start.
+  A parent can have at most three active attached children across its
+  groups, counting children with running or queued follow-ups. A receipt
+  means the work was recorded. A child can still fail to start.
 - **Follow the work.** The [drawer](../../apps/shell/README.md#how-it-behaves-on-the-desktop)
   and [terminal](../../lever/README.md#tasks) show the same assignments.
   Stop one child to leave the others working. Stop the parent to stop
   attached work and suppress pending returns.
+- **[Make a branch independent][L09].** In the child, choose **Make
+  independent…** or run `crowbar-agent promote CHILD`. Confirm to keep
+  this branch working when the former parent stops. It keeps the source
+  link, assigned result and read-only access.
 - **Read the answer.** When the group settles, Lever can start one parent
   turn with the outcomes in request order. Each answer contributes up to
   4,096 bytes of untrusted evidence. Open the assigned turn for more.
@@ -65,7 +69,7 @@ can pass one check without passing the other. The person can also
 
 ## Where to start
 
-1. [Promote a branch][L09] or [move the parent][L10] while the child works.
+1. [Move the parent][L10] while the child works.
 2. [Stop one group][L13] or [resume interrupted work][L14] while
    keeping the other assignments independent.
 
@@ -79,7 +83,7 @@ goal is complete.
 
 | Goal | Progress | Decisions |
 | --- | --- | --- |
-| [1. Threads working together](lever-issues.md#1-threads-working-together) | A parent can request a fresh review or research task, or continue with an idle child. Promotion and moving the parent remain. | Q1–13, Q21–22, Q28 |
+| [1. Threads working together](lever-issues.md#1-threads-working-together) | A parent can request a fresh review or research task, or reuse an idle child. The person can make the child independent. Moving the parent remains. | Q1–13, Q19, Q21–22, Q26, Q28 |
 | [2. Seeing the work](lever-issues.md#2-seeing-the-work) | [Follow and answer a review](lever-drawer-2026-12-14.md) beside its parent, [inspect the evidence](../../lever/README.md#review-evidence) and request a fresh check. | Q4–5, Q18–19, Q38–44, Q50–51, Q60 |
 | [3. Coordinating work](lever-issues.md#3-coordinating-work) | Parallel reviews return together. Group controls, deliberate recovery, dependencies, messaging and nesting remain. | Q9, Q13, Q16, Q22–29, Q47–51 |
 | [4. Teams and roles](lever-issues.md#4-teams-and-roles) | The council skill works with explicit choices. Saved roles, teams and project members remain. | Q29–36 |
@@ -148,7 +152,7 @@ Keep these numbers stable when updating status.
 | **Q1** | Keep native subagents in their owning thread. Give delegated children their own sessions and records. Show both in the drawer with the controls each supports. | **In use** · The drawer can show a review beside a native helper. [B4] [C4] |
 | **Q2** | A task can be research, writing, troubleshooting or desktop work. It needs no project or Git repository. | **Partial** · Reviews and read-only research work in a plain folder. Writing and desktop assignments remain. [B6] [L07] [L28] [L31] |
 | **Q3** | Let the person choose **Only when I ask**, **Ask before delegating** or **Whenever useful**. Default to **Whenever useful**. | **In use** · [Lever Settings](../../apps/lever-settings/README.md#pages-and-live-sync) controls the preference. Harness checks still apply. The bridge asks the person when a stricter preference requires it. [B2] [C2] |
-| **Q4** | Keep attached work under its parent. Let the person make a child independent without losing its history. | **Partial** · Search can find a child. Promotion still needs to transfer control of the branch. [C4] [L09] |
+| **Q4** | Keep attached work under its parent. Let the person make a child independent without losing its history. | **In use** · The drawer and terminal confirm promotion. The [branch checks](lever-promotion-2026-12-15.md) cover Stop, restart and the original result. [C4] [L09] |
 | **Q5** | Show purpose, elapsed time, progress and requests on the turn that asked. Choose **Waiting for you** above the parent conversation to open the child that asked. | **In use** · The child has its own composer and Stop. Open it to inspect, answer or steer. The [desktop walkthrough](lever-drawer-2026-12-14.md) exercises the shortcut from both layouts. [C4] [C5] [L11] |
 | **Q6** | Let a capable harness use its native workers for concurrent edits within its permissions. Allow separate Lever children to edit only when their assignments permit it. | **Partial** · The drawer can show [Swarm workers](antigravity-worker-rows-2026-12-12.md). Lever’s own review children stay read-only. [B6] [L31] |
 
@@ -158,7 +162,7 @@ Keep these numbers stable when updating status.
 | --- | --- | --- |
 | **Q7** | Prefer a harness’s own helpers when they fit the task. Use Lever when work needs another harness or its own thread. | **Partial** · The [system skill](../../base/desktop/skills/crowbaros/SKILL.md#read-only-research) guides the choice for research. Independent reviews get fresh threads. [C2] [L07] |
 | **Q8** | Offer shared work in the parent’s folder and work in separate writable copies. Respect the person’s choice within policy. | **Planned** · A shared review folder permits reads. Q55 covers how to choose a place to edit. [L31] [L32] [L33] |
-| **Q9** | Allow nesting for eligible work. Start with configurable limits of three levels and eight active delegated threads per originating thread. Native helpers stay with their harness. | **Planned** · A parent can have three active reviewers across all groups. Reviewers cannot delegate. [C3] [L18] |
+| **Q9** | Allow nesting for eligible work. Start with configurable limits of three levels and eight active delegated threads per originating thread. Native helpers stay with their harness. | **Planned** · A parent can have three active attached reviewers across all groups. Reviewers cannot delegate. [C3] [L18] |
 | **Q10** | Allow automatic selection among eligible instances and Models. Default **Allow delegation** on for enabled instances. Honor an explicit instance, Model and effort. | **Partial** · Discovery respects the settings. A council asks for missing choices. More adapters need separate proof for starting and taking work. [B1] [B2] [L01] [L02] [L03] [L04] [L05] |
 | **Q11** | Start fresh with the brief, applicable instructions, skills and project context. Let a parent explicitly select extra context for other kinds of work. | **Partial** · Research accepts explicitly selected text. Independent reviews take the brief alone. Neither inherits parent history or shares. [B6] [L07] |
 | **Q12** | Keep each child’s access at or below its parent’s. Never inherit a share or root allowance. If limits cannot be compared, withhold the brief until the person chooses verifiable limits. | **In use** · A reviewer must be read-only even under a Full access parent. Confirm the instance and folder again on launch and follow-up. [A3] [B6] [L01] [L02] [L03] |
@@ -173,7 +177,7 @@ Keep these numbers stable when updating status.
 | **Q16** | Let collaborators send direct messages across harnesses and share a discussion visible to the parent and the person. | **Planned** · Independent reviews cannot use the Crowbar bridge. Continue to block communication between them when other groups gain it. [L17] |
 | **Q17** | Use declared work and observed file activity to warn about overlapping edits. Explain uncertainty and offer a separate copy. | **Planned** · Keep ordinary filesystem operations available. Never promise isolation in a shared folder. [L31] [L33] |
 | **Q18** | A result links to findings, decisions, files, tests, captures, open questions and recommendations where available. The parent weighs the evidence. | **In use** · A finding links to the assigned turn and the parent’s work. Inspect recorded edits, test commands and permitted captures alongside the revision when available. [B3] [C1] [L12] |
-| **Q19** | Let the person redirect or stop work at any level, visit it or make an attached branch independent. Keep emergency Stop available. | **Partial** · Child, parent and global Stop work. Group control, promotion, nesting and visits remain. [B5] [C5] [L09] [L13] [L18] [L29] |
+| **Q19** | Let the person redirect or stop work at any level, visit it or make an attached branch independent. Keep emergency Stop available. | **Partial** · Child, parent and global Stop follow the new ownership after promotion. Group control, nesting and visits remain. [B5] [C5] [L09] [L13] [L18] [L29] |
 | **Q20** | Keep the record and policy on each thread’s own machine. Hand work across paired machines and let the person answer remote requests. | **Planned** · Start with a single remote task. Prove ownership on reconnect before distributing a group. [L40] [L41] |
 | **Q21** | Rework the parts of Lever that block a safe assignment. Preserve ordinary thread and harness behavior. The drawer, terminal and bridge share Lever operations. | **In use** · Turn preparation, the durable write and launch are separate. The caller’s authority is distinct from the message origin. [A1] [A2] [A4] [C2] |
 
@@ -185,7 +189,7 @@ Keep these numbers stable when updating status.
 | **Q23** | Group related tasks by purpose, with progress, results, communication and Stop. A single assignment needs no team setup. | **Partial** · Groups have labels and ordered results. Group Stop and discussion remain. [C3] [C4] [L13] [L17] |
 | **Q24** | Default to independent work. Let collaborators communicate, or run tasks in sequence as prerequisites finish. Enforce the chosen mode on reads and messages. | **Partial** · Review groups have fixed membership and independent sessions. [C3] [L16] [L17] |
 | **Q25** | Let Lever start a task once its prerequisites succeed without keeping a Model running to coordinate it. | **Planned** · Reject cycles and explain blocked dependents. Recheck permission before launch. [L16] |
-| **Q26** | Stop a task and its descendants, a group and its members, or a thread and its attached branch. Promotion ends the former parent’s control. Super+Escape reaches all work. | **Partial** · A child Stop spares siblings. A parent Stop suppresses pending returns and keeps recorded results. Group and nested scopes remain. [B5] [C1] [L09] [L13] [L18] |
+| **Q26** | Stop a task and its descendants, a group and its members, or a thread and its attached branch. Promotion ends the former parent’s control. Super+Escape reaches all work. | **Partial** · Stop follows attached work, spares promoted branches and preserves recorded results. Store fixtures cover deeper branches. Group Stop and nested assignments remain. [B5] [C1] [L09] [L13] [L18] |
 | **Q27** | Preserve relationships, pending work, dependencies and outcomes across restart. Offer individual or collective recovery without blindly repeating an effect. | **Partial** · Uncertain work is interrupted. Unclaimed results stay held. Explicit recovery and dependent tasks remain. [B5] [C1] [L14] [L16] |
 | **Q28** | Change a parent’s harness or Model while compatible children continue. Hand over assignments, progress, available results and pending decisions. | **Partial** · An idle parent can change Model within its instance under the usual checks. During a review Lever refuses a change of harness, folder or access. A new session must prove its own access. [B6] [L10] |
 | **Q29** | Keep a teammate’s role and project thread when its process shuts down. Resume that member on demand. | **Partial** · A parent can resume an idle child after restart. Saved roles and project membership remain. [L08] [L21] |

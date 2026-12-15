@@ -1920,6 +1920,18 @@ fn review_group_progress_keeps_the_work_first_and_only_folds_success() {
     let urgent = ReviewGroup::new(&tasks, std::slice::from_ref(&waiting), true, Some(false), 30);
     assert!(urgent.open && urgent.attention);
     assert_eq!(urgent.progress, "1 waiting for you · 1 working · 1 done");
+    let mut promoted = tasks.clone();
+    promoted[2].independent = true;
+    let separate = ReviewGroup::new(&promoted, std::slice::from_ref(&waiting), true, None, 30);
+    assert!(!separate.attention);
+    assert_eq!(separate.progress, "1 working · 1 independent · 1 done");
+    let offline = ReviewGroup::new(&promoted, std::slice::from_ref(&waiting), false, None, 30);
+    assert_eq!(offline.progress, "2 offline · 1 done");
+    promoted[2].state = TaskState::Done;
+    promoted[2].ended = Some(31);
+    let later = ReviewGroup::new(&promoted, std::slice::from_ref(&waiting), true, None, 35);
+    assert!(!later.attention);
+    assert_eq!(later.progress, "1 working · 2 done");
     assert_eq!(
         ReviewGroup::new(&tasks, &[], false, None, 30).progress,
         "2 offline · 1 done"

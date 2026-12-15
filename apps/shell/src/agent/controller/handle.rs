@@ -42,6 +42,7 @@ impl AgentController {
         self.asks.drawer_reset(&mut self.composer.drafts);
         self.composer.current_draft.clear();
         self.in_hand.cancel_delete();
+        self.in_hand.review.promotion = None;
         // Where home is does not change with the drawer going up and away.
         self.project = ProjectFormState {
             browse_home: self.project.browse_home.take(),
@@ -498,6 +499,8 @@ impl AgentController {
                     effects.push(AgentEffect::NotifyDrawer);
                 } else if self.in_hand.confirm_delete() {
                     self.apply_action(ThreadAction::CancelDelete, &mut effects);
+                } else if self.confirm_promotion() {
+                    self.apply_action(ThreadAction::CancelPromotion, &mut effects);
                 } else if self.project_form_open() {
                     self.apply_action(ThreadAction::CancelMakeProject, &mut effects);
                 } else if self.menu().is_some() {

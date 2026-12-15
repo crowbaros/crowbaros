@@ -2012,6 +2012,29 @@ fn old_thread_records_need_no_task_fields_and_task_events_share_the_turn_summary
 }
 
 #[test]
+fn promotion_updates_a_finished_summary_without_allowing_a_late_event_to_reattach_it() {
+    let original: TaskSummary = serde_json::from_value(json!({
+        "id":"check","group":"review","turn":3,"position":0,"state":"done","ended":2,
+        "instance":"work","model":"example","started":1,"child":{"thread":"child","turn":1}
+    }))
+    .unwrap();
+    let mut independent = original.clone();
+    independent.independent = true;
+    assert!(independent.supersedes(&original));
+    assert!(!original.supersedes(&independent));
+    assert!(!independent.supersedes(&independent));
+    let mut deleted = original.clone();
+    deleted.child = None;
+    assert!(deleted.supersedes(&independent));
+    assert!(!independent.supersedes(&deleted));
+    let mut stale = independent.clone();
+    stale.state = TaskState::Working;
+    stale.ended = None;
+    assert!(!stale.supersedes(&original));
+    assert!(independent.supersedes(&stale));
+}
+
+#[test]
 fn a_review_receipt_preserves_the_single_task_shape_and_ordered_group_refusals() {
     for value in [
         json!({"reply":"review-accepted","thread":"parent","turn":1,"key":"first","group":"group","task":"a","child":"one"}),

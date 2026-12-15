@@ -652,6 +652,14 @@ historical behavior evidence, not a current Fedora workflow.
   composer. **Hide review** returns without stopping the work. At 1,024
   pixels the list fits too. If the parent is archived or unavailable,
   the child still opens on its own. See the [desktop walkthrough](../../docs/development/lever-drawer-2026-12-14.md).
+- In a child, choose **Make independent…** (`ask-promotion`) even while
+  it works. Read what will continue, then choose **Make independent**
+  (`confirm-promotion`) or **Cancel** (`cancel-promotion`). The
+  [independent thread](../../lever/README.md#promote) gets its own row
+  and keeps its read-only access. **Open source** returns to the turn
+  that asked. The original task can still return its result once.
+  **Stop thread** reaches this branch. Stopping the former parent leaves
+  the branch running. Super+Escape still stops everything.
 - **Show evidence** opens the [local comparison](../../lever/README.md#review-evidence)
   for the latest assigned turn. A change to the revision, folder or Lever settings
   can make the answer stale. **Refresh** checks again without contacting a
@@ -685,7 +693,7 @@ historical behavior evidence, not a current Fedora workflow.
   composer had focus in the last 16 conversations. It can load earlier
   pages to return to the same turn. The parent beside a review scrolls
   independently. A follow-up in the child leaves the assigned answer intact.
-- The thread list shows the parent where its most recent child activity
+- The thread list shows the parent where its most recent attached child activity
   would appear. It counts working reviews, questions and child drafts on
   that row. Search includes the children. A child whose parent is missing
   or archived still has its own row. Groups working on an earlier page

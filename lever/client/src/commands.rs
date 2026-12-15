@@ -2,12 +2,12 @@
 //! status, models, efforts, commands, modes, projects, answers, unqueue, stop,
 //! and thread lifecycle (archive/delete).
 
-use crate::connection::{Connection, plain};
+use crate::connection::{Connection, Happening, Typing, plain};
 use crate::ended::Ended;
 use crate::render::{mode_name, refused, task_line, task_origin};
 use crowbar_protocol::lever::{
     ClientRequest, ErrorCode, HarnessInstanceConfig, HarnessInstanceStatus, HarnessKind, InstanceModelsConfig,
-    InstancesSnapshot, NewThreadStart, Reply, ReviewMembers, ReviewRequest, ThreadState,
+    InstancesSnapshot, NewThreadStart, PROMOTION_EXPLANATION, Reply, ReviewMembers, ReviewRequest, ThreadState,
 };
 use std::collections::BTreeMap;
 use std::io::{Read, Result};
@@ -360,6 +360,52 @@ pub(crate) fn models(lever: &mut Connection, instance: Option<&str>) -> Result<E
             println!("{id}  {name}{mark}");
         }
     }
+    Ok(Ended::Done)
+}
+
+pub(crate) fn promote(lever: &mut Connection, thread: &str) -> Result<Ended> {
+    let reply = lever.request(&ClientRequest::Tasks {
+        thread: thread.into(),
+        before: None,
+    })?;
+    let Reply::Tasks(page) = reply else {
+        refused(&reply);
+        return Ok(Ended::Failed);
+    };
+    let Some(source) = page
+        .parent
+        .filter(|source| !source.independent && page.thread == thread)
+    else {
+        eprintln!("Choose a child thread that is still attached.");
+        return Ok(Ended::Refused);
+    };
+    eprintln!("{} · {}", plain(thread), task_origin(&source));
+    eprintln!("{PROMOTION_EXPLANATION}");
+    eprint!("Make this thread independent? Type yes to confirm: ");
+    loop {
+        match lever.next(Typing::Wanted)? {
+            Happening::Server(_) => continue,
+            Happening::Line(line) if line.trim() == "yes" => break,
+            Happening::Line(_) | Happening::EndOfInput => {
+                eprintln!("Cancelled.");
+                return Ok(Ended::Refused);
+            }
+            Happening::Interrupt => return Ok(Ended::Stopped),
+        }
+    }
+    let reply = lever.request(&ClientRequest::Promote {
+        thread: thread.into(),
+        task: source.task,
+    })?;
+    if !matches!(reply, Reply::Ok) {
+        refused(&reply);
+        return Ok(Ended::Failed);
+    }
+    println!(
+        "{} is independent. Stop this branch with crowbar-agent --stop {}.",
+        plain(thread),
+        plain(thread)
+    );
     Ok(Ended::Done)
 }
 
@@ -763,8 +809,13 @@ pub(crate) fn list(lever: &mut Connection) -> Result<Ended> {
             ThreadState::Interrupted => "  (interrupted)",
             ThreadState::Idle | ThreadState::Done | ThreadState::Other(_) => "",
         };
+        let independent = if thread.parent.as_ref().is_some_and(|source| source.independent) {
+            "  (independent)"
+        } else {
+            ""
+        };
         println!(
-            "{}  {:<14}  {} turn{}  {}{sub_note}{badge}",
+            "{}  {:<14}  {} turn{}  {}{sub_note}{badge}{independent}",
             plain(&thread.thread),
             ago(now.saturating_sub(updated)),
             thread.turns,

@@ -379,6 +379,25 @@ impl AgentController {
             ThreadAction::Acts(turn) => self.unfolded.toggle_acts(turn),
             ThreadAction::Subagent(id) => self.unfolded.toggle_subagent(id),
             ThreadAction::Subagents(turn) => self.unfolded.toggle_subagent_group(turn),
+            ThreadAction::AskPromotion(thread) => {
+                if !self.open_assignment(&thread) || !self.state.connected() {
+                    return false;
+                }
+                let Some(source) = self.state.task_parent().filter(|source| !source.independent) else {
+                    return false;
+                };
+                self.in_hand.review.promotion = Some(source.task.clone());
+            }
+            ThreadAction::ConfirmPromotion(thread) => {
+                if !self.open_assignment(&thread) || !self.confirm_promotion() {
+                    return false;
+                }
+                let Some(task) = self.in_hand.review.promotion.take() else {
+                    return false;
+                };
+                effects.push(AgentEffect::SendLeverCommand(AgentCommand::Promote { thread, task }));
+            }
+            ThreadAction::CancelPromotion => self.in_hand.review.promotion = None,
             ThreadAction::ReviewDetails(thread) => {
                 if !self.open_assignment(&thread) {
                     return false;

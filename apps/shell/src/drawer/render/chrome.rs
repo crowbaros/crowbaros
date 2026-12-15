@@ -371,7 +371,7 @@ impl AgentSurface {
         let state = &controller.state;
         let free = state.connected() && !state.loading() && !state.sending();
         let back_to = state
-            .visible_parent()
+            .attached_parent()
             .filter(|_| view == View::Thread)
             .map(|link| link.thread.clone());
         let split = layout == Layout::Split && back_to.is_none();
@@ -438,7 +438,7 @@ impl AgentSurface {
                 .filter(|cwd| !cwd.is_empty())
                 .map(|cwd| display_folder_path(cwd, controller.project.browse_home.as_deref()))
                 .filter(|folder| folder != "~");
-            let origin = state.visible_parent().filter(|_| view == View::Thread);
+            let origin = state.attached_parent().filter(|_| view == View::Thread);
             bar = bar.child(
                 div()
                     .flex_1()
@@ -499,7 +499,7 @@ impl AgentSurface {
             let name = if view == View::List { "Threads" } else { "Agent" };
             bar = bar.child(self.brand(name, state, mark, p));
         }
-        if !beside && (view != View::Thread || state.visible_parent().is_none()) && bar_offers_new_thread(view, layout)
+        if !beside && (view != View::Thread || state.attached_parent().is_none()) && bar_offers_new_thread(view, layout)
         {
             bar = bar.child(self.new_thread_button(free, p, cx));
         }
@@ -1463,6 +1463,7 @@ impl AgentSurface {
 
     pub(super) fn stop_control(&self, state: &agent::AgentState, p: Palette, cx: &mut Context<Self>) -> Stateful<Div> {
         let label = state.task_parent().map(|task| match task.kind {
+            _ if task.independent => "Stop thread",
             crowbar_protocol::lever::TaskKind::Review => "Stop review",
             crowbar_protocol::lever::TaskKind::Research => "Stop research",
             crowbar_protocol::lever::TaskKind::Other(_) => "Stop task",
