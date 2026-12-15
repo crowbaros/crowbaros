@@ -167,7 +167,7 @@ impl AgentSurface {
             .filter(|_| controller.state.can_stop_parent(parent))
             .map(|child| {
                 self.stop_button(
-                    Some("Stop parent"),
+                    Some("Stop all"),
                     AgentIntent::StopParent {
                         child: child.to_owned(),
                         parent: target.clone(),

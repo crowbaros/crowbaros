@@ -1474,7 +1474,9 @@ impl AgentSurface {
         let parent = matches!(intent, AgentIntent::StopParent { .. });
         let id = if parent { "stop-parent" } else { "stop" };
         let tip = if parent {
-            "Stop the parent and its attached work"
+            "Stop all work in the parent and its attached threads"
+        } else if label == Some("Stop all") {
+            "Stop all work in this thread and its attached threads"
         } else {
             label.unwrap_or("Stop")
         };
@@ -1659,14 +1661,24 @@ impl AgentSurface {
                 actions = actions.child(stop_btn);
             }
             actions.into_any_element()
-        } else if !can_send && let Some(stop_btn) = stop_control {
-            stop_btn.into_any_element()
         } else {
             let quote_count = controller.staged_quotes.len();
             let sends_quotes = matches!(agent::slash::typed(controller.draft.trim()), agent::slash::Typed::Words);
             let show_quote_pill = can_send && quote_count > 0 && sends_quotes && column >= 520.;
+            let send_message = |this: &mut Self, w: &mut Window, cx: &mut Context<Self>| {
+                if this.quote_editing_id().is_some() {
+                    this.confirm_quote_popover(w, cx);
+                }
+                this.dispatch_intent(AgentIntent::Enter, w, cx);
+                this.focus_composer(w, cx);
+            };
             let send_btn = div()
                 .id("send-agent-message")
+                .role(Role::Button)
+                .aria_label("Send message")
+                .aria_disabled(!can_send)
+                .border_1()
+                .border_color(transparent_black())
                 .relative()
                 .flex_none()
                 .h(px(style::CONTROL))
@@ -1678,8 +1690,15 @@ impl AgentSurface {
                 .justify_center()
                 .when(can_send, |btn| {
                     btn.bg(rgb(p.accent))
+                        .tab_index(0)
+                        .focus(move |s| s.border_color(rgb(style::primary_focus(p))))
                         .cursor_pointer()
                         .hover(|s| s.opacity(0.9))
+                        .on_click(cx.listener(move |this, _, w, cx| send_message(this, w, cx)))
+                        .on_action(cx.listener(move |this, _: &SendMessage, w, cx| {
+                            cx.stop_propagation();
+                            send_message(this, w, cx);
+                        }))
                         .when(show_quote_pill, |btn| {
                             btn.text_size(px(style::SMALL))
                                 .font_weight(FontWeight::SEMIBOLD)
@@ -1689,25 +1708,18 @@ impl AgentSurface {
                         .child(icon("arrow-up", p.on_accent, if show_quote_pill { 14. } else { 16. }))
                 })
                 .when(!can_send, |btn| {
-                    btn.bg(rgb(style::mix(field_fill(p), p.line, 0.5)))
-                        .child(div().opacity(0.45).child(icon("arrow-up", p.muted, 16.)))
+                    btn.bg(rgb(style::mix(field_fill(p), p.line, 0.28)))
+                        .child(icon("arrow-up", p.muted, 16.))
                 })
-                .child(tracked(&self.frame, "send".into(), false))
-                .on_click(cx.listener(|this, _, w, cx| {
-                    if this.quote_editing_id().is_some() {
-                        this.confirm_quote_popover(w, cx);
-                    }
-                    this.dispatch_intent(AgentIntent::Enter, w, cx);
-                    this.focus_composer(w, cx);
-                }));
+                .child(tracked(&self.frame, "send".into(), false));
             if let Some(stop_btn) = stop_control {
                 div()
                     .flex_none()
                     .flex()
                     .items_center()
                     .gap(px(6.))
-                    .child(send_btn)
                     .child(stop_btn)
+                    .child(send_btn)
                     .into_any_element()
             } else {
                 send_btn.into_any_element()

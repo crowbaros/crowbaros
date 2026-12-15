@@ -2414,6 +2414,90 @@ fn review_drawer(cx: &mut gpui::TestAppContext) -> gpui::Entity<crate::model::Mo
 }
 
 #[gpui::test]
+fn send_and_stop_stay_in_place_while_a_working_thread_gets_a_draft(cx: &mut gpui::TestAppContext) {
+    use crate::agent::wire::parse_agent_event;
+    use gpui::{Role, px, size};
+    use serde_json::json;
+    let model = review_drawer(cx);
+    model.update(cx, |m, _| {
+        m.agent.handle_event(
+            parse_agent_event(&json!({"event":"threads","threads":[
+                {"thread":"parent","title":"Review the work"},
+                {"thread":"child","title":"Check the tests","working":true,
+                 "parent":{"thread":"parent","turn":1,"group":"check","task":"test"}}
+            ]}))
+            .unwrap(),
+        );
+        assert!(m.agent.state().attached_work());
+    });
+    let (view, win) =
+        cx.add_window_view(|_, cx| super::AgentSurface::new(model, "Virtual-1".into(), 0., 1280., false, cx));
+    for width in [360., 480., 600., 980.] {
+        win.simulate_resize(size(px(width), px(800.)));
+        let mut original = None;
+        for draft in ["", "Please check this too.", ""] {
+            win.update(|_, cx| {
+                view.read(cx)
+                    .input
+                    .clone()
+                    .update(cx, |input, cx| input.set_text(draft, cx))
+            });
+            win.run_until_parked();
+            let bounds = view.read_with(win, |v, _| {
+                let frame = v.frame.borrow();
+                let control = |key| {
+                    frame
+                        .controls
+                        .iter()
+                        .find(|(id, _, _)| id == key)
+                        .unwrap_or_else(|| panic!("Missing {key}"))
+                        .1
+                };
+                (control("stop"), control("send"))
+            });
+            assert!(
+                bounds.0.right() < bounds.1.left() && bounds.1.right() < px(width),
+                "{bounds:?}"
+            );
+            assert_eq!(bounds, *original.get_or_insert(bounds));
+            let tree = crowbar_ui::capture_window_tree(win).unwrap();
+            let send = tree
+                .nodes
+                .iter()
+                .find(|(_, n)| n.role() == Role::Button && n.label() == Some("Send message"))
+                .unwrap();
+            assert_eq!(send.1.is_disabled(), draft.is_empty());
+        }
+    }
+    win.update(|w, cx| {
+        view.read(cx).model.clone().update(cx, |m, _| {
+            m.agent.handle_event(
+                parse_agent_event(&json!({"event":"threads","threads":[
+                    {"thread":"parent","title":"Review the work","working":true}
+                ]}))
+                .unwrap(),
+            );
+            m.agent.handle_event(
+                parse_agent_event(&json!({"reply":"resumed","thread":"parent","working":true,
+                "turns":[{"turn":1,"message":"Check the work","state":"working"}]}))
+                .unwrap(),
+            );
+            assert!(!m.agent.state().attached_work());
+        });
+        w.refresh();
+    });
+    win.run_until_parked();
+    let tree = crowbar_ui::capture_window_tree(win).unwrap();
+    for action in ["Stop", "Send message"] {
+        assert!(
+            tree.nodes
+                .iter()
+                .any(|(_, n)| n.role() == Role::Button && n.label() == Some(action))
+        );
+    }
+}
+
+#[gpui::test]
 fn research_in_a_plain_thread_shows_the_parent_and_opens_the_brief_and_answer(cx: &mut gpui::TestAppContext) {
     use super::reviews::ReviewGroup;
     use crate::agent::wire::parse_agent_event;

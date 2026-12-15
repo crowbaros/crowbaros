@@ -719,10 +719,10 @@ historical behavior evidence, not a current Fedora workflow.
 - **Review results** introduces the parent's answer and names the
   originating turn. Neither the return prompt nor the assignment brief
   has a personal message bubble or **Send again**. **Stop all** in the
-  parent and **Stop parent** alongside a review stop the parent and its
+  parent, including alongside a review, stops that parent and its
   attached work, even between parent turns. **Stop review** stops just
-  that child.
-  A person can still message the parent while only the child works.
+  that child. While a child works, the parent's Send arrow stays beside
+  **Stop all** and lights up when a message is ready.
 - The mark covers every thread, from Lever's `activity` and Fulcrum's
   `shares_changed` and `asks`: `Waiting` while any request waits, or while
   Fulcrum holds a thread's ask to act as root (it draws that ask over the
