@@ -135,7 +135,7 @@ impl BluetoothPage {
         p: Palette,
         w: &Window,
         cx: &Context<Settings>,
-    ) -> (Div, Div) {
+    ) -> (gpui::Stateful<Div>, Div) {
         let enabled = !self.state.async_state.is_in_flight();
         let powered = adapter.powered;
         let scanning = adapter.discovering;
@@ -170,6 +170,11 @@ impl BluetoothPage {
         });
         let controls = div()
             .debug_selector(|| "Bluetooth controls".into())
+            .id(match (powered, scanning) {
+                (false, _) => "bluetooth-off",
+                (true, false) => "bluetooth-on",
+                (true, true) => "bluetooth-scanning",
+            })
             .flex()
             .items_center()
             .gap_2()
