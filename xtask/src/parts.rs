@@ -25,7 +25,7 @@
 
 use std::{collections::BTreeSet, path::Path};
 
-use crate::source::{Token, after_types, group_end, read_code, read_sources, spells};
+use crate::source::{SourceFile, Token, after_types, group_end, read_code, read_sources, spells};
 
 /// The types that hold a part's state, each as the directory its part is
 /// directly inside, its name, and why what it keeps is its own. Every field
@@ -426,10 +426,10 @@ fn modules_to(dir: &str) -> Vec<&str> {
 /// inside `dir`, keeps its fields, among the sources `files`: that no file
 /// under `dir` declares it, or two do, or the directory's own file does, or
 /// each field that reaches outside its part.
-fn open_fields(files: &[(String, String)], dir: &str, type_name: &str) -> Result<Vec<String>, String> {
+fn open_fields(files: &[SourceFile<'_, String>], dir: &str, type_name: &str) -> Result<Vec<String>, String> {
     let under = format!("{dir}/");
     let mut declared = Vec::new();
-    for file in read_code(files) {
+    for file in files {
         if file.test_only || !file.path.starts_with(&under) {
             continue;
         }
@@ -491,19 +491,20 @@ fn part_state_errors(
     still_open: &[(&str, &str)],
 ) -> Vec<String> {
     let mut errors = Vec::new();
+    let files = read_code(files);
     for (dir, type_name, why) in closed {
         if why.trim().is_empty() {
             errors.push(format!(
                 "PART_STATE lists `{type_name}` in `{dir}` with no reason: say why what it keeps is its own"
             ));
         }
-        match open_fields(files, dir, type_name) {
+        match open_fields(&files, dir, type_name) {
             Ok(open) => errors.extend(open),
             Err(err) => errors.push(format!("PART_STATE lists `{type_name}` in `{dir}`, but {err}")),
         }
     }
     for (dir, type_name) in still_open {
-        match open_fields(files, dir, type_name) {
+        match open_fields(&files, dir, type_name) {
             Ok(open) if open.is_empty() => errors.push(format!(
                 "PART_STATE_STILL_OPEN lists `{type_name}` in `{dir}`, and every field of it stays inside its part now: move it to PART_STATE, with why what it keeps is its own"
             )),
