@@ -1539,7 +1539,7 @@ fn a_narrow_picker_names_the_destination_and_keeps_settings_in_reach(cx: &mut gp
         });
     });
     let scale = f64::from(win.update(|w, _| w.scale_factor()));
-    for width in [880., 360.] {
+    for width in [880., 420., 360.] {
         win.simulate_resize(size(px(width), px(800.)));
         win.run_until_parked();
         let tree = crowbar_ui::capture_window_tree(win).unwrap();
@@ -1554,6 +1554,18 @@ fn a_narrow_picker_names_the_destination_and_keeps_settings_in_reach(cx: &mut gp
         };
         let harness = bounds(Role::Button, "OpenCode");
         let provider = bounds(Role::Button, "OpenCode Zen");
+        let source = bounds(Role::Switch, "Free hosted Models for OpenCode");
+        let settings = tree
+            .nodes
+            .iter()
+            .find_map(|(_, node)| {
+                let rect = node.bounds()?;
+                (node.role() == Role::Button && node.label() == Some("Lever Settings") && rect.y0 == source.y0)
+                    .then_some(rect)
+            })
+            .expect("Lever Settings should be beside the free Models switch");
+        assert!(source.width() >= 248. * scale, "{width} {source:?}");
+        assert!(settings.x0 >= source.x1 + 6. * scale, "{source:?} {settings:?}");
         let current = tree
             .nodes
             .iter()
@@ -1566,7 +1578,7 @@ fn a_narrow_picker_names_the_destination_and_keeps_settings_in_reach(cx: &mut gp
         }));
         assert!(harness.width() >= 88. * scale, "{harness:?}");
         assert!(bounds(Role::Heading, "Harness").x0 <= harness.x0 + 8. * scale);
-        if width < 400. {
+        if width < 512. {
             assert!(bounds(Role::Heading, "Harness").y1 <= harness.y0);
             assert!(harness.y1 <= provider.y0);
         } else {
@@ -1577,16 +1589,16 @@ fn a_narrow_picker_names_the_destination_and_keeps_settings_in_reach(cx: &mut gp
     let hosted = tree
         .nodes
         .iter()
-        .find(|(_, n)| n.role() == Role::Switch && n.label() == Some("Free hosted Models"))
+        .find(|(_, n)| n.role() == Role::Switch && n.label() == Some("Free hosted Models for OpenCode"))
         .unwrap();
     assert_eq!(
         hosted.1.description(),
-        Some("Applies to OpenCode. Requests go to OpenCode’s makers.")
+        Some("All threads · Requests go to OpenCode’s makers.")
     );
     for (role, label) in [
         (Role::Button, "OpenCode Zen"),
         (Role::Button, "Model 1"),
-        (Role::Switch, "Free hosted Models"),
+        (Role::Switch, "Free hosted Models for OpenCode"),
         (Role::Button, "Lever Settings"),
         (Role::Button, "Current settings · Medium effort · Accept edits"),
         (Role::Status, "Picking a Model moves this thread to OpenCode"),
@@ -1647,13 +1659,16 @@ fn a_narrow_picker_names_the_destination_and_keeps_settings_in_reach(cx: &mut gp
     expanded(win, false);
     assert!(tree.nodes.iter().any(|_| {
         win.simulate_keystrokes("tab");
-        focused(win, "Free hosted Models")
+        focused(win, "Free hosted Models for OpenCode")
     }));
     win.simulate_keystrokes("tab");
     assert!(focused(win, "Lever Settings"));
     for height in [540., 480.] {
         win.simulate_resize(size(px(360.), px(height)));
-        for (key, action) in [("shift-tab", "Free hosted Models"), ("tab", "Lever Settings")] {
+        for (key, action) in [
+            ("shift-tab", "Free hosted Models for OpenCode"),
+            ("tab", "Lever Settings"),
+        ] {
             win.simulate_keystrokes(key);
             win.update(gpui::Window::simulate_next_frame);
             win.run_until_parked();
@@ -1683,7 +1698,12 @@ fn a_narrow_picker_names_the_destination_and_keeps_settings_in_reach(cx: &mut gp
     }
     win.simulate_keystrokes("shift-tab shift-tab enter");
     expanded(win, true);
-    for label in ["Accept edits", "Ask first", "Free hosted Models", "Lever Settings"] {
+    for label in [
+        "Accept edits",
+        "Ask first",
+        "Free hosted Models for OpenCode",
+        "Lever Settings",
+    ] {
         win.simulate_keystrokes("tab");
         win.update(gpui::Window::simulate_next_frame);
         win.run_until_parked();

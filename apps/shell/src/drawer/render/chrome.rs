@@ -1829,7 +1829,7 @@ impl AgentSurface {
                         self.picker_open || controller.share_menu.is_some(),
                         controller.menu.as_ref(),
                     ),
-                    |d, menu| d.child(self.list_panel(controller, menu, p, cx)),
+                    |d, menu| d.child(self.list_panel(controller, menu, column, p, cx)),
                 )
                 .when(self.picker_open, |d| {
                     d.child(self.picker_panel(controller, column, p, window, cx))

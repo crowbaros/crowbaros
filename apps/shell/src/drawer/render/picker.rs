@@ -230,36 +230,58 @@ pub(crate) fn picker_move_hint(
     Some(text)
 }
 
-fn free_models_description(instance: &HarnessInstanceStatus) -> String {
-    format!("Applies to {}. Requests go to OpenCode’s makers.", instance.config.name)
-}
+const HOSTED_SCOPE: &str = "All threads · Requests go to OpenCode’s makers.";
 
-fn free_models_note(instance: &HarnessInstanceStatus, p: Palette) -> Stateful<Div> {
-    let note = free_models_description(instance);
+fn model_sources(switch: Option<Stateful<Div>>, settings: Stateful<Div>, p: Palette) -> Div {
+    let has_switch = switch.is_some();
     div()
-        .id("free-hosted-models-note")
-        .role(Role::Label)
-        .aria_label(note.clone())
+        .relative()
         .w_full()
-        .px(px(6.))
-        .text_size(px(style::META))
-        .line_height(px(16.))
-        .text_color(rgb(p.muted))
-        .child(note)
+        .flex()
+        .flex_col()
+        .child(
+            div()
+                .w_full()
+                .flex()
+                .items_center()
+                .gap(px(4.))
+                .children(switch)
+                .child(div().flex_1())
+                .child(settings),
+        )
+        .when(has_switch, |d| {
+            d.child(
+                div()
+                    .id("free-hosted-models-note")
+                    .role(Role::Label)
+                    .aria_label(HOSTED_SCOPE)
+                    .w_full()
+                    .px(px(6.))
+                    .text_size(px(style::META))
+                    .line_height(px(16.))
+                    .text_color(rgb(p.muted))
+                    .child(HOSTED_SCOPE),
+            )
+        })
 }
 
 /// The switch for free hosted Models, as the picker and the Model list both
 /// show it: its knob is to the right while they are on.
 fn free_models_switch(id: &'static str, instance: &HarnessInstanceStatus, p: Palette) -> Stateful<Div> {
     let on = instance.config.free_hosted_models;
+    let name = format!("Free hosted Models for {}", instance.config.name);
     div()
         .id(id)
         .role(Role::Switch)
-        .aria_label("Free hosted Models")
-        .aria_description(free_models_description(instance))
+        .aria_label(name.clone())
+        .aria_description(HOSTED_SCOPE)
+        .tooltip({
+            let label = name.clone();
+            move |_, cx| cx.new(|_| style::Tip::new(label.clone(), p)).into()
+        })
         .aria_toggled(if on { Toggled::True } else { Toggled::False })
         .relative()
-        .flex_none()
+        .min_w_0()
         .tab_index(0)
         .border_1()
         .border_color(transparent_black())
@@ -274,7 +296,7 @@ fn free_models_switch(id: &'static str, instance: &HarnessInstanceStatus, p: Pal
         .text_size(px(style::UI))
         .text_color(rgb(p.text))
         .hover(move |s| s.bg(rgb(p.surface)))
-        .child("Free hosted Models")
+        .child(div().min_w_0().truncate().text_ellipsis_middle().child(name))
         .child(
             div()
                 .flex_none()
@@ -295,7 +317,8 @@ fn free_models_switch(id: &'static str, instance: &HarnessInstanceStatus, p: Pal
 }
 
 /// Quiet link at the foot of the Model picker that opens Lever Settings.
-pub(super) fn settings_control(id: &'static str, p: Palette) -> Stateful<Div> {
+fn settings_control(id: &'static str, has_switch: bool, column: f32, p: Palette) -> Stateful<Div> {
+    let compact = has_switch && column < 460.;
     let ink = crowbar_theme::ensure_contrast(p.accent, p.elevated(), 4.5);
     div()
         .id(id)
@@ -318,8 +341,11 @@ pub(super) fn settings_control(id: &'static str, p: Palette) -> Stateful<Div> {
         .font_weight(FontWeight::MEDIUM)
         .text_color(rgb(ink))
         .hover(move |s| s.bg(rgb(p.surface)).text_color(rgb(p.text)))
-        .child(icon("gear", ink, 13.))
-        .child("Lever Settings")
+        .child(icon("gear", ink, if compact { 16. } else { 13. }))
+        .when(!compact, |d| d.child("Lever Settings"))
+        .when(compact, |d| {
+            d.tooltip(move |_, cx| cx.new(|_| style::Tip::new("Lever Settings", p)).into())
+        })
 }
 
 fn picker_footer_action(button: Stateful<Div>, intent: AgentIntent, cx: &mut Context<AgentSurface>) -> Stateful<Div> {
@@ -393,6 +419,7 @@ impl AgentSurface {
         &self,
         controller: &AgentRenderSnapshot,
         menu: &Menu,
+        column: f32,
         p: Palette,
         cx: &mut Context<Self>,
     ) -> Div {
@@ -565,41 +592,30 @@ impl AgentSurface {
                     .free_models_instance
                     .as_deref()
                     .and_then(|id| controller.state.free_models_instance(id));
-                d.child(
-                    div()
-                        .w_full()
-                        .px(px(2.))
-                        .pt(px(4.))
-                        .flex()
-                        .items_center()
-                        .flex_wrap()
-                        .when_some(free, |row, inst| {
-                            let free = inst.config.free_hosted_models;
-                            row.child(picker_footer_action(
-                                free_models_switch("model-picker-free-models", inst, p).child(tracked(
-                                    &self.frame,
-                                    "toggle-free-models".into(),
-                                    false,
-                                )),
-                                AgentIntent::ModelPickerFreeModels {
-                                    instance: inst.config.id.clone(),
-                                    enabled: !free,
-                                },
-                                cx,
-                            ))
-                        })
-                        .child(div().flex_1())
-                        .child(picker_footer_action(
-                            settings_control("model-picker-settings", p).child(tracked(
-                                &self.frame,
-                                "picker-settings".into(),
-                                false,
-                            )),
-                            AgentIntent::Pick(Run::Settings),
-                            cx,
-                        ))
-                        .when_some(free, |row, inst| row.child(free_models_note(inst, p))),
-                )
+                let switch = free.map(|inst| {
+                    picker_footer_action(
+                        free_models_switch("model-picker-free-models", inst, p).child(tracked(
+                            &self.frame,
+                            "toggle-free-models".into(),
+                            false,
+                        )),
+                        AgentIntent::ModelPickerFreeModels {
+                            instance: inst.config.id.clone(),
+                            enabled: !inst.config.free_hosted_models,
+                        },
+                        cx,
+                    )
+                });
+                let settings = picker_footer_action(
+                    settings_control("model-picker-settings", switch.is_some(), column, p).child(tracked(
+                        &self.frame,
+                        "picker-settings".into(),
+                        false,
+                    )),
+                    AgentIntent::Pick(Run::Settings),
+                    cx,
+                );
+                d.child(model_sources(switch, settings, p).px(px(2.)).pt(px(4.)))
             })
             .child(
                 div()
@@ -1595,35 +1611,27 @@ impl AgentSurface {
             reveal_sources |= reveal;
             button
         };
-        let sources = div()
-            .relative()
-            .pb(px(4.))
-            .w_full()
-            .flex()
-            .items_center()
-            .flex_wrap()
-            .when_some(switch, |row, inst| {
-                let free = inst.config.free_hosted_models;
-                row.child(picker_footer_action(
-                    free_models_switch("picker-free-models", inst, p)
-                        .map(|b| source_tab(b, cx))
-                        .child(tracked(&self.frame, "toggle-free-models".into(), false)),
-                    AgentIntent::Pick(Run::SetFreeModels {
-                        instance: inst.config.id.clone(),
-                        enabled: !free,
-                    }),
-                    cx,
-                ))
-            })
-            .child(div().flex_1())
-            .child(picker_footer_action(
-                settings_control("picker-settings", p)
+        let hosted = switch.map(|inst| {
+            picker_footer_action(
+                free_models_switch("picker-free-models", inst, p)
                     .map(|b| source_tab(b, cx))
-                    .child(tracked(&self.frame, "picker-settings".into(), false)),
-                AgentIntent::Pick(Run::Settings),
+                    .child(tracked(&self.frame, "toggle-free-models".into(), false)),
+                AgentIntent::Pick(Run::SetFreeModels {
+                    instance: inst.config.id.clone(),
+                    enabled: !inst.config.free_hosted_models,
+                }),
                 cx,
-            ))
-            .when_some(switch, |row, inst| row.child(free_models_note(inst, p)))
+            )
+        });
+        let settings = picker_footer_action(
+            settings_control("picker-settings", hosted.is_some(), column, p)
+                .map(|b| source_tab(b, cx))
+                .child(tracked(&self.frame, "picker-settings".into(), false)),
+            AgentIntent::Pick(Run::Settings),
+            cx,
+        );
+        let sources = model_sources(hosted, settings, p)
+            .pb(px(4.))
             .when(reveal_sources, |row| row.child(reveal_picker_row(&[&panel_scroll])));
         let move_hint = if searching {
             None
