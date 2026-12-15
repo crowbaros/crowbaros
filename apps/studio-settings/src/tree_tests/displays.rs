@@ -58,7 +58,7 @@ fn a_single_display_shows_the_mode_and_scale_without_an_arrangement(cx: &mut Tes
     click_control(cx, Role::Tab, "Displays");
     let tree = assert_window_tree(cx);
     assert!(!tree.controls.iter().any(|c| c.role == Role::RadioButton));
-    assert!(tree.find(Role::Button, "Display: DP-1").is_none());
+    assert!(tree.find(Role::Button, "Display: 1 · DP-1").is_none());
     assert!(tree.find(Role::Button, "Scale: 100%").is_some());
     let mode = "Resolution: 1920×1080 · 60 Hz";
     assert!(tree.find(Role::Button, mode).is_some());
@@ -86,6 +86,10 @@ fn a_single_display_shows_the_mode_and_scale_without_an_arrangement(cx: &mut Tes
     );
     keypress(cx, "enter");
     focused(cx, Role::Button, slower);
+    assert_eq!(
+        summary_description(cx, "DP-1, 100%, 1920×1080 · 59.94 Hz").as_deref(),
+        Some("Pending changes. Active · 60 Hz")
+    );
     visible(cx, Role::Status, "Not applied");
     assert_eq!(monitors.fetch_outputs().unwrap()[0].refresh, 60_000);
     keypress(cx, "f5");
@@ -106,18 +110,18 @@ fn switch_displays_and_place_them_with_keys_or_the_map(cx: &mut TestAppContext) 
     resize(cx, 980., 720.);
     click_control(cx, Role::Tab, "Displays");
     let tree = assert_window_tree(cx);
-    assert!(tree.find(Role::Button, "Display: DP-1").is_some());
+    assert!(tree.find(Role::Button, "Display: 1 · DP-1").is_some());
     assert!(tree.find(Role::Button, "Position: Left of HDMI-A-1").is_some());
     resize(cx, 213., 133.);
     keypress(cx, "tab");
     keypress(cx, "tab");
-    focused(cx, Role::Button, "Display: DP-1");
+    focused(cx, Role::Button, "Display: 1 · DP-1");
     keypress(cx, "enter");
-    focused(cx, Role::RadioButton, "Display: DP-1");
+    focused(cx, Role::RadioButton, "Display: 1 · DP-1");
     keypress(cx, "down");
-    focused(cx, Role::RadioButton, "Display: HDMI-A-1");
+    focused(cx, Role::RadioButton, "Display: 2 · HDMI-A-1");
     keypress(cx, "space");
-    focused(cx, Role::Button, "Display: HDMI-A-1");
+    focused(cx, Role::Button, "Display: 2 · HDMI-A-1");
     assert!(assert_window_tree(cx).find(Role::Button, "Refresh").is_some());
     assert!(
         assert_window_tree(cx)
@@ -142,7 +146,7 @@ fn switch_displays_and_place_them_with_keys_or_the_map(cx: &mut TestAppContext) 
     resize(cx, 980., 720.);
     keypress(cx, "home");
     click_control(cx, Role::RadioButton, "Display DP-1");
-    assert!(assert_window_tree(cx).find(Role::Button, "Display: DP-1").is_some());
+    assert!(assert_window_tree(cx).find(Role::Button, "Display: 1 · DP-1").is_some());
     click_control(cx, Role::Button, "Position: Above HDMI-A-1");
     click_control(cx, Role::RadioButton, "Position: Right of HDMI-A-1");
     assert!(
@@ -269,4 +273,120 @@ fn the_display_summary_and_focused_rows_fit_above_the_footer() {
             "{name}: {bounds:?} in {viewport:?}"
         );
     }
+}
+
+pub(super) fn summary_description(cx: &mut VisualTestContext, name: &str) -> Option<String> {
+    let id = assert_window_tree(cx).find(Role::Group, name).unwrap().id;
+    let tree = crowbar_ui::capture_window_tree(cx).unwrap();
+    let (_, node) = tree.nodes.iter().find(|(node, _)| *node == id).unwrap();
+    node.description().map(str::to_owned)
+}
+
+#[test]
+fn a_scale_draft_shows_only_the_active_scale_above_the_footer() {
+    let platform = gpui_platform::current_platform(true);
+    let mut app = TestAppContext::build_with_text_system(gpui::TestDispatcher::new(0), None, platform.text_system());
+    app.update(crowbar_ui::load_fonts);
+    app.update(crate::bind_settings_keys);
+    let dir = tempfile::tempdir().unwrap();
+    let (paths, mut backends) = fake_backends(&dir);
+    let mut outputs = backends.fulcrum.fetch_outputs().unwrap();
+    outputs.truncate(1);
+    outputs[0].name = "Virtual-1".into();
+    outputs[0].scale = 360;
+    backends.fulcrum = Arc::new(Monitors(Mutex::new(outputs)));
+    let (view, cx) = app.add_window_view(|w, cx| Settings::new(paths, backends, w, cx));
+    resize(cx, 980., 720.);
+    click_control(cx, Role::Tab, "Displays");
+    click_control(cx, Role::Button, "Scale: 300%");
+    keypress(cx, "up");
+    keypress(cx, "enter");
+    let scroll = cx.read(|cx| view.read(cx).navigation.content.clone());
+    let title = "Virtual-1, 275%, 1920×1080 · 60 Hz";
+    for width in [209., 213., 356.] {
+        resize(cx, width, 133.);
+        keypress(cx, "home");
+        let tree = assert_window_tree(cx);
+        let bounds = tree.find(Role::Group, title).unwrap().bounds.unwrap();
+        let viewport = scroll.bounds();
+        let scale = cx.update(|w, _| f64::from(w.scale_factor()));
+        assert!(
+            bounds.y0 >= f64::from(f32::from(viewport.top())) * scale
+                && bounds.y1 <= f64::from(f32::from(viewport.bottom())) * scale,
+            "draft summary at {width}: {bounds:?} in {viewport:?}"
+        );
+        assert_eq!(
+            summary_description(cx, title).as_deref(),
+            Some("Pending changes. Active · 300%")
+        );
+        let comparison = cx.debug_bounds("Display comparison").unwrap();
+        assert!(
+            comparison.bottom() <= viewport.bottom(),
+            "{comparison:?} in {viewport:?}"
+        );
+        visible(cx, Role::Status, "Not applied");
+    }
+    keypress(cx, "ctrl-z");
+    keypress(cx, "home");
+    assert_eq!(summary_description(cx, "Virtual-1, 300%, 1920×1080 · 60 Hz"), None);
+}
+
+#[gpui::test]
+fn the_display_list_identifies_numbered_screens_with_pending_edits(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let (paths, backends) = fake_backends(&dir);
+    cx.update(crate::bind_settings_keys);
+    let (_, cx) = cx.add_window_view(|w, cx| Settings::new(paths, backends, w, cx));
+    resize(cx, 980., 720.);
+    click_control(cx, Role::Tab, "Displays");
+    change_scale(cx, "150%");
+    click_control(cx, Role::RadioButton, "Display HDMI-A-1");
+    let second = "Display: 2 · HDMI-A-1";
+    focused(cx, Role::Button, second);
+    keypress(cx, "space");
+    focused(cx, Role::RadioButton, second);
+    keypress(cx, "up");
+    focused(cx, Role::RadioButton, "Display: 1 · DP-1 · Pending");
+    keypress(cx, "enter");
+    focused(cx, Role::Button, "Display: 1 · DP-1");
+    visible(cx, Role::Button, "Scale: 150%");
+    keypress(cx, "ctrl-z");
+    keypress(cx, "enter");
+    focused(cx, Role::RadioButton, "Display: 1 · DP-1");
+    assert!(
+        assert_window_tree(cx)
+            .find(Role::RadioButton, "Display: 1 · DP-1 · Pending")
+            .is_none()
+    );
+}
+
+#[gpui::test]
+fn apply_while_browsing_ignores_the_highlight_and_refresh_closes_a_vanished_list(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let (paths, mut backends) = fake_backends(&dir);
+    let monitors = Arc::new(Monitors(Mutex::new(backends.fulcrum.fetch_outputs().unwrap())));
+    backends.fulcrum = monitors.clone();
+    cx.update(crate::bind_settings_keys);
+    let (_, cx) = cx.add_window_view(|w, cx| Settings::new(paths, backends, w, cx));
+    resize(cx, 980., 720.);
+    click_control(cx, Role::Tab, "Displays");
+    change_scale(cx, "150%");
+    let current = "Resolution: 1920×1080 · 60 Hz";
+    click_control(cx, Role::Button, current);
+    keypress(cx, "home");
+    focused(cx, Role::RadioButton, "Resolution: 2560×1440 · 60 Hz");
+    keypress(cx, "ctrl-s");
+    focused(cx, Role::Button, current);
+    let live = monitors.fetch_outputs().unwrap();
+    assert_eq!((live[0].scale, live[0].width, live[0].height), (180, 1920, 1080));
+    visible(cx, Role::Button, "Refresh");
+    keypress(cx, "space");
+    focused(cx, Role::RadioButton, current);
+    monitors.0.lock().unwrap().remove(0);
+    keypress(cx, "f5");
+    focused(cx, Role::Button, "Refresh");
+    let tree = assert_window_tree(cx);
+    assert!(tree.controls.iter().all(|c| c.role != Role::RadioButton));
+    assert!(tree.find(Role::Group, current).is_some());
+    visible(cx, Role::Group, "HDMI-A-1, 100%, 1920×1080 · 60 Hz");
 }

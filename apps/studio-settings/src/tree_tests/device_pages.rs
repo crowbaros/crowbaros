@@ -290,6 +290,10 @@ fn compact_display_errors_explain_an_unverified_partial_apply_through_undo(cx: &
         assert_eq!(alert.name, description);
         alert.name.clone()
     };
+    assert_eq!(
+        super::displays::summary_description(cx, "HDMI-A-1, 125%, 1920×1080 · 60 Hz").as_deref(),
+        Some("Pending changes. Last read · 100%")
+    );
     let applied = details(cx);
     assert!(assert_window_tree(cx).find(Role::Button, "Refresh").is_none());
     keypress(cx, "end");
