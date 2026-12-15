@@ -235,7 +235,7 @@ pub(crate) fn picker_move_hint(
     Some(text)
 }
 
-const HOSTED_SCOPE: &str = "All threads · Requests go to OpenCode’s makers.";
+const HOSTED_SCOPE: &str = "All threads · OpenCode’s makers get requests.";
 
 fn model_sources(switch: Option<Stateful<Div>>, settings: Stateful<Div>, p: Palette) -> Div {
     let has_switch = switch.is_some();
@@ -1390,17 +1390,26 @@ impl AgentSurface {
             .flex()
             .flex_col()
             .gap(px(2.));
-        let shortcuts = if searching {
-            "Esc closes"
-        } else if column < 420. {
-            "Esc then /model /effort /mode"
-        } else {
-            "Esc closes   ·   Type /model /effort /mode"
+        let shortcuts = || {
+            let hint = if searching {
+                "Esc closes"
+            } else {
+                "Esc closes · Type /model, /effort or /mode"
+            };
+            div()
+                .id("picker-shortcuts")
+                .role(Role::Label)
+                .aria_label(hint)
+                .flex_none()
+                .text_size(px(style::META))
+                .line_height(px(16.))
+                .text_color(rgb(p.muted))
+                .child(hint)
         };
         let search = div()
             .w_full()
             .px(px(8.))
-            .pt(px(8.))
+            .pt(px(if short { 4. } else { 8. }))
             .flex()
             .items_center()
             .gap(px(10.))
@@ -1425,14 +1434,7 @@ impl AgentSurface {
                     .child(div().flex_none().child(icon("search", p.muted, 14.)))
                     .child(div().flex_1().min_w_0().child(self.picker_search.clone())),
             )
-            .child(
-                div()
-                    .flex_none()
-                    .pr(px(4.))
-                    .text_size(px(style::META))
-                    .text_color(rgb(p.muted))
-                    .child(shortcuts),
-            );
+            .when(!stacked, |row| row.child(shortcuts().pr(px(4.))));
         if searching {
             let groups: Vec<(Option<&HarnessInstanceStatus>, &[agent::types::ModelInfo])> = if offering.is_empty() {
                 vec![(None, state.models())]
@@ -1779,10 +1781,10 @@ impl AgentSurface {
                     .flex_none()
                     .w_full()
                     .px(px(8.))
-                    .py(px(if short || (moving && !self.picker_show_current) {
-                        4.
-                    } else {
-                        8.
+                    .py(px(match (short, moving && !self.picker_show_current) {
+                        (true, true) => 0.,
+                        (false, false) => 8.,
+                        _ => 4.,
                     }))
                     .flex()
                     .flex_col()
@@ -1834,7 +1836,10 @@ impl AgentSurface {
                             .rounded_b(px(style::RADIUS_L - 1.))
                             .bg(rgb(style::mix(p.elevated(), p.surface, 0.65)))
                     })
-                    .child(sources),
+                    .child(sources)
+                    .when(stacked, |footer| {
+                        footer.child(shortcuts().px(px(6.)).pt(px(if short { 0. } else { 4. })))
+                    }),
             )
     }
 }

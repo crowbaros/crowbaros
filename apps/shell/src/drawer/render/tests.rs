@@ -1615,6 +1615,11 @@ fn a_narrow_picker_names_the_destination_and_keeps_settings_in_reach(cx: &mut gp
         assert!(harness.width() >= 88. * scale, "{harness:?}");
         assert!(bounds(Role::Heading, "Harness").x0 <= harness.x0 + 8. * scale);
         if width < 512. {
+            let search = bounds(Role::TextInput, "Search Models");
+            assert!(
+                (search.x1 - settings.x1).abs() <= 8. * scale,
+                "{width} {search:?} {settings:?}"
+            );
             assert!(bounds(Role::Heading, "Harness").y1 <= harness.y0);
             assert!(harness.y1 <= provider.y0);
         } else {
@@ -1629,7 +1634,7 @@ fn a_narrow_picker_names_the_destination_and_keeps_settings_in_reach(cx: &mut gp
         .unwrap();
     assert_eq!(
         hosted.1.description(),
-        Some("All threads · Requests go to OpenCode’s makers.")
+        Some("All threads · OpenCode’s makers get requests.")
     );
     for (role, label) in [
         (Role::Button, "OpenCode Zen"),
@@ -1770,6 +1775,18 @@ fn a_narrow_picker_names_the_destination_and_keeps_settings_in_reach(cx: &mut gp
         .bounds()
         .expect("The switch scope is visible on opening the picker");
     assert!(note.height() >= 15. * scale, "{note:?}");
+    let shortcuts = tree
+        .nodes
+        .iter()
+        .find(|(_, n)| n.role() == Role::Label && n.label().is_some_and(|s| s.starts_with("Esc closes")))
+        .unwrap()
+        .1
+        .bounds()
+        .expect("The keyboard hints fit below the settings");
+    assert!(
+        shortcuts.y0 >= note.y1 && shortcuts.height() >= 15. * scale,
+        "{shortcuts:?} {note:?}"
+    );
     let second = tree
         .nodes
         .iter()
