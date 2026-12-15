@@ -1087,7 +1087,7 @@ fn reordering_a_model_keeps_its_arrow_and_identifier_in_view_at_both_edges(cx: &
         let focus = focus_name(window);
         assert_eq!(&focus, expected);
         view.read_with(window, |v, _| {
-            assert_eq!(v.state.resolved_models_for("opencode")[index].id, model)
+            assert_eq!(v.state.resolved_models_for("opencode")[index].id, model);
         });
         let tree = assert_window_tree(window);
         let arrow = tree.find(Role::Button, &focus).unwrap().bounds.unwrap();
