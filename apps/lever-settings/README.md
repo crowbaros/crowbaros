@@ -66,7 +66,8 @@ directly to Lever over the person socket (`$XDG_RUNTIME_DIR/crowbar-lever/person
   star favourites, change their order, or add a Model by ID. **Refresh**
   checks the selected instance. When a harness chooses its own Model,
   **Harness default** lets you clear a saved Model for new threads or titles.
-  The harness can still take work.
+  The harness can still take work. Expand the row below the count to
+  adjust suggestions and, where available, background compaction.
 - **Suggest next message** on the **Models** tab starts on for each
   harness. When supported, the harness predicts a follow-up for the empty
   message box. This can use extra tokens even if you ignore the prediction.

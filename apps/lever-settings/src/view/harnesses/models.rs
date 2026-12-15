@@ -14,7 +14,7 @@ pub(super) fn render_models_section(
     state: &LeverSettingsState,
     inst: &HarnessInstanceStatus,
     palette: UiPalette,
-    window: &Window,
+    window: &mut Window,
     cx: &mut Context<LeverSettingsView>,
 ) -> Div {
     let connected = state.connected;
@@ -52,38 +52,6 @@ pub(super) fn render_models_section(
     };
 
     let mut section = div().w_full().pt(px(4.)).flex().flex_col();
-    let suggestion_id = id.clone();
-    let key = format!("harness-suggestions-{id}");
-    let focus = view.focus_for(&key, cx);
-    section = section.child(
-        settings_row(
-            "Suggest next message",
-            Some("Show a prediction after a reply when supported. May use extra tokens."),
-            switch(
-                key,
-                "Suggest next message",
-                inst.config.prompt_suggestions,
-                connected && state.snapshot().settings_error.is_none(),
-                WidgetCtx::new(&focus, focus.is_focused(window), palette),
-                view.action_cb(cx, move |this, _, cx| {
-                    this.state.toggle_suggestions(&suggestion_id, this.backend.as_ref());
-                    cx.notify();
-                }),
-            ),
-            palette,
-        )
-        .pb(px(12.)),
-    );
-    if inst.config.kind.native_background_compaction() || inst.config.kind.idle_compaction() {
-        section = section.child(compaction_row(
-            view,
-            inst,
-            connected && state.snapshot().settings_error.is_none(),
-            palette,
-            window,
-            cx,
-        ));
-    }
     section = section.child(
         div()
             .px(px(16.))
@@ -127,6 +95,8 @@ pub(super) fn render_models_section(
                     .when(!adding && !automatic, |row| row.child(edit_action(cx))),
             ),
     );
+
+    section = section.child(model_preferences(view, state, inst, palette, window, cx));
 
     if adding {
         let submit_focus = view.focus_for("models-add-submit", cx);
@@ -278,7 +248,8 @@ pub(super) fn render_models_section(
             div()
                 .w_full()
                 .px(px(16.))
-                .py(px(6.0))
+                .py(px(5.))
+                .line_height(px(18.))
                 .rounded(px(8.))
                 .hover(move |s| s.bg(rgb(palette.surface_elevated)))
                 .flex()
@@ -370,8 +341,6 @@ pub(super) fn render_models_section(
                             div()
                                 .flex()
                                 .gap(px(2.))
-                                .bg(rgb(palette.canvas).opacity(0.55))
-                                .rounded(px(7.))
                                 .child(
                                     ghost_icon_action(
                                         up_id,
@@ -442,6 +411,104 @@ pub(super) fn render_models_section(
     section
 }
 
+fn model_preferences(
+    view: &LeverSettingsView,
+    state: &LeverSettingsState,
+    inst: &HarnessInstanceStatus,
+    palette: UiPalette,
+    window: &mut Window,
+    cx: &mut Context<LeverSettingsView>,
+) -> Div {
+    let config = &inst.config;
+    let id = &config.id;
+    let has_compaction = config.kind.native_background_compaction() || config.kind.idle_compaction();
+    let label = if has_compaction {
+        "Suggestions and compaction"
+    } else {
+        "Suggestions"
+    };
+    let on_off = |on| if on { "on" } else { "off" };
+    let mut summary = format!("Suggestions {}", on_off(config.prompt_suggestions));
+    if has_compaction {
+        let mode = compaction_setting(inst).map_or("default", on_off);
+        summary = format!("{summary} · Compaction {mode}");
+    }
+    let key = format!("model-preferences-{id}");
+    let disclosure = window.use_keyed_state(key.clone(), cx, |_, _| false);
+    let expanded = *disclosure.read(cx);
+    let focus = view.focus_for(&key, cx);
+    let button = attach_activation(
+        div()
+            .id(key)
+            .role(Role::Button)
+            .aria_label(label)
+            .aria_value(summary.clone())
+            .aria_expanded(expanded)
+            .h(px(28.))
+            .px(px(6.))
+            .mx(px(10.))
+            .rounded(px(6.))
+            .flex()
+            .items_center()
+            .gap(px(8.))
+            .text_size(px(TEXT_SUPPORTING))
+            .text_color(rgb(palette.muted))
+            .cursor_pointer()
+            .hover(move |s| s.bg(rgb(palette.surface_elevated)).text_color(rgb(palette.text)))
+            .child(Icon::Expand(expanded).draw(14., palette.muted))
+            .child(summary),
+        &focus,
+        focus.is_focused(window),
+        true,
+        false,
+        palette,
+        move |_, cx| {
+            disclosure.update(cx, |expanded, cx| {
+                *expanded = !*expanded;
+                cx.notify();
+            });
+        },
+    );
+    let mut section = div().w_full().flex().flex_col().mb(px(8.)).child(button);
+    if !expanded {
+        return section;
+    }
+    let enabled = state.connected && state.snapshot().settings_error.is_none();
+    let suggestion_id = id.clone();
+    let key = format!("harness-suggestions-{id}");
+    let focus = view.focus_for(&key, cx);
+    section = section.child(
+        settings_row(
+            "Suggest next message",
+            Some("Show a prediction after a reply when supported. May use extra tokens."),
+            switch(
+                key,
+                "Suggest next message",
+                inst.config.prompt_suggestions,
+                enabled,
+                WidgetCtx::new(&focus, focus.is_focused(window), palette),
+                view.action_cb(cx, move |this, _, cx| {
+                    this.state.toggle_suggestions(&suggestion_id, this.backend.as_ref());
+                    cx.notify();
+                }),
+            ),
+            palette,
+        )
+        .pb(px(12.)),
+    );
+    if has_compaction {
+        section = section.child(compaction_row(view, inst, enabled, palette, window, cx));
+    }
+    section
+}
+
+fn compaction_setting(inst: &HarnessInstanceStatus) -> Option<bool> {
+    let config = &inst.config;
+    config
+        .background_compaction
+        .or(config.kind.idle_compaction().then_some(false))
+}
+
 fn compaction_row(
     view: &LeverSettingsView,
     inst: &HarnessInstanceStatus,
@@ -452,32 +519,52 @@ fn compaction_row(
 ) -> Div {
     let config = &inst.config;
     let idle = config.kind.idle_compaction();
-    let mut choices = div().flex().flex_none().gap(px(4.));
+    let mut choices = div()
+        .flex()
+        .flex_none()
+        .gap(px(2.))
+        .p(px(2.))
+        .rounded(px(8.))
+        .bg(rgb(palette.canvas));
     for (label, value) in [("Default", None), ("On", Some(true)), ("Off", Some(false))] {
         if idle && value.is_none() {
             continue;
         }
-        let selected = config.background_compaction.or(idle.then_some(false)) == value;
+        let selected = compaction_setting(inst) == value;
         let id = config.id.clone();
         let key = format!("harness-compaction-{id}-{label}");
         let focus = view.focus_for(&key, cx);
-        choices = choices.child(
-            subtle_button(
-                key,
-                label,
-                selected,
-                false,
-                enabled,
-                WidgetCtx::new(&focus, focus.is_focused(window), palette),
-                view.action_cb(cx, move |this, _, cx| {
-                    this.state.set_compaction(&id, value, this.backend.as_ref());
-                    cx.notify();
-                }),
-            )
-            .aria_label(format!("Background compaction {label}"))
-            .aria_selected(selected)
-            .px(px(8.)),
-        );
+        choices = choices.child(attach_activation(
+            div()
+                .id(key)
+                .role(Role::Button)
+                .aria_label(format!("Background compaction {label}"))
+                .aria_selected(selected)
+                .h(px(28.))
+                .px(px(8.))
+                .rounded(px(6.))
+                .flex()
+                .items_center()
+                .text_size(px(TEXT_SUPPORTING))
+                .text_color(rgb(if selected { palette.text } else { palette.muted }))
+                .when(selected, |d| {
+                    d.bg(gpui::rgba(palette.selection_bg()))
+                        .font_weight(FontWeight::SEMIBOLD)
+                })
+                .when(enabled, gpui::Styled::cursor_pointer)
+                .when(enabled && !selected, |d| d.hover(move |s| s.bg(rgb(palette.surface))))
+                .when(!enabled, |d| d.opacity(0.5))
+                .child(label),
+            &focus,
+            focus.is_focused(window),
+            enabled,
+            false,
+            palette,
+            view.action_cb(cx, move |this, _, cx| {
+                this.state.set_compaction(&id, value, this.backend.as_ref());
+                cx.notify();
+            }),
+        ));
     }
     settings_row(
         "Background compaction",

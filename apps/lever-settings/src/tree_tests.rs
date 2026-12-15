@@ -939,6 +939,39 @@ fn a_long_account_name_gets_room_to_wrap_at_the_minimum_width(cx: &mut TestAppCo
 }
 
 #[gpui::test]
+fn a_compact_model_list_keeps_the_first_five_choices_and_preferences_in_reach(cx: &mut TestAppContext) {
+    cx.update(crate::bind_settings_keys);
+    let (_, window) = open("many-models", cx);
+    click(window, Role::Tab, "Models");
+    let scale = f64::from(window.update(|w, _| w.scale_factor()));
+    let tree = assert_window_tree(window);
+    let visible = tree
+        .controls
+        .iter()
+        .filter(|c| {
+            c.role == Role::Switch
+                && c.name.starts_with("Show Model ")
+                && c.bounds
+                    .is_some_and(|b| b.height() >= 26. * scale && b.y1 <= 590. * scale)
+        })
+        .count();
+    assert!(visible >= 5, "Only {visible} complete Model switches");
+    let name = "Suggestions and compaction";
+    assert_eq!(tree.find(Role::Button, name).unwrap().expanded, Some(false));
+    click(window, Role::Button, name);
+    let tree = assert_window_tree(window);
+    assert_eq!(tree.find(Role::Button, name).unwrap().expanded, Some(true));
+    assert!(!tree.find(Role::Switch, "Suggest next message").unwrap().hidden);
+    assert!(!tree.find(Role::Button, "Background compaction Default").unwrap().hidden);
+    window.simulate_keystrokes("enter");
+    assert_eq!(
+        assert_window_tree(window).find(Role::Button, name).unwrap().expanded,
+        Some(false)
+    );
+    assert_eq!(focus_name(window), name);
+}
+
+#[gpui::test]
 fn tab_scrolls_both_ways_in_the_model_list(cx: &mut TestAppContext) {
     cx.update(crate::bind_settings_keys);
     let (_, window) = open("many-models", cx);
@@ -2013,6 +2046,7 @@ fn model_refresh_only_marks_the_requested_instance_busy(cx: &mut TestAppContext)
 fn suggestions_start_on_and_can_be_switched_off(cx: &mut TestAppContext) {
     let (_, window) = open("harnesses", cx);
     click(window, Role::Tab, "Models");
+    click(window, Role::Button, "Suggestions and compaction");
     let label = "Suggest next message";
     for expected in [gpui::Toggled::True, gpui::Toggled::False] {
         assert_eq!(
@@ -2027,6 +2061,7 @@ fn suggestions_start_on_and_can_be_switched_off(cx: &mut TestAppContext) {
 fn background_compaction_uses_the_harness_default_until_changed(cx: &mut TestAppContext) {
     let (_, window) = open("harnesses", cx);
     click(window, Role::Tab, "Models");
+    click(window, Role::Button, "Suggestions and compaction");
     let selected = |window: &mut VisualTestContext, name: &str| {
         let tree = assert_window_tree(window);
         tree.find(Role::Button, &format!("Background compaction {name}"))

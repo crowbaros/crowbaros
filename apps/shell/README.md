@@ -531,8 +531,8 @@ historical behavior evidence, not a current Fedora workflow.
   the empty box. Press Tab or click the Tab hint to edit the suggestion.
   Enter sends only what is in the box. Typing hides the hint and Escape
   dismisses it for that turn. Quotes, attachments, questions and menus
-  take precedence. Turn **Suggest next message** off for a harness in
-  **Lever Settings → Harnesses → Models** to skip predictions.
+  take precedence. To skip predictions, open **Lever Settings → Harnesses
+  → Models**, expand the suggestions row and turn off **Suggest next message**.
 - The message box holds many lines: Enter sends, Shift+Enter begins a new
   line, and pasted text keeps its lines. It grows with what it holds, to
   eight lines, and then scrolls. What the person typed in a thread and did
