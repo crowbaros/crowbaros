@@ -632,7 +632,15 @@ impl AgentSurface {
                     .flex_none()
                     .flex()
                     .gap(px(4.))
-                    .when(beside, |d| d.rounded(px(style::RADIUS_M)).bg(rgb(style::block_fill(p))))
+                    .when(beside, |d| {
+                        d.rounded(px(style::RADIUS_M))
+                            .bg(rgb(style::block_fill(p)))
+                            .items_center()
+                            .pl(px(8.))
+                            .text_size(px(style::META))
+                            .text_color(rgb(p.muted))
+                            .child("Drawer")
+                    })
                     .child(dock_button)
                     .child(close),
             );
@@ -1454,32 +1462,38 @@ impl AgentSurface {
         )
     }
 
-    pub(super) fn stop_control(&self, state: &agent::AgentState, p: Palette, cx: &mut Context<Self>) -> Stateful<Div> {
-        let label = state.task_parent().map(|task| match task.kind {
+    pub(super) fn stop_control(
+        &self,
+        state: &agent::AgentState,
+        narrow: bool,
+        p: Palette,
+        cx: &mut Context<Self>,
+    ) -> Stateful<Div> {
+        let label = state.task_parent().map_or("Stop", |task| match task.kind {
             _ if task.independent => "Stop thread",
             crowbar_protocol::lever::TaskKind::Review => "Stop review",
             crowbar_protocol::lever::TaskKind::Research => "Stop research",
             crowbar_protocol::lever::TaskKind::Other(_) => "Stop task",
         });
-        self.stop_button(label, AgentIntent::StopTurn, p, cx)
+        self.stop_button(
+            Some(if narrow { "Stop" } else { label }),
+            label,
+            AgentIntent::StopTurn,
+            p,
+            cx,
+        )
     }
 
     pub(super) fn stop_button(
         &self,
         label: Option<&'static str>,
+        tip: &'static str,
         intent: AgentIntent,
         p: Palette,
         cx: &mut Context<Self>,
     ) -> Stateful<Div> {
         let parent = matches!(intent, AgentIntent::StopParent { .. });
         let id = if parent { "stop-parent" } else { "stop" };
-        let tip = if parent {
-            "Stop all work in the parent and its attached threads"
-        } else if label == Some("Stop all") {
-            "Stop all work in this thread and its attached threads"
-        } else {
-            label.unwrap_or("Stop")
-        };
         let click = intent.clone();
         div()
             .id(if parent {
@@ -1637,8 +1651,14 @@ impl AgentSurface {
                 || !controller.staged_documents.is_empty())
             && controller.menu.is_none();
         let with_children = !review && state.attached_work() && controller.pending_question.is_none();
-        let stop_control = (state.can_stop() && !review)
-            .then(|| self.stop_button(with_children.then_some("Stop all"), AgentIntent::StopTurn, p, cx));
+        let stop_control = (state.can_stop() && !review).then(|| {
+            let tip = if state.attached_work() {
+                "Stop all work in this thread and its attached threads"
+            } else {
+                "Stop"
+            };
+            self.stop_button(with_children.then_some("Stop all"), tip, AgentIntent::StopTurn, p, cx)
+        });
         let send = if let Some(ref pq) = controller.pending_question {
             let compact = column < 520.;
             let primary_label = if pq.sending {

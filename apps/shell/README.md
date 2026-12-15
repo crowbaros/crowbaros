@@ -666,9 +666,10 @@ historical behavior evidence, not a current Fedora workflow.
   drawer shows the parent conversation beside the child. Read replies as
   they arrive or open a sibling. **Reply in parent** returns to the parent
   composer. **Hide review** returns without stopping the work. The × beside
-  Pop out puts away the whole drawer. At 1,024 pixels the list fits too. If the parent is archived or unavailable,
+  Pop out puts away the whole drawer. In split view, **Drawer** labels
+  both controls. At 1,024 pixels the list fits too. If the parent is archived or unavailable,
   the child still opens on its own. See the [desktop walkthrough](../../docs/development/lever-drawer-2026-12-14.md).
-- In a child, choose **Make independent…** (`ask-promotion`) even while
+- In a child, choose **Detach…** (`ask-promotion`) even while
   it works. Read what will continue, then choose **Make independent**
   (`confirm-promotion`) or **Cancel** (`cancel-promotion`). The
   [independent thread](../../lever/README.md#promote) gets its own row
@@ -720,8 +721,8 @@ historical behavior evidence, not a current Fedora workflow.
   originating turn. Neither the return prompt nor the assignment brief
   has a personal message bubble or **Send again**. **Stop all** in the
   parent, including alongside a review, stops that parent and its
-  attached work, even between parent turns. **Stop review** stops just
-  that child. While a child works, the parent's Send arrow stays beside
+  attached work, even between parent turns. **Stop review** (**Stop** in
+  a narrow pane) stops just that child. While a child works, the parent’s Send arrow stays beside
   **Stop all** and lights up when a message is ready.
 - The mark covers every thread, from Lever's `activity` and Fulcrum's
   `shares_changed` and `asks`: `Waiting` while any request waits, or while

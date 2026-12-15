@@ -281,8 +281,7 @@ impl AgentSurface {
             .thread()
             .filter(|_| state.task_parent().is_some_and(|parent| !parent.independent) && !controller.confirm_promotion);
         let stop = state.can_stop();
-        let compact = column < 390.;
-        let stacked = promote.is_some() && stop && column < 480.;
+        let compact = column < 420.;
         let metadata = div()
             .min_w_0()
             .flex()
@@ -312,7 +311,8 @@ impl AgentSurface {
                         .gap(px(5.))
                         .when(!compact, |d| d.px(px(4.)))
                         .h(px(22.))
-                        .child(icon("shield", p.muted, 13.))
+                        .when(!compact, |row| row.child(icon("shield", p.muted, 13.)))
+                        .when(compact, |row| row.child("·"))
                         .child(agent::mode_name(&mode, state.modes()))
                         .tooltip(move |_, cx| cx.new(|_| style::Tip::new("Access to this folder", p)).into()),
                 )
@@ -326,8 +326,7 @@ impl AgentSurface {
             .flex()
             .justify_between()
             .items_center()
-            .gap(px(if stacked { 2. } else { 8. }))
-            .when(stacked, |row| row.flex_col().items_stretch())
+            .gap(px(8.))
             .child(metadata)
             .when(stop || promote.is_some(), |row| {
                 row.child(
@@ -335,22 +334,28 @@ impl AgentSurface {
                         .flex_none()
                         .flex()
                         .items_center()
-                        .gap(px(10.))
-                        .when(stacked, |actions| actions.ml(px(-4.)))
+                        .gap(px(if compact { 6. } else { 12. }))
                         .text_color(rgb(p.muted))
                         .when_some(promote, |actions, thread| {
                             actions.child(
                                 self.evidence_action(
                                     ThreadAction::AskPromotion(thread.into()),
-                                    "Make independent…".into(),
+                                    "Detach…".into(),
                                     state.connected() && !state.is_busy(),
                                     p,
                                     cx,
                                 )
+                                .aria_label("Detach from parent…")
+                                .aria_description("Make this thread independent")
+                                .tooltip(move |_, cx| {
+                                    cx.new(|_| style::Tip::new("Make this thread independent", p)).into()
+                                })
                                 .font_weight(FontWeight::MEDIUM),
                             )
                         })
-                        .when(stop, |actions| actions.child(self.stop_control(state, p, cx))),
+                        .when(stop, |actions| {
+                            actions.child(self.stop_control(state, column < 390., p, cx))
+                        }),
                 )
             })
     }

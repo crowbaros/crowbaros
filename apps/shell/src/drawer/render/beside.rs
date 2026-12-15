@@ -168,6 +168,7 @@ impl AgentSurface {
             .map(|child| {
                 self.stop_button(
                     Some("Stop all"),
+                    "Stop all work in the parent and its attached threads",
                     AgentIntent::StopParent {
                         child: child.to_owned(),
                         parent: target.clone(),

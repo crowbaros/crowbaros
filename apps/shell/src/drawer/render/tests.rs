@@ -3458,7 +3458,7 @@ fn a_short_review_keeps_its_question_close_to_the_conversation(cx: &mut gpui::Te
         m.agent
             .handle_intent(AgentIntent::Action(ThreadAction::Open("child".into())));
         m.agent.handle_event(parse_agent_event(&json!({
-            "reply":"resumed","thread":"child","working":true,
+            "reply":"resumed","thread":"child","working":true,"instance":"work","model":"Sonnet 5.5","effort":"high","mode":"read-only",
             "parent":{"thread":"parent","turn":1,"group":"check","task":"test"},
             "turns":[{"turn":1,"state":"working","message":"Inspect the tests","answer":"A check is missing.",
                 "requests":[{"request":"question","kind":"question","state":"waiting","title":"Scope",
@@ -3484,6 +3484,45 @@ fn a_short_review_keeps_its_question_close_to_the_conversation(cx: &mut gpui::Te
             assert!(submit.bottom() <= px(height));
             assert!(scroll.size.height < px(260.), "{scroll:?}");
         });
+        let tree = crowbar_ui::capture_window_tree(win).unwrap();
+        let at = |label: &str| {
+            tree.nodes
+                .iter()
+                .find(|(_, n)| n.label().is_some_and(|s| s.ends_with(label)))
+                .unwrap_or_else(|| panic!("Missing {label}"))
+                .1
+                .bounds()
+                .unwrap()
+        };
+        let identity = at("Sonnet 5.5 · High");
+        let stop = at("Stop review");
+        let detach = at("Detach from parent…");
+        assert!(identity.x1 < detach.x0 && detach.x1 < stop.x0);
+        assert!(
+            identity.y0 >= stop.y0 && identity.y1 <= stop.y1,
+            "{identity:?} {stop:?}"
+        );
+        let click = |win: &mut gpui::VisualTestContext, key: &str| {
+            let button = view.read_with(win, |v, _| {
+                v.frame
+                    .borrow()
+                    .controls
+                    .iter()
+                    .find(|(id, _, _)| id == key)
+                    .unwrap_or_else(|| panic!("Missing {key}"))
+                    .1
+            });
+            assert!(
+                button.bottom() <= px(height) && button.right() <= px(width),
+                "{button:?}"
+            );
+            win.simulate_click(button.center(), Default::default());
+            win.run_until_parked();
+        };
+        click(win, "ask-promotion");
+        assert!(view.read_with(win, |v, cx| v.model.read(cx).agent.confirm_promotion()));
+        click(win, "cancel-promotion");
+        assert!(!view.read_with(win, |v, cx| v.model.read(cx).agent.confirm_promotion()));
     }
     let tree = win.activate_a11y().unwrap();
     for label in ["Tests", "Or write your own answer"] {
