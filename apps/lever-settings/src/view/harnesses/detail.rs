@@ -201,10 +201,13 @@ pub(super) fn render_instance_detail(
         ));
     }
 
-    let body = match view.detail {
-        Detail::Setup => render_setup(view, state, inst, palette, roomy, window, cx),
-        Detail::Environment => render_environment(view, state, inst, palette, window, cx),
-        Detail::Models => render_models_section(view, state, inst, palette, window, cx),
+    let (toolbar, body) = match view.detail {
+        Detail::Setup => (None, render_setup(view, state, inst, palette, roomy, window, cx)),
+        Detail::Environment => (None, render_environment(view, state, inst, palette, window, cx)),
+        Detail::Models => {
+            let (header, list) = render_models_section(view, state, inst, palette, window, cx);
+            (Some(header), list)
+        }
     };
     let note = if let Some(run) = installing {
         run.latest.as_deref()
@@ -253,6 +256,7 @@ pub(super) fn render_instance_detail(
             )
         })
         .child(tabs)
+        .children(toolbar)
         .child(crate::view::widgets::detail_scroll(
             palette,
             format!("instance-{}-{:?}", id, view.detail),

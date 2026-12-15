@@ -6,7 +6,7 @@ use crate::view::widgets::{
 };
 use crate::view::{Editor, LeverSettingsView};
 use crowbar_protocol::lever::HarnessInstanceStatus;
-use crowbar_ui::{FONT_MONO, TEXT_BODY, TEXT_SECTION, TEXT_SUPPORTING, TEXT_TECHNICAL, UiPalette};
+use crowbar_ui::{FONT_MONO, TEXT_BODY, TEXT_SECTION, TEXT_SUPPORTING, UiPalette};
 use gpui::{Context, Div, FontWeight, Role, Window, div, prelude::*, px, rgb};
 
 pub(super) fn render_models_section(
@@ -16,7 +16,7 @@ pub(super) fn render_models_section(
     palette: UiPalette,
     window: &mut Window,
     cx: &mut Context<LeverSettingsView>,
-) -> Div {
+) -> (Div, Div) {
     let connected = state.connected;
     let id = inst.config.id.clone();
     let rows = state.resolved_models_for(&id);
@@ -51,57 +51,60 @@ pub(super) fn render_models_section(
         )
     };
 
-    let mut section = div().w_full().pt(px(4.)).flex().flex_col();
-    section = section.child(
-        div()
-            .px(px(16.))
-            .pb(px(6.0))
-            .flex()
-            .items_center()
-            .justify_between()
-            .gap(px(8.0))
-            .child(
-                div()
-                    .flex_1()
-                    .min_w_0()
-                    .text_size(px(TEXT_SECTION))
-                    .font_weight(FontWeight::SEMIBOLD)
-                    .text_color(rgb(palette.text))
-                    .child(if automatic {
-                        "Harness default".into()
-                    } else if total == 0 {
-                        "No Models listed".into()
-                    } else if hidden_count > 0 {
-                        format!("{} shown · {hidden_count} hidden", total - hidden_count)
-                    } else {
-                        format!("{total} shown")
+    let actions = div()
+        .w_full()
+        .pt(px(4.))
+        .px(px(16.))
+        .flex()
+        .items_center()
+        .justify_between()
+        .gap(px(8.0))
+        .child(
+            div()
+                .flex_1()
+                .min_w_0()
+                .text_size(px(TEXT_SECTION))
+                .font_weight(FontWeight::SEMIBOLD)
+                .text_color(rgb(palette.text))
+                .child(if automatic {
+                    "Harness default".into()
+                } else if total == 0 {
+                    "No Models listed".into()
+                } else if hidden_count > 0 {
+                    format!("{} shown · {hidden_count} hidden", total - hidden_count)
+                } else {
+                    format!("{total} shown")
+                }),
+        )
+        .child(
+            div()
+                .flex()
+                .items_center()
+                .gap(px(4.0))
+                .child(ghost_action(
+                    refresh_id,
+                    if refreshing { "Refreshing…" } else { "Refresh" },
+                    false,
+                    can_refresh,
+                    WidgetCtx::new(&refresh_focus, refresh_focused, palette),
+                    view.action_cb(cx, move |this, _, cx| {
+                        this.spawn_refresh_models(id_refresh.clone(), true, cx);
                     }),
-            )
-            .child(
-                div()
-                    .flex()
-                    .items_center()
-                    .gap(px(4.0))
-                    .child(ghost_action(
-                        refresh_id,
-                        if refreshing { "Refreshing…" } else { "Refresh" },
-                        false,
-                        can_refresh,
-                        WidgetCtx::new(&refresh_focus, refresh_focused, palette),
-                        view.action_cb(cx, move |this, _, cx| {
-                            this.spawn_refresh_models(id_refresh.clone(), true, cx);
-                        }),
-                    ))
-                    .when(!adding && !automatic, |row| row.child(edit_action(cx))),
-            ),
-    );
+                ))
+                .when(!adding && !automatic, |row| row.child(edit_action(cx))),
+        );
 
-    section = section.child(model_preferences(view, state, inst, palette, window, cx));
-
+    let mut toolbar = div()
+        .w_full()
+        .flex_none()
+        .flex()
+        .flex_col()
+        .child(actions)
+        .when(!adding, |d| d.pb(px(8.)));
     if adding {
         let submit_focus = view.focus_for("models-add-submit", cx);
         let submit_focused = submit_focus.is_focused(window);
-        section = section.child(
+        toolbar = toolbar.child(
             div()
                 .w_full()
                 .px(px(16.))
@@ -131,10 +134,16 @@ pub(super) fn render_models_section(
         );
     }
 
+    let mut section = div()
+        .w_full()
+        .pt(px(4.))
+        .flex()
+        .flex_col()
+        .child(model_preferences(view, state, inst, palette, window, cx));
     if total == 0 {
         let hint = state.empty_models_hint(inst);
         let setup = view.focus_for("models-open-setup", cx);
-        return section.child(
+        let empty = section.child(
             div()
                 .mx(px(16.))
                 .mt(px(8.))
@@ -163,13 +172,14 @@ pub(super) fn render_models_section(
                     ))
                 }),
         );
+        return (toolbar, empty);
     }
 
     section = section.child(
         div()
             .w_full()
             .px(px(16.))
-            .pb(px(8.))
+            .pb(px(4.))
             .text_size(px(TEXT_SUPPORTING))
             .text_color(rgb(palette.muted))
             .child(if automatic {
@@ -353,7 +363,11 @@ pub(super) fn render_models_section(
             div()
                 .w_full()
                 .px(px(16.))
-                .py(px(5.))
+                .py(px(if window.viewport_size().height < px(700.) {
+                    5.
+                } else {
+                    8.
+                }))
                 .group("model-row")
                 .line_height(px(18.))
                 .rounded(px(8.))
@@ -399,7 +413,7 @@ pub(super) fn render_models_section(
                                         .text_ellipsis()
                                         .line_height(px(16.))
                                         .font_family(FONT_MONO)
-                                        .text_size(px(TEXT_TECHNICAL))
+                                        .text_size(px(TEXT_SUPPORTING))
                                         .text_color(rgb(palette.muted))
                                         .child(row.id),
                                 ),
@@ -428,7 +442,7 @@ pub(super) fn render_models_section(
         );
     }
 
-    section.pb(px(12.))
+    (toolbar, section.pb(px(12.)))
 }
 
 fn model_preferences(
@@ -489,7 +503,7 @@ fn model_preferences(
             });
         },
     );
-    let mut section = div().w_full().flex().flex_col().mb(px(8.)).child(button);
+    let mut section = div().w_full().flex().flex_col().mb(px(4.)).child(button);
     if !expanded {
         return section;
     }

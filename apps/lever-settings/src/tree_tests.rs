@@ -1066,10 +1066,17 @@ fn tab_scrolls_both_ways_in_the_model_list(cx: &mut TestAppContext) {
     cx.update(crate::bind_settings_keys);
     let (_, window) = open("many-models", cx);
     click(window, Role::Tab, "Models");
-    for (key, target) in [
-        ("tab", "Show Model local/research/document-analysis-and-retrieval-12"),
-        ("shift-tab", "Refresh"),
-    ] {
+    let model_actions = |window: &mut VisualTestContext| {
+        let tree = assert_window_tree(window);
+        ["Refresh", "Add Model"].map(|title| {
+            let action = tree.find(Role::Button, title).unwrap();
+            assert!(!action.hidden, "{title}");
+            action.bounds.unwrap()
+        })
+    };
+    let toolbar = model_actions(window);
+    let last = "Show Model local/research/document-analysis-and-retrieval-12";
+    for (key, target) in [("tab", last), ("shift-tab", "Refresh"), ("tab", last)] {
         let mut seen = false;
         for _ in 0..74 {
             window.simulate_keystrokes(key);
@@ -1086,7 +1093,16 @@ fn tab_scrolls_both_ways_in_the_model_list(cx: &mut TestAppContext) {
             }
         }
         assert!(seen, "{target}");
+        assert_eq!(model_actions(window), toolbar);
     }
+    click(window, Role::Button, "Add Model");
+    let editor = assert_window_tree(window);
+    let field = editor.find(Role::TextInput, "Model ID").unwrap();
+    assert!(!field.hidden);
+    assert_eq!(focus_name(window), "Model ID");
+    assert!(field.bounds.unwrap().y0 >= toolbar[0].y1);
+    click(window, Role::Button, "Cancel");
+    assert_eq!(focus_name(window), "Add Model");
 }
 
 #[gpui::test]
