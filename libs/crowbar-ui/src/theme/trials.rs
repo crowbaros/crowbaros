@@ -37,6 +37,7 @@ impl Palette {
     fn publish(&mut self) -> bool {
         let mut next = self.trial.as_ref().unwrap_or(&self.saved).clone();
         next.visuals = self.saved.visuals;
+        next.typography.locked = self.saved.typography.locked;
         if self.saved.studio {
             next.studio = true;
             next.colors = ThemeColors::studio_neutral();

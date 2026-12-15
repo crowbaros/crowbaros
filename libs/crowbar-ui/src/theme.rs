@@ -375,6 +375,7 @@ mod tests {
             background_revision: None,
             colors: theme.colors,
             visuals: Default::default(),
+            typography: Default::default(),
             generation: 1,
         }
     }

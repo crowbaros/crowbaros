@@ -105,6 +105,7 @@ pub(super) fn appearance_output_schema() -> Value {
             "accent": accent_schema(),
             "theme_accent": theme_accent_schema(),
             "visuals": visuals_schema(),
+            "typography": super::typography::choices(),
             "personal_theme": { "type": "boolean", "description": "Whether the saved design is a personal theme." },
             "background": { "type": ["string", "null"], "minLength": 1, "maxLength": 255, "description": "Saved background filename in the theme." },
             "background_revision": pixels,
@@ -136,7 +137,7 @@ pub(super) fn appearance_output_schema() -> Value {
                 "description": "Whether the active revision has separate wallpaper pixels."
             }
         },
-        "required": ["revision", "theme_id", "personal_theme", "accent", "theme_accent", "visuals", "background", "background_revision", "selected_background", "wallpaper_origin", "wallpaper_revision", "wallpaper_pinned", "theme", "wallpaper", "studio", "reduced_motion", "custom_wallpaper", "automation_paused"],
+        "required": ["revision", "theme_id", "personal_theme", "accent", "theme_accent", "visuals", "typography", "background", "background_revision", "selected_background", "wallpaper_origin", "wallpaper_revision", "wallpaper_pinned", "theme", "wallpaper", "studio", "reduced_motion", "custom_wallpaper", "automation_paused"],
         "additionalProperties": false
     })
 }
@@ -286,7 +287,7 @@ pub(super) fn describe(id: ActionId, action: Action) -> ActionDescriptor {
             thing: id.thing().to_string(),
             act: id.act().to_string(),
             summary: "Change the person's desktop appearance settings.".to_string(),
-            description: "Change at least one setting. The visuals object controls style, density and effects across themes. Minimal effects keep surfaces opaque and hide shadows without clearing those choices. Set accent to a color like #ff8c42 or use inherit to clear this theme's adjustment. Lock the chosen accent across themes with lock_accent or unlock to reveal the local choice. Setting theme or wallpaper selects a built-in design for the edit. Setting wallpaper clears the separate picture. Save one revision, then update app theme files as needed.".to_string(),
+            description: "Change at least one setting. Set typography to choose a font pairing or lock either font across themes. The visuals object controls style, density and effects across themes. Minimal effects keep surfaces opaque and hide shadows without clearing those choices. Set accent to a color like #ff8c42 or use inherit to clear this theme's adjustment. Lock the chosen accent across themes with lock_accent or unlock to reveal the local choice. Setting theme or wallpaper selects a built-in design for the edit. Setting wallpaper clears the separate picture. Save one revision, then update app theme files as needed.".to_string(),
             mutates: true,
             needs_root: false,
             input_schema: json!({
@@ -309,6 +310,7 @@ pub(super) fn describe(id: ActionId, action: Action) -> ActionDescriptor {
                         ]
                     },
                     "lock_accent": { "type": "boolean", "description": "True keeps the chosen accent across themes. False releases it." },
+                    "typography": super::typography::edits(),
                     "visuals": {
                         "type":"object", "additionalProperties":false, "minProperties":1,
                         "properties":visual_properties(),

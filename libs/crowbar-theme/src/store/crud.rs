@@ -104,6 +104,7 @@ impl ThemeStore {
             background_revision,
             colors,
             visuals: prev_active.visuals,
+            typography: prior.personalization().typography(&theme),
             generation,
         };
 

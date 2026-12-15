@@ -24,7 +24,7 @@ pub fn set_with_motion(
 ) -> Result<SaveResult, ActionError> {
     if args.is_empty() {
         return Err(ActionError::invalid_input(
-            "Choose a theme, style setting, wallpaper, accent, accent lock, Studio Mode or reduced motion setting.",
+            "Choose a theme, style, font, wallpaper, accent, accent lock, Studio Mode or reduced motion setting.",
         ));
     }
     if args.theme.is_some() && args.wallpaper.is_none() {
@@ -60,7 +60,8 @@ impl AppearanceSetArgs {
     }
 
     fn adjustments(&self, base: &SavedAppearance) -> Option<PersonalizationDraft> {
-        if self.accent.is_none() && self.lock_accent.is_none() && self.visuals.is_empty() {
+        if self.accent.is_none() && self.lock_accent.is_none() && self.visuals.is_empty() && self.typography.is_empty()
+        {
             return None;
         }
         let selected = self
@@ -69,6 +70,7 @@ impl AppearanceSetArgs {
             .map(super::Theme::builtin);
         let mut draft = base.personalization().draft();
         draft.apply_style(self.visuals);
+        draft.apply_fonts(base, selected.as_ref(), self.typography);
         let next = &mut draft.values;
         if let Some(edit) = self.accent {
             let value = match edit {

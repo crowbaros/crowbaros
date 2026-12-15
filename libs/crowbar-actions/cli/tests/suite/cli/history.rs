@@ -874,3 +874,72 @@ fn style_flags_and_action_input_edit_the_same_controls_and_history_names_the_sou
     }
     assert_eq!(result(&home, &["appearance", "get"])["revision"], 3);
 }
+
+#[test]
+fn typography_flags_and_json_keep_the_requested_font_visible_through_switching_and_undo() {
+    let home = TempHome::new("typography");
+    let help = run(&home, &["appearance", "set", "--help"], None);
+    let mut args = vec!["appearance", "set"];
+    for (flag, value) in [
+        ("--font-pair", "modern"),
+        ("--interface-family", "ibm-plex-sans"),
+        ("--interface-size", "large"),
+        ("--interface-weight", "semibold"),
+        ("--monospace-family", "space-mono"),
+        ("--monospace-size", "small"),
+        ("--monospace-weight", "bold"),
+        ("--lock-interface", "false"),
+        ("--lock-monospace", "true"),
+    ] {
+        assert!(help.contains(flag), "{flag} missing from {help}");
+        args.extend([flag, value]);
+    }
+    let first = result(&home, &args);
+    let summary = run(&home, &["appearance", "get"], None);
+    assert!(
+        summary.contains("IBM Plex Sans · Large · Semibold · This theme"),
+        "{summary}"
+    );
+    assert!(
+        summary.contains("Space Mono · Small · Bold · Locked across themes"),
+        "{summary}"
+    );
+    let switched = result(
+        &home,
+        &[
+            "appearance",
+            "set",
+            "--input",
+            r#"{"theme":"light","typography":{"pairing":"traditional"}}"#,
+        ],
+    );
+    assert_eq!(switched["typography"]["interface"]["family"], "source-sans-3");
+    assert_eq!(switched["typography"]["monospace"]["family"], "space-mono");
+    let shown = run(&home, &["appearance", "get"], None);
+    assert!(shown.contains("Source Code Pro"), "{shown}");
+    let history = run(&home, &["appearance", "history"], None);
+    assert!(
+        history.contains("Fonts for installed nullkeel-light") && history.contains("Source Code Pro"),
+        "{history}"
+    );
+    let undone = result(&home, &["theme", "undo"]);
+    assert_eq!(undone["typography"], first["typography"]);
+    assert_eq!(undone["font_changes"][0]["theme_id"], "nullkeel-light");
+    let reset = result(&home, &["appearance", "set", "--reset-fonts=both"]);
+    assert_eq!(reset["typography"]["interface"]["source"], "default");
+    assert_eq!(reset["typography"]["monospace"]["family"], "space-mono");
+    for bad in [
+        "--lock-interface=auto",
+        "--monospace-size=99",
+        "--font-pair=unknown",
+        "--interface-family=space-mono",
+    ] {
+        refused(&home, &["appearance", "set", bad], ErrorKind::InvalidInput);
+    }
+    refused(
+        &home,
+        &["appearance", "set", "--font-pair=modern", "--font-pair=industrial"],
+        ErrorKind::InvalidInput,
+    );
+    assert_eq!(result(&home, &["appearance", "get"])["revision"], 4);
+}

@@ -19,7 +19,7 @@ pub use favorites::ThemeFavorite;
 use files::invalid;
 use history::Before;
 pub use history::{ChangeSource, HistoryEntry, HistoryPlan, HistoryValues};
-pub use personalization::{AccentChange, Personalization, PersonalizationDraft};
+pub use personalization::{AccentChange, FontChange, Personalization, PersonalizationDraft};
 use rustix::fs::{CWD, RenameFlags, renameat_with};
 use serde::{Deserialize, Serialize};
 use std::{
@@ -36,6 +36,8 @@ use std::{
 pub enum AppearanceField {
     Theme,
     Accent,
+    InterfaceFont,
+    MonospaceFont,
     Wallpaper,
     Studio,
     ReducedMotion,
@@ -48,6 +50,8 @@ impl AppearanceField {
         match self {
             Self::Theme => "theme",
             Self::Accent => "accent",
+            Self::InterfaceFont => "interface font",
+            Self::MonospaceFont => "monospace font",
             Self::Wallpaper => "wallpaper",
             Self::Studio => "Studio Mode",
             Self::ReducedMotion => "reduced motion",
@@ -268,6 +272,7 @@ impl SavedAppearance {
             background_revision: self.background.revision.clone(),
             colors: self.effective_colors(),
             visuals: self.personalization.visuals,
+            typography: self.typography(),
             generation: self.generation,
         }
     }
