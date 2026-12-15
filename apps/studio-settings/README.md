@@ -262,8 +262,7 @@ text fields. **Home** and **End** go to the top and bottom. In a text
 field, Home and End move the cursor. On a [volume bar](#sound), the
 arrow keys, Home and End adjust the level. Tab reveals the focused
 control. Scrolling it out of view moves focus to the page so Enter
-cannot activate it. Choosing a Wi-Fi network that needs a passphrase
-brings its field into view. Cancel or submit the form to return to Scan.
+cannot activate it.
 
 ## Displays
 
@@ -303,6 +302,40 @@ again.
 | Display summary | Browsing the scale list | Checking the draft |
 | --- | --- | --- |
 | ![One Light showing a display at 300% and its resolution and refresh rate](docs/assets/displays-refresh.webp) | ![Focus on 275% with 300% still checked in One Light](docs/assets/display-scales.webp) | ![One Dark showing a 275% draft at 640×480 and 59.94 Hz above the active 300% at 640×400 and 74.98 Hz](docs/assets/displays-draft.webp) |
+
+## Network
+
+Network shows connected Ethernet adapters first. If none is connected
+and a Wi-Fi adapter is available, Wi-Fi comes first. Each connection
+shows its interface and IP addresses. **MAC** identifies the Ethernet
+adapter’s hardware address.
+
+Choose **Scan** to look for nearby networks. If **Scanning…** stays
+on screen, choose **Refresh** to check the results.
+
+**Current** marks the network in use. **Saved** marks networks the
+system remembers. **Available** marks the other networks in range.
+The list shows the security type and, when known, the signal strength.
+
+Click a network or Tab to it and press Enter or Space. Tab through
+its actions. Choose **Connect** to join a network, **Disconnect** to
+leave the current one or **Forget** to remove a saved network.
+Escape closes the actions and returns focus to the network.
+
+When the passphrase field opens, check the network name above it.
+Use **Show** and **Hide** to check what you typed. Press Enter in the
+field or choose **Connect** to submit. **Cancel** or Escape clears the
+field. Submitting or cancelling returns focus to **Scan**.
+
+**Refresh** reads the current list again. A change in signal strength
+or list order keeps the same network open. If the network disappears
+or its security changes, choose the network again.
+
+![One Light showing example Ethernet and Wi-Fi addresses and a list of five Wi-Fi networks](docs/assets/network-overview.webp)
+
+| Connection status | Current network | Passphrase |
+| --- | --- | --- |
+| ![Connected Ethernet adapter with IPv4 and IPv6 addresses in One Light](docs/assets/network-status.webp) | ![Disconnect and Forget for the current StudioNet network in One Dark](docs/assets/network-current.webp) | ![Workshop and Conference Rooms above the empty passphrase field and its controls in One Light](docs/assets/network-passphrase.webp) |
 
 ## Sound
 

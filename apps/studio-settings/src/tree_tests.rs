@@ -9,6 +9,7 @@ mod default_apps;
 mod device_pages;
 mod displays;
 mod history;
+mod network;
 mod sound;
 mod storage;
 
@@ -2599,10 +2600,15 @@ pub(crate) mod tests {
 
         click_control(cx, Role::Tab, "Network");
         let network = assert_window_tree(cx);
-        assert!(network.find(Role::Button, "Disconnect Wi-Fi").is_some());
         assert!(network.find(Role::Button, "Scan").is_some());
-        assert!(network.find(Role::Button, "Forget StudioNet").is_some());
-        assert!(network.find(Role::Button, "Connect to CoffeeShop").is_some());
+        assert!(network.find(Role::Button, "StudioNet").is_some());
+        assert!(network.find(Role::Button, "CoffeeShop").is_some());
+        click_control(cx, Role::Button, "StudioNet");
+        let current = assert_window_tree(cx);
+        assert!(current.find(Role::Button, "Disconnect StudioNet").is_some());
+        assert!(current.find(Role::Button, "Forget StudioNet").is_some());
+        assert!(current.find(Role::Button, "Connect to CoffeeShop").is_none());
+        click_control(cx, Role::Button, "CoffeeShop");
         click_control(cx, Role::Button, "Connect to CoffeeShop");
         cx.simulate_input("s3cr3t-wifi-pass");
         cx.run_until_parked();
@@ -2631,7 +2637,8 @@ pub(crate) mod tests {
             Some(Toggled::False)
         );
         assert!(prompt.find(Role::Button, "Cancel").is_some());
-        assert!(prompt.find(Role::Button, "Connect to CoffeeShop").is_some());
+        assert!(prompt.find(Role::Button, "CoffeeShop").is_some());
+        assert!(prompt.find(Role::Button, "Connect to CoffeeShop").is_none());
 
         click_control(cx, Role::Button, "Show passphrase");
         let revealed_raw = capture_window_tree(cx).expect("tree update after Show passphrase");

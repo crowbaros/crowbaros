@@ -741,6 +741,7 @@ fn remove_focused_adapter(cx: &mut TestAppContext, page: &str, role: Role, contr
     resize(cx, 980., 720.);
     click_control(cx, Role::Tab, page);
     if role == Role::PasswordInput {
+        click_control(cx, Role::Button, "CoffeeShop");
         click_control(cx, Role::Button, "Connect to CoffeeShop");
     }
     resize(cx, 640., 400.);
@@ -790,12 +791,12 @@ fn losing_bluetooth_during_refresh_returns_focus_from_scan(cx: &mut TestAppConte
 
 #[gpui::test]
 fn losing_wifi_during_refresh_returns_focus_from_scan(cx: &mut TestAppContext) {
-    remove_focused_adapter(cx, "Network", Role::Button, "Scan", 1);
+    remove_focused_adapter(cx, "Network", Role::Button, "Scan", 3);
 }
 
 #[gpui::test]
 fn losing_wifi_during_refresh_dismisses_the_focused_prompt(cx: &mut TestAppContext) {
-    remove_focused_adapter(cx, "Network", Role::PasswordInput, "Wi-Fi passphrase", 1);
+    remove_focused_adapter(cx, "Network", Role::PasswordInput, "Wi-Fi passphrase", 6);
 }
 
 #[gpui::test]
@@ -826,6 +827,7 @@ fn clicking_a_network_at_the_end_reveals_its_form_once(cx: &mut TestAppContext) 
     });
     resize(cx, 640., 240.);
     keypress(cx, "end");
+    click_control(cx, Role::Button, "Example 20");
     click_control(cx, Role::Button, "Connect to Example 20");
     focused(cx, Role::PasswordInput, "Wi-Fi passphrase");
     let form = assert_window_tree(cx);
@@ -854,11 +856,13 @@ fn clicking_a_network_at_the_end_reveals_its_form_once(cx: &mut TestAppContext) 
     );
     focused(cx, Role::Button, "Scan");
     keypress(cx, "end");
+    click_control(cx, Role::Button, "Example 20");
     click_control(cx, Role::Button, "Connect to Example 20");
     focused(cx, Role::PasswordInput, "Wi-Fi passphrase");
     click_control(cx, Role::Button, "Cancel");
     focused(cx, Role::Button, "Scan");
     keypress(cx, "end");
+    click_control(cx, Role::Button, "Example 20");
     click_control(cx, Role::Button, "Connect to Example 20");
     cx.simulate_input("example");
     cx.run_until_parked();
@@ -988,7 +992,10 @@ fn lose_control_while_closing(cx: &mut TestAppContext, page: PageId, role: Role,
     super::displays::change_scale(cx, "150%");
     click_control(cx, Role::Tab, page.label());
     click_control(cx, Role::Button, "Refresh");
-    keypress(cx, "shift-tab");
+    let steps = if page == PageId::Network { 3 } else { 1 };
+    for _ in 0..steps {
+        keypress(cx, "shift-tab");
+    }
     focused(cx, role, control);
     missing.store(true, Ordering::SeqCst);
     if page == PageId::DefaultApps {
@@ -1003,7 +1010,9 @@ fn lose_control_while_closing(cx: &mut TestAppContext, page: PageId, role: Role,
             assert!(this.keep_editing_focus.is_focused(window));
         });
         window.draw(cx).clear(cx);
-        window.focus_prev(cx);
+        for _ in 0..steps {
+            window.focus_prev(cx);
+        }
         assert!(prior.is_focused(window));
     });
     cx.run_until_parked();
