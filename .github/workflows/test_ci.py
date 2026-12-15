@@ -2,7 +2,7 @@
 workspace: `.github/workflows/classify.py` (which decides which jobs and
 packages a change needs), `ci.yml` / `compositor.yml` structure, and the boot
 job's step that gives the files its cached build was made from an old time."""
-from contextlib import redirect_stdout
+from contextlib import chdir, redirect_stdout
 import io
 import json
 import os
@@ -21,6 +21,7 @@ from unittest.mock import patch
 import check_python
 import check_shell
 import classify
+from desktop_key import desktop_key
 
 # Isolate git from host/system config so tests match CI runner defaults.
 GIT_ENV = {'GIT_CONFIG_GLOBAL': os.devnull, 'GIT_CONFIG_SYSTEM': os.devnull,
@@ -663,6 +664,12 @@ class Changes(unittest.TestCase):
         self.assertIn('crowbar-lever', needs['rust_packages'].split())
         self.assertIn('crowbaros-shell', needs['interface_packages'].split())
 
+    def test_the_desktop_key_selects_the_boot_that_uses_it(self):
+        head = self.commit({'.github/workflows/desktop_key.py': 'print("build")\n'})
+        needs = self.needs(before=self.first, after=head)
+        self.assertEqual(needs['lab_scripts'], 'true')
+        self.assertEqual(needs['boot'], 'true')
+
     def test_guardrail_config_and_manifest_changes_trigger_expected_jobs(self):
         for path in ('rustfmt.toml', 'clippy.toml'):
             with self.subTest(path=path):
@@ -708,7 +715,7 @@ class Changes(unittest.TestCase):
         self.assertIn(f'RUST_PACKAGES_ALL: "{" ".join(expected_rust)}"', text)
         self.assertIn(f'INTERFACE_PACKAGES_ALL: "{" ".join(expected_iface)}"', text)
         self.assertIn('needs: [changes, check, guardrails, rust, shell, compositor, boot]', text)
-        self.assertIn("hashFiles('base/config.json', 'Cargo.lock', 'compositor/Cargo.lock')", text)
+        self.assertIn('key: base-build-${{ steps.name.outputs.desktop }}\n          restore-keys: base-build-\n', text)
 
     def test_a_pull_request_never_boots(self):
         # Base boots only on main and weekly schedules.
@@ -803,12 +810,14 @@ class Changes(unittest.TestCase):
         before = time.strftime('%G-W%V', time.gmtime())
         with tempfile.TemporaryDirectory() as temporary:
             output = Path(temporary) / 'output'
-            subprocess.run(['bash', '-e', '-c', step_script('Name the Void root')], cwd=REPO_ROOT, check=True,
+            subprocess.run(['bash', '-e', '-c', step_script('Name the Void root and desktop build')], cwd=REPO_ROOT, check=True,
                            env={'PATH': os.environ['PATH'], 'GITHUB_OUTPUT': str(output)})
             named = dict(line.split('=', 1) for line in output.read_text().splitlines())
         after = time.strftime('%G-W%V', time.gmtime())
         self.assertIn(named['week'], {before, after})
         self.assertTrue(named['root'].endswith(f'-{named["week"]}'))
+        with chdir(REPO_ROOT):
+            self.assertEqual(named['desktop'], desktop_key('HEAD'))
         self.assertIn("key: base-packages-${{ steps.name.outputs.week }}-${{ hashFiles('base/config.json') }}\n",
                       text)
         self.assertIn('restore-keys: base-packages-${{ steps.name.outputs.week }}-\n', text)
@@ -1107,11 +1116,17 @@ class CachedBuildTimes(unittest.TestCase):
         temporary = tempfile.TemporaryDirectory()
         self.addCleanup(temporary.cleanup)
         self.origin = Path(temporary.name) / 'origin'
-        self.repo = Path(temporary.name) / 'repo'
         self.env = {'PATH': os.environ['PATH'], 'HOME': temporary.name, 'LC_ALL': 'C.UTF-8', **GIT_ENV}
         self.origin.mkdir()
         self.git(self.origin, 'init', '-q', '-b', 'main')
-        self.built = self.commit({'compositor/src/main.rs': 'fn main() {}\n',
+        self.config = {'rust_sha256': 'pin', 'build_packages': ['gcc'], 'void_repository': 'mirror',
+                       'xbps_static_sha256': 'installer'}
+        self.built = self.commit({'.github/workflows/desktop_key.py': (WORKFLOW_DIR / 'desktop_key.py').read_text(),
+                                  'base/config.json': json.dumps(self.config),
+                                  'base/host/build.sh': 'cargo build',
+                                  'Cargo.lock': 'workspace',
+                                  'compositor/Cargo.lock': 'compositor',
+                                  'compositor/src/main.rs': 'fn main() {}\n',
                                   'compositor/src/wire.rs': 'pub struct Wire;\n',
                                   'base/helpers/src/old.rs': 'pub fn old() {}\n',
                                   'third_party/gpui/packaging/prepare-gpui.py': PREPARE,
@@ -1131,16 +1146,23 @@ class CachedBuildTimes(unittest.TestCase):
         self.git(self.origin, 'commit', '-q', '-m', 'a change')
         return self.git(self.origin, 'rev-parse', 'HEAD')
 
-    def run_step(self, restored):
+    def key(self, rev='HEAD'):
+        with chdir(self.origin):
+            return 'base-build-' + desktop_key(rev)
+
+    def run_step(self, restored, stamp=None):
         """Checks out main's head as the runner does, then runs the step."""
+        self.repo = Path(tempfile.mkdtemp(dir=self.origin.parent))
         self.git(self.origin.parent, 'clone', '-q', '--depth=1', f'file://{self.origin}', str(self.repo))
-        self.git(self.repo, 'remote', 'set-url', 'origin', f'file://{self.origin}')
-        self.output = self.origin.parent / 'outputs'
+        self.output = self.repo / 'outputs'
         self.output.touch()
-        primary = 'base-build-0123abcd-' + self.git(self.repo, 'rev-parse', 'HEAD')
+        if stamp is not None:
+            path = self.repo / '.lab/base/target/.ci-built-sha'
+            path.parent.mkdir(parents=True)
+            path.write_text(stamp + '\n')
         return subprocess.run(
             ['bash', '-e', '-c', step_script('Give the files the cached build was made from an old time')],
-            cwd=self.repo, env=dict(self.env, RESTORED=restored, PRIMARY=primary, GITHUB_OUTPUT=str(self.output)),
+            cwd=self.repo, env=dict(self.env, RESTORED=restored, PRIMARY=self.key(), GITHUB_OUTPUT=str(self.output)),
             check=True,
             capture_output=True, text=True).stdout
 
@@ -1150,43 +1172,79 @@ class CachedBuildTimes(unittest.TestCase):
     def test_only_what_changed_since_the_cached_build_looks_new(self):
         self.commit({'compositor/src/main.rs': 'fn main() { loop {} }\n'},
                     removed=['base/helpers/src/old.rs'])
-        out = self.run_step(f'base-build-0123abcd-{self.built}')
+        restored = self.key(self.built)
+        self.assertEqual(restored, self.key())
+        out = self.run_step(restored, self.built)
         self.assertIn('Files changed since', out)
-        self.assertEqual(self.output.read_text().strip(), f'reuse=base-build-0123abcd-{self.built}')
-        self.assertIn("if: steps.build.outputs.cache-hit != 'true' && steps.align.outputs.reuse == ''",
-                      WORKFLOW.read_text())
+        self.assertEqual(self.output.read_text().strip(), f'reuse={restored}')
         self.assertEqual(self.mtime('compositor/src/wire.rs'), OLD)
         self.assertEqual(self.mtime('third_party/gpui/gpui-source/lib.rs'), OLD)
         self.assertGreater(self.mtime('compositor/src/main.rs'), OLD)
         self.assertFalse((self.repo / 'base/helpers/src/old.rs').exists())
 
+    def test_spelling_data_leaves_the_desktop_build_and_its_older_archive_usable(self):
+        self.commit({'base/config.json': json.dumps({**self.config, 'spelling_revision': 'next'})})
+        self.assertEqual(self.key(self.built), self.key())
+        restored = 'base-build-' + 'a' * 64 + '-' + self.built
+        self.run_step(restored)
+        self.assertEqual(self.output.read_text().strip(), f'reuse={restored}')
+        self.assertGreater(self.mtime('base/config.json'), OLD)
+
+    def test_a_different_build_environment_or_recipe_names_a_different_archive(self):
+        original = self.key()
+        for key, change in [('rust_sha256', 'next'), ('build_packages', ['gcc', 'make']),
+                            ('void_repository', 'other'), ('xbps_static_sha256', 'new')]:
+            with self.subTest(key=key):
+                self.commit({'base/config.json': json.dumps({**self.config, key: change})})
+                self.assertNotEqual(self.key(), original)
+        self.commit({'base/config.json': json.dumps(self.config)})
+        for path in ['base/host/build.sh', 'Cargo.lock', 'compositor/Cargo.lock',
+                     'third_party/gpui/packaging/prepare-gpui.py', 'third_party/gpui/patches/still.patch']:
+            with self.subTest(path=path):
+                before = self.key()
+                self.commit({path: 'changed'})
+                self.assertNotEqual(self.key(), before)
+
+    def test_only_a_successful_boot_can_stamp_and_save_an_archive(self):
+        job = WORKFLOW.read_text().split('  boot:\n', 1)[1].split('  prune:\n', 1)[0]
+        boot = 'Build, boot, and check Base'
+        guard = "if: steps.build.outputs.cache-hit != 'true' && steps.align.outputs.reuse == ''"
+        self.assertIn(f"- name: Save the desktop's build\n        {guard}\n", job)
+        self.assertLess(job.index(boot), job.index("Save the desktop's build"))
+        stamp = self.origin / '.lab/base/target/.ci-built-sha'
+        stamp.parent.mkdir(parents=True)
+        script = step_script(boot)
+        for status in (1, 0):
+            stub = 'python3() { test "$*" = "base/void_base.py check" || return 2; return "$STATUS"; }\n'
+            ran = subprocess.run(['bash', '-e', '-c', stub + script], cwd=self.origin,
+                                 env=dict(self.env, STATUS=str(status)))
+            self.assertEqual(ran.returncode, status)
+            self.assertEqual(stamp.exists(), status == 0)
+        self.assertEqual(stamp.read_text().strip(), self.built)
+
     def test_other_build_inputs_can_seed_the_build_but_need_a_new_archive(self):
         self.commit({'Cargo.lock': 'a different lockfile'})
-        self.run_step(f'base-build-other-{self.built}')
+        self.run_step(self.key(self.built), self.built)
         self.assertEqual(self.mtime('compositor/src/wire.rs'), OLD)
         self.assertEqual(self.output.read_text(), '')
 
     def test_a_changed_patch_leaves_gpui_looking_new(self):
         self.commit({'third_party/gpui/patches/still.patch': 'another patch\n'})
-        self.run_step(f'base-build-0123abcd-{self.built}')
+        self.run_step(self.key(self.built), self.built)
         self.assertEqual(self.output.read_text(), '')
         self.assertGreater(self.mtime('third_party/gpui/gpui-source/lib.rs'), OLD)
         self.assertGreater(self.mtime('third_party/gpui/patches/still.patch'), OLD)
         self.assertEqual(self.mtime('compositor/src/main.rs'), OLD)
 
-    def test_no_cached_build_leaves_every_file_new(self):
+    def test_no_cache_or_an_unusable_revision_leaves_every_file_new(self):
         self.commit({'compositor/src/main.rs': 'fn main() { loop {} }\n'})
-        out = self.run_step('')
-        self.assertEqual(self.output.read_text(), '')
-        self.assertIn('builds from the start', out)
-        self.assertGreater(self.mtime('compositor/src/wire.rs'), OLD)
-
-    def test_a_cached_build_from_a_commit_out_of_reach_leaves_every_file_new(self):
-        self.commit({'compositor/src/main.rs': 'fn main() { loop {} }\n'})
-        out = self.run_step('base-build-0123abcd-' + 'f' * 40)
-        self.assertEqual(self.output.read_text(), '')
-        self.assertIn('builds from the start', out)
-        self.assertGreater(self.mtime('compositor/src/wire.rs'), OLD)
+        key = self.key()
+        for restored, stamp in [('', None), (key, None), (key, 'main'), (key, 'f' * 40)]:
+            with self.subTest(restored=restored, stamp=stamp):
+                out = self.run_step(restored, stamp)
+                self.assertEqual(self.output.read_text(), '')
+                self.assertIn('builds from the start', out)
+                self.assertGreater(self.mtime('compositor/src/wire.rs'), OLD)
 
 
 if __name__ == '__main__':
