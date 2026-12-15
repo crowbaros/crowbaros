@@ -39,7 +39,7 @@ fn with_display(
         m.dock = crate::dock::Dock::with_pins(m.apps.iter().map(|a| a.id.clone()).collect());
         m.snapshot.clients = (0..minimized_count)
             .map(|i| {
-                let mut c = minimized(&format!("window-{i}"));
+                let mut c = minimized(&format!("0x{i:x}"));
                 c.title = format!("Document {i}");
                 c
             })
@@ -279,7 +279,7 @@ fn the_menu_and_the_dock_keep_the_same_window_in_view_when_the_display_changes(c
     let position = button(win, label);
     win.simulate_mouse_move(position, None, Default::default());
     win.run_until_parked();
-    let target = Target::Window("window-4".into());
+    let target = Target::Window("0x4".into());
     win.update(|w, cx| {
         let hover = dock.read(cx).hovered.as_ref().unwrap();
         assert_eq!(hover.target, target);
@@ -401,4 +401,61 @@ fn the_dock_uses_a_whole_row_when_the_fractional_scale_leaves_room(cx: &mut Test
             assert!(tree.find(Role::Button, "Restore Document 4 · Workspace 1").is_some());
         }
     }
+}
+
+#[gpui::test]
+fn a_double_click_restores_only_the_window_that_was_under_the_pointer(cx: &mut TestAppContext) {
+    use crate::compositor::{
+        Compositor, CompositorClient,
+        test_support::{exchange_versions, framed, read_frame},
+    };
+    use gpui::{MouseButton, MouseDownEvent, MouseUpEvent};
+    use std::{
+        io::{Read, Write},
+        os::unix::net::UnixStream,
+        sync::Arc,
+        time::Duration,
+    };
+    let (dock, win) = crowded(cx, 4, 7);
+    let model = win.update(|_, cx| dock.read(cx).model.clone());
+    let (ours, mut peer) = UnixStream::pair().unwrap();
+    peer.set_read_timeout(Some(Duration::from_secs(3))).unwrap();
+    let compositor = Compositor::new(ours, None).unwrap();
+    exchange_versions(&mut peer);
+    model.update(win, |m, _| {
+        m.compositor = CompositorClient::from_adapter(Arc::new(compositor));
+    });
+    page(win, "Next dock items");
+    page(win, "Next dock items");
+    let position = button(win, "Restore Document 4 · Workspace 1");
+    win.simulate_mouse_move(position, None, Default::default());
+    win.simulate_click(position, Default::default());
+    let request: serde_json::Value = serde_json::from_str(&read_frame(&mut peer)).unwrap();
+    assert_eq!(request, serde_json::json!({"op":"focus_window","id":"0x4"}));
+    peer.write_all(&framed(r#"{"reply":"ok"}"#)).unwrap();
+    win.update(|_, cx| {
+        model.update(cx, |m, _| {
+            m.snapshot.clients[4].minimized = false;
+            crate::model::reconcile_dock(m);
+        });
+        cx.refresh_windows();
+    });
+    win.run_until_parked();
+    assert_eq!(position, button(win, "Restore Document 5 · Workspace 1"));
+    win.simulate_event(MouseDownEvent {
+        position,
+        button: MouseButton::Left,
+        modifiers: Default::default(),
+        click_count: 2,
+        first_mouse: false,
+    });
+    win.simulate_event(MouseUpEvent {
+        position,
+        button: MouseButton::Left,
+        modifiers: Default::default(),
+        click_count: 2,
+    });
+    win.run_until_parked();
+    model.update(win, |m, _| m.compositor = CompositorClient::disconnected());
+    assert_eq!(peer.read(&mut [0; 4]).unwrap(), 0, "unexpected second request");
 }
