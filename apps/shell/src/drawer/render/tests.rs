@@ -1102,14 +1102,17 @@ fn picker_move_hint_predicts_mode_tightening_and_back_to_session_instance() {
 
     assert_eq!(harness_position(&state, "claude-code"), Some("Current"));
     assert_eq!(harness_position(&state, "opencode"), None);
-    assert_eq!(picker_move_hint(&state, Some("claude-code"), Some("Claude Code")), None);
     assert_eq!(
-        picker_move_hint(&state, Some("opencode"), Some("OpenCode")).as_deref(),
-        Some("Picking a Model moves this thread to OpenCode. “Accept edits” becomes “Ask first”.")
+        picker_move_hint(&state, Some("claude-code"), Some("Claude Code"), false),
+        None
     );
     assert_eq!(
-        picker_move_hint(&state, Some("custom-acp"), Some("Custom ACP")).as_deref(),
-        Some("Picking a Model moves this thread to Custom ACP. “Accept edits” becomes “Ask first”.")
+        picker_move_hint(&state, Some("opencode"), Some("OpenCode"), false).as_deref(),
+        Some("Pick a Model to move to OpenCode. “Accept edits” becomes “Ask first”.")
+    );
+    assert_eq!(
+        picker_move_hint(&state, Some("custom-acp"), Some("Custom ACP"), false).as_deref(),
+        Some("Pick a Model to move to Custom ACP. “Accept edits” becomes “Ask first”.")
     );
 
     state.apply(
@@ -1144,12 +1147,12 @@ fn picker_move_hint_predicts_mode_tightening_and_back_to_session_instance() {
     assert_eq!(harness_position(&state, "opencode"), Some("Next"));
     assert_eq!(harness_position(&state, "custom-acp"), None);
     assert_eq!(
-        picker_move_hint(&state, Some("claude-code"), Some("Claude Code")).as_deref(),
-        Some("Picking a Model keeps this thread on Claude Code")
+        picker_move_hint(&state, Some("claude-code"), Some("Claude Code"), false).as_deref(),
+        Some("Pick a Model to stay on Claude Code")
     );
     assert_eq!(
-        picker_move_hint(&state, Some("custom-acp"), Some("Custom ACP")).as_deref(),
-        Some("Picking a Model moves this thread to Custom ACP. Mode will be Ask first.")
+        picker_move_hint(&state, Some("custom-acp"), Some("Custom ACP"), false).as_deref(),
+        Some("Pick a Model to move to Custom ACP. Mode will be Ask first.")
     );
 
     let mut new_thread_state = agent::AgentState::new(true);
@@ -1213,8 +1216,8 @@ fn picker_move_hint_predicts_mode_tightening_and_back_to_session_instance() {
         true,
     );
     assert_eq!(
-        picker_move_hint(&new_thread_state, Some("claude-code"), Some("Claude Code")).as_deref(),
-        Some("Picking a Model keeps this thread on Claude Code")
+        picker_move_hint(&new_thread_state, Some("claude-code"), Some("Claude Code"), false).as_deref(),
+        Some("Pick a Model to stay on Claude Code")
     );
 
     let mut fallback_only = agent::AgentState::new(true);
@@ -1271,8 +1274,8 @@ fn picker_move_hint_predicts_mode_tightening_and_back_to_session_instance() {
     );
     assert_eq!(fallback_only.session_instance(), Some("claude-code"));
     assert_eq!(
-        picker_move_hint(&fallback_only, Some("claude-code"), Some("Claude Code")).as_deref(),
-        Some("Picking a Model keeps this thread on Claude Code")
+        picker_move_hint(&fallback_only, Some("claude-code"), Some("Claude Code"), false).as_deref(),
+        Some("Pick a Model to stay on Claude Code")
     );
 }
 
@@ -1601,7 +1604,7 @@ fn a_narrow_picker_names_the_destination_and_keeps_settings_in_reach(cx: &mut gp
         (Role::Switch, "Free hosted Models for OpenCode"),
         (Role::Button, "Lever Settings"),
         (Role::Button, "Current settings · Medium effort · Accept edits"),
-        (Role::Status, "Picking a Model moves this thread to OpenCode"),
+        (Role::Status, "Pick a Model to move to OpenCode"),
     ] {
         let (_, node) = tree
             .nodes
@@ -1725,6 +1728,15 @@ fn a_narrow_picker_names_the_destination_and_keeps_settings_in_reach(cx: &mut gp
     });
     win.run_until_parked();
     let tree = crowbar_ui::capture_window_tree(win).unwrap();
+    let note = tree
+        .nodes
+        .iter()
+        .find(|(_, node)| node.role() == Role::Label && node.label() == hosted.1.description())
+        .unwrap()
+        .1
+        .bounds()
+        .expect("The switch scope is visible on opening the picker");
+    assert!(note.height() >= 15. * scale, "{note:?}");
     let second = tree
         .nodes
         .iter()

@@ -202,6 +202,7 @@ pub(crate) fn picker_move_hint(
     state: &agent::AgentState,
     browsed_id: Option<&str>,
     browsed_name: Option<&str>,
+    stacked: bool,
 ) -> Option<String> {
     if state.thread().is_none() || state.mode_locked() {
         return None;
@@ -215,17 +216,21 @@ pub(crate) fn picker_move_hint(
         .pending_move()
         .is_some_and(|pm| pm.from_instance == target_id || state.session_instance() == Some(target_id))
     {
-        return Some(format!("Picking a Model keeps this thread on {target_name}"));
+        return Some(format!("Pick a Model to stay on {target_name}"));
     }
-    let mut text = format!("Picking a Model moves this thread to {target_name}");
+    let mut text = format!("Pick a Model to move to {target_name}");
+    let separator = if stacked { ".\n" } else { ". " };
     if state.configured_access(Some(target_id)) || state.configured_access(state.thread_instance()) {
-        text.push_str(". Choose access before sending.");
+        text.push_str(separator);
+        text.push_str("Choose access before sending.");
     } else if state.move_tightens_mode(target_id) {
+        text.push_str(separator);
         if let Some(mode) = state.shown_mode().filter(|mode| mode != "ask-first") {
             let current = agent::mode_name(&mode, state.modes());
-            return Some(format!("{text}. “{current}” becomes “Ask first”."));
+            let _ = write!(text, "“{current}” becomes “Ask first”.");
+        } else {
+            text.push_str("Mode will be Ask first.");
         }
-        text.push_str(". Mode will be Ask first.");
     }
     Some(text)
 }
@@ -951,23 +956,32 @@ impl AgentSurface {
             })
     }
 
-    fn current_settings(&self, state: &agent::AgentState, p: Palette, cx: &mut Context<Self>) -> Stateful<Div> {
-        let mut summary = if state.pending_move().is_some() {
-            "Next message"
-        } else {
-            "Current settings"
-        }
-        .to_string();
+    fn current_settings(
+        &self,
+        state: &agent::AgentState,
+        short: bool,
+        p: Palette,
+        cx: &mut Context<Self>,
+    ) -> Stateful<Div> {
+        let pending = state.pending_move().is_some();
+        let title = if pending { "Next message" } else { "Current settings" };
+        let mut details = String::new();
         if let Some(effort) = state.shown_effort().filter(|level| !level.is_empty()) {
             let label = state.effort_label(state.shown_model().as_deref(), &effort);
-            let _ = write!(summary, " · {label} effort");
+            let _ = write!(details, " · {label} effort");
         }
         let mode = state.shown_mode();
         let warning = mode.as_deref().is_some_and(unrestricted_writes);
         if let Some(mode) = mode {
-            summary.push_str(" · ");
-            summary.push_str(&agent::mode_name(&mode, state.modes()));
+            details.push_str(" · ");
+            details.push_str(&agent::mode_name(&mode, state.modes()));
         }
+        let label = format!("{title}{details}");
+        let summary = if short && !pending && !details.is_empty() {
+            format!("Current{details}")
+        } else {
+            label.clone()
+        };
         let toggle = |this: &mut Self, cx: &mut Context<Self>| {
             this.picker_show_current = !this.picker_show_current;
             cx.notify();
@@ -975,7 +989,7 @@ impl AgentSurface {
         div()
             .id("picker-current-settings")
             .role(Role::Button)
-            .aria_label(summary.clone())
+            .aria_label(label)
             .aria_description("Change effort and mode for the next message")
             .aria_expanded(self.picker_show_current)
             .relative()
@@ -1119,7 +1133,11 @@ impl AgentSurface {
                 .text_color(rgb(p.text))
                 .when(on, |r| r.bg(rgb(selected)).font_weight(FontWeight::SEMIBOLD))
                 .when(!locked, gpui::Styled::cursor_pointer)
-                .when(!locked && !on, |r| r.hover(move |s| s.bg(rgb(p.surface))))
+                .when(!locked && !on, |r| {
+                    r.text_color(rgb(style::accent_ink(p)))
+                        .font_weight(FontWeight::MEDIUM)
+                        .hover(move |s| s.bg(rgb(p.surface)))
+                })
                 .map(|b| picker_tab(b, &[&models_scroll, &lists_scroll, &panel_scroll], window, cx))
                 .border_1()
                 .border_color(transparent_black())
@@ -1138,13 +1156,6 @@ impl AgentSurface {
                     )
                 })
                 .when(on, |r| r.child(div().flex_none().child(icon("check", p.focus, 14.))))
-                .when(!locked && !on, |r| {
-                    r.child(
-                        div()
-                            .flex_none()
-                            .child(icon("chevron-right", style::accent_ink(p), 13.)),
-                    )
-                })
                 .child(tracked(&self.frame, control, false))
                 .on_click({
                     let run = run.clone();
@@ -1163,13 +1174,18 @@ impl AgentSurface {
         let lists_room = picker_lists_room(height);
         let list_room = picker_list_room(lists_room);
         let stacked = column < 512.;
+        let inline_harness = stacked && short;
         let mut harness_rail = div()
             .flex_none()
             .flex()
             .gap(px(2.))
             .when(stacked, |d| d.w_full().items_center().flex_wrap())
             .when(!stacked, |d| d.w(px(172.)).flex_col())
-            .child(heading("Harness").when(stacked, gpui::Styled::w_full));
+            .child(
+                heading("Harness")
+                    .when(stacked && !short, gpui::Styled::w_full)
+                    .when(inline_harness, |d| d.px(px(4.)).pb_0()),
+            );
         let stays_on = state
             .thread_harness_name()
             .filter(|name| !name.trim().is_empty())
@@ -1215,12 +1231,12 @@ impl AgentSurface {
                     .h(px(style::CONTROL))
                     .when(stacked, |r| r.max_w(px(172.)))
                     .when(!stacked, gpui::Styled::w_full)
-                    .px(px(8.))
+                    .px(px(if inline_harness { 4. } else { 8. }))
                     .rounded(px(style::RADIUS_S))
                     .flex()
                     .items_center()
-                    .gap(px(6.))
-                    .text_size(px(style::UI))
+                    .gap(px(if inline_harness { 4. } else { 6. }))
+                    .text_size(px(if inline_harness { style::SMALL } else { style::UI }))
                     .text_color(rgb(p.muted))
                     .border_1()
                     .border_color(transparent_black())
@@ -1358,26 +1374,49 @@ impl AgentSurface {
             .flex()
             .flex_col()
             .gap(px(2.));
-        let search = div().w_full().px(px(8.)).pt(px(8.)).child(
-            div()
-                .w_full()
-                .h(px(30.))
-                .pl(px(8.))
-                .pr(px(4.))
-                .rounded(px(style::RADIUS_S))
-                .bg(rgb(p.surface))
-                .border_1()
-                .border_color(if search_focused {
-                    rgb(p.focus).into()
-                } else {
-                    transparent_black()
-                })
-                .flex()
-                .items_center()
-                .gap(px(4.))
-                .child(div().flex_none().child(icon("search", p.muted, 14.)))
-                .child(div().flex_1().min_w_0().child(self.picker_search.clone())),
-        );
+        let shortcuts = if searching {
+            "Esc closes"
+        } else if column < 420. {
+            "Esc then /model /effort /mode"
+        } else {
+            "Esc closes   ·   Type /model /effort /mode"
+        };
+        let search = div()
+            .w_full()
+            .px(px(8.))
+            .pt(px(8.))
+            .flex()
+            .items_center()
+            .gap(px(10.))
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .h(px(30.))
+                    .pl(px(8.))
+                    .pr(px(4.))
+                    .rounded(px(style::RADIUS_S))
+                    .bg(rgb(p.surface))
+                    .border_1()
+                    .border_color(if search_focused {
+                        rgb(p.focus).into()
+                    } else {
+                        transparent_black()
+                    })
+                    .flex()
+                    .items_center()
+                    .gap(px(4.))
+                    .child(div().flex_none().child(icon("search", p.muted, 14.)))
+                    .child(div().flex_1().min_w_0().child(self.picker_search.clone())),
+            )
+            .child(
+                div()
+                    .flex_none()
+                    .pr(px(4.))
+                    .text_size(px(style::META))
+                    .text_color(rgb(p.muted))
+                    .child(shortcuts),
+            );
         if searching {
             let groups: Vec<(Option<&HarnessInstanceStatus>, &[agent::types::ModelInfo])> = if offering.is_empty() {
                 vec![(None, state.models())]
@@ -1631,12 +1670,12 @@ impl AgentSurface {
             cx,
         );
         let sources = model_sources(hosted, settings, p)
-            .pb(px(4.))
+            .pb(px(if short { 0. } else { 4. }))
             .when(reveal_sources, |row| row.child(reveal_picker_row(&[&panel_scroll])));
         let move_hint = if searching {
             None
         } else {
-            picker_move_hint(state, harness_id, harness.map(|h| h.config.name.as_str()))
+            picker_move_hint(state, harness_id, harness.map(|h| h.config.name.as_str()), stacked)
         };
         let moving = move_hint.is_some();
         let show_effort = !moving || !levels.is_empty() || effort.as_deref().is_none_or(str::is_empty);
@@ -1668,8 +1707,8 @@ impl AgentSurface {
             .rounded(px(style::RADIUS_L))
             .bg(rgb(p.elevated()))
             .border_1()
-            .border_color(rgb(p.line))
-            .shadow_md()
+            .border_color(rgb(style::mix(p.elevated(), p.line, 0.4)))
+            .shadow(style::popover_shadow(p))
             .flex()
             .flex_col()
             .on_mouse_down_out(cx.listener(|this, _, w, cx| this.close_picker(true, w, cx)))
@@ -1678,7 +1717,9 @@ impl AgentSurface {
                 div()
                     .id("agent-picker-lists")
                     .track_scroll(&lists_scroll)
-                    .min_h(px(if stacked {
+                    .min_h(px(if inline_harness {
+                        MIN_LISTS_ROOM
+                    } else if stacked {
                         MIN_LISTS_ROOM + PICKER_HEADING + 6.
                     } else {
                         MIN_LISTS_ROOM - style::CONTROL
@@ -1739,7 +1780,7 @@ impl AgentSurface {
                     .when(locked, |d| d.opacity(0.55))
                     .when(moving, |d| {
                         d.child(picker_tab(
-                            self.current_settings(state, p, cx),
+                            self.current_settings(state, short, p, cx),
                             &[&panel_scroll],
                             window,
                             cx,
@@ -1771,17 +1812,16 @@ impl AgentSurface {
                         .child("The Agent is working on this thread. These can change once it stops."),
                 )
             })
-            .child(div().flex_none().w_full().px(px(8.)).child(sources))
             .child(
                 div()
                     .flex_none()
                     .w_full()
-                    .px(px(16.))
-                    .py(px(if short { 2. } else { 6. }))
-                    .font_family("IBM Plex Mono")
-                    .text_size(px(style::META))
-                    .text_color(rgb(p.muted))
-                    .child("Esc closes    Type /model /effort /mode"),
+                    .px(px(8.))
+                    .pt(px(if short { 0. } else { 4. }))
+                    .pb(px(4.))
+                    .rounded_b(px(style::RADIUS_L - 1.))
+                    .bg(rgb(style::mix(p.elevated(), p.surface, 0.65)))
+                    .child(sources),
             )
     }
 }
