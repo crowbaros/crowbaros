@@ -36,6 +36,8 @@ Its scenes are `thread`, `thread-more`, `quotes-one`, `quotes-mixed`, `quotes-ma
 
 The [gallery walkthrough](../../docs/development/lever-workflows-2026-12-15.md)
 shows the Model picker, a pending move, reviews and their evidence.
+The [keyboard and pointer checks](../../docs/development/lever-keyboard-2026-12-15.md)
+cover search results and unfinished answers during Detach.
 
 The bar gallery shows the real bar, a 24-pixel layer across the top, from a
 fixed snapshot of the desktop and fixed threads, built the same way:

@@ -170,6 +170,8 @@ covers setup, masked input, folder limits and keyboard recovery. The
 shows unfinished edits and a harness that chooses its own Model. The
 [gallery walkthrough](../../docs/development/lever-workflows-2026-12-15.md)
 shows how to reorder Models and check inherited project limits.
+The [keyboard and pointer checks](../../docs/development/lever-keyboard-2026-12-15.md)
+follow one Model to the bottom of the list and back.
 
 On an existing instance, typing a name, an accent code or a runtime setting
 creates a draft. In Setup, editing a field enables **Save** and reveals
