@@ -405,15 +405,25 @@ fn the_dock_uses_a_whole_row_when_the_fractional_scale_leaves_room(cx: &mut Test
 
 #[gpui::test]
 fn a_double_click_restores_only_the_window_that_was_under_the_pointer(cx: &mut TestAppContext) {
-    double_click(cx, 7, 4, "Restore Document 5 · Workspace 1");
+    double_click(cx, 7, 4, "Restore Document 5 · Workspace 1", None);
 }
 
 #[gpui::test]
 fn a_double_click_cannot_activate_the_app_that_moves_under_a_restored_window(cx: &mut TestAppContext) {
-    double_click(cx, 5, 0, "App 3");
+    double_click(cx, 5, 0, "App 3", None);
 }
 
-fn double_click(cx: &mut TestAppContext, count: usize, index: usize, replacement: &str) {
+#[gpui::test]
+fn a_double_click_cannot_reach_an_app_when_the_dock_recenters(cx: &mut TestAppContext) {
+    double_click(cx, 5, 0, "App 3", Some(330.));
+}
+
+#[gpui::test]
+fn a_double_click_cannot_reach_the_next_window_when_the_dock_recenters(cx: &mut TestAppContext) {
+    double_click(cx, 5, 0, "Restore Document 1 · Workspace 1", Some(354.));
+}
+
+fn double_click(cx: &mut TestAppContext, count: usize, index: usize, replacement: &str, screen_x: Option<f32>) {
     use crate::compositor::{
         Compositor, CompositorClient,
         test_support::{exchange_versions, framed, read_frame},
@@ -425,7 +435,7 @@ fn double_click(cx: &mut TestAppContext, count: usize, index: usize, replacement
         sync::Arc,
         time::Duration,
     };
-    let (dock, win) = crowded(cx, 4, count);
+    let (dock, win) = with_display(cx, 4, count, if screen_x.is_some() { 640 } else { 213 });
     let model = win.update(|_, cx| dock.read(cx).model.clone());
     let (ours, mut peer) = UnixStream::pair().unwrap();
     peer.set_read_timeout(Some(Duration::from_secs(3))).unwrap();
@@ -435,11 +445,17 @@ fn double_click(cx: &mut TestAppContext, count: usize, index: usize, replacement
         m.compositor = CompositorClient::from_adapter(Arc::new(compositor));
         m.snapshot.clients[1].class = "app-3".into();
     });
-    page(win, "Next dock items");
-    if count == 7 {
+    if screen_x.is_none() {
         page(win, "Next dock items");
+        if count == 7 {
+            page(win, "Next dock items");
+        }
     }
-    let position = button(win, &format!("Restore Document {index} · Workspace 1"));
+    let mut position = button(win, &format!("Restore Document {index} · Workspace 1"));
+    let before = win.update(|w, _| w.viewport_size().width);
+    if let Some(x) = screen_x {
+        position.x = px(x - 320.) + before * 0.5;
+    }
     win.simulate_mouse_move(position, None, Default::default());
     win.simulate_click(position, Default::default());
     let request: serde_json::Value = serde_json::from_str(&read_frame(&mut peer)).unwrap();
@@ -456,6 +472,18 @@ fn double_click(cx: &mut TestAppContext, count: usize, index: usize, replacement
         cx.refresh_windows();
     });
     win.run_until_parked();
+    let click_count = if screen_x.is_some() {
+        let after = win.update(|w, _| w.bounds().size);
+        assert_eq!(before - after.width, px(40.));
+        win.simulate_resize(after);
+        win.run_until_parked();
+        position.x -= (before - after.width) * 0.5;
+        win.simulate_mouse_move(position, None, Default::default());
+        1
+    } else {
+        2
+    };
+    win.executor().advance_clock(Duration::from_millis(200));
     let scale = win.update(|w, _| f64::from(w.scale_factor()));
     let tree = crowbar_ui::assert_window_tree(win);
     let bounds = tree.find(Role::Button, replacement).unwrap().bounds.unwrap();
@@ -465,14 +493,14 @@ fn double_click(cx: &mut TestAppContext, count: usize, index: usize, replacement
         position,
         button: MouseButton::Left,
         modifiers: Default::default(),
-        click_count: 2,
+        click_count,
         first_mouse: false,
     });
     win.simulate_event(MouseUpEvent {
         position,
         button: MouseButton::Left,
         modifiers: Default::default(),
-        click_count: 2,
+        click_count,
     });
     win.run_until_parked();
     model.update(win, |m, _| m.compositor = CompositorClient::disconnected());
