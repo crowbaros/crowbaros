@@ -144,7 +144,7 @@ fn a_read_in_progress_and_a_failure_share_the_footer_refresh(cx: &mut TestAppCon
     keypress(cx, "f5");
     let reading = assert_window_tree(cx);
     assert!(reading.find(Role::Button, "Refresh").unwrap().disabled);
-    visible(cx, Role::Status, "Reading system summary…");
+    visible(cx, Role::Status, "Reading details…");
     view.update(cx, |this, cx| {
         this.pages.about.state.async_state.finish_load_failed(message);
         cx.notify();

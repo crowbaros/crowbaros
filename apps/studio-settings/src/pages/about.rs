@@ -32,7 +32,11 @@ impl AboutState {
     }
 
     pub(crate) fn compact_notice(&self) -> Option<&'static str> {
-        (self.async_state.value().is_some() && !self.async_state.is_loading()).then_some("Details loaded")
+        if self.async_state.is_loading() {
+            Some("Reading details…")
+        } else {
+            self.async_state.value().map(|_| "Details loaded")
+        }
     }
 
     pub(crate) fn footer_status(&self) -> String {
