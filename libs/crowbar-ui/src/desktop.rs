@@ -27,6 +27,7 @@ fn windows(p: Palette, scale: f32, style: SurfaceStyle) -> Div {
     let line = |width, color| line(width * scale, 2. * scale, color);
     let frame = |color, surface| {
         material(div(), style, scale, color)
+            .rounded_b(px(0.))
             .absolute()
             .bg(rgb(surface))
             .flex()
@@ -241,6 +242,7 @@ mod tests {
             (Style::Classic, Density::Compact, Automatic, 2., 2., 15., 8., 1.),
             (Style::Glass, Density::Spacious, Full, 10., 1., 18., 12., 0.9),
             (Style::Glass, Density::Spacious, Minimal, 10., 1., 18., 12., 1.),
+            (Style::Sharp, Density::Comfortable, Automatic, 0., 1., 18., 10., 1.),
             (Style::Soft, Density::Comfortable, Automatic, 14., 0., 18., 10., 1.),
         ] {
             sample.update(cx, |sample, cx| {
@@ -262,8 +264,29 @@ mod tests {
                         frame.clone().map(|q| q.corner_radii.top_left.0).fold(0., f32::max),
                         radius * scale
                     );
-                    assert_eq!(frame.map(|q| q.border_widths.left.0).fold(0., f32::max), border * scale);
+                    for corners in frame.clone().map(|q| q.corner_radii) {
+                        assert_eq!(corners.top_right, corners.top_left);
+                        assert_eq!(corners.bottom_left, px(0.).scale(scale));
+                        assert_eq!(corners.bottom_right, corners.bottom_left);
+                    }
+                    let outline = frame.filter(|q| q.border_color.a > 0.);
+                    let weight = if radius == 0. {
+                        outline
+                            .map(|q| q.content_mask.bounds.size.width.0)
+                            .reduce(f32::min)
+                            .unwrap()
+                    } else {
+                        outline.map(|q| q.border_widths.left.0).fold(0., f32::max)
+                    };
+                    assert_eq!(weight, border * scale, "{style:?}");
                 }
+                let dock = quads
+                    .iter()
+                    .filter(|q| q.bounds.top() > px(190.).scale(scale) && q.bounds.size.height == px(20.).scale(scale));
+                assert_eq!(
+                    dock.map(|q| q.corner_radii.bottom_left.0).reduce(f32::max).unwrap(),
+                    radius.min(10.) * scale
+                );
                 let top = quads
                     .iter()
                     .find(|q| {
