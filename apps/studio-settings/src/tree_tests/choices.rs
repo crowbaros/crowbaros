@@ -1,0 +1,294 @@
+use super::compact::{focused, resize};
+use super::tests::{click_control, fake_backends, keypress};
+use crate::Settings;
+use crowbar_ui::assert_window_tree;
+use gpui::{Role, TestAppContext, Toggled};
+
+#[gpui::test]
+fn input_and_power_show_the_current_values_as_one_tab_stop_per_setting(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let (paths, backends) = fake_backends(&dir);
+    cx.update(crate::bind_settings_keys);
+    let (_, cx) = cx.add_window_view(|w, cx| Settings::new(paths, backends, w, cx));
+    for (page, labels) in [
+        (
+            "Input",
+            &[
+                "Keyboard layout: English (US)",
+                "Repeat rate: 25 keys/s",
+                "Repeat delay: 200 ms",
+                "Pointer speed: Default",
+            ][..],
+        ),
+        (
+            "Power",
+            &["Automatic screen lock: 5 minutes", "Automatic suspend: Never"][..],
+        ),
+    ] {
+        for (width, height) in [(980., 720.), (640., 240.), (213., 133.)] {
+            resize(cx, 980., 720.);
+            click_control(cx, Role::Tab, page);
+            resize(cx, width, height);
+            let tree = assert_window_tree(cx);
+            assert!(!tree.controls.iter().any(|control| control.role == Role::RadioButton));
+            if height < 196. {
+                keypress(cx, "tab");
+                focused(cx, Role::Button, "Full screen");
+            }
+            if width >= 704. {
+                focused(cx, Role::Tab, page);
+                for _ in crate::pages::PageId::ALL.iter().rev().take_while(|p| p.label() != page) {
+                    keypress(cx, "tab");
+                }
+            }
+            for &label in labels {
+                keypress(cx, "tab");
+                focused(cx, Role::Button, label);
+                let tree = assert_window_tree(cx);
+                assert_eq!(tree.find(Role::Button, label).unwrap().expanded, Some(false));
+            }
+            if page == "Input" {
+                keypress(cx, "tab");
+                focused(cx, Role::Switch, "Natural scrolling");
+            }
+            keypress(cx, "tab");
+            focused(cx, Role::Button, "Refresh");
+        }
+    }
+}
+
+#[gpui::test]
+fn browse_layouts_at_high_scale_and_cancel_without_a_write(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let (paths, backends) = fake_backends(&dir);
+    let input = crowbar_actions::input::InputPaths::in_dir(paths.config_dir().to_owned());
+    let bridge = backends.settings_bridge.clone();
+    let before = bridge.load_input_config().unwrap();
+    cx.update(crate::bind_settings_keys);
+    let (_, cx) = cx.add_window_view(|w, cx| Settings::new(paths, backends, w, cx));
+    resize(cx, 980., 720.);
+    click_control(cx, Role::Tab, "Input");
+    resize(cx, 213., 133.);
+    keypress(cx, "tab");
+    keypress(cx, "tab");
+    let field = "Keyboard layout: English (US)";
+    focused(cx, Role::Button, field);
+    keypress(cx, "enter");
+    focused(cx, Role::RadioButton, field);
+    let tree = assert_window_tree(cx);
+    assert_eq!(tree.find(Role::Button, field).unwrap().expanded, Some(true));
+    assert_eq!(
+        tree.find(Role::RadioButton, field).unwrap().toggled,
+        Some(Toggled::True)
+    );
+    assert_eq!(tree.controls.iter().filter(|c| c.role == Role::RadioButton).count(), 8);
+    for (key, name) in [
+        ("down", "English (UK)"),
+        ("end", "Japanese"),
+        ("up", "Swedish"),
+        ("home", "English (US)"),
+        ("end", "Japanese"),
+    ] {
+        keypress(cx, key);
+        focused(cx, Role::RadioButton, &format!("Keyboard layout: {name}"));
+        let tree = assert_window_tree(cx);
+        assert_eq!(
+            tree.find(Role::RadioButton, field).unwrap().toggled,
+            Some(Toggled::True)
+        );
+    }
+    keypress(cx, "escape");
+    focused(cx, Role::Button, field);
+    assert!(assert_window_tree(cx).find(Role::RadioButton, field).is_none());
+    keypress(cx, "space");
+    keypress(cx, "down");
+    keypress(cx, "tab");
+    focused(cx, Role::Button, "Repeat rate: 25 keys/s");
+    assert!(assert_window_tree(cx).find(Role::RadioButton, field).is_none());
+    keypress(cx, "shift-tab");
+    focused(cx, Role::Button, field);
+    assert_eq!(bridge.load_input_config().unwrap(), before);
+    assert!(crowbar_actions::input::load_saved(&input).unwrap().is_none());
+}
+
+#[gpui::test]
+fn choosing_a_preset_applies_only_that_value_and_returns_to_its_row(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let (paths, backends) = fake_backends(&dir);
+    let input = crowbar_actions::input::InputPaths::in_dir(paths.config_dir().to_owned());
+    let power = crowbar_actions::power::PowerPaths::in_dir(paths.config_dir().to_owned());
+    let bridge = backends.settings_bridge.clone();
+    cx.update(crate::bind_settings_keys);
+    let (_, cx) = cx.add_window_view(|w, cx| Settings::new(paths, backends, w, cx));
+    resize(cx, 980., 720.);
+    click_control(cx, Role::Tab, "Input");
+    let mut current = bridge.load_input_config().unwrap();
+    for (field, value, keys) in [
+        ("Keyboard layout: English (US)", "Keyboard layout: English (UK)", "down"),
+        ("Repeat rate: 25 keys/s", "Repeat rate: 65 keys/s", "end"),
+        ("Repeat delay: 200 ms", "Repeat delay: 150 ms", "home"),
+        ("Pointer speed: Default", "Pointer speed: Faster", "down"),
+    ] {
+        click_control(cx, Role::Button, field);
+        focused(cx, Role::RadioButton, field);
+        keypress(cx, keys);
+        focused(cx, Role::RadioButton, value);
+        assert_eq!(bridge.load_input_config().unwrap(), current);
+        keypress(cx, "enter");
+        match value {
+            "Keyboard layout: English (UK)" => current.layout = "gb".into(),
+            "Repeat rate: 65 keys/s" => current.repeat_rate = 65,
+            "Repeat delay: 150 ms" => current.repeat_delay = 150,
+            "Pointer speed: Faster" => current.pointer_speed = 4,
+            _ => unreachable!(),
+        }
+        assert_eq!(bridge.load_input_config().unwrap(), current);
+        assert_eq!(
+            crowbar_actions::input::load_saved(&input).unwrap().as_ref(),
+            Some(&current)
+        );
+        focused(cx, Role::Button, value);
+        assert!(assert_window_tree(cx).find(Role::RadioButton, value).is_none());
+    }
+    keypress(cx, "tab");
+    focused(cx, Role::Switch, "Natural scrolling");
+    keypress(cx, "space");
+    current.natural_scroll = !current.natural_scroll;
+    assert_eq!(bridge.load_input_config().unwrap(), current);
+    assert_eq!(crowbar_actions::input::load_saved(&input).unwrap(), Some(current));
+    click_control(cx, Role::Tab, "Power");
+    let mut timers = bridge.load_power_config().unwrap();
+    click_control(cx, Role::Button, "Automatic screen lock: 5 minutes");
+    focused(cx, Role::RadioButton, "Automatic screen lock: 5 minutes");
+    click_control(cx, Role::RadioButton, "Automatic screen lock: 15 minutes");
+    focused(cx, Role::Button, "Automatic screen lock: 15 minutes");
+    timers.lock_after_secs = 900;
+    assert_eq!(bridge.load_power_config().unwrap(), timers);
+    keypress(cx, "tab");
+    focused(cx, Role::Button, "Automatic suspend: Never");
+    keypress(cx, "space");
+    keypress(cx, "end");
+    focused(cx, Role::RadioButton, "Automatic suspend: 2 hours");
+    assert_eq!(bridge.load_power_config().unwrap(), timers);
+    keypress(cx, "space");
+    timers.suspend_after_secs = 7200;
+    assert_eq!(bridge.load_power_config().unwrap(), timers);
+    assert_eq!(crowbar_actions::power::load_saved(&power).unwrap(), Some(timers));
+    focused(cx, Role::Button, "Automatic suspend: 2 hours");
+}
+
+#[gpui::test]
+fn values_between_presets_are_shown_without_selecting_a_neighbor(cx: &mut TestAppContext) {
+    use crowbar_actions::{input::InputSettings, power::PowerSettings};
+    let dir = tempfile::tempdir().unwrap();
+    let (paths, backends) = fake_backends(&dir);
+    let bridge = backends.settings_bridge.clone();
+    let keyboard = InputSettings {
+        layout: "pt".into(),
+        repeat_delay: 375,
+        repeat_rate: 41,
+        pointer_speed: -2,
+        ..InputSettings::default()
+    };
+    let timers = PowerSettings {
+        lock_after_secs: 90,
+        suspend_after_secs: 2700,
+        ..PowerSettings::default()
+    };
+    bridge.configure_input(&keyboard).unwrap();
+    bridge.configure_power(&timers).unwrap();
+    cx.update(crate::bind_settings_keys);
+    let (_, cx) = cx.add_window_view(|w, cx| Settings::new(paths, backends, w, cx));
+    resize(cx, 980., 720.);
+    for (page, values) in [
+        (
+            "Input",
+            &[
+                ("Keyboard layout: pt", 8),
+                ("Repeat rate: 41 keys/s", 5),
+                ("Repeat delay: 375 ms", 5),
+                ("Pointer speed: -2", 5),
+            ][..],
+        ),
+        (
+            "Power",
+            &[
+                ("Automatic screen lock: 90 seconds", 6),
+                ("Automatic suspend: 45 minutes", 5),
+            ][..],
+        ),
+    ] {
+        click_control(cx, Role::Tab, page);
+        for &(name, count) in values {
+            click_control(cx, Role::Button, name);
+            let tree = assert_window_tree(cx);
+            let options: Vec<_> = tree.controls.iter().filter(|n| n.role == Role::RadioButton).collect();
+            assert_eq!(options.len(), count);
+            assert!(options.iter().all(|item| item.toggled == Some(Toggled::False)));
+            keypress(cx, "escape");
+            focused(cx, Role::Button, name);
+        }
+    }
+    assert_eq!(bridge.load_input_config().unwrap(), keyboard);
+    assert_eq!(bridge.load_power_config().unwrap(), timers);
+}
+
+#[gpui::test]
+fn a_watcher_can_change_the_selected_value_without_moving_the_highlight(cx: &mut TestAppContext) {
+    use crate::pages::SettingsPage;
+    use crowbar_actions::watch::InputSnapshot;
+    let dir = tempfile::tempdir().unwrap();
+    let (paths, backends) = fake_backends(&dir);
+    let bridge = backends.settings_bridge.clone();
+    cx.update(crate::bind_settings_keys);
+    let (view, cx) = cx.add_window_view(|w, cx| Settings::new(paths, backends, w, cx));
+    resize(cx, 980., 720.);
+    click_control(cx, Role::Tab, "Input");
+    click_control(cx, Role::Button, "Repeat rate: 25 keys/s");
+    keypress(cx, "down");
+    focused(cx, Role::RadioButton, "Repeat rate: 35 keys/s");
+    let mut external = bridge.load_input_config().unwrap();
+    external.repeat_rate = 50;
+    bridge.configure_input(&external).unwrap();
+    view.update(cx, |settings, cx| {
+        let page = &mut settings.pages.input;
+        assert!(page.state.should_refresh_for_external_snapshot(InputSnapshot {
+            settings: Ok(Some(external.clone()))
+        }));
+        assert!(page.refresh(cx));
+    });
+    cx.run_until_parked();
+    let tree = assert_window_tree(cx);
+    let selected = tree.find(Role::RadioButton, "Repeat rate: 50 keys/s").unwrap();
+    assert_eq!(selected.toggled, Some(Toggled::True));
+    focused(cx, Role::RadioButton, "Repeat rate: 35 keys/s");
+    keypress(cx, "escape");
+    focused(cx, Role::Button, "Repeat rate: 50 keys/s");
+    assert_eq!(bridge.load_input_config().unwrap(), external);
+}
+
+#[gpui::test]
+fn an_unsaved_choice_keeps_the_last_live_value_and_offers_retry(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let (paths, backends) = fake_backends(&dir);
+    let input = crowbar_actions::input::InputPaths::in_dir(paths.config_dir().to_owned());
+    let bridge = backends.settings_bridge.clone();
+    let before = bridge.load_input_config().unwrap();
+    std::fs::write(input.input_path(), "invalid").unwrap();
+    cx.update(crate::bind_settings_keys);
+    let (_, cx) = cx.add_window_view(|w, cx| Settings::new(paths, backends, w, cx));
+    resize(cx, 980., 720.);
+    click_control(cx, Role::Tab, "Input");
+    resize(cx, 640., 320.);
+    let field = "Keyboard layout: English (US)";
+    click_control(cx, Role::Button, field);
+    keypress(cx, "down");
+    keypress(cx, "enter");
+    focused(cx, Role::Button, field);
+    assert_eq!(bridge.load_input_config().unwrap(), before);
+    assert_eq!(std::fs::read_to_string(input.input_path()).unwrap(), "invalid");
+    click_control(cx, Role::Button, "Error details");
+    keypress(cx, "f5");
+    focused(cx, Role::Button, "Settings pages: Input");
+    assert!(assert_window_tree(cx).find(Role::Button, "Error details").is_none());
+}

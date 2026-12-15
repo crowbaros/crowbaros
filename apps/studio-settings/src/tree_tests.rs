@@ -2,6 +2,7 @@
 //! Window-tree audit and tree-driven click tests for Studio Settings (#542).
 
 mod accents;
+mod choices;
 mod compact;
 mod device_pages;
 mod history;
