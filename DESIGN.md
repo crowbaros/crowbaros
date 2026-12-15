@@ -293,6 +293,8 @@ A switch row pairs its semibold name and explanation with On/Off text and a swit
 
 The **Reduced motion** row says “Skip the fade between wallpapers.” This switch is on by default. Saving it takes effect on the desktop. The preview status explains when apps may need reopening.
 
+On [Displays](apps/studio-settings/README.md#displays), a single display needs only the Scale and Resolution rows. A compact summary keeps the connector, scale, resolution and refresh rate together. Compare the draft with the active values of the settings that changed. With several displays, fit their arrangement to the available space and use the same numbers on the map and in the Display list.
+
 On [Input and Power](apps/studio-settings/README.md#input-and-power), give each list of choices one row with the current value and a chevron. Put the value below the name in narrow windows. Open one list at a time, directly below its row. Put a check mark next to the current choice while the focus ring follows the keyboard. In a narrow window, hide the repeated value while its checked option is in the open list. Keep **Natural scrolling** as a single switch and show its On or Off label where it fits. In compact windows, put the live or saved status beside **Refresh**.
 
 On [Default Apps](apps/studio-settings/README.md#default-apps), each category shows its purpose and the name of the app that handles it. Only rows with a choice have a chevron and a tab stop. The open list uses the same check mark and focus ring as Input and Power. The footer explains when choices take effect.
