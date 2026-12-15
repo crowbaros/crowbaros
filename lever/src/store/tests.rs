@@ -3143,12 +3143,16 @@ fn an_interrupted_group_keeps_its_ordered_receipt_and_never_starts_a_return_on_r
              UPDATE meta SET value='19' WHERE key='schema_version';",
         )
         .unwrap();
+    let first = TaskResultPage {
+        task: tasks[0].id.clone(),
+        offset: 0,
+    };
     for now in [14, 15] {
         let store = Store::open(&path, now).unwrap();
         assert_eq!(store.prior_review(&request).unwrap().unwrap(), (receipt.clone(), true));
         assert!(
             store
-                .task_result("parent", &tasks[0].id)
+                .task_result("parent", &first)
                 .unwrap()
                 .unwrap()
                 .conditions
