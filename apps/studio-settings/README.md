@@ -51,12 +51,12 @@ choose **Reload saved** to discard the draft. If you close Settings
 with unsaved changes, Escape keeps the draft open. **Discard** closes
 the window without saving.
 
-![A live Porcelain preview with One Light still saved](docs/assets/compact-preview.webp)
+![Nullkeel Light selected in a local Settings preview at 300%](docs/assets/compact-preview.webp)
 
 ## Appearance
 
 The desktop preview shows your wallpaper behind two sample windows, the
-bar and the dock. It uses the current draft's palette. The heading names
+bar and the dock. It uses the draft's palette and style. The heading names
 the design. **Active** marks the saved desktop. After an edit, **Preview**
 and the name of the saved choice appear together. **Undo** and **Save
 changes** appear at the foot of the window. An outer ring marks
@@ -106,18 +106,18 @@ Save or undo any draft before changing a pin. While pinned, you can
 browse wallpaper cards without changing the photo. Missing pictures,
 unreadable files and a newer selection leave the saved choice alone.
 
-**Accent & details** shows the theme variant and source, the wallpaper
-choice and the personal accent. The accessible label for **Variant**
-includes the theme ID. Press **Ctrl+I** to open the details and move
-focus there. While focus is in the open panel, **Shift+Page Down** and
-**Shift+Page Up** scroll the text without changing the draft. When a
-page moves, the focus ring surrounds the panel. Tab continues to
-**Reset theme**.
+**Customize** shows the theme variant and source, the wallpaper choice,
+the personal accent and a link to [Style](#desktop-style-and-density).
+The accessible label for **Variant** includes the theme ID. Press
+**Ctrl+I** to open the details and focus **Customize**. While focus is
+in the panel, **Shift+Page Down** and **Shift+Page Up** scroll the text
+without changing the draft. When a page moves, the focus ring surrounds
+the panel. Tab continues to **Reset theme**.
 
 **Reset theme** clears the selected design's local accent and tries its
-first wallpaper. It keeps a locked accent, a pinned picture, Studio Mode
-and reduced motion, including changes you have yet to save. Undo can
-still return you to the saved desktop.
+first wallpaper. It keeps a locked accent, a pinned picture, the desktop
+style, Studio Mode and reduced motion, including changes you have yet to
+save. Undo can still return you to the saved desktop.
 
 **Theme Studio** opens the [editor](../theme-studio/README.md) in a
 separate window. The draft stays in Settings, even if the launch fails.
@@ -143,9 +143,42 @@ the shell's own artwork. Choosing the same theme again keeps the pending
 wallpaper. An error keeps the draft open. **Reload saved** discards the
 draft after a successful read.
 
+### Desktop style and density
+
+Choose **Customize → Style…** or press **Ctrl+Shift+I**. Try Crowbar,
+Minimal, Glass, Sharp, Soft or Classic. Choose Compact, Comfortable or
+Spacious density to set the spacing and sizes. You can change the
+palette without giving up these choices.
+
+![Glass with Spacious density, a small bar and large dock icons in Nullkeel Light](docs/assets/desktop-style.webp)
+
+Open **Fine-tune style** to set the bar height, dock icon size, frame
+border, corners, shadow or opacity. These choices survive a change of
+style or density. Choose **Inherit** on a row to follow the style or
+density again. **Reset style** restores Crowbar and Comfortable density
+and clears the overrides. It keeps your colors and wallpaper.
+
+The sample shows the bar, dock and two windows. It gives the bar height,
+dock icon size and opacity. **Opaque for contrast** means the desktop
+needs a solid background to keep text and focus readable. The desktop
+uses your chosen opacity again when the palette allows it. **Save
+changes** applies the style to the bar and dock. Window frames appear
+in the sample only.
+
+Tab to a row and press Enter or Space. Browse with the arrows, Home or
+End. Press Enter or Space to choose, or Escape to leave the row alone.
+In a narrow window, press Shift+Tab twice from the closed **Style** row
+to see the sample. **Theme details** takes you back to the accent and
+wallpaper information. The [command line](../../libs/crowbar-actions/README.md#desktop-style-and-density)
+offers the same eight choices.
+
+| Sample at 300% | Frame border at 300% |
+| --- | --- |
+| ![Keyboard focus around the entire sample in a local Glass preview](docs/assets/style-sample.webp) | ![The focused Frame border row shows Bold above Undo and Save](docs/assets/style-border.webp) |
+
 ### Personal accents
 
-Choose **Accent & details** or press **Ctrl+I**. The **Accent** line names the
+Choose **Customize** or press **Ctrl+I**. The **Accent** line names the
 color on screen and what sets it. **This theme** shows the local choice
 even under a lock. Choose Default, Blue, Orange, Green, Violet or Rose. Tab enters
 the group at the selected swatch or at Default if none matches. Use the
@@ -180,8 +213,11 @@ card starts on the preceding one when available. The current choice
 appears just once at the head of the list. Each card shows local time,
 the theme, the source of the change, its pin and any Agent attribution.
 Each card explains its accent and shows any local choice beneath a lock.
-Shared Studio Mode and reduced motion choices appear together below
-the samples. The comparison updates when the saved appearance changes.
+Compare the style, density and overrides on each card. If both revisions
+use the same custom style settings, they appear once below the samples.
+Restore brings back the selected revision's style and overrides.
+Shared Studio Mode and reduced motion choices appear together there too.
+The comparison updates when the saved appearance changes.
 Press **F5** in the comparison to check again. **Refresh** appears when a
 source is unavailable, history cannot load or live updates are unavailable.
 If a save also changed other themes, the card names the affected theme,
@@ -192,6 +228,8 @@ from installed designs. Personal themes, pinned pictures and Studio Mode
 use a color sample. Your windows, documents and personal pictures stay
 private. For a single page of history, the position counts the remaining
 entries from oldest to newest. Revision numbers stay the same after removal.
+
+![Nullkeel Light and Nullkeel Dark sharing one set of Glass overrides in History](docs/assets/style-history.webp)
 
 | Key | In history |
 | --- | --- |
@@ -532,7 +570,8 @@ you requested the restore. Older images that share a subvolume with
 | F5 | Refresh a [system page](#system-pages) or the History comparison |
 | Ctrl+H | Open or close [Appearance history](#appearance-history) |
 | Ctrl+F | Search the theme gallery |
-| Ctrl+I | Show or hide the theme details |
+| Ctrl+I | Open or close Customize |
+| Ctrl+Shift+I | Edit [desktop style and density](#desktop-style-and-density) |
 | Shift+Page Down / Shift+Page Up in theme details | Scroll without changing the draft |
 | Alt+R | Reset the selected theme within the draft |
 | Ctrl+Shift+E | Open Theme Studio and keep the current draft |
@@ -541,7 +580,7 @@ you requested the restore. Older images that share a subvolume with
 | Enter / Space | Activate the focused control |
 | Arrow keys on a [volume bar](#sound) | Change the level by five percentage points |
 | Home / End on a volume bar | Set the level to 0% or 100% |
-| Up / Down in an open [Input or Power list](#input-and-power) | Browse choices without applying them |
+| Up / Down in a [Style](#desktop-style-and-density), [Input or Power](#input-and-power) list | Browse choices without applying them |
 | Left / Right | Try the previous or next design or wallpaper, wrapping at either end |
 | Home / End | Try the first or last choice in the focused group |
 | Down / Up | Move from a theme to its wallpapers or back to the theme |

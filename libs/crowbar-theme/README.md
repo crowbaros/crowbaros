@@ -168,8 +168,13 @@ clears all adjustments and the lock.
 overrides across palette changes. The default is Crowbar at Comfortable
 density. The style supplies borders, corners, shadows and surface opacity.
 Density supplies gaps, bar and title heights and dock icon size. An
-override stays in effect until the person selects **Inherit**. An opaque
-fallback preserves the requested opacity for displays that can use it.
+override stays in effect until the person selects **Inherit** or
+**Reset style**. A solid background protects contrast without changing
+the requested opacity.
+
+Records without style settings load with the defaults. Update readers
+and writers together. A build that predates these settings will reject
+a record containing a style choice or a change to one in history.
 
 The [edit](src/style/edits.rs) names only the settings to write. A draft
 follows saved changes to the other controls. A later edit to the same

@@ -44,18 +44,27 @@ change together so they stay readable throughout the fade.
 active theme and variant, then the installed gallery. Show the real active
 name even when a personal adjustment or Studio Mode changes what it draws.
 Browse the installed artwork with the wheel or the page arrows. Keep
-the draft intact until a person chooses a tile. **Accent & details**
-reveals the color, sources, locks and reset action. **History** compares
-saved palettes with sample windows and no personal pictures.
+the draft intact until a person chooses a tile. **Customize** reveals
+the accent, sources, locks, reset action and **Style…**. **History**
+compares saved palettes and styles with sample windows and no personal
+pictures.
 
-![Ember and Caldera with the accent inspector open during a desktop preview](assets/appearance.webp)
+![Customize open on Nullkeel Dark with the accent swatches and a link to Style](assets/appearance.webp)
 
 **Desktop preview** follows the live trial. Editing in Settings or reaching
 the trial deadline returns the desktop to its saved appearance. The draft
 stays open as a **Settings preview** inside the window. **Save changes**
 keeps the draft. **Undo** returns to the saved design.
 
-![Trying One Light in a compact Settings window while One Dark stays saved](assets/settings-preview.webp)
+Open [**Style…**](../../apps/studio-settings/README.md#desktop-style-and-density)
+to preview a different shape, material or density with the same colors.
+Try Glass with Spacious density, then open **Fine-tune style** to keep the
+bar small. Change the palette and the bar stays small. Choose **Inherit**
+to take its height from the density again. **Reset style** keeps the
+palette. **Reset theme** keeps the style. The bar and dock follow the
+saved choice. The sample shows how the window frames would look.
+
+![Trying Glass with square corners and a bold frame in a Settings preview](assets/settings-preview.webp)
 
 The following sections describe the broader customization plan. The
 [Settings guide](../../apps/studio-settings/README.md#appearance) lists the
@@ -94,7 +103,7 @@ reachable by keyboard. A trusted ask takes precedence and cannot be inspected.
 
 ### Choose a personal accent
 
-Open **Accent & details** in Appearance. Try **Orange** on Nullkeel Dark. The
+Open **Customize** in Appearance. Try **Orange** on Nullkeel Dark. The
 **Accent** line gives the color and its source. Choose **Lock across
 themes** and try a light theme. If the color needs more contrast, the
 line shows both the readable color and the orange you chose. Studio Mode

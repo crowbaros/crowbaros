@@ -115,6 +115,15 @@ historical behavior evidence, not a current Fedora workflow.
   (`crowbaros-yolo`), the transient volume/brightness OSD
   pill (`crowbaros-osd`), an app's notifications (`crowbaros-notifications`),
   the wallpaper, the lock screen, or the Agent's surface.
+- [Desktop style and density](../studio-settings/README.md#desktop-style-and-density)
+  change the bar and dock within those reservations. The bar can be 20,
+  22 or 24 logical pixels high. Dock icons start at 16, 20 or 24 pixels
+  and shrink to fit a crowded display. The dock keeps its 40-pixel
+  height as the outline and corners change. Only the background can
+  become translucent. A solid fill keeps labels and focus readable
+  over light and dark wallpaper.
+  [Sharp and Compact at 300%](docs/assets/dock-sharp-compact.webp) ·
+  [Soft and Spacious at 300%](docs/assets/dock-soft-spacious.webp)
 - The dock shows Applications, then the person's pinned apps in pin order,
   then the apps that run and are not pinned, in the order they started. Each
   app keeps its slot while it stays, is drawn with its entry's icon, and
@@ -1206,17 +1215,18 @@ result keeps the preview in place. Choose **Show all themes** to clear
 both the query and the filter.
 **Create theme…** opens Theme Studio. For example, try **Ember**, then
 press Down and Right to browse its five studies. Studio Mode keeps the
-desktop neutral. **See theme defaults** shows the author's colors and
-first wallpaper in the cards without releasing a pin or changing the
-desktop.
+desktop neutral. Each card previews the saved desktop style and density.
+**See theme defaults** shows the author's colors and first wallpaper
+with Crowbar style and Comfortable density. It leaves pins and the
+desktop unchanged.
 
 The cards show [personal accents](../studio-settings/README.md#personal-accents)
 when you have chosen one for a design or locked one across themes.
 In the full strip, the line beneath the cards explains the desktop's
 adjustment or lock and any effect of contrast or Studio Mode. Searching
 leaves this line with the desktop until you try a result.
-**See theme defaults** shows the original card colors. In Studio Mode
-you can compare them while the desktop stays neutral.
+In Studio Mode you can still compare the original card colors with
+**See theme defaults**.
 
 The shell, window frames and participating apps follow a
 [connected preview](../../base/launcher/README.md#desktop-previews).
