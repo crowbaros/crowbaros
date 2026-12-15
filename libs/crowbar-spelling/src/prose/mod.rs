@@ -91,7 +91,7 @@ impl Prose {
         };
         let mut region = context.region;
 
-        let mut rest = line;
+        let mut rest = content;
         let first = content.len();
         let mut may_close_tag = true;
         while !rest.is_empty() {
