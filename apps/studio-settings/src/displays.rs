@@ -72,11 +72,9 @@ pub(crate) fn format_refresh(mhz: i32) -> String {
 }
 
 pub(crate) fn logical_size(width: i32, height: i32, scale_120: i32) -> (i32, i32) {
-    let scale = if scale_120 > 0 { scale_120 } else { 120 };
-    (
-        ((i64::from(width) * 120) / i64::from(scale)).max(1) as i32,
-        ((i64::from(height) * 120) / i64::from(scale)).max(1) as i32,
-    )
+    let scale = i64::from(if scale_120 > 0 { scale_120 } else { 120 });
+    let logical = |pixels: i32| ((i64::from(pixels) * 120 + scale / 2) / scale).max(1) as i32;
+    (logical(width), logical(height))
 }
 
 pub(crate) fn dedup_sorted_modes(modes: &[DisplayMode], current: DisplayMode) -> Vec<DisplayMode> {
