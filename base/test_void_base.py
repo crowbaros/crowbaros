@@ -360,7 +360,7 @@ class Spelling(PinFixture):
                 self.downloads[self.source + name] = content
 
     def stage(self, root, env):
-        return subprocess.run(['sh', self.install, root], env=dict(os.environ, DESKTOP=str(self.desktop), **env),
+        return subprocess.run(['sh', self.install, root], env=dict(os.environ, DESKTOP=str(self.desktop), LC_ALL='C', **env),
                               capture_output=True, text=True)
 
     def test_the_reviewed_list_and_the_three_upstream_pins(self):
@@ -384,6 +384,8 @@ class Spelling(PinFixture):
                 self.assertEqual({f.name: f.read_bytes() for f in installed.iterdir()}, self.files)
                 for path in installed.iterdir():
                     self.assertEqual(path.stat().st_mode & 0o777, 0o644)
+                notice = root / 'usr/share/licenses/crowbaros/README_en_US.txt'
+                self.assertTrue(notice.samefile(installed / 'README_en_US.txt'))
 
     def test_a_mismatched_pair_or_notice_stops_the_build(self):
         with patch.object(rootfs, 'HERE', self.here):
@@ -394,6 +396,13 @@ class Spelling(PinFixture):
                         image.spelling_files()
                     self.downloads[self.source + name] = self.files[name]
 
+    def test_an_unreviewed_change_to_the_project_words_stops_the_image_step(self):
+        with patch.object(rootfs, 'HERE', self.here):
+            (self.data / 'crowbaros.txt').write_bytes(b'OtherOS\n')
+            result = self.stage(self.cache.parent / 'root', image.spelling_files())
+            self.assertNotEqual(result.returncode, 0)
+            self.assertIn('crowbaros.txt: FAILED', result.stdout)
+
     def test_corruption_between_download_and_install_stops_the_image_step_and_cache_reuse(self):
         with patch.object(rootfs, 'HERE', self.here):
             env = image.spelling_files()
@@ -401,6 +410,7 @@ class Spelling(PinFixture):
             path.write_bytes(b'1\nother\n')
             result = self.stage(self.cache.parent / 'root', env)
             self.assertNotEqual(result.returncode, 0)
+            self.assertIn('en_US.dic: FAILED', result.stdout)
             with self.assertRaisesRegex(SystemExit, 'SHA-256'):
                 image.spelling_files()
             self.assertFalse(path.exists())
