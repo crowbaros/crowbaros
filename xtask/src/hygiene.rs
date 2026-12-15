@@ -10,7 +10,7 @@ use std::{
 
 use crate::{
     programs::{Programs, program_of, program_starts},
-    source::{Token, code_tokens, read_code, read_rust_sources},
+    source::{SourceFile, Token, code_tokens, read_code, read_rust_sources},
 };
 
 /// Every file of both workspaces' crates that holds `unsafe` code outside
@@ -549,6 +549,7 @@ pub(crate) fn check_names_with_one_owner(repo_root: &Path, member_manifests: &[P
         .into_iter()
         .map(|(path, source)| (path.to_string_lossy().replace('\\', "/"), source))
         .collect();
+    let files = read_code(&files);
     let mut spelled = names_spelled_outside_their_owner(&files, SETTINGS_FILE_OWNERS);
     spelled.extend(environment_names_spelled_outside_their_owner(
         &files,
@@ -562,7 +563,9 @@ pub(crate) fn check_names_with_one_owner(repo_root: &Path, member_manifests: &[P
         .map(|row| (row.name, row.spelled_by))
         .collect();
     let mut outside = outside_interfaces_spelled_outside_their_owners(&files, &spelled_whole);
-    let programs = program_starts(&files);
+    let code = code_owner_errors(&files, CODE_OWNERS, STILL_WRITTEN);
+    let runtime = runtime_name_errors(&files, RUNTIME_NAMES_SPELLED_TWICE);
+    let programs = program_starts(files);
     let (started, table_errors) = program_owner_findings(
         &programs,
         OUTSIDE_INTERFACE_OWNERS,
@@ -577,8 +580,8 @@ pub(crate) fn check_names_with_one_owner(repo_root: &Path, member_manifests: &[P
     ));
     errors.extend(table_errors);
     errors.extend(unnamed_start_errors(&programs, PROGRAMS_NAMED_AS_THEY_RUN));
-    errors.extend(code_owner_errors(&files, CODE_OWNERS, STILL_WRITTEN));
-    errors.extend(runtime_name_errors(&files, RUNTIME_NAMES_SPELLED_TWICE));
+    errors.extend(code);
+    errors.extend(runtime);
 }
 
 fn is_runtime_name(text: &str) -> bool {
@@ -591,9 +594,9 @@ fn is_runtime_name(text: &str) -> bool {
         })
 }
 
-fn runtime_name_errors(files: &[(String, String)], spelled_twice: &[&str]) -> Vec<String> {
-    let mut spelled: BTreeMap<String, BTreeSet<&str>> = BTreeMap::new();
-    for file in read_code(files) {
+fn runtime_name_errors(files: &[SourceFile<'_, String>], spelled_twice: &[&str]) -> Vec<String> {
+    let mut spelled: BTreeMap<&str, BTreeSet<&str>> = BTreeMap::new();
+    for file in files {
         if file.test_only {
             continue;
         }
@@ -601,9 +604,9 @@ fn runtime_name_errors(files: &[(String, String)], spelled_twice: &[&str]) -> Ve
             .path
             .split_once("/src/")
             .map_or(file.path.as_str(), |(owner, _)| owner);
-        for token in file.code {
+        for token in &file.code {
             if let Token::Text(text) = token
-                && is_runtime_name(&text)
+                && is_runtime_name(text)
             {
                 spelled.entry(text).or_default().insert(owner);
             }
@@ -611,7 +614,7 @@ fn runtime_name_errors(files: &[(String, String)], spelled_twice: &[&str]) -> Ve
     }
     let mut errors = Vec::new();
     for (name, owners) in &spelled {
-        if owners.len() > 1 && !spelled_twice.contains(&name.as_str()) {
+        if owners.len() > 1 && !spelled_twice.contains(name) {
             let owners: Vec<String> = owners.iter().map(|owner| format!("`{owner}`")).collect();
             errors.push(format!(
                 "`{name}` is spelled in {}: a runtime path or an environment name is spelled in one crate, and the others take it from there",
@@ -864,23 +867,23 @@ fn unnamed_start_errors(programs: &Programs, listed: &[(&str, &str, &str)]) -> V
 /// `owners` in a file outside its owner's crate, with what `error` says of
 /// it.
 fn spelled_outside_their_owner(
-    files: &[(String, String)],
+    files: &[SourceFile<'_, String>],
     owners: &[(&str, &str)],
     spells: fn(&str, &str) -> bool,
     error: fn(&str, &str) -> String,
 ) -> BTreeSet<Spelled> {
     let mut spelled = BTreeSet::new();
-    for file in read_code(files) {
+    for file in files {
         if file.test_only {
             continue;
         }
         let path = file.path;
-        for token in file.code {
+        for token in &file.code {
             let Token::Text(text) = token else {
                 continue;
             };
             for (owned, owner) in owners {
-                if spells(&text, owned) && !path.starts_with(&format!("{owner}/src/")) {
+                if spells(text, owned) && !path.starts_with(&format!("{owner}/src/")) {
                     spelled.insert(Spelled {
                         path: path.clone(),
                         literal: text.clone(),
@@ -893,7 +896,7 @@ fn spelled_outside_their_owner(
     spelled
 }
 
-fn phrases_spelled_outside_their_owner(files: &[(String, String)], owners: &[(&str, &str)]) -> BTreeSet<Spelled> {
+fn phrases_spelled_outside_their_owner(files: &[SourceFile<'_, String>], owners: &[(&str, &str)]) -> BTreeSet<Spelled> {
     spelled_outside_their_owner(
         files,
         owners,
@@ -921,7 +924,7 @@ fn named_by(name: &str, owner: &str) -> String {
     format!("`{name}` is named by `{owner}`; take the name from there and do not spell it again")
 }
 
-fn names_spelled_outside_their_owner(files: &[(String, String)], owners: &[(&str, &str)]) -> BTreeSet<Spelled> {
+fn names_spelled_outside_their_owner(files: &[SourceFile<'_, String>], owners: &[(&str, &str)]) -> BTreeSet<Spelled> {
     spelled_outside_their_owner(files, owners, names_as_path_segments, named_by)
 }
 
@@ -935,7 +938,7 @@ fn names_as_a_whole_word(text: &str, name: &str) -> bool {
 }
 
 fn environment_names_spelled_outside_their_owner(
-    files: &[(String, String)],
+    files: &[SourceFile<'_, String>],
     owners: &[(&str, &str)],
 ) -> BTreeSet<Spelled> {
     spelled_outside_their_owner(files, owners, names_as_a_whole_word, named_by)
@@ -944,11 +947,11 @@ fn environment_names_spelled_outside_their_owner(
 /// Each string outside tests that holds a name of `owners` as a whole word,
 /// in a file outside every crate that may spell the name.
 fn outside_interfaces_spelled_outside_their_owners(
-    files: &[(String, String)],
+    files: &[SourceFile<'_, String>],
     owners: &[(&str, &[&str])],
 ) -> BTreeSet<Spelled> {
     let mut spelled = BTreeSet::new();
-    for file in read_code(files) {
+    for file in files {
         if file.test_only {
             continue;
         }
@@ -983,14 +986,14 @@ fn outside_interfaces_spelled_outside_their_owners(
 /// outside the crates that may and that `still` does not excuse, and for
 /// each entry of `still` that excuses none.
 fn code_owner_errors(
-    files: &[(String, String)],
+    files: &[SourceFile<'_, String>],
     owners: &[(&str, &[&str], &str)],
     still: &[(&str, &str)],
 ) -> Vec<String> {
     let spelled: Vec<Vec<Token>> = owners.iter().map(|(code, ..)| code_tokens(code)).collect();
     let mut written = BTreeSet::new();
     let mut errors = Vec::new();
-    for file in read_code(files) {
+    for file in files {
         if file.test_only {
             continue;
         }
@@ -1109,11 +1112,11 @@ mod tests {
     use super::*;
 
     fn settings_file_name_errors(files: &[(String, String)], owners: &[(&str, &str)]) -> Vec<String> {
-        still_spelled_errors(&names_spelled_outside_their_owner(files, owners), &[])
+        still_spelled_errors(&names_spelled_outside_their_owner(&read_code(files), owners), &[])
     }
 
     fn phrase_errors(files: &[(String, String)], owners: &[(&str, &str)]) -> Vec<String> {
-        still_spelled_errors(&phrases_spelled_outside_their_owner(files, owners), &[])
+        still_spelled_errors(&phrases_spelled_outside_their_owner(&read_code(files), owners), &[])
     }
 
     #[test]
@@ -1211,8 +1214,9 @@ mod tests {
             ),
         ];
         let spelled = |files: &[(String, String)]| {
-            let mut spelled = names_spelled_outside_their_owner(files, &names);
-            spelled.extend(phrases_spelled_outside_their_owner(files, &phrases));
+            let files = read_code(files);
+            let mut spelled = names_spelled_outside_their_owner(&files, &names);
+            spelled.extend(phrases_spelled_outside_their_owner(&files, &phrases));
             spelled
         };
         let still = [
@@ -1288,7 +1292,7 @@ mod tests {
             ("apps/software/src/checks.rs".to_owned(), "const QUERY: &str = \"xbps-query\";\n".to_owned()),
             ("apps/software/src/lib.rs".to_owned(), "#[cfg(test)]\nmod checks;\n".to_owned()),
         ];
-        let spelled = outside_interfaces_spelled_outside_their_owners(&files, &owners);
+        let spelled = outside_interfaces_spelled_outside_their_owners(&read_code(&files), &owners);
         assert_eq!(
             kept_outside_name_errors(&spelled, &[]),
             [
@@ -1322,7 +1326,7 @@ mod tests {
                 .to_owned(),
             ),
         ];
-        let spelled = outside_interfaces_spelled_outside_their_owners(&files, &owners);
+        let spelled = outside_interfaces_spelled_outside_their_owners(&read_code(&files), &owners);
         let kept = [
             (
                 "apps/shell/src/gallery/fixtures.rs",
@@ -1349,7 +1353,7 @@ mod tests {
             ]
         );
 
-        let gone = outside_interfaces_spelled_outside_their_owners(&files[..1], &owners);
+        let gone = outside_interfaces_spelled_outside_their_owners(&read_code(&files[..1]), &owners);
         assert_eq!(
             kept_outside_name_errors(&gone, &kept[..2]),
             [
@@ -1380,7 +1384,7 @@ mod tests {
             .iter()
             .map(|&(path, source)| (path.to_owned(), source.to_owned()))
             .collect();
-        program_starts(&files)
+        program_starts(read_code(&files))
     }
 
     fn program_errors(
@@ -1470,7 +1474,7 @@ mod tests {
             .map(|&(path, source)| (path.to_owned(), source.to_owned()))
             .collect();
         assert!(
-            outside_interfaces_spelled_outside_their_owners(&files, &spelled_whole).is_empty(),
+            outside_interfaces_spelled_outside_their_owners(&read_code(&files), &spelled_whole).is_empty(),
             "the rows held wherever a string spells them say nothing of a program with no row"
         );
 
@@ -1548,7 +1552,7 @@ mod tests {
             .map(|row| (row.name, row.spelled_by))
             .collect();
         assert_eq!(
-            outside_interfaces_spelled_outside_their_owners(&owned_files, &spelled_whole),
+            outside_interfaces_spelled_outside_their_owners(&read_code(&owned_files), &spelled_whole),
             BTreeSet::new()
         );
     }
@@ -1709,7 +1713,7 @@ mod tests {
                 "fn address() -> &'static str { \"org.a11y.Bus.GetAddress\" }\n".to_owned(),
             ),
         ];
-        let spelled = || outside_interfaces_spelled_outside_their_owners(&files, &owners);
+        let spelled = || outside_interfaces_spelled_outside_their_owners(&read_code(&files), &owners);
         assert_eq!(
             outside_name_errors(spelled(), &[], &[]),
             [
@@ -1725,7 +1729,7 @@ mod tests {
         assert_eq!(outside_name_errors(spelled(), &[], &still), Vec::<String>::new());
         assert_eq!(outside_name_errors(spelled(), &[], &still[..1]).len(), 1);
 
-        let moved = outside_interfaces_spelled_outside_their_owners(&files[..2], &owners);
+        let moved = outside_interfaces_spelled_outside_their_owners(&read_code(&files[..2]), &owners);
         assert_eq!(
             outside_name_errors(moved, &[], &still),
             [
@@ -1846,8 +1850,9 @@ mod tests {
             ("OPENCODE_CONFIG_DIR", "libs/crowbar-protocol"),
         ];
         let errors = |files: &[(String, String)]| {
-            let mut spelled = names_spelled_outside_their_owner(files, &programs);
-            spelled.extend(environment_names_spelled_outside_their_owner(files, &environment));
+            let files = read_code(files);
+            let mut spelled = names_spelled_outside_their_owner(&files, &programs);
+            spelled.extend(environment_names_spelled_outside_their_owner(&files, &environment));
             still_spelled_errors(&spelled, &[])
         };
         let taken_from_the_owner = [
@@ -1934,7 +1939,10 @@ mod tests {
                 "fn canned() -> ServerMessage { ServerMessage::Reply(Reply::Ok) }\n".to_owned(),
             ),
         ];
-        assert_eq!(code_owner_errors(&files, &owners, &[]), Vec::<String>::new());
+        assert_eq!(
+            code_owner_errors(&read_code(&files), &owners, &[]),
+            Vec::<String>::new()
+        );
 
         let mut sorted_by_hand = files.to_vec();
         sorted_by_hand.push((
@@ -1947,8 +1955,9 @@ mod tests {
             "fn sorted(message: lever::ServerMessage) {\n    if let lever::ServerMessage :: Reply (reply) = message { keep(reply); }\n}\n"
                 .to_owned(),
         ));
+        let all = read_code(&sorted_by_hand);
         assert_eq!(
-            code_owner_errors(&sorted_by_hand, &owners, &[]),
+            code_owner_errors(&all, &owners, &[]),
             [
                 "apps/lever-settings/src/backend.rs: `ServerMessage::Reply(` is written by `libs/crowbar-protocol` and `lever` alone: ask `crowbar-protocol` for the reply",
                 "lever/client/src/connection.rs: `ServerMessage::Reply(` is written by `libs/crowbar-protocol` and `lever` alone: ask `crowbar-protocol` for the reply",
@@ -1959,25 +1968,23 @@ mod tests {
             ("apps/lever-settings/src/backend.rs", "ServerMessage::Reply("),
             ("lever/client/src/connection.rs", "ServerMessage::Reply("),
         ];
+        assert_eq!(code_owner_errors(&all, &owners, &still), Vec::<String>::new());
         assert_eq!(
-            code_owner_errors(&sorted_by_hand, &owners, &still),
-            Vec::<String>::new()
-        );
-        assert_eq!(
-            code_owner_errors(&sorted_by_hand, &owners, &still[..1]),
+            code_owner_errors(&all, &owners, &still[..1]),
             [
                 "lever/client/src/connection.rs: `ServerMessage::Reply(` is written by `libs/crowbar-protocol` and `lever` alone: ask `crowbar-protocol` for the reply"
             ]
         );
+        let remaining = read_code(&sorted_by_hand[..6]);
         assert_eq!(
-            code_owner_errors(&sorted_by_hand[..6], &owners, &still),
+            code_owner_errors(&remaining, &owners, &still),
             [
                 "STILL_WRITTEN lists `apps/lever-settings/src/backend.rs` for `ServerMessage::Reply(`, but the file no longer writes it: remove the entry"
             ]
         );
         let moved = [still[1], ("lever/src/service/socket.rs", "ServerMessage::Reply(")];
         assert_eq!(
-            code_owner_errors(&sorted_by_hand[..6], &owners, &moved),
+            code_owner_errors(&remaining, &owners, &moved),
             [
                 "STILL_WRITTEN lists `lever/src/service/socket.rs` for `ServerMessage::Reply(`, but the file no longer writes it: remove the entry"
             ]
@@ -2158,7 +2165,7 @@ mod tests {
                 "const TOP: &str = \"/run/crowbar-storage/top\";\n".to_owned(),
             ),
         ];
-        assert_eq!(runtime_name_errors(&files, &[]), Vec::<String>::new());
+        assert_eq!(runtime_name_errors(&read_code(&files), &[]), Vec::<String>::new());
 
         let mut spelled_again = files.to_vec();
         spelled_again.push((
@@ -2171,7 +2178,7 @@ mod tests {
             "const ENV: &str = \"CROWBAR_DISPLAY_SOCKET\";\n".to_owned(),
         ));
         assert_eq!(
-            runtime_name_errors(&spelled_again, &[]),
+            runtime_name_errors(&read_code(&spelled_again), &[]),
             [
                 "`/run/crowbar-storage/top` is spelled in `base/helpers` and `libs/crowbar-ipc`: a runtime path or an environment name is spelled in one crate, and the others take it from there",
                 "`CROWBAR_DISPLAY_SOCKET` is spelled in `base/helpers` and `lever/client` and `libs/crowbar-ipc`: a runtime path or an environment name is spelled in one crate, and the others take it from there",
@@ -2191,15 +2198,13 @@ mod tests {
                 "const THREAD: &str = \"CROWBAR_THREAD_ID\";\n".to_owned(),
             ),
         ];
-        assert_eq!(
-            runtime_name_errors(&twice, &["CROWBAR_THREAD_ID"]),
-            Vec::<String>::new()
-        );
-        assert_eq!(runtime_name_errors(&twice, &[]).len(), 1);
+        let both = read_code(&twice);
+        assert_eq!(runtime_name_errors(&both, &["CROWBAR_THREAD_ID"]), Vec::<String>::new());
+        assert_eq!(runtime_name_errors(&both, &[]).len(), 1);
 
         for remaining in [&twice[..1], &[]] {
             assert_eq!(
-                runtime_name_errors(remaining, &["CROWBAR_THREAD_ID"]),
+                runtime_name_errors(&read_code(remaining), &["CROWBAR_THREAD_ID"]),
                 [
                     "RUNTIME_NAMES_SPELLED_TWICE lists `CROWBAR_THREAD_ID`, but two crates no longer spell it: remove the entry"
                 ]

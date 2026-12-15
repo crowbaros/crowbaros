@@ -40,7 +40,7 @@ use std::{
 
 use crate::{
     modules::use_tree_imports,
-    source::{Token, after_types, group_end, read_code, spells},
+    source::{SourceFile, Token, after_types, group_end, spells},
     test_hooks::kept_out_of_what_ships,
 };
 
@@ -151,7 +151,7 @@ type Site = (usize, usize, usize);
 /// Reads the programs `files` start. Each path is from the repository root,
 /// and a file that is test code, or is compiled for tests alone, is not
 /// read.
-pub(crate) fn program_starts(files: &[(String, String)]) -> Programs {
+pub(crate) fn program_starts(files: Vec<SourceFile<'_, String>>) -> Programs {
     let read = Sources::new(files);
     let mut sites: BTreeSet<Site> = read.direct_starts();
     let mut starters = Starters::new();
@@ -199,8 +199,8 @@ struct Sources<'a> {
 }
 
 impl<'a> Sources<'a> {
-    fn new(files: &'a [(String, String)]) -> Self {
-        let files = read_code(files)
+    fn new(files: Vec<SourceFile<'a, String>>) -> Self {
+        let files = files
             .into_iter()
             .filter(|file| !file.test_only && !file.for_tests)
             .map(|file| {
@@ -841,6 +841,7 @@ fn imports(tokens: &[Token]) -> Vec<(Vec<String>, String)> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::source::read_code;
 
     fn sources(files: &[(&str, &str)]) -> Vec<(String, String)> {
         files
@@ -850,11 +851,11 @@ mod tests {
     }
 
     fn named(files: &[(&str, &str)]) -> Vec<(String, String)> {
-        program_starts(&sources(files)).named.into_iter().collect()
+        program_starts(read_code(&sources(files))).named.into_iter().collect()
     }
 
     fn unnamed(files: &[(&str, &str)]) -> Vec<(String, String)> {
-        program_starts(&sources(files)).unnamed.into_iter().collect()
+        program_starts(read_code(&sources(files))).unnamed.into_iter().collect()
     }
 
     fn pairs(found: &[(&str, &str)]) -> Vec<(String, String)> {
