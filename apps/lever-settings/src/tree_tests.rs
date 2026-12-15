@@ -639,6 +639,13 @@ fn a_folder_switch_shows_the_local_rule_and_any_known_broader_block(cx: &mut Tes
     let parent = tree.find(Role::Switch, local).unwrap();
     assert!(!parent.disabled);
     assert_eq!(parent.toggled, Some(gpui::Toggled::True));
+    let folder = tree.find(Role::Heading, "/home/crowbar/Projects/tide/release").unwrap();
+    let reason = tree
+        .find(Role::Label, "Blocked by /home/crowbar/Projects/tide")
+        .unwrap();
+    assert!(!folder.hidden && !reason.hidden);
+    assert!(folder.bounds.unwrap().x1 < reason.bounds.unwrap().x0);
+    assert!(reason.bounds.unwrap().x1 < parent.bounds.unwrap().x0);
     assert!(
         tree.find(
             Role::Switch,

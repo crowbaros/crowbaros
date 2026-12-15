@@ -252,6 +252,8 @@ fn project_limits(
             .child(
                 div()
                     .id(format!("limit-folder-{i}"))
+                    .role(gpui::Role::Heading)
+                    .aria_label(project.folder.clone())
                     .tooltip(crate::view::widgets::tip(project.folder.clone(), palette))
                     .w_full()
                     .child(
@@ -312,17 +314,16 @@ fn project_limits(
                     (!blocked && path != parent && path.starts_with(parent) && !rule.allowed.contains(&id))
                         .then_some(parent)
                 })
-                .max_by_key(|parent| parent.components().count())
-                .map(|parent| format!("Blocked by {}", parent.display()));
+                .max_by_key(|parent| parent.components().count());
             let mut action = format!("Allow {label} ({id}) in {folder}");
             let detail = if blocked {
                 let reason = "Delegation off in Setup";
                 action.push_str(". ");
                 action.push_str(reason);
                 Some(reason.to_owned())
-            } else if let Some(reason) = &parent {
+            } else if let Some(path) = parent {
                 let scope = "This switch changes only this limit.";
-                action = format!("{action}. {reason}. {scope}");
+                action = format!("{action}. Blocked by {}. {scope}", path.display());
                 Some(scope.to_owned())
             } else if !instance.config.enabled
                 || !instance.installed
@@ -349,24 +350,33 @@ fn project_limits(
                         .truncate()
                         .text_ellipsis_middle(),
                 );
-            let identity = div()
-                .flex()
-                .flex_col()
-                .child(identity)
-                .when_some(parent.as_ref(), |d, reason| {
-                    d.child(
-                        div()
-                            .id(format!("{key}-parent"))
-                            .tooltip(crate::view::widgets::tip(reason.clone(), palette))
-                            .text_size(px(TEXT_SUPPORTING))
-                            .font_weight(FontWeight::NORMAL)
-                            .text_color(rgb(palette.warning))
-                            .w_full()
-                            .truncate()
-                            .text_ellipsis_middle()
-                            .child(reason.clone()),
-                    )
-                });
+            let identity = div().flex().flex_col().child(identity).when_some(parent, |d, path| {
+                let path = path.display().to_string();
+                let reason = format!("Blocked by {path}");
+                d.child(
+                    div()
+                        .id(format!("{key}-parent"))
+                        .role(gpui::Role::Label)
+                        .aria_label(reason.clone())
+                        .tooltip(crate::view::widgets::tip(reason, palette))
+                        .text_size(px(TEXT_SUPPORTING))
+                        .font_weight(FontWeight::NORMAL)
+                        .text_color(rgb(palette.warning))
+                        .w_full()
+                        .flex()
+                        .flex_wrap()
+                        .gap_x(px(4.))
+                        .items_baseline()
+                        .child("Blocked by")
+                        .child(
+                            crate::view::widgets::mono_value(path, palette)
+                                .min_w_0()
+                                .text_color(rgb(palette.warning))
+                                .truncate()
+                                .text_ellipsis_middle(),
+                        ),
+                )
+            });
             let toggle = switch(
                 key,
                 action,
