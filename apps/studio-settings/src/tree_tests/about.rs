@@ -34,7 +34,17 @@ fn long_system_details_stay_inside_the_page_and_wrap_at_high_scale() {
     ] {
         resize(cx, width, height);
         keypress(cx, "home");
-        for label in ["Operating system", "Kernel", "Processor", "Version", "Software"] {
+        for label in [
+            "Hostname",
+            "Operating system",
+            "Kernel",
+            "Processor",
+            "Memory",
+            "Graphics",
+            "Root storage",
+            "Version",
+            "Software",
+        ] {
             let value = cx.debug_bounds(label).unwrap_or_else(|| panic!("missing {label}"));
             let area = scroll.bounds();
             assert!(
@@ -48,7 +58,7 @@ fn long_system_details_stay_inside_the_page_and_wrap_at_high_scale() {
         keypress(cx, "end");
         let last = cx.debug_bounds("Software").unwrap();
         assert!(
-            last.bottom() <= scroll.bounds().bottom() + px(1.),
+            last.bottom() <= scroll.bounds().bottom() + px(1.) && last.bottom() > scroll.bounds().top(),
             "unreachable last line at {width}px: {last:?}"
         );
         keypress(cx, "home");
@@ -108,4 +118,25 @@ fn about_keeps_the_full_value_with_each_label_on_refresh(cx: &mut TestAppContext
             assert_eq!(node.1.description(), Some("example-computer-1 · Linux 6.18.1-example"));
         }
     }
+}
+
+#[test]
+fn the_about_status_fits_before_and_during_a_refresh() {
+    let platform = gpui_platform::current_platform(true);
+    let mut app = TestAppContext::build_with_text_system(gpui::TestDispatcher::new(0), None, platform.text_system());
+    app.update(crowbar_ui::load_fonts);
+    app.update(crate::bind_settings_keys);
+    let dir = tempfile::tempdir().unwrap();
+    let (paths, backends) = fake_backends(&dir);
+    let (view, cx) = app.add_window_view(|w, cx| Settings::new(paths, backends, w, cx));
+    resize(cx, 980., 720.);
+    click_control(cx, Role::Tab, "About");
+    resize(cx, 209., 133.);
+    super::device_pages::compact_status_fits(cx, "crowbar-test · Linux 6.18.0");
+    view.update(cx, |this, cx| {
+        assert!(this.pages.about.state.begin_refresh());
+        cx.notify();
+    });
+    cx.run_until_parked();
+    super::device_pages::compact_status_fits(cx, "Reading system summary…");
 }
