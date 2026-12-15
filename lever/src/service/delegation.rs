@@ -82,6 +82,14 @@ pub(super) fn access_covers_review(kind: HarnessKind, mode: &str) -> bool {
     }
 }
 
+pub(super) fn move_access_refusal(parent: &ThreadMeta) -> &'static str {
+    if parent.has_pending_move() {
+        "Choose compatible access to finish the move or select the original harness."
+    } else {
+        "Choose a destination whose access covers the active tasks."
+    }
+}
+
 fn folder_refusal(parent: &ThreadMeta) -> (ErrorCode, String) {
     let reason = if parent.has_pending_move() {
         "Finish the move or choose the original harness before changing this thread’s folder."
@@ -204,10 +212,7 @@ impl Service {
                     .and_then(|id| self.instance_config(id))
                     .is_some_and(|inst| access_covers_review(inst.kind, mode)))
         {
-            return Err((
-                ErrorCode::Refused,
-                "Choose a destination whose access covers the active tasks.".into(),
-            ));
+            return Err((ErrorCode::Refused, move_access_refusal(&parent).into()));
         }
         Ok(())
     }

@@ -1424,7 +1424,7 @@ impl Service {
         {
             return Err(error_outcome(
                 ErrorCode::Refused,
-                "Choose a destination whose access covers the active tasks.",
+                super::delegation::move_access_refusal(&meta),
             ));
         }
 
