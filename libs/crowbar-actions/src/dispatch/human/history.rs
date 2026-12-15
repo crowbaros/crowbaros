@@ -3,7 +3,7 @@
 use super::printable;
 use crate::appearance::{
     AccentChange, AppearanceField, ChangeSource, FontChange, HistoryEntry, HistoryPage, HistoryResult, HistoryStatus,
-    HistoryValues, WallpaperKind, WallpaperOrigin,
+    HistoryValues, IconChange, WallpaperKind, WallpaperOrigin,
 };
 use crate::describe::ActionId;
 
@@ -27,14 +27,23 @@ fn font_field(field: AppearanceField) -> bool {
     matches!(field, AppearanceField::InterfaceFont | AppearanceField::MonospaceFont)
 }
 
-fn fields(changes: &[AppearanceField], accents: &[AccentChange], fonts: &[FontChange]) -> String {
+fn icon_field(field: AppearanceField) -> bool {
+    matches!(
+        field,
+        AppearanceField::IconTreatment | AppearanceField::IconLock | AppearanceField::FolderColor
+    )
+}
+
+fn fields(changes: &[AppearanceField], accents: &[AccentChange], fonts: &[FontChange], icons: &[IconChange]) -> String {
     changes
         .iter()
         .filter(|field| **field != AppearanceField::Accent || accents.is_empty())
         .filter(|field| !font_field(**field) || fonts.is_empty())
+        .filter(|field| !icon_field(**field) || icons.is_empty())
         .map(|field| field.label().to_owned())
         .chain(accents.iter().map(|edit| printable(&edit.to_string())))
         .chain(fonts.iter().map(|edit| printable(&edit.to_string())))
+        .chain(icons.iter().map(|edit| printable(&edit.to_string())))
         .collect::<Vec<_>>()
         .join(", ")
 }
@@ -46,6 +55,9 @@ fn choice(values: &HistoryValues, field: AppearanceField) -> String {
         AppearanceField::Visual(field) => field.value(values.visuals),
         AppearanceField::InterfaceFont => return values.typography.requested().interface.choice.to_string(),
         AppearanceField::MonospaceFont => return values.typography.requested().monospace.choice.to_string(),
+        AppearanceField::IconTreatment => return format!("{:?}", values.icons.resolve(values.studio).treatment.choice),
+        AppearanceField::FolderColor => return format!("{:?}", values.icons.resolve(values.studio).folder.choice),
+        AppearanceField::IconLock => toggle(values.icons.locked.is_some()),
         AppearanceField::Accent => {
             let mut explanation = values.accent.explanation();
             if let Some(local) = values.masked_accent() {
@@ -80,7 +92,9 @@ fn changes(entry: &HistoryEntry) -> String {
         items.push(printable(&entry.after.theme_id));
     }
     for &field in &entry.fields {
-        if font_field(field) && !entry.font_changes.is_empty() {
+        if (font_field(field) && !entry.font_changes.is_empty())
+            || (icon_field(field) && !entry.icon_changes.is_empty())
+        {
             continue;
         }
         if field == AppearanceField::Accent && !entry.accent_changes.is_empty() {
@@ -100,6 +114,7 @@ fn changes(entry: &HistoryEntry) -> String {
         }
     }
     items.extend(entry.font_changes.iter().map(|edit| printable(&edit.to_string())));
+    items.extend(entry.icon_changes.iter().map(|edit| printable(&edit.to_string())));
     items.join(", ")
 }
 
@@ -136,8 +151,18 @@ pub(super) fn outcome(id: ActionId, result: &HistoryResult) -> String {
     let source = result.source_revision;
     let active = &result.appearance;
     let revision = active.revision;
-    let changed = fields(&result.fields, &result.accent_changes, &result.font_changes);
-    let overlaps = fields(&result.conflicts, &result.accent_conflicts, &result.font_conflicts);
+    let changed = fields(
+        &result.fields,
+        &result.accent_changes,
+        &result.font_changes,
+        &result.icon_changes,
+    );
+    let overlaps = fields(
+        &result.conflicts,
+        &result.accent_conflicts,
+        &result.font_conflicts,
+        &result.icon_conflicts,
+    );
     let mut lines = Vec::new();
     match result.status {
         HistoryStatus::NeedsDecision => {

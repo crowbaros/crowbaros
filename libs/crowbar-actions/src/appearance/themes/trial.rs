@@ -74,6 +74,7 @@ impl ThemeTrial {
         let personalization = self.prepared.expected.choice().personalization();
         active.visuals = personalization.visuals;
         active.typography = personalization.typography(self.design());
+        active.icons = personalization.icons(self.design());
         active.colors = personalization
             .accents(self.design())
             .colors(&self.design().colors, studio);
@@ -124,6 +125,14 @@ impl ThemeTrial {
         }
         if reviewed.adjustment.monospace != saved.adjustment.monospace {
             fields.push(AppearanceField::MonospaceFont);
+        }
+        let reviewed = expected.icons(self.design()).adjustment;
+        let saved = latest.icons(self.design()).adjustment;
+        if reviewed.treatment != saved.treatment {
+            fields.push(AppearanceField::IconTreatment);
+        }
+        if reviewed.folder != saved.folder {
+            fields.push(AppearanceField::FolderColor);
         }
         if !fields.is_empty() {
             return Err(AppearanceError::Conflict {

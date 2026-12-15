@@ -199,6 +199,17 @@ impl ActiveTheme {
         }
     }
 
+    /// Keep the preview's local choices while following global settings during a desktop trial.
+    pub fn follow_saved(&mut self, saved: &Self) {
+        self.visuals = saved.visuals;
+        self.typography.locked = saved.typography.locked;
+        self.icons.locked = saved.icons.locked;
+        if saved.studio {
+            self.studio = true;
+            self.colors = ThemeColors::studio_neutral();
+        }
+    }
+
     /// Built-in Nullkeel Dark fallback used when user theme configuration is unavailable.
     pub fn fallback() -> Self {
         Self::from_theme(builtin::nullkeel_dark(), false, None)

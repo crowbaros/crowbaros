@@ -14,6 +14,9 @@ fn fields() -> Value {
         json!("accent"),
         json!("interface-font"),
         json!("monospace-font"),
+        json!("icon-treatment"),
+        json!("folder-color"),
+        json!("icon-lock"),
         json!("wallpaper"),
         json!("studio"),
         json!("reduced-motion"),
@@ -27,19 +30,27 @@ fn fields() -> Value {
 
 fn accent_changes() -> Value {
     let value = json!({"type":["string","null"],"pattern":"^#[0-9a-f]{6}$"});
+    scoped_changes(&value, &value)
+}
+
+fn icon_changes() -> Value {
+    scoped_changes(&super::icons::lock(), &super::icons::adjustment())
+}
+
+fn scoped_changes(lock: &Value, adjustment: &Value) -> Value {
     json!({
         "type":"array",
         "description":"Each changed lock or theme adjustment, from its prior value to its target. Null means unlocked or inherited.",
         "items":{"oneOf":[
             {
                 "type":"object", "additionalProperties":false, "required":["scope","before","after"],
-                "properties":{"scope":{"const":"lock"},"before":value,"after":value}
+                "properties":{"scope":{"const":"lock"},"before":lock,"after":lock}
             },
             {
                 "type":"object", "additionalProperties":false, "required":["scope","theme_id","personal_theme","before","after"],
                 "properties":{
                     "scope":{"const":"theme"},"theme_id":settings::theme_id_schema(),
-                    "personal_theme":{"type":"boolean"},"before":value,"after":value
+                    "personal_theme":{"type":"boolean"},"before":adjustment,"after":adjustment
                 }
             }
         ]}
@@ -76,6 +87,7 @@ fn choices() -> Value {
             "theme_accent": settings::theme_accent_schema(),
             "visuals": settings::visuals_schema(),
             "typography": super::typography::stored(),
+            "icons": super::icons::stored(),
             "background": { "type": ["string", "null"] },
             "background_revision": { "type": ["string", "null"] },
             "wallpaper": { "type": "string", "enum": settings::wallpaper_slugs() },
@@ -110,6 +122,7 @@ fn entry() -> Value {
             "fields": fields(),
             "accent_changes": accent_changes(),
             "font_changes": font_changes(),
+            "icon_changes": icon_changes(),
             "before": choices(),
             "after": choices()
         }
@@ -180,6 +193,8 @@ fn outcome(statuses: &[&str]) -> Value {
     props["accent_conflicts"] = accent_changes();
     props["font_changes"] = font_changes();
     props["font_conflicts"] = font_changes();
+    props["icon_changes"] = icon_changes();
+    props["icon_conflicts"] = icon_changes();
     props["accent_conflicts"]["description"] = json!(
         "Later edits kept by default. Each before is the current value, each after the value that replacement would restore."
     );

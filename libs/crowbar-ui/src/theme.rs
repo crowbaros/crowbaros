@@ -418,6 +418,7 @@ mod tests {
             colors: theme.colors,
             visuals: Default::default(),
             typography: Default::default(),
+            icons: Default::default(),
             generation: 1,
         }
     }
