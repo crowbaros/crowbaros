@@ -175,7 +175,7 @@ fn a_late_bridge_confirmation_expires_when_parent_settings_change_or_antigravity
 const ID: &str = "builtin-antigravity";
 const NEON: &str = "gemini-4-neon";
 
-fn checked_parent(dir: &Path) -> (RunningLever, UnixStream, String) {
+fn antigravity_parent(dir: &Path) -> (RunningLever, UnixStream, String) {
     use std::os::unix::fs::PermissionsExt;
 
     let program = dir.join("fixture-agy");
@@ -187,10 +187,6 @@ fn checked_parent(dir: &Path) -> (RunningLever, UnixStream, String) {
     std::fs::create_dir(&cwd).unwrap();
     let (lever, mut peer, parent) = review_parent_in(dir, vec![instance], &cwd);
     peer.set_read_timeout(Some(std::time::Duration::from_secs(6))).unwrap();
-    let catalog = call(&mut peer, json!({"op":"models","instance":ID,"cwd":cwd}));
-    assert_eq!(catalog["models"][0]["id"], NEON, "{catalog}");
-    let efforts = call(&mut peer, json!({"op":"efforts","instance":ID,"model":NEON,"cwd":cwd}));
-    assert_eq!(efforts["reply"], "efforts", "{efforts}");
     crate::common::wait_until("Antigravity version", || {
         call(&mut peer, json!({"op":"instances"}))["instances"]
             .as_array()
@@ -198,17 +194,22 @@ fn checked_parent(dir: &Path) -> (RunningLever, UnixStream, String) {
             .iter()
             .any(|i| i["id"] == ID && i["version"] == "1.5.30")
     });
-    let targets = call(&mut peer, json!({"op":"review-targets","thread":parent,"instance":ID}));
+    (lever, peer, parent)
+}
+
+fn launch(peer: &mut UnixStream, parent: &str, dir: &Path, case: &str) -> Value {
+    let cwd = dir.join("example folder");
+    let catalog = call(peer, json!({"op":"models","instance":ID,"cwd":cwd}));
+    assert_eq!(catalog["models"][0]["id"], NEON, "{catalog}");
+    let efforts = call(peer, json!({"op":"efforts","instance":ID,"model":NEON,"cwd":cwd}));
+    assert_eq!(efforts["reply"], "efforts", "{efforts}");
+    let targets = call(peer, json!({"op":"review-targets","thread":parent,"instance":ID}));
     assert_eq!(targets["targets"][0]["status"], "available", "{targets}");
     assert_eq!(
         targets["targets"][0]["models"],
         json!([{"id":NEON,"efforts":["high"]}]),
         "{targets}"
     );
-    (lever, peer, parent)
-}
-
-fn launch(peer: &mut UnixStream, parent: &str, dir: &Path, case: &str) -> Value {
     std::fs::write(dir.join("case"), case).unwrap();
     let receipt = call(
         peer,
@@ -226,7 +227,7 @@ fn calls(dir: &Path) -> String {
 #[test]
 fn antigravity_reassignment_keeps_the_checked_session() {
     let dir = TempDir::new();
-    let (_lever, mut peer, parent) = checked_parent(&dir.0);
+    let (_lever, mut peer, parent) = antigravity_parent(&dir.0);
     let first = launch(&mut peer, &parent, &dir.0, "ok");
     assert_eq!(review_ended(&mut peer, &first)["state"], "done");
     turn_events(&mut peer, &parent, 2);
@@ -248,7 +249,7 @@ fn antigravity_reassignment_keeps_the_checked_session() {
 #[test]
 fn antigravity_checks_the_effective_session_before_every_prompt() {
     let dir = TempDir::new();
-    let (_lever, mut peer, parent) = checked_parent(&dir.0);
+    let (_lever, mut peer, parent) = antigravity_parent(&dir.0);
     let receipt = launch(&mut peer, &parent, &dir.0, "ok");
     let task = review_ended(&mut peer, &receipt);
     assert_eq!(task["state"], "done", "{task} {}", calls(&dir.0));
@@ -291,7 +292,7 @@ fn antigravity_checks_the_effective_session_before_every_prompt() {
 #[test]
 fn antigravity_withholds_the_brief_on_missing_or_conflicting_evidence() {
     let dir = TempDir::new();
-    let (_lever, mut peer, parent) = checked_parent(&dir.0);
+    let (_lever, mut peer, parent) = antigravity_parent(&dir.0);
     for case in [
         "version",
         "wrong-model",
@@ -345,7 +346,7 @@ fn antigravity_withholds_the_brief_on_missing_or_conflicting_evidence() {
 fn antigravity_rejects_probe_text_buffered_after_the_check_ended() {
     for case in ["late-probe", "partial-probe"] {
         let dir = TempDir::new();
-        let (_lever, mut peer, parent) = checked_parent(&dir.0);
+        let (_lever, mut peer, parent) = antigravity_parent(&dir.0);
         let receipt = launch(&mut peer, &parent, &dir.0, case);
         let task = review_ended(&mut peer, &receipt);
         let log = calls(&dir.0);
@@ -365,7 +366,7 @@ fn antigravity_rejects_probe_text_buffered_after_the_check_ended() {
 #[test]
 fn antigravity_refuses_an_unreadable_repository_boundary_before_opening_a_session() {
     let dir = TempDir::new();
-    let (_lever, mut peer, parent) = checked_parent(&dir.0);
+    let (_lever, mut peer, parent) = antigravity_parent(&dir.0);
     std::os::unix::fs::symlink(".git", dir.0.join("example folder/.git")).unwrap();
     let receipt = launch(&mut peer, &parent, &dir.0, "boundary");
     let task = review_ended(&mut peer, &receipt);
@@ -376,7 +377,7 @@ fn antigravity_refuses_an_unreadable_repository_boundary_before_opening_a_sessio
 #[test]
 fn antigravity_refuses_a_redirected_folder_before_resuming_the_session() {
     let dir = TempDir::new();
-    let (_lever, mut peer, parent) = checked_parent(&dir.0);
+    let (_lever, mut peer, parent) = antigravity_parent(&dir.0);
     let receipt = launch(&mut peer, &parent, &dir.0, "ok");
     assert_eq!(review_ended(&mut peer, &receipt)["state"], "done");
     let log = calls(&dir.0);
@@ -395,7 +396,7 @@ fn antigravity_refuses_a_redirected_folder_before_resuming_the_session() {
 #[test]
 fn antigravity_ends_the_review_on_a_worker_write_or_external_tool() {
     let dir = TempDir::new();
-    let (_lever, mut peer, parent) = checked_parent(&dir.0);
+    let (_lever, mut peer, parent) = antigravity_parent(&dir.0);
     for case in ["worker", "write", "mcp"] {
         let receipt = launch(&mut peer, &parent, &dir.0, case);
         let task = review_ended(&mut peer, &receipt);
@@ -408,7 +409,7 @@ fn antigravity_ends_the_review_on_a_worker_write_or_external_tool() {
 fn antigravity_stops_checks_and_prompts_without_accepting_a_late_answer() {
     for case in ["hold", "wait"] {
         let dir = TempDir::new();
-        let (lever, mut peer, parent) = checked_parent(&dir.0);
+        let (lever, mut peer, parent) = antigravity_parent(&dir.0);
         let mut watcher = handshake(&lever.person);
         resume(&mut watcher, &parent);
         let receipt = launch(&mut peer, &parent, &dir.0, case);
@@ -432,7 +433,7 @@ fn antigravity_stops_checks_and_prompts_without_accepting_a_late_answer() {
 #[test]
 fn antigravity_promotion_preserves_the_read_only_session_and_stop_in_the_new_root() {
     let dir = TempDir::new();
-    let (lever, mut peer, parent) = checked_parent(&dir.0);
+    let (lever, mut peer, parent) = antigravity_parent(&dir.0);
     let mut watcher = handshake(&lever.person);
     resume(&mut watcher, &parent);
     let receipt = launch(&mut peer, &parent, &dir.0, "wait");
