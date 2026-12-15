@@ -377,3 +377,29 @@ fn tab_reveals_each_storage_control_above_the_footer(cx: &mut TestAppContext) {
     keypress(cx, "shift-tab");
     focused(cx, Role::Button, "Restore snapshot pre-upgrade");
 }
+
+#[gpui::test]
+fn a_switch_scrolled_out_of_sight_cannot_be_activated_by_enter(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let (paths, backends) = fake_backends(&dir);
+    cx.update(crate::bind_settings_keys);
+    let (view, cx) = cx.add_window_view(|w, cx| Settings::new(paths, backends, w, cx));
+    resize(cx, 980., 720.);
+    click_control(cx, Role::Tab, "Input");
+    resize(cx, 640., 240.);
+    let before = cx.read(|cx| view.read(cx).pages.input.state.current());
+    keypress(cx, "tab");
+    focused(cx, Role::Switch, "Natural scrolling");
+    wheel(cx, 24.);
+    assert!(!natural_in_view(cx));
+    keypress(cx, "enter");
+    assert_eq!(cx.read(|cx| view.read(cx).pages.input.state.current()), before);
+    assert!(!natural_in_view(cx));
+    keypress(cx, "tab");
+    focused(cx, Role::Switch, "Natural scrolling");
+    keypress(cx, "home");
+    assert!(!natural_in_view(cx));
+    keypress(cx, "space");
+    assert_eq!(cx.read(|cx| view.read(cx).pages.input.state.current()), before);
+    assert!(!natural_in_view(cx));
+}
