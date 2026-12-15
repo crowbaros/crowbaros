@@ -785,6 +785,10 @@ impl AppearanceState {
         })
     }
 
+    fn needs_footer(&self) -> bool {
+        self.read != ReadState::Ready || self.has_unsaved_edits() || self.busy || !self.status.is_empty()
+    }
+
     pub(crate) fn draft_notice(&self) -> Option<&str> {
         match self.status.as_str() {
             "" => None,
@@ -1129,13 +1133,7 @@ impl AppearancePage {
     }
 
     pub(crate) fn needs_footer(&self) -> bool {
-        if self.history.is_some() {
-            return true;
-        }
-        self.state.read != ReadState::Ready
-            || self.state.has_unsaved_edits()
-            || self.state.busy
-            || !self.state.status.is_empty()
+        self.history.is_some() || self.state.needs_footer()
     }
 
     fn show_switch_descriptions(&self, window: &Window) -> bool {

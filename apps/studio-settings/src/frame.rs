@@ -204,7 +204,7 @@ impl Settings {
                     .gap_2()
                     .child(disclosure(false))
             });
-        row.h(px(30.))
+        row.h(px(Layout::PAGE_BAR))
             .child(select)
             .when(open, |row| {
                 row.child(div().text_size(px(12.)).text_color(rgb(p.muted)).child("Settings"))

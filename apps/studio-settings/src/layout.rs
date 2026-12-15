@@ -8,17 +8,23 @@ pub(crate) enum Layout {
 }
 
 impl Layout {
-    pub(crate) fn fit(window: &Window) -> Self {
-        let size = window.viewport_size();
+    pub(crate) const PAGE_BAR: f32 = 30.;
+    pub(crate) const ACTIONS: f32 = 32.;
+
+    pub(crate) fn height(window: &Window) -> f32 {
         let title = if window.is_fullscreen() || window.window_decorations() == gpui::Decorations::Server {
             0.
         } else {
             crowbar_ui::TITLEBAR_HEIGHT
         };
-        let height = f32::from(size.height) - title;
+        f32::from(window.viewport_size().height) - title
+    }
+
+    pub(crate) fn fit(window: &Window) -> Self {
+        let height = Self::height(window);
         if height < 88. {
             Self::SingleRow
-        } else if size.width < px(704.) || height < 440. {
+        } else if window.viewport_size().width < px(704.) || height < 440. {
             Self::Compact
         } else {
             Self::Sidebar
