@@ -40,6 +40,7 @@ pub(super) struct Browser {
     accent_index: usize,
     loading: Option<Task<()>>,
     prompt: Option<Reviewed>,
+    question_scroll: gpui::ScrollHandle,
     note: Option<String>,
     invalidated: bool,
 }
@@ -65,6 +66,7 @@ impl Browser {
             accent_index: 0,
             loading: None,
             prompt: None,
+            question_scroll: gpui::ScrollHandle::new(),
             note: None,
             invalidated: false,
         };
@@ -323,6 +325,7 @@ impl Browser {
                     Some(request)
                 } else {
                     self.prompt = Some(request);
+                    self.question_scroll.set_offset(Default::default());
                     let focus = if request.permanent || change == Change::Restore {
                         &self.controls.cancel
                     } else {

@@ -292,6 +292,11 @@ impl Browser {
                 .when(stacked, gpui::Styled::gap_1)
                 .flex_shrink_0()
         };
+        let with_note = |panel: Div| {
+            panel.when_some(self.note.as_ref(), |d, message| {
+                d.child(status("history-note", message.clone(), p.text))
+            })
+        };
         let question = self.prompt.zip(self.comparison.as_ref()).map(|(prompt, page)| {
             let label = match prompt.change {
                 Change::Unpin => "Unpin",
@@ -320,64 +325,79 @@ impl Browser {
             } else {
                 prompt.prompt()
             };
-            div()
-                .flex()
-                .flex_col()
-                .flex_shrink_0()
-                .gap_2()
-                .rounded(px(12.))
-                .bg(gpui::rgba((signal(p) << 8) | 0x18))
-                .px_4()
-                .py_3()
-                .when(compact, |d| d.p_0().gap_1().bg(rgb(p.canvas)))
-                .child(
-                    status("history-question", title, p.text)
-                        .debug_selector(|| "History question".into())
-                        .aria_description(prompt.prompt())
-                        .text_size(px(if compact { 13. } else { 15. }))
-                        .font_weight(FontWeight::SEMIBOLD),
-                )
-                .child(
-                    row()
-                        .when(compact, |d| d.flex_row_reverse().justify_between())
-                        .when(!compact, |row| {
-                            row.child(div().flex_1().min_w_0().when(restore, |d| {
-                                d.text_size(px(12.))
-                                    .text_color(rgb(p.muted))
-                                    .child(format!("{} stays in history.", page.current.scene.name))
-                            }))
-                        })
+            let message = status("history-question", title, p.text)
+                .debug_selector(|| "History question".into())
+                .aria_description(prompt.prompt())
+                .text_size(px(if compact { 13. } else { 15. }))
+                .font_weight(FontWeight::SEMIBOLD);
+            let question = if compact {
+                div().flex().flex_col().min_h_0().gap_1().child(
+                    div()
+                        .id("history-question-view")
+                        .relative()
+                        .flex()
+                        .flex_col()
+                        .min_h_0()
+                        .mr(px(-16.))
                         .child(
-                            button(
-                                "history-cancel",
-                                "Cancel",
-                                &controls.cancel,
-                                Command::Cancel,
-                                true,
-                                false,
-                            )
-                            .when(controls.cancel.is_focused(window), |b| {
-                                b.shadow_none().border_2().border_color(rgb(p.text))
-                            }),
+                            div()
+                                .id("history-question-text")
+                                .overflow_y_scroll()
+                                .track_scroll(&self.question_scroll)
+                                .min_h_0()
+                                .pr(px(16.))
+                                .child(with_note(div().flex().flex_col().gap_2().child(message))),
                         )
-                        .child(
-                            button(
-                                "history-confirm",
-                                label,
-                                &controls.confirm,
-                                Command::Confirm,
-                                true,
-                                true,
-                            )
-                            .map(crate::pages::common::fresh_click),
-                        ),
+                        .child(crate::scroll::bar(&self.question_scroll, p)),
                 )
+            } else {
+                div()
+                    .flex()
+                    .flex_col()
+                    .flex_shrink_0()
+                    .gap_2()
+                    .rounded(px(12.))
+                    .bg(gpui::rgba((signal(p) << 8) | 0x18))
+                    .px_4()
+                    .py_3()
+                    .child(message)
+            };
+            question.child(
+                row()
+                    .when(compact, |d| d.flex_row_reverse().justify_between())
+                    .when(!compact, |row| {
+                        row.child(div().flex_1().min_w_0().when(restore, |d| {
+                            d.text_size(px(12.))
+                                .text_color(rgb(p.muted))
+                                .child(format!("{} stays in history.", page.current.scene.name))
+                        }))
+                    })
+                    .child(
+                        button(
+                            "history-cancel",
+                            "Cancel",
+                            &controls.cancel,
+                            Command::Cancel,
+                            true,
+                            false,
+                        )
+                        .when(controls.cancel.is_focused(window), |b| {
+                            b.shadow_none().border_2().border_color(rgb(p.text))
+                        }),
+                    )
+                    .child(
+                        button(
+                            "history-confirm",
+                            label,
+                            &controls.confirm,
+                            Command::Confirm,
+                            true,
+                            true,
+                        )
+                        .map(crate::pages::common::fresh_click),
+                    ),
+            )
         });
-        let with_note = |panel: Div| {
-            panel.when_some(self.note.as_ref(), |d, message| {
-                d.child(status("history-note", message.clone(), p.text))
-            })
-        };
         let panel = div()
             .key_context("AppearanceHistory")
             .flex()
@@ -388,19 +408,24 @@ impl Browser {
                     return;
                 }
                 let page = &this.pages.appearance;
-                if page.history.as_ref().is_some_and(|h| h.controls.compare.is_focused(w))
-                    && crate::scroll::page(&page.scroll, event)
+                let Some(history) = &page.history else { return };
+                let reading = if history.confirming() && crate::layout::Layout::fit(w) == crate::layout::Layout::Compact
                 {
+                    crate::scroll::read(&history.question_scroll, event)
+                } else {
+                    history.controls.compare.is_focused(w) && crate::scroll::page(&page.scroll, event)
+                };
+                if reading {
                     this.navigation.browsing = true;
                     cx.stop_propagation();
                     cx.notify();
-                } else if let Some(command) = page.history.as_ref().and_then(|h| h.command(event, w)) {
+                } else if let Some(command) = history.command(event, w) {
                     cx.stop_propagation();
                     this.pages.appearance.history_command(command, w, cx);
                 }
             }));
         if compact && let Some(question) = question {
-            return with_note(panel.child(question));
+            return panel.child(question);
         }
         let accents = self.comparison.as_ref().map_or(0, Comparison::accent_count);
         let header = row()

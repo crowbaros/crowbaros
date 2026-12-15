@@ -125,17 +125,28 @@ pub(crate) fn page(handle: &ScrollHandle, event: &gpui::KeyDownEvent) -> bool {
     if event.keystroke.modifiers != gpui::Modifiers::shift() {
         return false;
     }
+    read(handle, event)
+}
+
+pub(crate) fn read(handle: &ScrollHandle, event: &gpui::KeyDownEvent) -> bool {
+    let key = &event.keystroke;
+    let unmodified = !key.modifiers.modified();
+    if !unmodified && key.modifiers != gpui::Modifiers::shift() {
+        return false;
+    }
     let step = (handle.bounds().size.height - px(16.)).max(px(1.));
-    let delta = match event.keystroke.key.as_str() {
-        "pageup" => step,
-        "pagedown" => -step,
+    let offset = handle.offset();
+    let last = -handle.max_offset().y;
+    let next = match key.key.as_str() {
+        "pageup" => offset.y + step,
+        "pagedown" => offset.y - step,
+        "up" if unmodified => offset.y + px(18.),
+        "down" if unmodified => offset.y - px(18.),
+        "home" if unmodified => px(0.),
+        "end" if unmodified => last,
         _ => return false,
     };
-    let offset = handle.offset();
-    handle.set_offset(point(
-        offset.x,
-        (offset.y + delta).clamp(-handle.max_offset().y, px(0.)),
-    ));
+    handle.set_offset(point(offset.x, next.clamp(last, px(0.))));
     true
 }
 

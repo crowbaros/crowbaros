@@ -474,25 +474,10 @@ impl Settings {
             .flex_1()
             .min_h_0()
             .on_key_down(cx.listener(|this, event: &KeyDownEvent, _, cx| {
-                if event.keystroke.modifiers.modified() {
-                    return;
+                if crate::scroll::read(&this.navigation.message, event) {
+                    cx.stop_propagation();
+                    cx.notify();
                 }
-                let scroll = &this.navigation.message;
-                let height = scroll.bounds().size.height;
-                let last = -scroll.max_offset().y;
-                let y = scroll.offset().y;
-                let top = match event.keystroke.key.as_str() {
-                    "up" => y + px(18.),
-                    "down" => y - px(18.),
-                    "pageup" => y + height,
-                    "pagedown" => y - height,
-                    "home" => px(0.),
-                    "end" => last,
-                    _ => return,
-                };
-                scroll.set_offset(gpui::point(px(0.), top.clamp(last, px(0.))));
-                cx.stop_propagation();
-                cx.notify();
             }))
             .child(
                 div()

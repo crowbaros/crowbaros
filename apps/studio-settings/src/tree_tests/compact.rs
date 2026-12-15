@@ -1188,6 +1188,14 @@ fn read_a_long_restore_question_without_losing_the_actions() {
         }
         assert_eq!(bounds(cx), (first, cancel, confirm));
         focused(cx, Role::Button, "Confirm restore");
+        wheel(cx, -20.);
+        let (bottom, next_cancel, next_confirm) = bounds(cx);
+        assert!(bottom.top() < first.top() && bottom.bottom() <= actions);
+        assert_eq!((next_cancel, next_confirm), (cancel, confirm));
+        keypress(cx, "home");
+        assert_eq!(bounds(cx), (first, cancel, confirm));
+        keypress(cx, "end");
+        assert_eq!(bounds(cx), (bottom, cancel, confirm));
         keypress(cx, "escape");
         assert!(assert_window_tree(cx).find(Role::Status, &question).is_none());
         assert_eq!(store.display_appearance().unwrap(), before);
