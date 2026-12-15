@@ -2271,9 +2271,8 @@ impl Store {
         Ok((page, total as usize))
     }
 
-    fn thread_summaries(&self, include_archived: bool, limit: i64, offset: i64) -> Result<Vec<ThreadSummary>, String> {
-        let mut stmt = self
-            .conn
+    pub(super) fn prepare_thread_summaries(&self) -> Result<rusqlite::Statement<'_>, String> {
+        self.conn
             .prepare(&format!(
                 "{REVIEW_THREADS}
                  SELECT t.id, t.title, t.cwd, t.model, t.created_at, t.updated_at, \
@@ -2290,7 +2289,11 @@ impl Store {
                  ORDER BY t.updated_at DESC, t.rowid DESC \
                  LIMIT ?2 OFFSET ?3"
             ))
-            .map_err(|e| format!("could not prepare thread page query: {e}"))?;
+            .map_err(|e| format!("could not prepare thread page query: {e}"))
+    }
+
+    fn thread_summaries(&self, include_archived: bool, limit: i64, offset: i64) -> Result<Vec<ThreadSummary>, String> {
+        let mut stmt = self.prepare_thread_summaries()?;
         let rows = stmt
             .query_map(params![include_archived, limit, offset], |r| {
                 let turn_state = r
