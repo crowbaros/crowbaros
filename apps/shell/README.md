@@ -547,11 +547,11 @@ historical behavior evidence, not a current Fedora workflow.
   and provider each Model it finds is of. Each list scrolls under its
   heading. On an idle existing thread, every enabled harness on the rail is
   unlocked: clicking another harness browses its Models without moving the
-  thread and shows a subtle footer note ("Picking a Model moves this thread to
-  {Name}", plus `· Mode will change to Ask first` when the target harness lacks
-  the thread's mode, or "Picking a Model keeps this thread on {Name}" when
-  browsing back to the thread's live session during a pending move); picking a
-  Model sends `set-model` with that instance. While a turn works, other
+  thread. A note names the destination and says when to choose access or
+  when the mode will change to Ask first. The effort and mode controls
+  still refer to the current harness. Browsing back to the live session
+  during a pending move shows which harness the thread will stay on.
+  Picking a Model sends `set-model` with that instance. While a turn works, other
   harnesses on the rail are dimmed and locked until the turn ends. When a
   thread moves between harnesses, a quiet centered horizontal divider flanked
   by 1px rules appears in the timeline (`Moved` directly before the turn that

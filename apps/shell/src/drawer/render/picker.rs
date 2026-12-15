@@ -182,9 +182,9 @@ pub(crate) fn picker_move_hint(
     }
     let mut text = format!("Picking a Model moves this thread to {target_name}");
     if state.configured_access(Some(target_id)) || state.configured_access(state.thread_instance()) {
-        text.push_str(" · Choose access before sending");
+        text.push_str(". Choose access before sending.");
     } else if state.move_tightens_mode(target_id) {
-        text.push_str(" · Mode will change to Ask first");
+        text.push_str(". Mode will change to Ask first.");
     }
     Some(text)
 }
@@ -194,14 +194,21 @@ pub(crate) fn picker_move_hint(
 pub(super) fn free_models_switch(id: &'static str, on: bool, p: Palette) -> Stateful<Div> {
     div()
         .id(id)
+        .role(Role::Switch)
+        .aria_label("Free hosted Models")
+        .aria_toggled(if on { Toggled::True } else { Toggled::False })
         .relative()
         .flex_none()
-        .h(px(26.))
-        .px(px(8.))
+        .tab_index(0)
+        .border_1()
+        .border_color(transparent_black())
+        .focus(move |s| s.border_color(rgb(p.focus)))
+        .h(px(style::CONTROL))
+        .px(px(5.))
         .rounded(px(style::RADIUS_S))
         .flex()
         .items_center()
-        .gap(px(8.))
+        .gap(px(5.))
         .cursor_pointer()
         .text_size(px(style::UI))
         .text_color(rgb(p.text))
@@ -240,8 +247,12 @@ pub(super) fn settings_control(id: &'static str, p: Palette) -> Stateful<Div> {
         .aria_label("Lever Settings")
         .relative()
         .flex_none()
-        .h(px(26.))
-        .px(px(8.))
+        .tab_index(0)
+        .border_1()
+        .border_color(transparent_black())
+        .focus(move |s| s.border_color(rgb(p.focus)))
+        .h(px(style::CONTROL))
+        .px(px(5.))
         .rounded(px(style::RADIUS_S))
         .flex()
         .items_center()
@@ -450,7 +461,7 @@ impl AgentSurface {
                         .border_color(rgb(style::hairline(p)))
                         .flex()
                         .items_center()
-                        .gap(px(8.))
+                        .flex_wrap()
                         .when_some(free, |row, inst| {
                             let instance = inst.config.id.clone();
                             let free_on = inst.config.free_hosted_models;
@@ -865,8 +876,16 @@ impl AgentSurface {
                    on: bool,
                    run: Run,
                    cx: &mut Context<Self>| {
+            let name = detail
+                .as_ref()
+                .map_or_else(|| label.clone(), |provider| format!("{label} · {provider}"));
             div()
                 .id(SharedString::from(id))
+                .role(Role::Button)
+                .aria_label(name.clone())
+                .aria_toggled(if on { Toggled::True } else { Toggled::False })
+                .aria_disabled(locked)
+                .tooltip(move |_, cx| cx.new(|_| style::Tip::new(name.clone(), p)).into())
                 .relative()
                 .flex_none()
                 .w_full()
@@ -955,6 +974,8 @@ impl AgentSurface {
                     .id(SharedString::from(format!("picker-harness-{id}")))
                     .role(Role::Button)
                     .aria_label(says)
+                    .aria_toggled(if on { Toggled::True } else { Toggled::False })
+                    .aria_disabled(!offers)
                     .relative()
                     .flex_none()
                     .size(px(style::CONTROL))
@@ -1001,7 +1022,7 @@ impl AgentSurface {
         let show_providers = !(providers.len() == 1 && providers[0].id.is_empty());
         let rail = div()
             .flex_none()
-            .w(px(116.))
+            .w(px((column * 0.25).clamp(132., 160.)))
             .pr(px(6.))
             .when(!harnesses.is_empty(), |rail| rail.pl(px(6.)))
             .flex()
@@ -1019,9 +1040,14 @@ impl AgentSurface {
         for each in &providers {
             let on = !searching && each.id == provider;
             let pick = each.id.clone();
+            let name = each.name.clone();
             provider_list = provider_list.child(
                 div()
                     .id(SharedString::from(format!("picker-provider-{}", each.id)))
+                    .role(Role::Button)
+                    .aria_label(name.clone())
+                    .aria_toggled(if on { Toggled::True } else { Toggled::False })
+                    .tooltip(move |_, cx| cx.new(|_| style::Tip::new(name.clone(), p)).into())
                     .relative()
                     .flex_none()
                     .w_full()
@@ -1201,6 +1227,10 @@ impl AgentSurface {
                 let ink = if on && caution { p.warning() } else { p.text };
                 div()
                     .id(SharedString::from(id))
+                    .role(Role::Button)
+                    .aria_label(label.clone())
+                    .aria_toggled(if on { Toggled::True } else { Toggled::False })
+                    .aria_disabled(locked)
                     .relative()
                     .flex_none()
                     .h(px(26.))
@@ -1246,6 +1276,7 @@ impl AgentSurface {
             .as_deref()
             .and_then(|model| state.efforts_for(model))
             .map_or_default(<[_]>::to_vec);
+        let effort_heading = if on_active { "Effort" } else { "Current effort" };
         let wide = column >= 600.;
         let mut efforts = div().flex().gap(px(2.));
         efforts = if wide {
@@ -1255,13 +1286,13 @@ impl AgentSurface {
                 .pl(px(6.))
                 .flex_col()
                 .items_start()
-                .child(heading("Effort"))
+                .child(heading(effort_heading))
         } else {
             efforts
                 .w_full()
                 .flex_wrap()
                 .items_center()
-                .child(heading("Effort").pb(px(0.)))
+                .child(heading(effort_heading).pb(px(0.)))
         };
         for level in &levels {
             let label = if level.name.trim().is_empty() {
@@ -1280,12 +1311,21 @@ impl AgentSurface {
             ));
         }
         if levels.is_empty() {
+            let label = effort.as_deref().filter(|level| !level.is_empty()).map_or_else(
+                || "No levels listed".into(),
+                |level| state.effort_label(current.as_deref(), level),
+            );
             efforts = efforts.child(
                 div()
+                    .id("picker-current-effort")
+                    .role(Role::Status)
+                    .aria_label(format!("{effort_heading}, {label}"))
+                    .min_w_0()
                     .px(px(8.))
                     .text_size(px(style::SMALL))
                     .text_color(rgb(p.muted))
-                    .child("This Model has one."),
+                    .text_ellipsis()
+                    .child(label),
             );
         }
 
@@ -1295,7 +1335,7 @@ impl AgentSurface {
             .flex_wrap()
             .items_center()
             .gap(px(2.))
-            .child(heading("Mode").pb(px(0.)));
+            .child(heading(if on_active { "Mode" } else { "Current mode" }).pb(px(0.)));
         for id in state.picker_modes() {
             modes = modes.child(choice(
                 format!("picker-mode-{id}"),
@@ -1315,7 +1355,7 @@ impl AgentSurface {
             .w_full()
             .flex()
             .items_center()
-            .gap(px(8.))
+            .flex_wrap()
             .when_some(switch, |row, inst| {
                 let instance = inst.config.id.clone();
                 let free = inst.config.free_hosted_models;
@@ -1441,14 +1481,23 @@ impl AgentSurface {
             .when_some(move_hint, |d, hint| {
                 d.child(
                     div()
+                        .id("picker-move-hint")
+                        .role(Role::Status)
+                        .aria_label(hint.clone())
                         .w_full()
-                        .px(px(16.))
-                        .py(px(6.))
+                        .px(px(14.))
+                        .py(px(8.))
                         .border_t_1()
                         .border_color(rgb(rule))
+                        .bg(rgb(style::mix(p.elevated(), p.accent, 0.06)))
+                        .flex()
+                        .items_center()
+                        .gap(px(8.))
                         .text_size(px(style::SMALL))
-                        .text_color(rgb(p.muted))
-                        .child(hint),
+                        .line_height(px(18.))
+                        .text_color(rgb(p.text))
+                        .child(div().flex_none().child(icon("swap", p.muted, 14.)))
+                        .child(div().flex_1().min_w_0().child(hint)),
                 )
             })
             .child(

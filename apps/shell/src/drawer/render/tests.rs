@@ -1100,11 +1100,11 @@ fn picker_move_hint_predicts_mode_tightening_and_back_to_session_instance() {
     assert_eq!(picker_move_hint(&state, Some("claude-code"), Some("Claude Code")), None);
     assert_eq!(
         picker_move_hint(&state, Some("opencode"), Some("OpenCode")).as_deref(),
-        Some("Picking a Model moves this thread to OpenCode · Mode will change to Ask first")
+        Some("Picking a Model moves this thread to OpenCode. Mode will change to Ask first.")
     );
     assert_eq!(
         picker_move_hint(&state, Some("custom-acp"), Some("Custom ACP")).as_deref(),
-        Some("Picking a Model moves this thread to Custom ACP · Mode will change to Ask first")
+        Some("Picking a Model moves this thread to Custom ACP. Mode will change to Ask first.")
     );
 
     state.apply(
@@ -1141,7 +1141,7 @@ fn picker_move_hint_predicts_mode_tightening_and_back_to_session_instance() {
     );
     assert_eq!(
         picker_move_hint(&state, Some("custom-acp"), Some("Custom ACP")).as_deref(),
-        Some("Picking a Model moves this thread to Custom ACP · Mode will change to Ask first")
+        Some("Picking a Model moves this thread to Custom ACP. Mode will change to Ask first.")
     );
 
     let mut new_thread_state = agent::AgentState::new(true);
@@ -1351,6 +1351,76 @@ fn move_divider_helpers_format_tips_aria_labels_and_removed_instance_marks() {
     assert_eq!(removed_acp.kind, Some(HarnessKind::Acp));
     assert_eq!(removed_acp.accent, Some(0x4285F4));
     assert!(removed_acp.asset().is_none());
+}
+
+#[gpui::test]
+fn a_narrow_picker_names_the_destination_and_keeps_settings_in_reach(cx: &mut gpui::TestAppContext) {
+    use crate::agent::{AgentEvent, wire::parse_agent_event};
+    use gpui::{Role, px, size};
+    use serde_json::json;
+
+    cx.update(crate::ui::bind_keys);
+    let model = review_drawer(cx);
+    model.update(cx, |m, _| {
+        m.agent.handle_event(AgentEvent::Instances(serde_json::from_value(json!({"instances":[
+            {"id":"work","name":"Work","kind":"claude-code","program":"claude","enabled":true,"state":"signed-in"},
+            {"id":"target","name":"OpenCode","kind":"opencode","program":"opencode","enabled":true,"state":"signed-in"}
+        ]})).unwrap()));
+        for message in [
+            json!({"reply":"resumed", "thread":"parent", "instance":"work", "model":"example", "effort":"medium",
+                "mode":"accept-edits","turns":[{"turn":1,"message":"Check the work","state":"done","answer":"Done"}]}),
+            json!({"reply":"models", "instance":"target", "supported":true,
+                "models":[{"id":"zen/one","name":"Model One","provider":"zen","provider_name":"OpenCode Zen"}],
+                "modes":[{"id":"ask-first","name":"Ask first"}]}),
+        ] {
+            m.agent.handle_event(parse_agent_event(&message).unwrap());
+        }
+    });
+    let (view, win) =
+        cx.add_window_view(|_, cx| super::AgentSurface::new(model, "Virtual-1".into(), 0., 1080., false, cx));
+    win.simulate_resize(size(px(360.), px(800.)));
+    win.update(|w, cx| {
+        view.update(cx, |v, cx| {
+            v.toggle_picker(w, cx);
+            v.pick_harness("target".into(), cx);
+        })
+    });
+    win.run_until_parked();
+    let scale = f64::from(win.update(|w, _| w.scale_factor()));
+    let tree = crowbar_ui::capture_window_tree(win).unwrap();
+    for (role, label) in [
+        (Role::Button, "OpenCode Zen"),
+        (Role::Button, "Model One"),
+        (Role::Switch, "Free hosted Models"),
+        (Role::Button, "Lever Settings"),
+        (Role::Status, "Current effort, Medium"),
+        (Role::Status, "Picking a Model moves this thread to OpenCode"),
+    ] {
+        let (_, node) = tree
+            .nodes
+            .iter()
+            .find(|(_, n)| n.role() == role && n.label().is_some_and(|name| name.starts_with(label)))
+            .unwrap_or_else(|| panic!("Missing {label}"));
+        let bounds = node.bounds().unwrap();
+        assert!(
+            bounds.x0 >= 16. * scale && bounds.x1 <= 344. * scale,
+            "{label} {bounds:?}"
+        );
+    }
+    let focused = |win: &mut gpui::VisualTestContext, label: &str| {
+        let tree = crowbar_ui::capture_window_tree(win).unwrap();
+        tree.nodes
+            .iter()
+            .any(|(id, n)| *id == tree.focus && n.label() == Some(label))
+    };
+    assert!(tree.nodes.iter().any(|_| {
+        win.simulate_keystrokes("tab");
+        focused(win, "Free hosted Models")
+    }));
+    win.simulate_keystrokes("tab");
+    assert!(focused(win, "Lever Settings"));
+    win.simulate_keystrokes("escape");
+    view.read_with(win, |v, _| assert!(!v.picker_open));
 }
 
 #[gpui::test]
