@@ -875,3 +875,53 @@ fn full_screen_returns_keyboard_focus_from_the_title_bar(cx: &mut TestAppContext
     keypress(cx, "tab");
     focused(cx, Role::Button, "Full screen");
 }
+
+#[gpui::test]
+fn resizing_past_the_theme_arrows_returns_focus_to_the_selected_theme(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let (paths, backends) = fake_backends(&dir);
+    cx.update(crate::bind_settings_keys);
+    cx.update(bind_text_input_keys);
+    let (_, cx) = cx.add_window_view(|w, cx| Settings::new(paths, backends, w, cx));
+    for arrow in ["Previous themes", "Next themes"] {
+        resize(cx, 213., 133.);
+        keypress(cx, "ctrl-f");
+        keypress(cx, "tab");
+        if arrow == "Next themes" {
+            keypress(cx, "tab");
+        }
+        focused(cx, Role::Button, arrow);
+        resize(cx, 640., 400.);
+        visible(cx, Role::ScrollBar, "Browse themes");
+        focused(cx, Role::RadioButton, "Theme: Nullkeel Dark");
+    }
+}
+
+#[gpui::test]
+fn resizing_a_restore_question_moves_focus_off_hidden_history_controls(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let (paths, backends) = super::history::setup(&dir);
+    let store = paths.theme_store();
+    let before = store.display_appearance().unwrap();
+    cx.update(crate::bind_settings_keys);
+    let (_, cx) = cx.add_window_view(|w, cx| Settings::new(paths, backends, w, cx));
+    resize(cx, 980., 720.);
+    keypress(cx, "ctrl-h");
+    for back in [false, true] {
+        keypress(cx, "enter");
+        focused(cx, Role::Button, "Cancel");
+        keypress(cx, "shift-tab");
+        if back {
+            keypress(cx, "shift-tab");
+            focused(cx, Role::Button, "Back to Appearance");
+        } else {
+            focused(cx, Role::Group, "Compare appearances");
+        }
+        resize(cx, 213., 133.);
+        focused(cx, Role::Button, "Cancel");
+        keypress(cx, "escape");
+        visible(cx, Role::Status, "Selected · Revision 2 · Harbor");
+        resize(cx, 980., 720.);
+    }
+    assert_eq!(store.display_appearance().unwrap(), before);
+}
