@@ -1197,6 +1197,88 @@ fn file_and_agent_permissions_use_the_last_instance_effect() {
 }
 
 #[test]
+fn file_effects_keep_ask_first_and_personal_refusals_across_catalog_sizes() {
+    let dir = std::env::temp_dir().join(format!("lever-policy-{}", sys::random_hex(6)));
+    let settings = dir.join("settings");
+    std::fs::create_dir_all(&settings).unwrap();
+    std::fs::write(settings.join("policy"), "deny\n").unwrap();
+    std::fs::write(dir.join("policy"), "allow\n").unwrap();
+    std::fs::write(
+        settings.join("opencode.json"),
+        r#"{"permission":{"edit":"{file:policy}"}}"#,
+    )
+    .unwrap();
+    let extra = [
+        ("HOME".into(), dir.display().to_string()),
+        ("OPENCODE_CONFIG_DIR".into(), settings.display().to_string()),
+        ("OPENCODE_CONFIG".into(), String::new()),
+    ];
+    let person = person_settings(&extra, None);
+    for count in [3, 2048] {
+        let spec = sensor_catalog(count);
+        let existing = json!({
+            "permission":{"crowbar_*":format!("{{file:{}}}", dir.join("policy").display()),"bash":"{file:~/policy}"},
+            "agent":{ASK_FIRST_GENERAL_SUBAGENT:{"permission":{"crowbar_sensor_read_0002":"{file:~/settings/policy}"}}}
+        })
+        .to_string();
+        let (env, _) = build_harness_env_with_mcp(&extra, Some(&existing), &person, false, None, Some(&spec)).unwrap();
+        let config: Value = serde_json::from_str(&expanded_config(&env)).unwrap();
+        for agent in [ASK_FIRST_AGENT, ASK_FIRST_GENERAL_SUBAGENT] {
+            let rules = &config["agent"][agent]["permission"];
+            assert_eq!(
+                rules["crowbar_sensor_read_0002"]["*"],
+                if agent == ASK_FIRST_AGENT { "ask" } else { "deny" }
+            );
+            assert_eq!(rules["crowbar_sensor_read_0001"]["*"], "allow");
+            assert_eq!(rules["edit"]["*"], "deny");
+            assert_eq!(rules["bash"]["*"], "ask");
+        }
+    }
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn only_small_regular_files_with_permission_effects_can_supply_rules() {
+    let dir = std::env::temp_dir().join(format!("lever-effects-{}", sys::random_hex(6)));
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(dir.join("limit"), format!("allow{}", " ".repeat(4091))).unwrap();
+    std::fs::write(dir.join("oversized"), format!("allow{}", " ".repeat(4092))).unwrap();
+    std::fs::write(dir.join("other"), "unrelated data").unwrap();
+    let extra = [
+        ("HOME".into(), dir.display().to_string()),
+        ("UNRESOLVED_FIXTURE".into(), "unrelated data".into()),
+    ];
+    let person = [json!({"permission":{"bash":{
+        "one":"{file:~/limit}", "two":"{file:~/oversized}", "three":"{file:~/other}",
+        "four":"{file:~/missing}", "five":"{file:~/}", "six":"{env:UNRESOLVED_FIXTURE}"
+    }}})];
+    let (env, _) = build_harness_env_with_mcp(&extra, None, &person, false, None, None).unwrap();
+    let content = expanded_config(&env);
+    assert!(!content.contains("unrelated data"));
+    let config: Value = serde_json::from_str(&content).unwrap();
+    assert_eq!(
+        config["agent"][ASK_FIRST_AGENT]["permission"]["bash"],
+        json!({"*":"ask","one":"allow","two":"deny","three":"deny","four":"deny","five":"deny","six":"deny"})
+    );
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn an_unresolved_file_cannot_decide_an_ask_first_rule_for_the_project() {
+    let spec = sensor_catalog(3);
+    let existing = json!({"permission":{"crowbar_*":"{file:policy}"}}).to_string();
+    let (env, _) = build_harness_env_with_mcp(&[], Some(&existing), &[], false, None, Some(&spec)).unwrap();
+    let config: Value = serde_json::from_str(&expanded_config(&env)).unwrap();
+    assert_eq!(config["permission"]["crowbar_*"], "{file:policy}");
+    for agent in [ASK_FIRST_AGENT, ASK_FIRST_GENERAL_SUBAGENT] {
+        assert_eq!(
+            config["agent"][agent]["permission"]["crowbar_sensor_read_0002"]["*"],
+            "deny"
+        );
+    }
+}
+
+#[test]
 fn a_large_personal_permission_map_with_an_unfinished_reference_stays_intact() {
     let existing = json!({
         "permission":{"edit":{"{file:unfinished":"ask"}, "read":{"*":"deny","long/path/".repeat(13500):"ask"}}

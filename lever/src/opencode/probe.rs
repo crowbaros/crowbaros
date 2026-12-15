@@ -1,7 +1,7 @@
 //! Zero-subprocess sign-in detection and version floor for OpenCode.
 
 use super::discoverer::{data_dir, database_path};
-use super::permissions::person_settings;
+use super::permissions::settings_files;
 use rusqlite::{Connection, OpenFlags};
 
 /// Oldest OpenCode version Lever supports.
@@ -62,8 +62,7 @@ pub(crate) fn detect_opencode_signin(env: &[(String, String)], sensitive_env_set
         }
     }
 
-    let docs = person_settings(env, None);
-    for doc in &docs {
+    for (_, doc) in settings_files(env) {
         if let Some(serde_json::Value::Object(providers)) = doc.get("provider")
             && !providers.is_empty()
         {

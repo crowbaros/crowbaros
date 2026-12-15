@@ -1466,10 +1466,16 @@ can omit every Crowbar action from the initial catalog. The
 [installed CLI checks](../docs/development/lever-action-discovery-2026-12-15.md)
 show which names and schema fields reached a scripted provider.
 
-Lever resolves an environment variable that supplies a permission
-effect of `allow`, `ask` or `deny` before applying Ask first. A [blanket
-`allow`](../docs/development/lever-action-ask-first-2026-12-15.md) still
-requires a decision for a change that needs no root ask.
+Lever resolves `allow`, `ask` and `deny` from the instance environment
+or a [permission file](../docs/development/lever-action-policy-files-2026-12-15.md)
+when building Ask first rules. A [blanket allowance](../docs/development/lever-action-ask-first-2026-12-15.md)
+still requires a decision for a change that needs no root ask.
+Use an absolute path or `~/` in inline settings. In a settings file,
+a relative path starts in that file's directory. Lever reads regular
+files up to 4 KiB. Ask first denies a rule it cannot resolve, including
+an inline path that depends on the project. Other modes keep the
+person's own settings.
+
 If the OpenCode settings exceed 128 KiB in one environment entry, Lever
 splits the Ask first and top-level permissions across bounded entries.
 Other references stay in the main configuration for OpenCode's single

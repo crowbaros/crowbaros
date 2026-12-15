@@ -6,7 +6,7 @@ use crate::mcp::{self, McpServerSpec};
 use crowbar_protocol::lever::{OPENCODE_CONFIG_DIR_ENV, prefixed_tool_name};
 use serde_json::{Map, Value, json};
 use std::fmt::Write as _;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 /// OpenCode MCP request timeout (5 minutes) so inline Share ask cards and
 /// paced Agent input ops never trip OpenCode's 5-second default timeout.
@@ -33,6 +33,13 @@ const DENY: &str = "deny";
 /// there) over Lever's own. `content` is `OPENCODE_CONFIG_CONTENT` as the
 /// harness would have it before Lever adds to it.
 pub(crate) fn person_settings(env: &[(String, String)], content: Option<&str>) -> Vec<Value> {
+    settings_files(env)
+        .map(|(path, doc)| ask_first_settings(doc, env, path.parent()))
+        .chain(content.and_then(parse_jsonc))
+        .collect()
+}
+
+pub(super) fn settings_files(env: &[(String, String)]) -> impl Iterator<Item = (PathBuf, Value)> {
     let var = |key: &str| env_var(env, key);
     let config_dir = var(OPENCODE_CONFIG_DIR_ENV)
         .map(PathBuf::from)
@@ -44,13 +51,10 @@ pub(crate) fn person_settings(env: &[(String, String)], content: Option<&str>) -
         files.push(dir.join("opencode.jsonc"));
     }
     files.extend(var("OPENCODE_CONFIG").map(PathBuf::from));
-    let mut documents: Vec<Value> = files
-        .iter()
-        .filter_map(|path| std::fs::read_to_string(path).ok())
-        .filter_map(|text| parse_jsonc(&text))
-        .collect();
-    documents.extend(content.and_then(parse_jsonc));
-    documents
+    files.into_iter().filter_map(|path| {
+        let text = std::fs::read_to_string(&path).ok()?;
+        Some((path, parse_jsonc(&text)?))
+    })
 }
 
 /// Ask first's rules for one of OpenCode's permissions: ask before all,
@@ -282,6 +286,7 @@ pub(super) fn config_for_spawn(
     if content.len() <= MAX_CONFIG_BYTES {
         return Ok(content);
     }
+    resolve_permission_effects(&mut config, &|effect| environment_effect(effect, env));
     let mut replacements = Vec::new();
     let mut split = |rules: &mut Value| {
         let references = permission_references(&rules.to_string(), env);
@@ -452,45 +457,69 @@ pub(crate) fn opencode_config_content_with_mcp(
     opencode_config(existing, person, &[], mcp_server, background_compaction).to_string()
 }
 
-fn resolve_permission_effects(section: &mut Value, env: &[(String, String)]) {
-    fn resolve(rule: &mut Value, env: &[(String, String)]) {
+fn environment_effect(effect: &str, env: &[(String, String)]) -> Option<String> {
+    let name = effect.strip_prefix("{env:")?.strip_suffix('}')?;
+    if name.is_empty() || !name.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_') {
+        return None;
+    }
+    configured_var(env, name).filter(|value| matches!(value.as_str(), ALLOW | ASK | DENY))
+}
+
+fn file_effect(effect: &str, env: &[(String, String)], directory: Option<&Path>) -> Option<String> {
+    let file = effect.strip_prefix("{file:")?.strip_suffix('}')?;
+    let path = if let Some(relative) = file.strip_prefix("~/") {
+        PathBuf::from(env_var(env, "HOME")?).join(relative)
+    } else if Path::new(file).is_absolute() {
+        PathBuf::from(file)
+    } else {
+        directory?.join(file)
+    };
+    let bytes = crowbar_fs::read_regular_bounded(&path, 4096).ok()?;
+    let value = std::str::from_utf8(&bytes).ok()?.trim();
+    matches!(value, ALLOW | ASK | DENY).then(|| value.to_string())
+}
+
+fn resolve_permission_effects(section: &mut Value, lookup: &impl Fn(&str) -> Option<String>) {
+    fn resolve(rule: &mut Value, lookup: &impl Fn(&str) -> Option<String>) {
         match rule {
             Value::Object(patterns) => {
                 for effect in patterns.values_mut() {
-                    resolve(effect, env);
+                    resolve(effect, lookup);
                 }
             }
             Value::String(effect) => {
-                if let Some(name) = effect.strip_prefix("{env:").and_then(|s| s.strip_suffix('}'))
-                    && !name.is_empty()
-                    && name.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_')
-                    && let Some(value) = configured_var(env, name)
-                    && matches!(value.as_str(), ALLOW | ASK | DENY)
-                {
+                if let Some(value) = lookup(effect) {
                     *effect = value;
                 }
             }
             _ => {}
         }
     }
-
     if let Some(rules) = section.get_mut("permission") {
-        resolve(rules, env);
+        resolve(rules, lookup);
     }
     if let Some(rules) = section.get_mut("permissions").and_then(Value::as_array_mut) {
         for rule in rules {
             if let Some(effect) = rule.get_mut("effect") {
-                resolve(effect, env);
+                resolve(effect, lookup);
             }
         }
     }
 }
 
-pub(super) fn resolved_settings(mut doc: Value, env: &[(String, String)]) -> Value {
-    resolve_permission_effects(&mut doc, env);
-    if let Some(agents) = doc.get_mut("agent").and_then(Value::as_object_mut) {
-        for agent in agents.values_mut() {
-            resolve_permission_effects(agent, env);
+fn ask_first_settings(mut doc: Value, env: &[(String, String)], directory: Option<&Path>) -> Value {
+    let resolve = |effect: &str| {
+        if !effect.contains("{env:") && !effect.contains("{file:") {
+            return None;
+        }
+        environment_effect(effect, env)
+            .or_else(|| file_effect(effect, env, directory))
+            .or_else(|| Some(DENY.to_owned()))
+    };
+    resolve_permission_effects(&mut doc, &resolve);
+    for name in [ASK_FIRST_AGENT, ASK_FIRST_GENERAL_SUBAGENT, ASK_FIRST_EXPLORE_SUBAGENT] {
+        if let Some(agent) = doc.get_mut("agent").and_then(|a| a.get_mut(name)) {
+            resolve_permission_effects(agent, &resolve);
         }
     }
     doc
@@ -503,14 +532,18 @@ fn opencode_config(
     mcp_server: Option<&McpServerSpec>,
     background_compaction: Option<bool>,
 ) -> Value {
-    let mut documents: Vec<_> = person.iter().cloned().map(|doc| resolved_settings(doc, env)).collect();
+    let mut documents = person.to_vec();
     let mut map = Map::new();
-    if let Some(doc) = existing.and_then(parse_jsonc).map(|doc| resolved_settings(doc, env)) {
+    if let Some(doc) = existing.and_then(parse_jsonc) {
         map = doc.as_object().cloned().unwrap_or_default();
         if documents.last() != Some(&doc) {
             documents.push(doc);
         }
     }
+    let documents: Vec<_> = documents
+        .into_iter()
+        .map(|doc| ask_first_settings(doc, env, None))
+        .collect();
     let person_docs = documents.as_slice();
     if let Some(enabled) = background_compaction
         && let Some(compaction) = map.entry("compaction").or_insert_with(|| json!({})).as_object_mut()

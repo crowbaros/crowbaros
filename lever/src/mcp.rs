@@ -634,7 +634,7 @@ pub fn tool_definitions() -> Value {
                     },
                     "service": {
                         "type": "string",
-                        "description": "Optional service name for 'service_started' or 'service_failed'. Events can arrive up to 5 seconds late."
+                        "description": "Optional service name for 'service_started' or 'service_failed'. Events can arrive up to 5 seconds late. An intentional restart also reports failure then start."
                     },
                     "app": {
                         "type": "string",
