@@ -10,6 +10,8 @@ SIZE = (640, 400)
 CASES = {f'{theme}-{scale * 100 // 120}': (theme, scale)
          for theme in ('dark', 'light') for scale in range(120, 361, 30)}
 PROBE = 'org.crowbaros.ProbePaste'
+BUILD_CHECK = 'the shell, compositor, notification service and probe match the build'
+RESTORE_CHECK = 'the original display configuration is restored'
 
 
 def output(session):
@@ -30,10 +32,15 @@ def card_bounds(before, after):
         if old == new:
             continue
         changed = [i // 3 for i in range(0, len(old), 3) if old[i:i + 3] != new[i:i + 3]]
-        if len(changed) < len(old) // 12:
-            continue
         left, right = changed[0], changed[-1] + 1
-        if cards and cards[-1][3] == y:
+        continuing = cards and cards[-1][3] == y
+        if len(changed) < len(old) // 12:
+            if not continuing or len(changed) < max(3, len(old) // 96):
+                continue
+            x, _, end, _ = cards[-1]
+            if left >= x + (end - x) // 4 or right <= end - (end - x) // 4:
+                continue
+        if continuing:
             x, top, end, _ = cards.pop()
             cards.append((min(x, left), top, max(end, right), y + 1))
         else:
@@ -43,9 +50,13 @@ def card_bounds(before, after):
 
 def pixels(session, name):
     session.capture(name)
-    width, height, rows = guest.png_pixels(session.work / f'{name}.png')
+    return read_pixels(session.work / f'{name}.png')
+
+
+def read_pixels(path):
+    width, height, rows = guest.png_pixels(path)
     if (width, height) != SIZE:
-        raise ValueError(f'{name} is {width} × {height}, expected {SIZE}')
+        raise ValueError(f'{path.name} is {width} × {height}, expected {SIZE}')
     return rows
 
 
@@ -72,6 +83,14 @@ def changed_inside(before, after, bounds):
     return False
 
 
+def clearance_check(name):
+    return f'{name} stays inside the edges and clear of the bar and dock'
+
+
+def dock_top(scale):
+    return SIZE[1] - 48 * scale // 120
+
+
 def measure(session, before, name, count, scale, replacing=None):
     def capture():
         rows = pixels(session, name)
@@ -80,10 +99,10 @@ def measure(session, before, name, count, scale, replacing=None):
             return rows, boxes
 
     rows, boxes = session.wait(f'{name} has {count} separate cards', capture, timeout=10)
-    width, height = SIZE
-    session.check(f'{name} stays inside the edges and clear of the bar and dock',
+    width = SIZE[0]
+    session.check(clearance_check(name),
                   all(0 < x < end < width and width - end <= 20 * scale / 120
-                      and 24 * scale / 120 < top < bottom < height - 48 * scale / 120
+                      and 24 * scale / 120 < top < bottom < dock_top(scale)
                       for x, top, end, bottom in boxes), boxes)
     return rows, boxes
 
@@ -166,7 +185,7 @@ def compact(session, case=None):
         finally:
             session.guest.plug_monitor(0, original['width'], original['height'])
             configure(session, original)
-            session.check('the original display configuration is restored', original.items() <= output(session).items())
+            session.check(RESTORE_CHECK, original.items() <= output(session).items())
     return cases
 
 

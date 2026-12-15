@@ -73,7 +73,7 @@ def run_notifications(session, built, *, profile=None, case=None):
     unlock_desktop(session)
     programs = ('crowbaros-shell', 'crowbar-compositor', 'crowbar-notify', 'crowbar-probe')
     digests = session.run('sha256sum ' + ' '.join('/usr/local/bin/' + name for name in programs))
-    session.check('the shell, compositor, notification service and probe match the build',
+    session.check(compact_notifications.BUILD_CHECK,
                   all(f'{built[name]}  /usr/local/bin/{name}' in digests for name in programs))
     if profile == 'compact':
         cases = compact_notifications.compact(session, case)

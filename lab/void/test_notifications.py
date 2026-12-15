@@ -92,6 +92,16 @@ class FocusedNotifications(unittest.TestCase):
         self.assertEqual(len(compact_notifications.card_bounds(before, after)), 2)
         self.assertFalse(compact_notifications.card_bounds(before, before))
 
+    def test_a_card_does_not_split_where_its_canvas_matches_the_dock(self):
+        background = bytes(3 * 640)
+        border = b'xyz' * 12
+        edge = bytes(3 * 36) + border + bytes(3 * 544) + border + bytes(3 * 36)
+        solid = bytes(3 * 36) + b'xyz' * 568 + bytes(3 * 36)
+        specks = b'abc' + bytes(3 * 638) + b'def'
+        after = [edge, background, solid, edge, specks, solid, background]
+        self.assertEqual(compact_notifications.card_bounds([background] * len(after), after),
+                         [(36, 2, 604, 4), (36, 5, 604, 6)])
+
     def test_a_dark_frame_cannot_pass_for_light_and_only_the_replaced_card_counts(self):
         dark = bytes(desktop_session.CANVAS['dark'])
         light = bytes(desktop_session.CANVAS['light'])
