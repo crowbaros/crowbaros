@@ -98,8 +98,8 @@ fn a_saved_result_starts_one_attributed_turn_with_the_same_origin_live_and_on_re
         "one answer",
         "assigned turns",
         "disagreement",
-        "missing",
-        "truncated",
+        "missing answers",
+        "truncated excerpts",
     ] {
         assert!(guidance.contains(expected), "{guidance}");
     }
