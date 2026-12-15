@@ -130,8 +130,15 @@ An active XDG decoration takes precedence and uses Fulcrum's bar.
 Fullscreen, popups and shell layers have no titlebar. The client geometry,
 input coordinates, window captures and accessibility tree describe the app
 inside the frame. Fulcrum derives the bar, controls and built-in symbols
-from the desktop background in the shell’s `set_theme` request. The shell
-can supply a 16px launcher icon over its control channel. Fulcrum preserves
+from the desktop canvas. On its control channel the shell asks once for
+[`frame_capabilities`](../compositor/tests/fixtures/shell-control/README.md#window-frames)
+and sends the three colors and bounded frame measurements together in
+`set_frame_style`. A missing capability or rejected update leaves the
+color-only `set_theme` path available. The border, top corners and shadow
+affect drawing only. Fulcrum keeps the titlebar height, resize targets
+and tile bounds fixed.
+
+The shell can supply a 16px launcher icon over the same channel. Fulcrum preserves
 the supplied colors, decodes a fixed number of pixels and opens no path
 the app or shell names.
 
@@ -475,8 +482,8 @@ The launcher holds [desktop previews](appearance/architecture.md#apply-preview-a
 in memory. It identifies the owner from the socket peer and reserves a
 sequence before staging pixels. Only that choice can be kept with its
 trial ID. A lock, loss of the shell connection, expiry or loss of a
-connected owner clears the overlay. The shell sends the current frame
-colors to Fulcrum through its existing `set_theme` request. When a
+connected owner clears the overlay. The shell applies the current palette
+and saved style to [ordinary frames](#window-frames). When a
 [protected ask](../DESIGN.md#trusted-surfaces) first opens, Fulcrum
 classifies the canvas as light, neutral dark or dark. Only that choice
 reaches the card. The three palettes, authority mark, text, layout and
@@ -497,7 +504,7 @@ receipt.
 
 Fulcrum owns [Super+Ctrl+Shift+R](../compositor/README.md). The entire
 chord must come from the person on an unlocked desktop with no live ask.
-Fulcrum immediately restores its frame and background colors. The
+Fulcrum immediately restores its default frame and colors. The
 `reset_appearance` event tells the shell to draw the embedded defaults
 and ask the launcher for the same [recovery action](../libs/crowbar-actions/README.md#recover-a-readable-desktop)
 the person can run from a terminal. The action verifies the head and

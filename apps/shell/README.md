@@ -1049,8 +1049,12 @@ remains available while the launcher starts.
 
 The worker converts changed pictures off the interface thread. If a
 picture fails, the palette still reaches the shell and Fulcrum. The
-worker retries that picture once. It retries a refused frame update
-without rereading the launcher or redrawing shell surfaces. Only the
+worker retries that picture once. It asks Fulcrum for
+[frame capabilities](../../compositor/tests/fixtures/shell-control/README.md#window-frames)
+once per connection. The shell sends the colors and supported frame
+measurements together. If negotiation or the update fails, it sends
+the three colors alone. If that also fails, the worker retries without
+rereading the launcher or redrawing shell surfaces. Only the
 latest complete update waits for GPUI. A still desktop makes no
 appearance requests and schedules no redraw to check for changes.
 
@@ -1058,7 +1062,7 @@ A [desktop preview](../../base/launcher/README.md#desktop-previews)
 arrives on the same subscription. The snapshot carries `trial_sequence`
 with the saved revision. A switcher preview also carries `requires_receipt`.
 The shell waits for the switcher's matching receipt before it loads the
-picture or sends the frame colors. If the notification arrives first,
+picture or sends the frame settings. If the notification arrives first,
 the worker asks for a fresh snapshot once the receipt arrives. Other
 apps can preview a theme independently.
 
@@ -1080,8 +1084,8 @@ latest Studio Mode and motion settings until a fresh snapshot arrives.
 A separate [lock reporter](src/theme_catalog/locks.rs) writes Fulcrum's
 lock state back over the open watch even during picture transfers.
 It preserves a lock followed immediately by an unlock and reports the
-current state again after reconnect. Only ordinary frame colors travel
-to Fulcrum. The desktop tone lets Fulcrum choose one of its own
+current state again after reconnect. The shell's frame settings apply
+to ordinary windows. The desktop tone lets Fulcrum choose one of its own
 [system palettes](../../DESIGN.md#the-ask-card) when a question opens.
 
 Run `cargo test --locked --all-features -p crowbaros-shell theme_catalog`
@@ -1221,8 +1225,8 @@ both the query and the filter.
 press Down and Right to browse its five studies. Studio Mode keeps the
 desktop neutral. Each card previews the saved desktop style and density.
 **See theme defaults** shows the author's colors and first wallpaper
-with Crowbar style and Comfortable density. It leaves pins and the
-desktop unchanged.
+with Crowbar style, Comfortable density and Automatic effects. It leaves
+pins and the desktop unchanged.
 
 The cards show [personal accents](../studio-settings/README.md#personal-accents)
 when you have chosen one for a design or locked one across themes.

@@ -239,9 +239,15 @@ The Studio Settings sidebar uses left-aligned, 34px-high destinations. Use the p
 
 Fulcrum draws the same 30px titlebar over floating, snapped and maximized windows, including the popped-out Agent’s surface. Fullscreen hides the bar. A 16px app icon sits at the left. The right end holds Minimize, Maximize, Tile and Close. Tile becomes Restore when the window is snapped or maximized. The controls are 20px squares, spaced 8px apart, with 10px at each end of the bar. The icons have no button fill until hover. Close hovers red. On exceptionally narrow windows the rightmost controls take priority.
 
-The titlebar follows the desktop canvas, including a live theme trial. Its built-in symbols and controls switch between light and dark ink. Studio Mode uses a neutral surface. The 2px frame carries the theme’s focus color. The titlebar colors in the token list describe the default desktop.
+The titlebar follows the desktop canvas, including a live theme trial. Its built-in symbols and controls switch between light and dark ink. Studio Mode uses a neutral surface. The titlebar colors in the token list describe the default desktop.
+
+Floating windows can have a 1px or 2px border, rounded top corners and a shadow. With no border, a 2px line under the titlebar shows which window has the keyboard. Snapped and maximized windows keep square corners and no shadow. These choices leave the titlebar controls, client area and resize targets in place.
 
 ![Studio Settings titlebars in One Light, Ember and Studio Mode, from top to bottom](compositor/docs/assets/titlebars.png)
+
+| Sharp | Glass with a bold border and deep shadow | Soft |
+| --- | --- | --- |
+| ![Square corner with a thin border](compositor/docs/assets/frame-sharp.webp) | ![Rounded corner with a shadow over the wallpaper](compositor/docs/assets/frame-glass.webp) | ![Borderless window with a focus line below the titlebar](compositor/docs/assets/frame-soft.webp) |
 
 Drag the bar to move the window or double-click to toggle maximize. The resize cursor follows the edges and corners of a floating window and the divider between snapped windows. A drag on that divider adjusts both tiles. If the visible apps’ size limits conflict, the divider keeps enough space for both titlebars where possible. A tile moved to another workspace joins the split there. The dock restores minimized windows.
 
@@ -285,7 +291,7 @@ On a narrow or short desktop, show one choice between the arrows. Put the sample
 
 The switcher and Settings share a 16∶9 desktop with two sample windows, a bar and a dock. Settings scales it from 160 to 464px wide where space permits. Narrow windows use a thumbnail next to the name. Keep the wallpaper choices under the sample and the tools close to the name. Distinguish a live **Desktop preview** from a local **Settings preview** even when a trial ends. **Customize** reveals the accent, sources, locks, Reset theme, Theme Studio and Style in place. Keep History close to the name. Place search beside the Themes heading and use the field alone when space is tight. An empty result preserves the preview and keeps search in place. Keep **Clear search** inside the field.
 
-Keep [desktop style and density](apps/studio-settings/README.md#desktop-style-and-density) independent of the palette. Show one sample next to the Style and Density rows or above them in a narrow window. Keep the individual controls under **Fine-tune style**. Name the effective sizes and opacity. Keep labels and icons opaque. When the wallpaper could compromise contrast, use a solid fill and explain it under the sample. Keep the bar and dock inside their existing work area reservations. Preview the window frame in the sample.
+Keep [desktop style and density](apps/studio-settings/README.md#desktop-style-and-density) independent of the palette. Show one sample next to the Style and Density rows or above them in a narrow window. Keep the individual controls under **Fine-tune style**. Name the effective sizes and opacity. Keep labels and icons opaque. When the wallpaper could compromise contrast, use a solid fill and explain it under the sample. Keep the bar and dock inside their existing work area reservations. Show the frame in the sample. **Save changes** applies it to ordinary windows. Keep the titlebar opaque without blur. **Minimal** effects also make the bar and dock opaque and remove shadows while preserving the person’s choices.
 
 The [accent inspector](apps/studio-settings/README.md#personal-accents) names each swatch and sets the selected name in bold. Keyboard focus has an outer ring. Show the displayed hex color and its source together. Keep the local choice visible under a lock. When the swatches wrap, give the lock label room by showing its state with the switch alone. Keep the state available to screen readers. When a contrast adjustment changes the fill, show the requested color as well. Studio Mode hides the color dots and keeps their names.
 
