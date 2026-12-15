@@ -1,10 +1,11 @@
 // SPDX-License-Identifier: MIT
 
-use super::personalization::{AccentChange, AccentChanges, FontChange, FontChanges};
+use super::personalization::{AccentChange, AccentChanges, FontChange, FontChanges, IconChange, IconChanges};
 use super::{
     AppearanceField, AppearanceLock, Artwork, CatalogBackground, Design, Head, SavedAppearance, ThemeStore, Wallpaper,
     committed, retention, wallpaper,
 };
+use crate::icons::Icons;
 use crate::personalization::{Accent, Resolved, Source};
 use crate::style::{StyleEdits, StyleSettings};
 use crate::typography::Typography;
@@ -30,6 +31,8 @@ pub struct HistoryValues {
     pub visuals: StyleSettings,
     #[serde(default, skip_serializing_if = "Typography::is_default")]
     pub typography: Typography,
+    #[serde(default, skip_serializing_if = "Icons::is_default")]
+    pub icons: Icons,
     pub theme_id: String,
     pub personal_theme: bool,
     pub accent: Resolved<Accent>,
@@ -53,6 +56,7 @@ impl From<&SavedAppearance> for HistoryValues {
         Self {
             visuals: saved.personalization.visuals,
             typography: saved.typography(),
+            icons: saved.icons(),
             theme_id: saved.design.theme_id.clone(),
             personal_theme: saved.design.personal_theme,
             accent: saved.accent(),
@@ -80,6 +84,8 @@ pub struct HistoryEntry {
     pub accent_changes: Vec<AccentChange>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub font_changes: Vec<FontChange>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub icon_changes: Vec<IconChange>,
     pub before: HistoryValues,
     pub after: HistoryValues,
 }
@@ -103,6 +109,7 @@ pub struct HistoryPlan {
     conflicts: Vec<AppearanceField>,
     accent_conflicts: Vec<AccentChange>,
     font_conflicts: Vec<FontChange>,
+    icon_conflicts: Vec<IconChange>,
 }
 
 impl HistoryPlan {
@@ -128,6 +135,13 @@ impl HistoryPlan {
 
     pub fn font_conflicts(&self) -> &[FontChange] {
         &self.font_conflicts
+    }
+    pub fn icon_changes(&self, current: &SavedAppearance) -> Vec<IconChange> {
+        self.next.icon_changes_from(current)
+    }
+
+    pub fn icon_conflicts(&self) -> &[IconChange] {
+        &self.icon_conflicts
     }
 
     /// Installed pictures needed to apply a choice and, for a restore, undo it.
@@ -159,6 +173,8 @@ pub(super) struct Before {
     visuals: StyleEdits,
     #[serde(default, skip_serializing_if = "FontChanges::is_empty")]
     fonts: FontChanges,
+    #[serde(default, skip_serializing_if = "IconChanges::is_empty")]
+    icons: IconChanges,
     #[serde(default, skip_serializing_if = "AccentChanges::is_empty")]
     accents: AccentChanges,
     background: Option<CatalogBackground>,
@@ -171,6 +187,7 @@ impl Before {
     pub(super) fn validate(&self) -> io::Result<()> {
         self.accents.validate()?;
         self.fonts.validate()?;
+        self.icons.validate()?;
         if let Some(design) = &self.design {
             design.validate()?;
         }
@@ -191,6 +208,7 @@ impl Before {
             design: theme.then(|| old.design.clone()),
             visuals: StyleEdits::between(new.personalization.visuals, old.personalization.visuals),
             fonts: FontChanges::between(&new.personalization, &old.personalization),
+            icons: IconChanges::between(&new.personalization, &old.personalization),
             accents: AccentChanges::between(&new.personalization, &old.personalization),
             background: (theme || background).then(|| old.background.clone()),
             artwork: wallpaper.then(|| old.artwork.clone()),
@@ -211,12 +229,14 @@ impl Before {
         .flatten()
         .chain(self.visuals.fields().map(AppearanceField::Visual))
         .chain(self.fonts.fields())
+        .chain(self.icons.fields())
         .collect()
     }
 
     fn apply(&self, choice: &mut SavedAppearance) {
         self.accents.apply(&mut choice.personalization);
         self.fonts.apply(&mut choice.personalization);
+        self.icons.apply(&mut choice.personalization);
         self.visuals.apply(&mut choice.personalization.visuals);
         if let Some(design) = &self.design {
             choice.design.clone_from(design);
@@ -267,6 +287,7 @@ impl Before {
                 .map(AppearanceField::Visual),
         );
         conflicts.extend(self.fonts.exclude_overlaps(&later.fonts));
+        conflicts.extend(self.icons.exclude_overlaps(&later.icons));
         conflicts
     }
 }
@@ -274,6 +295,9 @@ impl Before {
 impl SavedAppearance {
     fn font_changes_from(&self, prior: &Self) -> Vec<FontChange> {
         FontChanges::between(&prior.personalization, &self.personalization).describe(&prior.personalization)
+    }
+    fn icon_changes_from(&self, prior: &Self) -> Vec<IconChange> {
+        IconChanges::between(&prior.personalization, &self.personalization).describe(&prior.personalization)
     }
 
     fn accent_changes_from(&self, prior: &Self) -> Vec<AccentChange> {
@@ -287,6 +311,7 @@ impl SavedAppearance {
         next.locked_accent = selected.locked;
         next.set_saved_accent(self, selected.adjustment);
         next.set_saved_typography(self, self.typography());
+        next.set_saved_icons(self, self.icons());
         self.personalization = next;
     }
 
@@ -302,6 +327,7 @@ impl SavedAppearance {
             fields: self.before.fields(),
             accent_changes: self.accent_changes_from(&prior),
             font_changes: self.font_changes_from(&prior),
+            icon_changes: self.icon_changes_from(&prior),
             before: HistoryValues::from(&prior),
             after: HistoryValues::from(self),
         }
@@ -449,6 +475,7 @@ impl AppearanceLock {
             conflicts: Vec::new(),
             accent_conflicts: Vec::new(),
             font_conflicts: Vec::new(),
+            icon_conflicts: Vec::new(),
             next,
         })
     }
@@ -476,7 +503,9 @@ impl AppearanceLock {
         let mut withheld = saved.before.accents.clone();
         withheld.exclude_overlaps(&undo.accents);
         let mut skipped_fonts = saved.before.fonts.clone();
+        let mut skipped_icons = saved.before.icons.clone();
         skipped_fonts.exclude_overlaps(&undo.fonts);
+        skipped_icons.exclude_overlaps(&undo.icons);
         let combine = match (undo.design.is_some(), undo.artwork.is_some()) {
             (true, false) => saved.artwork != self.current.artwork,
             (false, true) if saved.design != self.current.design => {
@@ -502,6 +531,7 @@ impl AppearanceLock {
             conflicts,
             accent_conflicts: withheld.describe(&self.current.personalization),
             font_conflicts: skipped_fonts.describe(&self.current.personalization),
+            icon_conflicts: skipped_icons.describe(&self.current.personalization),
             next,
         })
     }

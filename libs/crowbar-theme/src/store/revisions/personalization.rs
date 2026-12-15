@@ -1,6 +1,10 @@
 // SPDX-License-Identifier: MIT
 
 mod fonts;
+mod icons;
+pub use icons::IconChange;
+pub(super) use icons::IconChanges;
+use icons::StoredIcons;
 
 use super::{AppearanceField, AppearanceLock, SavedAppearance, invalid};
 use crate::typography::FontPair;
@@ -34,6 +38,8 @@ pub struct Personalization {
     pub visuals: StyleSettings,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     fonts: BTreeMap<String, FontPair>,
+    #[serde(default, skip_serializing_if = "StoredIcons::is_empty")]
+    icons: StoredIcons,
     pub locked_accent: Option<Accent>,
     accents: BTreeMap<String, Accent>,
 }
@@ -45,6 +51,7 @@ pub struct PersonalizationDraft {
     retained: AccentChanges,
     retained_style: StyleEdits,
     retained_fonts: FontChanges,
+    retained_icons: IconChanges,
     pub values: Personalization,
 }
 
@@ -77,6 +84,7 @@ impl PersonalizationDraft {
             || !self.retained.is_empty()
             || !self.retained_style.is_empty()
             || !self.retained_fonts.is_empty()
+            || !self.retained_icons.is_empty()
     }
 
     fn visual_edits(&self) -> StyleEdits {
@@ -97,6 +105,7 @@ impl PersonalizationDraft {
             fonts.retain_shared(&FontChanges::between(&self.reviewed, latest.personalization()));
         }
         fields.extend(fonts.fields());
+        fields.extend(self.overlapping_icons(latest.personalization(), reset).fields());
         if (reset && !edits.is_empty())
             || edits.exclude_overlaps(&AccentChanges::between(&self.reviewed, latest.personalization()))
         {
@@ -147,6 +156,7 @@ impl PersonalizationDraft {
             })
             .collect::<Vec<_>>();
         labels.extend(self.font_conflicts(latest.personalization(), &selected));
+        labels.extend(self.icon_conflicts(latest.personalization(), &selected));
         if let Some((edited, saved)) = edits.lock.zip(updates.lock) {
             labels.push(describe("Accent lock", saved.accent, edited.accent, "unlocked"));
         }
@@ -182,6 +192,7 @@ impl PersonalizationDraft {
 
     pub fn follow(&mut self, latest: &Personalization) {
         self.follow_fonts(latest);
+        self.follow_icons(latest);
         let mut visuals = StyleEdits::between(self.reviewed.visuals, latest.visuals);
         visuals.exclude_overlaps(self.visual_edits());
         visuals.apply(&mut self.reviewed.visuals);
@@ -202,16 +213,21 @@ impl Personalization {
             retained: AccentChanges::default(),
             retained_style: StyleEdits::default(),
             retained_fonts: FontChanges::default(),
+            retained_icons: IconChanges::default(),
             values: self.clone(),
         }
     }
 
     pub(super) fn is_empty(&self) -> bool {
-        self.visuals.is_default() && self.fonts.is_empty() && self.locked_accent.is_none() && self.accents.is_empty()
+        self.visuals.is_default()
+            && self.icons.is_empty()
+            && self.fonts.is_empty()
+            && self.locked_accent.is_none()
+            && self.accents.is_empty()
     }
 
     pub(super) fn check_capacity(&self) -> io::Result<()> {
-        if self.accents.len() > LIMIT || !self.fonts_in_bounds() {
+        if self.accents.len() > LIMIT || !self.icons.in_bounds() || !self.fonts_in_bounds() {
             return Err(io::Error::new(
                 io::ErrorKind::InvalidInput,
                 "Clear an adjustment before customizing another theme.",
@@ -222,6 +238,7 @@ impl Personalization {
 
     pub(super) fn validate(&self) -> io::Result<()> {
         self.validate_fonts()?;
+        self.icons.validate()?;
         if self.accents.len() > LIMIT || !self.accents.keys().all(|name| valid(name)) {
             return Err(invalid("Invalid saved theme adjustments."));
         }
@@ -384,6 +401,7 @@ impl AppearanceLock {
         }
         let mut next = self.current.personalization.clone();
         draft.font_edits().apply(&mut next);
+        draft.icon_edits().apply(&mut next);
         draft.edits().apply(&mut next);
         draft.visual_edits().apply(&mut next.visuals);
         next.check_capacity()?;
