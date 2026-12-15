@@ -542,3 +542,35 @@ fn disappearing_audio_controls_during_close_return_to_keep_editing(cx: &mut Test
     focused(cx, Role::Tab, "Sound");
     assert_eq!(devices.changes(), vec![Change::Mute(1, true)]);
 }
+
+#[test]
+fn reversing_through_audio_devices_keeps_the_name_with_the_controls() {
+    let platform = gpui_platform::current_platform(true);
+    let mut app = TestAppContext::build_with_text_system(gpui::TestDispatcher::new(0), None, platform.text_system());
+    app.update(crowbar_ui::load_fonts);
+    let dir = tempfile::tempdir().unwrap();
+    let (_, view, cx) = open(&mut app, &dir);
+    let scroll = cx.read(|cx| view.read(cx).navigation.content.clone());
+    for (width, height) in [(209., 129.), (213., 133.), (356., 133.), (640., 178.)] {
+        resize(cx, width, height);
+        click_control(cx, Role::Button, "Refresh");
+        for (role, control, label) in [
+            (Role::Switch, "Mute USB Mic", "Default microphone name"),
+            (Role::Slider, "USB Mic volume", "Default microphone name"),
+            (Role::Button, "Set HDMI Output as default", "Output name"),
+            (Role::Switch, "Mute HDMI Output", "Output name"),
+            (Role::Slider, "HDMI Output volume", "Output name"),
+            (Role::Switch, "Mute Speakers", "Default output name"),
+            (Role::Slider, "Speakers volume", "Default output name"),
+        ] {
+            keypress(cx, "shift-tab");
+            focused(cx, role, control);
+            let title = cx.debug_bounds(label).unwrap();
+            let area = scroll.bounds();
+            assert!(
+                title.top() >= area.top() && title.bottom() <= area.bottom(),
+                "{control} at {width}: {title:?} in {area:?}"
+            );
+        }
+    }
+}
