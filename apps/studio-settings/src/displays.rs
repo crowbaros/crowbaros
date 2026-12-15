@@ -165,8 +165,8 @@ pub(crate) fn project_diagram(drafts: &[OutputDraft], canvas_w: f32, canvas_h: f
         .map(|(x, y, w, h)| DiagramRect {
             x: offset_x + (x - min_x) * factor,
             y: offset_y + (y - min_y) * factor,
-            width: (w * factor).max(48.0),
-            height: (h * factor).max(36.0),
+            width: w * factor,
+            height: h * factor,
         })
         .collect()
 }
