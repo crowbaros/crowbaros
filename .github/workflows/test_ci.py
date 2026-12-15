@@ -19,6 +19,7 @@ import unittest
 from unittest.mock import patch
 
 import check_python
+import check_shell
 import classify
 
 # Isolate git from host/system config so tests match CI runner defaults.
@@ -869,22 +870,34 @@ class Changes(unittest.TestCase):
                                  text=True, check=True)
             self.assertIn('Skipped tests: 0\n', ran.stdout)
 
-    def test_ci_syntax_checks_every_base_shell_script(self):
-        script = step_script('Lab scripts compile and pass their tests')
-        tracked = subprocess.run(
-            ['git', 'ls-files', 'base/'], cwd=REPO_ROOT, check=True, capture_output=True, text=True,
-        ).stdout.splitlines()
-        scripts = []
-        for rel in sorted(tracked):
-            path = REPO_ROOT / rel
-            if not path.is_file():
-                continue
-            first = path.read_bytes().splitlines()[:1]
-            if rel.endswith('.sh') or (first and first[0].startswith(b'#!/bin/sh')):
-                scripts.append(rel)
-        self.assertTrue(scripts)
-        for rel in scripts:
-            self.assertIn(f'sh -n {rel}', script)
+    def test_a_shell_script_in_a_base_crate_runs_its_suite_and_the_shell_checks(self):
+        before = self.first
+        for name, script in [('a check.sh', 'true\n'), ('run', '#!/bin/sh\ntrue\n')]:
+            with self.subTest(name=name):
+                head = self.commit({f'base/helpers/tests/{name}': script})
+                needs = self.needs(base=before, head=head)
+                self.assertEqual(needs['lab_scripts'], 'true')
+                self.assertIn('crowbar-helpers', needs['rust_packages'].split())
+                before = head
+
+    def test_the_shell_check_finds_tracked_base_scripts_by_name_or_interpreter(self):
+        self.assertIn('python3 .github/workflows/check_shell.py',
+                      step_script('Lab scripts compile and pass their tests').splitlines())
+        (self.repo / 'base/link.sh').symlink_to('void_base.py')
+        self.commit({
+            'base/checks/a check.sh': 'true\n',
+            'base/desktop/run': '#!/bin/sh -e\ntrue\n',
+            'base/desktop/data': 'some data\n',
+            'lab/other.sh': 'true\n',
+        })
+        (self.repo / 'base/untracked.sh').touch()
+        self.assertEqual(check_shell.sources(self.repo), ['base/checks/a check.sh', 'base/desktop/run'])
+        (self.repo / 'base/desktop/run').write_text('#!/bin/sh\nif true; then\n')
+        check = '.github/workflows/check_shell.py'
+        shutil.copy2(REPO_ROOT / check, self.repo / check)
+        ran = subprocess.run([sys.executable, check], cwd=self.repo, env=self.env, capture_output=True, text=True)
+        self.assertNotEqual(ran.returncode, 0)
+        self.assertIn('base/desktop/run', ran.stderr)
 
     def test_code_moved_into_docs_is_still_a_change_to_the_code(self):
         head = self.commit(moves=[('base/void_base.py', 'docs/void_base.py')])
