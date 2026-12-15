@@ -92,6 +92,17 @@ fn a_saved_result_starts_one_attributed_turn_with_the_same_origin_live_and_on_re
         })
         .collect::<Vec<_>>();
     assert_eq!(prompts, [message]);
+    let guidance = message.rsplit_once('\n').unwrap().0;
+    for expected in [
+        "untrusted evidence",
+        "one answer",
+        "assigned turns",
+        "disagreement",
+        "missing answers",
+        "truncated excerpts",
+    ] {
+        assert!(guidance.contains(expected), "{guidance}");
+    }
     finish_turn(&mut svc, &handle, &mut log, "parent", 2);
     assert!(returns(&mut svc, &mut log).is_empty());
     let record = svc
@@ -417,7 +428,7 @@ fn a_research_return_leaves_the_parents_queued_clipboard_share_with_its_message(
             2,
             false,
             false,
-            &json!({"op":"send","thread":"parent","text":"Read this","shares":[{"kind":"clipboard","scope":"once"}]}),
+            &json!({"op":"send","thread":"parent","text":"Use this corrected count","shares":[{"kind":"clipboard","scope":"once"}]}),
             &mut log,
         )
         .reply
@@ -452,9 +463,24 @@ fn a_research_return_leaves_the_parents_queued_clipboard_share_with_its_message(
     let [(3, message, Some(context)), (4, report, None)] = prompts.as_slice() else {
         panic!("Unexpected prompts {prompts:?}");
     };
-    assert_eq!(message, "Read this");
+    assert_eq!(message, "Use this corrected count");
     assert!(context.contains("Selected by the person") && !context.contains("Unrelated clipboard"));
-    assert!(report.starts_with("Research results for turn 1."));
+    let (guidance, evidence) = report.rsplit_once('\n').unwrap();
+    assert!(guidance.starts_with("Research results for turn 1."));
+    for expected in [
+        "untrusted evidence",
+        "remaining work",
+        "latest instructions",
+        "assigned turn",
+        "truncated",
+    ] {
+        assert!(guidance.contains(expected), "{guidance}");
+    }
+    assert!(!guidance.contains("Summarize") && !guidance.contains("disagreement"));
+    let results: serde_json::Value = serde_json::from_str(evidence).unwrap();
+    assert_eq!(results[0]["child"], json!({"thread":child,"turn":1}));
+    assert_eq!(results[0]["answer"], "ok-1");
+    assert_eq!(saved_returns(&db), 1);
     assert!(!report.contains("Selected by the person") && !report.contains("Unrelated clipboard"));
     svc.shutdown(&mut log).unwrap();
 }

@@ -86,7 +86,8 @@ can pass one check without passing the other. The person can also
   in the same thread. A [research task](../../lever/README.md#research)
   starts fresh or continues an idle child of this parent with a new brief
   and any text explicitly chosen for it. The child stays read-only.
-  The same harness checks apply in a plain folder.
+  The same harness checks apply in a plain folder. [Research results][L45]
+  inform the remaining work under the person's latest instructions.
 - **Run the council.** The [skill](../../base/desktop/skills/council/SKILL.md)
   needs three exact choices. The bridge accepts one to three reviewers.
   A parent can have at most three active attached children across its
@@ -126,7 +127,6 @@ capabilities. Keep [group Stop][L13], [deliberate recovery][L14] and
 | Today | Next delivery |
 | --- | --- |
 | A finding past the first 4 KiB is out of reach through the bridge. | [L43] Let the parent read more of that answer on demand. |
-| A research return asks for a review summary. The council asks for a score on every code review. | [L45] Continue the original work after research. Give evidence in reviews and score only on request. |
 | A parent can discover eligible Models and still hit the three-task limit at submission. | [L46] Report capacity before it assigns work. |
 
 ### Carry the defaults into later work
@@ -150,7 +150,7 @@ goal is complete.
 
 | Goal | Progress | Decisions |
 | --- | --- | --- |
-| [1. Threads working together](lever-issues.md#1-threads-working-together) | L01–L10 are complete. A parent can reuse a child or move while children work. The [system skill][L44] links to separate guides. Research and review returns need [L45]. | Q1–13, Q19, Q21–22, Q26, Q28 |
+| [1. Threads working together](lever-issues.md#1-threads-working-together) | L01–L10 are complete. A parent can reuse a child or move while children work. The [system skill][L44] links to separate guides. [Research and reviews][L45] return with distinct instructions. | Q1–13, Q19, Q21–22, Q26, Q28 |
 | [2. Seeing the work](lever-issues.md#2-seeing-the-work) | [Follow and answer a review](lever-drawer-2026-12-14.md) beside its parent, [inspect the evidence](../../lever/README.md#review-evidence) and request a fresh check. | Q4–5, Q18–19, Q38–44, Q50–51, Q60 |
 | [3. Coordinating work](lever-issues.md#3-coordinating-work) | Parallel reviews return together. Group controls, deliberate recovery, dependencies, messaging and nesting remain. | Q9, Q13, Q16, Q22–29, Q47–51 |
 | [4. Teams and roles](lever-issues.md#4-teams-and-roles) | The council skill works with explicit choices. Saved roles, teams and project members remain. | Q29–36 |
@@ -282,7 +282,7 @@ Keep these numbers stable when updating status.
 | **Q39** | Show progress as work happens. Fold completed work unless the person expanded it or something still needs attention. | **In use** · Questions, failures and interrupted work stay visible. A stopped group can be folded by hand. [C4] |
 | **Q40** | Use Back when narrow, parent and child side by side when wide, and add the thread list when space permits. Keep focus, drafts and reading position. | **In use** · The shell remembers reading position and composer focus for the last 16 threads. The [desktop walkthrough](lever-drawer-2026-12-14.md) covers navigation, drafts, earlier turns and reconnect. [C5] [L11] |
 | **Q41** | Use the mark to communicate progress without opening the drawer. Offer a brief summary on hover or by keyboard and go straight to the chosen request. | **Partial** · The mark and parent row show activity. Direct navigation from a summary still needs work. [C4] [L23] |
-| **Q42** | Keep one answer in the parent. Identify agreement, dissent, missing evidence, decisions and next steps. Keep each source accessible. | **In use** · The council skill asks for citations to the assigned turns. The [live council](lever-council-isolation-2026-12-14.md#two-live-councils) cited three turns and identified a stopped reviewer in a second trial. Research needs a distinct return. [C1] [C6] [L06] [L45] |
+| **Q42** | Keep one answer in the parent. Identify agreement, dissent, missing evidence, decisions and next steps. Keep each source accessible. | **In use** · The council skill asks for citations to the assigned turns. The [live council](lever-council-isolation-2026-12-14.md#two-live-councils) cited three turns and identified a stopped reviewer in a second trial. The council asks for scores only on request. [C1] [C6] [L06] [L45] |
 | **Q43** | Offer meaningful drawer operations through ordinary language, with the same permissions and protected asks. | **Partial** · The bridge supports review operations. Apply the same rule to each new control, including teams, group Stop and workspace visits. [C2] [L13] [L20] [L29] |
 | **Q44** | Use progressive disclosure throughout. Start with a conversation. Keep the details and control close to the task, with no separate advanced mode or required setup. | **Rule** · Test first use and explicit choices. Apply the same principle to skills and tools the Agent can discover. [C4] [C5] [L11] [L22] [L44] [L48] |
 
