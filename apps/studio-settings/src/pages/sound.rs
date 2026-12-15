@@ -255,6 +255,17 @@ fn run_audio_mutation(
     backend.fetch()
 }
 
+impl Settings {
+    pub(crate) fn sync_sound(&mut self, snapshot: SoundSnapshot, cx: &mut Context<Self>) {
+        let sinks = snapshot.sinks.len();
+        let sources = snapshot.sources.len();
+        if self.pages.sound.state.apply_synced_snapshot(snapshot) {
+            log::info!("STUDIO event=sound-synced sinks={sinks} sources={sources}");
+            cx.notify();
+        }
+    }
+}
+
 impl SoundPage {
     pub(crate) fn new(backend: Arc<dyn AudioBackend>) -> Self {
         Self {
@@ -284,14 +295,7 @@ impl SoundPage {
                 let Some(snapshot) = received else {
                     break;
                 };
-                let updated = this.update(cx, |this, cx| {
-                    let sinks = snapshot.sinks.len();
-                    let sources = snapshot.sources.len();
-                    if this.pages.sound.state.apply_synced_snapshot(snapshot) {
-                        log::info!("STUDIO event=sound-synced sinks={sinks} sources={sources}");
-                        cx.notify();
-                    }
-                });
+                let updated = this.update(cx, |this, cx| this.sync_sound(snapshot, cx));
                 if updated.is_err() {
                     break;
                 }
@@ -660,6 +664,7 @@ mod tests {
         assert_eq!(state.footer_status(), "Output: Studio Monitors · Muted");
 
         assert!(state.begin_mutation());
+        assert_eq!(state.footer_status(), "Updating audio…");
         assert!(!state.begin_mutation());
         assert!(!state.begin_refresh());
         let target = Target::new(EndpointKind::Sink, &audio.fetch().unwrap().sinks[0]);

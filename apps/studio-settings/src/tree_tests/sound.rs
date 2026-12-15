@@ -19,6 +19,7 @@ struct Devices {
     snapshot: Mutex<SoundSnapshot>,
     changes: Mutex<Vec<Change>>,
     failure: Mutex<Option<SoundError>>,
+    read_failure: Mutex<Option<SoundError>>,
 }
 
 impl Devices {
@@ -38,11 +39,7 @@ impl Devices {
 
     fn sync(&self, view: &Entity<Settings>, cx: &mut VisualTestContext) {
         let snapshot = self.fetch().unwrap();
-        view.update(cx, |settings, cx| {
-            if settings.pages.sound.state.apply_synced_snapshot(snapshot) {
-                cx.notify();
-            }
-        });
+        view.update(cx, |settings, cx| settings.sync_sound(snapshot, cx));
         cx.run_until_parked();
     }
 
@@ -53,6 +50,9 @@ impl Devices {
 
 impl AudioBackend for Devices {
     fn fetch(&self) -> Result<SoundSnapshot, SoundError> {
+        if let Some(error) = self.read_failure.lock().unwrap().take() {
+            return Err(error);
+        }
         Ok(self.snapshot.lock().unwrap().clone())
     }
 
@@ -90,11 +90,20 @@ fn open<'a>(
     app: &'a mut TestAppContext,
     dir: &tempfile::TempDir,
 ) -> (Arc<Devices>, Entity<Settings>, &'a mut VisualTestContext) {
+    open_with(app, dir, None)
+}
+
+fn open_with<'a>(
+    app: &'a mut TestAppContext,
+    dir: &tempfile::TempDir,
+    read_failure: Option<SoundError>,
+) -> (Arc<Devices>, Entity<Settings>, &'a mut VisualTestContext) {
     let (paths, mut backends) = fake_backends(dir);
     let devices = Arc::new(Devices {
         snapshot: Mutex::new(backends.audio.fetch().unwrap()),
         changes: Mutex::default(),
         failure: Mutex::default(),
+        read_failure: Mutex::new(read_failure),
     });
     backends.audio = devices.clone();
     app.update(crate::bind_settings_keys);
@@ -389,6 +398,9 @@ fn long_device_names_wrap_and_the_focused_controls_fit_above_refresh() {
         resize(cx, width, if width < 704. { 129. } else { 480. });
         keypress(cx, "home");
         let area = scroll.bounds();
+        if width < 704. {
+            super::device_pages::compact_status_fits(cx, "Output: Speakers · 75%");
+        }
         let tree = assert_window_tree(cx);
         let scale = cx.update(|w, _| f64::from(w.scale_factor()));
         for (role, control) in [
@@ -423,4 +435,110 @@ fn long_device_names_wrap_and_the_focused_controls_fit_above_refresh() {
         visible(cx, Role::Slider, &format!("{name} volume"));
         visible(cx, Role::Switch, &format!("Mute {name}"));
     }
+}
+
+#[gpui::test]
+fn the_sidebar_reaches_output_volume_and_mute_in_order(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let (devices, view, cx) = open(cx, &dir);
+    devices.update(1, |ep| ep.volume = 0.65);
+    devices.sync(&view, cx);
+    focused(cx, Role::Tab, "Sound");
+    for page in ["Bluetooth", "Input", "Power", "Default Apps", "About", "Storage"] {
+        keypress(cx, "tab");
+        focused(cx, Role::Tab, page);
+    }
+    keypress(cx, "tab");
+    focused(cx, Role::Slider, "Speakers volume");
+    keypress(cx, "left");
+    assert_eq!(volume(cx, "Speakers"), 60.);
+    keypress(cx, "tab");
+    focused(cx, Role::Switch, "Mute Speakers");
+    keypress(cx, "space");
+    assert_eq!(devices.changes(), vec![Change::Volume(1, 60), Change::Mute(1, true)]);
+}
+
+#[gpui::test]
+fn a_live_device_update_replaces_the_last_completed_action_in_the_footer(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let (devices, view, cx) = open(cx, &dir);
+    click_control(cx, Role::Switch, "Mute Speakers");
+    let status = |cx: &VisualTestContext| cx.read(|cx| view.read(cx).pages.sound.state.footer_status());
+    assert_eq!(status(cx), "Mute state updated.");
+    devices.update(1, |ep| {
+        ep.muted = false;
+        ep.volume = 0.45;
+    });
+    devices.sync(&view, cx);
+    assert_eq!(status(cx), "Output: Speakers · 45%");
+    focused(cx, Role::Switch, "Mute Speakers");
+    resize(cx, 213., 133.);
+    visible(cx, Role::Status, "Changes are live");
+    assert_eq!(devices.changes(), vec![Change::Mute(1, true)]);
+}
+
+#[gpui::test]
+fn the_focused_output_stays_in_view_when_another_becomes_default(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let (devices, view, cx) = open(cx, &dir);
+    resize(cx, 213., 133.);
+    click_control(cx, Role::Switch, "Mute Speakers");
+    focused(cx, Role::Switch, "Mute Speakers");
+    devices.update(1, |ep| ep.is_default = false);
+    devices.update(2, |ep| ep.is_default = true);
+    devices.sync(&view, cx);
+    focused(cx, Role::Switch, "Mute Speakers");
+    keypress(cx, "space");
+    assert_eq!(devices.changes(), vec![Change::Mute(1, true), Change::Mute(1, false)]);
+    keypress(cx, "tab");
+    focused(cx, Role::Button, "Set Speakers as default");
+    devices.update(1, |ep| ep.is_default = true);
+    devices.update(2, |ep| ep.is_default = false);
+    devices.sync(&view, cx);
+    focused(cx, Role::Slider, "Speakers volume");
+}
+
+#[gpui::test]
+fn audio_read_errors_offer_a_retry_and_keep_loaded_devices_visible(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let failure = SoundError::Failed("Could not read the device list.".into());
+    let (devices, _, cx) = open_with(cx, &dir, Some(failure.clone()));
+    visible(cx, Role::Status, failure.message());
+    assert!(assert_window_tree(cx).find(Role::Slider, "Speakers volume").is_none());
+    resize(cx, 213., 133.);
+    click_control(cx, Role::Button, "Error details");
+    focused(cx, Role::Button, "Back");
+    click_control(cx, Role::Button, "Refresh");
+    visible(cx, Role::Slider, "Speakers volume");
+    visible(cx, Role::Status, "Changes are live");
+    *devices.read_failure.lock().unwrap() = Some(failure);
+    keypress(cx, "f5");
+    visible(cx, Role::Button, "Error details");
+    visible(cx, Role::Switch, "Mute Speakers");
+    *devices.read_failure.lock().unwrap() = Some(SoundError::Unavailable("PipeWire is offline.".into()));
+    keypress(cx, "f5");
+    visible(cx, Role::Status, "Unavailable");
+    assert!(assert_window_tree(cx).find(Role::Slider, "Speakers volume").is_none());
+    keypress(cx, "f5");
+    visible(cx, Role::Slider, "Speakers volume");
+    assert!(devices.changes().is_empty());
+}
+
+#[gpui::test]
+fn disappearing_audio_controls_during_close_return_to_keep_editing(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let (devices, view, cx) = open(cx, &dir);
+    click_control(cx, Role::Tab, "Displays");
+    super::displays::change_scale(cx, "150%");
+    click_control(cx, Role::Tab, "Sound");
+    keypress(cx, "ctrl-q");
+    focused(cx, Role::Button, "Keep editing");
+    click_control(cx, Role::Switch, "Mute Speakers");
+    focused(cx, Role::Switch, "Mute Speakers");
+    devices.snapshot.lock().unwrap().sinks.remove(0);
+    devices.sync(&view, cx);
+    focused(cx, Role::Button, "Keep editing");
+    keypress(cx, "enter");
+    focused(cx, Role::Tab, "Sound");
+    assert_eq!(devices.changes(), vec![Change::Mute(1, true)]);
 }
