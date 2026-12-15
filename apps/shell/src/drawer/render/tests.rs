@@ -1498,10 +1498,8 @@ fn a_new_thread_names_the_selected_harness_before_its_inventory_arrives(cx: &mut
     );
 }
 
-#[gpui::test]
-fn a_narrow_picker_names_the_destination_and_keeps_settings_in_reach(cx: &mut gpui::TestAppContext) {
+fn picker_for_move(cx: &mut gpui::TestAppContext) -> (gpui::Entity<super::AgentSurface>, &mut gpui::VisualTestContext) {
     use crate::agent::{AgentEvent, wire::parse_agent_event};
-    use gpui::{Role, px, size};
     use serde_json::json;
 
     cx.update(crate::ui::bind_keys);
@@ -1541,6 +1539,39 @@ fn a_narrow_picker_names_the_destination_and_keeps_settings_in_reach(cx: &mut gp
             v.pick_harness("target".into(), cx);
         });
     });
+    (view, win)
+}
+
+#[gpui::test]
+fn a_narrow_search_gives_the_model_and_provider_their_own_lines(cx: &mut gpui::TestAppContext) {
+    use gpui::{Role, px, size};
+    let (view, win) = picker_for_move(cx);
+    for (width, height) in [(360., 480.), (360., 800.), (880., 800.)] {
+        win.simulate_resize(size(px(width), px(height)));
+        win.update(|_, cx| {
+            view.read(cx)
+                .picker_search
+                .clone()
+                .update(cx, |input, cx| input.set_text("Model 12", cx));
+        });
+        win.run_until_parked();
+        let tree = crowbar_ui::capture_window_tree(win).unwrap();
+        let (_, node) = tree
+            .nodes
+            .iter()
+            .find(|(_, node)| node.role() == Role::Button && node.label() == Some("Model 12 · OpenCode Zen"))
+            .expect("The result keeps both names");
+        let scale = f64::from(win.update(|w, _| w.scale_factor()));
+        let rect = node.bounds().unwrap();
+        assert!(rect.height() >= 38. * scale, "{width} {rect:?}");
+        assert!(rect.x1 <= (f64::from(width) - 16.) * scale, "{width} {rect:?}");
+    }
+}
+
+#[gpui::test]
+fn a_narrow_picker_names_the_destination_and_keeps_settings_in_reach(cx: &mut gpui::TestAppContext) {
+    use gpui::{Role, px, size};
+    let (view, win) = picker_for_move(cx);
     let scale = f64::from(win.update(|w, _| w.scale_factor()));
     for width in [880., 420., 360.] {
         win.simulate_resize(size(px(width), px(800.)));

@@ -1123,7 +1123,7 @@ impl AgentSurface {
                 .relative()
                 .flex_none()
                 .w_full()
-                .h(px(style::CONTROL))
+                .h(px(if detail.is_some() { 42. } else { style::CONTROL }))
                 .px(px(8.))
                 .rounded(px(style::RADIUS_S))
                 .flex()
@@ -1142,19 +1142,28 @@ impl AgentSurface {
                 .border_1()
                 .border_color(transparent_black())
                 .focus(move |s| s.border_color(rgb(p.focus)))
-                .child(div().flex_1().min_w_0().text_ellipsis().child(label))
-                .when_some(detail, |r, detail| {
-                    r.child(
-                        div()
-                            .flex_none()
-                            .max_w(relative(0.4))
-                            .text_ellipsis()
-                            .text_size(px(style::SMALL))
-                            .font_weight(FontWeight::NORMAL)
-                            .text_color(rgb(p.muted))
-                            .child(detail),
-                    )
-                })
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .flex()
+                        .flex_col()
+                        .line_height(px(18.))
+                        .child(div().w_full().truncate().text_ellipsis_middle().child(label))
+                        .when_some(detail, |text, detail| {
+                            text.child(
+                                div()
+                                    .w_full()
+                                    .truncate()
+                                    .text_ellipsis_middle()
+                                    .line_height(px(16.))
+                                    .text_size(px(style::SMALL))
+                                    .font_weight(FontWeight::NORMAL)
+                                    .text_color(rgb(p.muted))
+                                    .child(detail),
+                            )
+                        }),
+                )
                 .when(on, |r| r.child(div().flex_none().child(icon("check", p.focus, 14.))))
                 .child(tracked(&self.frame, control, false))
                 .on_click({
@@ -1175,6 +1184,13 @@ impl AgentSurface {
         let list_room = picker_list_room(lists_room);
         let stacked = column < 512.;
         let inline_harness = stacked && short;
+        let min_lists = if inline_harness && !searching {
+            MIN_LISTS_ROOM
+        } else if stacked {
+            MIN_LISTS_ROOM + PICKER_HEADING + 6.
+        } else {
+            MIN_LISTS_ROOM - style::CONTROL
+        };
         let mut harness_rail = div()
             .flex_none()
             .flex()
@@ -1717,15 +1733,9 @@ impl AgentSurface {
                 div()
                     .id("agent-picker-lists")
                     .track_scroll(&lists_scroll)
-                    .min_h(px(if inline_harness {
-                        MIN_LISTS_ROOM
-                    } else if stacked {
-                        MIN_LISTS_ROOM + PICKER_HEADING + 6.
-                    } else {
-                        MIN_LISTS_ROOM - style::CONTROL
-                    }))
+                    .min_h(px(min_lists))
                     .w_full()
-                    .max_h(px(lists_room))
+                    .max_h(px(lists_room.max(min_lists)))
                     .overflow_y_scroll()
                     .px(px(8.))
                     .py(px(if short {
@@ -1819,8 +1829,11 @@ impl AgentSurface {
                     .px(px(8.))
                     .pt(px(if short { 0. } else { 4. }))
                     .pb(px(4.))
-                    .rounded_b(px(style::RADIUS_L - 1.))
-                    .bg(rgb(style::mix(p.elevated(), p.surface, 0.65)))
+                    .when(switch.is_some(), |footer| {
+                        footer
+                            .rounded_b(px(style::RADIUS_L - 1.))
+                            .bg(rgb(style::mix(p.elevated(), p.surface, 0.65)))
+                    })
                     .child(sources),
             )
     }
