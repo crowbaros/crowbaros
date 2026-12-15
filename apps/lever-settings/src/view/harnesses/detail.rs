@@ -386,9 +386,9 @@ fn render_setup(
     let has_hosted = inst.config.kind.supports_free_hosted_models();
     if delegation_enabled || (connected && has_hosted) {
         let caption = if delegation_enabled && has_hosted {
-            "Switches save instantly. Use Save for text."
+            "Switches autosave. Save appears as you type."
         } else {
-            "This switch saves instantly. Use Save for text."
+            "This switch autosaves. Save appears as you type."
         };
         pane = pane.child(
             crate::view::widgets::message("switch-saving", caption.into(), palette.muted)
