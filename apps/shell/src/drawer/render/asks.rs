@@ -533,11 +533,7 @@ impl AgentSurface {
             .flex()
             .items_center()
             .gap(px(6.))
-            .child(div().flex_none().child(icon(
-                if collapsed { "chevron-right" } else { "chevron-down" },
-                p.muted,
-                14.,
-            )))
+            .child(disclosure_icon(!collapsed, p.muted))
             .when_some(lead, gpui::ParentElement::child)
             .child(
                 div()

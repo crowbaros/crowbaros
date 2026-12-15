@@ -977,15 +977,7 @@ impl AgentSurface {
             .border_color(transparent_black())
             .focus(move |s| s.border_color(rgb(p.focus)))
             .hover(move |s| s.bg(rgb(style::hover_fill(p))).text_color(rgb(p.text)))
-            .child(icon(
-                if self.picker_show_current {
-                    "chevron-up"
-                } else {
-                    "chevron-down"
-                },
-                style::accent_ink(p),
-                13.,
-            ))
+            .child(disclosure_icon(self.picker_show_current, style::accent_ink(p)))
             .when(warning, |row| row.child(icon("shield-off", p.warning(), 13.)))
             .child(
                 div()

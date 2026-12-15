@@ -603,6 +603,7 @@ impl AgentSurface {
                     .gap(px(10.))
                     .cursor_pointer()
                     .hover(move |s| s.bg(rgb(style::hover_fill(p))))
+                    .child(disclosure_icon(!folded, p.muted))
                     .child(div().flex_none().child(icon("robot", p.muted, 16.)))
                     .child(
                         div()
@@ -646,11 +647,6 @@ impl AgentSurface {
                                 .child(took),
                         )
                     })
-                    .child(div().flex_none().child(icon(
-                        if folded { "chevron-right" } else { "chevron-down" },
-                        p.muted,
-                        14.,
-                    )))
                     .child(tracked(&self.frame, control, true))
                     .on_click(cx.listener(move |this, _, w, cx| {
                         this.action(action.clone(), w, cx);
@@ -709,6 +705,7 @@ impl AgentSurface {
                 .gap(px(10.))
                 .cursor_pointer()
                 .hover(move |s| s.bg(rgb(style::hover_fill(p))))
+                .child(disclosure_icon(open, p.muted))
                 .child(
                     div()
                         .flex_none()
@@ -762,11 +759,6 @@ impl AgentSurface {
                             .child(took),
                     )
                 })
-                .child(
-                    div()
-                        .flex_none()
-                        .child(icon(if open { "chevron-down" } else { "chevron-right" }, p.muted, 14.)),
-                )
                 .child(tracked(&self.frame, control, true))
                 .on_click(cx.listener(move |this, _, w, cx| {
                     this.action(action.clone(), w, cx);

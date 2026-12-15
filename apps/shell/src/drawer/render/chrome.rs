@@ -1427,6 +1427,7 @@ impl AgentSurface {
                         .font_weight(FontWeight::SEMIBOLD)
                         .text_color(rgb(p.muted))
                         .hover(move |s| s.text_color(rgb(p.text)))
+                        .child(disclosure_icon(!folded, p.muted))
                         .child(div().flex_none().child(heading))
                         .when(held > 0, |row| {
                             row.child(div().flex_none().child("·")).child(
@@ -1436,12 +1437,6 @@ impl AgentSurface {
                                     .child(format!("{held} held")),
                             )
                         })
-                        .child(div().flex_1())
-                        .child(div().flex_none().child(icon(
-                            if folded { "chevron-right" } else { "chevron-down" },
-                            p.muted,
-                            13.,
-                        )))
                         .child(tracked(&self.frame, "waits".into(), true))
                         .on_click(cx.listener(|this, _, w, cx| {
                             this.action(ThreadAction::Waits, w, cx);

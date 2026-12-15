@@ -33,6 +33,10 @@ pub(crate) fn docked_ask_visible(picker_open: bool, share_menu_open: bool) -> bo
     !picker_open && !share_menu_open
 }
 
+fn disclosure_icon(expanded: bool, color: u32) -> Svg {
+    icon(if expanded { "chevron-down" } else { "chevron-right" }, color, 12.).flex_none()
+}
+
 mod asks;
 mod beside;
 mod chrome;

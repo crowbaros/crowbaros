@@ -735,14 +735,10 @@ impl AgentSurface {
                                         .flex_none()
                                         .flex()
                                         .items_center()
-                                        .gap(px(3.))
+                                        .gap(px(6.))
                                         .text_color(rgb(evidence::link_ink(p)))
-                                        .child(if summary.open { "Hide details" } else { "Show details" })
-                                        .child(icon(
-                                            if summary.open { "chevron-up" } else { "chevron-down" },
-                                            evidence::link_ink(p),
-                                            13.,
-                                        )),
+                                        .child(disclosure_icon(summary.open, evidence::link_ink(p)))
+                                        .child(if summary.open { "Hide details" } else { "Show details" }),
                                 )
                             }),
                     ),

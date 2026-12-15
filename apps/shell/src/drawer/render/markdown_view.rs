@@ -525,6 +525,7 @@ fn quote_source(
                 .line_height(px(18.))
                 .font_weight(FontWeight::MEDIUM)
                 .text_color(rgb(p.muted))
+                .when(opens, |row| row.child(disclosure_icon(shown, p.muted)))
                 .child(div().flex_none().child(icon("quote", p.muted, 13.)))
                 .child(div().min_w_0().text_ellipsis().child(label))
                 .when(opens, |row| {
@@ -534,11 +535,6 @@ fn quote_source(
                             cx.new(|_| style::Tip::new("What the Agent was told about where this came from", p))
                                 .into()
                         })
-                        .child(div().flex_none().child(icon(
-                            if shown { "chevron-down" } else { "chevron-right" },
-                            p.muted,
-                            11.,
-                        )))
                         .on_click(move |_, _, cx| {
                             let _ = surface.update(cx, |this, cx| this.toggle_quote_details(block.clone(), cx));
                         })

@@ -442,12 +442,8 @@ impl AgentSurface {
             .text_color(rgb(color))
             .cursor_pointer()
             .hover(move |s| s.text_color(rgb(p.text)))
+            .child(disclosure_icon(open, color))
             .child(div().min_w_0().overflow_hidden().text_ellipsis().child(label))
-            .child(
-                div()
-                    .flex_none()
-                    .child(icon(if open { "chevron-down" } else { "chevron-right" }, color, 12.)),
-            )
             .child(self.thread_control(control))
             .on_click(cx.listener(move |this, _, w, cx| {
                 this.action(action.clone(), w, cx);
@@ -480,11 +476,7 @@ impl AgentSurface {
             .text_color(rgb(color))
             .cursor_pointer()
             .hover(move |s| s.text_color(rgb(p.text)))
-            .child(
-                div()
-                    .flex_none()
-                    .child(icon(if open { "chevron-down" } else { "chevron-right" }, color, 14.)),
-            )
+            .child(disclosure_icon(open, color))
             .child(text)
             .child(self.thread_control(control))
             .on_click(cx.listener(move |this, _, w, cx| {

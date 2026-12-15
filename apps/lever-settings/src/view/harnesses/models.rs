@@ -470,12 +470,12 @@ fn model_preferences(
             .rounded(px(6.))
             .flex()
             .items_center()
-            .gap(px(8.))
+            .gap(px(6.))
             .text_size(px(TEXT_SUPPORTING))
             .text_color(rgb(palette.muted))
             .cursor_pointer()
             .hover(move |s| s.bg(rgb(palette.surface_elevated)).text_color(rgb(palette.text)))
-            .child(Icon::Expand(expanded).draw(14., palette.muted))
+            .child(Icon::Disclosure(expanded).draw(12., palette.muted))
             .child(summary),
         &focus,
         focus.is_focused(window),

@@ -608,11 +608,9 @@ impl AgentSurface {
                     cx,
                 )
                 .aria_expanded(expanded)
-                .child(icon(
-                    if expanded { "chevron-up" } else { "chevron-down" },
-                    link_ink(p),
-                    12.,
-                )),
+                .flex_row_reverse()
+                .gap(px(6.))
+                .child(disclosure_icon(expanded, link_ink(p))),
             );
             if !controller.confirm_promotion && !state.can_stop() && clear {
                 let tip = format!(
