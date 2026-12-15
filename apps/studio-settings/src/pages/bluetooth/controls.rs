@@ -197,6 +197,24 @@ impl Controls<'_> {
         .aria_label(label)
     }
 
+    fn title(&self, name: &str, open: bool, detail_lines: usize, space: f32) -> Div {
+        let short = Layout::short(self.w);
+        let title = name.to_owned();
+        div()
+            .debug_selector(move || title)
+            .font_weight(FontWeight::SEMIBOLD)
+            .when(short, |d| d.text_size(px(TEXT_SUPPORTING)))
+            .when(open && Layout::fit(self.w) == Layout::Compact, |d| {
+                let (controls, line_height) = if short { (28., 13.) } else { (34., 15.) };
+                let lines = ((space - controls) / line_height) as usize;
+                match lines.saturating_sub(detail_lines) {
+                    0 | 1 => d.truncate().text_ellipsis_middle(),
+                    count => d.line_clamp(count).text_ellipsis(),
+                }
+            })
+            .child(name.to_owned())
+    }
+
     fn device(&self, row: &Row, open: bool, duplicate: bool) -> Div {
         let Self { p, w, cx, enabled } = *self;
         let device = &row.device;
@@ -216,9 +234,10 @@ impl Controls<'_> {
         } else {
             format!("{state} · {}", device.address)
         };
-        let address = (!short || duplicate) && !device.address.is_empty() && device.address != device.name;
+        let show_address = (!short || duplicate) && !device.address.is_empty() && device.address != device.name;
         let space = (Layout::height(w) - Layout::PAGE_BAR - Layout::ACTIONS).max(0.);
-        let title = device.name.clone();
+        let detail_lines = usize::from(show_address) + usize::from(!wide);
+        let address = device.address.clone();
         let info = state.clone();
         let trigger = choices::control(&row.trigger, p, w, enabled)
             .role(Role::Button)
@@ -244,30 +263,11 @@ impl Controls<'_> {
                             .flex_col()
                             .min_w_0()
                             .when(wide, gpui::Styled::flex_1)
-                            .child(
-                                div()
-                                    .debug_selector(move || title)
-                                    .font_weight(FontWeight::SEMIBOLD)
-                                    .when(short, |d| d.text_size(px(TEXT_SUPPORTING)))
-                                    .when(open && Layout::fit(w) == Layout::Compact, |title| {
-                                        let lines = if short {
-                                            (space - 28.) / 13.
-                                        } else {
-                                            (space - 34.) / 15.
-                                        };
-                                        let lines =
-                                            (lines as usize).saturating_sub(usize::from(address) + usize::from(!wide));
-                                        if lines <= 1 {
-                                            title.truncate().text_ellipsis_middle()
-                                        } else {
-                                            title.line_clamp(lines).text_ellipsis()
-                                        }
-                                    })
-                                    .child(device.name.clone()),
-                            )
-                            .when(address, |d| {
+                            .child(self.title(&device.name, open, detail_lines, space))
+                            .when(show_address, |d| {
                                 d.child(
                                     div()
+                                        .debug_selector(move || address)
                                         .text_size(px(TEXT_SUPPORTING))
                                         .font_family(FONT_MONO)
                                         .text_color(rgb(p.muted))

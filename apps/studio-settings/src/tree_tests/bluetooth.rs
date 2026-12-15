@@ -768,8 +768,7 @@ fn opening_devices_with_the_same_long_name_keeps_their_addresses_beside_the_acti
         keypress(cx, "ctrl-l");
         keypress(cx, "enter");
         click_control(cx, Role::Button, "Refresh");
-        for suffix in ["11", "10"] {
-            let address = format!("02:00:00:00:00:{suffix}");
+        for address in ["02:00:00:00:00:11", "02:00:00:00:00:10"] {
             let label = format!("{name} · {address}");
             keypress(cx, "shift-tab");
             focused(cx, Role::Button, &label);
@@ -778,6 +777,7 @@ fn opening_devices_with_the_same_long_name_keeps_their_addresses_beside_the_acti
                 keypress(cx, "tab");
                 focused(cx, Role::Button, &format!("{action} {label}"));
                 fits(cx, &scroll, "Selected Bluetooth device");
+                fits(cx, &scroll, address);
             }
             keypress(cx, "escape");
             focused(cx, Role::Button, &label);
