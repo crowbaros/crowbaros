@@ -438,3 +438,53 @@ fn a_short_device_page_can_still_drag_its_thumb_to_the_end(cx: &mut TestAppConte
         one_refresh(cx);
     }
 }
+
+#[gpui::test]
+fn refresh_keeps_focus_off_a_replacement_for_the_selected_snapshot(cx: &mut TestAppContext) {
+    use std::sync::{
+        Arc,
+        atomic::{AtomicUsize, Ordering},
+    };
+    let dir = tempfile::tempdir().unwrap();
+    let (paths, mut backends) = fake_backends(&dir);
+    let collect = backends.collect_storage;
+    let reads = AtomicUsize::new(0);
+    backends.collect_storage = Arc::new(move || {
+        let mut report = collect()?;
+        let snapshots = &mut report.inventory.as_mut().unwrap().snapshots;
+        match reads.fetch_add(1, Ordering::SeqCst) {
+            0 => (),
+            1 => snapshots[0].label = "after-update".into(),
+            _ => snapshots.clear(),
+        }
+        Ok(report)
+    });
+    cx.update(crate::bind_settings_keys);
+    cx.update(bind_text_input_keys);
+    let (_, cx) = cx.add_window_view(|w, cx| Settings::new(paths, backends, w, cx));
+    resize(cx, 980., 720.);
+    click_control(cx, Role::Tab, "Storage");
+    resize(cx, 640., 222.);
+    for _ in 0..3 {
+        keypress(cx, "tab");
+    }
+    focused(cx, Role::Button, "Restore snapshot pre-upgrade");
+    keypress(cx, "f5");
+    let tree = capture_window_tree(cx).unwrap();
+    let report = crowbar_ui::audit_tree(Some(&tree)).unwrap();
+    assert!(report.find(Role::Button, "Restore snapshot pre-upgrade").is_none());
+    let replacement = report.find(Role::Button, "Restore snapshot after-update").unwrap();
+    assert_ne!(tree.focus, replacement.id, "Refresh put focus on another snapshot");
+    focused(cx, Role::Button, "Refresh");
+    keypress(cx, "shift-tab");
+    focused(cx, Role::Button, "Restore snapshot after-update");
+    keypress(cx, "f5");
+    assert!(
+        assert_window_tree(cx)
+            .find(Role::Button, "Restore snapshot after-update")
+            .is_none()
+    );
+    focused(cx, Role::Button, "Refresh");
+    keypress(cx, "ctrl-l");
+    focused(cx, Role::Tab, "Storage");
+}
