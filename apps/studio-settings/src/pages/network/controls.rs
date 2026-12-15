@@ -155,11 +155,16 @@ impl NetworkPage {
             );
         }
         section.child(
-            div().flex().flex_col().min_w_0().gap_1().children(
-                self.rows
-                    .iter()
-                    .map(|row| ui.network(row, self.expanded.as_ref() == Some(&row.trigger))),
-            ),
+            div()
+                .flex()
+                .flex_col()
+                .min_w_0()
+                .gap(px(if ui.short() { 2. } else { 4. }))
+                .children(
+                    self.rows
+                        .iter()
+                        .map(|row| ui.network(row, self.expanded.as_ref() == Some(&row.trigger))),
+                ),
         )
     }
 }
@@ -249,7 +254,7 @@ impl Controls<'_> {
             .line_height(px(14.))
             .px(px(4.))
             .py(px(2.))
-            .when(short && open, |row| row.line_height(px(13.)).py_0())
+            .when(short, |row| row.min_h(px(30.)).line_height(px(13.)).py_0())
             .child(
                 div()
                     .min_w_0()
