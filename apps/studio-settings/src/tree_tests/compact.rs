@@ -776,3 +776,24 @@ fn the_compact_inspector_has_room_to_read_the_picture_source(cx: &mut TestAppCon
         "{variant:?} {picture:?} {reset:?}"
     );
 }
+
+#[gpui::test]
+fn a_short_window_can_tab_from_the_page_menu_past_full_screen_to_the_theme_tools(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let (paths, backends) = fake_backends(&dir);
+    cx.update(crate::bind_settings_keys);
+    let (_, cx) = cx.add_window_view(|w, cx| Settings::new(paths, backends, w, cx));
+    resize(cx, 316., 124.);
+    keypress(cx, "ctrl-l");
+    keypress(cx, "escape");
+    focused(cx, Role::Button, "Settings pages: Appearance");
+    keypress(cx, "tab");
+    focused(cx, Role::Button, "Full screen");
+    keypress(cx, "tab");
+    focused(cx, Role::Button, "Accent & details");
+    keypress(cx, "shift-tab");
+    focused(cx, Role::Button, "Full screen");
+    resize(cx, 504., 284.);
+    focused(cx, Role::Button, "Settings pages: Appearance");
+    assert!(assert_window_tree(cx).find(Role::Button, "Full screen").is_none());
+}
