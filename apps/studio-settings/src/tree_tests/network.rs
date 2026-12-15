@@ -1,13 +1,48 @@
-use super::compact::{resize, visible};
+use super::compact::{focused, resize, visible};
 use super::tests::{click_control, fake_backends, keypress};
 use crate::Settings;
-use crate::network::{LinkState, NetworkBackend, NetworkError, NetworkSnapshot, WifiState};
+use crate::network::{LinkState, NetworkBackend, NetworkError, NetworkSnapshot, WifiSecurity, WifiState, WifiStation};
 use crowbar_ui::{assert_window_tree, bind_text_input_keys, capture_window_tree};
 use gpui::{Entity, Role, TestAppContext, VisualTestContext, px};
 use std::sync::{Arc, Mutex};
 
+#[derive(Clone, Debug, PartialEq)]
+enum Request {
+    Scan(String),
+    Connect(String, bool),
+    Disconnect(String),
+    Forget(String),
+}
+
 struct Interfaces {
     snapshot: Mutex<NetworkSnapshot>,
+    requests: Mutex<Vec<Request>>,
+    failure: Mutex<Option<String>>,
+}
+
+fn station(snapshot: &mut NetworkSnapshot) -> &mut WifiStation {
+    let WifiState::Available(station) = &mut snapshot.wifi else {
+        unreachable!()
+    };
+    station
+}
+
+impl Interfaces {
+    fn record(&self, request: Request) -> Result<(), NetworkError> {
+        self.requests.lock().unwrap().push(request);
+        match self.failure.lock().unwrap().take() {
+            Some(error) => Err(NetworkError::Failed(error)),
+            None => Ok(()),
+        }
+    }
+
+    fn update(&self, change: impl FnOnce(&mut WifiStation)) {
+        change(station(&mut self.snapshot.lock().unwrap()));
+    }
+
+    fn requests(&self) -> Vec<Request> {
+        self.requests.lock().unwrap().clone()
+    }
 }
 
 impl NetworkBackend for Interfaces {
@@ -15,20 +50,20 @@ impl NetworkBackend for Interfaces {
         self.snapshot.lock().unwrap().clone()
     }
 
-    fn scan(&self, _: &str) -> Result<(), NetworkError> {
-        unreachable!()
+    fn scan(&self, device: &str) -> Result<(), NetworkError> {
+        self.record(Request::Scan(device.to_owned()))
     }
 
-    fn connect(&self, _: &str, _: Option<String>) -> Result<(), NetworkError> {
-        unreachable!()
+    fn connect(&self, path: &str, passphrase: Option<String>) -> Result<(), NetworkError> {
+        self.record(Request::Connect(path.to_owned(), passphrase.is_some()))
     }
 
-    fn disconnect(&self, _: &str) -> Result<(), NetworkError> {
-        unreachable!()
+    fn disconnect(&self, device: &str) -> Result<(), NetworkError> {
+        self.record(Request::Disconnect(device.to_owned()))
     }
 
-    fn forget(&self, _: &str) -> Result<(), NetworkError> {
-        unreachable!()
+    fn forget(&self, path: &str) -> Result<(), NetworkError> {
+        self.record(Request::Forget(path.to_owned()))
     }
 }
 
@@ -42,6 +77,8 @@ fn open<'a>(
     setup(&mut snapshot);
     let interfaces = Arc::new(Interfaces {
         snapshot: Mutex::new(snapshot),
+        requests: Mutex::new(Vec::new()),
+        failure: Mutex::new(None),
     });
     backends.network = interfaces.clone();
     app.update(crate::bind_settings_keys);
@@ -154,4 +191,138 @@ fn wifi_leads_when_the_only_wired_link_is_down(cx: &mut TestAppContext) {
     assert!(tree.find(Role::Status, "No Ethernet adapter").is_some());
     assert!(tree.find(Role::Status, "Not connected").is_some());
     assert!(tree.find(Role::Button, "Scan").is_none());
+}
+
+fn saved_and_open(snapshot: &mut NetworkSnapshot) {
+    let networks = &mut station(snapshot).networks;
+    let saved = crate::network::WifiNetwork {
+        path: "/example/saved".into(),
+        ssid: "Library".into(),
+        known: true,
+        known_network_path: Some("/example/known".into()),
+        ..networks[1].clone()
+    };
+    let open = crate::network::WifiNetwork {
+        path: "/example/open".into(),
+        ssid: "Visitor".into(),
+        security: WifiSecurity::Open,
+        signal_dbm: None,
+        ..networks[1].clone()
+    };
+    networks.extend([saved, open]);
+}
+
+#[gpui::test]
+fn tab_reaches_scan_each_network_and_only_the_open_actions(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let (_, interfaces, cx) = open(cx, &dir, saved_and_open);
+    resize(cx, 213., 133.);
+    keypress(cx, "tab");
+    focused(cx, Role::Button, "Full screen");
+    keypress(cx, "tab");
+    focused(cx, Role::Button, "Scan");
+    keypress(cx, "space");
+    assert_eq!(interfaces.requests(), [Request::Scan("/net/connman/iwd/0/1".into())]);
+    keypress(cx, "tab");
+    focused(cx, Role::Button, "StudioNet");
+    assert_eq!(
+        description(cx, Role::Button, "StudioNet"),
+        "Current · WPA · -48 dBm · Excellent"
+    );
+    let tree = assert_window_tree(cx);
+    assert!(tree.find(Role::Button, "Disconnect Wi-Fi").is_none());
+    assert!(tree.find(Role::Button, "Connect to CoffeeShop").is_none());
+    assert!(tree.find(Role::Button, "Forget Library").is_none());
+    keypress(cx, "enter");
+    keypress(cx, "tab");
+    focused(cx, Role::Button, "Disconnect StudioNet");
+    keypress(cx, "tab");
+    focused(cx, Role::Button, "Forget StudioNet");
+    keypress(cx, "escape");
+    focused(cx, Role::Button, "StudioNet");
+    assert!(assert_window_tree(cx).find(Role::Button, "Forget StudioNet").is_none());
+    for (name, details) in [
+        ("CoffeeShop", "Available · WPA · -62 dBm · Good"),
+        ("Library", "Saved · WPA · -62 dBm · Good"),
+        ("Visitor", "Available · Open · Signal unknown"),
+    ] {
+        keypress(cx, "tab");
+        focused(cx, Role::Button, name);
+        assert_eq!(description(cx, Role::Button, name), details);
+    }
+    keypress(cx, "space");
+    keypress(cx, "tab");
+    focused(cx, Role::Button, "Connect to Visitor");
+    keypress(cx, "enter");
+    assert_eq!(
+        interfaces.requests(),
+        [
+            Request::Scan("/net/connman/iwd/0/1".into()),
+            Request::Connect("/example/open".into(), false)
+        ]
+    );
+    assert!(
+        assert_window_tree(cx)
+            .find(Role::PasswordInput, "Wi-Fi passphrase")
+            .is_none()
+    );
+}
+
+#[gpui::test]
+fn opening_another_network_hides_the_previous_actions_and_uses_the_selected_paths(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let (_, interfaces, cx) = open(cx, &dir, saved_and_open);
+    click_control(cx, Role::Button, "StudioNet");
+    visible(cx, Role::Button, "Disconnect StudioNet");
+    click_control(cx, Role::Button, "Library");
+    let tree = assert_window_tree(cx);
+    assert!(tree.find(Role::Button, "Disconnect StudioNet").is_none());
+    assert!(tree.find(Role::Button, "Forget StudioNet").is_none());
+    click_control(cx, Role::Button, "Connect to Library");
+    assert!(
+        assert_window_tree(cx)
+            .find(Role::PasswordInput, "Wi-Fi passphrase")
+            .is_none()
+    );
+    click_control(cx, Role::Button, "Forget Library");
+    click_control(cx, Role::Button, "StudioNet");
+    click_control(cx, Role::Button, "Disconnect StudioNet");
+    assert_eq!(
+        interfaces.requests(),
+        [
+            Request::Connect("/example/saved".into(), false),
+            Request::Forget("/example/known".into()),
+            Request::Disconnect("/net/connman/iwd/0/1".into()),
+        ]
+    );
+}
+
+#[gpui::test]
+fn an_empty_list_distinguishes_scanning_off_and_ready(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let (_, interfaces, cx) = open(cx, &dir, |snapshot| {
+        let station = station(snapshot);
+        station.networks.clear();
+        station.connected_ssid = None;
+        station.scanning = true;
+    });
+    let tree = assert_window_tree(cx);
+    assert!(tree.find(Role::Button, "Scanning…").unwrap().disabled);
+    assert!(
+        tree.find(Role::Status, "No networks found. Choose Scan to look again.")
+            .is_none()
+    );
+    interfaces.update(|st| {
+        st.scanning = false;
+        st.powered = false;
+    });
+    keypress(cx, "f5");
+    let tree = assert_window_tree(cx);
+    assert!(tree.find(Role::Group, "Wi-Fi off").is_some());
+    assert!(tree.find(Role::Button, "Scan").is_none());
+    interfaces.update(|st| st.powered = true);
+    keypress(cx, "f5");
+    visible(cx, Role::Status, "No networks found. Choose Scan to look again.");
+    visible(cx, Role::Button, "Scan");
+    assert!(interfaces.requests().is_empty());
 }
