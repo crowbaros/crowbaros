@@ -4,8 +4,7 @@ mod document;
 mod files;
 use crowbar_fs::FileTarget;
 use crowbar_ui::{
-    FONT_MONO, FONT_UI, UiPalette, WindowControlFocus, bootstrap_component_app, prompt_bar, titlebar,
-    watch_user_palette, window_controls,
+    UiPalette, WindowControlFocus, bootstrap_component_app, prompt_bar, titlebar, watch_user_palette, window_controls,
 };
 use files::FileWork;
 use gpui::{
@@ -292,7 +291,7 @@ fn control(label: &'static str, action: impl Action, p: UiPalette) -> impl IntoE
         .py_1()
         .rounded_md()
         .cursor_pointer()
-        .text_size(px(13.))
+        .text_size(p.interface.px(13.))
         .hover(move |style| style.bg(rgb(p.surface_elevated)))
         .on_click(move |_, w, cx| w.dispatch_action(action.boxed_clone(), cx))
         .child(label)
@@ -305,8 +304,8 @@ impl Render for Editor {
             .size_full()
             .flex()
             .flex_col()
-            .font_family(FONT_UI)
-            .text_size(px(14.))
+            .font(p.interface.font())
+            .text_size(p.interface.px(14.))
             .bg(rgb(p.canvas))
             .text_color(rgb(p.text))
             .track_focus(&self.focus)
@@ -445,7 +444,7 @@ impl Render for Editor {
             // Combines with the outer 12px padding for a 24px left band inset.
             gpui_component::input::Editor::new(&t.buffer)
                 .h_full()
-                .font_family(FONT_MONO)
+                .font(p.mono.font())
                 .line_height(gpui::phi())
                 .pl(px(12.))
                 .pr(px(2.))
@@ -482,7 +481,7 @@ impl Render for Editor {
                 .py_1()
                 .bg(rgb(p.surface))
                 .text_color(rgb(p.muted))
-                .text_size(px(12.))
+                .text_size(p.interface.px(12.))
                 .child(status),
         )
     }
@@ -541,6 +540,29 @@ fn main() {
 mod tests {
     use super::*;
     use gpui::TestAppContext;
+
+    #[gpui::test]
+    fn code_and_interface_sizes_follow_their_own_choices(cx: &mut TestAppContext) {
+        use crowbar_ui::crowbar_theme::typography::Size;
+        use gpui_component::Theme;
+
+        cx.update(init);
+        cx.update(|cx| {
+            let mut palette = UiPalette::default();
+            for (ui, code, ui_size, code_size) in [
+                (Size::Small, Size::Large, 15., 16.),
+                (Size::Large, Size::Small, 18., 13.),
+                (Size::Medium, Size::Medium, 16., 14.),
+            ] {
+                palette.interface.size = ui;
+                palette.mono.size = code;
+                appearance::apply(palette, cx);
+                let theme = Theme::global(cx);
+                assert_eq!(theme.font_size, px(ui_size));
+                assert_eq!(theme.mono_font_size, px(code_size));
+            }
+        });
+    }
 
     #[gpui::test]
     fn a_save_belongs_to_its_snapshot_and_its_tab(cx: &mut TestAppContext) {

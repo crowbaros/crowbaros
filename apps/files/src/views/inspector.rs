@@ -2,7 +2,7 @@
 //! Right-hand inspector panel: cached image/text preview stage, metadata rows, and primary CTA.
 
 use crate::{FilesApp, assets::icon, fs_model};
-use crowbar_ui::{FONT_MONO, TEXT_BODY, TEXT_LABEL, TEXT_SECTION, TEXT_SUPPORTING, TEXT_TECHNICAL, UiPalette};
+use crowbar_ui::{TEXT_BODY, TEXT_LABEL, TEXT_SECTION, TEXT_SUPPORTING, TEXT_TECHNICAL, UiPalette};
 use gpui::{Context, Div, FontWeight, ObjectFit, div, img, prelude::*, px, rgb};
 
 pub(crate) fn render_inspector(app: &FilesApp, window: &gpui::Window, p: UiPalette, cx: &mut Context<FilesApp>) -> Div {
@@ -27,7 +27,7 @@ pub(crate) fn render_inspector(app: &FilesApp, window: &gpui::Window, p: UiPalet
                 .flex()
                 .items_center()
                 .justify_center()
-                .text_size(px(TEXT_BODY))
+                .text_size(p.interface.px(TEXT_BODY))
                 .text_color(rgb(p.muted))
                 .child("Nothing selected"),
         );
@@ -58,8 +58,8 @@ pub(crate) fn render_inspector(app: &FilesApp, window: &gpui::Window, p: UiPalet
                 .border_1()
                 .border_color(rgb(p.line))
                 .overflow_hidden()
-                .font_family(FONT_MONO)
-                .text_size(px(TEXT_TECHNICAL))
+                .font(p.mono.font())
+                .text_size(p.mono.px(TEXT_TECHNICAL))
                 .text_color(rgb(p.muted))
                 .child(snippet.to_string()),
         )
@@ -83,11 +83,16 @@ pub(crate) fn render_inspector(app: &FilesApp, window: &gpui::Window, p: UiPalet
             .items_center()
             .justify_between()
             .gap(px(12.))
-            .child(div().text_size(px(TEXT_SUPPORTING)).text_color(rgb(p.muted)).child(key))
             .child(
                 div()
-                    .font_family(FONT_MONO)
-                    .text_size(px(TEXT_TECHNICAL))
+                    .text_size(p.interface.px(TEXT_SUPPORTING))
+                    .text_color(rgb(p.muted))
+                    .child(key),
+            )
+            .child(
+                div()
+                    .font(p.mono.font())
+                    .text_size(p.mono.px(TEXT_TECHNICAL))
                     .text_color(rgb(p.text))
                     .overflow_hidden()
                     .whitespace_nowrap()
@@ -104,14 +109,14 @@ pub(crate) fn render_inspector(app: &FilesApp, window: &gpui::Window, p: UiPalet
         .gap(px(6.))
         .child(
             div()
-                .text_size(px(TEXT_SECTION))
+                .text_size(p.interface.px(TEXT_SECTION))
                 .font_weight(FontWeight::BOLD)
                 .text_color(rgb(p.text))
                 .child(entry.name.clone()),
         )
         .child(
             div()
-                .text_size(px(TEXT_SUPPORTING))
+                .text_size(p.interface.px(TEXT_SUPPORTING))
                 .text_color(rgb(p.muted))
                 .child(entry.subtitle()),
         )
@@ -138,7 +143,7 @@ pub(crate) fn render_inspector(app: &FilesApp, window: &gpui::Window, p: UiPalet
         details = details.child(
             div()
                 .mt(px(12.))
-                .text_size(px(TEXT_SUPPORTING))
+                .text_size(p.interface.px(TEXT_SUPPORTING))
                 .text_color(rgb(p.muted))
                 .child("Space to preview"),
         );
@@ -178,7 +183,7 @@ pub(crate) fn render_inspector(app: &FilesApp, window: &gpui::Window, p: UiPalet
                 .flex()
                 .flex_col()
                 .gap(px(6.))
-                .text_size(px(TEXT_SUPPORTING))
+                .text_size(p.interface.px(TEXT_SUPPORTING))
                 .text_color(rgb(p.muted))
                 .child(crowbar_ui::wallpaper_label(app.wallpaper))
                 .child(action("pin-wallpaper", "Pin as wallpaper", false))
@@ -221,8 +226,8 @@ pub(crate) fn render_inspector(app: &FilesApp, window: &gpui::Window, p: UiPalet
                     .justify_between()
                     .cursor_pointer()
                     .hover(|s| s.opacity(0.88))
-                    .text_size(px(TEXT_LABEL))
-                    .font_weight(FontWeight::SEMIBOLD)
+                    .text_size(p.interface.px(TEXT_LABEL))
+                    .font_weight(p.interface.emphasis())
                     .child(cta_label)
                     .child(icon("open-external", p.on_accent, 14.))
                     .on_click(cx.listener(move |this, _, w, cx| {

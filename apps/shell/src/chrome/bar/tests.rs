@@ -839,3 +839,61 @@ fn the_timer_paints_solid_fills_on_hover_stacked_pause_and_completion(cx: &mut T
         }
     }
 }
+
+#[gpui::test]
+fn the_countdown_uses_technical_text_and_the_completion_uses_the_interface(cx: &mut TestAppContext) {
+    use crowbar_theme::typography::{Size, Weight};
+    use gpui::{FontWeight, Styled};
+
+    let model = test_model(LauncherClient::default(), cx);
+    let fit = model.read_with(cx, |m, _| super::Layout::fit(m, 1280., 4, 0, true));
+    let mut p = super::Palette::default();
+    p.mono.size = Size::Large;
+    p.mono.weight = Weight::Bold;
+    p.interface.size = Size::Small;
+    let mut timer = super::QuickTimer::default();
+    timer.toggle(cx.executor().now());
+    for (phase, family, size, weight) in [
+        (timer.phase, crowbar_ui::FONT_MONO, 13.5, FontWeight::BOLD),
+        (super::Phase::Paused, crowbar_ui::FONT_MONO, 13.5, FontWeight::BOLD),
+        (super::Phase::Finished, crowbar_ui::FONT_UI, 10.5, FontWeight::SEMIBOLD),
+    ] {
+        timer.phase = phase;
+        let mut button = super::timer_button(timer, fit, p, 100).unwrap();
+        let style = button.text_style();
+        assert_eq!(style.font_family.as_deref(), Some(family));
+        assert_eq!(style.font_size, Some(px(size).into()));
+        assert_eq!(style.font_weight, Some(weight));
+    }
+}
+
+#[test]
+fn small_and_large_bundled_text_leave_the_bar_controls_separate() {
+    use crowbar_theme::typography::{FontEdits, Size, Weight};
+
+    let platform = gpui_platform::current_platform(true);
+    let mut cx = TestAppContext::build_with_text_system(gpui::TestDispatcher::new(0), None, platform.text_system());
+    let (model, mut win) = bar(&mut cx);
+    for size in [Size::Small, Size::Large] {
+        let mut update = crate::theme_catalog::fallback(false, None);
+        FontEdits {
+            interface_size: Some(size),
+            interface_weight: Some(Weight::Bold),
+            monospace_size: Some(size),
+            monospace_weight: Some(Weight::Bold),
+            ..Default::default()
+        }
+        .apply(&mut update.saved.catalog.active.typography);
+        cx.update(|cx| assert!(crate::apply_appearance(&model, update, cx)));
+        for phase in [super::Phase::Paused, super::Phase::Finished] {
+            model.update(&mut cx, |m, cx| {
+                m.timer.phase = phase;
+                cx.refresh_windows();
+            });
+            for width in [213., 280., 320., 360., 480., 600., 640., 720., 800., 940., 1280.] {
+                let report = resized(&mut win, width);
+                no_overlaps(&mut win, &report, width);
+            }
+        }
+    }
+}

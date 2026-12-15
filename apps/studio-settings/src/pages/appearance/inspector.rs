@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MIT
 
-use super::Tools;
 use super::{AppearancePage, AppearanceState, Palette, ReadState, Settings, accents, catalog, desktop, tab_focus};
+use super::{Tools, status};
 use crate::pages::AppStarter;
 use crowbar_actions::apps::AppsStartArgs;
 use gpui::{Context, Div, FocusHandle, FontWeight, Role, Window, div, prelude::*, px, rgb};
@@ -11,11 +11,14 @@ enum View {
     Closed,
     Details,
     Style,
+    Typography,
 }
 
 pub(super) struct Inspector {
     pub(super) accents: accents::Controls,
     pub(super) styles: super::styles::Controls,
+    pub(super) typography: super::typography::Controls,
+    fonts: FocusHandle,
     details: FocusHandle,
     reading: FocusHandle,
     reset: FocusHandle,
@@ -34,8 +37,17 @@ impl Inspector {
         self.view != View::Closed
     }
 
+    fn editing(&self) -> bool {
+        matches!(self.view, View::Style | View::Typography)
+    }
+
+    pub(super) fn hide_choices(&mut self) {
+        self.styles.choices.hide();
+        self.typography.choices.hide();
+    }
+
     pub(super) fn wallpaper_width(&self, window: &Window) -> f32 {
-        if self.view == View::Style {
+        if self.editing() {
             super::content_width(window)
         } else {
             super::HeaderLayout::new(window).wallpaper_width
@@ -53,12 +65,14 @@ impl Inspector {
     pub(super) fn controls_focused(&self, window: &Window) -> bool {
         self.accents.focused(window)
             || self.styles.focused(window)
+            || self.typography.focused(window)
             || [
                 &self.details,
                 &self.reset,
                 &self.studio,
                 &self.history,
                 &self.change_view,
+                &self.fonts,
             ]
             .iter()
             .any(|focus| focus.is_focused(window))
@@ -68,6 +82,8 @@ impl Inspector {
         Self {
             accents: accents::Controls::new(cx),
             styles: super::styles::Controls::new(cx),
+            typography: super::typography::Controls::new(cx),
+            fonts: tab_focus(cx),
             details: tab_focus(cx),
             reading: cx.focus_handle(),
             reset: tab_focus(cx),
@@ -81,18 +97,6 @@ impl Inspector {
             start_app,
         }
     }
-}
-
-fn status(id: &'static str, text: impl Into<String>, color: u32) -> gpui::Stateful<Div> {
-    let text = text.into();
-    div()
-        .id(id)
-        .role(Role::Status)
-        .aria_label(text.clone())
-        .text_size(px(12.))
-        .text_color(rgb(color))
-        .min_w_0()
-        .child(text)
 }
 
 fn picture_description(state: &AppearanceState) -> (String, &'static str) {
@@ -153,7 +157,14 @@ fn variant(state: &AppearanceState) -> String {
     )
 }
 
-fn details(state: &AppearanceState, accents: Div, tools: Div, reading: &FocusHandle, p: Palette, width: f32) -> Div {
+fn details(
+    state: &AppearanceState,
+    accents: Div,
+    (heading, tools): (Div, Div),
+    reading: &FocusHandle,
+    p: Palette,
+    width: f32,
+) -> Div {
     let stack = width < 568.;
     let narrow = width < 336.;
     let (name, source) = picture_description(state);
@@ -168,25 +179,21 @@ fn details(state: &AppearanceState, accents: Div, tools: Div, reading: &FocusHan
                 div()
                     .w(px(70.))
                     .flex_shrink_0()
-                    .text_size(px(12.))
+                    .text_size(p.interface.px(12.))
                     .text_color(rgb(p.muted))
                     .child(label),
             )
             .child(
-                status(id, text, p.text)
+                status(p, id, text, p.text)
                     .aria_label(format!("{label}: {value}"))
                     .when(!narrow, |item| item.flex_1().truncate())
                     .when(narrow, |item| item.w_full().line_height(px(16.))),
             )
     };
-    let reset = match (
-        state.photo_lock(),
-        state.accents(state.chosen_design()).locked.is_some(),
-    ) {
-        (true, true) => "Reset keeps your picture and locked accent.",
-        (true, false) => "Reset changes only the theme’s accent.",
-        (false, true) => "Reset keeps your locked accent.",
-        (false, false) => "Reset restores the original accent and wallpaper.",
+    let reset = if state.photo_lock() {
+        "Reset keeps your picture and locks."
+    } else {
+        "Reset restores accent, fonts and wallpaper."
     };
     let sources = div()
         .id("theme-details")
@@ -200,12 +207,7 @@ fn details(state: &AppearanceState, accents: Div, tools: Div, reading: &FocusHan
         .flex()
         .flex_col()
         .gap_1()
-        .child(
-            div()
-                .text_size(px(15.))
-                .font_weight(FontWeight::SEMIBOLD)
-                .child("Theme details"),
-        )
+        .child(heading)
         .child(item(
             "variant-source",
             "Variant",
@@ -219,7 +221,12 @@ fn details(state: &AppearanceState, accents: Div, tools: Div, reading: &FocusHan
             ),
         ))
         .child(item("wallpaper-source", "Wallpaper", (wallpaper.clone(), wallpaper)))
-        .child(div().text_size(px(12.)).text_color(rgb(p.muted)).child(reset))
+        .child(
+            div()
+                .text_size(p.interface.px(12.))
+                .text_color(rgb(p.muted))
+                .child(reset),
+        )
         .child(div().flex_1())
         .child(tools);
     div()
@@ -237,6 +244,7 @@ fn details(state: &AppearanceState, accents: Div, tools: Div, reading: &FocusHan
 impl AppearancePage {
     pub(crate) fn inspect(&mut self, window: &mut Window, cx: &mut Context<Settings>) {
         self.inspector.styles.choices.close(window, cx);
+        self.inspector.typography.choices.close(window, cx);
         self.inspector.view = if self.inspector.expanded() {
             View::Closed
         } else {
@@ -258,16 +266,37 @@ impl AppearancePage {
         if !self.inspector.expanded() {
             self.inspect(window, cx);
         }
+        self.inspector.hide_choices();
         self.inspector.view = View::Style;
         self.scroll.set_offset(Default::default());
         self.inspector.styles.focus(window, cx);
         cx.notify();
     }
 
+    pub(crate) fn keep_focus_on_save(&self, window: &Window) -> bool {
+        self.inspector.view == View::Typography && self.inspector.typography.focused(window)
+    }
+
+    pub(crate) fn focus_typography(&mut self, window: &mut Window, cx: &mut Context<Settings>) {
+        if !self.inspector.expanded() {
+            self.inspect(window, cx);
+        }
+        self.inspector.hide_choices();
+        self.inspector.view = View::Typography;
+        self.scroll.set_offset(Default::default());
+        self.inspector.typography.focus(window, cx);
+        cx.notify();
+    }
+
     pub(super) fn show_details(&mut self, window: &mut Window, cx: &mut Context<Settings>) {
-        self.inspector.styles.choices.hide();
+        self.inspector.hide_choices();
+        let focus = if self.inspector.view == View::Typography {
+            &self.inspector.fonts
+        } else {
+            &self.inspector.change_view
+        };
         self.inspector.view = View::Details;
-        window.focus(&self.inspector.change_view, cx);
+        window.focus(focus, cx);
         cx.notify();
     }
 
@@ -275,7 +304,7 @@ impl AppearancePage {
         if !self.inspector.expanded() {
             return false;
         }
-        if self.inspector.view == View::Style {
+        if self.inspector.editing() {
             self.show_details(window, cx);
         } else {
             self.inspect(window, cx);
@@ -351,7 +380,7 @@ impl AppearancePage {
                         }
                     }))
                     .aria_description(
-                        "Accent, theme details and desktop style. Ctrl I. Ctrl Shift I goes to Style. \
+                        "Theme details. Ctrl I. Ctrl Shift I goes to Style. Ctrl Shift T goes to Typography. \
                         When open, hold Shift with Page Down or Page Up to scroll.",
                     ),
             )
@@ -372,28 +401,37 @@ impl AppearancePage {
             )
     }
 
-    fn theme_tools(&self, p: Palette, window: &Window, cx: &Context<Settings>) -> Div {
+    fn theme_tools(&self, p: Palette, window: &Window, cx: &Context<Settings>) -> (Div, Div) {
         let inspector = &self.inspector;
         let tools = Tools { palette: p, window, cx };
-        div()
-            .flex()
-            .flex_wrap()
-            .items_center()
-            .gap_1()
-            .child(
-                tools
-                    .link(
-                        "reset-theme",
-                        &inspector.reset,
-                        "Reset theme",
-                        self.state.can_reset(),
-                        |this, _, cx| {
-                            this.close_guard.keep_editing();
-                            this.pages.appearance.reset_theme(cx);
-                        },
-                    )
-                    .aria_description("Reset this theme's accent and wallpaper. Keep locks and global settings. Alt R"),
+        let heading = div().flex().flex_wrap().items_center().gap_1().justify_between().child(
+            div()
+                .text_size(p.interface.px(15.))
+                .font_weight(p.interface.emphasis())
+                .child("Theme details"),
+        );
+        let reset = tools
+            .link(
+                "reset-theme",
+                &inspector.reset,
+                "Reset theme",
+                self.state.can_reset(),
+                |this, _, cx| {
+                    this.close_guard.keep_editing();
+                    this.pages.appearance.reset_theme(cx);
+                },
             )
+            .aria_description("Reset this theme's accent, fonts and wallpaper. Keep locks and global settings. Alt R");
+        let links = div().flex().flex_wrap().items_center().gap_1();
+        let (heading, links) = if super::content_width(window) < 568. {
+            (heading, links.child(reset))
+        } else {
+            (
+                heading.child(crate::layout::small(p, reset).bg(gpui::transparent_black())),
+                links,
+            )
+        };
+        let links = links
             .child(
                 tools
                     .link(
@@ -417,6 +455,21 @@ impl AppearancePage {
                     })
                     .aria_description("Choose a desktop style and density across themes. Ctrl Shift I"),
             )
+            .child(
+                tools
+                    .link(
+                        "show-typography",
+                        &inspector.fonts,
+                        "Typography…",
+                        true,
+                        |this, w, cx| {
+                            this.pages.appearance.focus_typography(w, cx);
+                            this.navigation.reveal = true;
+                        },
+                    )
+                    .aria_description("Choose a font pair or lock each font across themes. Ctrl Shift T"),
+            );
+        (heading, links)
     }
 
     pub(super) fn inspector(&self, p: Palette, window: &Window, cx: &Context<Settings>) -> Div {
@@ -480,7 +533,7 @@ impl AppearancePage {
             width,
             ..
         } = super::HeaderLayout::new(window);
-        let editing_style = self.inspector.view == View::Style;
+        let editing = self.inspector.editing();
         let available = super::content_width(window);
         let compact = available < 456.;
         let sidebar = crate::layout::Layout::fit(window) == crate::layout::Layout::Sidebar;
@@ -509,11 +562,11 @@ impl AppearancePage {
                             .min_w_0()
                             .flex_1()
                             .truncate()
-                            .text_size(px(if compact { 15. } else { 23. }))
+                            .text_size(p.interface.px(if compact { 15. } else { 23. }))
                             .font_weight(FontWeight::BOLD)
                             .child(title.clone()),
                     )
-                    .when(!narrow || (editing_style && !compact), |d| {
+                    .when(!narrow || (editing && !compact), |d| {
                         d.child(self.inspection_controls(p, window, cx))
                     }),
             )
@@ -528,14 +581,14 @@ impl AppearancePage {
                         let scope = preview.label();
                         let signal = crowbar_ui::compact::signal(p);
                         d.child(
-                            status("appearance-unsaved", scope, signal)
+                            status(p, "appearance-unsaved", scope, signal)
                                 .truncate()
                                 .bg(gpui::rgba((signal << 8) | 0x16))
                                 .rounded(px(6.))
                                 .px_2()
                                 .py(px(2.))
                                 .flex_shrink_0()
-                                .font_weight(FontWeight::SEMIBOLD)
+                                .font_weight(p.interface.emphasis())
                                 .aria_label("Unsaved changes")
                                 .aria_description(scope),
                         )
@@ -550,32 +603,32 @@ impl AppearancePage {
                             .when(!stack, gpui::Styled::flex_1)
                             .when(!compact && changed && ready && !state.load_error, |row| {
                                 row.child(
-                                    status("preview-context", context.clone(), p.muted)
+                                    status(p, "preview-context", context.clone(), p.muted)
                                         .truncate()
                                         .flex_1()
-                                        .text_size(px(13.))
+                                        .text_size(p.interface.px(13.))
                                         .tooltip(move |_, cx| {
                                             cx.new(|_| super::Hint(context.clone().into(), p)).into()
                                         }),
                                 )
                             })
                             .child(
-                                status("active-design", caption.clone(), p.muted)
+                                status(p, "active-design", caption.clone(), p.muted)
                                     .truncate()
                                     .when(!compact && changed && ready && !state.load_error, |item| {
                                         item.flex_shrink_0().max_w(gpui::relative(0.52))
                                     })
-                                    .text_size(px(if tight { 12. } else { 13. }))
+                                    .text_size(p.interface.px(if tight { 12. } else { 13. }))
                                     .aria_label(saved)
                                     .aria_description(caption)
                                     .tooltip(move |_, cx| cx.new(|_| super::Hint(detail.clone().into(), p)).into()),
                             ),
                     ),
             )
-            .when(!editing_style && stack && !compact, |d| {
+            .when(!editing && stack && !compact, |d| {
                 d.child(self.inspection_controls(p, window, cx).mt_1())
             })
-            .when(!editing_style && !stack, |d| d.child(self.wallpapers(p, window, cx)));
+            .when(!editing && !stack, |d| d.child(self.wallpapers(p, window, cx)));
         div()
             .flex()
             .flex_col()
@@ -587,7 +640,7 @@ impl AppearancePage {
                     .items_center()
                     .gap_4()
                     .when(compact, gpui::Styled::gap_2)
-                    .when(!editing_style, |d| {
+                    .when(!editing, |d| {
                         d.child(
                             div()
                                 .flex()
@@ -608,12 +661,20 @@ impl AppearancePage {
                     .child(summary),
             )
             .when(compact, |d| d.child(self.inspection_controls(p, window, cx)))
-            .when(!editing_style && stack, |d| d.child(self.wallpapers(p, window, cx)))
+            .when(!editing && stack, |d| d.child(self.wallpapers(p, window, cx)))
             .when_some(self.inspector.notice, |d, message| {
-                d.child(status("studio-launch", message, p.text).truncate())
+                d.child(status(p, "studio-launch", message, p.text).truncate())
             })
             .when(self.inspector.expanded(), |d| {
-                let panel = if editing_style {
+                let panel = if self.inspector.view == View::Typography {
+                    self.inspector.typography.render(
+                        state,
+                        &self.scroll,
+                        &self.inspector.reading,
+                        &self.inspector.fonts,
+                        Tools { palette: p, window, cx },
+                    )
+                } else if self.inspector.view == View::Style {
                     self.inspector.styles.render(
                         state,
                         &self.scroll,
@@ -657,7 +718,7 @@ impl AppearancePage {
                         .id(("personalization-conflict", index))
                         .role(Role::Status)
                         .aria_label(message.clone())
-                        .text_size(px(12.))
+                        .text_size(p.interface.px(12.))
                         .text_color(rgb(crowbar_ui::compact::signal(p)))
                         .child(message)
                 }))
@@ -666,6 +727,6 @@ impl AppearancePage {
                     |d| crowbar_ui::compact::focus_ring(d, p),
                 ))
             })
-            .when(editing_style, |d| d.child(self.wallpapers(p, window, cx)))
+            .when(editing, |d| d.child(self.wallpapers(p, window, cx)))
     }
 }

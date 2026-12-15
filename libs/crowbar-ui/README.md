@@ -4,7 +4,7 @@ Shared GPUI UI library for native CrowbarOS apps following `DESIGN.md`. It build
 
 ## What it provides
 
-- **Bundled typography & bootstrap** (`fonts/`, `load_fonts`, `quit_on_last_window`, `bootstrap_app`, and `bootstrap_component_app` under `gpui-component`): Each embedded face registers independently, with local font fallback if a face is unavailable. Base includes [Manrope and IBM Plex Mono with their OFL notices](../../docs/appearance/collection.md#offline-installation). The library provides `DESIGN.md` type scale constants (`FONT_UI`, `FONT_MONO`, `TEXT_TITLE`, `TEXT_SECTION`, `TEXT_BODY`, `TEXT_LABEL`, `TEXT_SUPPORTING`, `TEXT_TECHNICAL`, `TEXT_SELECTION_LABEL`).
+- **Bundled typography & bootstrap** (`fonts/`, `load_fonts`, `quit_on_last_window`, `bootstrap_app`, and `bootstrap_component_app` under `gpui-component`): Each of the [six embedded faces](fonts/README.md) registers independently. Base includes [Manrope and IBM Plex Mono with their OFL notices](../../docs/appearance/collection.md#offline-installation). The library provides `DESIGN.md` type scale constants (`FONT_UI`, `FONT_MONO`, `TEXT_TITLE`, `TEXT_SECTION`, `TEXT_BODY`, `TEXT_LABEL`, `TEXT_SUPPORTING`, `TEXT_TECHNICAL`, `TEXT_SELECTION_LABEL`).
 - **Live theming** (`src/theme.rs`): `UiPalette` (derived from `crowbar-theme` `ActiveTheme` with Studio Mode override, `on_danger`, `selection_bg`, and `signal_fg`), `ThemeWatcher`, `load_user_active_theme`, `watch_user_theme`, `watch_user_palette`, `spawn_theme_watcher`, and (under the optional `gpui-component` feature) `sync_component_theme` and `watch_component_theme`. `sync_component_theme` edits `gpui_component::Theme` through `Theme::update`, so the library's tokens, which its `Root` and controls draw with, take our colours.
 - **The component library's text field** (`src/component_input.rs`, under `gpui-component`): `component_input` draws `gpui_component`'s single-line `Input` as our apps drew it before the library's 0.12: 12px to each side, the window's background, a faint shadow where the theme has shadows, and the focus colour on its border with no ring outside it.
 - **Shared text editing** (`src/text_buffer/`, `src/text_input/`): Pure-Rust `TextBuffer` (single-line and multiline UTF-16/grapheme/selection/IME/bounded-edit engine with optional masking and best-effort secret zeroization) and single-line GPUI `TextInput` (`TextInputStyle::Field` and `TextInputStyle::Bare`, configurable submit/cancel key ownership, `bind_text_input_keys`).
@@ -12,6 +12,18 @@ Shared GPUI UI library for native CrowbarOS apps following `DESIGN.md`. It build
 - **`DESIGN.md` primitives** (`src/components.rs`): `titlebar` (app toolbar when Fulcrum draws the frame, 48px fallback titlebar on desktops using client decorations), `window_controls` & `WindowControlFocus` (quiet Minimize, Maximize/Restore, and Close icon buttons with dashed focus rings), `sidebar`, `button` (`Primary`, `Secondary`, `Ghost`, `Danger` with dashed focus rings), `action_button` & `bind_activate` (pointer + `Enter`/`Space` keyboard activation), `action_chip`, `card`, `section_header`, `badge`, `divider`, `status_footer`, `confirm_bar`, and `prompt_bar`. `window_controls`, `button`, `action_chip`, and `TextInput` set AccessKit roles, labels, and states (with sensitive `TextInput` fields staying `Role::PasswordInput` and keeping secret text out of the tree even when visually unmasked).
 - **Harness marks** (`src/harness_marks.rs`, `assets/harness-marks/`): each harness's mark and the colour it is drawn in, `for_kind` for the kinds Lever runs, and `HarnessMarkAssets` to serve them. The shell and Lever Settings draw a harness as its mark from here.
 - **Window tree audit** (`src/tree_check/`, #542): `audit_tree` (always available) and, under `test-support`, `capture_window_tree`, `check_window_tree`, and `assert_window_tree` fail any app window that emits no tree, emits no controls, or leaves a control unnamed, and return each control's role, name, state, value, and logical center for tree-driven click tests. Because GPUI only emits AccessKit nodes for elements with `.role(...)`, custom interactive elements must declare a role and app tests should assert their expected controls in the returned `TreeReport`.
+
+[FontBook](src/typography.rs) checks the optional families on a background
+thread at startup. For Regular, Semibold and Bold it checks the family
+match, line metrics, printable ASCII and `é·…`. A monospace face also
+needs a constant advance. If any matched face fails, controls and their
+emphasized labels use the same bundled family.
+`watch_user_palette` and `watch_component_theme` react to both the
+saved appearance and a completed font scan. Use `UiPalette.interface`
+for ordinary text and `UiPalette.mono` for paths and code. Each
+`Typeface` supplies its own font, weight, emphasis and size. Medium
+keeps the base size. Large adds two logical pixels. Small takes one
+pixel off text above 10px and leaves smaller labels alone.
 
 The [desktop scene](src/desktop.rs) draws a supplied wallpaper and palette
 behind two sample windows, a bar and a dock. The front window shows the

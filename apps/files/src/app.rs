@@ -20,8 +20,9 @@ use crate::{
     state::{Location, Overlay, PromptMode, SavedState, ViewMode},
     transfer,
 };
-use crowbar_theme::ActiveTheme;
-use crowbar_ui::{FONT_UI, TextInput, TextInputEvent, TextInputStyle, UiPalette, WindowControlFocus, watch_user_theme};
+use crowbar_ui::{
+    TEXT_BODY, TextInput, TextInputEvent, TextInputStyle, UiPalette, WindowControlFocus, watch_user_palette,
+};
 use gpui::{
     Context, Div, Entity, FocusHandle, Focusable, ImgResourceLoader, Resource, ScrollHandle, Subscription, Window, div,
     prelude::*, rgb,
@@ -46,7 +47,7 @@ pub(crate) struct FilesApp {
     pending_drag: Option<PendingFileDrag>,
     focus: FocusHandle,
     pub(crate) window_controls_focus: WindowControlFocus,
-    active_theme: ActiveTheme,
+    palette: UiPalette,
     pub(crate) wallpaper: Option<crowbar_theme::wallpaper::Status>,
     pub(crate) controller: FilesController,
     pub(crate) pane_scrolls: Vec<ScrollHandle>,
@@ -83,10 +84,12 @@ impl FilesApp {
         window.focus(&focus, cx);
         window.set_window_title("Files");
 
-        let active_theme = watch_user_theme(cx, |this, active, cx| {
-            let next_palette = UiPalette::from_active(&active);
-            this.active_theme = active;
-            this.prompt_input.update(cx, |i, _| i.palette = next_palette);
+        let palette = watch_user_palette(cx, |this, next_palette, cx| {
+            this.palette = next_palette;
+            this.prompt_input.update(cx, |i, cx| {
+                i.palette = next_palette;
+                cx.notify();
+            });
             if let Some(form) = &this.save_form {
                 form.name.update(cx, |i, cx| {
                     i.palette = next_palette;
@@ -100,7 +103,6 @@ impl FilesApp {
             this.wallpaper = source;
             cx.notify();
         });
-        let palette = UiPalette::from_active(&active_theme);
         let prompt_input = cx.new(|cx| {
             let mut input = TextInput::new("", 4096, cx)
                 .with_style(TextInputStyle::Bare)
@@ -129,7 +131,7 @@ impl FilesApp {
             pending_drag: None,
             focus,
             window_controls_focus: WindowControlFocus::new(cx),
-            active_theme,
+            palette,
             wallpaper,
             controller,
             pane_scrolls: vec![ScrollHandle::new()],
@@ -183,10 +185,6 @@ impl FilesApp {
         );
         app.spawn_sidebar_load(sidebar_job, cx);
         app
-    }
-
-    fn palette(&self) -> UiPalette {
-        UiPalette::from_active(&self.active_theme)
     }
 
     fn sync_title(&mut self, window: &mut Window) {
@@ -698,11 +696,13 @@ impl FilesApp {
         cx: &mut Context<Self>,
     ) {
         self.quick_preview_loads.cancel_slot(0);
+        let is_path = matches!(mode, PromptMode::Path);
         self.controller.begin_prompt(mode);
-        let palette = self.palette();
+        let palette = self.palette;
         let end = select_end.unwrap_or(initial.len());
         self.prompt_input.update(cx, |input, cx| {
             input.palette = palette;
+            input.set_monospace(is_path);
             input.set_placeholder(placeholder.to_string(), cx);
             if select_end.is_some() {
                 input.set_text_selected(initial.to_string(), 0..end, cx);
@@ -1318,7 +1318,7 @@ impl FilesApp {
         }
         self.sync_title(window);
         self.release_images_off_screen(window, cx);
-        self.palette()
+        self.palette
     }
 
     pub(crate) fn root_element(&self, p: UiPalette, window: &Window, cx: &mut Context<Self>) -> Div {
@@ -1329,7 +1329,8 @@ impl FilesApp {
             .flex_col()
             .bg(rgb(p.canvas))
             .text_color(rgb(p.text))
-            .font_family(FONT_UI)
+            .font(p.interface.font())
+            .text_size(p.interface.px(TEXT_BODY))
             .key_context(
                 if self.save_form.as_ref().is_some_and(|form| form.focused(window, cx)) {
                     "FilesNaming"

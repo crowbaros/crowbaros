@@ -19,6 +19,7 @@ pub mod text_input;
 pub mod theme;
 #[cfg(any(test, feature = "test-support"))]
 pub mod tree_check;
+mod typography;
 
 #[cfg(feature = "gpui-component")]
 pub use component_input::component_input;
@@ -44,6 +45,7 @@ pub use tree_check::{
 };
 
 use std::{borrow::Cow, path::PathBuf};
+pub use typography::{FontBook, Typeface};
 
 /// Ask the desktop for one local file. Cancellation yields no selection.
 pub fn choose_file(
@@ -68,7 +70,7 @@ pub fn choose_file(
 /// Primary UI font family (bundled static Manrope weights 400, 600, 700).
 pub const FONT_UI: &str = "Manrope";
 
-/// Technical monospace font family (bundled IBM Plex Mono Regular).
+/// Technical monospace font family (bundled IBM Plex Mono weights 400, 600, 700).
 pub const FONT_MONO: &str = "IBM Plex Mono";
 
 /// Typography scale from `DESIGN.md` (in logical pixels).
@@ -107,9 +109,12 @@ pub fn load_fonts(cx: &mut gpui::App) {
         include_bytes!("../fonts/Manrope-SemiBold.ttf"),
         include_bytes!("../fonts/Manrope-Bold.ttf"),
         include_bytes!("../fonts/IBMPlexMono-Regular.ttf"),
+        include_bytes!("../fonts/IBMPlexMono-SemiBold.ttf"),
+        include_bytes!("../fonts/IBMPlexMono-Bold.ttf"),
     ] {
         let _ = cx.text_system().add_fonts(vec![Cow::Borrowed(face)]);
     }
+    FontBook::load(cx);
 }
 
 /// Convert RGBA8 pixel bytes into a GPUI [`gpui::RenderImage`] (BGRA pixel order).

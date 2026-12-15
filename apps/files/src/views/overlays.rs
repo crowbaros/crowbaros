@@ -11,7 +11,7 @@ use crate::{
     },
     state::{Overlay, QuickPreviewContent, ViewMode},
 };
-use crowbar_ui::{FONT_MONO, TEXT_BODY, TEXT_LABEL, TEXT_SECTION, TEXT_SUPPORTING, TEXT_TECHNICAL, UiPalette};
+use crowbar_ui::{TEXT_BODY, TEXT_LABEL, TEXT_SECTION, TEXT_SUPPORTING, TEXT_TECHNICAL, UiPalette};
 use gpui::{
     AnyElement, Context, Div, FontWeight, MouseButton, ObjectFit, Stateful, div, img, prelude::*, px, rgb, rgba,
 };
@@ -62,7 +62,7 @@ fn render_view_menu(app: &FilesApp, p: UiPalette, cx: &mut Context<FilesApp>) ->
                 .cursor_pointer()
                 .when(active, |d| d.bg(rgba(p.selection_bg())))
                 .hover(move |s| s.bg(rgb(p.canvas)))
-                .text_size(px(TEXT_BODY))
+                .text_size(p.interface.px(TEXT_BODY))
                 .text_color(rgb(if active { p.signal_fg() } else { p.text }))
                 .child(
                     div()
@@ -74,8 +74,8 @@ fn render_view_menu(app: &FilesApp, p: UiPalette, cx: &mut Context<FilesApp>) ->
                 )
                 .child(
                     div()
-                        .font_family(FONT_MONO)
-                        .text_size(px(TEXT_TECHNICAL))
+                        .font(p.mono.font())
+                        .text_size(p.mono.px(TEXT_TECHNICAL))
                         .text_color(rgb(p.muted))
                         .child(hint),
                 )
@@ -96,7 +96,7 @@ fn render_view_menu(app: &FilesApp, p: UiPalette, cx: &mut Context<FilesApp>) ->
                 .justify_between()
                 .cursor_pointer()
                 .hover(move |s| s.bg(rgb(p.canvas)))
-                .text_size(px(TEXT_BODY))
+                .text_size(p.interface.px(TEXT_BODY))
                 .text_color(rgb(p.text))
                 .child(
                     div()
@@ -108,7 +108,7 @@ fn render_view_menu(app: &FilesApp, p: UiPalette, cx: &mut Context<FilesApp>) ->
                 )
                 .child(
                     div()
-                        .text_size(px(TEXT_SUPPORTING))
+                        .text_size(p.interface.px(TEXT_SUPPORTING))
                         .text_color(rgb(if is_split { p.signal_fg() } else { p.muted }))
                         .child(if is_split { "On" } else { "Off" }),
                 )
@@ -174,7 +174,7 @@ fn render_sort_menu(app: &FilesApp, p: UiPalette, cx: &mut Context<FilesApp>) ->
                 .cursor_pointer()
                 .when(active, |d| d.bg(rgba(p.selection_bg())))
                 .hover(move |s| s.bg(rgb(p.canvas)))
-                .text_size(px(TEXT_BODY))
+                .text_size(p.interface.px(TEXT_BODY))
                 .text_color(rgb(if active { p.signal_fg() } else { p.text }))
                 .child(field.label())
                 .child(arrow)
@@ -195,12 +195,12 @@ fn render_sort_menu(app: &FilesApp, p: UiPalette, cx: &mut Context<FilesApp>) ->
             .justify_between()
             .cursor_pointer()
             .hover(move |s| s.bg(rgb(p.canvas)))
-            .text_size(px(TEXT_BODY))
+            .text_size(p.interface.px(TEXT_BODY))
             .text_color(rgb(p.text))
             .child("Show hidden")
             .child(
                 div()
-                    .text_size(px(TEXT_SUPPORTING))
+                    .text_size(p.interface.px(TEXT_SUPPORTING))
                     .text_color(rgb(if ctrl.saved.show_hidden { p.signal_fg() } else { p.muted }))
                     .child(if ctrl.saved.show_hidden { "On" } else { "Off" }),
             )
@@ -253,8 +253,8 @@ fn render_context_menu(app: &FilesApp, entry: &Entry, p: UiPalette, cx: &mut Con
                 .mb(px(4.))
                 .overflow_hidden()
                 .whitespace_nowrap()
-                .text_size(px(TEXT_LABEL))
-                .font_weight(FontWeight::SEMIBOLD)
+                .text_size(p.interface.px(TEXT_LABEL))
+                .font_weight(p.interface.emphasis())
                 .text_color(rgb(p.signal_fg()))
                 .child(entry.name.clone()),
         );
@@ -270,13 +270,13 @@ fn render_context_menu(app: &FilesApp, entry: &Entry, p: UiPalette, cx: &mut Con
             .justify_between()
             .cursor_pointer()
             .hover(move |s| s.bg(rgb(p.canvas)))
-            .text_size(px(TEXT_BODY))
+            .text_size(p.interface.px(TEXT_BODY))
             .text_color(rgb(p.text))
             .child(label)
             .child(
                 div()
-                    .font_family(FONT_MONO)
-                    .text_size(px(TEXT_TECHNICAL))
+                    .font(p.mono.font())
+                    .text_size(p.mono.px(TEXT_TECHNICAL))
                     .text_color(rgb(p.muted))
                     .child(hint),
             )
@@ -433,7 +433,7 @@ fn compression_menu(count: usize, p: UiPalette, cx: &mut Context<FilesApp>) -> S
         .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
         .child(
             div()
-                .font_weight(FontWeight::SEMIBOLD)
+                .font_weight(p.interface.emphasis())
                 .child(format!("Compress {}", crate::fs_model::format_item_count(Some(count)))),
         );
     for (id, label, key, format) in [
@@ -450,7 +450,13 @@ fn compression_menu(count: usize, p: UiPalette, cx: &mut Context<FilesApp>) -> S
                 .cursor_pointer()
                 .hover(move |s| s.bg(rgb(p.canvas)))
                 .child(label)
-                .child(div().font_family(FONT_MONO).text_color(rgb(p.muted)).child(key))
+                .child(
+                    div()
+                        .font(p.mono.font())
+                        .text_size(p.mono.px(TEXT_TECHNICAL))
+                        .text_color(rgb(p.muted))
+                        .child(key),
+                )
                 .on_click(cx.listener(move |this, _, _, cx| this.compress_as(format, cx))),
         );
     }
@@ -502,14 +508,19 @@ fn render_confirm_delete(entry: &Entry, p: UiPalette, cx: &mut Context<FilesApp>
                 .child(
                     div()
                         .font_weight(FontWeight::BOLD)
-                        .text_size(px(TEXT_SECTION))
+                        .text_size(p.interface.px(TEXT_SECTION))
                         .text_color(rgb(p.text))
                         .child("Delete permanently?"),
                 )
-                .child(div().text_size(px(TEXT_BODY)).text_color(rgb(p.muted)).child(format!(
-                    "“{}” will be permanently removed and cannot be undone.",
-                    entry.name
-                )))
+                .child(
+                    div()
+                        .text_size(p.interface.px(TEXT_BODY))
+                        .text_color(rgb(p.muted))
+                        .child(format!(
+                            "“{}” will be permanently removed and cannot be undone.",
+                            entry.name
+                        )),
+                )
                 .child(
                     div()
                         .mt(px(6.))
@@ -525,7 +536,7 @@ fn render_confirm_delete(entry: &Entry, p: UiPalette, cx: &mut Context<FilesApp>
                                 .bg(rgb(p.canvas))
                                 .border_1()
                                 .border_color(rgb(p.line))
-                                .text_size(px(TEXT_LABEL))
+                                .text_size(p.interface.px(TEXT_LABEL))
                                 .text_color(rgb(p.text))
                                 .cursor_pointer()
                                 .child("Cancel")
@@ -538,8 +549,8 @@ fn render_confirm_delete(entry: &Entry, p: UiPalette, cx: &mut Context<FilesApp>
                                 .py(px(7.))
                                 .rounded(px(4.))
                                 .bg(rgb(p.accent))
-                                .text_size(px(TEXT_LABEL))
-                                .font_weight(FontWeight::SEMIBOLD)
+                                .text_size(p.interface.px(TEXT_LABEL))
+                                .font_weight(p.interface.emphasis())
                                 .text_color(rgb(p.on_accent))
                                 .cursor_pointer()
                                 .child("Delete permanently")
@@ -580,7 +591,7 @@ fn render_quick_preview(
             .flex()
             .items_center()
             .justify_center()
-            .text_size(px(TEXT_BODY))
+            .text_size(p.interface.px(TEXT_BODY))
             .text_color(rgb(p.muted))
             .child("Loading preview…")
             .into_any_element()
@@ -591,7 +602,7 @@ fn render_quick_preview(
                 .flex()
                 .items_center()
                 .justify_center()
-                .text_size(px(TEXT_BODY))
+                .text_size(p.interface.px(TEXT_BODY))
                 .text_color(rgb(p.muted))
                 .child("Loading preview…")
                 .into_any_element(),
@@ -601,8 +612,8 @@ fn render_quick_preview(
                 .min_h(px(0.))
                 .overflow_y_scroll()
                 .p(px(16.))
-                .font_family(FONT_MONO)
-                .text_size(px(TEXT_SUPPORTING))
+                .font(p.mono.font())
+                .text_size(p.mono.px(TEXT_SUPPORTING))
                 .text_color(rgb(p.text))
                 .child(text.clone())
                 .into_any_element(),
@@ -616,7 +627,7 @@ fn render_quick_preview(
                 .child(icon(entry.icon_name(), p.signal_fg(), 56.))
                 .child(
                     div()
-                        .text_size(px(TEXT_BODY))
+                        .text_size(p.interface.px(TEXT_BODY))
                         .text_color(rgb(p.muted))
                         .child(entry.subtitle()),
                 )
@@ -666,14 +677,14 @@ fn render_quick_preview(
                                 .gap(px(10.))
                                 .child(
                                     div()
-                                        .text_size(px(TEXT_SECTION))
-                                        .font_weight(FontWeight::SEMIBOLD)
+                                        .text_size(p.interface.px(TEXT_SECTION))
+                                        .font_weight(p.interface.emphasis())
                                         .text_color(rgb(p.text))
                                         .child(entry.name.clone()),
                                 )
                                 .child(
                                     div()
-                                        .text_size(px(TEXT_SUPPORTING))
+                                        .text_size(p.interface.px(TEXT_SUPPORTING))
                                         .text_color(rgb(p.muted))
                                         .child(entry.subtitle()),
                                 ),
@@ -731,12 +742,17 @@ fn render_help(p: UiPalette, cx: &mut Context<FilesApp>) -> Stateful<Div> {
                 .gap(px(16.))
                 .child(
                     div()
-                        .font_family(FONT_MONO)
-                        .text_size(px(TEXT_TECHNICAL))
+                        .font(p.mono.font())
+                        .text_size(p.mono.px(TEXT_TECHNICAL))
                         .text_color(rgb(p.signal_fg()))
                         .child(keys),
                 )
-                .child(div().text_size(px(TEXT_BODY)).text_color(rgb(p.text)).child(desc)),
+                .child(
+                    div()
+                        .text_size(p.interface.px(TEXT_BODY))
+                        .text_color(rgb(p.text))
+                        .child(desc),
+                ),
         );
     }
     div()
@@ -774,7 +790,7 @@ fn render_help(p: UiPalette, cx: &mut Context<FilesApp>) -> Stateful<Div> {
                         .child(
                             div()
                                 .font_weight(FontWeight::BOLD)
-                                .text_size(px(TEXT_SECTION))
+                                .text_size(p.interface.px(TEXT_SECTION))
                                 .text_color(rgb(p.text))
                                 .child("Keyboard Shortcuts"),
                         )

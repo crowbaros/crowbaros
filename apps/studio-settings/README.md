@@ -107,17 +107,19 @@ browse wallpaper cards without changing the photo. Missing pictures,
 unreadable files and a newer selection leave the saved choice alone.
 
 **Customize** shows the theme variant and source, the wallpaper choice,
-the personal accent and a link to [Style](#desktop-style-and-density).
+the personal accent and links to [Style](#desktop-style-and-density)
+and [Typography](#typography).
 The accessible label for **Variant** includes the theme ID. Press
 **Ctrl+I** to open the details and focus **Customize**. While focus is
 in the panel, **Shift+Page Down** and **Shift+Page Up** scroll the text
 without changing the draft. When a page moves, the focus ring surrounds
 the panel. Tab continues to **Reset theme**.
 
-**Reset theme** clears the selected design's local accent and tries its
-first wallpaper. It keeps a locked accent, a pinned picture, the desktop
-style, Studio Mode and reduced motion, including changes you have yet to
-save. Undo can still return you to the saved desktop.
+**Reset theme** clears the selected design's local accent and font
+choices and tries its first wallpaper. It keeps locked fonts, a locked
+accent, a pinned picture, the desktop style, Studio Mode and reduced
+motion, including unsaved changes. Undo can still return you to the
+saved desktop.
 
 **Theme Studio** opens the [editor](../theme-studio/README.md) in a
 separate window. The draft stays in Settings, even if the launch fails.
@@ -191,6 +193,62 @@ then reapply those edits.
 | --- | --- | --- |
 | ![Keyboard focus around the entire sample in a local Glass preview](docs/assets/style-sample.webp) | ![The focused Frame border row shows Bold above Undo and Save](docs/assets/style-border.webp) | ![Full is selected and Minimal has keyboard focus](docs/assets/style-effects.webp) |
 
+### Typography
+
+Choose **Customize → Typography…** or press **Ctrl+Shift+T** on
+Appearance. Pick a **Font pair** to try two families together. The pair
+keeps the size and weight you chose for each. You can also choose the
+two families separately.
+
+| Pair | Interface | Monospace |
+| --- | --- | --- |
+| Crowbar | Manrope | IBM Plex Mono |
+| Modern | Inter | JetBrains Mono |
+| Industrial | IBM Plex Sans | IBM Plex Mono |
+| Geometric | Space Grotesk | Space Mono |
+| Traditional | Source Sans 3 | Source Code Pro |
+
+The sample names the face in use. If an optional family is missing or
+cannot draw the sample text reliably, the app uses the corresponding
+Crowbar face and remembers your choice. Both Crowbar families work
+offline. The app checks all three weights, including the ones it
+uses for emphasis. When an exact weight is missing, it checks the
+closest match. The sample tells you when two or more weights use
+the same face. Some variable fonts expose only one face to the
+desktop. For distinct weights, install the separate Regular, Semibold
+and Bold faces. Reopen the app to check them again. The shell checks
+for installed fonts when it starts.
+
+![Space Grotesk uses one face for all weights. Space Mono uses the same face for Semibold and Bold.](docs/assets/font-weights.webp)
+
+| Inter missing | Inter installed |
+| --- | --- |
+| ![Manrope stands in for a locked Inter choice](docs/assets/font-missing.webp) | ![The same lock displays Inter after installation](docs/assets/font-installed.webp) |
+
+![Two independent font choices and their bundled fallbacks in Nullkeel Dark](docs/assets/typography.webp)
+
+Choose **Small**, **Medium** or **Large** and **Regular**, **Semibold**
+or **Bold** for each font. Tab to a row, press Enter or Space and use
+the arrows to browse. Press Enter to choose or Escape to cancel. In a
+narrow window, Tab also visits each sample. Escape from a closed row
+returns to theme details.
+
+**Lock** keeps that family, size and weight across themes. While locked,
+the rows edit the selected theme's choice underneath. Turn off the lock
+to use it. **Use default** clears just that theme's settings for one
+font. The preview stays in Appearance until you **Save changes**.
+**Undo** discards the whole draft. If another app saves a conflicting
+font, compare the saved and draft values, note the edits you need,
+then undo and reapply them. Unrelated edits follow the saved settings.
+
+| Interface at 300% | Monospace at 300% |
+| --- | --- |
+| ![The focused Manrope sample names the missing Source Sans 3 family](docs/assets/font-interface.webp) | ![The focused IBM Plex Mono sample shows similar characters and names the missing Source Code Pro family](docs/assets/font-monospace.webp) |
+
+The [command line](../../libs/crowbar-actions/README.md#typography)
+offers the same font choices. [Recovery](../../libs/crowbar-actions/README.md#recover-a-readable-desktop)
+clears all font choices and locks.
+
 ### Personal accents
 
 Choose **Customize** or press **Ctrl+I**. The **Accent** line names the
@@ -231,13 +289,15 @@ Each card explains its accent and shows any local choice beneath a lock.
 Compare the style, density, effects and overrides on each card. If both revisions
 use the same custom style settings, they appear once below the samples.
 Restore brings back those settings from the selected revision.
-Shared Studio Mode and reduced motion choices appear together there too.
+Shared font choices, Studio Mode and reduced motion also appear there.
+When a font differs, each card shows its own choice and source.
 The comparison updates when the saved appearance changes.
 Press **F5** in the comparison to check again. **Refresh** appears when a
 source is unavailable, history cannot load or live updates are unavailable.
 If a save also changed other themes, the card names the affected theme,
-its origin and both colors. Choose **Next accent** to see each edit.
-Restore brings back the selected design's adjustment and the saved lock.
+its origin and the accent or font change. Choose **Next adjustment** to
+see each edit. Restore brings back the selected design's adjustments and
+the saved locks.
 Other designs keep their adjustments. The samples show the saved artwork
 from installed designs. Personal themes, pinned pictures and Studio Mode
 use a color sample. Your windows, documents and personal pictures stay
@@ -252,7 +312,7 @@ entries from oldest to newest. Revision numbers stay the same after removal.
 | Home / End | First or last entry on this page |
 | Page Down / Page Up | Older or newer page |
 | Shift+Page Down / Shift+Page Up on the comparison | Scroll without changing the selected revision |
-| A | Cycle through changes to other themes' accents |
+| A | Cycle through changes to other themes' accents and fonts |
 | P | Pin the selection or ask to unpin it |
 | Delete | Ask to remove a prior unpinned entry |
 | Enter on the comparison | Review a restore |
@@ -587,6 +647,7 @@ you requested the restore. Older images that share a subvolume with
 | Ctrl+F | Search the theme gallery |
 | Ctrl+I | Open or close Customize |
 | Ctrl+Shift+I | Edit [desktop style and density](#desktop-style-and-density) |
+| Ctrl+Shift+T | Edit [typography](#typography) |
 | Shift+Page Down / Shift+Page Up in theme details | Scroll without changing the draft |
 | Alt+R | Reset the selected theme within the draft |
 | Ctrl+Shift+E | Open Theme Studio and keep the current draft |
@@ -595,7 +656,7 @@ you requested the restore. Older images that share a subvolume with
 | Enter / Space | Activate the focused control |
 | Arrow keys on a [volume bar](#sound) | Change the level by five percentage points |
 | Home / End on a volume bar | Set the level to 0% or 100% |
-| Up / Down in a [Style](#desktop-style-and-density), [Input or Power](#input-and-power) list | Browse choices without applying them |
+| Up / Down in a [Style](#desktop-style-and-density), [Typography](#typography), [Input or Power](#input-and-power) list | Browse choices without applying them |
 | Left / Right | Try the previous or next design or wallpaper, wrapping at either end |
 | Home / End | Try the first or last choice in the focused group |
 | Down / Up | Move from a theme to its wallpapers or back to the theme |

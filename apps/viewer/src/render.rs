@@ -186,7 +186,7 @@ impl Render for Viewer {
                                                     .flex()
                                                     .items_center()
                                                     .justify_center()
-                                                    .text_size(px(11.))
+                                                    .text_size(p.interface.px(11.))
                                                     .text_color(rgb(p.muted))
                                                     .child(if failed.contains(&i) {
                                                         "No preview"
@@ -195,7 +195,9 @@ impl Render for Viewer {
                                                     })
                                                     .into_any_element()
                                             })
-                                            .child(div().text_size(px(12.)).child(format!("Page {}", i + 1)))
+                                            .child(
+                                                div().text_size(p.interface.px(12.)).child(format!("Page {}", i + 1)),
+                                            )
                                             .on_click(move |_, _, cx| entity.update(cx, |s, cx| s.select_page(i, cx)))
                                     })
                                     .collect::<Vec<_>>()
@@ -259,7 +261,7 @@ impl Render for Viewer {
                                 .flex()
                                 .items_center()
                                 .justify_between()
-                                .child(div().text_size(px(16.)).child("Page text"))
+                                .child(div().text_size(p.interface.px(16.)).child("Page text"))
                                 .child(self.button(
                                     "copy-page-text",
                                     "Copy page",
@@ -270,7 +272,7 @@ impl Render for Viewer {
                         )
                         .child(
                             div()
-                                .text_size(px(11.))
+                                .text_size(p.interface.px(11.))
                                 .text_color(rgb(p.muted))
                                 .child("Select with Shift + arrows · Ctrl+C copies"),
                         )
@@ -344,8 +346,8 @@ impl Render for Viewer {
                 .gap_4()
                 .child(
                     div()
-                        .text_size(px(24.))
-                        .font_weight(gpui::FontWeight::SEMIBOLD)
+                        .text_size(p.interface.px(24.))
+                        .font_weight(p.interface.emphasis())
                         .child("Images and PDFs"),
                 )
                 .child(
@@ -393,7 +395,7 @@ impl Render for Viewer {
                     .flex()
                     .flex_col()
                     .gap_3()
-                    .child(div().font_weight(gpui::FontWeight::SEMIBOLD).child("Image tools"))
+                    .child(div().font_weight(p.interface.emphasis()).child("Image tools"))
                     .child(
                         div()
                             .flex()
@@ -423,19 +425,19 @@ impl Render for Viewer {
                                 },
                             ),
                     )
-                    .child(
-                        div()
-                            .pt_2()
-                            .font_weight(gpui::FontWeight::SEMIBOLD)
-                            .child("Information"),
-                    )
+                    .child(div().pt_2().font_weight(p.interface.emphasis()).child("Information"))
                     .children(image.metadata.iter().map(|(key, value)| {
                         div()
                             .flex()
                             .flex_col()
                             .gap_1()
-                            .child(div().text_size(px(12.)).text_color(rgb(p.muted)).child(key.clone()))
-                            .child(div().font_family(FONT_MONO).text_size(px(11.)).child(value.clone()))
+                            .child(
+                                div()
+                                    .text_size(p.interface.px(12.))
+                                    .text_color(rgb(p.muted))
+                                    .child(key.clone()),
+                            )
+                            .child(div().font(p.mono.font()).text_size(p.mono.px(11.)).child(value.clone()))
                     })),
             );
         }
@@ -445,8 +447,8 @@ impl Render for Viewer {
             .flex_col()
             .bg(rgb(p.canvas))
             .text_color(rgb(p.text))
-            .font_family(FONT_UI)
-            .text_size(px(13.))
+            .font(p.interface.font())
+            .text_size(p.interface.px(13.))
             .key_context("Viewer")
             .track_focus(&self.focus)
             .on_action(cx.listener(|s, _: &Open, w, cx| s.choose(w, cx)))
@@ -537,8 +539,8 @@ impl Render for Viewer {
                     .child(self.button("next-match", "Next match", NextMatch, true, w))
                     .child(
                         div()
-                            .font_family(FONT_MONO)
-                            .text_size(px(12.))
+                            .font(p.mono.font())
+                            .text_size(p.mono.px(12.))
                             .flex_shrink_0()
                             .child(format!("{} / {}", self.match_index + 1, self.matches.len())),
                     )
@@ -580,7 +582,7 @@ impl Render for Viewer {
                     .justify_between()
                     .bg(rgb(p.surface))
                     .text_color(rgb(p.muted))
-                    .text_size(px(12.))
+                    .text_size(p.interface.px(12.))
                     .child(div().flex_1().min_w_0().overflow_hidden().child(self.status.clone()))
                     .when(has && !pdf, |footer| {
                         footer.child(div().mr_3().child(crowbar_ui::wallpaper_label(self.wallpaper_source)))
@@ -594,7 +596,8 @@ impl Render for Viewer {
                     .when(has, |footer| {
                         footer.child(
                             div()
-                                .font_family(FONT_MONO)
+                                .font(p.mono.font())
+                                .text_size(p.mono.px(12.))
                                 .child(format!("{:.0}%", self.view.zoom * 100.)),
                         )
                     }),

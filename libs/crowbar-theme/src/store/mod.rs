@@ -13,8 +13,8 @@ pub use watch::{ThemeSubscription, ThemeWatcher, WatchHandle};
 pub use applications::{AppFiles, FileStatus};
 pub use revisions::{
     ACTIVE_FILE_NAME, APPEARANCE_DIRECTORY, APPEARANCE_LOCK, AccentChange, AppearanceField, AppearanceLock,
-    ChangeSource, HistoryEntry, HistoryPlan, HistoryValues, Personalization, PersonalizationDraft, SavedAppearance,
-    ThemeFavorite, WallpaperEdit,
+    ChangeSource, FontChange, HistoryEntry, HistoryPlan, HistoryValues, Personalization, PersonalizationDraft,
+    SavedAppearance, ThemeFavorite, WallpaperEdit,
 };
 
 pub use backgrounds::{SHELL_ASSETS_DIR, ShellAssetName, builtin_background_path, shell_asset_path};

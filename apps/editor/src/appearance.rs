@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: MIT
 use crowbar_ui::{UiPalette, sync_component_theme};
-use gpui::{App, px, rgb};
+use gpui::{App, rgb};
 use gpui_component::Theme;
 use gpui_component::highlighter::{SyntaxColors, ThemeStyle};
 use std::sync::Arc;
@@ -17,7 +17,7 @@ fn token(color: u32) -> ThemeStyle {
 pub(crate) fn apply(p: UiPalette, cx: &mut App) {
     sync_component_theme(p, cx);
     let theme = Theme::global_mut(cx);
-    theme.mono_font_size = px(14.);
+    theme.mono_font_size = p.mono.px(14.);
     let style = &mut Arc::make_mut(&mut theme.highlight_theme).style;
     let accent = Some(token(p.focus));
     let literal = Some(token(p.success));

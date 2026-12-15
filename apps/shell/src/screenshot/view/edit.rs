@@ -87,7 +87,7 @@ impl EditorLayout {
         panel(p)
             .p(px(self.padding))
             .gap(px(if self.single { 2. } else { 4. }))
-            .text_size(px(if self.single { 12. } else { 13. }))
+            .text_size(p.interface.px(if self.single { 12. } else { 13. }))
             .rounded(px(if self.single { 9. } else { 11. }))
             .on_scroll(|_, _, cx| cx.stop_propagation())
     }
@@ -293,8 +293,8 @@ impl Overlay {
                             .px(px(10.))
                             .py_0()
                             .rounded(px(7.))
-                            .font_family(crowbar_ui::FONT_MONO)
-                            .text_size(px(12.))
+                            .font(p.mono.font())
+                            .text_size(p.mono.px(12.))
                             .child(text),
                     ),
                 )

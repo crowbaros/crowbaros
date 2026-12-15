@@ -17,6 +17,7 @@ pub mod procedural;
 pub mod review;
 pub mod store;
 pub mod style;
+pub mod typography;
 #[cfg(feature = "validation")]
 pub mod validation;
 pub mod wallpaper;
@@ -162,6 +163,8 @@ pub struct ActiveTheme {
     pub colors: ThemeColors,
     #[serde(default, skip_serializing_if = "style::StyleSettings::is_default")]
     pub visuals: style::StyleSettings,
+    #[serde(default, skip_serializing_if = "typography::Typography::is_default")]
+    pub typography: typography::Typography,
     #[serde(default)]
     pub generation: u64,
 }
@@ -187,6 +190,7 @@ impl ActiveTheme {
             background_revision: None,
             colors,
             visuals: style::StyleSettings::default(),
+            typography: typography::Typography::default(),
             generation: 0,
         }
     }

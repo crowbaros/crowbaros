@@ -7,7 +7,7 @@ mod view_model;
 mod wallpaper;
 
 use app::{Viewer, is_pdf};
-use crowbar_ui::{FONT_MONO, FONT_UI, UiPalette, bootstrap_component_app, watch_component_theme};
+use crowbar_ui::{UiPalette, bootstrap_component_app, watch_component_theme};
 use gpui::{
     Action, AnyElement, AnyWindowHandle, Bounds, ClipboardItem, Context, Entity, FocusHandle, Image, ImageFormat,
     KeyBinding, MouseButton, MouseDownEvent, MouseMoveEvent, ObjectFit, Pixels, Point, RenderImage, ScrollHandle,

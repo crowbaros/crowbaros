@@ -374,7 +374,7 @@ mod tests {
     }
 
     #[test]
-    fn interface_text_uses_manrope_and_reserves_mono_for_technical_data() {
+    fn interface_and_technical_data_follow_their_own_font_roles() {
         let ui_files: [(&str, &str); 7] = [
             ("app.rs", include_str!("app.rs")),
             ("views/mod.rs", include_str!("views/mod.rs")),
@@ -388,31 +388,25 @@ mod tests {
         let mut mono_sites = 0usize;
         for (name, code) in ui_files {
             assert!(
-                !code.contains(".font_family(\"IBM Plex Mono\")"),
-                "{name} must not hardcode IBM Plex Mono; inherit FONT_UI or use FONT_MONO only for technical data"
+                !code.contains(".font_family(") && !code.contains("FONT_MONO") && !code.contains("FONT_UI"),
+                "{name} must use the resolved font for each role"
             );
             assert!(
-                !code.contains(".font_family(\"Manrope\")"),
-                "{name} must use theme::FONT_UI instead of raw font literals"
-            );
-            assert!(
-                !code.contains(".text_size(px(10.") && !code.contains(".text_size(px(10))"),
+                !code.contains(".px(10.")
+                    && !code.contains(".text_size(px(10.")
+                    && !code.contains(".text_size(px(10))"),
                 "{name} copy must not drop below DESIGN.md technical size (11px)"
             );
-            mono_sites += code
-                .lines()
-                .filter(|line| line.contains(".font_family(") && line.contains("FONT_MONO"))
-                .count();
+            mono_sites += code.matches(".mono.font()").count() + code.matches(".set_monospace(is_path)").count();
         }
 
-        // Enforces FONT_MONO strictly on 13 technical-data sites (prompts, paths, metadata, shortcuts, previews).
         assert_eq!(
             mono_sites, 13,
-            "unexpected FONT_MONO call count ({mono_sites}); update this list only for genuine technical data"
+            "expected monospace only on prompts, paths, metadata, shortcuts and previews"
         );
         assert!(
-            ui_files[0].1.contains(".font_family(FONT_UI)"),
-            "root view must set theme::FONT_UI"
+            ui_files[0].1.contains(".font(p.interface.font())") && ui_files[0].1.contains("watch_user_palette("),
+            "the root must follow the live interface font"
         );
     }
 

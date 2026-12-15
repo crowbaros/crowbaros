@@ -131,6 +131,16 @@ impl AppearanceRevision {
             .filter(|field| match field {
                 AppearanceField::Theme => !self.choice.same_design(&current.choice),
                 AppearanceField::Accent => self.choice.accents() != current.choice.accents(),
+                AppearanceField::InterfaceFont => {
+                    let (before, after) = (self.choice.typography(), current.choice.typography());
+                    before.adjustment.interface != after.adjustment.interface
+                        || before.locked.interface != after.locked.interface
+                }
+                AppearanceField::MonospaceFont => {
+                    let (before, after) = (self.choice.typography(), current.choice.typography());
+                    before.adjustment.monospace != after.adjustment.monospace
+                        || before.locked.monospace != after.locked.monospace
+                }
                 AppearanceField::Visual(field) => {
                     field.value(self.choice.personalization().visuals)
                         != field.value(current.choice.personalization().visuals)

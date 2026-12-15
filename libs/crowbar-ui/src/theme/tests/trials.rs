@@ -287,3 +287,39 @@ fn open_views_agree_on_the_saved_source_without_redrawing_the_palette(cx: &mut g
         );
     });
 }
+
+#[test]
+fn a_typography_trial_follows_live_locks_but_keeps_the_reviewed_design_until_cancel() {
+    use crowbar_theme::typography::Pairing;
+    let fx = TempStore::new("trial-fonts");
+    let socket = fx.root.join("launcher");
+    let listener = UnixListener::bind(&socket).unwrap();
+    let (_theme, rx) = UserTheme::prepare_with_socket(Ok(ThemeWatcher::new(fx.store.clone()).unwrap()), Some(socket));
+    let mut stream = connect(&listener);
+    let mut trial = make_active(builtin::nullkeel_light(), false);
+    trial.typography.adjustment.pair(Pairing::Modern);
+    event(&mut stream, 1, Some(trial.clone()));
+    assert_eq!(next(&rx), trial);
+    let mut writer = fx.store.lock_appearance().unwrap();
+    let base = writer.current().clone();
+    let mut draft = base.personalization().draft();
+    draft.apply_fonts(
+        &base,
+        None,
+        crowbar_theme::typography::FontEdits {
+            pairing: Some(Pairing::Traditional),
+            lock_monospace: Some(true),
+            ..Default::default()
+        },
+    );
+    writer.stage_personalization(&base, &draft).unwrap();
+    writer
+        .commit(&base.preferences(), None, crowbar_theme::store::WallpaperEdit::Keep)
+        .unwrap();
+    drop(writer);
+    let saved = fx.store.load_active();
+    trial.typography.locked = saved.typography.locked;
+    assert_eq!(next(&rx), trial);
+    event(&mut stream, 2, None);
+    assert_eq!(next(&rx), saved);
+}

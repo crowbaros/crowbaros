@@ -30,7 +30,16 @@ fn card(summary: &str, body: &str) -> Card {
 #[gpui::test]
 fn text_takes_lines_up_to_its_bound(cx: &mut TestAppContext) {
     cx.read(|cx| {
-        let count = |s: &str| Layout::fit(&[card("", s)], size(px(1280.), px(800.)), cx).rows[0].body;
+        let count = |s: &str| {
+            Layout::fit(
+                &[card("", s)],
+                size(px(1280.), px(800.)),
+                crowbar_ui::UiPalette::default().interface,
+                cx,
+            )
+            .rows[0]
+                .body
+        };
         assert_eq!(count(""), 0);
         assert_eq!(count("short"), 1);
         assert_eq!(count("a\nb\n\nc"), 4);
@@ -44,10 +53,15 @@ fn text_takes_lines_up_to_its_bound(cx: &mut TestAppContext) {
 fn a_card_is_as_tall_as_its_text_and_no_taller_than_its_bound(cx: &mut TestAppContext) {
     cx.read(|cx| {
         let height = |card| {
-            Layout::fit(&[card], size(px(1280.), px(800.)), cx)
-                .place(None)
-                .unwrap()
-                .height
+            Layout::fit(
+                &[card],
+                size(px(1280.), px(800.)),
+                crowbar_ui::UiPalette::default().interface,
+                cx,
+            )
+            .place(None)
+            .unwrap()
+            .height
         };
         let only_app = height(card("", ""));
         let summary = height(card("Build done", ""));
@@ -63,12 +77,20 @@ fn a_card_is_as_tall_as_its_text_and_no_taller_than_its_bound(cx: &mut TestAppCo
 fn cards_sit_under_the_bar_and_left_of_the_agents_surface(cx: &mut TestAppContext) {
     cx.read(|cx| {
         let display = size(px(1280.), px(800.));
-        assert_eq!(Layout::fit(&[], display, cx).place(None), None);
+        assert_eq!(
+            Layout::fit(&[], display, crowbar_ui::UiPalette::default().interface, cx).place(None),
+            None
+        );
         let cards = [card("a", ""), card("b", "c")];
-        let layout = Layout::fit(&cards, display, cx);
+        let layout = Layout::fit(&cards, display, crowbar_ui::UiPalette::default().interface, cx);
         let alone = layout.place(None).unwrap();
         assert_eq!(alone.right, EDGE);
-        let single = |i| Layout::fit(&cards[i..=i], display, cx).place(None).unwrap().height;
+        let single = |i| {
+            Layout::fit(&cards[i..=i], display, crowbar_ui::UiPalette::default().interface, cx)
+                .place(None)
+                .unwrap()
+                .height
+        };
         assert_eq!(alone.height, single(0) + single(1) + layout.spacing.gap);
         let beside = |drawer: f32| layout.place(Some(Beside { drawer, display: 1280. })).unwrap().right;
         assert_eq!(beside(400.), EDGE + 400.);
@@ -216,7 +238,12 @@ fn the_card_reserves_only_the_lines_shaped_by_the_bundled_font() {
             "There is not enough room for the remaining photos. Make room or choose another ",
             "destination and try again. The files you already copied are safe."
         );
-        let layout = Layout::fit(&[card("Copy paused", body)], size(px(1280.), px(800.)), cx);
+        let layout = Layout::fit(
+            &[card("Copy paused", body)],
+            size(px(1280.), px(800.)),
+            crowbar_ui::UiPalette::default().interface,
+            cx,
+        );
         let system = gpui::WindowTextSystem::new(cx.text_system().clone());
         let run = gpui::TextRun {
             font: gpui::font(crowbar_ui::FONT_UI),

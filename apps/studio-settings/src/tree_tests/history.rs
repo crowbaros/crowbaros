@@ -754,7 +754,7 @@ fn history_cycles_through_inactive_accents_with_the_keyboard_and_pointer(cx: &mu
     status(cx, installed);
     keypress(cx, "a");
     status(cx, personal);
-    click_control(cx, Role::Button, "Next accent");
+    click_control(cx, Role::Button, "Next adjustment");
     status(cx, installed);
     keypress(cx, "escape");
     assert!(assert_window_tree(cx).find(Role::Button, "History").is_some());
@@ -793,4 +793,93 @@ fn history_compares_masked_accent_edits_and_restores_them_with_the_lock_intact(c
     let undone = appearance::get(&paths).unwrap();
     assert_eq!(undone.accent, latest.accent);
     assert_eq!(undone.theme_accent, latest.theme_accent);
+}
+
+#[gpui::test]
+fn history_compares_the_saved_font_and_the_adjustment_under_its_lock(cx: &mut TestAppContext) {
+    use crowbar_theme::typography::{FontEdits, Interface, Monospace, Size, Weight};
+    let root = tempfile::tempdir().unwrap();
+    let (paths, backends) = fake_backends(&root);
+    let commit = |typography| {
+        appearance::set(
+            &paths,
+            &appearance::AppearanceSetArgs {
+                typography,
+                ..Default::default()
+            },
+        )
+        .unwrap()
+        .typography
+    };
+    let first = commit(FontEdits {
+        interface_family: Some(Interface::Inter),
+        lock_interface: Some(true),
+        ..FontEdits::default()
+    });
+    let latest = commit(FontEdits {
+        interface_family: Some(Interface::SpaceGrotesk),
+        interface_size: Some(Size::Large),
+        monospace_family: Some(Monospace::SourceCodePro),
+        monospace_weight: Some(Weight::Semibold),
+        ..FontEdits::default()
+    });
+    let cx = open(paths.clone(), backends, cx);
+    status(
+        cx,
+        "Current interface: Inter · Medium · Regular · Locked across themes · This theme: Space Grotesk · Large · Regular",
+    );
+    status(
+        cx,
+        "Selected interface: Inter · Medium · Regular · Locked across themes · This theme: Inter · Medium · Regular",
+    );
+    status(
+        cx,
+        "Current monospace: Source Code Pro · Medium · Semibold · This theme",
+    );
+    status(
+        cx,
+        "Selected monospace: IBM Plex Mono · Medium · Regular · CrowbarOS default",
+    );
+    for key in ["enter", "tab", "enter"] {
+        keypress(cx, key);
+    }
+    assert_eq!(appearance::get(&paths).unwrap().typography, first);
+    keypress(cx, "u");
+    keypress(cx, "enter");
+    assert_eq!(appearance::get(&paths).unwrap().typography, latest);
+}
+
+#[gpui::test]
+fn history_cycles_through_font_edits_on_inactive_designs(cx: &mut TestAppContext) {
+    use crowbar_theme::typography::{FontEdits, Pairing, Typography};
+    let root = tempfile::tempdir().unwrap();
+    let (paths, backends) = fake_backends(&root);
+    let (base, _) = appearance::load_for_edit(&paths).unwrap();
+    let mut draft = base.choice().personalization().draft();
+    let mut design = appearance::Theme::Light.builtin();
+    let mut fonts = Typography::default();
+    FontEdits {
+        pairing: Some(Pairing::Modern),
+        ..Default::default()
+    }
+    .apply(&mut fonts);
+    draft.values.set_typography(&design, fonts);
+    design.builtin = false;
+    draft.values.set_typography(&design, fonts);
+    let edits = appearance::AppearanceEdits {
+        personalization: Some(draft),
+        ..Default::default()
+    };
+    appearance::save_checked(&paths, base.preferences(), &base, edits, &appearance::NoAnimations).unwrap();
+    let cx = open(paths, backends, cx);
+    let message = |scope| {
+        format!(
+            "Fonts for {scope} nullkeel-light · Interface inherited → Inter · Medium · Regular · Monospace inherited → JetBrains Mono · Medium · Regular"
+        )
+    };
+    status(cx, &message("installed"));
+    keypress(cx, "a");
+    status(cx, &message("personal"));
+    click_control(cx, Role::Button, "Next adjustment");
+    status(cx, &message("installed"));
 }

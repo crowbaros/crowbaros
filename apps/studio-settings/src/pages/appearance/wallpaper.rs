@@ -4,7 +4,7 @@ use super::Tools;
 use super::{AppearancePage, Palette, SavedAppearance, Settings, SettingsPage, tab_focus};
 use crowbar_actions::appearance;
 use crowbar_theme::wallpaper::Status;
-use gpui::{Context, Div, FocusHandle, FontWeight, Role, Window, div, prelude::*, px};
+use gpui::{Context, Div, FocusHandle, Role, Window, div, prelude::*, px};
 
 enum Choice {
     Pin(std::path::PathBuf),
@@ -69,8 +69,8 @@ impl Controls {
                     .role(Role::Status)
                     .aria_label(source)
                     .flex_shrink_0()
-                    .text_size(px(13.))
-                    .font_weight(FontWeight::SEMIBOLD)
+                    .text_size(p.interface.px(13.))
+                    .font_weight(p.interface.emphasis())
                     .child(if state.photo_lock() { "Pinned" } else { "Wallpapers" }),
             );
         let hint = if state.has_unsaved_edits() {
@@ -115,7 +115,7 @@ impl Controls {
                         .role(Role::Status)
                         .aria_label("Save or undo first")
                         .text_color(gpui::rgb(p.muted))
-                        .text_size(px(12.))
+                        .text_size(p.interface.px(12.))
                         .whitespace_nowrap()
                         .child("Save or undo first"),
                 )

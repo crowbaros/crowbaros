@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MIT
 //! Bar clock month calendar and quick timer popover.
 
-use super::{CalendarMonth, TIMER_PRESETS_SECS, WEEKDAY_HEADERS, month_grid};
+use super::{CalendarCell, CalendarMonth, TIMER_PRESETS_SECS, WEEKDAY_HEADERS, month_grid};
 use crate::{
     model::{ActivePopover, Model, Popover, clear_active_popover_if, close_active_popover},
     quick_timer::{Phase, QuickTimer},
@@ -180,8 +180,8 @@ impl CalendarPopover {
             .rounded(px(7.))
             .cursor_pointer()
             .whitespace_nowrap()
-            .text_size(px(if compact { 11.5 } else { 12.5 }))
-            .font_weight(FontWeight::SEMIBOLD)
+            .text_size(p.interface.px(if compact { 11.5 } else { 12.5 }))
+            .font_weight(p.interface.emphasis())
             .when(handle.is_focused(w) && w.last_input_was_keyboard(), |d| {
                 focus_ring(d, p.ui)
             });
@@ -235,7 +235,7 @@ impl CalendarPopover {
         })
     }
 
-    fn header(&mut self, w: &Window, cx: &mut Context<Self>) -> Div {
+    fn header(&mut self, p: Palette, w: &Window, cx: &mut Context<Self>) -> Div {
         let compact = self.compact();
         let title = self.month.title();
         let label = if compact {
@@ -259,7 +259,7 @@ impl CalendarPopover {
                     .flex_1()
                     .min_w_0()
                     .truncate()
-                    .text_size(px(if compact { 14. } else { 16. }))
+                    .text_size(p.interface.px(if compact { 14. } else { 16. }))
                     .line_height(px(22.))
                     .font_weight(FontWeight::BOLD)
                     .child(label),
@@ -291,8 +291,8 @@ impl CalendarPopover {
                     .flex()
                     .items_center()
                     .justify_center()
-                    .text_size(px(11.5))
-                    .font_weight(FontWeight::SEMIBOLD)
+                    .text_size(p.interface.px(11.5))
+                    .font_weight(p.interface.emphasis())
                     .text_color(rgb(p.muted))
                     .child(day)
             })))
@@ -311,24 +311,7 @@ impl CalendarPopover {
                             .flex_1()
                             .flex()
                             .justify_center()
-                            .child(
-                                div()
-                                    .size(px(if tight { 24. } else { 28. }))
-                                    .flex()
-                                    .items_center()
-                                    .justify_center()
-                                    .when(cell.is_today, |d| {
-                                        d.rounded_full()
-                                            .bg(rgb(p.accent))
-                                            .text_color(rgb(p.on_accent))
-                                            .font_weight(FontWeight::BOLD)
-                                    })
-                                    .when(!cell.is_today && cell.in_month, |d| d.font_weight(FontWeight::MEDIUM))
-                                    .when(!cell.is_today && !cell.in_month, |d| {
-                                        d.text_size(px(11.5)).text_color(rgb(adjacent))
-                                    })
-                                    .child(cell.date.day().to_string()),
-                            )
+                            .child(day_label(cell, p, tight, adjacent))
                     }))
             }))
     }
@@ -357,9 +340,9 @@ impl CalendarPopover {
                     .flex_col()
                     .child(
                         div()
-                            .text_size(px(if compact { 11.5 } else { 12. }))
+                            .text_size(p.interface.px(if compact { 11.5 } else { 12. }))
                             .line_height(px(if compact { 15. } else { 18. }))
-                            .font_weight(FontWeight::SEMIBOLD)
+                            .font_weight(p.interface.emphasis())
                             .text_color(rgb(if timer.phase == Phase::Finished {
                                 signal(p.ui)
                             } else {
@@ -369,10 +352,10 @@ impl CalendarPopover {
                     )
                     .child(
                         div()
-                            .font_family(crowbar_ui::FONT_MONO)
-                            .text_size(px(if compact { 18. } else { 22. }))
+                            .font(p.mono.font())
+                            .text_size(p.mono.px(if compact { 18. } else { 22. }))
                             .line_height(px(if compact { 21. } else { 27. }))
-                            .font_weight(FontWeight::SEMIBOLD)
+                            .font_weight(p.mono.emphasis())
                             .child(time),
                     ),
             )
@@ -414,7 +397,7 @@ impl CalendarPopover {
                 )
                 .child(
                     div()
-                        .text_size(px(12.))
+                        .text_size(p.interface.px(12.))
                         .text_color(rgb(p.muted))
                         .child(format!("{} min", timer.preset_secs / 60)),
                 )
@@ -432,6 +415,24 @@ impl CalendarPopover {
             .child(row)
             .child(detail)
     }
+}
+
+fn day_label(cell: &CalendarCell, p: Palette, tight: bool, adjacent: u32) -> Div {
+    div()
+        .size(px(if tight { 24. } else { 28. }))
+        .flex()
+        .items_center()
+        .justify_center()
+        .when(cell.is_today, |d| {
+            d.rounded_full()
+                .bg(rgb(p.accent))
+                .text_color(rgb(p.on_accent))
+                .font_weight(FontWeight::BOLD)
+        })
+        .when(!cell.is_today && !cell.in_month, |d| {
+            d.text_size(p.interface.px(11.5)).text_color(rgb(adjacent))
+        })
+        .child(cell.date.day().to_string())
 }
 
 impl Render for CalendarPopover {
@@ -474,7 +475,7 @@ impl Render for CalendarPopover {
             .border_1()
             .border_color(rgb(crowbar_theme::mix(p.canvas, p.text, 0.22)))
             .text_color(rgb(p.text))
-            .text_size(px(13.))
+            .text_size(p.interface.px(13.))
             .line_height(px(18.))
             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation());
         let content = div()
@@ -492,7 +493,7 @@ impl Render for CalendarPopover {
                     cx.notify();
                 }
             }))
-            .child(self.header(window, cx))
+            .child(self.header(p, window, cx))
             .child(self.calendar(p))
             .child(self.timer(timer, p, window, cx));
 
@@ -505,7 +506,7 @@ impl Render for CalendarPopover {
             .flex()
             .items_start()
             .justify_center()
-            .font_family(crowbar_ui::FONT_UI)
+            .font(p.interface.font())
             .on_action(cx.listener(|this, _: &Close, w, cx| this.close(w, cx)))
             .on_action(cx.listener(|this, _: &PrevMonth, w, cx| this.step(false, w, cx)))
             .on_action(cx.listener(|this, _: &NextMonth, w, cx| this.step(true, w, cx)))
@@ -554,5 +555,32 @@ pub(crate) fn toggle(model: Entity<Model>, cx: &mut App) {
             cx.refresh_windows();
         }
         Err(e) => log::error!("Opening calendar: {e}"),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{Palette, day_label, month_grid};
+    use crowbar_theme::typography::Weight;
+    use gpui::{FontWeight, Styled};
+
+    #[test]
+    fn calendar_dates_keep_the_selected_weight_except_for_today() {
+        let today = chrono::NaiveDate::from_ymd_opt(2026, 11, 25).unwrap();
+        let grid = month_grid(2026, 11, today);
+        let mut p = Palette::default();
+        for weight in [Weight::Regular, Weight::Semibold, Weight::Bold] {
+            p.interface.weight = weight;
+            for cell in &grid {
+                let mut label = day_label(cell, p, false, p.muted);
+                let actual = label.text_style().font_weight.unwrap_or(p.interface.weight());
+                let expected = if cell.is_today {
+                    FontWeight::BOLD
+                } else {
+                    p.interface.weight()
+                };
+                assert_eq!(actual, expected, "{cell:?} {weight:?}");
+            }
+        }
     }
 }

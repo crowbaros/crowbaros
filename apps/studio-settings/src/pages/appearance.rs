@@ -9,6 +9,7 @@ mod history;
 mod inspector;
 mod pictures;
 mod styles;
+mod typography;
 mod wallpaper;
 
 use crate::Settings;
@@ -25,19 +26,32 @@ use crowbar_theme::{
     ActiveTheme, Theme as Design,
     personalization::{Accent, Accents, Resolved},
     store::Personalization,
+    typography::{FontEdits, Typography},
 };
 use crowbar_ui::{
     ButtonVariant, action_button,
     compact::{focus_ring, quiet_action},
     toggle_pill,
 };
-use gpui::{Context, Div, FocusHandle, FontWeight, Role, Stateful, Window, div, prelude::*, px, rgb};
+use gpui::{Context, Div, FocusHandle, Role, Stateful, Window, div, prelude::*, px, rgb};
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum ReadState {
     Ready,
     Loading,
     ChangedDuringLoad,
+}
+
+fn status(p: Palette, id: &'static str, text: impl Into<String>, color: u32) -> Stateful<Div> {
+    let text = text.into();
+    div()
+        .id(id)
+        .role(Role::Status)
+        .aria_label(text.clone())
+        .text_size(p.interface.px(12.))
+        .text_color(rgb(color))
+        .min_w_0()
+        .child(text)
 }
 
 pub(crate) fn short_window(window: &Window) -> bool {
@@ -182,7 +196,7 @@ impl gpui::Render for Hint {
             .rounded(px(7.))
             .bg(gpui::rgb(self.1.surface_elevated))
             .text_color(gpui::rgb(self.1.text))
-            .text_size(px(13.))
+            .text_size(self.1.interface.px(13.))
             .max_w(px(276.))
             .shadow_md()
             .child(self.0.clone())
@@ -221,7 +235,9 @@ impl Tools<'_, '_> {
         let button = quiet_action(button, self.palette)
             .border_t_0()
             .border_b_0()
-            .when(content_width(self.window) < 400., crate::layout::small)
+            .when(content_width(self.window) < 400., |b| {
+                crate::layout::small(self.palette, b)
+            })
             .when(focused, |b| focus_ring(b, self.palette));
         crate::scroll::target(button, focused)
     }
@@ -352,6 +368,26 @@ impl AppearanceState {
 
     fn visuals(&self) -> crowbar_theme::style::StyleSettings {
         self.personalization().map_or_default(|prefs| prefs.visuals)
+    }
+
+    fn typography(&self) -> Typography {
+        let (Some(saved), Some(settings)) = (self.latest_revision(), self.personalization()) else {
+            return Typography::default();
+        };
+        match self.chosen_design() {
+            Some(design) => settings.typography(design),
+            None => settings.saved_typography(saved.choice()),
+        }
+    }
+
+    fn edit_fonts(&mut self, edit: FontEdits) {
+        let mut fonts = self.typography();
+        edit.apply(&mut fonts);
+        if let Some(design) = self.chosen_design().cloned() {
+            self.change_personalization(|prefs| prefs.set_typography(&design, fonts));
+        } else if let Some(saved) = self.latest_revision().cloned() {
+            self.change_personalization(|prefs| prefs.set_saved_typography(saved.choice(), fonts));
+        }
     }
 
     fn accents(&self, theme: Option<&Design>) -> Accents {
@@ -923,7 +959,7 @@ impl AppearancePage {
             self.state.status = HISTORY_BLOCKED.into();
             cx.notify();
         } else {
-            self.inspector.styles.choices.hide();
+            self.inspector.hide_choices();
             self.scroll.scroll_to_item(0);
             self.history = Some(history::Browser::open(self.state.paths.clone(), window, cx));
         }
@@ -1060,12 +1096,21 @@ impl AppearancePage {
         self.state.active_palette()
     }
 
-    pub(crate) fn frame_palette(&self, preview: Palette) -> Palette {
-        if self.state.trial.is_none() && self.state.has_unsaved_edits() && !self.state.displayed().studio {
-            self.state.live_theme.resolve(None, false)
-        } else {
-            preview
+    pub(crate) fn palettes(&self, book: &crowbar_ui::FontBook) -> (Palette, Palette) {
+        let state = &self.state;
+        let preview = self.active_palette().with_fonts(book.resolve(state.typography()));
+        if state.trial.is_some() || !state.has_unsaved_edits() {
+            return (preview, preview);
         }
+        let frame = if state.displayed().studio {
+            preview
+        } else {
+            state.live_theme.resolve(None, false)
+        };
+        let saved = state
+            .latest_revision()
+            .map_or_default(|revision| revision.choice().typography());
+        (frame.with_fonts(book.resolve(saved)), preview)
     }
 
     pub(crate) fn status_line(status: String, p: Palette) -> Div {
@@ -1076,7 +1121,7 @@ impl AppearancePage {
                 .aria_label(status.clone())
                 .flex_1()
                 .min_w_0()
-                .text_size(px(14.))
+                .text_size(p.interface.px(14.))
                 .text_color(rgb(p.text))
                 .child(status),
         )
@@ -1241,14 +1286,14 @@ impl AppearancePage {
                     .gap_1()
                     .child(
                         div()
-                            .text_size(px(if content_width(window) < 340. { 12. } else { 14. }))
-                            .font_weight(FontWeight::SEMIBOLD)
+                            .text_size(p.interface.px(if content_width(window) < 340. { 12. } else { 14. }))
+                            .font_weight(p.interface.emphasis())
                             .child(name),
                     )
                     .when(self.show_switch_descriptions(window), |d| {
                         d.child(
                             div()
-                                .text_size(px(12.))
+                                .text_size(p.interface.px(12.))
                                 .text_color(rgb(p.muted))
                                 .child(spec.description),
                         )
@@ -1259,7 +1304,7 @@ impl AppearancePage {
                     .id((spec.id, 0_usize))
                     .role(Role::Status)
                     .aria_label(format!("{name}: {value} · {scope}"))
-                    .text_size(px(12.))
+                    .text_size(p.interface.px(12.))
                     .text_color(rgb(if changed {
                         crowbar_ui::compact::signal(p)
                     } else {
@@ -1285,7 +1330,7 @@ impl AppearancePage {
 
 impl SettingsPage for AppearancePage {
     fn on_leave(&mut self, cx: &mut Context<Settings>) {
-        self.inspector.styles.choices.hide();
+        self.inspector.hide_choices();
         if let Some(history) = self.history.take() {
             history.close(cx);
         }
@@ -1303,11 +1348,12 @@ impl SettingsPage for AppearancePage {
     }
 
     fn close_choices(&mut self, window: &mut Window, cx: &mut Context<Settings>) -> bool {
-        self.inspector.styles.choices.close(window, cx)
+        self.inspector.styles.choices.close(window, cx) || self.inspector.typography.choices.close(window, cx)
     }
 
-    fn prepare_render(&mut self, _: Palette, window: &mut Window, _: &FocusHandle, _: &mut Context<Settings>) {
+    fn prepare_render(&mut self, _: Palette, window: &mut Window, _: &FocusHandle, cx: &mut Context<Settings>) {
         self.inspector.styles.choices.prepare(window);
+        self.inspector.typography.prepare(&self.state, window, cx);
     }
 
     fn refresh(&mut self, cx: &mut Context<Settings>) -> bool {

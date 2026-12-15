@@ -140,16 +140,16 @@ fn app_details(app: &crate::catalog::AppEntry, m: &crate::model::Model, ink: u32
                 .child(
                     div()
                         .debug_selector(|| "Application name".into())
-                        .text_size(px(13.5))
+                        .text_size(p.interface.px(13.5))
                         .line_height(px(18.))
-                        .font_weight(FontWeight::SEMIBOLD)
+                        .font_weight(p.interface.emphasis())
                         .text_ellipsis()
                         .child(app.name.clone()),
                 )
                 .when(!compact && !app.description.is_empty(), |d| {
                     d.child(
                         div()
-                            .text_size(px(12.))
+                            .text_size(p.interface.px(12.))
                             .line_height(px(16.))
                             .text_color(rgb(p.muted))
                             .text_ellipsis()
@@ -173,8 +173,8 @@ impl Launcher {
                     .debug_selector(|| "Dock action target".into())
                     .min_w_0()
                     .text_ellipsis()
-                    .text_size(px(13.5))
-                    .font_weight(FontWeight::SEMIBOLD)
+                    .text_size(p.interface.px(13.5))
+                    .font_weight(p.interface.emphasis())
                     .child(menu.name.clone()),
             );
         }
@@ -195,8 +195,8 @@ impl Launcher {
             .hover(move |s| s.bg(rgb(p.surface)))
             .when(clear, |d| {
                 d.text_color(rgb(signal(p.ui)))
-                    .text_size(px(12.5))
-                    .font_weight(FontWeight::SEMIBOLD)
+                    .text_size(p.interface.px(12.5))
+                    .font_weight(p.interface.emphasis())
                     .child("Clear")
             })
             .when(!clear, |d| d.child(icon("close", p.muted, 15.)))
@@ -257,7 +257,7 @@ impl Launcher {
                 d.child(
                     div()
                         .flex_none()
-                        .text_size(px(11.5))
+                        .text_size(p.interface.px(11.5))
                         .text_color(rgb(ink))
                         .child("In Dock"),
                 )
@@ -337,8 +337,8 @@ impl Launcher {
             .flex()
             .items_center()
             .rounded(px(7.))
-            .text_size(px(12.5))
-            .font_weight(FontWeight::SEMIBOLD)
+            .text_size(p.interface.px(12.5))
+            .font_weight(p.interface.emphasis())
             .child(label)
             .when(enabled, |d| {
                 d.bg(rgb(p.accent)).text_color(rgb(p.on_accent)).cursor_pointer()
@@ -435,8 +435,8 @@ impl Launcher {
                     .flex_1()
                     .min_w_0()
                     .when(valid, |d| {
-                        d.font_family(crowbar_ui::FONT_MONO)
-                            .text_size(px(self.layout.answer_size(text.len())))
+                        d.font(p.mono.font())
+                            .text_size(p.mono.px(self.layout.answer_size(text.len())))
                     })
                     .when(wrap, |d| d.line_height(px(16.)).line_clamp(3))
                     .when(!wrap, gpui::Styled::text_ellipsis)
@@ -463,7 +463,7 @@ impl Launcher {
             .px(px(if self.layout.compact { 10. } else { 14. }))
             .h(px(self.layout.footer))
             .gap(px(if self.layout.compact { 6. } else { 10. }))
-            .text_size(px(12.))
+            .text_size(p.interface.px(12.))
             .text_color(rgb(p.muted));
         if let Some(menu) = &self.menu {
             let enabled = matches!(self.menu_action(menu, cx), DockAction::Keep | DockAction::Remove);
@@ -592,7 +592,7 @@ impl Render for Launcher {
                     .bg(rgb(p.surface))
                     .h(px(layout.result_height(54.)))
                     .px(px(if layout.compact { 8. } else { 12. }))
-                    .font_weight(FontWeight::SEMIBOLD)
+                    .font_weight(p.interface.emphasis())
                     .child("No applications found"),
             );
         } else {
@@ -633,9 +633,9 @@ impl Render for Launcher {
             .justify_center()
             .pt(px(top))
             .bg(rgba(0x080d1270))
-            .font_family("Manrope")
+            .font(p.interface.font())
             .text_color(rgb(p.text))
-            .text_size(px(13.))
+            .text_size(p.interface.px(13.))
             .key_context("Launcher")
             .on_action(cx.listener(|this, _: &Next, _, cx| this.step(1, cx)))
             .on_action(cx.listener(|this, _: &Previous, _, cx| this.step(-1, cx)))

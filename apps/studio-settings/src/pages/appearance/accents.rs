@@ -120,7 +120,7 @@ impl Controls {
                 .gap_1()
                 .whitespace_nowrap()
                 .h(px(54.))
-                .text_size(px(12.))
+                .text_size(p.interface.px(12.))
                 .border_2()
                 .rounded(px(7.))
                 .border_color(gpui::transparent_black())
@@ -192,15 +192,15 @@ impl Controls {
                     .flex_wrap()
                     .items_center()
                     .gap_2()
-                    .text_size(px(13.))
-                    .font_weight(gpui::FontWeight::SEMIBOLD)
+                    .text_size(p.interface.px(13.))
+                    .font_weight(p.interface.emphasis())
                     .text_color(rgb(p.text))
-                    .child(div().text_size(px(15.)).child("Accent"))
+                    .child(div().text_size(p.interface.px(15.)).child("Accent"))
                     .child(div().text_color(rgb(p.muted)).child(accent_caption(accent)))
                     .child(div().flex_1())
                     .child(
                         div()
-                            .text_size(px(12.))
+                            .text_size(p.interface.px(12.))
                             .font_weight(gpui::FontWeight::NORMAL)
                             .text_color(rgb(p.muted))
                             .child(codes),
@@ -230,11 +230,12 @@ impl Controls {
                             .gap_2()
                             .when(wrap, |d| d.gap_1().h(px(28.)))
                             .when(!wrap, |d| {
-                                d.child(div().text_size(px(12.)).text_color(rgb(p.muted)).child(if locked {
-                                    "On"
-                                } else {
-                                    "Off"
-                                }))
+                                d.child(
+                                    div()
+                                        .text_size(p.interface.px(12.))
+                                        .text_color(rgb(p.muted))
+                                        .child(if locked { "On" } else { "Off" }),
+                                )
                             })
                             .child(toggle_pill(locked, p)),
                     )
@@ -244,7 +245,7 @@ impl Controls {
                                 .id("theme-accent-source")
                                 .role(Role::Status)
                                 .aria_label(local.clone())
-                                .text_size(px(12.))
+                                .text_size(p.interface.px(12.))
                                 .text_color(rgb(p.muted))
                                 .child(local),
                         )

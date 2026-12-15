@@ -62,6 +62,8 @@ pub fn format_human(id: ActionId, output: &Value) -> String {
                     format!("personal-theme: {}", app.personal_theme),
                     format!("theme: {}", app.theme),
                     format!("accent: {}", app.accent.explanation()),
+                    format!("interface-font: {}", app.typography.interface),
+                    format!("monospace-font: {}", app.typography.monospace),
                     format!(
                         "background: {}",
                         app.background.as_deref().unwrap_or("none").escape_debug()

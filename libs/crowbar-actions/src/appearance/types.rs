@@ -6,9 +6,10 @@ use crowbar_theme::preferences::InvalidName;
 pub use crowbar_theme::preferences::{AppearancePreferences, Theme, Wallpaper};
 use crowbar_theme::{
     ThemeStore,
-    personalization::{Accent, Resolved},
+    personalization::{Accent, Resolved, Source},
     store::{PersonalizationDraft, SavedAppearance},
     style::{StyleEdits, StyleSettings},
+    typography::{Font, FontEdits, Interface, Monospace, Typography},
     wallpaper::Origin,
 };
 use serde::{Deserialize, Serialize};
@@ -33,12 +34,65 @@ pub enum WallpaperKind {
     Ambiguous,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct FontChoice<F> {
+    #[serde(flatten)]
+    pub choice: Font<F>,
+    pub source: Source,
+    pub adjustment: Option<Font<F>>,
+}
+
+impl<F: std::fmt::Display> std::fmt::Display for FontChoice<F> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "{} · {}", self.choice, self.source.label())?;
+        if self.source == Source::Locked {
+            match &self.adjustment {
+                Some(local) => write!(f, " · This theme: {local}")?,
+                None => f.write_str(" · This theme: inherited")?,
+            }
+        }
+        Ok(())
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct FontChoices {
+    pub interface: FontChoice<Interface>,
+    pub monospace: FontChoice<Monospace>,
+}
+
+impl Default for FontChoices {
+    fn default() -> Self {
+        Typography::default().into()
+    }
+}
+
+impl From<Typography> for FontChoices {
+    fn from(fonts: Typography) -> Self {
+        let requested = fonts.requested();
+        Self {
+            interface: FontChoice {
+                choice: requested.interface.choice,
+                source: requested.interface.choice_source,
+                adjustment: fonts.adjustment.interface,
+            },
+            monospace: FontChoice {
+                choice: requested.monospace.choice,
+                source: requested.monospace.choice_source,
+                adjustment: fonts.adjustment.monospace,
+            },
+        }
+    }
+}
+
 /// The saved catalog choice and wallpaper, even while Studio Mode masks them.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Appearance {
     pub revision: u64,
     #[serde(default)]
     pub visuals: StyleSettings,
+    #[serde(default)]
+    pub typography: FontChoices,
     pub theme_id: String,
     pub personal_theme: bool,
     pub accent: Resolved<Accent>,
@@ -66,6 +120,7 @@ impl Appearance {
         Self {
             revision: saved.revision(),
             visuals: saved.personalization().visuals,
+            typography: saved.typography().into(),
             theme_id: identity.theme_id,
             personal_theme: saved.personal_theme(),
             accent: saved.accent(),
@@ -213,10 +268,12 @@ impl From<AccentEdit> for String {
     }
 }
 
-fn visual_edits<'de, D: serde::Deserializer<'de>>(deserializer: D) -> Result<StyleEdits, D::Error> {
+fn settings_edits<'de, D: serde::Deserializer<'de>, T: serde::de::DeserializeOwned>(
+    deserializer: D,
+) -> Result<T, D::Error> {
     let value = serde_json::Value::deserialize(deserializer)?;
     if value.as_object().is_none_or(serde_json::Map::is_empty) {
-        return Err(serde::de::Error::custom("Supply a style setting to change."));
+        return Err(serde::de::Error::custom("Supply at least one setting to change."));
     }
     serde_json::from_value(value).map_err(serde::de::Error::custom)
 }
@@ -228,9 +285,15 @@ pub struct AppearanceSetArgs {
     #[serde(
         default,
         skip_serializing_if = "StyleEdits::is_empty",
-        deserialize_with = "visual_edits"
+        deserialize_with = "settings_edits"
     )]
     pub visuals: StyleEdits,
+    #[serde(
+        default,
+        skip_serializing_if = "FontEdits::is_empty",
+        deserialize_with = "settings_edits"
+    )]
+    pub typography: FontEdits,
     #[serde(default)]
     pub theme: Option<Theme>,
     #[serde(default)]
@@ -262,6 +325,7 @@ pub struct AppearanceSetArgs {
 impl AppearanceSetArgs {
     pub fn is_empty(&self) -> bool {
         self.visuals.is_empty()
+            && self.typography.is_empty()
             && self.theme.is_none()
             && self.wallpaper.is_none()
             && self.studio.is_none()

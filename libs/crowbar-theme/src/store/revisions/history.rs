@@ -1,12 +1,13 @@
 // SPDX-License-Identifier: MIT
 
-use super::personalization::{AccentChange, AccentChanges};
+use super::personalization::{AccentChange, AccentChanges, FontChange, FontChanges};
 use super::{
     AppearanceField, AppearanceLock, Artwork, CatalogBackground, Design, Head, SavedAppearance, ThemeStore, Wallpaper,
     committed, retention, wallpaper,
 };
 use crate::personalization::{Accent, Resolved, Source};
 use crate::style::{StyleEdits, StyleSettings};
+use crate::typography::Typography;
 use serde::{Deserialize, Serialize};
 use std::io;
 
@@ -27,6 +28,8 @@ pub enum ChangeSource {
 pub struct HistoryValues {
     #[serde(default)]
     pub visuals: StyleSettings,
+    #[serde(default, skip_serializing_if = "Typography::is_default")]
+    pub typography: Typography,
     pub theme_id: String,
     pub personal_theme: bool,
     pub accent: Resolved<Accent>,
@@ -49,6 +52,7 @@ impl From<&SavedAppearance> for HistoryValues {
     fn from(saved: &SavedAppearance) -> Self {
         Self {
             visuals: saved.personalization.visuals,
+            typography: saved.typography(),
             theme_id: saved.design.theme_id.clone(),
             personal_theme: saved.design.personal_theme,
             accent: saved.accent(),
@@ -74,6 +78,8 @@ pub struct HistoryEntry {
     pub fields: Vec<AppearanceField>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub accent_changes: Vec<AccentChange>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub font_changes: Vec<FontChange>,
     pub before: HistoryValues,
     pub after: HistoryValues,
 }
@@ -96,6 +102,7 @@ pub struct HistoryPlan {
     fields: Vec<AppearanceField>,
     conflicts: Vec<AppearanceField>,
     accent_conflicts: Vec<AccentChange>,
+    font_conflicts: Vec<FontChange>,
 }
 
 impl HistoryPlan {
@@ -113,6 +120,14 @@ impl HistoryPlan {
 
     pub fn accent_conflicts(&self) -> &[AccentChange] {
         &self.accent_conflicts
+    }
+
+    pub fn font_changes(&self, current: &SavedAppearance) -> Vec<FontChange> {
+        self.next.font_changes_from(current)
+    }
+
+    pub fn font_conflicts(&self) -> &[FontChange] {
+        &self.font_conflicts
     }
 
     /// Installed pictures needed to apply a choice and, for a restore, undo it.
@@ -142,6 +157,8 @@ pub(super) struct Before {
     design: Option<Design>,
     #[serde(default, skip_serializing_if = "StyleEdits::is_empty")]
     visuals: StyleEdits,
+    #[serde(default, skip_serializing_if = "FontChanges::is_empty")]
+    fonts: FontChanges,
     #[serde(default, skip_serializing_if = "AccentChanges::is_empty")]
     accents: AccentChanges,
     background: Option<CatalogBackground>,
@@ -153,6 +170,7 @@ pub(super) struct Before {
 impl Before {
     pub(super) fn validate(&self) -> io::Result<()> {
         self.accents.validate()?;
+        self.fonts.validate()?;
         if let Some(design) = &self.design {
             design.validate()?;
         }
@@ -172,6 +190,7 @@ impl Before {
         Self {
             design: theme.then(|| old.design.clone()),
             visuals: StyleEdits::between(new.personalization.visuals, old.personalization.visuals),
+            fonts: FontChanges::between(&new.personalization, &old.personalization),
             accents: AccentChanges::between(&new.personalization, &old.personalization),
             background: (theme || background).then(|| old.background.clone()),
             artwork: wallpaper.then(|| old.artwork.clone()),
@@ -191,11 +210,13 @@ impl Before {
         .into_iter()
         .flatten()
         .chain(self.visuals.fields().map(AppearanceField::Visual))
+        .chain(self.fonts.fields())
         .collect()
     }
 
     fn apply(&self, choice: &mut SavedAppearance) {
         self.accents.apply(&mut choice.personalization);
+        self.fonts.apply(&mut choice.personalization);
         self.visuals.apply(&mut choice.personalization.visuals);
         if let Some(design) = &self.design {
             choice.design.clone_from(design);
@@ -245,11 +266,16 @@ impl Before {
                 .into_iter()
                 .map(AppearanceField::Visual),
         );
+        conflicts.extend(self.fonts.exclude_overlaps(&later.fonts));
         conflicts
     }
 }
 
 impl SavedAppearance {
+    fn font_changes_from(&self, prior: &Self) -> Vec<FontChange> {
+        FontChanges::between(&prior.personalization, &self.personalization).describe(&prior.personalization)
+    }
+
     fn accent_changes_from(&self, prior: &Self) -> Vec<AccentChange> {
         AccentChanges::between(&prior.personalization, &self.personalization).describe(&prior.personalization)
     }
@@ -260,6 +286,7 @@ impl SavedAppearance {
         next.visuals = self.personalization.visuals;
         next.locked_accent = selected.locked;
         next.set_saved_accent(self, selected.adjustment);
+        next.set_saved_typography(self, self.typography());
         self.personalization = next;
     }
 
@@ -274,6 +301,7 @@ impl SavedAppearance {
             from_agent: self.from_agent,
             fields: self.before.fields(),
             accent_changes: self.accent_changes_from(&prior),
+            font_changes: self.font_changes_from(&prior),
             before: HistoryValues::from(&prior),
             after: HistoryValues::from(self),
         }
@@ -420,6 +448,7 @@ impl AppearanceLock {
             fields: Before::between(&self.current, &next).fields(),
             conflicts: Vec::new(),
             accent_conflicts: Vec::new(),
+            font_conflicts: Vec::new(),
             next,
         })
     }
@@ -446,6 +475,8 @@ impl AppearanceLock {
         };
         let mut withheld = saved.before.accents.clone();
         withheld.exclude_overlaps(&undo.accents);
+        let mut skipped_fonts = saved.before.fonts.clone();
+        skipped_fonts.exclude_overlaps(&undo.fonts);
         let combine = match (undo.design.is_some(), undo.artwork.is_some()) {
             (true, false) => saved.artwork != self.current.artwork,
             (false, true) if saved.design != self.current.design => {
@@ -470,6 +501,7 @@ impl AppearanceLock {
             fields: Before::between(&self.current, &next).fields(),
             conflicts,
             accent_conflicts: withheld.describe(&self.current.personalization),
+            font_conflicts: skipped_fonts.describe(&self.current.personalization),
             next,
         })
     }

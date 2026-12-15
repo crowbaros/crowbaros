@@ -73,6 +73,7 @@ impl ThemeTrial {
         let mut active = ActiveTheme::from_theme(self.design().clone(), studio, background);
         let personalization = self.prepared.expected.choice().personalization();
         active.visuals = personalization.visuals;
+        active.typography = personalization.typography(self.design());
         active.colors = personalization
             .accents(self.design())
             .colors(&self.design().colors, studio);
@@ -110,11 +111,23 @@ impl ThemeTrial {
         if !current() {
             return Err(ActionError::conflict("This preview is no longer current.").into());
         }
-        if self.prepared.expected.choice().personalization().accents(self.design())
-            != lock.current().personalization().accents(self.design())
-        {
+        let expected = self.prepared.expected.choice().personalization();
+        let latest = lock.current().personalization();
+        let mut fields = Vec::new();
+        if expected.accents(self.design()) != latest.accents(self.design()) {
+            fields.push(AppearanceField::Accent);
+        }
+        let reviewed = expected.typography(self.design());
+        let saved = latest.typography(self.design());
+        if reviewed.adjustment.interface != saved.adjustment.interface {
+            fields.push(AppearanceField::InterfaceFont);
+        }
+        if reviewed.adjustment.monospace != saved.adjustment.monospace {
+            fields.push(AppearanceField::MonospaceFont);
+        }
+        if !fields.is_empty() {
             return Err(AppearanceError::Conflict {
-                fields: vec![AppearanceField::Accent],
+                fields,
                 latest: Box::new(revision::read_locked(paths, &lock).0),
             });
         }

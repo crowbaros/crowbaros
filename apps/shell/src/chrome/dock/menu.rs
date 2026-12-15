@@ -431,7 +431,7 @@ impl DockMenu {
             .when(active, |d| {
                 d.bg(rgb(crowbar_theme::mix(p.canvas, signal(p.ui), 0.14)))
                     .text_color(rgb(p.text))
-                    .font_weight(FontWeight::SEMIBOLD)
+                    .font_weight(p.interface.emphasis())
             })
             .when(!active, |d| d.hover(move |s| s.bg(rgb(p.surface))));
         let first = self.first;
@@ -543,7 +543,7 @@ impl DockMenu {
                     .when_some(row.detail.filter(|_| height > ROW_HEIGHT), |d, detail| {
                         d.child(
                             div()
-                                .text_size(px(11.5))
+                                .text_size(p.interface.px(11.5))
                                 .text_color(rgb(p.muted))
                                 .truncate()
                                 .child(detail),
@@ -554,7 +554,7 @@ impl DockMenu {
                 d.child(
                     div()
                         .flex_none()
-                        .text_size(px(11.5))
+                        .text_size(p.interface.px(11.5))
                         .text_color(rgb(p.muted))
                         .debug_selector(|| place.clone())
                         .child(place),
@@ -666,7 +666,7 @@ impl Render for DockMenu {
             .border_1()
             .border_color(rgb(crowbar_theme::mix(p.canvas, p.text, 0.21)))
             .text_color(rgb(p.text))
-            .text_size(px(13.))
+            .text_size(p.interface.px(13.))
             .line_height(px(17.))
             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
             .when(limited && layout.compact, |d| {
@@ -689,7 +689,7 @@ impl Render for DockMenu {
             .track_focus(&self.focus)
             .size_full()
             .relative()
-            .font_family(crowbar_ui::FONT_UI)
+            .font(p.interface.font())
             .on_action(cx.listener(|this, _: &Close, w, cx| this.close(w, cx)))
             .on_key_down(cx.listener(Self::key))
             .capture_any_mouse_down(cx.listener(|this, event: &MouseDownEvent, w, _| {

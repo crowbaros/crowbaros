@@ -19,10 +19,12 @@ fn a_field_marked_write_only_is_secret_and_no_other_is() {
 #[test]
 fn the_whole_catalog_reads_back_as_it_was_printed() {
     let catalog = describe();
-    let printed = serde_json::to_string_pretty(&catalog).unwrap();
+    let printed = serde_json::to_string(&catalog).unwrap();
+    let bytes = printed.len() + 1;
+    assert!(bytes <= 256 * 1024, "Action discovery uses {bytes} bytes");
     let read: CatalogDescription = serde_json::from_str(&printed).unwrap();
     assert_eq!(read, catalog);
-    assert_eq!(serde_json::to_string_pretty(&read).unwrap(), printed);
+    assert_eq!(serde_json::to_string(&read).unwrap(), printed);
 }
 
 #[test]
@@ -473,6 +475,51 @@ fn visual_settings_are_sparse_in_edits_and_complete_in_saved_choices() {
             assert_eq!(choice.visuals.fields().collect::<Vec<_>>(), [field]);
         }
     }
-    let bytes = serde_json::to_vec(&describe()).unwrap().len() + 1;
-    assert!(bytes <= 256 * 1024, "Action discovery uses {bytes} bytes");
+}
+
+#[test]
+fn typography_documents_each_control_and_the_history_of_both_roles() {
+    let set = descriptor_for(ActionId::AppearanceSet);
+    let input = &set.input_schema["properties"]["typography"];
+    assert_eq!(input["minProperties"], 1);
+    assert_eq!(input["additionalProperties"], false);
+    let props = input["properties"].as_object().unwrap();
+    assert_eq!(props.len(), 10);
+    for (name, option) in props {
+        let values = option["enum"]
+            .as_array()
+            .cloned()
+            .unwrap_or_else(|| vec![json!(true), json!(false)]);
+        for value in values {
+            let args = json!({"typography":{name:value}});
+            let edit: crate::appearance::AppearanceSetArgs = serde_json::from_value(args.clone()).unwrap();
+            assert!(!edit.is_empty());
+            assert_eq!(serde_json::to_value(edit).unwrap()["typography"], args["typography"]);
+        }
+    }
+    let saved = &set.output_schema["properties"]["typography"];
+    let history = descriptor_for(ActionId::AppearanceHistory);
+    let entry = &history.output_schema["properties"]["entries"]["items"]["properties"];
+    for role in ["interface", "monospace"] {
+        assert_eq!(
+            saved["properties"][role]["properties"]["family"],
+            props[&format!("{role}_family")]
+        );
+        assert_eq!(
+            saved["properties"][role]["properties"]["source"]["enum"],
+            json!(["default", "adjustment", "locked"])
+        );
+        assert!(
+            entry["fields"]["items"]["enum"]
+                .as_array()
+                .unwrap()
+                .contains(&json!(format!("{role}-font")))
+        );
+    }
+    for action in [ActionId::AppearanceRestore, ActionId::ThemeUndo] {
+        let output = descriptor_for(action).output_schema;
+        for property in ["font_changes", "font_conflicts"] {
+            assert_eq!(output["properties"][property]["items"], entry["font_changes"]["items"]);
+        }
+    }
 }

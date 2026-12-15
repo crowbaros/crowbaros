@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MIT
 
 use super::{
-    AccentChange, AppReport, Appearance, AppearanceField, AppearancePaths, BackgroundPreview, NoAnimations,
+    AccentChange, AppReport, Appearance, AppearanceField, AppearancePaths, BackgroundPreview, FontChange, NoAnimations,
     WallpaperOrigin, revision, store,
 };
 use crate::ActionError;
@@ -121,6 +121,10 @@ pub struct HistoryResult {
     pub accent_changes: Vec<AccentChange>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub accent_conflicts: Vec<AccentChange>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub font_changes: Vec<FontChange>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub font_conflicts: Vec<FontChange>,
     pub warnings: Vec<String>,
 }
 
@@ -298,6 +302,8 @@ fn apply(
     let conflicts = plan.conflicts().to_vec();
     let accent_changes = plan.accent_changes(lock.current());
     let accent_conflicts = plan.accent_conflicts().to_vec();
+    let font_changes = plan.font_changes(lock.current());
+    let font_conflicts = plan.font_conflicts().to_vec();
     let status = if needs_decision {
         HistoryStatus::NeedsDecision
     } else if fields.is_empty() {
@@ -340,6 +346,8 @@ fn apply(
         conflicts,
         accent_changes,
         accent_conflicts,
+        font_changes,
+        font_conflicts,
         warnings,
     })
 }

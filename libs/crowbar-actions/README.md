@@ -756,6 +756,7 @@ These fields identify the saved choice even under Studio Mode.
 | `wallpaper_pinned` | True for personal pictures and pictures of unverified origin. The saved theme background remains available underneath the pin. |
 | `accent` | Displayed hex color and its source, plus the requested color and its source. See [Personal accents](#personal-accents). |
 | `theme_accent` | The selected design's local accent, or null for inheritance. A lock can hide this on screen. |
+| `typography` | Requested [interface and monospace fonts](#typography), their sources and the selected design's adjustments. |
 | `studio`, `reduced_motion` | Studio Mode and motion preferences. |
 | `automation_paused` | Whether recovery has paused automatic appearance changes. |
 
@@ -850,6 +851,46 @@ values. An empty object, `null` and unknown settings are refused. The
 reply and the before and after choices in history include all nine
 settings. Undo checks for later edits to each control separately.
 
+### Typography
+
+Choose a [font pair](../../apps/studio-settings/README.md#typography)
+or edit just one font. The lock in this example keeps the large
+interface font across theme switches. The smaller monospace text
+belongs to the current theme.
+
+```sh
+crowbar appearance set --font-pair modern --interface-size large --lock-interface true
+crowbar appearance set --monospace-size small --monospace-weight semibold
+crowbar appearance get --json
+crowbar appearance set --input '{"typography":{"monospace_family":"ibm-plex-mono"}}'
+crowbar appearance set --lock-interface false --reset-fonts both
+```
+
+Use `--interface-family` or `--monospace-family` for a single family.
+Each role also accepts `small`, `medium` or `large` for size and
+`regular`, `semibold` or `bold` for weight. `--lock-interface` and
+`--lock-monospace` take `true` or `false`.
+
+In one request, `reset` clears the local `interface`, `monospace` or
+`both` first. Then `pairing` chooses the families and explicit role
+settings take precedence. Locks apply last. Editing a role under an
+existing lock changes its local value. Include the corresponding lock
+flag with `true` to lock the edited value as well. On a theme with no
+local choice, a partial edit starts from the bundled defaults. To keep
+a locked family while changing its size across themes, specify the
+family, size and weight together with the lock flag.
+
+Omit unused keys. An empty `typography` object, unknown keys and null
+values are refused.
+
+In the response, `typography.interface` and `typography.monospace` each
+give the requested `family`, `size`, `weight` and `source`. A source of
+`locked` takes precedence over `adjustment` and `default`. Each role's
+`adjustment` holds the local value or null. Apps check the fonts
+available to them. Studio Settings shows the actual fallback.
+History records `font_changes` and reports overlapping edits in
+`font_conflicts` when reviewing Undo.
+
 ### Recover a readable desktop
 
 Run `crowbar appearance reset` from a terminal, including a text console
@@ -860,8 +901,9 @@ frames and shell immediately.
 
 The new revision uses embedded Nullkeel Dark and Signal Feather. It
 restores Crowbar style, Comfortable density and Automatic effects.
-It clears style overrides, personal accents and the lock, turns off Studio Mode,
-retains reduced motion and pauses appearance rules. The desktop uses
+It clears style overrides, personal accents, font choices and their
+locks, turns off Studio Mode, retains reduced motion and pauses
+appearance rules. The desktop uses
 its standard opaque surfaces, frame geometry, fonts, sizes, icons and
 cursor. Personal themes and their files stay in place. A trial ends
 and a draft started before recovery needs review.

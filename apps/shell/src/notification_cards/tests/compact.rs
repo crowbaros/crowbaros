@@ -73,6 +73,7 @@ fn a_lone_notification_uses_the_space_for_its_summary(cx: &mut TestAppContext) {
         let layout = Layout::fit(
             &[card("Copy complete", "Three documents copied.")],
             size(px(213.), px(133.)),
+            crowbar_ui::UiPalette::default().interface,
             cx,
         );
         assert!(!layout.inline);
@@ -154,7 +155,12 @@ fn three_summaries_keep_their_own_lines_when_the_last_body_drops_out(cx: &mut Te
                 let body = if bodies & bit == 0 { "" } else { "Review sketches." };
                 card("Meeting in ten minutes", body)
             });
-            let layout = Layout::fit(&cards, size(px(365.), px(228.)), cx);
+            let layout = Layout::fit(
+                &cards,
+                size(px(365.), px(228.)),
+                crowbar_ui::UiPalette::default().interface,
+                cx,
+            );
             assert!(!layout.inline, "bodies {bodies:03b}");
             assert!(layout.rows.iter().all(|row| row.summary == 1 && row.body == 0));
             let place = layout.place(None).unwrap();
@@ -169,7 +175,12 @@ fn long_messages_keep_their_inset_on_a_short_desktop(cx: &mut TestAppContext) {
         let summary = "An important update ".repeat(5);
         let body = "More details here. ".repeat(20);
         let cards = [(); 3].map(|()| card(&summary, &body));
-        let layout = Layout::fit(&cards, size(px(640.), px(480.)), cx);
+        let layout = Layout::fit(
+            &cards,
+            size(px(640.), px(480.)),
+            crowbar_ui::UiPalette::default().interface,
+            cx,
+        );
         assert_eq!(layout.spacing.pad, 7.);
         for row in &layout.rows {
             assert_eq!((row.summary, row.body), (2, 3));
@@ -178,4 +189,48 @@ fn long_messages_keep_their_inset_on_a_short_desktop(cx: &mut TestAppContext) {
         let place = layout.place(None).unwrap();
         assert!(place.top + place.height + DOCK_HEIGHT < 480.);
     });
+}
+
+#[test]
+fn a_visible_notification_reflows_when_the_interface_font_changes() {
+    use crowbar_theme::typography::{FontEdits, Size, Weight};
+
+    let platform = gpui_platform::current_platform(true);
+    let mut cx = TestAppContext::build_with_text_system(TestDispatcher::new(0), None, platform.text_system());
+    cx.update(crowbar_ui::load_fonts);
+    let model = test_model(LauncherClient::default(), &mut cx);
+    resize(1280, 800, &mut cx);
+    let apply = |size, weight, cx: &mut TestAppContext| {
+        let mut update = crate::theme_catalog::fallback(false, None);
+        FontEdits {
+            interface_size: Some(size),
+            interface_weight: Some(weight),
+            ..Default::default()
+        }
+        .apply(&mut update.saved.catalog.active.typography);
+        cx.update(|cx| assert!(crate::apply_appearance(&model, update, cx)));
+        cx.run_until_parked();
+    };
+    apply(Size::Small, Weight::Regular, &mut cx);
+    show(
+        &model,
+        1,
+        "Copy complete",
+        "The selected files are ready in your project folder.",
+        &mut cx,
+    );
+    let lines = |cx: &TestAppContext| {
+        model.read_with(cx, |m, cx| {
+            super::super::cards_window(m).unwrap().read(cx).unwrap().layout.rows[0].body
+        })
+    };
+    let (handle, small) = model.read_with(&cx, |m, _| m.notify_window.unwrap());
+    assert_eq!(lines(&cx), 1);
+    apply(Size::Large, Weight::Bold, &mut cx);
+    let (current, large) = model.read_with(&cx, |m, _| m.notify_window.unwrap());
+    assert_eq!(current, handle);
+    assert_eq!(lines(&cx), 2);
+    assert!(large.height > small.height + 12., "{small:?} to {large:?}");
+    apply(Size::Small, Weight::Regular, &mut cx);
+    assert_eq!(model.read_with(&cx, |m, _| m.notify_window.unwrap().1), small);
 }

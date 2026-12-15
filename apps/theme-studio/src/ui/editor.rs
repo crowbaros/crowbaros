@@ -3,9 +3,7 @@ use super::{
     Action, AddImage, Appearance, BackTab, CancelClose, ChooseImage, ControlSpec, Pick, Quit, RefreshThemes, SaveTheme,
     Studio, StudioControl as Control, Tab, ThemeColors, ToggleMode,
 };
-use crowbar_ui::{
-    FONT_MONO, FONT_UI, UiPalette, bind_activate, compact, confirm_bar, desktop_scene, status_footer, window_controls,
-};
+use crowbar_ui::{UiPalette, bind_activate, compact, confirm_bar, desktop_scene, status_footer, window_controls};
 use gpui::{prelude::*, *};
 use gpui_component::tooltip::Tooltip;
 
@@ -19,10 +17,10 @@ fn swatches(c: &ThemeColors, width: f32, height: f32) -> Div {
     )
 }
 
-fn heading(text: impl Into<SharedString>) -> Div {
+fn heading(p: UiPalette, text: impl Into<SharedString>) -> Div {
     div()
-        .text_size(px(15.))
-        .font_weight(FontWeight::SEMIBOLD)
+        .text_size(p.interface.px(15.))
+        .font_weight(p.interface.emphasis())
         .child(text.into())
 }
 
@@ -104,7 +102,7 @@ impl Studio {
             )
             .w(px(32.))
             .px_0()
-            .text_size(px(18.))
+            .text_size(p.interface.px(18.))
             .aria_label("Refresh themes")
             .tooltip(|w, cx| Tooltip::new("Refresh themes · Ctrl+R").build(w, cx));
         let mut list = div()
@@ -166,7 +164,7 @@ impl Studio {
                                 .min_w_0()
                                 .flex_1()
                                 .truncate()
-                                .font_weight(FontWeight::SEMIBOLD)
+                                .font_weight(p.interface.emphasis())
                                 .child(name),
                         )
                         .when(active, |d| {
@@ -198,7 +196,7 @@ impl Studio {
                     )
                     .w(px(28.))
                     .px_0()
-                    .text_size(px(17.))
+                    .text_size(p.interface.px(17.))
                     .aria_label(format!("Delete {}", self.themes[i].name))
                     .tooltip(|w, cx| Tooltip::new("Delete theme…").build(w, cx));
                 row = row.child(remove);
@@ -221,7 +219,7 @@ impl Studio {
                     .items_center()
                     .justify_between()
                     .pl_2()
-                    .child(heading("Installed themes"))
+                    .child(heading(p, "Installed themes"))
                     .child(refresh),
             )
             .child(list)
@@ -249,8 +247,8 @@ impl Studio {
             .child(div().mb_2().child(desktop_scene(None, p, 252.)))
             .child(
                 div()
-                    .text_size(px(23.))
-                    .font_weight(FontWeight::SEMIBOLD)
+                    .text_size(p.interface.px(23.))
+                    .font_weight(p.interface.emphasis())
                     .child("Start with a picture"),
             )
             .child(
@@ -270,7 +268,7 @@ impl Studio {
             .child(
                 div()
                     .text_color(rgb(p.muted))
-                    .text_size(px(12.))
+                    .text_size(p.interface.px(12.))
                     .child("PNG, JPEG, WebP, GIF, BMP or TIFF"),
             )
     }
@@ -335,7 +333,7 @@ impl Studio {
                         .justify_center()
                         .when(selected, |d| {
                             d.text_color(rgb(crowbar_theme::contrast_fg(color)))
-                                .text_size(px(12.))
+                                .text_size(p.interface.px(12.))
                                 .child("✓")
                         }),
                 );
@@ -350,14 +348,14 @@ impl Studio {
             .flex()
             .flex_col()
             .gap(px(12.))
-            .child(heading("Theme name"))
+            .child(heading(p, "Theme name"))
             .child(crowbar_ui::component_input(&self.name, w, cx))
             .child(
                 div()
                     .flex()
                     .items_center()
                     .justify_between()
-                    .child(heading("Appearance"))
+                    .child(heading(p, "Appearance"))
                     .child(modes),
             )
             .child(
@@ -365,11 +363,11 @@ impl Studio {
                     .flex()
                     .items_center()
                     .justify_between()
-                    .child(heading("Accent"))
+                    .child(heading(p, "Accent"))
                     .child(
                         div()
-                            .font_family(FONT_MONO)
-                            .text_size(px(12.))
+                            .font(p.mono.font())
+                            .text_size(p.mono.px(12.))
                             .text_color(rgb(p.muted))
                             .child(crowbar_theme::hex(self.colors.accent)),
                     ),
@@ -398,7 +396,7 @@ impl Studio {
             .flex()
             .items_center()
             .gap_2()
-            .child(heading("Wallpapers"))
+            .child(heading(p, "Wallpapers"))
             .child(div().text_color(rgb(p.muted)).child(format!("{count} / 16")))
             .child(div().flex_1())
             .when(count > 1, |d| {
@@ -460,7 +458,7 @@ impl Studio {
                         .rounded(px(6.))
                         .object_fit(ObjectFit::Cover),
                 )
-                .child(div().truncate().text_size(px(12.)).child(name));
+                .child(div().truncate().text_size(p.interface.px(12.)).child(name));
             let target = cx.weak_entity();
             strip = strip.child(bind_activate(tile, enabled, move |w, cx| {
                 let _ = target.update(cx, |s, cx| s.execute(Action::Show(i), w, cx));
@@ -630,7 +628,7 @@ impl Render for Studio {
             }
         }
         let (title, content) = if let Some(sheet) = &self.review {
-            (sheet.title(), sheet.content(w).into_any_element())
+            (sheet.title(), sheet.content(w, p).into_any_element())
         } else {
             ("Create a theme".into(), self.editor(w, cx).into_any_element())
         };
@@ -640,8 +638,8 @@ impl Render for Studio {
             .flex_col()
             .bg(rgb(p.canvas))
             .text_color(rgb(p.text))
-            .font_family(FONT_UI)
-            .text_size(px(13.))
+            .font(p.interface.font())
+            .text_size(p.interface.px(13.))
             .key_context("ThemeStudio")
             .track_focus(&self.focus)
             .on_action(cx.listener(|s, _: &ChooseImage, w, cx| s.execute(Action::Choose(Pick::Source), w, cx)))

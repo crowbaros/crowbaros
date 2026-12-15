@@ -12,6 +12,8 @@ fn fields() -> Value {
     let mut fields = vec![
         json!("theme"),
         json!("accent"),
+        json!("interface-font"),
+        json!("monospace-font"),
         json!("wallpaper"),
         json!("studio"),
         json!("reduced-motion"),
@@ -44,6 +46,21 @@ fn accent_changes() -> Value {
     })
 }
 
+fn font_changes() -> Value {
+    json!({
+        "type":"array",
+        "description":"Only affected roles are shown. Null means inherited for a theme and unlocked for a lock.",
+        "items":{
+            "type":"object","additionalProperties":false,"required":["scope","before","after"],
+            "properties":{
+                "scope":{"enum":["lock","theme"]},"theme_id":settings::theme_id_schema(),"personal_theme":{"type":"boolean"},
+                "before":super::typography::pair(),"after":super::typography::pair()
+            },
+            "if":{"properties":{"scope":{"const":"theme"}}},"then":{"required":["theme_id","personal_theme"]}
+        }
+    })
+}
+
 fn choices() -> Value {
     json!({
         "type": "object",
@@ -58,6 +75,7 @@ fn choices() -> Value {
             "accent": settings::accent_schema(),
             "theme_accent": settings::theme_accent_schema(),
             "visuals": settings::visuals_schema(),
+            "typography": super::typography::stored(),
             "background": { "type": ["string", "null"] },
             "background_revision": { "type": ["string", "null"] },
             "wallpaper": { "type": "string", "enum": settings::wallpaper_slugs() },
@@ -91,6 +109,7 @@ fn entry() -> Value {
             "from_agent": { "type": "boolean", "description": "Whether the change was marked as coming from an Agent thread." },
             "fields": fields(),
             "accent_changes": accent_changes(),
+            "font_changes": font_changes(),
             "before": choices(),
             "after": choices()
         }
@@ -159,6 +178,8 @@ fn outcome(statuses: &[&str]) -> Value {
     props["conflicts"] = fields();
     props["accent_changes"] = accent_changes();
     props["accent_conflicts"] = accent_changes();
+    props["font_changes"] = font_changes();
+    props["font_conflicts"] = font_changes();
     props["accent_conflicts"]["description"] = json!(
         "Later edits kept by default. Each before is the current value, each after the value that replacement would restore."
     );

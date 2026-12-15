@@ -127,6 +127,45 @@ fn a_style_change_reaches_the_frames_without_a_palette_change() {
     assert_eq!(watcher.initial().unwrap().saved, saved);
 }
 
+#[gpui::test]
+fn a_font_only_update_changes_the_shell_without_sending_fonts_to_fulcrum(cx: &mut gpui::TestAppContext) {
+    use crate::{apply_appearance, tests::test_model};
+    use crowbar_theme::typography::{FontEdits, Pairing, Size, Weight};
+
+    let service = Service::new();
+    let (watcher, mut stream, frames) = service.start();
+    let model = test_model(service.client.clone(), cx);
+    let mut saved = choice(1, Theme::Light);
+    event(&mut stream, 1, 1);
+    service.reply(&saved);
+    assert_eq!(frames.recv_timeout(TIMEOUT).unwrap(), saved.catalog.active.colors);
+    cx.update(|cx| assert!(apply_appearance(&model, take(&watcher), cx)));
+    let before = model.read_with(cx, |m, _| m.palette().ui);
+    saved.revision += 1;
+    FontEdits {
+        pairing: Some(Pairing::Modern),
+        interface_size: Some(Size::Large),
+        monospace_weight: Some(Weight::Bold),
+        lock_interface: Some(true),
+        ..Default::default()
+    }
+    .apply(&mut saved.catalog.active.typography);
+    event(&mut stream, 2, 2);
+    service.reply(&saved);
+    cx.update(|cx| assert!(apply_appearance(&model, take(&watcher), cx)));
+    let after = model.read_with(cx, |m, _| m.palette().ui);
+    assert_eq!(after.interface.size, Size::Large);
+    assert_eq!(after.mono.weight, Weight::Bold);
+    assert_eq!(after.interface.family, crowbar_ui::FONT_UI);
+    assert_eq!(after.mono.family, crowbar_ui::FONT_MONO);
+    assert_eq!(after.canvas, before.canvas);
+    event(&mut stream, 3, 3);
+    service.reply(&choice(3, Theme::Light));
+    cx.update(|cx| assert!(apply_appearance(&model, take(&watcher), cx)));
+    assert_eq!(model.read_with(cx, |m, _| m.palette().ui), before);
+    assert!(frames.recv_timeout(Duration::from_millis(100)).is_err());
+}
+
 #[test]
 fn duplicate_and_stale_notifications_do_no_work_but_a_gap_rereads_the_latest_choice() {
     let service = Service::new();
@@ -874,11 +913,22 @@ fn recovery_gesture_is_immediate_and_an_older_picture_cannot_come_back(cx: &mut 
     let mut light = choice(5, Theme::Light);
     light.trial_sequence = Some(7);
     light.preferences.reduced_motion = false;
+    crowbar_theme::typography::FontEdits {
+        pairing: Some(crowbar_theme::typography::Pairing::Geometric),
+        monospace_size: Some(crowbar_theme::typography::Size::Large),
+        lock_monospace: Some(true),
+        ..Default::default()
+    }
+    .apply(&mut light.catalog.active.typography);
     event(&mut stream, 1, 5);
     service.reply(&light);
     assert_eq!(frames.recv_timeout(TIMEOUT).unwrap(), light.catalog.active.colors);
     cx.update(|cx| follow_appearance(model.clone(), watcher, cx));
     assert!(!model.read_with(cx, |m, _| m.palette().is_dark()));
+    assert_eq!(
+        model.read_with(cx, |m, _| m.palette().mono.size),
+        crowbar_theme::typography::Size::Large
+    );
     event(&mut stream, 2, 5);
     let mut slow = service.request(Request::Appearance {});
     let incoming = crate::compositor::Event::ResetAppearance;
@@ -893,6 +943,10 @@ fn recovery_gesture_is_immediate_and_an_older_picture_cannot_come_back(cx: &mut 
     assert!(model.read_with(cx, |m, _| m.palette().is_dark()));
     assert!(!model.read_with(cx, |m, _| m.preferences.reduced_motion));
     assert!(model.read_with(cx, |m, _| m.wallpaper.is_none()));
+    assert_eq!(
+        model.read_with(cx, |m, _| m.palette().mono),
+        crowbar_ui::UiPalette::default().mono
+    );
     let older = choice(5, Theme::WarmPaper);
     write_json_line(&mut slow, &Reply::Accepted(older)).unwrap();
     assert!(frames.recv_timeout(Duration::from_millis(100)).is_err());

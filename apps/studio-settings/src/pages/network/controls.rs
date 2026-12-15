@@ -9,8 +9,8 @@ use crate::network::{WifiNetwork, WifiState, WifiStation, signal_quality};
 use crate::pages::choices;
 use crate::pages::common::{PageAction, device_button, reveal_group, tab_focus, toggled};
 use crate::theme::Palette;
-use crowbar_ui::{FONT_MONO, TEXT_BODY, TEXT_SUPPORTING, compact::search_field};
-use gpui::{Context, Div, FocusHandle, Focusable, FontWeight, Role, Stateful, Window, div, prelude::*, px, rgb};
+use crowbar_ui::{TEXT_BODY, TEXT_SUPPORTING, compact::search_field};
+use gpui::{Context, Div, FocusHandle, Focusable, Role, Stateful, Window, div, prelude::*, px, rgb};
 
 pub(super) struct Row {
     network: WifiNetwork,
@@ -143,7 +143,7 @@ impl NetworkPage {
                     .id("no-networks")
                     .role(Role::Status)
                     .aria_label(message)
-                    .text_size(px(TEXT_BODY))
+                    .text_size(p.interface.px(TEXT_BODY))
                     .text_color(rgb(p.muted))
                     .child(message),
             );
@@ -225,7 +225,7 @@ impl Controls<'_> {
                     .id("scan-guidance")
                     .role(Role::Status)
                     .aria_label(message)
-                    .text_size(px(TEXT_SUPPORTING))
+                    .text_size(self.p.interface.px(TEXT_SUPPORTING))
                     .text_color(rgb(self.p.muted))
                     .child(message),
             );
@@ -279,8 +279,10 @@ impl Controls<'_> {
                         div()
                             .debug_selector(move || label)
                             .when(paired, |d| d.flex_1().min_w_0())
-                            .when(short, |name| name.font_family(FONT_MONO).text_size(px(TEXT_SUPPORTING)))
-                            .font_weight(FontWeight::SEMIBOLD)
+                            .when(short, |name| {
+                                name.font(p.mono.font()).text_size(p.mono.px(TEXT_SUPPORTING))
+                            })
+                            .font_weight(if short { p.mono } else { p.interface }.emphasis())
                             .child(net.ssid.clone()),
                     )
                     .child(
@@ -288,7 +290,7 @@ impl Controls<'_> {
                             .debug_selector(move || status)
                             .when(paired, gpui::Styled::flex_none)
                             .text_color(rgb(p.muted))
-                            .text_size(px(TEXT_SUPPORTING))
+                            .text_size(p.interface.px(TEXT_SUPPORTING))
                             .child(caption),
                     ),
             )
@@ -400,11 +402,11 @@ impl Controls<'_> {
             .aria_label(format!("Submit passphrase for {ssid}"));
         let title = format!("Connect to {ssid}");
         let heading = div()
-            .text_size(px(TEXT_BODY))
-            .font_weight(FontWeight::SEMIBOLD)
+            .text_size(p.interface.px(TEXT_BODY))
+            .font_weight(p.interface.emphasis())
             .when(short, |d| {
-                d.font_family(FONT_MONO)
-                    .text_size(px(TEXT_SUPPORTING))
+                d.font(p.mono.font())
+                    .text_size(p.mono.px(TEXT_SUPPORTING))
                     .line_height(px(12.))
             })
             .child(if short { ssid.to_owned() } else { title.clone() });

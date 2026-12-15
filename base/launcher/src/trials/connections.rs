@@ -236,6 +236,11 @@ fn shell_and_native_clients_follow_the_preview_and_cancel_reveals_the_latest_sav
         &d.paths(),
         &AppearanceSetArgs {
             reduced_motion: Some(false),
+            typography: crowbar_theme::typography::FontEdits {
+                pairing: Some(crowbar_theme::typography::Pairing::Modern),
+                lock_monospace: Some(true),
+                ..Default::default()
+            },
             visuals: crowbar_theme::style::StyleEdits {
                 style: Some(crowbar_theme::style::Style::Sharp),
                 ..Default::default()
@@ -247,6 +252,9 @@ fn shell_and_native_clients_follow_the_preview_and_cancel_reveals_the_latest_sav
     assert_eq!(next(&mut watch)["revision"], saved.revision);
     assert_eq!(d.snapshot()["active"]["theme_id"], "harbor");
     assert_eq!(d.snapshot()["active"]["visuals"]["style"], "sharp");
+    let typography = &d.snapshot()["active"]["typography"];
+    assert_eq!(typography["locked"]["monospace"]["family"], "jetbrains-mono");
+    assert!(typography["adjustment"]["interface"].is_null());
     let canceled = d.command(TrialCommand::Cancel {
         trial_id: id.to_owned(),
     });
@@ -256,6 +264,10 @@ fn shell_and_native_clients_follow_the_preview_and_cancel_reveals_the_latest_sav
     let after = d.snapshot();
     assert_eq!(after["active"]["theme_id"], saved.theme_id);
     assert_eq!(after["active"]["visuals"]["style"], "sharp");
+    assert_eq!(
+        after["active"]["typography"]["adjustment"]["interface"]["family"],
+        "inter"
+    );
     assert_eq!(after["preferences"]["reduced_motion"], false);
     assert_eq!(next(&mut d.shell(Request::WallpaperData { revision }))["ok"], false);
     assert_eq!(d.home.store().appearance_history().unwrap().len(), 1);

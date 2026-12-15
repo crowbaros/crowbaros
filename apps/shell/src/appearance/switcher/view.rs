@@ -111,7 +111,7 @@ impl Layout {
         (width >= 72.).then_some(width.min(196.))
     }
 
-    fn fit_tile(&self, tile: Stateful<Div>) -> Stateful<Div> {
+    fn fit_tile(&self, ui: UiPalette, tile: Stateful<Div>) -> Stateful<Div> {
         tile.when(self.compact, |tile| {
             tile.w(px(self.tile_width()))
                 .h(px(self.tile_height()))
@@ -119,7 +119,7 @@ impl Layout {
                 .gap(px(3.))
                 .when(self.inline(), |tile| tile.flex_row().gap(px(7.)))
                 .p(px(2.))
-                .text_size(px(11.5))
+                .text_size(ui.interface.px(11.5))
                 .rounded(px(7.))
         })
     }
@@ -215,7 +215,7 @@ impl ThemeSwitcher {
         let el = button(id, handle.as_ref(), title, palette, w, variant, enabled && !self.busy)
             .h(px(32.))
             .px(px(9.))
-            .text_size(px(13.))
+            .text_size(palette.interface.px(13.))
             .whitespace_nowrap()
             .when(
                 !matches!(control, Control::Keep | Control::Themes | Control::Wallpapers),
@@ -355,7 +355,7 @@ impl ThemeSwitcher {
         };
         let palette_text = signal(ui);
         layout
-            .fit_tile(self.tile(Control::Theme(id), desc, selected, w, cx))
+            .fit_tile(ui, self.tile(Control::Theme(id), desc, selected, w, cx))
             .when(candidate, |el| el.bg(rgb(hover)))
             .when_some(layout.scene_width(), |el, width| {
                 el.child(styled_desktop_scene(
@@ -378,7 +378,7 @@ impl ThemeSwitcher {
                             .when(favorite, |caption| {
                                 caption.child(crowbar_ui::compact::favorite_star(ui))
                             })
-                            .child(label(name).font_weight(FontWeight::SEMIBOLD)),
+                            .child(label(name).font_weight(ui.interface.emphasis())),
                     )
                     .when(
                         selected || candidate || !layout.compact && status != "Installed",
@@ -392,7 +392,7 @@ impl ThemeSwitcher {
                                     status
                                 })
                                 .flex_shrink_0()
-                                .text_size(px(if selected { 15. } else { 12. }))
+                                .text_size(if selected { px(15.) } else { ui.interface.px(12.) })
                                 .text_color(rgb(if selected {
                                     palette_text
                                 } else {
@@ -425,7 +425,8 @@ impl ThemeSwitcher {
         } else {
             artwork_title(&name)
         };
-        let check = signal(m.palette().ui);
+        let ui = m.palette().ui;
+        let check = signal(ui);
         let key = self.browser.key(index, &name);
         let mut picture = div()
             .w_full()
@@ -456,13 +457,16 @@ impl ThemeSwitcher {
             picture = picture.child("Loading…");
         }
         layout
-            .fit_tile(self.tile(
-                Control::Background(name.clone()),
-                format!("Wallpaper: {title}"),
-                selected,
-                w,
-                cx,
-            ))
+            .fit_tile(
+                ui,
+                self.tile(
+                    Control::Background(name.clone()),
+                    format!("Wallpaper: {title}"),
+                    selected,
+                    w,
+                    cx,
+                ),
+            )
             .aria_description(name)
             .when_some(layout.scene_width(), |tile, width| {
                 tile.child(picture.when(layout.compact, |picture| {
@@ -475,7 +479,7 @@ impl ThemeSwitcher {
                     .min_w_0()
                     .h(px(21.))
                     .justify_between()
-                    .child(label(title).font_weight(FontWeight::SEMIBOLD))
+                    .child(label(title).font_weight(ui.interface.emphasis()))
                     .when(selected, |el| {
                         el.child(label("✓").flex_shrink_0().text_size(px(15.)).text_color(rgb(check)))
                     }),
@@ -505,6 +509,7 @@ impl ThemeSwitcher {
         }
         if layout.results == 0 {
             let empty = self.empty_message();
+            let p = self.model.read(cx).palette();
             if layout.compact {
                 return content.when(!self.browser.themes.is_empty(), |row| {
                     row.child(self.small_action(Control::ShowAll, "Show all themes", true, w, cx))
@@ -524,8 +529,8 @@ impl ThemeSwitcher {
                         .role(Role::Status)
                         .aria_label(empty)
                         .max_w_full()
-                        .text_size(px(15.))
-                        .font_weight(FontWeight::SEMIBOLD),
+                        .text_size(p.interface.px(15.))
+                        .font_weight(p.interface.emphasis()),
                 )
                 .when(!self.browser.themes.is_empty(), |row| {
                     row.child(self.action(Control::ShowAll, "Show all themes", true, w, cx))
@@ -589,7 +594,7 @@ impl ThemeSwitcher {
                 .min_h(px(24.))
                 .flex()
                 .items_center()
-                .text_size(px(12.))
+                .text_size(p.interface.px(12.))
                 .text_color(rgb(p.muted))
         };
         let message = |text: String| line().aria_label(text.clone()).child(text);
@@ -710,7 +715,7 @@ impl ThemeSwitcher {
                 .role(Role::Tab)
                 .aria_selected(selected)
                 .px_2()
-                .text_size(px(14.))
+                .text_size(p.interface.px(14.))
                 .text_color(rgb(if selected { p.text } else { p.muted }))
                 .when(selected, |el| {
                     el.bg(rgba((signal(p.ui) << 8) | 0x1c)).text_color(rgb(signal(p.ui)))
@@ -731,8 +736,8 @@ impl ThemeSwitcher {
             && let Some(index) = self.browser.index()
         {
             label(format!("Wallpapers for {}", self.browser.themes[index].name))
-                .text_size(px(14.))
-                .font_weight(FontWeight::SEMIBOLD)
+                .text_size(p.interface.px(14.))
+                .font_weight(p.interface.emphasis())
                 .text_right()
         } else {
             let clear = (!self.browser.query.is_empty() || self.browser.filter != Filter::All)
@@ -758,7 +763,7 @@ impl ThemeSwitcher {
             .child(
                 row()
                     .child(tabs)
-                    .child(label(count).text_size(px(12.)).text_color(rgb(p.muted))),
+                    .child(label(count).text_size(p.interface.px(12.)).text_color(rgb(p.muted))),
             )
             .child(search)
     }
@@ -793,10 +798,11 @@ impl ThemeSwitcher {
             && !self.model.read(cx).preferences.studio
             && !self.browser.defaults;
         let status = self.status(layout, note_by_keep, w, cx);
-        let mut heading = row()
-            .gap_4()
-            .flex_wrap()
-            .child(label(title).font_weight(FontWeight::SEMIBOLD).text_size(px(14.)));
+        let mut heading = row().gap_4().flex_wrap().child(
+            label(title)
+                .font_weight(p.interface.emphasis())
+                .text_size(p.interface.px(14.)),
+        );
         if let Some(index) = self.desktop_index(cx)
             && let Some(accents) = self.browser.accents(index)
         {
@@ -815,7 +821,7 @@ impl ThemeSwitcher {
                     .px_2()
                     .py(px(1.))
                     .gap(px(6.))
-                    .text_size(px(12.))
+                    .text_size(p.interface.px(12.))
                     .text_color(rgb(p.muted))
                     .child(div().size(px(10.)).rounded_full().bg(rgb(accent.value.rgb())))
                     .child(accent_caption(accent)),
@@ -831,7 +837,7 @@ impl ThemeSwitcher {
                     .id("saved-theme-return")
                     .role(Role::Status)
                     .aria_label(message)
-                    .text_size(px(12.))
+                    .text_size(p.interface.px(12.))
                     .text_color(rgb(p.muted)),
             );
         }
@@ -856,7 +862,7 @@ impl ThemeSwitcher {
                         .role(Role::Status)
                         .aria_label(REOPEN)
                         .mr_2()
-                        .text_size(px(12.))
+                        .text_size(p.interface.px(12.))
                         .text_color(rgb(p.muted)),
                 )
             })
@@ -941,8 +947,8 @@ impl Render for ThemeSwitcher {
             .id("theme-backdrop")
             .size_full()
             .relative()
-            .font_family(crowbar_ui::FONT_UI)
-            .text_size(px(13.))
+            .font(p.interface.font())
+            .text_size(p.interface.px(13.))
             .text_color(rgb(p.text))
             .flex()
             .items_end()

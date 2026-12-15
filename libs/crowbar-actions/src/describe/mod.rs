@@ -11,6 +11,7 @@ mod system;
 #[cfg(test)]
 mod tests;
 mod theme;
+mod typography;
 mod vendor_apps;
 
 pub use crowbar_protocol::describe::{ActionDescriptor, CatalogDescription, DESCRIPTION_SCHEMA_VERSION};

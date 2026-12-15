@@ -8,7 +8,7 @@ use crate::{
     state::{Location, Overlay},
 };
 use crowbar_ui::{TEXT_BODY, TEXT_SUPPORTING, UiPalette};
-use gpui::{Context, Div, FontWeight, div, prelude::*, px, rgb};
+use gpui::{Context, Div, div, prelude::*, px, rgb};
 
 pub(crate) fn render_sidebar(app: &FilesApp, p: UiPalette, cx: &mut Context<FilesApp>) -> Div {
     let ctrl = &app.controller;
@@ -20,8 +20,8 @@ pub(crate) fn render_sidebar(app: &FilesApp, p: UiPalette, cx: &mut Context<File
             .px(px(12.))
             .pt(px(14.))
             .pb(px(6.))
-            .text_size(px(TEXT_SUPPORTING))
-            .font_weight(FontWeight::SEMIBOLD)
+            .text_size(p.interface.px(TEXT_SUPPORTING))
+            .font_weight(p.interface.emphasis())
             .text_color(rgb(if accent { p.signal_fg() } else { p.muted }))
             .child(label)
     };
@@ -62,8 +62,8 @@ pub(crate) fn render_sidebar(app: &FilesApp, p: UiPalette, cx: &mut Context<File
                             .min_w(px(0.))
                             .overflow_hidden()
                             .whitespace_nowrap()
-                            .text_size(px(TEXT_BODY))
-                            .when(is_active, |d| d.font_weight(FontWeight::SEMIBOLD))
+                            .text_size(p.interface.px(TEXT_BODY))
+                            .when(is_active, |d| d.font_weight(p.interface.emphasis()))
                             .text_color(rgb(if is_active { p.text } else { p.muted }))
                             .child(label),
                     )
@@ -82,8 +82,8 @@ pub(crate) fn render_sidebar(app: &FilesApp, p: UiPalette, cx: &mut Context<File
             .pt(px(14.))
             .pb(px(6.))
             .cursor_pointer()
-            .text_size(px(TEXT_SUPPORTING))
-            .font_weight(FontWeight::SEMIBOLD)
+            .text_size(p.interface.px(TEXT_SUPPORTING))
+            .font_weight(p.interface.emphasis())
             .text_color(rgb(p.signal_fg()))
             .hover(move |s| s.text_color(rgb(p.text)))
             .child("Home")
@@ -115,8 +115,8 @@ pub(crate) fn render_sidebar(app: &FilesApp, p: UiPalette, cx: &mut Context<File
                         .min_w(px(0.))
                         .overflow_hidden()
                         .whitespace_nowrap()
-                        .text_size(px(TEXT_BODY))
-                        .when(is_active, |d| d.font_weight(FontWeight::SEMIBOLD))
+                        .text_size(p.interface.px(TEXT_BODY))
+                        .when(is_active, |d| d.font_weight(p.interface.emphasis()))
                         .text_color(rgb(if is_active { p.text } else { p.muted }))
                         .child(elide_end(&item.label, 17)),
                 )
@@ -153,8 +153,8 @@ pub(crate) fn render_sidebar(app: &FilesApp, p: UiPalette, cx: &mut Context<File
                 .child(
                     div()
                         .flex_1()
-                        .text_size(px(TEXT_BODY))
-                        .when(is_active, |d| d.font_weight(FontWeight::SEMIBOLD))
+                        .text_size(p.interface.px(TEXT_BODY))
+                        .when(is_active, |d| d.font_weight(p.interface.emphasis()))
                         .text_color(rgb(if is_active { p.text } else { p.muted }))
                         .child(label),
                 )
@@ -188,8 +188,8 @@ pub(crate) fn render_sidebar(app: &FilesApp, p: UiPalette, cx: &mut Context<File
                         .min_w(px(0.))
                         .overflow_hidden()
                         .whitespace_nowrap()
-                        .text_size(px(TEXT_BODY))
-                        .when(is_active, |d| d.font_weight(FontWeight::SEMIBOLD))
+                        .text_size(p.interface.px(TEXT_BODY))
+                        .when(is_active, |d| d.font_weight(p.interface.emphasis()))
                         .text_color(rgb(if is_active { p.text } else { p.muted }))
                         .child(drive.label.clone()),
                 )

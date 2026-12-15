@@ -67,6 +67,7 @@ fn every_reader_returns_unsaved_defaults_without_creating_files() {
         Appearance {
             revision: 0,
             visuals: Default::default(),
+            typography: Default::default(),
             wallpaper_pinned: false,
             theme_id: "nullkeel-dark".into(),
             accent: crowbar_theme::personalization::Accents::default().resolve(&Theme::Dark.builtin().colors, false),
@@ -117,6 +118,7 @@ fn set_publishes_one_revision_and_writes_the_app_files() {
         Appearance {
             revision: 1,
             visuals: Default::default(),
+            typography: Default::default(),
             wallpaper_pinned: false,
             theme_id: "nullkeel-light".into(),
             personal_theme: false,
@@ -2302,6 +2304,10 @@ fn the_action_reports_catalog_selection_and_displayed_pixels_from_one_committed_
                 "accent": { "source": "author", "choice_source": "author", "choice": crowbar_theme::hex(case.active.colors.accent), "value": crowbar_theme::hex(case.active.colors.accent) },
                 "theme_accent": null,
                 "visuals": case.active.visuals,
+                "typography": {
+                    "interface": { "family": "manrope", "size": "medium", "weight": "regular", "source": "default", "adjustment": null },
+                    "monospace": { "family": "ibm-plex-mono", "size": "medium", "weight": "regular", "source": "default", "adjustment": null },
+                },
                 "background": case.expected.background, "background_revision": case.expected.background_revision,
                 "selected_background": case.selected, "wallpaper_origin": origin, "wallpaper_revision": pixels,
                 "wallpaper_pinned": matches!(origin,"personal"|"ambiguous"),
@@ -3628,4 +3634,189 @@ fn a_preset_rechecks_an_explicit_style_choice_even_when_it_matched_at_the_start(
     assert_eq!(saved.appearance.revision, 2);
     assert_eq!(saved.appearance.visuals.style, Style::Classic);
     assert_eq!(saved.appearance.theme_id, "nullkeel-light");
+}
+
+#[test]
+fn typography_actions_retain_a_locked_choice_and_expose_the_adjustment_underneath() {
+    let fx = Fixture::new("fonts");
+    let call = |act, args| run_json("appearance", act, args, &fx.paths).map(|(_, answer)| answer);
+    let defaults = call("get", json!({})).unwrap();
+    assert_eq!(defaults["typography"]["interface"]["source"], "default");
+    assert_eq!(defaults["typography"]["monospace"]["family"], "ibm-plex-mono");
+    let first = call(
+        "set",
+        json!({"typography":{
+            "pairing":"modern","lock_monospace":true,"monospace_weight":"bold","interface_size":"large"
+        }}),
+    )
+    .unwrap();
+    assert_eq!(first["revision"], 1);
+    let saved = &first["typography"];
+    assert_eq!(saved["interface"]["family"], "inter");
+    assert_eq!(saved["interface"]["size"], "large");
+    assert_eq!(saved["interface"]["source"], "adjustment");
+    assert_eq!(saved["monospace"]["family"], "jetbrains-mono");
+    assert_eq!(saved["monospace"]["weight"], "bold");
+    assert_eq!(saved["monospace"]["source"], "locked");
+    let other = call("set", json!({"theme":"light","typography":{"pairing":"geometric"}})).unwrap();
+    assert_eq!(other["typography"]["interface"]["family"], "space-grotesk");
+    assert_eq!(other["typography"]["monospace"]["family"], "jetbrains-mono");
+    assert_eq!(other["typography"]["monospace"]["adjustment"]["family"], "space-mono");
+    let unlocked = call(
+        "set",
+        json!({"typography":{"lock_monospace":false},"expected_revision":2}),
+    )
+    .unwrap();
+    assert_eq!(unlocked["typography"]["monospace"]["family"], "space-mono");
+    assert!(unlocked.get("applications").is_none());
+    let back = call(
+        "set",
+        json!({"theme":"dark","typography":{"interface_weight":"semibold","monospace_size":"small"}}),
+    )
+    .unwrap();
+    assert_eq!(back["typography"]["interface"]["weight"], "semibold");
+    assert_eq!(back["typography"]["interface"]["family"], "inter");
+    assert_eq!(back["typography"]["monospace"]["size"], "small");
+    assert_eq!(back["typography"]["monospace"]["source"], "adjustment");
+    for bad in [
+        json!({}),
+        json!(null),
+        json!({"pairing":"custom"}),
+        json!({"monospace_family":"inter"}),
+        json!({"interface_family":"path/to/font"}),
+        json!({"interface_size":48}),
+        json!({"monospace_size":null}),
+        json!({"interface_weight":"thin"}),
+        json!({"lock_interface":"true"}),
+        json!({"lock_monospace":null}),
+    ] {
+        assert_eq!(
+            call("set", json!({"typography":bad})).unwrap_err().kind,
+            ErrorKind::InvalidInput
+        );
+    }
+    assert_eq!(call("get", json!({})).unwrap()["revision"], 4);
+    let cleared = call("set", json!({"typography":{"reset":"interface"}})).unwrap();
+    assert_eq!(cleared["typography"]["interface"], defaults["typography"]["interface"]);
+    assert_eq!(cleared["typography"]["monospace"], back["typography"]["monospace"]);
+    assert_eq!(call("reset", json!({})).unwrap()["typography"], defaults["typography"]);
+}
+
+#[test]
+fn typography_lock_is_idempotent_and_a_preset_rechecks_the_reviewed_choice() {
+    let fx = Fixture::new("font-pin");
+    let set = |args| run_json("appearance", "set", args, &fx.paths).unwrap().1;
+    let pair = set(json!({"typography":{"pairing":"modern","lock_interface":true}}));
+    let switched = set(json!({"theme":"light","typography":{"pairing":"traditional"}}));
+    let again = set(json!({"typography":{"lock_interface":true}}));
+    assert_eq!(again["typography"], switched["typography"]);
+    assert_eq!(
+        again["typography"]["interface"]["family"],
+        pair["typography"]["interface"]["family"]
+    );
+    set(json!({"theme":"dark"}));
+    let expected = revision(&fx);
+    let identical: AppearanceSetArgs =
+        serde_json::from_value(json!({"theme":"dark","typography":{"interface_family":"inter"}})).unwrap();
+    let other: AppearanceSetArgs =
+        serde_json::from_value(json!({"theme":"dark","typography":{"monospace_size":"large"}})).unwrap();
+    set(json!({"theme":"dark","typography":{"interface_family":"ibm-plex-sans"}}));
+    assert_eq!(
+        identical.save_preset(&fx.paths, &expected, &NoAnimations).unwrap_err(),
+        AppearanceError::Conflict {
+            fields: vec![AppearanceField::InterfaceFont],
+            latest: Box::new(revision(&fx))
+        }
+    );
+    let kept = other
+        .save_preset(&fx.paths, &expected, &NoAnimations)
+        .unwrap()
+        .appearance;
+    assert_eq!(
+        kept.typography.interface.adjustment.unwrap().family.name(),
+        "IBM Plex Sans"
+    );
+}
+
+#[test]
+fn typography_trials_show_the_target_design_and_cannot_keep_a_replaced_adjustment() {
+    let fx = Fixture::new("trial-fonts");
+    let set = |args| run_json("appearance", "set", args, &fx.paths).unwrap();
+    set(json!({"theme":"light","typography":{"pairing":"traditional"}}));
+    set(json!({"theme":"dark","typography":{"pairing":"modern","lock_monospace":true}}));
+    let trial = ThemeTrial::stage(&fx.paths, "nullkeel-light", None).unwrap();
+    let fonts = trial.active(true).typography.requested();
+    assert_eq!(fonts.interface.choice.family.name(), "Source Sans 3");
+    assert_eq!(fonts.monospace.choice.family.name(), "JetBrains Mono");
+    set(json!({"typography":{"interface_size":"small"}}));
+    let kept = trial.apply(&fx.paths, false, || true).unwrap();
+    assert_eq!(kept.active_theme.typography.requested(), fonts);
+    let stale = ThemeTrial::stage(&fx.paths, "nullkeel-light", None).unwrap();
+    set(json!({"typography":{"interface_weight":"bold"}}));
+    assert_eq!(
+        stale.apply(&fx.paths, false, || true).unwrap_err(),
+        AppearanceError::Conflict {
+            fields: vec![AppearanceField::InterfaceFont],
+            latest: Box::new(revision(&fx)),
+        }
+    );
+}
+
+#[test]
+fn typography_history_keeps_a_full_set_of_adjustments_within_the_action_limit() {
+    use crowbar_theme::typography::{FontEdits, Pairing, Weight};
+    let fx = Fixture::new("many-fonts");
+    let store = fx.paths.theme_store();
+    let mut writer = store.lock_appearance().unwrap();
+    let mut design = Theme::Dark.builtin();
+    for turn in 0..3 {
+        let base = writer.current().clone();
+        let mut draft = base.personalization().draft();
+        let mut fonts = Default::default();
+        FontEdits {
+            pairing: Some(if turn == 1 {
+                Pairing::Modern
+            } else {
+                Pairing::Traditional
+            }),
+            lock_interface: Some(true),
+            lock_monospace: Some(true),
+            interface_weight: Some(Weight::Semibold),
+            monospace_weight: Some(Weight::Semibold),
+            ..Default::default()
+        }
+        .apply(&mut fonts);
+        for index in 0..128 {
+            if turn == 2 {
+                design.id = format!("design-{index:057}");
+                draft.values.set_accent(&design, None);
+                draft.values.set_typography(&design, Default::default());
+            }
+            design.id = format!("design-{:057}", if turn == 2 { index + 128 } else { index });
+            let color = if turn == 1 { "#ff8c42" } else { "#46c992" };
+            draft.values.set_accent(&design, Some(color.parse().unwrap()));
+            draft.values.set_typography(&design, fonts);
+        }
+        writer.stage_personalization(&base, &draft).unwrap();
+        writer
+            .commit(&base.preferences(), None, crowbar_theme::store::WallpaperEdit::Keep)
+            .unwrap();
+    }
+    drop(writer);
+    let mut cursor = None;
+    let mut revisions = Vec::new();
+    loop {
+        let page = history(&fx.paths, &AppearanceHistoryArgs { before: cursor }).unwrap();
+        let bytes = serde_json::to_vec_pretty(&page).unwrap().len() + 1;
+        assert!(bytes <= 256 * 1024, "history output uses {bytes} bytes");
+        for entry in page.entries {
+            revisions.push(entry.revision);
+            assert_eq!(entry.font_changes.len(), if entry.revision == 3 { 257 } else { 129 });
+        }
+        cursor = page.next_before;
+        if cursor.is_none() {
+            break;
+        }
+    }
+    assert_eq!(revisions, [3, 2, 1]);
 }

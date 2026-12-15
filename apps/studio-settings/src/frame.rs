@@ -157,22 +157,25 @@ impl Settings {
             (true, false) => "Expand",
             _ => name,
         };
-        small(page_action_button(
-            PageAction {
-                id: "settings-fullscreen".into(),
-                focus: &self.navigation.fullscreen,
-                label: label.into(),
-                p,
-                primary: !full && Layout::fit(w) == Layout::SingleRow,
-                enabled: true,
-            },
-            w,
-            cx,
-            |_, w, cx| {
-                w.toggle_fullscreen();
-                cx.notify();
-            },
-        ))
+        small(
+            p,
+            page_action_button(
+                PageAction {
+                    id: "settings-fullscreen".into(),
+                    focus: &self.navigation.fullscreen,
+                    label: label.into(),
+                    p,
+                    primary: !full && Layout::fit(w) == Layout::SingleRow,
+                    enabled: true,
+                },
+                w,
+                cx,
+                |_, w, cx| {
+                    w.toggle_fullscreen();
+                    cx.notify();
+                },
+            ),
+        )
         .aria_label(name)
         .aria_keyshortcuts("F11")
     }
@@ -197,7 +200,7 @@ impl Settings {
                         .id("settings-heading")
                         .role(Role::Heading)
                         .aria_label(label)
-                        .text_size(px(12.))
+                        .text_size(p.interface.px(12.))
                         .font_weight(gpui::FontWeight::SEMIBOLD)
                         .truncate()
                         .min_w_0()
@@ -221,7 +224,7 @@ impl Settings {
             cx,
             Self::toggle_pages,
         );
-        let select = small(crowbar_ui::compact::quiet_action(select, p))
+        let select = small(p, crowbar_ui::compact::quiet_action(select, p))
             .aria_keyshortcuts("Control+L")
             .aria_expanded(open)
             .when(self.navigation.pages.is_focused(w), |b| {
@@ -238,7 +241,12 @@ impl Settings {
             })
             .child(select)
             .when(open, |row| {
-                row.child(div().text_size(px(12.)).text_color(rgb(p.muted)).child("Settings"))
+                row.child(
+                    div()
+                        .text_size(p.interface.px(12.))
+                        .text_color(rgb(p.muted))
+                        .child("Settings"),
+                )
             })
             .child(div().flex_1())
             .when_some(
@@ -318,7 +326,7 @@ fn scope_label(scope: PreviewScope, short: bool, p: Palette) -> Stateful<Div> {
         .aria_label(scope.label())
         .min_w_0()
         .truncate()
-        .text_size(px(12.))
+        .text_size(p.interface.px(12.))
         .text_color(rgb(crowbar_ui::compact::signal(p)))
         .child(if short { scope.short() } else { scope.label() })
 }
@@ -327,37 +335,43 @@ impl Settings {
     pub(crate) fn confirm_compact(&self, p: Palette, w: &Window, cx: &Context<Self>) -> Stateful<Div> {
         let single = Layout::fit(w) == Layout::SingleRow;
         let tight = w.viewport_size().width < px(252.);
-        let keep = small(page_action_button(
-            PageAction {
-                id: "footer-keep-editing".into(),
-                focus: &self.keep_editing_focus,
-                label: if single { "Keep" } else { "Keep editing" }.into(),
-                p,
-                primary: true,
-                enabled: true,
-            },
-            w,
-            cx,
-            Self::dismiss_close_confirmation,
-        ))
+        let keep = small(
+            p,
+            page_action_button(
+                PageAction {
+                    id: "footer-keep-editing".into(),
+                    focus: &self.keep_editing_focus,
+                    label: if single { "Keep" } else { "Keep editing" }.into(),
+                    p,
+                    primary: true,
+                    enabled: true,
+                },
+                w,
+                cx,
+                Self::dismiss_close_confirmation,
+            ),
+        )
         .aria_label("Keep editing");
-        let discard = small(page_action_button(
-            PageAction {
-                id: "footer-discard-close".into(),
-                focus: &self.discard_close_focus,
-                label: if single || tight { "Discard" } else { "Discard & close" }.into(),
-                p,
-                primary: false,
-                enabled: !self.pages.any_save_busy(),
-            },
-            w,
-            cx,
-            |this, _, cx| {
-                if this.close_guard.confirming_close && !this.pages.any_save_busy() {
-                    cx.quit();
-                }
-            },
-        ))
+        let discard = small(
+            p,
+            page_action_button(
+                PageAction {
+                    id: "footer-discard-close".into(),
+                    focus: &self.discard_close_focus,
+                    label: if single || tight { "Discard" } else { "Discard & close" }.into(),
+                    p,
+                    primary: false,
+                    enabled: !self.pages.any_save_busy(),
+                },
+                w,
+                cx,
+                |this, _, cx| {
+                    if this.close_guard.confirming_close && !this.pages.any_save_busy() {
+                        cx.quit();
+                    }
+                },
+            ),
+        )
         .aria_label("Discard & close")
         .map(crate::pages::common::fresh_click);
         let question = "Discard unsaved changes?";
@@ -374,7 +388,7 @@ impl Settings {
             .when(!single, |d| d.flex_col().gap_2())
             .child(
                 div()
-                    .text_size(px(if single { 12. } else { 13. }))
+                    .text_size(p.interface.px(if single { 12. } else { 13. }))
                     .child(if single { "Close?" } else { question }),
             )
             .child(div().flex().items_center().gap_1().child(keep).child(discard))
@@ -411,7 +425,7 @@ impl Settings {
                     .role(Role::Status)
                     .aria_label(caption.clone())
                     .when(notice.is_some(), |d| d.aria_description(status))
-                    .text_size(px(12.))
+                    .text_size(p.interface.px(12.))
                     .min_w_0()
                     .truncate()
                     .child(caption)
@@ -482,7 +496,7 @@ impl Settings {
             .flex_none()
             .items_center()
             .gap_1()
-            .child(small(button).aria_description(message))
+            .child(small(p, button).aria_description(message))
             .child(div().flex_1())
     }
 
@@ -529,11 +543,11 @@ impl Settings {
                     .p_1()
                     .flex_none()
                     .bg(rgb(p.surface))
-                    .child(small(back))
+                    .child(small(p, back))
                     .when(
                         self.pages.active(self.page).footer_mode() == crate::pages::FooterMode::Refresh
                             || self.page == PageId::Appearance,
-                        |row| row.child(small(self.reload_button(p, w, cx))),
+                        |row| row.child(small(p, self.reload_button(p, w, cx))),
                     ),
             )
             .child(
@@ -555,7 +569,7 @@ impl Settings {
                                     .id("settings-error")
                                     .role(Role::Alert)
                                     .aria_label(message.clone())
-                                    .text_size(px(13.))
+                                    .text_size(p.interface.px(13.))
                                     .line_height(px(18.))
                                     .child(message),
                             ),

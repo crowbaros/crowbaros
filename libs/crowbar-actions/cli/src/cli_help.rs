@@ -26,6 +26,16 @@ pub(crate) fn action_help(id: ActionId) -> String {
              \x20                            [--wallpaper <signal-feather|nightwatch|quiet-signal>] \\\n\
              \x20                            [--accent <'#rrggbb'|inherit>] \\\n\
              \x20                            [--lock-accent <true|false>] \\\n\
+             \x20                            [--font-pair <crowbar|modern|industrial|geometric|traditional>] \\\n\
+             \x20                            [--interface-family <manrope|inter|ibm-plex-sans|space-grotesk|source-sans-3>] \\\n\
+             \x20                            [--monospace-family <ibm-plex-mono|jetbrains-mono|space-mono|source-code-pro>] \\\n\
+             \x20                            [--interface-size <small|medium|large>] \\\n\
+             \x20                            [--monospace-size <small|medium|large>] \\\n\
+             \x20                            [--interface-weight <regular|semibold|bold>] \\\n\
+             \x20                            [--monospace-weight <regular|semibold|bold>] \\\n\
+             \x20                            [--lock-interface <true|false>] \\\n\
+             \x20                            [--lock-monospace <true|false>] \\\n\
+             \x20                            [--reset-fonts <interface|monospace|both>] \\\n\
              \x20                            [--style <crowbar|minimal|glass|sharp|soft|classic>] \\\n\
              \x20                            [--density <compact|comfortable|spacious>] \\\n\
              \x20                            [--bar-height <inherit|small|medium|large>] \\\n\

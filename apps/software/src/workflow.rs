@@ -387,7 +387,7 @@ impl Packages {
             .items_center()
             .justify_between()
             .gap_2()
-            .child(div().text_xl().child(title));
+            .child(div().text_size(p.interface.px(20.)).child(title));
         if !matches!(page, Page::Executing | Page::VendorExecuting(_)) {
             header = header.child(self.workflow_button(
                 "installed".into(),
@@ -447,7 +447,7 @@ impl Packages {
                     String::new()
                 };
                 let entity = cx.entity();
-                body.child(div().text_sm().child(message)).child(
+                body.child(div().text_size(p.interface.px(14.)).child(message)).child(
                     uniform_list(
                         "repository-results",
                         self.workflow.results.len(),
@@ -477,12 +477,12 @@ impl Packages {
                                                     .child(
                                                         div()
                                                             .truncate()
-                                                            .text_sm()
+                                                            .text_size(p.interface.px(14.))
                                                             .text_color(rgb(p.muted))
                                                             .child(hit.description.clone()),
                                                     ),
                                             )
-                                            .child(div().text_sm().child(state))
+                                            .child(div().text_size(p.interface.px(14.)).child(state))
                                             .child(app.workflow_button(
                                                 format!("details-{id}-{i}"),
                                                 "Details",
@@ -587,7 +587,13 @@ impl Packages {
                             let flow = &entity.read(cx).workflow;
                             range
                                 .filter_map(|i| flow.preview.as_ref()?.rows.get(i))
-                                .map(|row| div().h(px(28.)).font_family(FONT_MONO).text_sm().child(row.clone()))
+                                .map(|row| {
+                                    div()
+                                        .h(px(28.))
+                                        .font(p.mono.font())
+                                        .text_size(p.mono.px(14.))
+                                        .child(row.clone())
+                                })
                                 .collect::<Vec<_>>()
                         })
                         .w_full()
@@ -639,8 +645,8 @@ impl Packages {
                         .flex_1()
                         .min_h_0()
                         .bg(rgb(p.surface))
-                        .font_family(FONT_MONO)
-                        .text_sm()
+                        .font(p.mono.font())
+                        .text_size(p.mono.px(14.))
                         .child(log),
                 )
             }
@@ -696,11 +702,16 @@ impl Packages {
                         installed_count
                     )
                 };
-                body = body.child(div().text_sm().text_color(rgb(p.muted)).child(summary));
+                body = body.child(
+                    div()
+                        .text_size(p.interface.px(14.))
+                        .text_color(rgb(p.muted))
+                        .child(summary),
+                );
                 if !self.workflow.vendor_warnings.is_empty() {
                     body = body.child(
                         div()
-                            .text_xs()
+                            .text_size(p.interface.px(12.))
                             .text_color(rgb(p.danger))
                             .child(self.workflow.vendor_warnings.join(" · ")),
                     );
@@ -758,18 +769,21 @@ impl Packages {
                                                             .gap_2()
                                                             .child(div().truncate().child(name.clone()))
                                                             .child(
-                                                                div().text_xs().text_color(rgb(p.muted)).child(meta),
+                                                                div()
+                                                                    .text_size(p.interface.px(12.))
+                                                                    .text_color(rgb(p.muted))
+                                                                    .child(meta),
                                                             ),
                                                     )
                                                     .child(
                                                         div()
                                                             .truncate()
-                                                            .text_sm()
+                                                            .text_size(p.interface.px(14.))
                                                             .text_color(rgb(p.muted))
                                                             .child(row.description.clone()),
                                                     ),
                                             )
-                                            .child(div().font_family(FONT_MONO).text_xs().child(state))
+                                            .child(div().font(p.mono.font()).text_size(p.mono.px(12.)).child(state))
                                             .child(app.workflow_button(
                                                 format!("vendor-details-{name}-{i}"),
                                                 "Details",
@@ -875,8 +889,8 @@ impl Packages {
                             div()
                                 .p_2()
                                 .bg(rgb(p.surface))
-                                .font_family(FONT_MONO)
-                                .text_xs()
+                                .font(p.mono.font())
+                                .text_size(p.mono.px(12.))
                                 .child(root_lines.join("\n")),
                         );
                     }
@@ -942,8 +956,8 @@ impl Packages {
                         .flex_1()
                         .min_h_0()
                         .bg(rgb(p.surface))
-                        .font_family(FONT_MONO)
-                        .text_sm()
+                        .font(p.mono.font())
+                        .text_size(p.mono.px(14.))
                         .child(log),
                 )
             }

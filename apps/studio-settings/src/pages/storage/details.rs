@@ -3,8 +3,8 @@ use crate::storage::{StorageReport, Volume};
 use crate::system_info::format_bytes;
 use crate::theme::Palette;
 use crowbar_actions::snapshots::Snapshot;
-use crowbar_ui::{FONT_MONO, TEXT_BODY, TEXT_LABEL, TEXT_SUPPORTING, card, section_header};
-use gpui::{Div, FontWeight, Role, Window, div, prelude::*, px, rgb};
+use crowbar_ui::{TEXT_BODY, TEXT_LABEL, TEXT_SUPPORTING, card, section_header};
+use gpui::{Div, Role, Window, div, prelude::*, px, rgb};
 
 fn space(bytes: u64) -> String {
     match bytes {
@@ -28,7 +28,7 @@ pub(super) fn message(text: &str, id: &'static str, p: Palette) -> impl IntoElem
         .id(id)
         .role(Role::Status)
         .aria_label(text.to_owned())
-        .text_size(px(TEXT_BODY))
+        .text_size(p.interface.px(TEXT_BODY))
         .text_color(rgb(p.muted))
         .child(text.to_owned())
 }
@@ -44,8 +44,8 @@ fn volume_row(index: usize, volume: &Volume, stacked: bool, p: Palette) -> impl 
     let target = volume.target.clone();
     let title = div()
         .min_w_0()
-        .font_family(FONT_MONO)
-        .text_size(px(TEXT_LABEL))
+        .font(p.mono.font())
+        .text_size(p.mono.px(TEXT_LABEL))
         .when(!stacked, gpui::Styled::flex_1)
         .child(format!("{target} · {}", volume.fstype));
     div()
@@ -62,14 +62,14 @@ fn volume_row(index: usize, volume: &Volume, stacked: bool, p: Palette) -> impl 
         .child(
             div()
                 .when(!stacked, |d| d.w(px(155.)).flex_shrink_0())
-                .text_size(px(TEXT_BODY))
-                .font_weight(FontWeight::SEMIBOLD)
+                .text_size(p.interface.px(TEXT_BODY))
+                .font_weight(p.interface.emphasis())
                 .child(available),
         )
         .child(
             div()
                 .when(!stacked, |d| d.w(px(130.)).flex_shrink_0())
-                .text_size(px(TEXT_SUPPORTING))
+                .text_size(p.interface.px(TEXT_SUPPORTING))
                 .text_color(rgb(p.muted))
                 .child(total),
         )
@@ -125,9 +125,19 @@ pub(super) fn layout(report: &StorageReport, stacked: bool, p: Palette) -> impl 
         .gap_1()
         .child(section_header("System snapshots", None, p))
         .when_some(layout, |d, root| {
-            d.child(div().font_family(FONT_MONO).text_size(px(TEXT_SUPPORTING)).child(root))
+            d.child(
+                div()
+                    .font(p.mono.font())
+                    .text_size(p.mono.px(TEXT_SUPPORTING))
+                    .child(root),
+            )
         })
-        .child(div().text_size(px(TEXT_BODY)).text_color(rgb(p.muted)).child(scope))
+        .child(
+            div()
+                .text_size(p.interface.px(TEXT_BODY))
+                .text_color(rgb(p.muted))
+                .child(scope),
+        )
 }
 
 pub(super) fn snapshot(
@@ -149,11 +159,11 @@ pub(super) fn snapshot(
     let title = div()
         .debug_selector(move || label)
         .min_w_0()
-        .text_size(px(TEXT_BODY))
-        .font_weight(FontWeight::SEMIBOLD)
+        .text_size(p.interface.px(TEXT_BODY))
+        .font_weight(p.interface.emphasis())
         .when(stacked, |d| {
-            d.font_family(FONT_MONO)
-                .text_size(px(TEXT_SUPPORTING))
+            d.font(p.mono.font())
+                .text_size(p.mono.px(TEXT_SUPPORTING))
                 .line_height(px(14.))
                 .w_full()
         })
@@ -175,7 +185,7 @@ pub(super) fn snapshot(
         .flex()
         .flex_col()
         .min_w_0()
-        .text_size(px(TEXT_SUPPORTING))
+        .text_size(p.interface.px(TEXT_SUPPORTING))
         .child(super::reveal_group(target, focused, cx))
         .child(
             div()

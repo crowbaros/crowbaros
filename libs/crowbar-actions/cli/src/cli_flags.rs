@@ -245,6 +245,7 @@ pub(crate) fn parse_action_flags(id: ActionId, flags: &[String]) -> Result<Value
         ActionId::AppearanceSet => {
             let mut map = Map::new();
             let mut visuals = Map::new();
+            let mut typography = Map::new();
             let mut i = 0;
             while i < flags.len() {
                 let (flag, inline_val) = split_flag(&flags[i]);
@@ -276,6 +277,24 @@ pub(crate) fn parse_action_flags(id: ActionId, flags: &[String]) -> Result<Value
                     "--lock-accent" => {
                         map.insert("lock_accent".into(), Value::from(parse_bool(flag, &take_val(&mut i)?)?));
                     }
+                    "--font-pair" | "--reset-fonts" | "--interface-family" | "--monospace-family"
+                    | "--interface-size" | "--monospace-size" | "--interface-weight" | "--monospace-weight"
+                    | "--lock-interface" | "--lock-monospace" => {
+                        let key = match flag {
+                            "--font-pair" => "pairing".to_owned(),
+                            "--reset-fonts" => "reset".to_owned(),
+                            _ => flag[2..].replace('-', "_"),
+                        };
+                        let argument = take_val(&mut i)?;
+                        let value = if matches!(flag, "--lock-interface" | "--lock-monospace") {
+                            Value::from(parse_bool(flag, &argument)?)
+                        } else {
+                            Value::from(argument)
+                        };
+                        if typography.insert(key, value).is_some() {
+                            return Err(ActionError::invalid_input(format!("Supply {flag} only once.")));
+                        }
+                    }
                     "--style" | "--density" | "--bar-height" | "--dock-icons" | "--frame-border" | "--corners"
                     | "--shadow" | "--opacity" | "--effects" => {
                         let key = flag[2..].replace('-', "_");
@@ -306,6 +325,9 @@ pub(crate) fn parse_action_flags(id: ActionId, flags: &[String]) -> Result<Value
                     }
                 }
                 i += 1;
+            }
+            if !typography.is_empty() {
+                map.insert("typography".into(), Value::Object(typography));
             }
             if !visuals.is_empty() {
                 map.insert("visuals".into(), Value::Object(visuals));

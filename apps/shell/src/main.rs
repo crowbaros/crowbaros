@@ -363,6 +363,23 @@ fn install_appearance(model: &Entity<Model>, recovery: theme_catalog::Recovery, 
     .detach();
 }
 
+fn watch_fonts(model: &Entity<Model>, cx: &mut App) {
+    model.update(cx, |m, cx| m.fonts = crowbar_ui::FontBook::current(cx));
+    let model = model.clone();
+    cx.observe_global::<crowbar_ui::FontBook>(move |cx| {
+        let reflow = model.update(cx, |m, cx| {
+            let before = m.palette().interface;
+            m.fonts = crowbar_ui::FontBook::current(cx);
+            cx.notify();
+            m.notify_window.is_some() && before != m.palette().interface
+        });
+        if reflow {
+            notification_cards::sync(&model, cx);
+        }
+    })
+    .detach();
+}
+
 fn follow_appearance(model: Entity<Model>, watch: theme_catalog::Watch, cx: &mut App) {
     cx.set_global(watch.locks.clone());
     install_appearance(&model, watch.recovery.clone(), cx);
@@ -424,6 +441,7 @@ fn apply_appearance(model: &Entity<Model>, update: theme_catalog::Update, cx: &m
         .popover::<appearance::switcher::ThemeSwitcher>()
         .and_then(|w| w.read(cx).ok())
         .is_some_and(|view| view.rapid_preview(&saved));
+    let card_font = current.notify_window.map(|_| current.palette().interface);
     model.update(cx, |m, cx| {
         chrome::transition(m, &saved, image.as_ref(), rapid, cx);
         m.preferences = saved.preferences;
@@ -440,6 +458,9 @@ fn apply_appearance(model: &Entity<Model>, update: theme_catalog::Update, cx: &m
         }
     });
     chrome::sync_native(model, cx);
+    if card_font.is_some_and(|font| font != model.read(cx).palette().interface) {
+        notification_cards::sync(model, cx);
+    }
     sync_drawer_palette(model, cx);
     true
 }
@@ -602,6 +623,7 @@ fn run() -> anyhow::Result<()> {
             })
         });
 
+        watch_fonts(&model, cx);
         model.update(cx, |m, _| {
             m.drawer_place_keeper = drawer_place::Keeper::for_shell(&m.launcher_client);
             (m.drawer_place, m.drawer_columns) = m.drawer_place_keeper.read();
