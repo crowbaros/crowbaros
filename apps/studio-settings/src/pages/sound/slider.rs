@@ -1,12 +1,12 @@
-use super::{AudioOp, Controls, SoundPage, Target};
+use super::{Controls, Target};
 use crate::Settings;
 use crate::pages::choices;
 use crate::sound::AudioEndpoint;
 use crate::theme::Palette;
 use crowbar_ui::compact::signal;
 use gpui::{
-    Bounds, Context, Div, KeyDownEvent, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, Pixels, Role,
-    Stateful, Window, canvas, fill, point, prelude::*, px, rgb, size,
+    Bounds, Context, DispatchPhase, Div, KeyDownEvent, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent,
+    Pixels, Role, Stateful, Window, canvas, fill, point, prelude::*, px, rgb, size,
 };
 use std::cell::Cell;
 use std::rc::Rc;
@@ -23,49 +23,48 @@ impl Drag {
     }
 }
 
-impl SoundPage {
-    pub(super) fn tracking(&self, page: Div, cx: &Context<Settings>) -> Div {
-        let release = |this: &mut Settings, event: &MouseUpEvent, _: &mut Window, cx: &mut Context<Settings>| {
-            if event.button != MouseButton::Left {
-                return;
-            }
-            let page = &mut this.pages.sound;
-            if let Some(drag) = page.drag.take() {
-                let level = drag.at(event.position.x);
-                page.set_level(drag.target, level, cx);
-                cx.stop_propagation();
-                cx.notify();
-            }
-        };
-        page.on_mouse_move(cx.listener(|this, event: &MouseMoveEvent, _, cx| {
-            let page = &mut this.pages.sound;
-            let Some(drag) = &mut page.drag else { return };
-            if !event.dragging() {
-                page.drag = None;
-                cx.notify();
-                return;
-            }
-            let next = drag.at(event.position.x);
-            if next != drag.level {
-                drag.level = next;
-                cx.notify();
-            }
-        }))
-        .capture_any_mouse_up(cx.listener(release))
-        .on_mouse_up_out(MouseButton::Left, cx.listener(release))
-    }
-
-    fn set_level(&mut self, target: Target, level: u32, cx: &mut Context<Settings>) {
-        if self
-            .state
-            .async_state
-            .value()
-            .and_then(|s| target.find(s))
-            .is_some_and(|ep| ep.volume_percent() != level)
-        {
-            self.mutate_sound(target, AudioOp::Volume(level), cx);
+pub(super) fn tracking(cx: &Context<Settings>) -> impl IntoElement {
+    let preview = cx.listener(|this, event: &MouseMoveEvent, _, cx| {
+        let page = &mut this.pages.sound;
+        let Some(drag) = &mut page.drag else { return };
+        if !event.dragging() {
+            page.drag = None;
+            cx.notify();
+            return;
         }
-    }
+        let next = drag.at(event.position.x);
+        if next != drag.level {
+            drag.level = next;
+            cx.notify();
+        }
+        cx.stop_propagation();
+    });
+    let release = cx.listener(|this, event: &MouseUpEvent, _, cx| {
+        let page = &mut this.pages.sound;
+        if let Some(drag) = page.drag.take() {
+            let level = drag.at(event.position.x);
+            page.set_level(drag.target, level, cx);
+            cx.stop_propagation();
+            cx.notify();
+        }
+    });
+    canvas(
+        |_, _, _| (),
+        move |_, (), window, _| {
+            window.on_mouse_event(move |event: &MouseMoveEvent, phase, window, cx| {
+                if phase == DispatchPhase::Capture {
+                    preview(event, window, cx);
+                }
+            });
+            window.on_mouse_event(move |event: &MouseUpEvent, phase, window, cx| {
+                if phase == DispatchPhase::Capture && event.button == MouseButton::Left {
+                    release(event, window, cx);
+                }
+            });
+        },
+    )
+    .absolute()
+    .inset_0()
 }
 
 impl Controls {

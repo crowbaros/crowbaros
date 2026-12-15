@@ -324,6 +324,18 @@ impl SoundPage {
         .detach();
     }
 
+    fn set_level(&mut self, target: Target, level: u32, cx: &mut Context<Settings>) {
+        if self
+            .state
+            .async_state
+            .value()
+            .and_then(|s| target.find(s))
+            .is_some_and(|ep| ep.volume_percent() != level)
+        {
+            self.mutate_sound(target, AudioOp::Volume(level), cx);
+        }
+    }
+
     fn mutate_sound(&mut self, target: Target, op: AudioOp, cx: &mut Context<Settings>) {
         if self.state.async_state.value().and_then(|s| target.find(s)).is_none() || !self.state.begin_mutation() {
             return;
@@ -631,7 +643,7 @@ impl SettingsPage for SoundPage {
                     .child(message),
             );
         }
-        self.tracking(page, cx)
+        page.child(slider::tracking(cx))
     }
 }
 
