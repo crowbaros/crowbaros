@@ -147,6 +147,12 @@ impl Browser {
             self.refresh(state.paths.clone(), cx);
         }
         let controls = &self.controls;
+        if self.prompt.is_some()
+            && crate::layout::Layout::fit(window) == crate::layout::Layout::Compact
+            && (controls.compare.is_focused(window) || controls.back.is_focused(window))
+        {
+            window.focus(&controls.cancel, cx);
+        }
         let lost_prompt =
             self.prompt.is_none() && (controls.confirm.is_focused(window) || controls.cancel.is_focused(window));
         let lost_undo = controls.undo.is_focused(window)

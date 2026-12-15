@@ -71,6 +71,10 @@ impl Row {
         }
     }
 
+    fn uses_arrows(self, window: &Window) -> bool {
+        self == Self::Wallpaper || super::content_width(window) < 456.
+    }
+
     fn size(self) -> usize {
         match self {
             Self::Theme => MAX_COLUMNS * MAX_ROWS,
@@ -171,7 +175,7 @@ impl Strip {
         let count = row.count(state);
         let selected = row.selected(state);
         let focused = self.choices.iter().position(|f| f.is_focused(window));
-        let lost_pager = count <= capacity && self.pager_focused(window);
+        let lost_pager = self.pager_focused(window) && (count <= capacity || !row.uses_arrows(window));
         let resized = self.capacity != capacity || self.columns != columns;
         if resized {
             self.capacity = capacity;
@@ -658,7 +662,7 @@ impl AppearancePage {
         let end = (first + self.gallery.strip(row).capacity).min(count);
         let tools = Tools { palette: p, window, cx };
         let themes = row == Row::Theme;
-        let small = super::content_width(window) < 456.;
+        let small = Row::Theme.uses_arrows(window);
         let paged = count > self.gallery.strip(row).capacity;
         let separate = !themes && paged && super::HeaderLayout::new(window).wallpaper_width < 340.;
         div()
@@ -727,7 +731,7 @@ impl AppearancePage {
                         .child(format!("{}–{end} of {count}", first + 1)),
                 )
             })
-            .when(paged && (!themes || small), |d| {
+            .when(paged && row.uses_arrows(window), |d| {
                 d.child(self.pager(row, false, p, window, cx))
                     .child(self.pager(row, true, p, window, cx))
             })
@@ -812,7 +816,7 @@ impl AppearancePage {
         let strip = &self.gallery.themes;
         let columns = strip.columns as f32;
         let compact = self.mini_card(Row::Theme, window);
-        let gutter = if self.state.results().len() > strip.capacity && super::content_width(window) >= 456. {
+        let gutter = if self.state.results().len() > strip.capacity && !Row::Theme.uses_arrows(window) {
             SCROLL_WIDTH
         } else {
             0.
@@ -963,7 +967,7 @@ impl AppearancePage {
             ));
         }
         let strip = self.gallery.strip(row);
-        let scrollable = row == Row::Theme && count > strip.capacity && super::content_width(window) >= 456.;
+        let scrollable = count > strip.capacity && !row.uses_arrows(window);
         let mut choices = div()
             .id(row.label())
             .role(Role::RadioGroup)
