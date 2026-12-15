@@ -425,8 +425,10 @@ Tab to **Snapshot name** and enter a unique name of up to 48 ASCII
 characters. Start with a letter or digit. The rest can include letters,
 digits, hyphens and underscores. Choose **Create snapshot…** to make a
 read-only snapshot. To restore one, choose **Restore…** beside or below
-its details. In a short window the footer helps identify the snapshot
-when its Restore button has focus.
+its name. The creation time and exclusive size follow. Tab and Shift+Tab
+bring each name and its button into view together when they fit. In
+very short windows, the names and buttons in a list of snapshots have
+matching numbers.
 
 Studio Settings lists snapshots through
 [`crowbar-actions`](../../libs/crowbar-actions/README.md) (`snapshots list`).
@@ -436,9 +438,9 @@ exact change. Press `Ctrl+Alt+Enter` or click **Yes** once the ask is ready.
 Press `Escape` or choose **No** to cancel. A cancelled creation keeps the
 name so you can try again.
 
-Settings refreshes the list after you answer. If it cannot reread the
-mounted volumes, open **Error details** in a small window to check which
-change succeeded. Press F5 to read the list again.
+Studio Settings refreshes the list after you answer. In a small window,
+if it cannot reread the mounted volumes, open **Error details** to check
+which change succeeded. Press `F5` to read the list again.
 
 **Restore pending** means the named snapshot will take effect at the
 next boot. Creation and restore stay disabled while a restore is pending.

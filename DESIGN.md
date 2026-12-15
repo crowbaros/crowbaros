@@ -307,7 +307,7 @@ On [Input and Power](apps/studio-settings/README.md#input-and-power), give each 
 
 On [Default Apps](apps/studio-settings/README.md#default-apps), each category shows its purpose and the name of the app that handles it. Only rows with a choice have a chevron and a tab stop. The open list uses the same check mark and focus ring as Input and Power. The footer explains when choices take effect.
 
-On [Storage](apps/studio-settings/README.md#storage--snapshots), show the root volume first. Give available space more weight than the total. In a narrow window, stack the figures below the mount point and file system, give the snapshot name field a full line and place each Restore button below its snapshot details. In a compact window, use the footer to identify the focused restore target or a pending restore.
+On [Storage](apps/studio-settings/README.md#storage--snapshots), show the root volume first. Give available space more weight than the total. In a narrow window, stack the figures below the mount point and file system, give the snapshot name field a full line and place each Restore button below its snapshot name. Scroll the name and button into view together when they fit. If the window is only tall enough to show the button, match it to the snapshot by number.
 
 ### Status, errors and close protection
 
