@@ -2861,6 +2861,39 @@ fn parent_with_confirmed_access(store: &Store) -> u64 {
 }
 
 #[test]
+fn upgrading_a_v24_parent_requires_its_session_to_confirm_access_again() {
+    let store = store_in_temp("unbound-access");
+    let path = store.path().to_owned();
+    parent_with_confirmed_access(&store);
+    store.set_harness_session_id("parent", "session").unwrap();
+    assert!(store.access_config("parent").unwrap().is_some());
+    store
+        .conn
+        .execute_batch(
+            "ALTER TABLE threads DROP COLUMN access_session_id;
+         UPDATE meta SET value='24' WHERE key='schema_version';",
+        )
+        .unwrap();
+    store.close().unwrap();
+    let store = Store::open(&path, 20).unwrap();
+    assert!(store.access_config("parent").unwrap().is_none());
+    assert!(store.session_access("parent", true).unwrap().is_none());
+    let version: String = store
+        .conn
+        .query_row("SELECT value FROM meta WHERE key='schema_version'", [], |row| {
+            row.get(0)
+        })
+        .unwrap();
+    assert!(version.parse::<u32>().unwrap() > 24);
+    store
+        .set_effective_access("parent", None, "read-only", "workspace-write", "/tmp", Some("session"))
+        .unwrap();
+    assert!(store.access_config("parent").unwrap().is_some());
+    store.close().unwrap();
+    std::fs::remove_dir_all(path.parent().unwrap()).unwrap();
+}
+
+#[test]
 fn an_access_confirmation_belongs_to_one_session_even_on_the_same_instance() {
     let store = store_in_temp("session-access");
     parent_with_confirmed_access(&store);
