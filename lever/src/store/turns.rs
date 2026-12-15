@@ -519,9 +519,15 @@ impl Store {
                 .map_err(|e| format!("could not query act: {e}"))?
         };
 
-        let safe_detail = super::sanitize_act_detail_for_storage(patch.detail);
+        let personal = patch
+            .title
+            .is_some_and(crowbar_protocol::lever::is_personal_word_action)
+            || existing
+                .as_ref()
+                .is_some_and(|act| crowbar_protocol::lever::is_personal_word_action(&act.3));
+        let safe_detail = super::sanitize_act_detail_for_storage(patch.detail.filter(|_| !personal));
         let safe_title = patch.title.map(|t| super::strip_base64_png_payloads(t).into_owned());
-        let redact_existing = patch.detail.is_some_and(super::contains_base64_png_payload);
+        let redact_existing = personal || patch.detail.is_some_and(super::contains_base64_png_payload);
         let (recorded_turn, record) = if let Some((id, orig_turn, cur_kind, cur_title, cur_state, cur_detail, at)) =
             existing
         {
@@ -927,7 +933,7 @@ impl Store {
                     request.subagent,
                     request.kind,
                     safe_title,
-                    safe_detail,
+                    safe_detail.as_deref().filter(|_| !crowbar_protocol::lever::is_personal_word_action(&safe_title)),
                     request.path,
                     answers,
                     questions_json,

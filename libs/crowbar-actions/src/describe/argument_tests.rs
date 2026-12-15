@@ -295,8 +295,7 @@ fn value_for(id: ActionId, schema: &Value, fill: Fill, at: &str) -> Value {
             json!(least.unwrap_or_else(|| most.unwrap_or(0).min(0)))
         }
         Some("string") => {
-            let map = keywords(schema, at, &["type", "minLength", "maxLength", "pattern", "writeOnly"]);
-            assert!(map.get("writeOnly").is_none_or(Value::is_boolean));
+            let map = keywords(schema, at, &["type", "minLength", "maxLength", "pattern"]);
             let least = count(map, "minLength", at).unwrap_or(0);
             let text = match map.get("pattern") {
                 Some(pattern) => shortest_match(

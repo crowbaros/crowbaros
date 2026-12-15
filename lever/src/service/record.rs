@@ -1582,6 +1582,9 @@ impl<'a> Recorder<'a> {
                 self.journal
                     .push_request_end(request_id, &waiting.thread_id, state.clone(), answer);
                 let mut record = waiting.record;
+                if crowbar_protocol::lever::is_personal_word_action(&record.title) {
+                    record.detail = None;
+                }
                 record.state = state;
                 record.answer = answer.map(str::to_string);
                 (waiting.thread_id, waiting.turn, record)

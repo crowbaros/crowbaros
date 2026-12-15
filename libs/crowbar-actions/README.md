@@ -342,7 +342,9 @@ crowbar spelling remove northwind
 For JSON input, `get` takes `{}`, `set` takes `{"enabled":true}` and
 `add` and `remove` take `{"word":"Northwind"}`. Use `--json --input -`
 to keep a word off the command line and out of shell history. The Agent
-uses these actions on explicit request. Word inputs are write-only.
+uses these actions on explicit request. Lever shows the word for approval
+while the request waits and omits it from saved action and request details.
+Any word typed into a message remains part of that message.
 All four return only `enabled`, which defaults to true.
 
 The person's `$XDG_CONFIG_HOME/crowbaros/spelling.json` holds the switch
@@ -358,8 +360,8 @@ precedence, including when a dictionary update adds a learned word.
 `SpellingWatcher::spawn_with` subscribes to the directory with inotify
 before reading the initial snapshot. It delivers that snapshot and then
 changes, including failures and recovery, without polling. A subscriber
-takes a fresh snapshot on reconnect. The launcher subscribes for the
-separate shell account. Only the switch and vocabulary are needed to
+takes a fresh snapshot on reconnect. The separate shell account needs the launcher
+to subscribe on its behalf. Only the switch and vocabulary are needed to
 refresh checkers. Drafts, routine checks and temporary ignores stay in
 the field's process.
 

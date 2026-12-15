@@ -380,9 +380,15 @@ impl Store {
             .optional()
             .map_err(|e| format!("could not query subagent act: {e}"))?;
 
-        let safe_detail = super::sanitize_act_detail_for_storage(patch.detail);
+        let personal = patch
+            .title
+            .is_some_and(crowbar_protocol::lever::is_personal_word_action)
+            || existing
+                .as_ref()
+                .is_some_and(|act| crowbar_protocol::lever::is_personal_word_action(&act.2));
+        let safe_detail = super::sanitize_act_detail_for_storage(patch.detail.filter(|_| !personal));
         let safe_title = patch.title.map(|t| super::strip_base64_png_payloads(t).into_owned());
-        let redact_existing = patch.detail.is_some_and(super::contains_base64_png_payload);
+        let redact_existing = personal || patch.detail.is_some_and(super::contains_base64_png_payload);
         let record = if let Some((id, cur_kind, cur_title, cur_state, cur_detail, at)) = existing {
             let new_kind = patch.kind.map_or(cur_kind, str::to_string);
             let new_title = safe_title.unwrap_or(cur_title);

@@ -6,7 +6,7 @@ use crowbar_actions::{ActionId, CatalogDescription, ErrorKind};
 use serde_json::{Value, json};
 
 #[test]
-fn spelling_catalog_offers_only_explicit_user_actions_and_hides_the_word() {
+fn spelling_catalog_offers_only_explicit_user_actions_with_the_word_visible_for_approval() {
     let home = TempHome::new("spelling-catalog");
     let output = home.run(&["describe"], None);
     let catalog: CatalogDescription = serde_json::from_slice(&output.stdout).unwrap();
@@ -15,6 +15,7 @@ fn spelling_catalog_offers_only_explicit_user_actions_and_hides_the_word() {
     for action in actions {
         let id = ActionId::from_parts(&action.thing, &action.act).unwrap();
         assert!(!action.needs_root);
+        assert!(action.summary.contains("explicit request"));
         assert_eq!(action.mutates, id != ActionId::SpellingGet);
         let schema = &action.input_schema;
         assert_eq!(schema["additionalProperties"], false);
@@ -23,7 +24,9 @@ fn spelling_catalog_offers_only_explicit_user_actions_and_hides_the_word() {
             ActionId::SpellingSet => assert_eq!(schema["required"], json!(["enabled"])),
             ActionId::SpellingAdd | ActionId::SpellingRemove => {
                 assert_eq!(schema["required"], json!(["word"]));
-                assert_eq!(action.secret_inputs(), ["word"]);
+                assert!(action.secret_inputs().is_empty());
+                let tool = crowbar_protocol::lever::action_tool_name(&action.thing, &action.act);
+                assert!(crowbar_protocol::lever::is_personal_word_action(&tool));
             }
             _ => panic!("Unexpected spelling action"),
         }

@@ -115,12 +115,17 @@ fn failed_write_keeps_the_previous_file_and_a_retry_can_succeed() {
     add(&paths, &word("Goldfield")).unwrap();
     let file = paths.dir.join(FILE_NAME);
     let before = fs::read(&file).unwrap();
-    let lock = paths.dir.join("spelling.lock");
-    fs::remove_file(&lock).unwrap();
-    fs::create_dir(&lock).unwrap();
-    assert!(remove(&paths, &word("Goldfield")).is_err());
-    assert_eq!(fs::read(&file).unwrap(), before);
-    fs::remove_dir(&lock).unwrap();
+    let original = home.path().join("original");
+    let result = update(&paths, |saved| {
+        saved.words.clear();
+        fs::rename(&file, &original).unwrap();
+        fs::create_dir(&file).unwrap();
+        true
+    });
+    assert_eq!(result.unwrap_err().kind, ErrorKind::IoError);
+    assert_eq!(fs::read(&original).unwrap(), before);
+    fs::remove_dir(&file).unwrap();
+    fs::rename(original, &file).unwrap();
     remove(&paths, &word("Goldfield")).unwrap();
     assert!(snapshot(&paths).unwrap().words.is_empty());
 }

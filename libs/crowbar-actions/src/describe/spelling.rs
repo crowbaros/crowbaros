@@ -14,7 +14,7 @@ fn word() -> Value {
     json!({
         "type":"object", "additionalProperties":false, "required":["word"],
         "properties":{"word":{
-            "type":"string", "minLength":1, "maxLength":128, "writeOnly":true,
+            "type":"string", "minLength":1, "maxLength":128,
             "description":"One word of up to 128 UTF-8 bytes. Internal apostrophes are allowed."
         }}
     })
@@ -24,7 +24,7 @@ fn describe(id: ActionId, summary: &str, detail: &str, input_schema: Value) -> A
     ActionDescriptor {
         thing: id.thing().to_owned(),
         act: id.act().to_owned(),
-        summary: summary.to_owned(),
+        summary: format!("{summary} Only at the person's explicit request."),
         description: format!("{summary} {detail} Use only at the person's request."),
         mutates: id != ActionId::SpellingGet,
         needs_root: false,
