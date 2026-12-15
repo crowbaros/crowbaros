@@ -411,6 +411,8 @@ impl Controls {
         let percent = div()
             .flex_shrink_0()
             .font_family(FONT_MONO)
+            .w(px(38.))
+            .text_right()
             .text_size(px(TEXT_SUPPORTING))
             .line_height(px(if compact { 15. } else { 18. }))
             .child(format!("{level}%"));
@@ -478,7 +480,7 @@ impl Controls {
                         .mt_1()
                         .gap_2()
                         .child(slider)
-                        .child(percent.w(px(38.)).text_right())
+                        .child(percent)
                         .child(mute.w(px(88.)).justify_between())
                         .when(default_column, |d| {
                             d.child(div().w(px(86.)).flex_shrink_0().children(set_default))
