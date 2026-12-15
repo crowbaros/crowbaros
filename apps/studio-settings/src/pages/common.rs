@@ -44,6 +44,7 @@ pub(crate) fn page_button(
         },
         enabled,
     )
+    .map(|button| crate::scroll::target(button, focus.is_focused(window)))
 }
 
 pub(crate) struct PageAction<'a> {

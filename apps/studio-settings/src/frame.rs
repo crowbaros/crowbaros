@@ -24,6 +24,7 @@ pub(crate) struct Navigation {
     fullscreen: FocusHandle,
     list: FocusHandle,
     scroll: ScrollHandle,
+    pub(crate) content: ScrollHandle,
     pub(crate) browsing: bool,
 }
 
@@ -37,6 +38,7 @@ impl Navigation {
             fullscreen: tab_focus(cx),
             list: cx.focus_handle(),
             scroll: ScrollHandle::new(),
+            content: ScrollHandle::new(),
             browsing: false,
         }
     }

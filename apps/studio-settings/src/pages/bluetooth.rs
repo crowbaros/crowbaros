@@ -227,6 +227,7 @@ impl BluetoothPage {
                                 .aria_label("Bluetooth power")
                                 .aria_toggled(toggled(adapter.powered))
                                 .track_focus(&self.power_focus)
+                                .map(|toggle| crate::scroll::target(toggle, power_focused))
                                 .border_2()
                                 .border_color(rgb(if power_focused {
                                     p.focus

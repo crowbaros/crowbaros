@@ -516,6 +516,7 @@ impl SettingsPage for InputPage {
                     .aria_description("Content tracks finger movement instead of scrollbar direction.")
                     .aria_toggled(toggled(nat))
                     .track_focus(&self.natural_scroll_focus)
+                    .map(|row| crate::scroll::target(row, nat_focus))
                     .flex()
                     .items_center()
                     .gap_4()

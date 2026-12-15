@@ -445,7 +445,10 @@ impl NetworkPage {
                             .flex()
                             .items_center()
                             .gap_2()
-                            .child(self.passphrase_input.clone())
+                            .child(crate::scroll::target(
+                                div().flex_1().child(self.passphrase_input.clone()),
+                                self.passphrase_input.focus_handle(cx).is_focused(window),
+                            ))
                             .child(
                                 action_chip(
                                     "wifi-passphrase-reveal",

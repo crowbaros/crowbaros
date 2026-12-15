@@ -222,6 +222,7 @@ impl Settings {
     fn select_page(&mut self, next: PageId, window: &mut Window, cx: &mut Context<Self>) {
         if self.page != next {
             self.pages.active_mut(self.page).on_leave(cx);
+            self.navigation.content.set_offset(Default::default());
         }
         self.page = next;
         self.navigation.panel = None;
@@ -312,13 +313,24 @@ impl Settings {
         cx: &Context<Self>,
     ) -> gpui::Stateful<gpui::Div> {
         let save_busy = self.pages.any_save_busy();
+        let system_page = self.page != PageId::Appearance && !self.close_guard.confirming_close;
         div()
             .id("studio-settings")
-            .key_context(
-                if self.page != PageId::Appearance && !self.close_guard.confirming_close {
-                    "StudioSettings SystemPage"
-                } else {
-                    "StudioSettings"
+            .key_context(if system_page {
+                "StudioSettings SystemPage"
+            } else {
+                "StudioSettings"
+            })
+            .when(
+                system_page && self.navigation.panel.is_none() && layout != Layout::SingleRow,
+                |d| {
+                    d.on_key_down(cx.listener(|this, event, _, cx| {
+                        if scroll::read(&this.navigation.content, event) {
+                            this.navigation.browsing = true;
+                            cx.stop_propagation();
+                            cx.notify();
+                        }
+                    }))
                 },
             )
             .track_focus(&self.root)
@@ -520,20 +532,17 @@ impl Render for Settings {
             16.
         };
         let content = active.render(content_palette, window, cx);
-        let content = if self.page == PageId::Appearance {
-            scroll::follow(
-                content,
-                &self.pages.appearance.scroll,
-                !self.navigation.browsing
-                    && (window.last_input_was_keyboard()
-                        || compact && self.pages.appearance.state.preview_scope().is_some()),
-                self.pages.appearance.question_fallback(window),
-            )
-            .id("appearance-content")
-            .track_scroll(&self.pages.appearance.scroll)
+        let (content, handle, id) = if self.page == PageId::Appearance {
+            (content, &self.pages.appearance.scroll, "appearance-content")
         } else {
-            div().id("settings-content").child(content)
+            (div().child(content), &self.navigation.content, "settings-content")
         };
+        let reveal = !self.navigation.browsing
+            && (window.last_input_was_keyboard()
+                || self.page == PageId::Appearance && compact && self.pages.appearance.state.preview_scope().is_some());
+        let content = scroll::follow(content, handle, reveal, self.pages.appearance.question_fallback(window))
+            .id(id)
+            .track_scroll(handle);
 
         let viewport = div()
             .flex()
@@ -559,9 +568,7 @@ impl Render for Settings {
                     .px(px(inset - frame_margin))
                     .when(framed && !compact, |d| d.pt(px(vertical_inset - 4.))),
             )
-            .when(self.page == PageId::Appearance, |d| {
-                d.child(scroll::bar(&self.pages.appearance.scroll, content_palette))
-            });
+            .child(scroll::bar(handle, content_palette));
 
         let mut nav = sidebar(SIDEBAR_WIDTH, p)
             .border_r_0()

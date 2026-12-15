@@ -8,7 +8,7 @@ use crate::storage::{Action, StorageReport, valid_label};
 use crate::system_info::format_bytes;
 use crate::theme::Palette;
 use crowbar_ui::{FONT_MONO, TEXT_BODY, TEXT_LABEL, TextInput, card, divider, section_header};
-use gpui::{Context, Div, Entity, FocusHandle, Window, div, prelude::*, px, rgb};
+use gpui::{Context, Div, Entity, FocusHandle, Focusable, Window, div, prelude::*, px, rgb};
 use std::sync::Arc;
 
 pub(crate) struct StoragePage {
@@ -198,23 +198,29 @@ impl SettingsPage for StoragePage {
                         .flex()
                         .items_center()
                         .gap_2()
-                        .child(div().flex_1().child(self.name.clone()))
-                        .child(page_action_button(
-                            PageAction {
-                                id: "snapshot-create".into(),
-                                focus: &self.create_focus,
-                                label: "Create snapshot…".into(),
-                                p,
-                                primary: true,
-                                enabled,
-                            },
-                            window,
-                            cx,
-                            |this, _, cx| {
-                                let name = this.pages.storage.name.read(cx).text().to_owned();
-                                this.pages.storage.start(Action::Create, name, cx);
-                            },
-                        )),
+                        .child(crate::scroll::target(
+                            div().flex_1().child(self.name.clone()),
+                            self.name.focus_handle(cx).is_focused(window),
+                        ))
+                        .child(
+                            page_action_button(
+                                PageAction {
+                                    id: "snapshot-create".into(),
+                                    focus: &self.create_focus,
+                                    label: "Create snapshot…".into(),
+                                    p,
+                                    primary: true,
+                                    enabled,
+                                },
+                                window,
+                                cx,
+                                |this, _, cx| {
+                                    let name = this.pages.storage.name.read(cx).text().to_owned();
+                                    this.pages.storage.start(Action::Create, name, cx);
+                                },
+                            )
+                            .map(|button| crate::scroll::target(button, self.create_focus.is_focused(window))),
+                        ),
                 );
                 if inventory.snapshots.is_empty() {
                     snapshots = snapshots.child("No system snapshots yet.");
@@ -252,6 +258,9 @@ impl SettingsPage for StoragePage {
                                     cx,
                                     move |this, _, cx| this.pages.storage.start(Action::Rollback, name.clone(), cx),
                                 )
+                                .map(|button| {
+                                    crate::scroll::target(button, self.restore_focus[index].is_focused(window))
+                                })
                                 .aria_label(format!("Restore snapshot {}", snapshot.label)),
                             ),
                     );
