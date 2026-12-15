@@ -567,12 +567,10 @@ impl AgentSurface {
         let mut group = div()
             .w_full()
             .rounded(px(style::RADIUS_M))
-            .border_1()
-            .border_color(rgb(if stands.contains(&SubagentStands::Waiting) {
-                p.warning()
-            } else {
-                style::hairline(p)
-            }))
+            .bg(rgb(style::block_fill(p)))
+            .when(stands.contains(&SubagentStands::Waiting), |d| {
+                d.border_1().border_color(rgb(p.warning()))
+            })
             .overflow_hidden()
             .flex()
             .flex_col();
@@ -662,13 +660,8 @@ impl AgentSurface {
             );
         }
         if !(several && folded) {
-            for (place, (sub, stands)) in turn.subagents.iter().zip(stands).enumerate() {
-                group = group.child(
-                    self.subagent_section(controller, sub, stands, view, cx)
-                        .when(several || place > 0, |row| {
-                            row.border_t_1().border_color(rgb(style::hairline(p)))
-                        }),
-                );
+            for (sub, stands) in turn.subagents.iter().zip(stands) {
+                group = group.child(self.subagent_section(controller, sub, stands, view, cx));
             }
         }
         group
@@ -786,8 +779,7 @@ impl AgentSurface {
                 .w_full()
                 .px(px(12.))
                 .py(px(10.))
-                .border_t_1()
-                .border_color(rgb(style::hairline(p)))
+                .bg(rgb(p.canvas))
                 .flex()
                 .flex_col()
                 .gap(px(8.));
@@ -1072,12 +1064,8 @@ impl AgentSurface {
                     .when_some(context_toggle, gpui::ParentElement::child),
             );
         } else if acts.is_some() || context_toggle.is_some() {
-            let opened = acts_open && !turn.acts.is_empty();
             let mut header = div()
                 .w_full()
-                .when(!opened && controller.state.task_parent().is_none(), |header| {
-                    header.pb(px(8.)).border_b_1().border_color(rgb(style::hairline(p)))
-                })
                 .flex()
                 .flex_wrap()
                 .items_center()
@@ -1144,13 +1132,7 @@ impl AgentSurface {
             );
         }
         if has_context_or_shares && context_open {
-            let mut lines = div()
-                .w_full()
-                .pl(px(12.))
-                .border_l_2()
-                .border_color(rgb(style::hairline(p)))
-                .flex()
-                .flex_col();
+            let mut lines = div().w_full().pl(px(12.)).flex().flex_col();
             let multiple = contexts.len() > 1;
             let steer_count = turn.steered.len();
             for (entry_ix, (steer_num, ctx)) in contexts.iter().enumerate() {
@@ -1207,9 +1189,7 @@ impl AgentSurface {
         if !turn.acts.is_empty() && acts_open {
             let mut list = div()
                 .w_full()
-                .when(controller.state.task_parent().is_none(), |list| {
-                    list.pl(px(12.)).border_l_2().border_color(rgb(style::hairline(p)))
-                })
+                .when(controller.state.task_parent().is_none(), |list| list.pl(px(12.)))
                 .flex()
                 .flex_col()
                 .gap(px(4.));
@@ -1252,9 +1232,6 @@ impl AgentSurface {
                 });
             }
             turn_col = turn_col.child(list);
-            if !working && controller.state.task_parent().is_none() {
-                turn_col = turn_col.child(div().w_full().h(px(1.)).bg(rgb(style::hairline(p))));
-            }
         } else {
             // Keep user-steered messages visible even when acts are folded.
             for (part_ix, part) in parts.work.iter().enumerate() {

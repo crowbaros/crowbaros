@@ -149,11 +149,6 @@ impl AgentSurface {
         } else {
             p.line
         };
-        let divider = if accent {
-            style::mix(bg, border, 0.45)
-        } else {
-            style::hairline(p)
-        };
         let allowance = accent;
         let open_click = open_action.clone();
         let open_enter = open_action;
@@ -173,6 +168,9 @@ impl AgentSurface {
                 div()
                     .id(chip_id)
                     .relative()
+                    .border_1()
+                    .border_color(transparent_black())
+                    .focus(move |s| s.border_color(rgb(p.focus)))
                     .h_full()
                     .pl(px(8.))
                     .pr(px(7.))
@@ -235,8 +233,9 @@ impl AgentSurface {
                     .flex_none()
                     .w(px(26.))
                     .h_full()
-                    .border_l_1()
-                    .border_color(rgb(divider))
+                    .border_1()
+                    .border_color(transparent_black())
+                    .focus(move |s| s.border_color(rgb(p.focus)))
                     .flex()
                     .items_center()
                     .justify_center()
@@ -540,8 +539,6 @@ impl AgentSurface {
                 .px(px(12.))
                 .pt(px(8.))
                 .pb(px(7.))
-                .border_b_1()
-                .border_color(rgb(style::hairline(p)))
                 .flex()
                 .items_center()
                 .flex_wrap()
@@ -734,8 +731,6 @@ impl AgentSurface {
             .px(px(6.))
             .pt(px(9.))
             .pb(px(4.))
-            .border_t_1()
-            .border_color(rgb(style::hairline(p)))
             .flex()
             .items_center()
             .flex_wrap()
@@ -1308,7 +1303,7 @@ impl AgentSurface {
                                         .px(px(8.))
                                         .rounded(px(style::RADIUS_S))
                                         .border_1()
-                                        .border_color(rgb(style::hairline(p)))
+                                        .border_color(transparent_black())
                                         .flex()
                                         .items_center()
                                         .cursor_pointer()
@@ -1365,7 +1360,7 @@ impl AgentSurface {
                                         .rounded(px(style::RADIUS_S))
                                         .bg(rgb(style::popover_primary_fill(p, is_highlighted)))
                                         .border_1()
-                                        .border_color(rgb(style::popover_primary_border(p, is_highlighted)))
+                                        .border_color(transparent_black())
                                         .flex()
                                         .items_center()
                                         .cursor_pointer()
@@ -1394,13 +1389,13 @@ impl AgentSurface {
                                         .px(px(8.))
                                         .rounded(px(style::RADIUS_S))
                                         .border_1()
-                                        .border_color(rgb(p.line))
+                                        .border_color(transparent_black())
                                         .flex()
                                         .items_center()
                                         .cursor_pointer()
                                         .text_size(px(style::META))
                                         .font_weight(FontWeight::MEDIUM)
-                                        .text_color(rgb(p.text))
+                                        .text_color(rgb(style::accent_ink(p)))
                                         .hover(move |s| s.bg(rgb(p.surface)))
                                         .focus(move |s| s.border_color(rgb(p.focus)))
                                         .child("Allow")
@@ -1481,11 +1476,7 @@ impl AgentSurface {
                 .text_color(rgb(p.muted))
                 .child("Displays");
             if !active_windows.is_empty() {
-                displays_header = displays_header
-                    .mt(px(4.))
-                    .pt(px(6.))
-                    .border_t_1()
-                    .border_color(rgb(style::hairline(p)));
+                displays_header = displays_header.mt(px(8.)).pt(px(6.));
             }
             scroll_rows = scroll_rows.child(displays_header);
             for (idx, display) in controller.shareable_displays.iter().enumerate() {
@@ -1524,23 +1515,15 @@ impl AgentSurface {
 
         if !other_windows.is_empty() {
             let caption_ink = style::mix(p.elevated(), p.muted, 0.72);
-            let mut section = div()
-                .mt(px(4.))
-                .pt(px(6.))
-                .border_t_1()
-                .border_color(rgb(style::hairline(p)))
-                .flex()
-                .flex_col()
-                .gap(px(2.))
-                .child(
-                    div()
-                        .px(px(8.))
-                        .pb(px(1.))
-                        .text_size(px(style::META))
-                        .font_weight(FontWeight::SEMIBOLD)
-                        .text_color(rgb(p.muted))
-                        .child("Other workspaces"),
-                );
+            let mut section = div().mt(px(8.)).pt(px(6.)).flex().flex_col().gap(px(2.)).child(
+                div()
+                    .px(px(8.))
+                    .pb(px(1.))
+                    .text_size(px(style::META))
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .text_color(rgb(p.muted))
+                    .child("Other workspaces"),
+            );
             for (idx, w) in other_windows.iter().enumerate() {
                 let target = VisualShareTarget::Window(w.id.clone());
                 let is_allowed = active_allowances.contains(&target);

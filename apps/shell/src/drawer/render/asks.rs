@@ -218,8 +218,6 @@ impl AgentSurface {
             .p(px(12.))
             .rounded(px(style::RADIUS_M))
             .bg(rgb(style::block_fill(p)))
-            .border_1()
-            .border_color(rgb(style::hairline(p)))
             .flex()
             .flex_col()
             .gap(px(8.))
@@ -349,8 +347,6 @@ impl AgentSurface {
             .py(px(6.))
             .rounded(px(style::RADIUS_S))
             .bg(rgb(p.canvas))
-            .border_1()
-            .border_color(rgb(style::hairline(p)))
             .overflow_hidden()
             .flex()
             .flex_col()
@@ -396,8 +392,6 @@ impl AgentSurface {
             .py(px(6.))
             .rounded(px(style::RADIUS_S))
             .bg(rgb(p.canvas))
-            .border_1()
-            .border_color(rgb(style::hairline(p)))
             .overflow_hidden()
             .flex()
             .flex_col()
@@ -431,8 +425,6 @@ impl AgentSurface {
             .py(px(10.))
             .rounded(px(style::RADIUS_S))
             .bg(rgb(p.canvas))
-            .border_1()
-            .border_color(rgb(style::hairline(p)))
             .flex()
             .flex_col()
             .gap(px(4.));
@@ -486,8 +478,6 @@ impl AgentSurface {
             .py(px(8.))
             .rounded(px(style::RADIUS_S))
             .bg(rgb(p.canvas))
-            .border_1()
-            .border_color(rgb(style::hairline(p)))
             .flex()
             .flex_col()
             .gap(px(4.));
@@ -671,17 +661,19 @@ impl AgentSurface {
 
         let mut row_btn = div()
             .id(SharedString::from(element_id))
+            .role(Role::Button)
+            .aria_label(label.clone())
+            .aria_disabled(!answerable)
             .relative()
-            .tab_index(0)
+            .when(answerable, |d| d.tab_index(0))
             .w_full()
             .px(px(10.))
             .py(px(6.))
             .rounded(px(style::RADIUS_S))
             .border_1()
-            .border_color(rgb(style::hairline(p)))
+            .border_color(transparent_black())
             .when(primary && answerable, |b| {
-                b.bg(rgb(style::mix(style::block_fill(p), p.accent, 0.22)))
-                    .border_color(rgb(style::accent_ink(p)))
+                b.bg(rgb(style::mix(style::block_fill(p), p.accent, 0.16)))
             })
             .when(answerable, |b| {
                 b.cursor_pointer()
@@ -714,8 +706,6 @@ impl AgentSurface {
                     .py(px(1.))
                     .rounded(px(4.))
                     .bg(rgb(p.canvas))
-                    .border_1()
-                    .border_color(rgb(p.line))
                     .font_family("IBM Plex Mono")
                     .text_size(px(style::META))
                     .text_color(rgb(p.muted))
@@ -853,16 +843,7 @@ impl AgentSurface {
                             cx,
                         ));
                     }
-                    panel = panel.child(
-                        div()
-                            .w_full()
-                            .px(px(12.))
-                            .pt(px(6.))
-                            .pb(px(10.))
-                            .border_t_1()
-                            .border_color(rgb(style::hairline(p)))
-                            .child(choices_col),
-                    );
+                    panel = panel.child(div().w_full().px(px(12.)).pt(px(6.)).pb(px(10.)).child(choices_col));
                 }
                 panel
             }
@@ -956,16 +937,7 @@ impl AgentSurface {
                         cx,
                     ));
                 }
-                panel = panel.child(
-                    div()
-                        .w_full()
-                        .px(px(12.))
-                        .pt(px(6.))
-                        .pb(px(10.))
-                        .border_t_1()
-                        .border_color(rgb(style::hairline(p)))
-                        .child(choices_col),
-                );
+                panel = panel.child(div().w_full().px(px(12.)).pt(px(6.)).pb(px(10.)).child(choices_col));
                 panel
             }
         }
@@ -1263,8 +1235,6 @@ impl AgentSurface {
                                 .py(px(6.))
                                 .rounded(px(style::RADIUS_S))
                                 .bg(rgb(p.canvas))
-                                .border_1()
-                                .border_color(rgb(style::hairline(p)))
                                 .font_family("IBM Plex Mono")
                                 .text_size(px(style::META))
                                 .line_height(px(16.))
@@ -1296,8 +1266,6 @@ impl AgentSurface {
             .p(px(12.))
             .rounded(px(style::RADIUS_M))
             .bg(rgb(style::block_fill(p)))
-            .border_1()
-            .border_color(rgb(style::hairline(p)))
             .flex()
             .flex_col()
             .gap(px(8.));

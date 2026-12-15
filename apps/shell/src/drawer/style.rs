@@ -129,17 +129,6 @@ pub(crate) fn popover_primary_fill(p: Palette, on_focused_row: bool) -> u32 {
     }
 }
 
-/// Border colour for a default neutral button inside a share popover (`Once`).
-pub(crate) fn popover_primary_border(p: Palette, on_focused_row: bool) -> u32 {
-    if !on_focused_row {
-        p.line
-    } else if p.is_dark() {
-        mix(p.line, p.text, 0.30)
-    } else {
-        mix(p.line, p.text, 0.28)
-    }
-}
-
 /// Layered elevation shadow separating floating popovers from the thread and composer.
 pub(crate) fn popover_shadow(p: Palette) -> Vec<BoxShadow> {
     if p.is_dark() {
