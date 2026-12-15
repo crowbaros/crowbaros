@@ -9,7 +9,7 @@ use std::os::unix::fs::MetadataExt;
 use std::os::unix::net::UnixStream;
 use std::path::{Component, Path, PathBuf};
 use std::sync::mpsc::{self, Receiver, TryRecvError};
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime};
 
 pub(in super::super) struct ReviewFolders {
     pub(in super::super) cwd: String,
@@ -129,6 +129,13 @@ struct FolderCheck {
     folder: Option<ReviewFolder>,
 }
 
+fn directory_identity(device: u64, inode: u64, created: Option<SystemTime>) -> String {
+    match created.and_then(|time| time.duration_since(SystemTime::UNIX_EPOCH).ok()) {
+        Some(time) => format!("{device}:{inode}:{}", time.as_nanos()),
+        None => format!("{device}:{inode}"),
+    }
+}
+
 fn resolve(
     cwd: Option<PathBuf>,
     folders: Vec<PathBuf>,
@@ -167,7 +174,7 @@ fn resolve(
         }
         Some(ReviewFolder {
             cwd: cwd.into_os_string().into_string().ok()?,
-            identity: format!("{}:{}", project.dev(), project.ino()),
+            identity: directory_identity(project.dev(), project.ino(), project.created().ok()),
         })
     } else {
         None
@@ -357,6 +364,19 @@ impl Service {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_recycled_directory_inode_with_a_new_creation_time_has_another_identity() {
+        let first = SystemTime::UNIX_EPOCH + Duration::from_secs(1);
+        let second = first + Duration::from_nanos(1);
+        assert_ne!(
+            directory_identity(2, 8, Some(first)),
+            directory_identity(2, 8, Some(second))
+        );
+        assert_ne!(directory_identity(2, 8, Some(first)), directory_identity(2, 8, None));
+        assert_ne!(directory_identity(2, 8, None), directory_identity(3, 8, None));
+        assert_ne!(directory_identity(2, 8, None), directory_identity(2, 9, None));
+    }
 
     #[test]
     fn review_evidence_checks_have_a_separate_share_of_the_worker_limit() {

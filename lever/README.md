@@ -2021,16 +2021,21 @@ Children keep their threads, access and original assignments. You can
 still open a child to steer it or answer its question. Finished groups
 wait, and Lever refuses new assignments until the choice settles. If the
 new session cannot open or prove its access, send another message to
-retry or select the original instance. On a retry, earlier queued messages
-still go first. An unsuccessful check sends no assignment text to that
-session. Only the person can change the pending destination, Model or
-effort while results are due.
+retry or select the original instance. Earlier messages wait for that
+choice and go first. If another thread’s message heads the queue, remove
+it or select the original instance. Only the person can choose access or
+change the pending destination, Model or effort while results are due.
+An unsuccessful check sends no assignment text to the new session.
 
 Lever checks the receiving harness’s main session, the actual project
-folder and access that covers the children. Replacing the directory at
-the same path prevents the new session from receiving the assignments
-or their results. The parent keeps its folder until the last report is
-settled, even when only an independent child still owes a result.
+folder and access that covers the children. Lever compares the folder’s
+device and inode, plus its creation time when the file system supplies
+one. A mismatch withholds assignments and results. Without a distinct
+creation time, Lever cannot detect a deleted directory whose replacement
+gets the same inode on the same device. An independent child keeps its
+assignment’s folder check after its former parent is deleted. The parent
+keeps its folder until the last report is settled, even when only an
+independent child still owes a result.
 
 Each session confirms its own access. After upgrading an older store,
 send the parent a message so its session can confirm access before you
