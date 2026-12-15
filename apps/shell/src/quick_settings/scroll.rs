@@ -42,6 +42,7 @@ impl Thumb {
 #[derive(Default)]
 pub(super) struct ControlList {
     pub(super) handle: ScrollHandle,
+    pub(super) scrolled: bool,
     thumb: Option<Thumb>,
     grip: Option<Pixels>,
 }

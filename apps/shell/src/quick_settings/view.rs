@@ -107,6 +107,9 @@ impl Drag {
 
 impl QuickSettingsPopover {
     fn move_drag(&mut self, event: &MouseMoveEvent, _: &mut Window, cx: &mut Context<Self>) {
+        if std::mem::take(&mut self.scroll.scrolled) {
+            cx.notify();
+        }
         if self.scroll.dragging() {
             self.scroll.drag(event);
             cx.stop_propagation();
@@ -632,6 +635,7 @@ impl Render for QuickSettingsPopover {
                 if this.scroll.handle.max_offset().y > px(0.) {
                     this.drag = None;
                     this.scroll.release();
+                    this.scroll.scrolled = true;
                     w.focus(&this.focus, cx);
                     cx.notify();
                 }
