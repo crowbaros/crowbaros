@@ -1,3 +1,5 @@
+mod handoff;
+
 use super::*;
 
 fn give(key: &str, briefs: &[&str]) -> Value {

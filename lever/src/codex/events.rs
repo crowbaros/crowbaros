@@ -813,7 +813,12 @@ impl Codex {
 
     pub(super) fn submit(&mut self) -> Result<(), String> {
         let p = &mut self.protocol;
-        let Some(Work::Send { message, input }) = p.work.take() else {
+        let Some(Work::Send {
+            message,
+            input,
+            require_review_access,
+        }) = p.work.take()
+        else {
             return Ok(());
         };
         let Some(turn) = p.turn else { return Ok(()) };
@@ -824,6 +829,10 @@ impl Codex {
         let mut params = json!({"threadId":p.session,"input":input,"model":p.model,
             "effort":p.effort.as_ref().map(|e|&e.current).filter(|s|!s.is_empty())});
         let access = p.access.as_ref().ok_or("No access policy for this turn.")?;
+        if require_review_access && !access.covers_review() {
+            self.stop_for_access("The session's access changed before the task evidence could be sent.");
+            return Ok(());
+        }
         access.apply_turn(&mut params);
         if let Some(review) = &p.review {
             if access.id() != crate::harness::REVIEW_ACCESS.id()

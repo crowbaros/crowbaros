@@ -22,6 +22,17 @@ fn returns(svc: &mut Service, log: &mut Log) -> Vec<serde_json::Value> {
         .collect()
 }
 
+fn drive_report(svc: &mut Service, handle: &FakeHarnessHandle, log: &mut Log, expected: u64) {
+    let deadline = std::time::Instant::now() + Duration::from_secs(2);
+    while !handle.calls().iter().any(|call| {
+        matches!(call, RecordedCall::SendPrompt { thread_id, turn, .. } if thread_id == "parent" && *turn == expected)
+    }) {
+        assert!(std::time::Instant::now() < deadline, "no report for turn {expected}");
+        svc.on_wake(log);
+        std::thread::sleep(Duration::from_millis(1));
+    }
+}
+
 fn saved_returns(db: &rusqlite::Connection) -> i64 {
     db.query_row(
         "SELECT count(*) FROM turns WHERE thread_id='parent' AND origin='task-result'",
@@ -59,6 +70,7 @@ fn a_saved_result_starts_one_attributed_turn_with_the_same_origin_live_and_on_re
         2
     );
     drive_init_and_session(&mut svc, &handle, &mut log, "parent", "s-parent", "full-access");
+    drive_report(&mut svc, &handle, &mut log, 2);
     let prompts = handle
         .take_calls()
         .into_iter()
@@ -217,6 +229,7 @@ fn a_research_return_leaves_the_parents_queued_clipboard_share_with_its_message(
     let events = returns(&mut svc, &mut log);
     assert_eq!(events.len(), 1);
     assert_eq!(events[0]["turn"], 4);
+    drive_report(&mut svc, &handle, &mut log, 4);
     let prompts = handle
         .take_calls()
         .into_iter()
@@ -679,6 +692,8 @@ fn a_new_review_cannot_keep_a_wait_from_getting_its_turn() {
         assert_eq!(event["origin"], origin);
         if turn == 4 {
             notify(&mut svc, &mut log, "Viewer");
+        } else {
+            drive_report(&mut svc, &handle, &mut log, turn);
         }
         finish_turn(&mut svc, &handle, &mut log, "parent", turn);
     }

@@ -141,7 +141,7 @@ for line in sys.stdin:
                 result["data"][0]["supportedReasoningEfforts"].append({"reasoningEffort": "ultra"})
             if review and (home / "changed-catalog").exists():
                 result["data"][0]["supportedReasoningEfforts"] = []
-            if (home / "no-limits").exists():
+            if (home / "no-limits").exists() or (home / "second-model").exists():
                 result["data"].append({"id": "basic", "displayName": "Basic"})
     elif method == "skills/list":
         result = {"data": [{"cwd": params["cwds"][0], "skills": [
@@ -257,6 +257,8 @@ for line in sys.stdin:
         elif owner:
             assert not cli or method == "thread/resume"
             (home / "opened").write_text(params["sandbox"])
+            while (home / "hold-open").exists():
+                time.sleep(.01)
             if (home / "record-compaction").exists():
                 with (home / "compaction").open("a") as output:
                     print(json.dumps([method, params["config"].get("features.async_compaction")]), file=output)
@@ -296,6 +298,9 @@ for line in sys.stdin:
         assert policy in ("readOnly", "dangerFullAccess")
         if owner:
             (home / "access").write_text(policy + "/" + params["approvalPolicy"])
+            if not review and (home / "record-parent").exists():
+                with (home / "parent-prompts").open("a") as output:
+                    print(json.dumps([block["text"] for block in params["input"] if block["type"] == "text"]), file=output)
         turn += 1
         text = next(block["text"] for block in reversed(params["input"]) if block["type"] == "text")
         if review:

@@ -1241,8 +1241,16 @@ fn effective_access_survives_restart_and_a_new_choice_replaces_the_ceiling() {
     let db = dir.join("lever.db");
     let store = Store::open(&db, 1).unwrap();
     let turn = begin_thread(&store, "t-access", "Access");
+    store.set_harness_session_id("t-access", "first").unwrap();
     store
-        .set_effective_access("t-access", Some(turn), "read-only", "workspace-write", "/tmp")
+        .set_effective_access(
+            "t-access",
+            Some(turn),
+            "read-only",
+            "workspace-write",
+            "/tmp",
+            Some("first"),
+        )
         .unwrap();
     store.close().unwrap();
     let store = Store::open(&db, 2).unwrap();
@@ -1254,7 +1262,7 @@ fn effective_access_survives_restart_and_a_new_choice_replaces_the_ceiling() {
         Some(("workspace-write".into(), "/tmp".into()))
     );
     store
-        .set_effective_access("t-access", None, "choose-access", "workspace-write", "/tmp")
+        .set_effective_access("t-access", None, "choose-access", "workspace-write", "/tmp", None)
         .unwrap();
     let thread = store.get_thread("t-access").unwrap().unwrap();
     assert_eq!(thread.mode, "choose-access");
@@ -2840,9 +2848,28 @@ fn parent_with_confirmed_access(store: &Store) -> u64 {
         )
         .unwrap();
     store
-        .set_effective_access("parent", Some(turn), "read-only", "workspace-write", "/tmp")
+        .set_effective_access(
+            "parent",
+            Some(turn),
+            "read-only",
+            "workspace-write",
+            "/tmp",
+            Some("session"),
+        )
         .unwrap();
     turn
+}
+
+#[test]
+fn an_access_confirmation_belongs_to_one_session_even_on_the_same_instance() {
+    let store = store_in_temp("session-access");
+    parent_with_confirmed_access(&store);
+    store.set_harness_session_id("parent", "session").unwrap();
+    assert!(store.access_config("parent").unwrap().is_some());
+    store.set_harness_session_id("parent", "another").unwrap();
+    assert!(store.access_config("parent").unwrap().is_none());
+    store.set_harness_session_id("parent", "session").unwrap();
+    assert!(store.access_config("parent").unwrap().is_none());
 }
 
 #[test]
@@ -2927,7 +2954,14 @@ fn cancelling_after_the_target_reports_access_does_not_transfer_its_confirmation
     assert_eq!(store.access_config("parent").unwrap(), None);
     let next = store.begin_turn("parent", None, "Check", None, None, 13).unwrap();
     store
-        .set_effective_access("parent", Some(next), "read-only+never", "unrestricted", "/tmp")
+        .set_effective_access(
+            "parent",
+            Some(next),
+            "read-only+never",
+            "unrestricted",
+            "/tmp",
+            Some("second"),
+        )
         .unwrap();
     assert_eq!(store.access_config("parent").unwrap(), None);
     store

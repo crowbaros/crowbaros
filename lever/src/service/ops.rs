@@ -2,11 +2,12 @@
 //! decomposed turn-initiation flow.
 
 use super::decode::SendRequest;
+use super::delegation::ReviewDelivery;
 use super::instances::{ProjectCheck, ReviewFolders};
 use super::journal::UNSAVED_RETRY;
 use super::record_parts::{PART_BYTES, Part, TURNS_READ_AT_ONCE, can_change, slice_from};
 use super::shares::AttachedSharePayload;
-use super::turns::{PendingMoveCommit, TurnDispatch, Wanted, WorkingTurn};
+use super::turns::{PendingMoveCommit, TaskContext, TurnDispatch, Wanted, WorkingTurn};
 use super::wire::{
     ACTIVITY, Broadcast, Effects, EventFrame, PeerReply, RecordPart, ReplyFrame, RequestOutcome,
     THREAD_LIST_SUBSCRIPTION, ThreadChange, default_cwd, error_outcome, error_reply, initial_title, queued_event,
@@ -525,9 +526,13 @@ impl Service {
                 self.record().keep_return(target, false);
                 continue;
             }
-            let text = match self.review_return_text(&target) {
-                Ok(Some(text)) => text,
-                Ok(None) => {
+            let text = match self.review_delivery(&target) {
+                Ok(ReviewDelivery::Send(text)) => text,
+                Ok(ReviewDelivery::Wait) => {
+                    self.record().keep_return(target, false);
+                    continue;
+                }
+                Ok(ReviewDelivery::Hold) => {
                     if let Err(err) = self.record().hold_review(&target) {
                         store_failed(log, &err);
                         self.record().keep_return(target, true);
@@ -826,7 +831,16 @@ impl Service {
                 || request.mode.is_some()
                 || request.cwd.is_some()
                 || assignment.is_some() && (request.model.is_some() || request.effort.is_some()))
-                && let Err((code, message)) = super::delegation::check_review_change(self.recorded(), thread, true)
+                && let Err((code, message)) = if request.cwd.is_some() {
+                    super::delegation::check_review_change(self.recorded(), thread, true)
+                } else {
+                    self.check_review_selection(
+                        thread,
+                        request.instance.as_deref(),
+                        request.mode.as_deref(),
+                        client.caller == SendCaller::Person,
+                    )
+                }
             {
                 return error_outcome(code, &message);
             }
@@ -1339,6 +1353,20 @@ impl Service {
             ));
         }
 
+        if is_cross_instance_move
+            && self
+                .recorded()
+                .needs_task_handoff(tid)
+                .map_err(|e| error_outcome(ErrorCode::StorageError, &e))?
+            && (!origin.is_person_message()
+                || !super::delegation::access_covers_review(inst.kind, parsed.requested_mode.unwrap_or(&meta.mode)))
+        {
+            return Err(error_outcome(
+                ErrorCode::Refused,
+                "Choose a destination whose access covers the active tasks.",
+            ));
+        }
+
         if let SendOrigin::Client(client) = origin
             && meta.needs_history
             && let Some(session_id) = meta.harness_session_id.as_deref().filter(|s| !s.is_empty())
@@ -1723,6 +1751,8 @@ impl Service {
                     retried_fresh: false,
                     committed: false,
                     had_needs_history,
+                    confirmed_access: None,
+                    ready_session: None,
                 };
                 let sess = if shared_resume { old_sid } else { None };
                 (Some(commit), sess)
@@ -1999,19 +2029,29 @@ impl Service {
     pub(super) fn check_ready_reviews(&mut self, log: &mut Log) -> Vec<Broadcast> {
         let ready: Vec<_> = self
             .ready_reviews()
-            .map(|(child, active)| (child.clone(), active.turn, active.cwd.clone()))
+            .map(|(thread, active)| (thread.clone(), active.turn, active.cwd.clone(), active.task_context))
             .collect();
         let mut events = Vec::new();
-        for (child, turn, cwd) in ready {
-            let folders = self.review_folders(cwd);
-            let check = self.start_project_check(
-                None,
+        for (child, turn, cwd, context) in ready {
+            let project = if context.is_some() {
+                let Some(session) = self.thread_harness(&child).and_then(|h| h.session_for_thread(&child)) else {
+                    events.extend(self.fail_turn(&child, turn, "The parent session ended before the handoff.", log));
+                    continue;
+                };
+                ProjectCheck::Parent {
+                    thread: child.clone(),
+                    turn,
+                    cwd,
+                    session: session.to_owned(),
+                }
+            } else {
                 ProjectCheck::Prompt {
                     child: child.clone(),
                     turn,
-                    folders,
-                },
-            );
+                    folders: self.review_folders(cwd),
+                }
+            };
+            let check = self.start_project_check(None, project);
             if let Some(reply) = check.reply {
                 events.extend(self.fail_turn(
                     &child,
@@ -2023,6 +2063,44 @@ impl Service {
                 active.dispatch = TurnDispatch::WaitingForReview;
             }
         }
+        events
+    }
+
+    pub(super) fn checked_parent_prompt(
+        &mut self,
+        thread: &str,
+        turn: u64,
+        session: String,
+        cwd: Option<&str>,
+        log: &mut Log,
+    ) -> Vec<Broadcast> {
+        let Some(active) = self.turns.working_turn(thread).filter(|active| {
+            active.turn == turn
+                && active.task_context.is_some()
+                && matches!(active.dispatch, TurnDispatch::WaitingForReview)
+                && active.stop_asked.is_none()
+        }) else {
+            return Vec::new();
+        };
+        let Some(cwd) = cwd else {
+            return self.fail_turn(thread, turn, "The parent's folder could not be verified.", log);
+        };
+        if let Err(message) = self.verify_task_recipient(thread, active, &session, cwd) {
+            return self.fail_turn(thread, turn, &message, log);
+        }
+        let tasks = if active.task_context == Some(TaskContext::Handoff) {
+            match self.task_handoff(thread, cwd) {
+                Ok(context) => context,
+                Err(message) => return self.fail_turn(thread, turn, &message, log),
+            }
+        } else {
+            None
+        };
+        let mut events = match self.commit_ready_move(thread, &session, log) {
+            Ok(events) => events,
+            Err(events) => return events,
+        };
+        events.extend(self.send_ready_prompt(thread, session, tasks, log));
         events
     }
 
@@ -2346,6 +2424,15 @@ impl Service {
         }
 
         let handoff_pending = handoff_prompt.is_some();
+        let task_context = if matches!(origin, SendOrigin::TaskResult(_)) {
+            Some(TaskContext::Report)
+        } else if (target.move_commit.is_some() || target.needs_handoff)
+            && self.recorded().needs_task_handoff(&target.thread_id).unwrap_or(true)
+        {
+            Some(TaskContext::Handoff)
+        } else {
+            None
+        };
         self.clear_idle_since(&thread_key);
         if origin.uses_surface() || !attached.audits.is_empty() {
             self.turns.shares_mut().turn_reached_fulcrum(&target.thread_id);
@@ -2364,6 +2451,7 @@ impl Service {
                 handoff_prompt,
                 handoff_pending,
                 move_commit: target.move_commit,
+                task_context,
                 share_prompt: attached.prompt,
                 share_images: attached.images,
                 share_audits: attached.audits,

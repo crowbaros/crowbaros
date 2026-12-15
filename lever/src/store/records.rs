@@ -137,6 +137,14 @@ pub(crate) struct ReviewResult {
     pub truncated: bool,
 }
 
+#[derive(serde::Serialize)]
+pub(crate) struct TaskProgress {
+    #[serde(flatten)]
+    pub result: ReviewResult,
+    pub progress: Option<String>,
+    pub activity: Option<String>,
+}
+
 #[derive(Debug, Clone)]
 pub struct ThreadSummary {
     pub parent: Option<TaskParent>,

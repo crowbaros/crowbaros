@@ -34,6 +34,12 @@ pub(in super::super) enum ProjectCheck {
         request: Box<SendRequest>,
         folders: ReviewFolders,
     },
+    Parent {
+        thread: String,
+        turn: u64,
+        session: String,
+        cwd: String,
+    },
     Prompt {
         child: String,
         turn: u64,
@@ -56,7 +62,7 @@ pub(in super::super) enum ProjectCheck {
 impl ProjectCheck {
     fn folders(&self) -> (Option<PathBuf>, Vec<PathBuf>) {
         match self {
-            Self::Evidence { cwd, .. } => (Some(PathBuf::from(cwd)), Vec::new()),
+            Self::Evidence { cwd, .. } | Self::Parent { cwd, .. } => (Some(PathBuf::from(cwd)), Vec::new()),
             Self::Assign { folders, .. } | Self::Prompt { folders, .. } | Self::Steer { folders, .. } => (
                 Some(PathBuf::from(&folders.cwd)),
                 folders.rules.iter().map(|r| PathBuf::from(&r.folder)).collect(),
@@ -210,7 +216,7 @@ impl Service {
 
     pub(in super::super) fn start_project_check(&mut self, peer: Option<u64>, check: ProjectCheck) -> RequestOutcome {
         let process_cwd = match &check {
-            ProjectCheck::Prompt { child, .. } => self
+            ProjectCheck::Prompt { child, .. } | ProjectCheck::Parent { thread: child, .. } => self
                 .thread_harness(child)
                 .and_then(crate::harness::Harness::review_process_cwd),
             _ => None,
@@ -231,7 +237,10 @@ impl Service {
         let (cwd, folders) = check.folders();
         let require_real = matches!(
             check,
-            ProjectCheck::Assign { .. } | ProjectCheck::Prompt { .. } | ProjectCheck::Steer { .. }
+            ProjectCheck::Assign { .. }
+                | ProjectCheck::Prompt { .. }
+                | ProjectCheck::Steer { .. }
+                | ProjectCheck::Parent { .. }
         );
         let observe = evidence || matches!(check, ProjectCheck::Prompt { .. });
         let settings = self.instances.settings.path().map(Path::to_path_buf);

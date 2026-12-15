@@ -16,7 +16,7 @@ use crate::harness::{
     CompactionStatus, ContextUsage, EffortOption, HarnessCommand, HarnessEvent, ModelCatalog, TurnOutcome,
 };
 use crate::log::{Event, Log};
-use crate::store::{ActPatch, CommitThreadMove, HandoffKind, NewThreadMove, RetiredSession, SubagentActPatch};
+use crate::store::{ActPatch, HandoffKind, SubagentActPatch};
 use crowbar_protocol::lever::{
     ActState, ErrorCode, Event as WireEvent, Reply as WireReply, RequestState, SubagentState, TurnState,
 };
@@ -64,10 +64,24 @@ impl Service {
                 configured,
             } => {
                 let mut effects = Effects::default();
-                effects
-                    .broadcasts
-                    .extend(self.stop_incompatible_reviews(&thread_id, &mode, log));
-                match self.record().effective_access(&thread_id, &mode, &configured) {
+                let opening = self
+                    .turns
+                    .working_turn(&thread_id)
+                    .and_then(|active| active.move_commit.as_ref())
+                    .is_some_and(|pending| !pending.committed);
+                if !opening {
+                    effects
+                        .broadcasts
+                        .extend(self.stop_incompatible_reviews(&thread_id, &mode, log));
+                }
+                let session = self
+                    .thread_harness(&thread_id)
+                    .and_then(|h| h.session_for_thread(&thread_id))
+                    .map(str::to_owned);
+                match self
+                    .record()
+                    .effective_access(&thread_id, session.as_deref(), &mode, &configured)
+                {
                     Ok(true) => effects.broadcasts.push(thread_updated(
                         &thread_id,
                         ThreadChange {
@@ -571,7 +585,6 @@ impl Service {
             }
             let shared_fallback = mc.shared_resume && (afresh || mc.old_session_id.as_deref() != Some(session_id));
             let continued_session = mc.shared_resume && !shared_fallback;
-            let new_ck = session_key.or_else(|| self.continuation_key_for_instance(&mc.to_instance));
             let prior_handoff_kind = self
                 .recorded()
                 .meta(thread_id)
@@ -611,81 +624,20 @@ impl Service {
                     log,
                 ));
             }
-            let effective_to_model = mc.to_model.clone().or_else(|| current_model.clone());
-            let retire_old = (!continued_session)
-                .then(|| {
-                    mc.old_session_id
-                        .as_deref()
-                        .filter(|s| !s.is_empty())
-                        .map(|sid| RetiredSession {
-                            instance_id: &mc.from_instance,
-                            session_id: sid,
-                            continuation_key: mc.old_continuation_key.as_deref(),
-                        })
-                })
-                .flatten();
-            let handoff_spec = (!continued_session && !mc.had_needs_history)
-                .then_some((HandoffKind::Harness, Some(mc.from_harness_name.as_str())));
-            let commit_payload = CommitThreadMove {
-                new_instance: &mc.to_instance,
-                new_harness_name: &mc.to_harness_name,
-                new_continuation_key: new_ck.as_deref(),
-                new_session_id: session_id,
-                retire_old_session: retire_old,
-                handoff: handoff_spec,
-                move_record: NewThreadMove {
-                    turn_number,
-                    from_instance: &mc.from_instance,
-                    from_harness_name: &mc.from_harness_name,
-                    from_kind: mc.from_kind,
-                    from_accent: mc.from_accent.as_deref(),
-                    from_model: mc.from_model.as_deref(),
-                    to_instance: &mc.to_instance,
-                    to_harness_name: &mc.to_harness_name,
-                    to_kind: mc.to_kind,
-                    to_accent: mc.to_accent.as_deref(),
-                    to_model: effective_to_model.as_deref(),
-                    mode_changed_to: mc.mode_changed_to.as_deref(),
-                    continued_session,
-                    failed: false,
-                    error: None,
-                },
+            mc.to_model = mc.to_model.or_else(|| current_model.clone());
+            mc.shared_resume = continued_session;
+            mc.ready_session = Some(session_id.to_owned());
+            let Some(active) = self.turns.working_turn_mut(thread_id) else {
+                return effects;
             };
-            match self.record().commit_thread_move(thread_id, &commit_payload) {
-                Ok(move_record) => {
-                    self.settle_session(&mc.to_instance, session_id);
-                    if let Some(active) = self.turns.working_turn_mut(thread_id)
-                        && let Some(commit) = active.move_commit.as_mut()
-                    {
-                        commit.committed = true;
-                        commit.to_model = effective_to_model;
-                        commit.mode_changed_to = mc.mode_changed_to;
+            active.move_commit = Some(mc);
+            if active.task_context.is_none() {
+                match self.commit_ready_move(thread_id, session_id, log) {
+                    Ok(events) => effects.broadcasts.extend(events),
+                    Err(events) => {
+                        effects.broadcasts.extend(events);
+                        return effects;
                     }
-                    effects.broadcasts.push(thread_moved(thread_id, move_record.to_wire()));
-                    effects.broadcasts.push(thread_updated(
-                        thread_id,
-                        ThreadChange {
-                            instance: Some(mc.to_instance.clone()),
-                            session_instance: Some(mc.to_instance.clone()),
-                            harness_name: Some(mc.to_harness_name.clone()),
-                            pending_move: Some(None),
-                            ..ThreadChange::default()
-                        },
-                    ));
-                }
-                Err(err) => {
-                    store_failed(log, &err);
-                    self.dispute_session(thread_id, &mc.to_instance, session_id);
-                    if let Some(harness) = self.thread_harness_mut(thread_id) {
-                        harness.forget_session(thread_id);
-                    }
-                    let waiting = self.turns.turn_waiting_for_session(thread_id);
-                    if let Some(turn) = waiting {
-                        effects
-                            .broadcasts
-                            .extend(self.fail_turn(thread_id, turn, UNSAVED_SESSION_MESSAGE, log));
-                    }
-                    return effects;
                 }
             }
         } else {

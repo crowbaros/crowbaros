@@ -793,6 +793,8 @@ pub trait Harness {
 
     fn prepare_access(&mut self, _mode: &str) {}
 
+    fn require_review_access(&mut self) {}
+
     /// Ensures `thread_id` has a live harness session (resuming `existing_session_id`
     /// when supported and free, or creating a fresh one).
     fn ensure_session(

@@ -1,5 +1,5 @@
 use super::{
-    NewThread, REVIEW_THREADS, ReviewGroup, ReviewPlan, ReviewResult, ReviewReturn, Store, TASK_COLUMNS, TurnOrigin,
+    NewThread, REVIEW_THREADS, ReviewGroup, ReviewPlan, ReviewResult, ReviewReturn, Store, TASK_COLUMNS, TaskProgress, TurnOrigin,
     task_summary,
 };
 use crate::harness::{REVIEW_ACCESS, ReviewSession};
@@ -69,6 +69,24 @@ fn receipt(request: &ReviewGroup, group: String, tasks: &[TaskSummary]) -> Revie
             ReviewMembers::Group { tasks: members }
         },
     }
+}
+
+fn review_result(row: &rusqlite::Row<'_>) -> rusqlite::Result<ReviewResult> {
+    let bytes = row.get::<_, Option<Vec<u8>>>("excerpt")?;
+    let truncated = bytes.as_ref().is_some_and(|b| b.len() > REVIEW_EXCERPT_BYTES);
+    let answer = bytes.map(|bytes| {
+        let text = String::from_utf8_lossy(&bytes);
+        text[..text.floor_char_boundary(REVIEW_EXCERPT_BYTES)].to_owned()
+    });
+    let mut task = task_summary(row)?;
+    if task.state != TaskState::Refused {
+        task.error = None;
+    }
+    Ok(ReviewResult {
+        task,
+        answer,
+        truncated,
+    })
 }
 
 impl Store {
@@ -385,7 +403,7 @@ impl Store {
                 "UPDATE task_groups SET delivery='ready'
                  WHERE id=?1 AND delivery='collecting'
                    AND NOT EXISTS (SELECT 1 FROM tasks WHERE group_id=?1 AND ended_at IS NULL)
-                 RETURNING (SELECT harness_instance FROM threads WHERE id=?2), (SELECT cwd FROM tasks WHERE id=?3)",
+                 RETURNING (SELECT COALESCE(session_instance,harness_instance) FROM threads WHERE id=?2), (SELECT cwd FROM tasks WHERE id=?3)",
                 params![task.group, parent, task.id],
                 |row| {
                     Ok(ReviewReturn {
@@ -425,26 +443,60 @@ impl Store {
             ))
             .map_err(failed)?;
         statement
-            .query_map(params![group, parent, LIMIT as i64 + 1, task], |row| {
-                let bytes = row.get::<_, Option<Vec<u8>>>("excerpt")?;
-                let truncated = bytes.as_ref().is_some_and(|b| b.len() > LIMIT);
-                let answer = bytes.map(|bytes| {
-                    let text = String::from_utf8_lossy(&bytes);
-                    text[..text.floor_char_boundary(LIMIT)].to_owned()
-                });
-                let mut task = task_summary(row)?;
-                if task.state != TaskState::Refused {
-                    task.error = None;
-                }
-                Ok(ReviewResult {
-                    task,
-                    answer,
-                    truncated,
-                })
-            })
+            .query_map(params![group, parent, LIMIT as i64 + 1, task], review_result)
             .map_err(failed)?
             .collect::<Result<_, _>>()
             .map_err(failed)
+    }
+
+    pub(crate) fn task_progress(&self, parent: &str, cwd: &str) -> Result<Vec<TaskProgress>, String> {
+        let failed = |e| format!("could not read current assignments: {e}");
+        let mut statement = self
+            .conn
+            .prepare(&format!(
+                "SELECT g.parent_thread,{TASK_COLUMNS},t.cwd AS folder,
+                CASE WHEN (t.state='done' AND c.state='done') OR (t.ended_at IS NULL AND c.state='working')
+                     THEN substr(CAST(c.answer AS BLOB),1,?2) END AS excerpt,
+                CASE WHEN t.ended_at IS NULL THEN
+                    (SELECT substr(a.title,1,256) FROM acts a WHERE a.thread_id=t.child_thread
+                     AND a.turn_number=t.child_turn ORDER BY a.seq DESC LIMIT 1) END AS activity
+             FROM task_groups g JOIN tasks t ON t.group_id=g.id
+             LEFT JOIN turns c ON c.thread_id=t.child_thread AND c.turn_number=t.child_turn
+             WHERE g.parent_thread=?1 AND g.delivery='collecting'
+             ORDER BY g.seq,t.position LIMIT ?3"
+            ))
+            .map_err(failed)?;
+        let limit = MAX_ACTIVE_REVIEWS * MAX_ACTIVE_REVIEWS;
+        let tasks = statement
+            .query_map(
+                params![parent, REVIEW_EXCERPT_BYTES as i64 + 1, (limit + 1) as i64],
+                |row| {
+                    let mut result = review_result(row)?;
+                    let progress = if result.task.ended.is_none() {
+                        result.answer.take()
+                    } else {
+                        None
+                    };
+                    Ok((
+                        row.get::<_, String>("folder")?,
+                        TaskProgress {
+                            result,
+                            progress,
+                            activity: row.get("activity")?,
+                        },
+                    ))
+                },
+            )
+            .map_err(failed)?;
+        let mut snapshot = Vec::new();
+        for task in tasks {
+            let (folder, progress) = task.map_err(failed)?;
+            if folder != cwd || snapshot.len() == limit {
+                return Err("The active assignments no longer match this parent and folder.".into());
+            }
+            snapshot.push(progress);
+        }
+        Ok(snapshot)
     }
 
     pub(crate) fn hold_review(&self, target: &ReviewReturn) -> Result<(), String> {

@@ -292,6 +292,7 @@ pub(super) fn initialize(conn: &Connection, path: &Path, now: i64) -> Result<(),
     ensure_column(conn, "threads", "access_config", "TEXT")?;
     ensure_column(conn, "threads", "access_cwd", "TEXT")?;
     ensure_column(conn, "threads", "access_instance", "TEXT")?;
+    ensure_column(conn, "threads", "access_session_id", "TEXT")?;
     ensure_column(conn, "turns", "mode", "TEXT")?;
     ensure_column(conn, "threads", "effort", "TEXT")?;
     ensure_column(conn, "requests", "subagent_id", "TEXT")?;

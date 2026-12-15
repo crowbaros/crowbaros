@@ -85,6 +85,17 @@ impl<'a> Recorded<'a> {
         self.store.access_config(thread_id)
     }
 
+    pub(super) fn source_access(&self, thread: &str, cwd: &str) -> Result<bool, String> {
+        Ok(self
+            .store
+            .session_access(thread, true)?
+            .is_some_and(|(_, path)| path == cwd))
+    }
+
+    pub(super) fn needs_task_handoff(&self, thread: &str) -> Result<bool, String> {
+        Ok(self.journal.has_return(thread) || self.review_count(thread, None)? != 0)
+    }
+
     pub(super) fn attachments_dir(&self, thread: &str) -> Option<std::path::PathBuf> {
         self.thread_dir("attachments", thread)
     }
@@ -358,6 +369,19 @@ impl<'a> Recorded<'a> {
     /// session it had before.
     pub(super) fn holds_old_session(&self, thread_id: &str) -> bool {
         self.turns.session_reset_pending(thread_id)
+    }
+
+    pub(super) fn task_progress(&self, parent: &str, cwd: &str) -> Result<Vec<crate::store::TaskProgress>, String> {
+        self.store.task_progress(parent, cwd)
+    }
+
+    pub(super) fn task_decisions(&self, child: &TaskChild) -> impl Iterator<Item = &'a crate::store::RequestRecord> {
+        let turn = child.turn;
+        let thread = child.thread.clone();
+        self.turns
+            .waiting_requests()
+            .filter(move |waiting| waiting.thread_id == thread && waiting.turn == turn)
+            .map(|waiting| &waiting.record)
     }
 
     pub(super) fn task_result(&self, parent: &str, task: &str) -> Result<Option<ReviewResult>, String> {
@@ -1049,7 +1073,19 @@ impl<'a> Recorder<'a> {
         thread_id: &str,
         commit: &CommitThreadMove<'_>,
     ) -> Result<ThreadMoveRecord, String> {
-        self.store.commit_thread_move(thread_id, commit, unix_now())
+        let configured = self
+            .turns
+            .working_turn(thread_id)
+            .and_then(|active| active.move_commit.as_ref())
+            .and_then(|pending| pending.confirmed_access.as_ref())
+            .filter(|(session, _)| session == commit.new_session_id)
+            .map(|(_, configured)| configured.as_str());
+        let moved = self
+            .store
+            .commit_move_with_access(thread_id, commit, configured, unix_now())?;
+        self.journal
+            .move_returns(thread_id, commit.move_record.from_instance, commit.new_instance);
+        Ok(moved)
     }
 
     /// Inserts or updates a `thread_moves` row anchored to `(thread_id, turn_number)`.
@@ -1075,23 +1111,35 @@ impl<'a> Recorder<'a> {
         self.store.bind_turn_reference(thread_id, turn, reference)
     }
 
-    pub(super) fn effective_access(&mut self, thread_id: &str, mode: &str, configured: &str) -> Result<bool, String> {
+    pub(super) fn effective_access(
+        &mut self,
+        thread_id: &str,
+        session: Option<&str>,
+        mode: &str,
+        configured: &str,
+    ) -> Result<bool, String> {
         let Some(active) = self.turns.working_turn_mut(thread_id) else {
             let Some(meta) = self.store.thread_meta(thread_id)? else {
                 return Ok(false);
             };
-            if meta.has_pending_move() {
+            if meta.has_pending_move() || meta.harness_session_id.as_deref() != session {
                 return Ok(false);
             }
             let Some((_, cwd)) = self.store.access_config(thread_id)? else {
                 return Ok(false);
             };
             self.store
-                .set_effective_access(thread_id, None, mode, configured, &cwd)?;
+                .set_effective_access(thread_id, None, mode, configured, &cwd, session)?;
             return Ok(meta.mode != mode);
         };
+        if let Some(pending) = active.move_commit.as_mut().filter(|pending| !pending.committed) {
+            pending.confirmed_access = session
+                .filter(|sid| !sid.is_empty() && mode == active.mode && mode != crowbar_protocol::lever::CHOOSE_ACCESS)
+                .map(|sid| (sid.to_owned(), configured.to_owned()));
+            return Ok(false);
+        }
         self.store
-            .set_effective_access(thread_id, Some(active.turn), mode, configured, &active.cwd)?;
+            .set_effective_access(thread_id, Some(active.turn), mode, configured, &active.cwd, session)?;
         let changed = active.mode != mode;
         active.mode = mode.to_string();
         active.access = Some(format!("{configured}/{mode}"));

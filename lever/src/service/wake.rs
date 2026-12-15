@@ -148,6 +148,21 @@ impl Service {
                 ProjectCheck::Evidence { child, task, cwd } => {
                     self.review_evidence_reply(child, &task, &cwd, result.observation.as_ref())
                 }
+                ProjectCheck::Parent {
+                    thread,
+                    turn,
+                    session,
+                    cwd,
+                } => {
+                    effects.broadcasts.extend(self.checked_parent_prompt(
+                        &thread,
+                        turn,
+                        session,
+                        resolved.is_some().then_some(cwd.as_str()),
+                        log,
+                    ));
+                    continue;
+                }
                 ProjectCheck::Prompt { child, turn, folders } => {
                     effects.broadcasts.extend(self.checked_review_prompt(
                         &child,

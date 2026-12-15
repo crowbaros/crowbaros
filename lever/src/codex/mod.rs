@@ -100,6 +100,7 @@ struct Codex {
 struct Protocol {
     background_compaction: Option<bool>,
     review: Option<review::Review>,
+    require_review_access: bool,
     initialized: bool,
     instance: String,
     store: String,
@@ -207,6 +208,7 @@ enum Work {
     Send {
         message: String,
         input: Value,
+        require_review_access: bool,
     },
     History,
 }
@@ -439,6 +441,9 @@ impl Harness for Codex {
     fn prepare_access(&mut self, mode: &str) {
         mode.clone_into(&mut self.protocol.requested);
     }
+    fn require_review_access(&mut self) {
+        self.protocol.require_review_access = true;
+    }
     fn bridge_requires_confirmation(&self) -> Option<bool> {
         Some(!self.protocol.access.as_ref().is_some_and(Access::full_access))
     }
@@ -550,6 +555,7 @@ impl Harness for Codex {
         p.work = Some(Work::Send {
             message: text.into(),
             input: input(context, attachments, text),
+            require_review_access: std::mem::take(&mut p.require_review_access),
         });
         if p.review.is_some() {
             if let Err(message) = self.submit() {

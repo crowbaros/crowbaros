@@ -4,14 +4,17 @@ use super::compaction::{COMPACT, Candidate};
 use super::share_ledger::ShareLedger;
 use super::shares::{AttachedShareImage, WaitingShare};
 use super::wire::{
-    ACTIVITY, Broadcast, HARNESS_EXITED_SOURCE, NOT_SENT_MESSAGE, PeerReply, TurnEnd, UNSAVED_MESSAGE, error_reply,
-    refusal_about, share_request_event, store_failed, subagent_event, thread_moved, to_wire, turn_ended, turn_failed,
-    turn_shares_event, unix_now,
+    ACTIVITY, Broadcast, HARNESS_EXITED_SOURCE, NOT_SENT_MESSAGE, PeerReply, ThreadChange, TurnEnd, UNSAVED_MESSAGE,
+    UNSAVED_SESSION_MESSAGE, error_reply, refusal_about, share_request_event, store_failed, subagent_event,
+    thread_moved, thread_updated, to_wire, turn_ended, turn_failed, turn_shares_event, unix_now,
 };
 use super::{HarnessKey, Service};
 use crate::fulcrum::{self, DesktopContext};
 use crate::log::Log;
-use crate::store::{NewThreadMove, QueuedRecord, RequestRecord, StreamingPngRedactor, SubagentRecord, ThreadMeta};
+use crate::store::{
+    CommitThreadMove, HandoffKind, NewThreadMove, QueuedRecord, RequestRecord, RetiredSession, StreamingPngRedactor,
+    SubagentRecord, ThreadMeta,
+};
 use crowbar_protocol::lever::{
     ActState, ErrorCode, Event as WireEvent, HarnessKind, RequestState, ShareAudit, ShareRequestState, SubagentState,
     TaskSummary, TurnOrigin, TurnState,
@@ -28,6 +31,12 @@ pub(super) struct AmbientContext {
     pub(super) prompt: Option<String>,
     /// Sequenced snapshot to cache in `last_sent_desktop_context` once dispatched/taken.
     pub(super) snapshot: Option<(u64, fulcrum::DesktopContext)>,
+}
+
+#[derive(Clone, Copy, Eq, PartialEq)]
+pub(super) enum TaskContext {
+    Handoff,
+    Report,
 }
 
 pub(super) enum TurnDispatch {
@@ -79,6 +88,8 @@ pub(super) struct PendingMoveCommit {
     pub(super) retried_fresh: bool,
     pub(super) committed: bool,
     pub(super) had_needs_history: bool,
+    pub(super) confirmed_access: Option<(String, String)>,
+    pub(super) ready_session: Option<String>,
 }
 
 pub(super) struct WorkingTurn {
@@ -100,6 +111,7 @@ pub(super) struct WorkingTurn {
     pub(super) handoff_pending: bool,
     /// Cross-harness move being committed with this turn, if any.
     pub(super) move_commit: Option<PendingMoveCommit>,
+    pub(super) task_context: Option<TaskContext>,
     /// Fenced explicit Share content fetched from Fulcrum once on send (held
     /// in memory only — never persisted to SQLite).
     pub(super) share_prompt: Option<String>,
@@ -146,6 +158,7 @@ impl WorkingTurn {
             handoff_prompt: None,
             handoff_pending: false,
             move_commit: None,
+            task_context: None,
             share_prompt: None,
             share_images: Vec::new(),
             share_audits: Vec::new(),
@@ -1485,7 +1498,10 @@ impl Service {
                 let waiting_for_model = matches!(active.dispatch, TurnDispatch::WaitingForModel);
                 let stop_uncommitted_move = matches!(
                     active.dispatch,
-                    TurnDispatch::WaitingForInit | TurnDispatch::WaitingForSession
+                    TurnDispatch::WaitingForInit
+                        | TurnDispatch::WaitingForSession
+                        | TurnDispatch::ReviewReady
+                        | TurnDispatch::WaitingForReview
                 ) && active.move_commit.as_ref().is_some_and(|mc| !mc.committed);
                 let desired_model = active.desired_model.clone().unwrap_or_default();
                 let before_switch = active.model_before_switch.clone();
@@ -1545,6 +1561,96 @@ impl Service {
             return None;
         }
         saved.or(before_switch).filter(|model| model != switching_to)
+    }
+
+    pub(super) fn commit_ready_move(
+        &mut self,
+        thread_id: &str,
+        session_id: &str,
+        log: &mut Log,
+    ) -> Result<Vec<Broadcast>, Vec<Broadcast>> {
+        let Some(active) = self.turns.working_turn(thread_id) else {
+            return Err(Vec::new());
+        };
+        let Some(mc) = active.move_commit.as_ref().filter(|mc| !mc.committed).cloned() else {
+            return Ok(Vec::new());
+        };
+        let turn_number = active.turn;
+        let continued_session = mc.shared_resume;
+        let new_ck = self
+            .session_store_key(&HarnessKey::Thread(thread_id.to_owned()))
+            .map(str::to_owned)
+            .or_else(|| self.continuation_key_for_instance(&mc.to_instance));
+        let retire_old = (!continued_session)
+            .then(|| {
+                mc.old_session_id
+                    .as_deref()
+                    .filter(|s| !s.is_empty())
+                    .map(|sid| RetiredSession {
+                        instance_id: &mc.from_instance,
+                        session_id: sid,
+                        continuation_key: mc.old_continuation_key.as_deref(),
+                    })
+            })
+            .flatten();
+        let handoff_spec = (!continued_session && !mc.had_needs_history)
+            .then_some((HandoffKind::Harness, Some(mc.from_harness_name.as_str())));
+        let commit_payload = CommitThreadMove {
+            new_instance: &mc.to_instance,
+            new_harness_name: &mc.to_harness_name,
+            new_continuation_key: new_ck.as_deref(),
+            new_session_id: session_id,
+            retire_old_session: retire_old,
+            handoff: handoff_spec,
+            move_record: NewThreadMove {
+                turn_number,
+                from_instance: &mc.from_instance,
+                from_harness_name: &mc.from_harness_name,
+                from_kind: mc.from_kind,
+                from_accent: mc.from_accent.as_deref(),
+                from_model: mc.from_model.as_deref(),
+                to_instance: &mc.to_instance,
+                to_harness_name: &mc.to_harness_name,
+                to_kind: mc.to_kind,
+                to_accent: mc.to_accent.as_deref(),
+                to_model: mc.to_model.as_deref(),
+                mode_changed_to: mc.mode_changed_to.as_deref(),
+                continued_session,
+                failed: false,
+                error: None,
+            },
+        };
+        match self.record().commit_thread_move(thread_id, &commit_payload) {
+            Ok(move_record) => {
+                self.settle_session(&mc.to_instance, session_id);
+                if let Some(active) = self.turns.working_turn_mut(thread_id)
+                    && let Some(commit) = active.move_commit.as_mut()
+                {
+                    commit.committed = true;
+                }
+                Ok(vec![
+                    thread_moved(thread_id, move_record.to_wire()),
+                    thread_updated(
+                        thread_id,
+                        ThreadChange {
+                            instance: Some(mc.to_instance.clone()),
+                            session_instance: Some(mc.to_instance),
+                            harness_name: Some(mc.to_harness_name),
+                            pending_move: Some(None),
+                            ..ThreadChange::default()
+                        },
+                    ),
+                ])
+            }
+            Err(err) => {
+                store_failed(log, &err);
+                self.dispute_session(thread_id, &mc.to_instance, session_id);
+                if let Some(harness) = self.thread_harness_mut(thread_id) {
+                    harness.forget_session(thread_id);
+                }
+                Err(self.fail_turn(thread_id, turn_number, UNSAVED_SESSION_MESSAGE, log))
+            }
+        }
     }
 
     pub(super) fn dispatch_turn(&mut self, thread_id: &str, log: &mut Log) -> Vec<Broadcast> {
@@ -1684,38 +1790,12 @@ impl Service {
         else {
             return Vec::new();
         };
-        let (
-            turn,
-            from_surface,
-            message,
-            from_person,
-            handoff_prompt,
-            share_prompt,
-            share_images,
-            share_audits,
-            user_images,
-            user_documents,
-            desired_effort,
-            mode,
-        ) = {
-            let Some(active) = self.turns.working_turn(thread_id) else {
-                return Vec::new();
-            };
-            (
-                active.turn,
-                active.from_surface,
-                active.message.clone(),
-                active.from_person,
-                active.handoff_prompt.clone(),
-                active.share_prompt.clone(),
-                active.share_images.clone(),
-                active.share_audits.clone(),
-                active.user_images.clone(),
-                active.user_documents.clone(),
-                active.desired_effort.clone(),
-                active.mode.clone(),
-            )
+        let Some(active) = self.turns.working_turn(thread_id) else {
+            return Vec::new();
         };
+        let turn = active.turn;
+        let desired_effort = active.desired_effort.clone();
+        let mode = active.mode.clone();
         let effort = desired_effort.as_deref().filter(|wanted| {
             self.thread_harness(thread_id)
                 .and_then(|h| h.session_effort(&session_id))
@@ -1751,6 +1831,52 @@ impl Service {
         }
 
         self.catalog.forget_pending_effort(thread_id);
+        if let Some(active) = self.turns.working_turn_mut(thread_id)
+            && active.task_context.is_some()
+        {
+            active.dispatch = TurnDispatch::ReviewReady;
+            return Vec::new();
+        }
+        self.send_ready_prompt(thread_id, session_id, None, log)
+    }
+
+    pub(super) fn send_ready_prompt(
+        &mut self,
+        thread_id: &str,
+        session_id: String,
+        tasks: Option<String>,
+        log: &mut Log,
+    ) -> Vec<Broadcast> {
+        let (
+            turn,
+            from_surface,
+            message,
+            from_person,
+            handoff_prompt,
+            share_prompt,
+            share_images,
+            share_audits,
+            user_images,
+            user_documents,
+            protected,
+        ) = {
+            let Some(active) = self.turns.working_turn(thread_id) else {
+                return Vec::new();
+            };
+            (
+                active.turn,
+                active.from_surface,
+                active.message.clone(),
+                active.from_person,
+                active.handoff_prompt.clone(),
+                active.share_prompt.clone(),
+                active.share_images.clone(),
+                active.share_audits.clone(),
+                active.user_images.clone(),
+                active.user_documents.clone(),
+                active.task_context.is_some(),
+            )
+        };
         let mut share_audits = share_audits;
         let (mut resolved_images, mut image_fallback_blocks) =
             self.resolve_share_images(thread_id, share_images, &mut share_audits);
@@ -1798,6 +1924,7 @@ impl Service {
             }
         }
         let standalone = handoff_prompt.is_none()
+            && tasks.is_none()
             && share_prompt.is_none()
             && image_fallback_blocks.is_empty()
             && resolved_images.is_empty()
@@ -1807,6 +1934,9 @@ impl Service {
         let mut context_parts = Vec::new();
         if let Some(handoff) = &handoff_prompt {
             context_parts.push(handoff.as_str());
+        }
+        if let Some(tasks) = &tasks {
+            context_parts.push(tasks.as_str());
         }
         if let Some(ctx) = &ambient.prompt {
             context_parts.push(ctx.as_str());
@@ -1824,6 +1954,9 @@ impl Service {
             suggestion.start(&session_id, turn, &message, from_person);
         }
         if let Some(harness) = self.thread_harness_mut(thread_id) {
+            if protected {
+                harness.require_review_access();
+            }
             harness.send_prompt(
                 thread_id,
                 turn,
