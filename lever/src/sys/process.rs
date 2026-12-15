@@ -244,7 +244,8 @@ pub fn process_command(pid: u32) -> Option<String> {
 /// field 52 (`exit_code`, Linux 3.5+), returning `None` if the process is still
 /// running or already reaped.
 fn proc_exit_status(pid: u32) -> Option<ProcessExitStatus> {
-    let fields = stat_fields(pid)?;
+    let stat = read_stat(pid)?;
+    let fields = stat_fields_from(&stat)?;
     let state = fields.first()?.chars().next()?;
     if !matches!(state, 'Z' | 'X') {
         return None;
@@ -306,6 +307,14 @@ fn pidfd_get_exit_status(fd: RawFd) -> Option<ProcessExitStatus> {
     }
 }
 
+fn exit_status_across_reap(
+    read_zombie: impl FnOnce() -> Option<ProcessExitStatus>,
+    read_pidfd: impl FnOnce() -> Option<ProcessExitStatus>,
+) -> Option<ProcessExitStatus> {
+    let zombie = read_zombie();
+    read_pidfd().or(zombie)
+}
+
 /// Non-blocking Linux `pidfd` handle that becomes `POLLIN`-readable as soon as
 /// its process exits, allowing Lever to wait on a thread's process without
 /// busy-polling and read its exit status even after its parent reaps it on
@@ -350,7 +359,7 @@ impl PidFd {
     /// Reads the exited process's status via `PIDFD_GET_INFO` (`PIDFD_INFO_EXIT`)
     /// or `/proc/<pid>/stat` fallback.
     pub fn read_exit_status(&self) -> Option<ProcessExitStatus> {
-        pidfd_get_exit_status(self.fd.as_raw_fd()).or_else(|| proc_exit_status(self.pid))
+        exit_status_across_reap(|| proc_exit_status(self.pid), || pidfd_get_exit_status(self.raw_fd()))
     }
 }
 
@@ -781,6 +790,25 @@ mod tests {
     use std::time::{Duration, Instant};
 
     const ALONE: &str = "REAPER_TEST_IN_A_PROCESS_OF_ITS_OWN";
+
+    #[test]
+    fn a_parent_reaping_between_reads_does_not_hide_the_exit_status() {
+        let status = decode_wait_status(33 << 8);
+        let reaped = std::cell::Cell::new(false);
+        let observed = exit_status_across_reap(
+            || (!reaped.replace(true)).then_some(status),
+            || reaped.replace(true).then_some(status),
+        );
+        assert_eq!(observed, Some(status));
+    }
+
+    #[test]
+    fn the_pidfd_identifies_the_process_even_if_the_pid_has_been_reused() {
+        let original = decode_wait_status(libc::SIGTERM);
+        let replacement = decode_wait_status(0);
+        let observed = exit_status_across_reap(|| Some(replacement), || Some(original));
+        assert_eq!(observed, Some(original));
+    }
 
     #[test]
     fn the_process_event_socket_has_room_for_a_burst_up_to_the_kernel_limit() {
