@@ -1040,6 +1040,20 @@ fn retry_after_restart(named: bool, person: bool) {
             .unwrap(),
         0
     );
+    let target = dir.0.join("new");
+    let project = json!({"op":"make-project","thread":parent,"path":target});
+    for request in [
+        project.clone(),
+        json!({"op":"send","thread":parent,"cwd":target,"text":"Switch folders"}),
+    ] {
+        let blocked = call(&mut peer, request);
+        assert_eq!(blocked["code"], "refused", "{blocked}");
+        assert!(
+            blocked["message"].as_str().unwrap().contains("original harness"),
+            "{blocked}"
+        );
+    }
+    assert!(!target.exists());
     let retry = json!({"op":"send","thread":parent,"text":"Retry after restart"});
     let reply = call(&mut peer, retry.clone());
     if person {
@@ -1065,13 +1079,7 @@ fn retry_after_restart(named: bool, person: bool) {
     }
     assert_eq!(turns.last().unwrap()["message"], "Retry after restart");
     expect_delivery(&db, "held");
-    assert_eq!(
-        call(
-            &mut peer,
-            json!({"op":"make-project","thread":parent,"path":dir.0.join("new")})
-        )["reply"],
-        "project-made"
-    );
+    assert_eq!(call(&mut peer, project)["reply"], "project-made");
 }
 
 #[test]
@@ -1139,6 +1147,7 @@ fn a_parent_keeps_its_project_until_an_independent_child_returns_the_original_re
     let project = json!({"op":"make-project","thread":parent,"path":target});
     let blocked = call(&mut peer, project.clone());
     assert_eq!(blocked["code"], "refused", "{blocked}");
+    assert!(blocked["message"].as_str().unwrap().contains("results"), "{blocked}");
     assert!(!target.exists());
     std::fs::write(dir.0.join("release-1"), "").unwrap();
     assert_eq!(report(&mut peer, &parent, n)[0]["answer"], "Finding 1");

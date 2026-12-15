@@ -82,10 +82,19 @@ pub(super) fn access_covers_review(kind: HarnessKind, mode: &str) -> bool {
     }
 }
 
+fn folder_refusal(parent: &ThreadMeta) -> (ErrorCode, String) {
+    let reason = if parent.has_pending_move() {
+        "Finish the move or choose the original harness before changing this thread’s folder."
+    } else {
+        "Wait for the tasks and their results before changing this thread’s folder."
+    };
+    (ErrorCode::Refused, reason.into())
+}
+
 pub(super) fn check_review_change(
     record: super::record::Recorded<'_>,
     thread: &str,
-    changes_scope: bool,
+    project_change: Option<&ThreadMeta>,
 ) -> Result<(), (ErrorCode, String)> {
     let storage = |err| (ErrorCode::StorageError, err);
     if record.review_thread(thread).map_err(storage)?.is_some() {
@@ -94,11 +103,10 @@ pub(super) fn check_review_change(
             "A read-only child keeps its original folder, harness, Model, effort and access.".into(),
         ));
     }
-    if changes_scope && record.needs_task_handoff(thread).map_err(storage)? {
-        return Err((
-            ErrorCode::Refused,
-            "Wait for the tasks and their results before changing this thread’s folder.".into(),
-        ));
+    if let Some(parent) = project_change
+        && record.needs_task_handoff(thread).map_err(storage)?
+    {
+        return Err(folder_refusal(parent));
     }
     Ok(())
 }
@@ -171,7 +179,7 @@ impl Service {
     ) -> Result<(), (ErrorCode, String)> {
         let record = self.recorded();
         let storage = |err| (ErrorCode::StorageError, err);
-        check_review_change(self.recorded(), thread, false)?;
+        check_review_change(self.recorded(), thread, None)?;
         if (person && instance.is_none() && mode.is_none() && cwd.is_none())
             || !record.needs_task_handoff(thread).map_err(storage)?
         {
@@ -181,10 +189,7 @@ impl Service {
             return Ok(());
         };
         if cwd.is_some_and(|path| path != parent.cwd) {
-            return Err((
-                ErrorCode::Refused,
-                "Finish the active task before changing this thread’s folder.".into(),
-            ));
+            return Err(folder_refusal(&parent));
         }
         let target = instance.or(parent.harness_instance.as_deref());
         if !person && (target != parent.harness_instance.as_deref() || parent.has_pending_move()) {
