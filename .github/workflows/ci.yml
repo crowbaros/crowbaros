@@ -95,24 +95,27 @@ jobs:
         with:
           persist-credentials: false
 
-      - name: Install Rust
+      - name: Install Rust for Guardrails
         id: rustc
         run: |
           rustup toolchain install stable --profile minimal --component rustfmt
           rustup default stable
-          echo "key=$(rustc -Vv | sha256sum | cut -c1-16)" >> "$GITHUB_OUTPUT"
+          set -o pipefail
+          compiler=$(rustc -Vv | sha256sum | cut -c1-16)
+          inputs=$(git rev-parse HEAD:Cargo.toml HEAD:Cargo.lock HEAD:xtask | paste -sd-)
+          echo "key=$compiler-$inputs" >> "$GITHUB_OUTPUT"
 
-      - name: Restore Cargo cache
+      - name: Restore the guardrail build
+        id: cache
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
-          path: |
-            ~/.cargo/registry
-            ~/.cargo/git
-            ~/.cache/crowbaros/gpui
-          key: ci-rust-${{ hashFiles('Cargo.lock') }}-${{ steps.rustc.outputs.key }}
-          restore-keys: |
-            ci-rust-${{ hashFiles('Cargo.lock') }}-
-            ci-rust-
+          path: target
+          key: ci-guardrails-${{ steps.rustc.outputs.key }}
+
+      - name: Align the guardrail sources
+        if: steps.cache.outputs.cache-hit == 'true'
+        run: |
+          git ls-files -z -- xtask | xargs -0 -r touch -h -c -d @946684800 --
 
       - name: Prepare GPUI
         run: python3 third_party/gpui/packaging/prepare-gpui.py
@@ -146,6 +149,13 @@ jobs:
           cargo machete compositor
           set -o pipefail
           cargo test --locked -p xtask --all-features 2>&1 | python3 -u .github/workflows/suite_times.py "Guardrails"
+
+      - name: Save the guardrail build
+        if: github.event_name != 'pull_request' && steps.cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
+        with:
+          path: target
+          key: ${{ steps.cache.outputs.cache-primary-key }}
 
   # Non-GPUI crates; bus tests start dbus-daemon only when CROWBAR_HOST_BUS_TESTS=1.
   rust:
