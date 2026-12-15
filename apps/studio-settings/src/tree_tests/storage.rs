@@ -578,19 +578,13 @@ fn visible_target(view: &Entity<Settings>, cx: &mut VisualTestContext, label: &'
     let name = cx.debug_bounds(label).expect("snapshot name");
     let action = format!("Restore snapshot {label}");
     focused(cx, Role::Button, &action);
-    let restore = assert_window_tree(cx)
-        .find(Role::Button, &action)
-        .unwrap()
-        .bounds
-        .unwrap();
-    let scale = cx.update(|w, _| f64::from(w.scale_factor()));
+    let restore = cx.debug_bounds("Focused restore").expect("restore button");
     assert!(
         name.top() >= area.top() && name.bottom() <= area.bottom(),
         "{label} at {name:?} outside {area:?}"
     );
     assert!(
-        restore.y0 >= f64::from(f32::from(area.top())) * scale
-            && restore.y1 <= f64::from(f32::from(area.bottom())) * scale,
+        restore.top() >= area.top() && restore.bottom() <= area.bottom(),
         "{restore:?} outside {area:?}"
     );
 }
@@ -702,10 +696,39 @@ fn a_one_line_viewport_distinguishes_restore_buttons_even_with_an_error(cx: &mut
         (2, "Restore #2…", "#2 before-the-upgrade-with-a-long-snapshot-name-2"),
     ] {
         keypress(cx, "tab");
-        focused(cx, Role::Button, &format!("Restore snapshot {LONG_LABEL}-{i}"));
+        focused(cx, Role::Button, &format!("{caption} {LONG_LABEL}-{i}"));
         visible(cx, Role::Button, "Error details");
         let button = cx.debug_bounds(caption).unwrap_or_else(|| panic!("missing {caption}"));
         assert!(button.top() >= area.top() && button.bottom() <= area.bottom());
         assert!(cx.debug_bounds(title).unwrap().bottom() <= button.top());
+    }
+}
+
+#[gpui::test]
+fn snapshot_names_cannot_reuse_the_layout_or_create_button_identity(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let (_, cx) = open(cx, &dir, |report| {
+        let snapshots = &mut report.inventory.as_mut().unwrap().snapshots;
+        snapshots[0].label = "layout".into();
+        snapshots.push(Snapshot {
+            label: "create".into(),
+            ..snapshots[0].clone()
+        });
+    });
+    for (width, height) in [(980., 720.), (213., 133.)] {
+        resize(cx, width, height);
+        let tree = assert_window_tree(cx);
+        let mut ids = std::collections::HashSet::new();
+        for (role, name) in [
+            (Role::Group, "System snapshots"),
+            (Role::Group, "Snapshot layout"),
+            (Role::Button, "Create snapshot…"),
+            (Role::Group, "Snapshot create"),
+            (Role::Button, "Restore snapshot layout"),
+            (Role::Button, "Restore snapshot create"),
+        ] {
+            let control = tree.find(role, name).unwrap_or_else(|| panic!("missing {name}"));
+            assert!(ids.insert(control.id), "duplicate identifier for {name}");
+        }
     }
 }
