@@ -754,6 +754,9 @@ fn retry_from_watcher(cx: &mut TestAppContext, page: PageId) {
         keypress(cx, "tab");
     }
     let failed = assert_window_tree(cx);
+    assert!(failed.find(Role::Switch, "Natural scrolling").is_none());
+    assert!(!failed.controls.iter().any(|c| c.role == Role::RadioButton));
+    assert!(failed.find(Role::Status, "Saved locally").is_none());
     let unavailable = if page == PageId::Input {
         "Input settings unavailable"
     } else {
@@ -782,10 +785,9 @@ fn retry_from_watcher(cx: &mut TestAppContext, page: PageId) {
     });
     cx.run_until_parked();
     focused(cx, Role::Button, "Refresh");
-    assert!(failed.find(Role::Switch, "Natural scrolling").is_none());
-    assert!(!failed.controls.iter().any(|c| c.role == Role::RadioButton));
-    assert!(failed.find(Role::Status, "Saved locally").is_none());
     let pending = assert_window_tree(cx);
+    assert!(pending.find(Role::Switch, "Natural scrolling").is_none());
+    assert!(!pending.controls.iter().any(|c| c.role == Role::RadioButton));
     assert!(pending.find(Role::Button, "Refresh").unwrap().disabled);
     assert!(pending.find(Role::Status, "Saved locally").is_none());
     view.update(cx, |this, cx| {
@@ -819,4 +821,73 @@ fn an_input_watcher_retry_after_a_failed_first_read_keeps_focus_on_refresh(cx: &
 #[gpui::test]
 fn a_power_watcher_retry_after_a_failed_first_read_keeps_focus_on_refresh(cx: &mut TestAppContext) {
     retry_from_watcher(cx, PageId::Power);
+}
+
+fn lose_control_while_closing(cx: &mut TestAppContext, page: PageId, role: Role, control: &str) {
+    use std::sync::{Arc, atomic::Ordering};
+    let dir = tempfile::tempdir().unwrap();
+    let (paths, mut backends) = fake_backends(&dir);
+    let missing = super::tests::removable_adapters(&mut backends);
+    let collect = backends.collect_storage;
+    let retired = missing.clone();
+    backends.collect_storage = Arc::new(move || {
+        let mut report = collect()?;
+        if retired.load(Ordering::SeqCst) {
+            report.inventory.as_mut().unwrap().snapshots.clear();
+        }
+        Ok(report)
+    });
+    cx.update(crate::bind_settings_keys);
+    cx.update(bind_text_input_keys);
+    let (view, cx) = cx.add_window_view(|w, cx| Settings::new(paths, backends, w, cx));
+    resize(cx, 980., 720.);
+    click_control(cx, Role::Tab, "Displays");
+    click_control(cx, Role::RadioButton, "Scale 150%");
+    click_control(cx, Role::Tab, page.label());
+    click_control(cx, Role::Button, "Refresh");
+    keypress(cx, "shift-tab");
+    focused(cx, role, control);
+    missing.store(true, Ordering::SeqCst);
+    cx.update(|window, cx| {
+        let prior = window.focused(cx).unwrap();
+        view.update(cx, |this, cx| {
+            this.reload(&crate::Reload, window, cx);
+            assert!(this.footer_refresh_focus.is_focused(window));
+            this.quit(&crate::Quit, window, cx);
+            assert!(this.keep_editing_focus.is_focused(window));
+        });
+        window.draw(cx).clear(cx);
+        window.focus_prev(cx);
+        assert!(prior.is_focused(window));
+    });
+    cx.run_until_parked();
+    let prompt = assert_window_tree(cx);
+    assert!(prompt.find(role, control).is_none());
+    assert!(prompt.find(Role::Button, "Refresh").is_none());
+    focused(cx, Role::Button, "Keep editing");
+    keypress(cx, "escape");
+    focused(cx, Role::Tab, page.label());
+    one_refresh(cx);
+    click_control(cx, Role::Tab, "Displays");
+    assert!(
+        !assert_window_tree(cx)
+            .find(Role::Button, "Apply changes")
+            .unwrap()
+            .disabled
+    );
+}
+
+#[gpui::test]
+fn losing_bluetooth_while_closing_returns_to_keep_editing(cx: &mut TestAppContext) {
+    lose_control_while_closing(cx, PageId::Bluetooth, Role::Switch, "Bluetooth power");
+}
+
+#[gpui::test]
+fn losing_wifi_while_closing_returns_to_keep_editing(cx: &mut TestAppContext) {
+    lose_control_while_closing(cx, PageId::Network, Role::Button, "Scan");
+}
+
+#[gpui::test]
+fn losing_a_snapshot_while_closing_returns_to_keep_editing(cx: &mut TestAppContext) {
+    lose_control_while_closing(cx, PageId::Storage, Role::Button, "Restore snapshot pre-upgrade");
 }
