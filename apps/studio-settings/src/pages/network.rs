@@ -2,19 +2,17 @@
 //! Network page: wired Ethernet inspection and Wi-Fi management via `NetworkBackend`
 //! and the shared masked `crowbar_ui::TextInput`.
 
+mod controls;
 mod view;
 
 use crate::Settings;
 use crate::async_state::AsyncState;
-use crate::network::{LinkState, NetworkBackend, NetworkError, NetworkSnapshot, WifiNetwork, WifiState, WifiStation};
+use crate::network::{LinkState, NetworkBackend, NetworkError, NetworkSnapshot, WifiState};
 use crate::pages::SettingsPage;
-use crate::pages::common::{message_card, page_header, tab_focus, toggled};
+use crate::pages::common::{message_card, page_header, tab_focus};
 use crate::theme::Palette;
-use crowbar_ui::{
-    FONT_MONO, TEXT_BODY, TEXT_LABEL, TEXT_TECHNICAL, TextInput, TextInputEvent, action_chip, badge, divider,
-    section_header,
-};
-use gpui::{Context, Div, Entity, FocusHandle, Focusable, FontWeight, Subscription, Window, div, prelude::*, px, rgb};
+use crowbar_ui::{TextInput, TextInputEvent, TextInputStyle};
+use gpui::{Context, Div, Entity, FocusHandle, Focusable, Subscription, Window, div, prelude::*};
 use std::sync::Arc;
 
 pub(crate) const MAX_WIFI_PASSPHRASE: usize = 63;
@@ -29,6 +27,7 @@ pub(crate) struct WifiPrompt {
 pub(crate) struct NetworkState {
     pub(crate) async_state: AsyncState<NetworkSnapshot>,
     pub(crate) wifi_prompt: Option<WifiPrompt>,
+    completed: Option<&'static str>,
 }
 
 impl NetworkState {
@@ -36,6 +35,7 @@ impl NetworkState {
         Self {
             async_state: AsyncState::new(),
             wifi_prompt: None,
+            completed: None,
         }
     }
 
@@ -45,6 +45,8 @@ impl NetworkState {
         }
         self.wifi_prompt = Some(WifiPrompt { network_path, ssid });
         self.async_state.error = None;
+        self.async_state.status.clear();
+        self.completed = None;
         true
     }
 
@@ -61,6 +63,7 @@ impl NetworkState {
     }
 
     pub(crate) fn finish_refresh(&mut self, snapshot: NetworkSnapshot) {
+        self.completed = None;
         self.async_state.finish_ready(snapshot);
     }
 
@@ -72,15 +75,18 @@ impl NetworkState {
         &mut self,
         result: Result<NetworkSnapshot, NetworkError>,
         done_status: impl Into<String>,
+        notice: &'static str,
         fail_status: impl Into<String>,
     ) -> Result<(), String> {
         match result {
             Ok(snapshot) => {
+                self.completed = Some(notice);
                 self.async_state.finish_mutation_ok(snapshot, done_status);
                 Ok(())
             }
             Err(err) => {
                 let msg = err.message().to_string();
+                self.completed = None;
                 self.async_state.finish_mutation_err(msg.clone(), fail_status);
                 Err(msg)
             }
@@ -95,7 +101,7 @@ impl NetworkState {
             return Some("Working…");
         }
         if !self.async_state.status.is_empty() {
-            return None;
+            return self.completed;
         }
         let net = self.async_state.value()?;
         let wired = net.ethernet.iter().any(|link| link.state == LinkState::Up);
@@ -141,6 +147,7 @@ impl NetworkState {
 struct NetworkMutation {
     pending_status: String,
     done_status: String,
+    notice: &'static str,
     fail_status: &'static str,
     ok_event: &'static str,
     fail_event: &'static str,
@@ -150,6 +157,12 @@ pub(crate) struct NetworkPage {
     pub(crate) state: NetworkState,
     backend: Arc<dyn NetworkBackend>,
     scan_focus: FocusHandle,
+    adapter: Option<(String, String)>,
+    rows: Vec<controls::Row>,
+    expanded: Option<FocusHandle>,
+    show: FocusHandle,
+    cancel: FocusHandle,
+    submit: FocusHandle,
     passphrase_input: Entity<TextInput>,
     _passphrase_sub: Subscription,
 }
@@ -165,7 +178,11 @@ fn run_network_mutation(
 impl NetworkPage {
     pub(crate) fn new(backend: Arc<dyn NetworkBackend>, window: &mut Window, cx: &mut Context<Settings>) -> Self {
         let passphrase_input = cx.new(|cx| {
-            TextInput::new_masked("Type passphrase…", MAX_WIFI_PASSPHRASE, cx).with_aria_label("Wi-Fi passphrase")
+            TextInput::new_masked("Passphrase", MAX_WIFI_PASSPHRASE, cx)
+                .with_style(TextInputStyle::Bare)
+                .with_text_size(13.)
+                .with_line_height(20.)
+                .with_aria_label("Wi-Fi passphrase")
         });
         let passphrase_sub = cx.subscribe_in(
             &passphrase_input,
@@ -178,6 +195,12 @@ impl NetworkPage {
             state: NetworkState::new(),
             backend,
             scan_focus: tab_focus(cx),
+            adapter: None,
+            rows: Vec::new(),
+            expanded: None,
+            show: tab_focus(cx),
+            cancel: tab_focus(cx),
+            submit: tab_focus(cx),
             passphrase_input,
             _passphrase_sub: passphrase_sub,
         }
@@ -267,7 +290,7 @@ impl NetworkPage {
                     .pages
                     .network
                     .state
-                    .finish_mutation(result, meta.done_status, meta.fail_status)
+                    .finish_mutation(result, meta.done_status, meta.notice, meta.fail_status)
                 {
                     Ok(()) => log::info!("STUDIO event={}", meta.ok_event),
                     Err(msg) => log::warn!("STUDIO event={} {msg}", meta.fail_event),
@@ -284,6 +307,7 @@ impl NetworkPage {
                 pending_status: "Scanning for Wi-Fi networks…".into(),
                 done_status: "Wi-Fi scan updated.".into(),
                 fail_status: "Wi-Fi scan failed.",
+                notice: "Scan complete",
                 ok_event: "wifi-scanned",
                 fail_event: "wifi-scan-failed",
             },
@@ -309,6 +333,7 @@ impl NetworkPage {
                 pending_status: format!("Connecting to {ssid}…"),
                 done_status: format!("Connected to {ssid}."),
                 fail_status: "Wi-Fi connection failed.",
+                notice: "Connected",
                 ok_event: "wifi-connected",
                 fail_event: "wifi-connect-failed",
             },
@@ -323,6 +348,7 @@ impl NetworkPage {
                 pending_status: "Disconnecting Wi-Fi…".into(),
                 done_status: "Wi-Fi disconnected.".into(),
                 fail_status: "Could not disconnect Wi-Fi.",
+                notice: "Disconnected",
                 ok_event: "wifi-disconnected",
                 fail_event: "wifi-disconnect-failed",
             },
@@ -337,248 +363,13 @@ impl NetworkPage {
                 pending_status: format!("Forgetting {ssid}…"),
                 done_status: format!("Forgot {ssid}."),
                 fail_status: "Could not forget network.",
+                notice: "Network forgotten",
                 ok_event: "wifi-forgotten",
                 fail_event: "wifi-forget-failed",
             },
             move |backend| backend.forget(&known_path),
             cx,
         );
-    }
-
-    fn wifi_station_card(&self, station: &WifiStation, p: Palette, window: &Window, cx: &Context<Settings>) -> Div {
-        let dev_path_scan = station.device_path.clone();
-        let dev_path_disc = station.device_path.clone();
-        let is_connected = station.connected_ssid.is_some();
-        let busy = self.state.async_state.busy;
-        let mut wifi_card = view::section(p, window).child(view::wireless(station, p)).child(
-            div()
-                .flex()
-                .items_center()
-                .gap_2()
-                .when(is_connected, |d| {
-                    d.child(
-                        action_chip("wifi-disconnect-top", "Disconnect", p, false)
-                            .aria_label("Disconnect Wi-Fi")
-                            .on_click(cx.listener(move |this, _, _, cx| {
-                                this.pages.network.disconnect_wifi_station(dev_path_disc.clone(), cx);
-                            })),
-                    )
-                })
-                .child(
-                    crate::pages::common::page_action_button(
-                        crate::pages::common::PageAction {
-                            id: "wifi-scan".into(),
-                            focus: &self.scan_focus,
-                            label: if station.scanning { "Scanning…" } else { "Scan" }.into(),
-                            p,
-                            primary: false,
-                            enabled: !busy && station.powered && !station.scanning,
-                        },
-                        window,
-                        cx,
-                        move |this, w, cx| {
-                            w.focus(&this.pages.network.scan_focus, cx);
-                            this.pages.network.trigger_wifi_scan(dev_path_scan.clone(), cx);
-                        },
-                    )
-                    .map(crate::layout::small)
-                    .map(|d| crate::scroll::target(d, self.scan_focus.is_focused(window))),
-                ),
-        );
-
-        if let Some(prompt) = &self.state.wifi_prompt {
-            let input_read = self.passphrase_input.read(cx);
-            let show_passphrase = !input_read.is_masked();
-            let can_submit = self
-                .state
-                .can_submit_passphrase(input_read.is_empty(), input_read.is_composing());
-            wifi_card = wifi_card.child(
-                div()
-                    .p_4()
-                    .rounded(px(10.))
-                    .bg(rgb(p.canvas))
-                    .border_1()
-                    .border_color(rgb(p.accent))
-                    .flex()
-                    .flex_col()
-                    .gap_3()
-                    .child(section_header(
-                        format!("Connect to {}", prompt.ssid),
-                        Some("Enter the WPA2/WPA3 passphrase. Passphrases are never logged."),
-                        p,
-                    ))
-                    .child(
-                        div()
-                            .flex()
-                            .items_center()
-                            .gap_2()
-                            .child(crate::scroll::target(
-                                div().flex_1().child(self.passphrase_input.clone()),
-                                self.passphrase_input.focus_handle(cx).is_focused(window),
-                            ))
-                            .child(
-                                action_chip(
-                                    "wifi-passphrase-reveal",
-                                    if show_passphrase { "Hide" } else { "Show" },
-                                    p,
-                                    show_passphrase,
-                                )
-                                .aria_label("Show passphrase")
-                                .aria_toggled(toggled(show_passphrase))
-                                .on_click(cx.listener(|this, _, w, cx| {
-                                    let handle = this.pages.network.passphrase_input.update(cx, |input, cx| {
-                                        let next_masked = !input.is_masked();
-                                        input.set_masked(next_masked, cx);
-                                        input.focus_handle(cx)
-                                    });
-                                    w.focus(&handle, cx);
-                                    cx.notify();
-                                })),
-                            ),
-                    )
-                    .child(
-                        div()
-                            .flex()
-                            .items_center()
-                            .justify_end()
-                            .gap_2()
-                            .child(
-                                action_chip("wifi-prompt-cancel", "Cancel", p, false).on_click(cx.listener(
-                                    |this, _, w, cx| {
-                                        this.navigation.reveal = this.pages.network.clear_prompt(Some(w), cx);
-                                        cx.notify();
-                                    },
-                                )),
-                            )
-                            .child(
-                                action_chip("wifi-prompt-submit", "Connect", p, can_submit)
-                                    .aria_label(format!("Submit passphrase for {}", prompt.ssid))
-                                    .aria_disabled(!can_submit)
-                                    .on_click(cx.listener(|this, _, w, cx| {
-                                        this.navigation.reveal = this.pages.network.submit_passphrase(Some(w), cx);
-                                    })),
-                            ),
-                    ),
-            );
-        }
-
-        if station.networks.is_empty() {
-            wifi_card = wifi_card.child(divider(p)).child(
-                div()
-                    .text_size(px(TEXT_BODY))
-                    .text_color(rgb(p.muted))
-                    .child("No nearby Wi-Fi networks reported yet. Click Scan to search."),
-            );
-        } else {
-            let mut list = div().flex().flex_col();
-            for (i, net) in station.networks.iter().enumerate() {
-                list = list
-                    .child(divider(p))
-                    .child(self.wifi_network_row(i, net, &station.device_path, p, cx));
-            }
-            wifi_card = wifi_card.child(list);
-        }
-
-        wifi_card
-    }
-
-    fn wifi_network_row(
-        &self,
-        index: usize,
-        net: &WifiNetwork,
-        device_path: &str,
-        p: Palette,
-        cx: &Context<Settings>,
-    ) -> Div {
-        let net_path = net.path.clone();
-        let ssid = net.ssid.clone();
-        let needs_pass = net.security.needs_passphrase() && !net.known;
-        let known_path = net.known_network_path.clone();
-        let ssid_forget = net.ssid.clone();
-        let dev_path = device_path.to_string();
-
-        div()
-            .py_3()
-            .flex()
-            .items_center()
-            .justify_between()
-            .gap_3()
-            .child(
-                div()
-                    .flex_1()
-                    .min_w(px(0.))
-                    .flex()
-                    .flex_col()
-                    .gap_1()
-                    .child(
-                        div()
-                            .flex()
-                            .items_center()
-                            .gap_2()
-                            .child(
-                                div()
-                                    .text_size(px(TEXT_LABEL))
-                                    .font_weight(FontWeight::SEMIBOLD)
-                                    .child(net.ssid.clone()),
-                            )
-                            .child(badge(net.security.label(), p, false))
-                            .when(net.connected, |d| d.child(badge("Connected", p, true)))
-                            .when(!net.connected && net.known, |d| d.child(badge("Saved", p, false))),
-                    )
-                    .child(
-                        div()
-                            .font_family(FONT_MONO)
-                            .text_size(px(TEXT_TECHNICAL))
-                            .text_color(rgb(p.muted))
-                            .child(net.signal_label()),
-                    ),
-            )
-            .child(
-                div()
-                    .flex()
-                    .items_center()
-                    .gap_2()
-                    .when_some(known_path, |d, kp| {
-                        d.child(
-                            action_chip(("wifi-forget", index), "Forget", p, false)
-                                .aria_label(format!("Forget {}", net.ssid))
-                                .on_click(cx.listener(move |this, _, _, cx| {
-                                    this.pages
-                                        .network
-                                        .forget_wifi_network(kp.clone(), ssid_forget.clone(), cx);
-                                })),
-                        )
-                    })
-                    .child(if net.connected {
-                        action_chip(("wifi-disconnect", index), "Disconnect", p, false)
-                            .aria_label(format!("Disconnect {}", net.ssid))
-                            .on_click(cx.listener(move |this, _, _, cx| {
-                                this.pages.network.disconnect_wifi_station(dev_path.clone(), cx);
-                            }))
-                    } else {
-                        action_chip(("wifi-connect", index), "Connect", p, true)
-                            .aria_label(format!("Connect to {}", net.ssid))
-                            .on_click(cx.listener(move |this, _, window, cx| {
-                                if this.pages.network.state.async_state.is_in_flight() {
-                                    return;
-                                }
-                                this.navigation.reveal = needs_pass || this.pages.network.state.wifi_prompt.is_some();
-                                if needs_pass {
-                                    this.pages
-                                        .network
-                                        .open_prompt(net_path.clone(), ssid.clone(), window, cx);
-                                } else {
-                                    this.pages.network.connect_wifi_network(
-                                        net_path.clone(),
-                                        ssid.clone(),
-                                        None,
-                                        Some(window),
-                                        cx,
-                                    );
-                                }
-                            }))
-                    }),
-            )
     }
 }
 
@@ -590,19 +381,12 @@ impl SettingsPage for NetworkPage {
     }
 
     fn on_leave(&mut self, cx: &mut Context<Settings>) {
+        self.expanded = None;
         self.clear_prompt(None, cx);
     }
 
     fn prepare_render(&mut self, p: Palette, window: &mut Window, fallback: &FocusHandle, cx: &mut Context<Settings>) {
-        let wifi = self.state.async_state.value().map(|snapshot| &snapshot.wifi);
-        if !matches!(wifi, Some(WifiState::Available(_))) {
-            if self.scan_focus.is_focused(window) || self.passphrase_input.focus_handle(cx).is_focused(window) {
-                window.focus(fallback, cx);
-            }
-            if self.state.wifi_prompt.is_some() {
-                self.clear_prompt(None, cx);
-            }
-        }
+        self.prepare_controls(window, fallback, cx);
         self.sync_input(p, cx);
     }
 
@@ -645,7 +429,7 @@ impl SettingsPage for NetworkPage {
     }
 
     fn cancel_escape(&mut self, window: &mut Window, cx: &mut Context<Settings>) -> bool {
-        if self.clear_prompt(Some(window), cx) {
+        if self.clear_prompt(Some(window), cx) || self.collapse(window, cx) {
             cx.notify();
             true
         } else {
@@ -688,7 +472,7 @@ impl SettingsPage for NetworkPage {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::network::{EthernetInterface, WifiSecurity};
+    use crate::network::{EthernetInterface, WifiNetwork, WifiSecurity, WifiStation};
     use std::sync::Mutex;
 
     struct FakeNetworkBackend {
@@ -800,7 +584,7 @@ mod tests {
         });
         assert!(
             state
-                .finish_mutation(err, "Connected.", "Wi-Fi connection failed.")
+                .finish_mutation(err, "Connected.", "Connected", "Wi-Fi connection failed.")
                 .is_err()
         );
         assert_eq!(state.async_state.error(), Some("Check the passphrase"));
@@ -812,7 +596,7 @@ mod tests {
         });
         assert!(
             state
-                .finish_mutation(ok, "Connected to StudioNet.", "Wi-Fi connection failed.")
+                .finish_mutation(ok, "Connected to StudioNet.", "Connected", "Wi-Fi connection failed.")
                 .is_ok()
         );
         assert_eq!(state.async_state.error(), None);
