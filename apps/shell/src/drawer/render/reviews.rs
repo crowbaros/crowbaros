@@ -302,18 +302,21 @@ impl AgentSurface {
                     .tooltip(move |_, cx| cx.new(|_| style::Tip::new(full.clone(), p)).into()),
             )
             .when_some(state.shown_mode(), |line, mode| {
+                let name = agent::mode_name(&mode, state.modes());
                 line.child(
                     div()
                         .id("review-access")
+                        .role(Role::Label)
+                        .aria_label(name.clone())
+                        .aria_description("Access to this folder")
                         .flex_none()
                         .flex()
                         .items_center()
                         .gap(px(5.))
                         .when(!compact, |d| d.px(px(4.)))
                         .h(px(22.))
-                        .when(!compact, |row| row.child(icon("shield", p.muted, 13.)))
-                        .when(compact, |row| row.child("·"))
-                        .child(agent::mode_name(&mode, state.modes()))
+                        .child(icon("shield", p.muted, 13.))
+                        .child(name)
                         .tooltip(move |_, cx| cx.new(|_| style::Tip::new("Access to this folder", p)).into()),
                 )
             });
@@ -340,7 +343,7 @@ impl AgentSurface {
                             actions.child(
                                 self.evidence_action(
                                     ThreadAction::AskPromotion(thread.into()),
-                                    "Detach…".into(),
+                                    "Detach".into(),
                                     state.connected() && !state.is_busy(),
                                     p,
                                     cx,

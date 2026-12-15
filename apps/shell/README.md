@@ -676,7 +676,7 @@ historical behavior evidence, not a current Fedora workflow.
   Pop out puts away the whole drawer. In split view, **Drawer** labels
   both controls. At 1,024 pixels the list fits too. If the parent is archived or unavailable,
   the child still opens on its own. See the [desktop walkthrough](../../docs/development/lever-drawer-2026-12-14.md).
-- In a child, choose **Detach…** (`ask-promotion`) even while
+- In a child, choose **Detach** (`ask-promotion`) even while
   it works. The confirmation takes the place of the composer while keeping
   any unfinished answer. Read what will continue, then choose **Make
   independent** (`confirm-promotion`) or **Cancel** (`cancel-promotion`). The

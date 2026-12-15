@@ -466,10 +466,9 @@ impl AgentSurface {
                             row = row
                                 .flex()
                                 .items_center()
-                                .gap(px(4.))
+                                .gap(px(6.))
                                 .mb(px(-3.))
                                 .child(div().min_w_0().text_ellipsis().child(turn))
-                                .child("·")
                                 .child(self.hide_review(parent, state.connected() && !state.is_busy(), p, cx));
                         } else {
                             let name = state
@@ -633,9 +632,7 @@ impl AgentSurface {
                     .flex()
                     .gap(px(4.))
                     .when(beside, |d| {
-                        d.rounded(px(style::RADIUS_M))
-                            .bg(rgb(style::block_fill(p)))
-                            .items_center()
+                        d.items_center()
                             .pl(px(8.))
                             .text_size(px(style::META))
                             .text_color(rgb(p.muted))

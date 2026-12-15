@@ -3636,9 +3636,17 @@ fn a_short_review_keeps_its_question_close_to_the_conversation(cx: &mut gpui::Te
                 .unwrap()
         };
         let identity = at("Sonnet 5.5 · High");
+        let access = tree
+            .nodes
+            .iter()
+            .find(|(_, node)| node.role() == gpui::Role::Label && node.description() == Some("Access to this folder"))
+            .expect("Folder access stays beside the reviewer at every width");
+        assert_eq!(access.1.label(), Some("Read only"));
+        let access = access.1.bounds().unwrap();
         let stop = at("Stop review");
         let detach = at("Detach from parent…");
-        assert!(identity.x1 < detach.x0 && detach.x1 < stop.x0);
+        assert!(identity.x1 < access.x0 && access.x1 < detach.x0 && detach.x1 < stop.x0);
+        assert!(access.y0 >= stop.y0 && access.y1 <= stop.y1);
         assert!(
             identity.y0 >= stop.y0 && identity.y1 <= stop.y1,
             "{identity:?} {stop:?}"
