@@ -303,7 +303,8 @@ impl Settings {
                 }
             },
         ))
-        .aria_label("Discard & close");
+        .aria_label("Discard & close")
+        .map(crate::pages::common::fresh_click);
         let question = "Discard unsaved changes?";
         div()
             .id("settings-confirm")

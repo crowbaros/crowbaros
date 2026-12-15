@@ -503,14 +503,17 @@ impl Browser {
                                         b.shadow_none().border_2().border_color(rgb(p.text))
                                     }),
                                 )
-                                .child(button(
-                                    "history-confirm",
-                                    label,
-                                    &controls.confirm,
-                                    Command::Confirm,
-                                    true,
-                                    true,
-                                )),
+                                .child(
+                                    button(
+                                        "history-confirm",
+                                        label,
+                                        &controls.confirm,
+                                        Command::Confirm,
+                                        true,
+                                        true,
+                                    )
+                                    .map(crate::pages::common::fresh_click),
+                                ),
                         ),
                 );
             } else {
