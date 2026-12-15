@@ -138,7 +138,7 @@ impl BluetoothPage {
             enabled: !self.state.async_state.is_in_flight(),
         };
         section
-            .when(adapter.discovering, |d| {
+            .when(adapter.discovering && !Layout::short(w), |d| {
                 d.child(
                     div()
                         .text_size(px(TEXT_BODY))

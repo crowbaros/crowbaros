@@ -19,14 +19,12 @@ use std::sync::Arc;
 /// Pure, GPUI-independent state machine for the Bluetooth page.
 pub(crate) struct BluetoothPageState {
     pub(crate) async_state: AsyncState<BluetoothState>,
-    completed: Option<&'static str>,
 }
 
 impl BluetoothPageState {
     pub(crate) fn new() -> Self {
         Self {
             async_state: AsyncState::new(),
-            completed: None,
         }
     }
 
@@ -35,7 +33,6 @@ impl BluetoothPageState {
     }
 
     pub(crate) fn finish_refresh(&mut self, state: BluetoothState) {
-        self.completed = None;
         self.async_state.finish_ready(state);
     }
 
@@ -47,16 +44,13 @@ impl BluetoothPageState {
         &mut self,
         result: Result<BluetoothState, BluetoothError>,
         done_status: impl Into<String>,
-        notice: &'static str,
     ) -> Result<(), String> {
         match result {
             Ok(state) => {
-                self.completed = Some(notice);
                 self.async_state.finish_mutation_ok(state, done_status);
                 Ok(())
             }
             Err(err) => {
-                self.completed = None;
                 let msg = err.message().to_string();
                 self.async_state
                     .finish_mutation_err(msg.clone(), "Bluetooth request failed.");
@@ -71,9 +65,6 @@ impl BluetoothPageState {
         }
         if self.async_state.busy {
             return Some("Working…".into());
-        }
-        if !self.async_state.status.is_empty() {
-            return self.completed.map(str::to_owned);
         }
         Some(match self.async_state.value()? {
             BluetoothState::NoAdapter => "No adapter".into(),
@@ -99,7 +90,7 @@ impl BluetoothPageState {
                     if !adapter.powered {
                         "Bluetooth is off".into()
                     } else if adapter.discovering {
-                        "Scanning for nearby devices.".into()
+                        "Scanning for nearby devices. Choose Refresh to see results.".into()
                     } else if connected > 0 {
                         format!("Bluetooth on · {connected} connected")
                     } else {
@@ -482,18 +473,13 @@ mod tests {
         };
         let res = Action::Power(true).run(&bt, &adapter);
         adapter.powered = true;
-        assert!(
-            state
-                .finish_mutation(res, "Bluetooth turned on.", "Bluetooth on")
-                .is_ok()
-        );
-        state.async_state.status.clear();
+        assert!(state.finish_mutation(res, "").is_ok());
         assert_eq!(state.footer_status(), "Bluetooth on · Ready");
 
         assert!(state.begin_mutation("Pairing…"));
         let mut device = devices.remove(0);
         let pair_res = Action::Pair(device.clone()).run(&bt, &adapter);
-        assert!(state.finish_mutation(pair_res, "Paired.", "Paired").is_err());
+        assert!(state.finish_mutation(pair_res, "Paired.").is_err());
         assert_eq!(state.async_state.error(), Some("Pairing timed out"));
 
         assert!(state.begin_mutation("Connecting…"));
@@ -503,7 +489,7 @@ mod tests {
             devices: vec![device.clone()],
         };
         let conn_res = Action::Connect(device).run(&bt, &adapter);
-        assert!(state.finish_mutation(conn_res, "Connected.", "Connected").is_ok());
+        assert!(state.finish_mutation(conn_res, "Connected.").is_ok());
         state.async_state.status.clear();
         assert_eq!(state.footer_status(), "Bluetooth on · 1 connected");
     }

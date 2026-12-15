@@ -31,7 +31,6 @@ struct Feedback {
     op: &'static str,
     pending: String,
     done: String,
-    notice: &'static str,
 }
 
 impl Action {
@@ -40,50 +39,42 @@ impl Action {
             Self::Power(true) => Feedback {
                 op: "power-on",
                 pending: "Turning Bluetooth on…".into(),
-                done: "Bluetooth turned on.".into(),
-                notice: "Bluetooth on",
+                done: String::new(),
             },
             Self::Power(false) => Feedback {
                 op: "power-off",
                 pending: "Turning Bluetooth off…".into(),
-                done: "Bluetooth turned off.".into(),
-                notice: "Bluetooth off",
+                done: String::new(),
             },
             Self::Discovery(true) => Feedback {
                 op: "start-discovery",
                 pending: "Scanning for Bluetooth devices…".into(),
-                done: "Scanning for nearby devices.".into(),
-                notice: "Scanning…",
+                done: String::new(),
             },
             Self::Discovery(false) => Feedback {
                 op: "stop-discovery",
                 pending: "Stopping Bluetooth scan…".into(),
-                done: "Bluetooth scan stopped.".into(),
-                notice: "Scan stopped",
+                done: String::new(),
             },
             Self::Pair(device) => Feedback {
                 op: "pair",
                 pending: format!("Pairing with {}…", device.name),
                 done: format!("Paired with {}.", device.name),
-                notice: "Paired",
             },
             Self::Connect(device) => Feedback {
                 op: "connect",
                 pending: format!("Connecting to {}…", device.name),
                 done: format!("Connected to {}.", device.name),
-                notice: "Connected",
             },
             Self::Disconnect(device) => Feedback {
                 op: "disconnect",
                 pending: format!("Disconnecting {}…", device.name),
                 done: format!("Disconnected {}.", device.name),
-                notice: "Disconnected",
             },
             Self::Forget(device) => Feedback {
                 op: "forget",
                 pending: format!("Forgetting {}…", device.name),
                 done: format!("Forgot {}.", device.name),
-                notice: "Device forgotten",
             },
         }
     }
@@ -121,12 +112,7 @@ impl Action {
 impl BluetoothPage {
     pub(super) fn mutate_bluetooth(&mut self, action: Action, cx: &mut Context<Settings>) {
         let Some(adapter) = self.adapter.clone() else { return };
-        let Feedback {
-            op,
-            pending,
-            done,
-            notice,
-        } = action.feedback();
+        let Feedback { op, pending, done } = action.feedback();
         if !self.state.begin_mutation(pending) {
             return;
         }
@@ -138,7 +124,7 @@ impl BluetoothPage {
         cx.spawn(async move |this, cx| {
             let result = task.await;
             let _ = this.update(cx, |this, cx| {
-                match this.pages.bluetooth.state.finish_mutation(result, done, notice) {
+                match this.pages.bluetooth.state.finish_mutation(result, done) {
                     Ok(()) => {
                         if this.page == PageId::Bluetooth && !this.navigation.browsing {
                             this.navigation.reveal = true;
