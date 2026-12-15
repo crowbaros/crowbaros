@@ -6,7 +6,7 @@ license = "MIT"
 publish = false
 
 [dependencies]
-unicode-properties = { version = "0.1", default-features = false, features = ["general-category"] }
+unicode-properties = { version = "0.1", default-features = false, features = ["emoji", "general-category"] }
 
 [lints]
 workspace = true

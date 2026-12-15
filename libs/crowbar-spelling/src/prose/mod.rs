@@ -27,6 +27,7 @@ pub enum Prose {
 pub struct Context {
     region: Region,
     list_indent: usize,
+    quotes: usize,
 }
 
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
@@ -85,13 +86,13 @@ impl Prose {
     pub fn scan_line(self, mut context: Context, line: &str, mut word: impl FnMut(Range<usize>)) -> Context {
         let line = line.trim_end_matches(['\r', '\n']);
         let markdown = self != Self::Plain;
-        if block::line(self, &mut context, line) {
+        let Some(content) = block::line(self, &mut context, line) else {
             return context;
-        }
+        };
         let mut region = context.region;
 
         let mut rest = line;
-        let first = line.trim_start().len();
+        let first = content.len();
         let mut may_close_tag = true;
         while !rest.is_empty() {
             let skip = match region {
@@ -122,7 +123,7 @@ impl Prose {
                 Region::Text if markdown && rest.starts_with("<!--") => {
                     region = Region::Until {
                         marker: "-->",
-                        block: true,
+                        block: first == rest.len(),
                     };
                     4
                 }
@@ -133,20 +134,6 @@ impl Prose {
                 Region::Text if markdown && (rest.starts_with("[^") || rest.starts_with("][")) => {
                     rest[2..].find(']').map_or(rest.len(), |end| end + 3)
                 }
-                Region::Text if markdown && rest.starts_with("<code>") => {
-                    region = Region::Until {
-                        marker: "</code>",
-                        block: false,
-                    };
-                    6
-                }
-                Region::Text if markdown && rest.starts_with("<pre>") => {
-                    region = Region::Until {
-                        marker: "</pre>",
-                        block: first == rest.len(),
-                    };
-                    5
-                }
                 Region::Text
                     if markdown
                         && may_close_tag
@@ -154,7 +141,11 @@ impl Prose {
                         && rest[1..].starts_with(|c: char| c.is_ascii_alphabetic() || matches!(c, '/' | '!' | '?')) =>
                 {
                     match rest[1..].find(['<', '>', '`']) {
-                        Some(end) if rest.as_bytes()[end + 1] == b'>' => end + 2,
+                        Some(end) if rest.as_bytes()[end + 1] == b'>' => {
+                            let tag = &rest[1..end + 1];
+                            region = element(tag, first == rest.len());
+                            end + 2
+                        }
                         Some(_) => 1,
                         None => {
                             may_close_tag = false;
@@ -171,10 +162,27 @@ impl Prose {
             };
             rest = &rest[skip..];
         }
-        if self == Self::Markdown && region == Region::Text {
+        if self == Self::Markdown && region == Region::Text && !block::heading(content) {
             region = Region::Paragraph;
         }
         Context { region, ..context }
+    }
+}
+
+fn element(tag: &str, first: bool) -> Region {
+    if tag.ends_with('/') {
+        return Region::Text;
+    }
+    let marker = match tag.split_ascii_whitespace().next() {
+        Some("code") => "</code>",
+        Some("pre") => "</pre>",
+        Some("script") => "</script>",
+        Some("style") => "</style>",
+        _ => return Region::Text,
+    };
+    Region::Until {
+        marker,
+        block: first && marker != "</code>",
     }
 }
 

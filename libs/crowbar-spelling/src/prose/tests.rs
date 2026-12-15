@@ -245,3 +245,75 @@ fn excluded_blank_lines_end_inline_code_in_both_line_endings() {
         assert_eq!(words.into_iter().map(|r| &text[r]).collect::<Vec<_>>(), ["Visible"]);
     }
 }
+
+#[test]
+fn letter_like_and_keycap_emoji_are_outside_a_correction_on_either_side() {
+    for emoji in ["ℹ️", "1️⃣", "#️⃣", "🅰️", "❤️", "👩🏽‍💻"] {
+        let mut text = format!("{emoji}instalation{emoji}");
+        let ranges = Prose::Drawer.words(&text, &[]);
+        assert_eq!(ranges.len(), 1, "{text}");
+        text.replace_range(ranges[0].clone(), "installation");
+        assert_eq!(text, format!("{emoji}installation{emoji}"));
+    }
+}
+
+#[test]
+fn a_quote_marker_indented_as_code_is_literal() {
+    for text in [
+        "    > output\n    hidden\n\nVisible",
+        ">     > output\n>     hidden\n>\nVisible",
+    ] {
+        assert_eq!(words(Prose::Markdown, text), ["Visible"]);
+    }
+}
+
+#[test]
+fn inline_comment_openers_do_not_hide_following_paragraphs() {
+    for opener in ["Type", "- Type", "> Type"] {
+        let text = format!("{opener} <!-- to open a comment.\n\nLater paragraph.\n\n# Heading");
+        assert_eq!(words(Prose::Markdown, &text), ["Type", "Later", "paragraph", "Heading"]);
+    }
+}
+
+#[test]
+fn headings_rules_and_html_code_have_distinct_boundaries() {
+    for opener in ["## Example", "Example\n* * *", "Example\n---"] {
+        let text = format!("{opener}\n    hidden code\n\nVisible");
+        assert_eq!(words(Prose::Markdown, &text), ["Example", "Visible"]);
+    }
+    for name in ["pre", "code", "script", "style"] {
+        let text = format!("<{name} class=\"example\">hidden\nsecret</{name}>\nVisible");
+        assert_eq!(words(Prose::Markdown, &text), ["Visible"]);
+    }
+}
+
+#[test]
+fn tab_stops_count_towards_the_margin_of_list_fences() {
+    for format in [Prose::Drawer, Prose::Markdown] {
+        for text in [
+            "- ```go\n\tcode\n  ```\nVisible",
+            "-\t```go\n\tcode\n\t```\nVisible",
+            "- entry\n\t~~~\n\thidden\n\t~~~\nVisible",
+        ] {
+            let expected = if text.starts_with("- entry") {
+                &["entry", "Visible"][..]
+            } else {
+                &["Visible"]
+            };
+            assert_eq!(words(format, text), expected, "{text}");
+        }
+    }
+}
+
+#[test]
+fn block_context_stays_with_its_quote() {
+    for text in [
+        "> - item\n>\n    indented code\nVisible",
+        "> - item\n\n    indented code\nVisible",
+        "> - item\n> <pre>\n> hidden\n>\n> hidden\n> </pre>\nVisible",
+        "> - item\n> <!--\n> hidden\n>\n> hidden\n> -->\nVisible",
+        "> - item\n> <pre>\n> hidden\nVisible",
+    ] {
+        assert_eq!(words(Prose::Markdown, text), ["item", "Visible"], "{text}");
+    }
+}

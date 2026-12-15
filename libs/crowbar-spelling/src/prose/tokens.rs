@@ -2,7 +2,7 @@
 
 use std::ops::Range;
 
-use unicode_properties::{GeneralCategoryGroup, UnicodeGeneralCategory};
+use unicode_properties::{GeneralCategoryGroup, UnicodeEmoji, UnicodeGeneralCategory};
 
 pub(super) fn path(text: &str) -> bool {
     text.starts_with('/')
@@ -30,8 +30,12 @@ fn mark(ch: char) -> bool {
     !ch.is_ascii() && ch.general_category_group() == GeneralCategoryGroup::Mark
 }
 
+fn emoji(ch: char) -> bool {
+    !ch.is_ascii() && ch.is_emoji_char_or_emoji_component()
+}
+
 fn part(ch: char) -> bool {
-    ch.is_alphabetic() || mark(ch) || matches!(ch, '\'' | '’')
+    !emoji(ch) && (ch.is_alphabetic() || mark(ch) || matches!(ch, '\'' | '’'))
 }
 
 pub(super) fn word_start(text: &str, offset: usize) -> usize {
@@ -54,7 +58,10 @@ fn escape(text: &str) -> bool {
     text.starts_with('\\') && text.as_bytes().get(1).is_some_and(u8::is_ascii_punctuation)
 }
 
-fn in_token(ch: char) -> bool {
+fn in_token(ch: char, rest: &str) -> bool {
+    if emoji(ch) || matches!(ch, '0'..='9' | '#') && rest[1..].starts_with(['\u{fe0f}', '\u{20e3}']) {
+        return false;
+    }
     ch.is_alphanumeric()
         || mark(ch)
         || matches!(
@@ -105,7 +112,7 @@ pub(super) fn next(rest: &str, markdown: bool, word: impl FnOnce(Range<usize>)) 
     }
     let end = rest
         .char_indices()
-        .find(|&(offset, ch)| !in_token(ch) || (markdown && ch == '\\' && escape(&rest[offset..])))
+        .find(|&(offset, ch)| !in_token(ch, &rest[offset..]) || (markdown && ch == '\\' && escape(&rest[offset..])))
         .map_or(rest.len(), |(offset, _)| offset);
     if end == 0 {
         return rest.chars().next().map_or(0, char::len_utf8);
