@@ -1327,26 +1327,39 @@ fn scrolling_a_confirmation_out_of_view_prevents_a_hidden_restore(cx: &mut TestA
     let store = paths.theme_store();
     let before = store.display_appearance().unwrap();
     cx.update(crate::bind_settings_keys);
-    let (_, cx) = cx.add_window_view(|w, cx| Settings::new(paths, backends, w, cx));
+    let (view, cx) = cx.add_window_view(|w, cx| Settings::new(paths, backends, w, cx));
     resize(cx, 704., 460.);
     keypress(cx, "ctrl-h");
-    keypress(cx, "enter");
-    keypress(cx, "tab");
-    focused(cx, Role::Button, "Confirm restore");
-    cx.simulate_event(ScrollEvent {
-        position: point(px(400.), px(185.)),
-        delta: ScrollDelta::Lines(point(0., 24.)),
-        modifiers: Default::default(),
-        touch_phase: TouchPhase::Moved,
-        source: ScrollSource::Pointer,
-    });
-    cx.run_until_parked();
-    let tree = assert_window_tree(cx);
-    assert!(tree.find(Role::Button, "Confirm restore").unwrap().bounds.is_none());
-    keypress(cx, "enter");
-    assert!(store.display_appearance().unwrap() == before);
-    keypress(cx, "tab");
-    focused(cx, Role::Button, "Cancel");
-    keypress(cx, "escape");
-    assert!(store.display_appearance().unwrap() == before);
+    for partial in [false, true] {
+        keypress(cx, "enter");
+        keypress(cx, "tab");
+        focused(cx, Role::Button, "Confirm restore");
+        let scale = cx.update(|w, _| f64::from(w.scale_factor()));
+        let delta = if partial {
+            let tree = assert_window_tree(cx);
+            let action = tree.find(Role::Button, "Confirm restore").unwrap().bounds.unwrap();
+            let bottom = cx.read(|cx| view.read(cx).pages.appearance.scroll.bounds().bottom());
+            ScrollDelta::Pixels(point(px(0.), bottom - px((action.y0 / scale) as f32) - px(5.)))
+        } else {
+            ScrollDelta::Lines(point(0., 24.))
+        };
+        cx.simulate_event(ScrollEvent {
+            position: point(px(400.), px(185.)),
+            delta,
+            modifiers: Default::default(),
+            touch_phase: TouchPhase::Moved,
+            source: ScrollSource::Pointer,
+        });
+        cx.run_until_parked();
+        let tree = assert_window_tree(cx);
+        let bounds = tree.find(Role::Button, "Confirm restore").unwrap().bounds;
+        assert_eq!(bounds.is_some(), partial);
+        assert!(bounds.is_none_or(|b| b.height() <= 8. * scale), "{bounds:?}");
+        keypress(cx, "enter");
+        assert!(store.display_appearance().unwrap() == before);
+        keypress(cx, "tab");
+        focused(cx, Role::Button, "Cancel");
+        keypress(cx, "escape");
+        assert!(store.display_appearance().unwrap() == before);
+    }
 }
