@@ -935,45 +935,43 @@ impl AgentSurface {
             );
         } else if let Some(kind) = assignment {
             let title = format!("{} brief", kind.label());
-            let warning = "Messages and files sent to a Model can’t be recalled.";
-            turn_col = turn_col.child(
-                div()
-                    .w_full()
-                    .rounded(px(style::RADIUS_M))
-                    .bg(rgb(style::block_fill(p)))
-                    .px(px(12.))
-                    .py(px(if short { 6. } else { 10. }))
-                    .flex()
-                    .flex_col()
-                    .gap(px(4.))
-                    .child(
+            let warning = "You can’t recall the brief or files sent to a Model.";
+            let brief = div()
+                .w_full()
+                .rounded(px(style::RADIUS_M))
+                .bg(rgb(style::block_fill(p)))
+                .px(px(12.))
+                .py(px(if short { 6. } else { 10. }))
+                .flex()
+                .flex_col()
+                .gap(px(4.))
+                .child(
+                    div()
+                        .id(("brief-title", turn.turn))
+                        .role(Role::Heading)
+                        .aria_label(title.clone())
+                        .text_size(px(style::SMALL))
+                        .line_height(px(17.))
+                        .text_color(rgb(p.muted))
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .child(title),
+                )
+                .child(sel.selectable_plain(&format!("assignment-{}", turn.turn), turn.message.clone(), ""));
+            turn_col = turn_col.child(div().w_full().flex().flex_col().gap(px(4.)).child(brief).when(
+                controller.opened_turns.contains(&turn.turn) || turn.acts.is_empty(),
+                |brief| {
+                    brief.child(
                         div()
-                            .id(("brief-title", turn.turn))
-                            .role(Role::Heading)
-                            .aria_label(title.clone())
+                            .id(("brief-effect", turn.turn))
+                            .role(Role::Label)
+                            .aria_label(warning)
                             .text_size(px(style::SMALL))
                             .line_height(px(17.))
                             .text_color(rgb(p.muted))
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .child(title),
+                            .child(warning),
                     )
-                    .child(sel.selectable_plain(&format!("assignment-{}", turn.turn), turn.message.clone(), ""))
-                    .when(
-                        controller.opened_turns.contains(&turn.turn) || turn.acts.is_empty(),
-                        |brief| {
-                            brief.child(
-                                div()
-                                    .id(("brief-effect", turn.turn))
-                                    .role(Role::Label)
-                                    .aria_label(warning)
-                                    .text_size(px(style::SMALL))
-                                    .line_height(px(17.))
-                                    .text_color(rgb(p.muted))
-                                    .child(warning),
-                            )
-                        },
-                    ),
-            );
+                },
+            ));
         } else {
             let thread_id = controller.state.thread().map(str::to_string);
             let labels: Vec<Option<String>> = turn.images.iter().map(|image| image.label.clone()).collect();

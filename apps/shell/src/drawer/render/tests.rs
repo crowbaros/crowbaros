@@ -4189,9 +4189,12 @@ fn a_review_brief_keeps_the_send_warning_without_a_saved_observation(cx: &mut gp
     let title = position(gpui::Role::Heading, "Review brief");
     let warning = position(
         gpui::Role::Label,
-        "Messages and files sent to a Model can’t be recalled.",
+        "You can’t recall the brief or files sent to a Model.",
     );
-    assert!(warning.y0 > title.y1 + title.height(), "{title:?} {warning:?}");
+    assert!(
+        warning.y0 > title.y1 + title.height() && warning.x0 < title.x0,
+        "{title:?} {warning:?}"
+    );
 }
 
 #[gpui::test]
