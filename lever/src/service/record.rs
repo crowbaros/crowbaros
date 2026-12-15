@@ -15,8 +15,8 @@ use crate::log::{Event, Log};
 use crate::store::{
     ActPatch, CommitThreadMove, NewQueuedTurn, NewRequest, NewThread, NewThreadMove, PendingMoveUpdate, QueuedRecord,
     ReviewFolder, ReviewGroup, ReviewPlan, ReviewResult, ReviewReturn, SameSessionTarget, Store, SubagentActPatch,
-    SubagentPatch, SubagentRecord, TaskEvidence, ThreadMeta, ThreadMoveRecord, ThreadRecord, ThreadSummary, TitleBy,
-    WaitRecord,
+    SubagentPatch, SubagentRecord, TaskEvidence, TaskResultPage, ThreadMeta, ThreadMoveRecord, ThreadRecord,
+    ThreadSummary, TitleBy, WaitRecord,
 };
 use crowbar_protocol::lever::{
     Event as WireEvent, NoteWire, ParentActivity, QueuedState, RequestState, ReviewReceipt, SubagentState, TaskChild,
@@ -406,8 +406,8 @@ impl<'a> Recorded<'a> {
         requests
     }
 
-    pub(super) fn task_result(&self, parent: &str, task: &str) -> Result<Option<ReviewResult>, String> {
-        self.store.task_result(parent, task)
+    pub(super) fn task_result(&self, parent: &str, page: &TaskResultPage) -> Result<Option<ReviewResult>, String> {
+        self.store.task_result(parent, page)
     }
 
     pub(super) fn review_results(&self, target: &ReviewReturn) -> Result<Vec<ReviewResult>, String> {

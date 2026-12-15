@@ -109,7 +109,8 @@ can pass one check without passing the other. The person can also
 - **Read the answer.** When the group settles, Lever can start one parent
   turn with the outcomes in request order. Each answer contributes up to
   4,096 bytes of untrusted evidence. The person can open the assigned
-  turn for more. The parent’s `task_result` tool repeats the same excerpt.
+  turn for more. The parent can [read the rest][L43] by passing
+  `next_task_result` to `task_result`.
   The parent weighs the evidence. A restart holds an unclaimed return
   and never repeats a turn already claimed.
 - **[Trace a finding][L12].** In the child, choose **Show evidence** to
@@ -119,11 +120,10 @@ can pass one check without passing the other. The person can also
 
 ## Where to start
 
-### Fix the current path
-
-A finding past the first 4 KiB is out of reach through the bridge.
-[L43] will let the parent read further on demand. Work on [group Stop][L13],
-[deliberate recovery][L14] and [safe retries][L15] can proceed alongside it.
+A parent can [read more of an answer][L43], open a [topic guide][L44],
+[continue work after research][L45] and [check capacity][L46] before
+delegating. The next coordination work covers [group Stop][L13],
+[deliberate recovery][L14] and [safe retries][L15].
 
 ### Carry the defaults into later work
 
@@ -147,7 +147,7 @@ goal is complete.
 | Goal | Progress | Decisions |
 | --- | --- | --- |
 | [1. Threads working together](lever-issues.md#1-threads-working-together) | L01–L10 are complete. A parent can reuse a child or move while children work. The [system skill][L44] links to separate guides. [Research and reviews][L45] return with distinct instructions. | Q1–13, Q19, Q21–22, Q26, Q28 |
-| [2. Seeing the work](lever-issues.md#2-seeing-the-work) | [Follow and answer a review](lever-drawer-2026-12-14.md) beside its parent, [inspect the evidence](../../lever/README.md#review-evidence) and request a fresh check. | Q4–5, Q18–19, Q38–44, Q50–51, Q60 |
+| [2. Seeing the work](lever-issues.md#2-seeing-the-work) | [Follow and answer a review](lever-drawer-2026-12-14.md) beside its parent, [inspect the evidence](../../lever/README.md#review-evidence) and request a fresh check. The parent can [read the full assigned answer][L43]. | Q4–5, Q18–19, Q38–44, Q50–51, Q60 |
 | [3. Coordinating work](lever-issues.md#3-coordinating-work) | Parallel reviews return together. Group controls, deliberate recovery, dependencies, messaging and nesting remain. | Q9, Q13, Q16, Q22–29, Q47–51 |
 | [4. Teams and roles](lever-issues.md#4-teams-and-roles) | The council skill works with explicit choices. Saved roles, teams and project members remain. | Q29–36 |
 | [5. Managing activity](lever-issues.md#5-managing-activity) | The mark and Stop cover the machine. A parent can [check capacity][L46] before delegating. Direct navigation, Activity, budgets and Pause remain. | Q37, Q41, Q45–46, Q52 |
@@ -239,7 +239,7 @@ Keep these numbers stable when updating status.
 | **Q15** | Ask Fulcrum for a live preview only while visible. Visit the workspace, step in or bring a window over. The person’s input takes priority. | **Planned** · First visit an existing workspace. Handle hidden and revoked previews separately. [L29] [L30] |
 | **Q16** | Let collaborators send direct messages across harnesses and share a discussion visible to the parent and the person. | **Planned** · Independent reviews cannot use the Crowbar bridge. Continue to block communication between them when other groups gain it. [L17] |
 | **Q17** | Use declared work and observed file activity to warn about overlapping edits. Explain uncertainty and offer a separate copy. | **Planned** · Keep ordinary filesystem operations available. Never promise isolation in a shared folder. [L31] [L33] |
-| **Q18** | A result links to findings, decisions, files, tests, captures, open questions and recommendations where available. The parent weighs the evidence. | **In use** · A finding links to the assigned turn and the parent’s work. Inspect recorded edits, test commands and permitted captures alongside the revision when available. The bridge still returns only the excerpt. [B3] [C1] [L12] [L43] |
+| **Q18** | A result links to findings, decisions, files, tests, captures, open questions and recommendations where available. The parent weighs the evidence. | **In use** · A finding links to the assigned turn and the parent’s work. Inspect recorded edits, test commands and permitted captures alongside the revision when available. The bridge [checks each answer page](lever-result-pages-2026-12-15.md) against the assignment. [B3] [C1] [L12] [L43] |
 | **Q19** | Let the person redirect or stop work at any level, visit it or make an attached branch independent. Keep emergency Stop available. | **Partial** · Child, parent and global Stop follow the new ownership after promotion. Group control, nesting and visits remain. [B5] [C5] [L09] [L13] [L18] [L29] |
 | **Q20** | Keep the record and policy on each thread’s own machine. Hand work across paired machines and let the person answer remote requests. | **Planned** · Start with a single remote task. Prove ownership on reconnect before distributing a group. [L40] [L41] |
 | **Q21** | Rework the parts of Lever that block a safe assignment. Preserve ordinary thread and harness behavior. The drawer, terminal and bridge share Lever operations. | **In use** · Turn preparation, the durable write and launch are separate. The caller’s authority is distinct from the message origin. [A1] [A2] [A4] [C2] |

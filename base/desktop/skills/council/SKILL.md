@@ -56,7 +56,8 @@ Do not poll or submit the group again.
 
 ## Follow the work
 
-- For one result, call `task_result` with the task ID.
+- For one result, call `task_result` with the task ID. Follow
+  `next_task_result` if the missing detail matters to a finding.
   The person can open the review from the group in the drawer, answer a
   question, or ask a follow-up there.
 - To stop a named assignment, use `cancel_task` with that task ID. Leave

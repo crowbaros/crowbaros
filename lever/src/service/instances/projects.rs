@@ -2,7 +2,7 @@ use super::super::decode::{ReviewCaller, SendRequest};
 use super::super::wire::{PeerReply, RequestOutcome, error_outcome, error_reply};
 use super::super::{SendClient, Service};
 use crate::observation::Observation;
-use crate::store::{ReviewFolder, ReviewGroup};
+use crate::store::{ReviewFolder, ReviewGroup, TaskResultPage};
 use crowbar_protocol::lever::{ErrorCode, ProjectDelegation};
 use std::os::fd::{AsRawFd, RawFd};
 use std::os::unix::fs::MetadataExt;
@@ -43,7 +43,7 @@ pub(in super::super) enum ProjectCheck {
     Result {
         caller: Box<ReviewCaller>,
         thread: String,
-        task: String,
+        page: TaskResultPage,
         cwd: String,
     },
     Prompt {

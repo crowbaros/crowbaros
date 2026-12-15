@@ -306,6 +306,9 @@ facts from claims.
 
 [#1185](https://github.com/crowbaros/crowbaros/issues/1185) · **Needs** [L08](#l08-give-an-idle-child-another-assignment), [L10](#l10-move-a-parent-while-its-children-keep-working), [L12](#l12-trace-findings-to-the-work-a-reviewer-saw)
 
+The [answer page checks](lever-result-pages-2026-12-15.md) cover byte
+boundaries, child reuse, restart, a parent move and refusals.
+
 A parent that sees a truncated answer can reach the evidence beyond the
 first 4,096 bytes. Keep the short automatic return and the existing
 `task_result` call. Let the caller request the next bounded part of that
