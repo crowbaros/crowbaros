@@ -155,48 +155,44 @@ impl Controls {
                 })
                 .child(
                     div()
-                        .flex()
-                        .gap_3()
-                        .when(stack, Styled::flex_col)
-                        .child(
-                            column(stack)
-                                .child(self.interface.header(&tools, fonts, editable))
-                                .child(preview(
-                                    &self.interface,
-                                    "Interface",
-                                    resolved.interface,
-                                    p.interface,
-                                    &tools,
-                                    stack,
-                                ))
-                                .child(self.interface.options(&tools, &rows, fonts, editable)),
-                        )
-                        .child(
-                            column(stack)
-                                .child(self.monospace.header(&tools, fonts, editable))
-                                .child(preview(
-                                    &self.monospace,
-                                    "Monospace",
-                                    resolved.monospace,
-                                    p.mono,
-                                    &tools,
-                                    stack,
-                                ))
-                                .child(self.monospace.options(&tools, &rows, fonts, editable)),
-                        ),
+                        .when(stack, |d| d.flex().flex_col().gap_1())
+                        .when(!stack, |d| d.grid().grid_cols(2).gap_x_3().gap_y_1())
+                        .children(column(
+                            stack,
+                            1,
+                            self.interface.header(&tools, fonts, editable),
+                            preview(
+                                &self.interface,
+                                "Interface",
+                                resolved.interface,
+                                p.interface,
+                                &tools,
+                                stack,
+                            ),
+                            self.interface.options(&tools, &rows, fonts, editable),
+                        ))
+                        .children(column(
+                            stack,
+                            2,
+                            self.monospace.header(&tools, fonts, editable),
+                            preview(&self.monospace, "Monospace", resolved.monospace, p.mono, &tools, stack),
+                            self.monospace.options(&tools, &rows, fonts, editable),
+                        )),
                 ),
         )
     }
 }
 
-fn column(stack: bool) -> Div {
-    div()
-        .flex()
-        .flex_col()
-        .gap_1()
-        .min_w_0()
-        .when(stack, |d| d.w_full().flex_none())
-        .when(!stack, Styled::flex_1)
+fn column(stack: bool, index: i16, header: Div, preview: Div, options: Div) -> [Div; 2] {
+    let sample = div().flex().flex_col().gap_1().min_w_0().child(header).child(preview);
+    if stack {
+        [sample.when(index == 2, Styled::mt_2), options]
+    } else {
+        [
+            sample.col_start(index).row_start(1),
+            options.min_w_0().col_start(index).row_start(2),
+        ]
+    }
 }
 
 fn preview<F: std::fmt::Display>(
@@ -208,9 +204,12 @@ fn preview<F: std::fmt::Display>(
     stack: bool,
 ) -> Div {
     let p = tools.palette;
-    let (size, example) = match fields.kind {
-        Kind::Interface => (TEXT_BODY, "Search files and folders"),
-        Kind::Monospace => (TEXT_TECHNICAL, "0O  1lI  { 42 }  ~/src"),
+    let compact = super::content_width(tools.window) < 320. || crate::layout::Layout::short(tools.window);
+    let (size, example) = match (fields.kind, compact) {
+        (Kind::Interface, false) => (TEXT_BODY, "Search files and folders"),
+        (Kind::Interface, true) => (TEXT_BODY, "Search files"),
+        (Kind::Monospace, false) => (TEXT_TECHNICAL, "0O  1lI  { 42 }  ~/src"),
+        (Kind::Monospace, true) => (TEXT_TECHNICAL, "0O 1lI {42} ~/src"),
     };
     let source = match font.choice_source {
         Source::Locked => format!(
@@ -221,13 +220,14 @@ fn preview<F: std::fmt::Display>(
         ),
         source => source.label().to_owned(),
     };
-    let detail = if font.source == Source::Fallback {
+    let missing = font.source == Source::Fallback;
+    let detail = if missing {
         format!(
             "{} unavailable · Using {} · {source}",
             font.choice.family, font.value.family
         )
     } else {
-        source
+        source.clone()
     };
     div()
         .flex()
@@ -238,17 +238,40 @@ fn preview<F: std::fmt::Display>(
             fields.focus_sample(
                 div()
                     .id((gpui::ElementId::from("font-sample"), role))
+                    .debug_selector(move || role.into())
                     .role(Role::Group)
                     .aria_label(format!("{role} preview: {}", font.value))
+                    .aria_description(detail.clone())
                     .flex()
                     .flex_col()
                     .gap_1()
                     .p_3()
+                    .when(compact, |d| d.gap_0().px_1().py(px(2.)))
                     .rounded(px(7.))
                     .bg(rgb(p.canvas))
                     .font(face.font())
-                    .child(div().text_size(face.px(20.)).child(face.family))
-                    .child(div().text_size(face.px(size)).child(example)),
+                    .child(
+                        div()
+                            .text_size(face.px(if compact { 13. } else { 20. }))
+                            .line_height(px(if compact { 20. } else { 30. }))
+                            .child(face.family),
+                    )
+                    .child(
+                        div()
+                            .text_size(face.px(size))
+                            .line_height(px(if compact { 19. } else { 22. }))
+                            .child(example),
+                    )
+                    .when(compact && missing, |d| {
+                        d.child(
+                            div()
+                                .font(p.interface.font())
+                                .text_size(p.interface.px(11.).min(px(12.)))
+                                .line_height(px(16.))
+                                .text_color(rgb(p.muted))
+                                .child(format!("Missing {}", font.choice.family)),
+                        )
+                    }),
                 tools,
                 stack,
             ),
@@ -261,6 +284,6 @@ fn preview<F: std::fmt::Display>(
                 .text_size(p.interface.px(12.))
                 .px_2()
                 .text_color(rgb(p.muted))
-                .child(detail),
+                .child(if compact { source } else { detail }),
         )
 }

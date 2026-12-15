@@ -335,6 +335,21 @@ fn long_names_and_both_font_sizes_leave_every_keyboard_choice_in_view() {
                 }
                 focused(cx, Role::Button, &format!("{weight}: Bold"));
                 in_view(cx, weight);
+                if width <= 568. {
+                    for _ in 0..3 {
+                        keypress(cx, "shift-tab");
+                    }
+                    let vp = cx.read(|cx| view.read(cx).pages.appearance.scroll.bounds());
+                    let sample = cx.debug_bounds(role).unwrap();
+                    assert!(
+                        sample.top() >= vp.top() + px(4.) && sample.bottom() <= vp.bottom() - px(4.),
+                        "{role} {size}: {sample:?} outside {vp:?} at {width}"
+                    );
+                    for _ in 0..3 {
+                        keypress(cx, "tab");
+                    }
+                    focused(cx, Role::Button, &format!("{weight}: Bold"));
+                }
                 assert!(
                     assert_window_tree(cx)
                         .controls
@@ -400,4 +415,33 @@ fn a_competing_interface_edit_keeps_the_draft_and_follows_the_other_monospace_ch
     let report = assert_window_tree(cx);
     assert!(report.find(Role::Button, "Interface size: Small").is_some());
     assert!(report.find(Role::Button, "Monospace weight: Bold").is_some());
+}
+
+#[test]
+fn wide_font_controls_align_across_sizes_and_a_wrapping_lock_status() {
+    let platform = gpui_platform::current_platform(true);
+    let mut app = TestAppContext::build_with_text_system(gpui::TestDispatcher::new(0), None, platform.text_system());
+    app.update(crowbar_ui::load_fonts);
+    app.update(crate::bind_settings_keys);
+    let root = tempfile::tempdir().unwrap();
+    let (paths, backends) = fake_backends(&root);
+    let (_, cx) = app.add_window_view(|w, cx| Settings::new(paths, backends, w, cx));
+    resize(cx, 1280., 900.);
+    keypress(cx, "ctrl-shift-t");
+    choose(cx, "Interface size", "Large");
+    choose(cx, "Interface weight", "Bold");
+    click_control(cx, Role::Switch, "Lock interface font");
+    for size in ["Small", "Large"] {
+        choose(cx, "Monospace size", size);
+        for (left, right) in [
+            ("Interface family", "Monospace family"),
+            ("Interface size", "Monospace size"),
+            ("Interface weight", "Monospace weight"),
+        ] {
+            let a = cx.debug_bounds(left).unwrap();
+            let b = cx.debug_bounds(right).unwrap();
+            assert!(a.right() < b.left());
+            assert_eq!(a.top(), b.top(), "{left} and {right} with {size} monospace");
+        }
+    }
 }
