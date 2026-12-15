@@ -618,6 +618,7 @@ impl SettingsPage for DisplaysPage {
                         div()
                             .text_size(px(11.))
                             .text_color(rgb(p.muted))
+                            .debug_selector(|| "Display count".into())
                             .child(if data.outputs.len() == 1 {
                                 "1 display connected".to_string()
                             } else {

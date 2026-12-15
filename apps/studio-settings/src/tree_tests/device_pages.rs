@@ -488,3 +488,24 @@ fn refresh_keeps_focus_off_a_replacement_for_the_selected_snapshot(cx: &mut Test
     keypress(cx, "ctrl-l");
     focused(cx, Role::Tab, "Storage");
 }
+
+#[test]
+fn the_first_lines_of_system_pages_leave_room_for_the_scrollbar() {
+    let platform = gpui_platform::current_platform(true);
+    let mut app = TestAppContext::build_with_text_system(gpui::TestDispatcher::new(0), None, platform.text_system());
+    app.update(crowbar_ui::load_fonts);
+    app.update(crate::bind_settings_keys);
+    let dir = tempfile::tempdir().unwrap();
+    let (paths, backends) = fake_backends(&dir);
+    let (_, cx) = app.add_window_view(|w, cx| Settings::new(paths, backends, w, cx));
+    for (page, label) in [("Default Apps", "App choices"), ("Displays", "Display count")] {
+        resize(cx, 980., 720.);
+        click_control(cx, Role::Tab, page);
+        for width in [209., 213., 284., 316., 456., 640.] {
+            resize(cx, width, 133.);
+            let line = cx.debug_bounds(label).unwrap();
+            assert!(line.right() <= gpui::px(width - 16.), "{label} at {width}: {line:?}");
+            assert!(line.size.height > gpui::px(0.));
+        }
+    }
+}

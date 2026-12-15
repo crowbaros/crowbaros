@@ -187,11 +187,14 @@ impl SettingsPage for DefaultAppsPage {
                 .items_center()
                 .justify_between()
                 .gap_3()
-                .child(section_header(
-                    "Application handlers",
-                    Some("Changes write atomically to your user mimeapps.list for xdg-open."),
-                    p,
-                ))
+                .child(
+                    section_header(
+                        "Application handlers",
+                        Some("Changes write atomically to your user mimeapps.list for xdg-open."),
+                        p,
+                    )
+                    .debug_selector(|| "App choices".into()),
+                )
                 .child(
                     div()
                         .font_family(FONT_MONO)
