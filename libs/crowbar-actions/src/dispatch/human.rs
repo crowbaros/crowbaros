@@ -44,20 +44,6 @@ fn preview(info: &TrialInfo) -> String {
     )
 }
 
-fn icon_choice<T: std::fmt::Debug>(value: crowbar_theme::personalization::Resolved<T>, local: Option<T>) -> String {
-    use crowbar_theme::personalization::Source;
-    use std::fmt::Write;
-    let mut text = format!("{:?} · {}", value.value, value.source.label());
-    if value.source != value.choice_source {
-        let _ = write!(text, " (keeps {:?} · {})", value.choice, value.choice_source.label());
-    }
-    if value.choice_source == Source::Locked {
-        let label = local.map_or_else(|| "inherited".to_owned(), |v| format!("{v:?}"));
-        let _ = write!(text, " · This theme: {label}");
-    }
-    text
-}
-
 /// Format an action's typed JSON output for a person at a terminal.
 pub fn format_human(id: ActionId, output: &Value) -> String {
     match id {
@@ -78,14 +64,8 @@ pub fn format_human(id: ActionId, output: &Value) -> String {
                     format!("accent: {}", app.accent.explanation()),
                     format!("interface-font: {}", app.typography.interface),
                     format!("monospace-font: {}", app.typography.monospace),
-                    format!(
-                        "icon-treatment: {}",
-                        icon_choice(app.icons.treatment, app.icons.adjustment.treatment)
-                    ),
-                    format!(
-                        "folder-color: {}",
-                        icon_choice(app.icons.folder, app.icons.adjustment.folder)
-                    ),
+                    format!("icon-treatment: {}", app.icons.treatment_label()),
+                    format!("folder-color: {}", app.icons.folder_label()),
                     format!(
                         "background: {}",
                         app.background.as_deref().unwrap_or("none").escape_debug()

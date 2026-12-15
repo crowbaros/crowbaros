@@ -1,14 +1,18 @@
 // SPDX-License-Identifier: MIT
 
-use super::{AppearanceState, Palette, Settings, Tools, pictures::Thumbnail, tab_focus};
-use crate::pages::choices::{Choices, Field, Rows};
+use super::{
+    Palette, Settings, Tools,
+    inspector::{self, Editor},
+    pictures::Thumbnail,
+    tab_focus,
+};
+use crate::pages::choices::{Field, Rows};
 use crowbar_theme::style::{
     Border, Corners, Density, Effects, Opacity, Shadow, Size, Style, StyleEdits, StyleField, StyleSettings,
 };
 use gpui::{Context, Div, FocusHandle, Role, Window, div, prelude::*, px, rgb};
 
 pub(super) struct Controls {
-    pub(super) choices: Choices,
     fields: [Field; StyleField::ALL.len()],
     preview: FocusHandle,
     adjust: FocusHandle,
@@ -67,21 +71,14 @@ fn options(field: StyleField) -> Vec<StyleEdits> {
 }
 
 fn edit_style(this: &mut Settings, edit: impl FnOnce(&mut StyleSettings), cx: &mut Context<Settings>) {
-    let state = &mut this.pages.appearance.state;
-    if state.in_flight() || state.load_error || this.close_guard.confirming_close {
-        return;
-    }
-    state.change_personalization(|prefs| edit(&mut prefs.visuals));
-    state.mark_changed();
-    state.log_preview();
-    this.close_guard.keep_editing();
-    cx.notify();
+    inspector::edit(this, cx, |state| {
+        state.change_personalization(|prefs| edit(&mut prefs.visuals));
+    });
 }
 
 impl Controls {
     pub(super) fn new(cx: &mut Context<Settings>) -> Self {
         Self {
-            choices: Choices::default(),
             fields: StyleField::ALL.map(|field| Field::new(field.label(), cx)),
             preview: cx.focus_handle(),
             adjust: tab_focus(cx),
@@ -91,7 +88,6 @@ impl Controls {
     }
 
     pub(super) fn focus(&mut self, window: &mut Window, cx: &mut Context<Settings>) {
-        self.choices.hide();
         self.fields[0].focus(window, cx);
     }
 
@@ -141,8 +137,8 @@ impl Controls {
                 "Fine-tune style",
                 true,
                 |this, window, cx| {
+                    this.pages.appearance.inspector.choices.hide();
                     let controls = &mut this.pages.appearance.inspector.styles;
-                    controls.choices.hide();
                     controls.expanded = !controls.expanded;
                     window.focus(&controls.adjust, cx);
                     this.navigation.reveal = true;
@@ -163,8 +159,8 @@ impl Controls {
                 "Reset style",
                 enabled,
                 |this, window, cx| {
+                    this.pages.appearance.inspector.choices.hide();
                     let controls = &mut this.pages.appearance.inspector.styles;
-                    controls.choices.hide();
                     controls.fields[0].focus(window, cx);
                     this.navigation.reveal = true;
                     edit_style(this, |settings| *settings = StyleSettings::default(), cx);
@@ -173,28 +169,18 @@ impl Controls {
             .aria_description("Use Crowbar, Comfortable density, Automatic effects and inherited sizes and materials. Keep the theme.")
     }
 
-    pub(super) fn render(
-        &self,
-        state: &AppearanceState,
-        scroll: &gpui::ScrollHandle,
-        image: Option<&Thumbnail>,
-        reader: &FocusHandle,
-        change_view: &FocusHandle,
-        tools: Tools<'_, '_>,
-    ) -> Div {
-        let Tools { palette: p, window, cx } = tools;
+    pub(super) fn render(&self, editor: &Editor<'_, '_>, image: Option<&Thumbnail>) -> Div {
+        let Editor {
+            state,
+            reader,
+            ref tools,
+            ref rows,
+            editable,
+            ..
+        } = *editor;
+        let p = tools.palette;
+        let window = tools.window;
         let settings = state.visuals();
-        let editable = !state.in_flight() && !state.load_error;
-        let rows = self
-            .choices
-            .rows(
-                |this| &mut this.pages.appearance.inspector.styles.choices,
-                editable,
-                p,
-                window,
-                cx,
-            )
-            .within(scroll, reader);
         let available = super::content_width(window);
         let stack = available < 568.;
         let width = if stack {
@@ -213,41 +199,21 @@ impl Controls {
             .flex_1()
             .min_w_0()
             .when(stack, |d| d.flex_none().w_full())
-            .child(
-                div()
-                    .flex()
-                    .items_center()
-                    .flex_wrap()
-                    .justify_between()
-                    .gap_1()
-                    .child(
-                        div()
-                            .pl_2()
-                            .text_size(p.interface.px(15.))
-                            .font_weight(p.interface.emphasis())
-                            .child("Desktop style"),
-                    )
-                    .child(
-                        tools.link("show-details", change_view, "‹ Theme details", true, |this, w, cx| {
-                            this.pages.appearance.show_details(w, cx);
-                            this.navigation.reveal = true;
-                        }),
-                    ),
-            )
-            .child(self.row(&rows, settings, 0))
-            .child(self.row(&rows, settings, 1))
+            .child(editor.heading("Desktop style"))
+            .child(self.row(rows, settings, 0))
+            .child(self.row(rows, settings, 1))
             .child(
                 div()
                     .flex()
                     .items_center()
                     .flex_wrap()
                     .gap_1()
-                    .child(self.adjust(&tools))
-                    .when(!self.expanded, |d| d.child(self.reset(&tools, can_reset))),
+                    .child(self.adjust(tools))
+                    .when(!self.expanded, |d| d.child(self.reset(tools, can_reset))),
             )
             .when(self.expanded, |d| {
-                d.children((2..StyleField::ALL.len()).map(|i| self.row(&rows, settings, i)))
-                    .child(div().flex().child(self.reset(&tools, can_reset)))
+                d.children((2..StyleField::ALL.len()).map(|i| self.row(rows, settings, i)))
+                    .child(div().flex().child(self.reset(tools, can_reset)))
             });
         div()
             .flex()

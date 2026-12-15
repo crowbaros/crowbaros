@@ -6,7 +6,9 @@ mod catalog;
 mod desktop;
 mod gallery;
 mod history;
+mod icons;
 mod inspector;
+pub(crate) use inspector::Section;
 mod pictures;
 mod styles;
 mod typography;
@@ -24,6 +26,7 @@ use crowbar_actions::appearance::{
 
 use crowbar_theme::{
     ActiveTheme, Theme as Design,
+    icons::{IconEdits, Icons},
     personalization::{Accent, Accents, Resolved},
     store::{DesignKey, Personalization},
     typography::{FontEdits, Typography},
@@ -42,7 +45,7 @@ enum ReadState {
     ChangedDuringLoad,
 }
 
-fn status(p: Palette, id: &'static str, text: impl Into<String>, color: u32) -> Stateful<Div> {
+fn status(p: Palette, id: impl Into<gpui::ElementId>, text: impl Into<String>, color: u32) -> Stateful<Div> {
     let text = text.into();
     div()
         .id(id)
@@ -376,6 +379,22 @@ impl AppearanceState {
 
     fn chosen_key(&self) -> Option<DesignKey> {
         self.design_key(self.chosen_design())
+    }
+
+    fn icons(&self) -> Icons {
+        self.personalization()
+            .zip(self.chosen_key())
+            .map_or_default(|(prefs, key)| prefs.icons(key))
+    }
+
+    fn edit_icons(&mut self, edit: IconEdits) {
+        if let Some(key) = self.chosen_key() {
+            self.change_personalization(|prefs| {
+                let mut icons = prefs.icons(key.clone());
+                edit.apply(&mut icons);
+                prefs.set_icons(key, icons);
+            });
+        }
     }
 
     fn typography(&self) -> Typography {
@@ -957,7 +976,7 @@ impl AppearancePage {
             self.state.status = HISTORY_BLOCKED.into();
             cx.notify();
         } else {
-            self.inspector.hide_choices();
+            self.inspector.choices.hide();
             self.scroll.scroll_to_item(0);
             self.history = Some(history::Browser::open(self.state.paths.clone(), window, cx));
         }
@@ -1096,19 +1115,26 @@ impl AppearancePage {
 
     pub(crate) fn palettes(&self, book: &crowbar_ui::FontBook) -> (Palette, Palette) {
         let state = &self.state;
-        let preview = self.active_palette().with_fonts(book.resolve(state.typography()));
+        let studio = state.displayed().studio;
+        let preview = self
+            .active_palette()
+            .with_fonts(book.resolve(state.typography()))
+            .with_icons(state.icons().resolve(studio));
         if state.trial.is_some() || !state.has_unsaved_edits() {
             return (preview, preview);
         }
-        let frame = if state.displayed().studio {
+        let frame = if studio {
             preview
         } else {
             state.live_theme.resolve(None, false)
         };
-        let saved = state
-            .latest_revision()
-            .map_or_default(|revision| revision.choice().typography());
-        (frame.with_fonts(book.resolve(saved)), preview)
+        let saved = state.latest_revision().map(AppearanceRevision::choice);
+        let fonts = saved.map_or_default(crowbar_theme::store::SavedAppearance::typography);
+        let icons = saved.map_or_default(crowbar_theme::store::SavedAppearance::icons);
+        (
+            frame.with_fonts(book.resolve(fonts)).with_icons(icons.resolve(studio)),
+            preview,
+        )
     }
 
     pub(crate) fn status_line(status: String, p: Palette) -> Div {
@@ -1328,7 +1354,7 @@ impl AppearancePage {
 
 impl SettingsPage for AppearancePage {
     fn on_leave(&mut self, cx: &mut Context<Settings>) {
-        self.inspector.hide_choices();
+        self.inspector.choices.hide();
         if let Some(history) = self.history.take() {
             history.close(cx);
         }
@@ -1346,11 +1372,11 @@ impl SettingsPage for AppearancePage {
     }
 
     fn close_choices(&mut self, window: &mut Window, cx: &mut Context<Settings>) -> bool {
-        self.inspector.styles.choices.close(window, cx) || self.inspector.typography.choices.close(window, cx)
+        self.inspector.choices.close(window, cx)
     }
 
     fn prepare_render(&mut self, _: Palette, window: &mut Window, _: &FocusHandle, cx: &mut Context<Settings>) {
-        self.inspector.styles.choices.prepare(window);
+        self.inspector.choices.prepare(window);
         self.inspector.typography.prepare(&self.state, window, cx);
     }
 

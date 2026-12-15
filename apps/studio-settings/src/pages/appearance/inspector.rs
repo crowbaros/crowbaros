@@ -2,7 +2,10 @@
 
 use super::{AppearancePage, AppearanceState, Palette, ReadState, Settings, accents, catalog, desktop, tab_focus};
 use super::{Tools, status};
-use crate::pages::AppStarter;
+use crate::pages::{
+    AppStarter,
+    choices::{Choices, Rows},
+};
 use crowbar_actions::apps::AppsStartArgs;
 use gpui::{Context, Div, FocusHandle, FontWeight, Role, Window, div, prelude::*, px, rgb};
 
@@ -10,15 +13,72 @@ use gpui::{Context, Div, FocusHandle, FontWeight, Role, Window, div, prelude::*,
 enum View {
     Closed,
     Details,
+    Editing(Section),
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Section {
     Style,
     Typography,
+    Icons,
+}
+
+pub(super) struct Editor<'a, 'b> {
+    pub(super) state: &'a AppearanceState,
+    pub(super) tools: Tools<'a, 'b>,
+    pub(super) rows: Rows<'a>,
+    pub(super) reader: &'a FocusHandle,
+    pub(super) editable: bool,
+    back: &'a FocusHandle,
+}
+
+impl Editor<'_, '_> {
+    pub(super) fn heading(&self, title: &'static str) -> Div {
+        let p = self.tools.palette;
+        div()
+            .flex()
+            .items_center()
+            .flex_wrap()
+            .justify_between()
+            .gap_1()
+            .child(
+                div()
+                    .pl_2()
+                    .text_size(p.interface.px(15.))
+                    .font_weight(p.interface.emphasis())
+                    .child(title),
+            )
+            .child(
+                self.tools
+                    .link("show-details", self.back, "‹ Theme details", true, |this, w, cx| {
+                        this.pages.appearance.show_details(w, cx);
+                        this.navigation.reveal = true;
+                    }),
+            )
+    }
+}
+
+pub(super) fn edit(this: &mut Settings, cx: &mut Context<Settings>, apply: impl FnOnce(&mut AppearanceState)) {
+    let state = &mut this.pages.appearance.state;
+    if state.in_flight() || state.load_error || this.close_guard.confirming_close {
+        return;
+    }
+    apply(state);
+    state.mark_changed();
+    state.log_preview();
+    this.navigation.reveal = true;
+    this.close_guard.keep_editing();
+    cx.notify();
 }
 
 pub(super) struct Inspector {
     pub(super) accents: accents::Controls,
     pub(super) styles: super::styles::Controls,
     pub(super) typography: super::typography::Controls,
+    pub(super) icons: super::icons::Controls,
+    pub(super) choices: Choices,
     fonts: FocusHandle,
+    symbols: FocusHandle,
     details: FocusHandle,
     reading: FocusHandle,
     reset: FocusHandle,
@@ -38,12 +98,15 @@ impl Inspector {
     }
 
     fn editing(&self) -> bool {
-        matches!(self.view, View::Style | View::Typography)
+        matches!(self.view, View::Editing(_))
     }
 
-    pub(super) fn hide_choices(&mut self) {
-        self.styles.choices.hide();
-        self.typography.choices.hide();
+    fn link(&self, section: Section) -> &FocusHandle {
+        match section {
+            Section::Style => &self.change_view,
+            Section::Typography => &self.fonts,
+            Section::Icons => &self.symbols,
+        }
     }
 
     pub(super) fn wallpaper_width(&self, window: &Window) -> f32 {
@@ -66,6 +129,7 @@ impl Inspector {
         self.accents.focused(window)
             || self.styles.focused(window)
             || self.typography.focused(window)
+            || self.icons.focused(window)
             || [
                 &self.details,
                 &self.reset,
@@ -73,6 +137,7 @@ impl Inspector {
                 &self.history,
                 &self.change_view,
                 &self.fonts,
+                &self.symbols,
             ]
             .iter()
             .any(|focus| focus.is_focused(window))
@@ -83,7 +148,10 @@ impl Inspector {
             accents: accents::Controls::new(cx),
             styles: super::styles::Controls::new(cx),
             typography: super::typography::Controls::new(cx),
+            icons: super::icons::Controls::new(cx),
+            choices: Choices::default(),
             fonts: tab_focus(cx),
+            symbols: tab_focus(cx),
             details: tab_focus(cx),
             reading: cx.focus_handle(),
             reset: tab_focus(cx),
@@ -193,7 +261,7 @@ fn details(
     let reset = if state.photo_lock() {
         "Reset keeps your picture and locks."
     } else {
-        "Reset restores accent, fonts and wallpaper."
+        "Reset restores accent, fonts, icons and wallpaper."
     };
     let sources = div()
         .id("theme-details")
@@ -243,8 +311,7 @@ fn details(
 
 impl AppearancePage {
     pub(crate) fn inspect(&mut self, window: &mut Window, cx: &mut Context<Settings>) {
-        self.inspector.styles.choices.close(window, cx);
-        self.inspector.typography.choices.close(window, cx);
+        self.inspector.choices.close(window, cx);
         self.inspector.view = if self.inspector.expanded() {
             View::Closed
         } else {
@@ -262,41 +329,36 @@ impl AppearancePage {
         cx.notify();
     }
 
-    pub(crate) fn focus_style(&mut self, window: &mut Window, cx: &mut Context<Settings>) {
+    pub(crate) fn focus_section(&mut self, section: Section, window: &mut Window, cx: &mut Context<Settings>) {
         if !self.inspector.expanded() {
             self.inspect(window, cx);
         }
-        self.inspector.hide_choices();
-        self.inspector.view = View::Style;
+        self.inspector.choices.hide();
+        self.inspector.view = View::Editing(section);
         self.scroll.set_offset(Default::default());
-        self.inspector.styles.focus(window, cx);
+        match section {
+            Section::Style => self.inspector.styles.focus(window, cx),
+            Section::Typography => self.inspector.typography.focus(window, cx),
+            Section::Icons => self.inspector.icons.focus(window, cx),
+        }
         cx.notify();
     }
 
     pub(crate) fn keep_focus_on_save(&self, window: &Window) -> bool {
-        self.inspector.view == View::Typography && self.inspector.typography.focused(window)
-    }
-
-    pub(crate) fn focus_typography(&mut self, window: &mut Window, cx: &mut Context<Settings>) {
-        if !self.inspector.expanded() {
-            self.inspect(window, cx);
+        match self.inspector.view {
+            View::Editing(Section::Style) => self.inspector.styles.focused(window),
+            View::Editing(Section::Typography) => self.inspector.typography.focused(window),
+            View::Editing(Section::Icons) => self.inspector.icons.focused(window),
+            _ => false,
         }
-        self.inspector.hide_choices();
-        self.inspector.view = View::Typography;
-        self.scroll.set_offset(Default::default());
-        self.inspector.typography.focus(window, cx);
-        cx.notify();
     }
 
-    pub(super) fn show_details(&mut self, window: &mut Window, cx: &mut Context<Settings>) {
-        self.inspector.hide_choices();
-        let focus = if self.inspector.view == View::Typography {
-            &self.inspector.fonts
-        } else {
-            &self.inspector.change_view
-        };
+    fn show_details(&mut self, window: &mut Window, cx: &mut Context<Settings>) {
+        self.inspector.choices.hide();
+        if let View::Editing(section) = self.inspector.view {
+            window.focus(self.inspector.link(section), cx);
+        }
         self.inspector.view = View::Details;
-        window.focus(focus, cx);
         cx.notify();
     }
 
@@ -380,7 +442,7 @@ impl AppearancePage {
                         }
                     }))
                     .aria_description(
-                        "Theme details. Ctrl I. Ctrl Shift I goes to Style. Ctrl Shift T goes to Typography. \
+                        "Theme details. Ctrl I. Ctrl Shift I goes to Style. Ctrl Shift T goes to Typography. Ctrl Shift O goes to Icons. \
                         When open, hold Shift with Page Down or Page Up to scroll.",
                     ),
             )
@@ -421,7 +483,9 @@ impl AppearancePage {
                     this.pages.appearance.reset_theme(cx);
                 },
             )
-            .aria_description("Reset this theme's accent, fonts and wallpaper. Keep locks and global settings. Alt R");
+            .aria_description(
+                "Reset this theme's accent, fonts, icons and wallpaper. Keep locks and global settings. Alt R",
+            );
         let links = div().flex().flex_wrap().items_center().gap_1();
         let (heading, links) = if super::content_width(window) < 568. {
             (heading, links.child(reset))
@@ -447,27 +511,36 @@ impl AppearancePage {
                     )
                     .aria_description("Open Theme Studio in another window. Ctrl Shift E"),
             )
-            .child(
-                tools
-                    .link("show-style", &inspector.change_view, "Style…", true, |this, w, cx| {
-                        this.pages.appearance.focus_style(w, cx);
-                        this.navigation.reveal = true;
-                    })
-                    .aria_description("Choose a desktop style and density across themes. Ctrl Shift I"),
-            )
-            .child(
-                tools
-                    .link(
+            .children(
+                [
+                    (
+                        Section::Style,
+                        "show-style",
+                        "Style…",
+                        "Choose a desktop style and density across themes. Ctrl Shift I",
+                    ),
+                    (
+                        Section::Typography,
                         "show-typography",
-                        &inspector.fonts,
                         "Typography…",
-                        true,
-                        |this, w, cx| {
-                            this.pages.appearance.focus_typography(w, cx);
+                        "Choose a font pair or lock each font across themes. Ctrl Shift T",
+                    ),
+                    (
+                        Section::Icons,
+                        "show-icons",
+                        "Icons…",
+                        "Choose an icon treatment and folder color. Ctrl Shift O",
+                    ),
+                ]
+                .into_iter()
+                .map(|(section, id, label, description)| {
+                    tools
+                        .link(id, inspector.link(section), label, true, move |this, w, cx| {
+                            this.pages.appearance.focus_section(section, w, cx);
                             this.navigation.reveal = true;
-                        },
-                    )
-                    .aria_description("Choose a font pair or lock each font across themes. Ctrl Shift T"),
+                        })
+                        .aria_description(description)
+                }),
             );
         (heading, links)
     }
@@ -666,23 +739,32 @@ impl AppearancePage {
                 d.child(status(p, "studio-launch", message, p.text).truncate())
             })
             .when(self.inspector.expanded(), |d| {
-                let panel = if self.inspector.view == View::Typography {
-                    self.inspector.typography.render(
+                let panel = if let View::Editing(section) = self.inspector.view {
+                    let editable = !state.in_flight() && !state.load_error;
+                    let reader = &self.inspector.reading;
+                    let editor = Editor {
                         state,
-                        &self.scroll,
-                        &self.inspector.reading,
-                        &self.inspector.fonts,
-                        Tools { palette: p, window, cx },
-                    )
-                } else if self.inspector.view == View::Style {
-                    self.inspector.styles.render(
-                        state,
-                        &self.scroll,
-                        image,
-                        &self.inspector.reading,
-                        &self.inspector.change_view,
-                        Tools { palette: p, window, cx },
-                    )
+                        reader,
+                        editable,
+                        back: self.inspector.link(section),
+                        tools: Tools { palette: p, window, cx },
+                        rows: self
+                            .inspector
+                            .choices
+                            .rows(
+                                |this| &mut this.pages.appearance.inspector.choices,
+                                editable,
+                                p,
+                                window,
+                                cx,
+                            )
+                            .within(&self.scroll, reader),
+                    };
+                    match section {
+                        Section::Style => self.inspector.styles.render(&editor, image),
+                        Section::Typography => self.inspector.typography.render(&editor),
+                        Section::Icons => self.inspector.icons.render(&editor),
+                    }
                 } else {
                     details(
                         state,

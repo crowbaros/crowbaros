@@ -10,6 +10,7 @@ mod default_apps;
 mod device_pages;
 mod displays;
 mod history;
+mod icons;
 mod network;
 mod sound;
 mod storage;

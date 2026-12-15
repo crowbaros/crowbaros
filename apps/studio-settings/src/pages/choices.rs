@@ -187,6 +187,17 @@ impl<'a> Rows<'a> {
         options: impl IntoIterator<Item = (String, bool)>,
         choose: impl Fn(&mut Settings, usize, &mut Context<Settings>) + 'static,
     ) -> Div {
+        self.illustrated_row(field, value, options, |_| None, choose)
+    }
+
+    pub(super) fn illustrated_row(
+        &self,
+        field: &Field,
+        value: String,
+        options: impl IntoIterator<Item = (String, bool)>,
+        preview: impl Fn(usize) -> Option<gpui::Svg>,
+        choose: impl Fn(&mut Settings, usize, &mut Context<Settings>) + 'static,
+    ) -> Div {
         let Self {
             owner,
             p,
@@ -300,6 +311,7 @@ impl<'a> Rows<'a> {
                         .text_color(rgb(signal(p)))
                         .child("✓")
                 }))
+                .when_some(preview(index), |row, icon| row.child(icon.flex_none()))
                 .child(div().flex_1().min_w_0().child(label));
             let apply = apply.clone();
             activate(row, enabled, cx, move |this, w, cx| {

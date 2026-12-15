@@ -99,8 +99,29 @@ impl Default for IconChoices {
     }
 }
 
+fn icon_choice<T: std::fmt::Debug>(value: Resolved<T>, local: Option<T>) -> String {
+    use std::fmt::Write;
+    let mut text = format!("{:?} · {}", value.value, value.source.label());
+    if value.source != value.choice_source {
+        let _ = write!(text, " (keeps {:?} · {})", value.choice, value.choice_source.label());
+    }
+    if value.choice_source == Source::Locked {
+        let label = local.map_or_else(|| "inherited".to_owned(), |v| format!("{v:?}"));
+        let _ = write!(text, " · This theme: {label}");
+    }
+    text
+}
+
 impl IconChoices {
-    fn from_icons(icons: Icons, studio: bool) -> Self {
+    pub fn treatment_label(self) -> String {
+        icon_choice(self.treatment, self.adjustment.treatment)
+    }
+
+    pub fn folder_label(self) -> String {
+        icon_choice(self.folder, self.adjustment.folder)
+    }
+
+    pub fn from_icons(icons: Icons, studio: bool) -> Self {
         let resolved = icons.resolve(studio);
         Self {
             treatment: resolved.treatment,

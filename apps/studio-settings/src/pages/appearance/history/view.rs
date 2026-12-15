@@ -10,7 +10,9 @@ use crate::{
     theme::Palette,
 };
 use chrono::{DateTime, Local};
-use crowbar_actions::appearance::{ChangeSource, FontChoices, HistoryEntry, WallpaperOrigin};
+use crowbar_actions::appearance::{
+    ChangeSource, FontChoices, HistoryEntry, HistoryValues, IconChoices, WallpaperOrigin,
+};
 use crowbar_theme::style::{StyleField, StyleSettings};
 use crowbar_ui::compact::{accent_caption, focus_ring, signal};
 use gpui::{Context, Div, FocusHandle, FontWeight, KeyDownEvent, Role, Stateful, Window, div, prelude::*, px, rgb};
@@ -87,6 +89,69 @@ fn shared_style(page: &Comparison) -> bool {
         && !page.current.entry.after.visuals.is_default()
 }
 
+fn personal_choices(values: &HistoryValues) -> [(&'static str, String, bool); 4] {
+    let fonts = FontChoices::from(values.typography);
+    let icons = IconChoices::from_icons(values.icons, values.studio);
+    let defaults = IconChoices::default();
+    [
+        (
+            "Interface",
+            fonts.interface.to_string(),
+            fonts.interface == FontChoices::default().interface,
+        ),
+        (
+            "Monospace",
+            fonts.monospace.to_string(),
+            fonts.monospace == FontChoices::default().monospace,
+        ),
+        ("Icons", icons.treatment_label(), icons.treatment == defaults.treatment),
+        ("Folders", icons.folder_label(), icons.folder == defaults.folder),
+    ]
+}
+
+enum Column {
+    Current,
+    Selected,
+    Shared,
+}
+
+fn choice_lines(page: &Comparison, p: Palette, side: Column) -> impl Iterator<Item = Stateful<Div>> {
+    let current = &page.current.entry;
+    let selected = &page.selected.entry;
+    let single = current.revision == selected.revision;
+    personal_choices(&current.after)
+        .into_iter()
+        .zip(personal_choices(&selected.after))
+        .filter_map(move |((label, now, default), (_, then, _))| {
+            let key = label.to_ascii_lowercase();
+            match side {
+                Column::Current | Column::Selected if now != then || single && !default => {
+                    let (id, name, text) = if matches!(side, Column::Current) {
+                        ("current", "Current", now)
+                    } else {
+                        ("selected", "Selected", then)
+                    };
+                    Some(
+                        status(
+                            p,
+                            gpui::SharedString::from(format!("{id}-{key}")),
+                            format!("{label} · {text}"),
+                            p.text,
+                        )
+                        .aria_label(format!("{name} {key}: {text}")),
+                    )
+                }
+                Column::Shared if !single && now == then && !default => Some(status(
+                    p,
+                    gpui::SharedString::from(format!("shared-{key}")),
+                    format!("Shared {key} · {now}"),
+                    p.muted,
+                )),
+                _ => None,
+            }
+        })
+}
+
 fn card(
     page: &Comparison,
     current: bool,
@@ -116,9 +181,6 @@ fn card(
         .or_else(|| card.other_adjustments().last());
     let name = format!("{side} · Revision {} · {}", entry.revision, card.scene.name);
     let accent = entry.after.accent;
-    let fonts = FontChoices::from(entry.after.typography);
-    let other_fonts = FontChoices::from(compared.entry.after.typography);
-    let single = entry.revision == compared.entry.revision;
     let desktop = Palette::from_colors(&card.scene.colors, card.scene.dark);
     let label = if current { "history-current" } else { "history-selected" };
     let picture_id = if current { "current-picture" } else { "selected-picture" };
@@ -234,34 +296,11 @@ fn card(
                 d.child(status(p, id, summary, p.text).aria_label(label))
             },
         )
-        .when(
-            fonts.interface != other_fonts.interface || single && fonts.interface != FontChoices::default().interface,
-            |d| {
-                let id = if current {
-                    "current-interface"
-                } else {
-                    "selected-interface"
-                };
-                d.child(
-                    status(p, id, format!("Interface · {}", fonts.interface), p.text)
-                        .aria_label(format!("{side} interface: {}", fonts.interface)),
-                )
-            },
-        )
-        .when(
-            fonts.monospace != other_fonts.monospace || single && fonts.monospace != FontChoices::default().monospace,
-            |d| {
-                let id = if current {
-                    "current-monospace"
-                } else {
-                    "selected-monospace"
-                };
-                d.child(
-                    status(p, id, format!("Monospace · {}", fonts.monospace), p.text)
-                        .aria_label(format!("{side} monospace: {}", fonts.monospace)),
-                )
-            },
-        )
+        .children(choice_lines(
+            page,
+            p,
+            if current { Column::Current } else { Column::Selected },
+        ))
         .when_some(entry.after.masked_accent(), |d, local| {
             let id = if current { "current-local" } else { "selected-local" };
             d.child(status(p, id, local, p.muted))
@@ -625,27 +664,7 @@ impl Browser {
                         shared,
                     ))
                 }));
-            if !same {
-                let current = FontChoices::from(page.current.entry.after.typography);
-                let selected = FontChoices::from(page.selected.entry.after.typography);
-                let default = FontChoices::default();
-                if current.interface == selected.interface && current.interface != default.interface {
-                    panel = panel.child(status(
-                        p,
-                        "shared-interface",
-                        format!("Shared interface · {}", current.interface),
-                        p.muted,
-                    ));
-                }
-                if current.monospace == selected.monospace && current.monospace != default.monospace {
-                    panel = panel.child(status(
-                        p,
-                        "shared-monospace",
-                        format!("Shared monospace · {}", current.monospace),
-                        p.muted,
-                    ));
-                }
-            }
+            panel = panel.children(choice_lines(page, p, Column::Shared));
             if shared_style(page) {
                 let summary = style_summary(page.current.entry.after.visuals, page.selected.entry.after.visuals);
                 panel = panel.child(
