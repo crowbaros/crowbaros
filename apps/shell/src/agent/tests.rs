@@ -9,11 +9,11 @@ use crate::compositor;
 use crate::events;
 use crowbar_ipc::frames::encode_frame;
 use std::{
-    io::{self, Write},
-    os::unix::net::UnixListener,
+    io::{self, Read, Write},
+    os::unix::net::{UnixListener, UnixStream},
     path::PathBuf,
     sync::atomic::{AtomicUsize, Ordering},
-    time::Duration,
+    time::{Duration, Instant},
 };
 
 fn short_temp_dir(prefix: &str) -> PathBuf {
@@ -883,85 +883,66 @@ fn context_summary_lists_active_windows_and_displays() {
     assert!(lines[2].contains("Virtual-1 1280x960"));
 }
 
+const RECONNECT_TEST_TIMEOUT: Duration = Duration::from_secs(2);
+
+fn accept_status_request(listener: &UnixListener) -> UnixStream {
+    let (mut peer, _) = listener.accept().unwrap();
+    peer.set_read_timeout(Some(INIT_DEADLINE)).unwrap();
+    assert_eq!(read_frame(&mut peer).unwrap(), serde_json::json!({"version":1}));
+    peer.write_all(&encode_frame(&serde_json::json!({"version":1})))
+        .unwrap();
+    assert_eq!(read_frame(&mut peer).unwrap()["op"], "status");
+    peer
+}
+
+fn send_bootstrap_status(peer: &mut UnixStream) {
+    peer.write_all(&encode_frame(&serde_json::json!({
+        "reply": "status",
+        "version": "0.1.0",
+        "harness_started": false,
+        "harnesses": [{ "id": "harness-1", "name": "OpenCode" }],
+        "free_hosted_models": false
+    })))
+    .unwrap();
+}
+
+fn wait_for_client_timeout(mut peer: UnixStream, started: Instant) {
+    assert_eq!(peer.read(&mut [0]).unwrap(), 0);
+    assert!(started.elapsed() >= RECONNECT_TEST_TIMEOUT);
+}
+
 #[test]
 fn surface_client_holds_connected_until_initial_status_and_reconnects_on_timeout() {
     let dir = short_temp_dir("cs-lever-deadline");
     let sock = dir.join("surface");
     let listener = UnixListener::bind(&sock).unwrap();
-
+    let started = Instant::now();
     let server = std::thread::spawn(move || {
-        let (mut slow, _) = listener.accept().unwrap();
-        let v = read_frame(&mut slow).unwrap();
-        assert_eq!(v, serde_json::json!({ "version": 1 }));
-        slow.write_all(&encode_frame(&serde_json::json!({ "version": 1 })))
-            .unwrap();
-        let req = read_frame(&mut slow).unwrap();
-        assert_eq!(req["op"], "status");
-        // Stall body past the 180ms init deadline.
+        let mut slow = accept_status_request(&listener);
         slow.write_all(&32u32.to_be_bytes()).unwrap();
-        std::thread::sleep(Duration::from_millis(320));
-        drop(slow);
-
-        let (mut ok, _) = listener.accept().unwrap();
-        let v = read_frame(&mut ok).unwrap();
-        assert_eq!(v, serde_json::json!({ "version": 1 }));
-        ok.write_all(&encode_frame(&serde_json::json!({ "version": 1 })))
-            .unwrap();
-        let req = read_frame(&mut ok).unwrap();
-        assert_eq!(req["op"], "status");
-        ok.write_all(&encode_frame(&serde_json::json!({
-            "reply": "status",
-            "version": "0.1.0",
-            "harness_started": false,
-            "harnesses": [{ "id": "harness-1", "name": "OpenCode" }],
-            "free_hosted_models": false
-        })))
-        .unwrap();
-        let list_req = read_frame(&mut ok).unwrap();
-        assert_eq!(list_req["op"], "list");
+        wait_for_client_timeout(slow, started);
+        let mut ok = accept_status_request(&listener);
+        send_bootstrap_status(&mut ok);
+        assert_eq!(read_frame(&mut ok).unwrap()["op"], "list");
         ok.write_all(&encode_frame(&serde_json::json!({
             "reply": "list",
             "threads": []
         })))
         .unwrap();
+        assert_eq!(read_frame(&mut ok).unwrap()["op"], "watch");
     });
 
-    let (tx, rx) = events::channel();
-    let late = tx.clone();
-    let test_deadline = Duration::from_secs(10);
-    let _sender = start_with_options(sock.clone(), tx.carrying(), Duration::from_millis(180), None);
-    std::thread::spawn(move || {
-        std::thread::sleep(test_deadline);
-        let _ = late.send(events::Event::Agent(Box::new(AgentEvent::Error {
-            code: "test-deadline".into(),
-            message: String::new(),
-            request: None,
-        })));
-    });
-
-    let mut events_seen = Vec::new();
+    let (tx, mut rx) = events::channel();
+    let _sender = start_with_options(sock, tx.carrying(), RECONNECT_TEST_TIMEOUT, None);
     let mut state = AgentState::new(true);
-    while let Ok(ev) = rx.recv_blocking() {
-        if let events::Event::Agent(agent_ev) = ev {
-            let agent_ev = *agent_ev;
-            if matches!(&agent_ev, AgentEvent::Error { code, .. } if code.as_str() == "test-deadline") {
-                panic!("timed out waiting for Connected after retry");
-            }
-            events_seen.push(agent_ev.clone());
-            state.apply(agent_ev, true);
-            if state.connected() {
-                break;
-            }
-        }
-    }
+    run_with_deadline(&mut rx, &tx, Duration::from_secs(10), |event| {
+        assert!(matches!(event, AgentEvent::Connected { .. }), "{event:?}");
+        state.apply(event, true);
+        state.connected()
+    });
 
     server.join().unwrap();
     let _ = std::fs::remove_dir_all(&dir);
-    assert_eq!(
-        events_seen.len(),
-        1,
-        "expected only Connected after retry: {events_seen:?}"
-    );
     assert!(state.connected());
     assert_eq!(state.lever_version(), Some("0.1.0"));
     assert_eq!(state.harnesses(), vec!["OpenCode".to_string()]);
@@ -1622,53 +1603,24 @@ fn surface_client_recovers_when_resume_times_out_preserving_saved_thread() {
     save_active_thread(Some(&state_path), Some("t-drawer"));
     let listener = UnixListener::bind(&sock).unwrap();
 
+    let started = Instant::now();
     let server = std::thread::spawn(move || {
-        {
-            let (mut peer, _) = listener.accept().unwrap();
-            peer.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
-            let _ = read_frame(&mut peer);
-            let _ = peer.write_all(&encode_frame(&serde_json::json!({ "version": 1 })));
-            let _ = read_frame(&mut peer);
-            let _ = peer.write_all(&encode_frame(&serde_json::json!({
-                "reply": "status",
-                "version": "0.1.0",
-                "harness_started": false,
-                "harnesses": [{ "id": "h1", "name": "OpenCode" }],
-                "free_hosted_models": false
-            })));
-            assert_eq!(
-                read_frame(&mut peer).unwrap(),
-                serde_json::json!({ "op": "resume", "thread": "t-drawer" })
-            );
-            std::thread::sleep(Duration::from_millis(260));
-        }
-        {
-            let (mut peer, _) = listener.accept().unwrap();
-            peer.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
-            let _ = read_frame(&mut peer);
-            peer.write_all(&encode_frame(&serde_json::json!({ "version": 1 })))
-                .unwrap();
-            let _ = read_frame(&mut peer);
-            peer.write_all(&encode_frame(&serde_json::json!({
-                "reply": "status",
-                "version": "0.1.0",
-                "harness_started": false,
-                "harnesses": [{ "id": "h1", "name": "OpenCode" }],
-                "free_hosted_models": false
-            })))
-            .unwrap();
-        }
+        let mut peer = accept_status_request(&listener);
+        send_bootstrap_status(&mut peer);
+        assert_eq!(
+            read_frame(&mut peer).unwrap(),
+            serde_json::json!({ "op": "resume", "thread": "t-drawer" })
+        );
+        wait_for_client_timeout(peer, started);
+        let mut retry = accept_status_request(&listener);
+        send_bootstrap_status(&mut retry);
+        assert_eq!(read_frame(&mut retry).unwrap()["op"], "watch");
     });
 
     let (tx, mut rx) = events::channel();
-    let _sender = start_with_options(
-        sock.clone(),
-        tx.carrying(),
-        Duration::from_millis(140),
-        Some(state_path.clone()),
-    );
+    let _sender = start_with_options(sock, tx.carrying(), RECONNECT_TEST_TIMEOUT, Some(state_path.clone()));
     let mut state = AgentState::new(true);
-    run_with_deadline(&mut rx, &tx, Duration::from_secs(5), |ev| {
+    run_with_deadline(&mut rx, &tx, Duration::from_secs(10), |ev| {
         state.apply(ev, true);
         state.connected()
     });
