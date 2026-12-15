@@ -390,3 +390,50 @@ fn apply_while_browsing_ignores_the_highlight_and_refresh_closes_a_vanished_list
     assert!(tree.find(Role::Group, current).is_some());
     visible(cx, Role::Group, "HDMI-A-1, 100%, 1920×1080 · 60 Hz");
 }
+
+#[test]
+fn the_active_mode_and_rate_fit_with_the_draft_in_a_short_window() {
+    let platform = gpui_platform::current_platform(true);
+    let mut app = TestAppContext::build_with_text_system(gpui::TestDispatcher::new(0), None, platform.text_system());
+    app.update(crowbar_ui::load_fonts);
+    app.update(crate::bind_settings_keys);
+    let dir = tempfile::tempdir().unwrap();
+    let (paths, mut backends) = fake_backends(&dir);
+    let mut outputs = backends.fulcrum.fetch_outputs().unwrap();
+    outputs.truncate(1);
+    outputs[0].name = "Virtual-1".into();
+    outputs[0].width = 3840;
+    outputs[0].height = 2160;
+    outputs[0].refresh = 119_880;
+    backends.fulcrum = Arc::new(Monitors(Mutex::new(outputs)));
+    let (view, cx) = app.add_window_view(|w, cx| Settings::new(paths, backends, w, cx));
+    resize(cx, 980., 720.);
+    click_control(cx, Role::Tab, "Displays");
+    click_control(cx, Role::Button, "Resolution: 3840×2160 · 119.88 Hz");
+    keypress(cx, "end");
+    keypress(cx, "enter");
+    let scroll = cx.read(|cx| view.read(cx).navigation.content.clone());
+    for (scale, previous) in [
+        ("100%", "3840×2160 · 119.88 Hz"),
+        ("150%", "100% · 3840×2160 · 119.88 Hz"),
+    ] {
+        if scale == "150%" {
+            resize(cx, 980., 720.);
+            change_scale(cx, scale);
+        }
+        resize(cx, 209., 129.);
+        keypress(cx, "home");
+        let summary = format!("Virtual-1, {scale}, 1920×1080 · 60 Hz");
+        assert_eq!(
+            summary_description(cx, &summary),
+            Some(format!("Pending changes. Active · {previous}"))
+        );
+        let comparison = cx.debug_bounds("Display comparison").unwrap();
+        let area = scroll.bounds();
+        assert!(
+            comparison.bottom() <= area.bottom(),
+            "{scale}: {comparison:?} in {area:?}"
+        );
+        visible(cx, Role::Status, "Not applied");
+    }
+}
