@@ -7,6 +7,7 @@ use gpui::{prelude::*, *};
 #[derive(Default)]
 pub(super) struct Paging {
     pub(super) pressed: Option<DockFit>,
+    pub(super) restored: bool,
     wheel: f32,
 }
 
@@ -17,7 +18,11 @@ impl Dock {
         action: impl Fn(&mut Self, &ClickEvent, &mut Context<Self>) + 'static,
     ) -> impl Fn(&ClickEvent, &mut Window, &mut App) + 'static {
         cx.listener(move |this, event: &ClickEvent, _, cx| {
-            if this.paging.pressed.take().is_some() || event.is_keyboard() {
+            let pressed = this.paging.pressed.take().is_some();
+            if event.click_count() == 1 {
+                this.paging.restored = false;
+            }
+            if event.is_keyboard() || (pressed && !this.paging.restored) {
                 action(this, event, cx);
             }
         })

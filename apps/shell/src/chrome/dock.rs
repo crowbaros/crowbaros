@@ -466,6 +466,7 @@ impl Render for Dock {
                         }))
                         .on_click(self.click(cx, move |this, event, cx| {
                             if event.is_keyboard() || event.click_count() == 1 {
+                                this.paging.restored = !event.is_keyboard();
                                 this.hovered = None;
                                 cx.notify();
                                 focus_window(&this.model, &focus_addr, cx);
