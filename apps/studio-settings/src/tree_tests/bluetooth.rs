@@ -701,3 +701,48 @@ fn a_compact_connection_count_cannot_be_mistaken_for_the_focused_device_state(cx
     super::device_pages::compact_status_fits(cx, "Bluetooth on · 2 connected");
     assert!(radio.requests().is_empty());
 }
+
+#[gpui::test]
+fn the_scan_status_follows_the_read_after_starting_or_stopping_discovery(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let (_, radio, cx) = open(cx, &dir, |_| {});
+    resize(cx, 213., 133.);
+    click_control(cx, Role::Button, "Scan");
+    focused(cx, Role::Button, "Scan");
+    visible(cx, Role::Status, "Bluetooth on");
+    super::device_pages::compact_status_fits(cx, "Bluetooth on · Ready");
+    radio.change(|adapter, _| adapter.discovering = true);
+    keypress(cx, "f5");
+    click_control(cx, Role::Button, "Stop scan");
+    focused(cx, Role::Button, "Stop scan");
+    visible(cx, Role::Status, "Scanning…");
+    assert_eq!(
+        radio.requests(),
+        [
+            Request::Discovery("/org/bluez/hci0".into(), true),
+            Request::Discovery("/org/bluez/hci0".into(), false),
+        ]
+    );
+}
+
+#[test]
+fn scanning_leaves_the_first_result_in_view_on_a_short_screen() {
+    let platform = gpui_platform::current_platform(true);
+    let mut app = TestAppContext::build_with_text_system(gpui::TestDispatcher::new(0), None, platform.text_system());
+    app.update(crowbar_ui::load_fonts);
+    let dir = tempfile::tempdir().unwrap();
+    let (view, radio, cx) = open(&mut app, &dir, |radio| {
+        radio.change(|adapter, _| adapter.discovering = true)
+    });
+    let scroll = cx.read(|cx| view.read(cx).navigation.content.clone());
+    for (width, height) in [(209., 129.), (213., 133.), (356., 133.)] {
+        resize(cx, width, height);
+        keypress(cx, "home");
+        visible(cx, Role::Button, "Stop scan");
+        visible(cx, Role::Status, "Scanning…");
+        for label in ["Bluetooth controls", "Studio Headphones", "Paired · 90% battery"] {
+            fits(cx, &scroll, label);
+        }
+    }
+    assert!(radio.requests().is_empty());
+}
