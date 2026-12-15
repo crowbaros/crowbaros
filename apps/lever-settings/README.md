@@ -165,8 +165,8 @@ covers setup, masked input, folder limits and keyboard recovery. The
 shows unfinished edits and a harness that chooses its own Model.
 
 On an existing instance, typing a name, an accent code or a runtime setting
-creates a draft. **Save** and **Discard** stay available across Setup,
-Models and Environment. While connected, switching instances, starting
+creates a draft. **Save** and **Discard** appear when you edit a field
+and stay available across Setup, Models and Environment. While connected, switching instances, starting
 another setup or closing the window asks before discarding those edits.
 Picking an accent swatch, changing a switch or menu, and adding or removing
 a Model or variable take effect separately. **Save secret** replaces a

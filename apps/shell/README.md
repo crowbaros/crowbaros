@@ -555,11 +555,11 @@ historical behavior evidence, not a current Fedora workflow.
   timeline (`Moved` directly before the turn that
   committed the move, `Move failed` in danger tone only on move/handoff
   failure, and `Move pending` at the foot of the thread before the next turn
-  runs). The pending move and the composer show the same harness name
-  and mark for the next message. In the history, a single-colour mark
+  runs). A clock marks the pending move. It and the composer show the same
+  harness name and mark for the next message. In the history, a single-colour mark
   takes the instance's accent. Antigravity
   keeps its own colours with the accent in a dot. If an instance is
-  gone, the divider uses the accent saved with the move. The heading
+  gone, the heading uses the accent saved with the move. It
   includes the mode when it tightened. The harness and Model names stay
   together below it, with full names in tooltips. When a thread's target harness is off,
   removed, not installed, not signed in, locked, or unsupported, or when no
@@ -601,7 +601,8 @@ historical behavior evidence, not a current Fedora workflow.
   plain. Its copy control puts the code on the clipboard exactly as written,
   with no line added at its end, so it can be pasted into a terminal and
   read before it runs. Its wrap control lets long lines run, to be scrolled
-  sideways, or wraps them again. A path in a sentence stays on one line
+  sideways, or wraps them again. Tab to either control and press Enter
+  to use it without sending a draft. A path in a sentence stays on one line
   where it fits ([GPUI's line breaking](../../third_party/gpui/patches/README.md#what-became-of-the-patches-the-022-copy-carried)). The person's message sits to
   the right. While a turn works its acts show as lines, with how long the
   turn has worked. What the Agent says before an act shows among the acts,
