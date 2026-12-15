@@ -7,9 +7,7 @@ use crate::default_apps::{self, AppCategory, CategoryState, DefaultAppsPaths};
 use crate::pages::SettingsPage;
 use crate::pages::common::{message_card, page_header, toggled};
 use crate::theme::Palette;
-use crowbar_ui::{
-    FONT_MONO, TEXT_LABEL, TEXT_SUPPORTING, TEXT_TECHNICAL, action_chip, badge, card, divider, section_header,
-};
+use crowbar_ui::{TEXT_LABEL, TEXT_SUPPORTING, action_chip, badge, card, divider};
 use gpui::{Context, Div, FontWeight, Role, Window, div, prelude::*, px, rgb};
 
 /// Pure, GPUI-independent state machine for the Default Apps page.
@@ -181,27 +179,12 @@ impl SettingsPage for DefaultAppsPage {
             ));
         }
 
-        let mut list_card = card(p).p_4().gap_3().child(
+        let mut list_card = card(p).child(
             div()
-                .flex()
-                .items_center()
-                .justify_between()
-                .gap_3()
-                .child(
-                    section_header(
-                        "Application handlers",
-                        Some("Changes write atomically to your user mimeapps.list for xdg-open."),
-                        p,
-                    )
-                    .debug_selector(|| "App choices".into()),
-                )
-                .child(
-                    div()
-                        .font_family(FONT_MONO)
-                        .text_size(px(TEXT_TECHNICAL))
-                        .text_color(rgb(p.muted))
-                        .child("mimeapps.list"),
-                ),
+                .debug_selector(|| "App choices".into())
+                .text_size(px(TEXT_SUPPORTING))
+                .text_color(rgb(p.muted))
+                .child("Your choices take effect immediately."),
         );
 
         for (ci, cat) in self.state.categories().iter().enumerate() {

@@ -608,6 +608,9 @@ impl SettingsPage for DisplaysPage {
                     .flex()
                     .items_center()
                     .justify_between()
+                    .flex_wrap()
+                    .gap_x_3()
+                    .gap_y_1()
                     .child(
                         div()
                             .text_size(px(14.))
@@ -618,6 +621,7 @@ impl SettingsPage for DisplaysPage {
                         div()
                             .text_size(px(11.))
                             .text_color(rgb(p.muted))
+                            .max_w_full()
                             .debug_selector(|| "Display count".into())
                             .child(if data.outputs.len() == 1 {
                                 "1 display connected".to_string()
