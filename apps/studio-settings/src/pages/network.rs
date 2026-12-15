@@ -4,8 +4,9 @@
 
 mod action;
 mod controls;
-use action::{Action, Adapter};
 mod view;
+
+use action::Adapter;
 
 use crate::Settings;
 use crate::async_state::AsyncState;
@@ -14,7 +15,7 @@ use crate::pages::SettingsPage;
 use crate::pages::common::{message_card, page_header, tab_focus};
 use crate::theme::Palette;
 use crowbar_ui::{TextInput, TextInputEvent, TextInputStyle};
-use gpui::{Context, Div, Entity, FocusHandle, Focusable, Subscription, Window, div, prelude::*};
+use gpui::{Context, Div, Entity, FocusHandle, Subscription, Window, div, prelude::*};
 use std::sync::Arc;
 
 pub(crate) const MAX_WIFI_PASSPHRASE: usize = 63;
@@ -209,74 +210,6 @@ impl NetworkPage {
             }
         }
     }
-
-    fn clear_prompt(&mut self, window: Option<&mut Window>, cx: &mut Context<Settings>) -> bool {
-        let had_prompt = self.state.clear_prompt();
-        self.passphrase_input.update(cx, |input, cx| {
-            input.clear(cx);
-            input.set_masked(true, cx);
-        });
-        if had_prompt && let Some(window) = window {
-            window.focus(&self.scan_focus, cx);
-        }
-        had_prompt
-    }
-
-    fn open_prompt(&mut self, network: WifiNetwork, window: &mut Window, cx: &mut Context<Settings>) {
-        if !self.state.open_prompt(network) {
-            return;
-        }
-        self.passphrase_input.update(cx, |input, cx| {
-            input.clear(cx);
-            input.set_masked(true, cx);
-        });
-        let handle = self.passphrase_input.focus_handle(cx);
-        window.focus(&handle, cx);
-        cx.notify();
-    }
-
-    fn submit_passphrase(&mut self, window: Option<&mut Window>, cx: &mut Context<Settings>) -> bool {
-        let input = self.passphrase_input.read(cx);
-        if !self.state.can_submit_passphrase(input.is_empty(), input.is_composing()) {
-            return false;
-        }
-        let Some(prompt) = self.state.wifi_prompt.clone() else {
-            return false;
-        };
-        let secret = self.passphrase_input.update(cx, crowbar_ui::TextInput::take_text);
-        self.clear_prompt(window, cx);
-        self.mutate_network(Action::Connect(prompt, Some(secret)), cx);
-        true
-    }
-
-    fn mutate_network(&mut self, action: Action, cx: &mut Context<Settings>) {
-        let Some(adapter) = self.adapter.clone() else { return };
-        let meta = action.feedback();
-        if !self.state.begin_mutation(meta.pending_status) {
-            return;
-        }
-        let backend = Arc::clone(&self.backend);
-        cx.notify();
-        let task = cx
-            .background_executor()
-            .spawn(async move { action.run(backend.as_ref(), &adapter) });
-        cx.spawn(async move |this, cx| {
-            let result = task.await;
-            let _ = this.update(cx, |this, cx| {
-                match this
-                    .pages
-                    .network
-                    .state
-                    .finish_mutation(result, meta.done_status, meta.notice, meta.fail_status)
-                {
-                    Ok(()) => log::info!("STUDIO event={}", meta.ok_event),
-                    Err(msg) => log::warn!("STUDIO event={} {msg}", meta.fail_event),
-                }
-                cx.notify();
-            });
-        })
-        .detach();
-    }
 }
 
 impl SettingsPage for NetworkPage {
@@ -377,6 +310,7 @@ impl SettingsPage for NetworkPage {
 
 #[cfg(test)]
 mod tests {
+    use super::action::Action;
     use super::*;
     use crate::network::{EthernetInterface, WifiNetwork, WifiSecurity, WifiStation};
     use std::sync::Mutex;

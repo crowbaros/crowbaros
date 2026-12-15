@@ -130,7 +130,7 @@ impl NetworkPage {
                 .items_start()
                 .gap_1()
                 .min_w_0()
-                .when(choices::stacked(w), |d| d.flex_col())
+                .when(choices::stacked(w), gpui::Styled::flex_col)
                 .child(
                     div()
                         .min_w_0()

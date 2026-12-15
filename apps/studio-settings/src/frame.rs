@@ -396,7 +396,7 @@ impl Settings {
             PageId::DefaultApps => self.pages.default_apps.state.compact_notice(),
             PageId::Input => self.pages.input.state.compact_notice(),
             PageId::Power => self.pages.power.state.compact_notice(),
-            _ => None,
+            PageId::Bluetooth => None,
         };
         let label = match (scope, notice) {
             (Some(scope), None) => scope_label(scope, false, p).aria_description(status),

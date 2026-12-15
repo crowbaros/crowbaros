@@ -1,4 +1,8 @@
+use super::NetworkPage;
+use crate::Settings;
 use crate::network::{NetworkBackend, NetworkError, NetworkSnapshot, WifiNetwork, WifiState, WifiStation};
+use gpui::{Context, Focusable, Window};
+use std::sync::Arc;
 
 #[derive(Clone, PartialEq, Eq)]
 pub(super) struct Adapter {
@@ -33,17 +37,17 @@ pub(super) enum Action {
     Forget(WifiNetwork),
 }
 
-pub(super) struct Feedback {
-    pub(super) pending_status: String,
-    pub(super) done_status: String,
-    pub(super) notice: &'static str,
-    pub(super) fail_status: &'static str,
-    pub(super) ok_event: &'static str,
-    pub(super) fail_event: &'static str,
+struct Feedback {
+    pending_status: String,
+    done_status: String,
+    notice: &'static str,
+    fail_status: &'static str,
+    ok_event: &'static str,
+    fail_event: &'static str,
 }
 
 impl Action {
-    pub(super) fn feedback(&self) -> Feedback {
+    fn feedback(&self) -> Feedback {
         match self {
             Self::Scan => Feedback {
                 pending_status: "Scanning for Wi-Fi networks…".into(),
@@ -105,5 +109,75 @@ impl Action {
             _ => return Err(changed()),
         }
         Ok(backend.fetch())
+    }
+}
+
+impl NetworkPage {
+    pub(super) fn clear_prompt(&mut self, window: Option<&mut Window>, cx: &mut Context<Settings>) -> bool {
+        let had_prompt = self.state.clear_prompt();
+        self.passphrase_input.update(cx, |input, cx| {
+            input.clear(cx);
+            input.set_masked(true, cx);
+        });
+        if had_prompt && let Some(window) = window {
+            window.focus(&self.scan_focus, cx);
+        }
+        had_prompt
+    }
+
+    pub(super) fn open_prompt(&mut self, network: WifiNetwork, window: &mut Window, cx: &mut Context<Settings>) {
+        if !self.state.open_prompt(network) {
+            return;
+        }
+        self.passphrase_input.update(cx, |input, cx| {
+            input.clear(cx);
+            input.set_masked(true, cx);
+        });
+        let handle = self.passphrase_input.focus_handle(cx);
+        window.focus(&handle, cx);
+        cx.notify();
+    }
+
+    pub(super) fn submit_passphrase(&mut self, window: Option<&mut Window>, cx: &mut Context<Settings>) -> bool {
+        let input = self.passphrase_input.read(cx);
+        if !self.state.can_submit_passphrase(input.is_empty(), input.is_composing()) {
+            return false;
+        }
+        let Some(prompt) = self.state.wifi_prompt.clone() else {
+            return false;
+        };
+        let secret = self.passphrase_input.update(cx, crowbar_ui::TextInput::take_text);
+        self.clear_prompt(window, cx);
+        self.mutate_network(Action::Connect(prompt, Some(secret)), cx);
+        true
+    }
+
+    pub(super) fn mutate_network(&mut self, action: Action, cx: &mut Context<Settings>) {
+        let Some(adapter) = self.adapter.clone() else { return };
+        let meta = action.feedback();
+        if !self.state.begin_mutation(meta.pending_status) {
+            return;
+        }
+        let backend = Arc::clone(&self.backend);
+        cx.notify();
+        let task = cx
+            .background_executor()
+            .spawn(async move { action.run(backend.as_ref(), &adapter) });
+        cx.spawn(async move |this, cx| {
+            let result = task.await;
+            let _ = this.update(cx, |this, cx| {
+                match this
+                    .pages
+                    .network
+                    .state
+                    .finish_mutation(result, meta.done_status, meta.notice, meta.fail_status)
+                {
+                    Ok(()) => log::info!("STUDIO event={}", meta.ok_event),
+                    Err(msg) => log::warn!("STUDIO event={} {msg}", meta.fail_event),
+                }
+                cx.notify();
+            });
+        })
+        .detach();
     }
 }
