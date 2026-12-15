@@ -9,6 +9,7 @@ publish = false
 [features]
 default = ["ui"]
 ui = ["dep:crowbar-fs", "dep:gpui", "dep:gpui_platform", "dep:gpui-component", "dep:gpui-kit-assets", "dep:crowbar-ui"]
+test-support = ["gpui?/test-support"]
 
 [dependencies]
 crowbar-fs = { path = "../../libs/crowbar-fs", optional = true }
@@ -22,7 +23,7 @@ gpui-kit-assets = { workspace = true, optional = true }
 crowbar-ui = { path = "../../libs/crowbar-ui", features = ["gpui-component"], optional = true }
 
 [dev-dependencies]
-gpui = { workspace = true, features = ["test-support"] }
+crowbaros-theme-studio = { path = ".", default-features = false, features = ["test-support"] }
 tempfile = { workspace = true }
 image = { workspace = true, features = ["png"] }
 crowbar-theme = { path = "../../libs/crowbar-theme", features = ["test-support"] }

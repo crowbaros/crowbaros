@@ -1834,6 +1834,7 @@ dependencies = [
  "crowbar-fs",
  "crowbar-theme",
  "crowbar-ui",
+ "crowbaros-theme-studio",
  "gpui-component",
  "gpui-kit-assets",
  "gpui-pre",
