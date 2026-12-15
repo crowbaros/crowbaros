@@ -387,11 +387,7 @@ impl<'a> Recorded<'a> {
 
     pub(super) fn review_count(&self, thread: &str, except: Option<&str>) -> Result<usize, String> {
         let mut active = self.store.active_reviews(thread)?;
-        active.extend(
-            self.known_children(thread, None)
-                .into_iter()
-                .filter(|child| self.turns.has_live_session_work(child)),
-        );
+        active.extend(self.turns.working_children(thread));
         if let Some(child) = except {
             active.remove(child);
         }
@@ -641,10 +637,18 @@ impl<'a> Recorder<'a> {
         thread: Option<&str>,
         turn: Option<u64>,
         returns_from: Option<u64>,
+        children: &[String],
     ) -> Result<(), String> {
         self.store.stop_tasks(thread, turn, returns_from)?;
-        self.journal.forget_returns(thread, returns_from);
+        self.forget_branch_returns(thread, returns_from, children);
         Ok(())
+    }
+
+    fn forget_branch_returns(&mut self, thread: Option<&str>, turn: Option<u64>, children: &[String]) {
+        self.journal.forget_returns(thread, turn);
+        for child in children {
+            self.journal.forget_returns(Some(child), None);
+        }
     }
 
     pub(super) fn take_returns(&mut self) -> Vec<ReviewReturn> {
@@ -890,10 +894,10 @@ impl<'a> Recorder<'a> {
     }
 
     /// Archives a thread, or brings it back.
-    pub(super) fn archive(&mut self, thread_id: &str, archived: bool) -> Result<(), String> {
+    pub(super) fn archive(&mut self, thread_id: &str, archived: bool, children: &[String]) -> Result<(), String> {
         self.store.archive_thread(thread_id, archived)?;
         if archived {
-            self.journal.forget_returns(Some(thread_id), None);
+            self.forget_branch_returns(Some(thread_id), None, children);
         }
         Ok(())
     }

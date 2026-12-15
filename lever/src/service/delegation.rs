@@ -90,6 +90,7 @@ impl Service {
         if [child, &source.thread]
             .into_iter()
             .any(|id| record.stop_pending(Some(id)) || record.being_deleted(id))
+            || record.working_turn_number(child).is_some() && record.stop_stands(child)
         {
             return refused("Wait for Stop or deletion to finish before making this thread independent.");
         }
@@ -97,12 +98,15 @@ impl Service {
             let Some((id, session, false)) = self.review_slot(child) else {
                 return refused("The child’s harness changed. Check its access before making it independent.");
             };
+            let saved = match record.review_session(child, id) {
+                Ok(saved) => saved,
+                Err(err) => return storage(err),
+            };
             if id != instance
-                || !matches!(record.review_session(child, id), Ok(Some(saved)) if &saved == session)
+                || saved.as_ref() != Some(session)
                 || harness
                     .session_for_thread(child)
-                    .and_then(|sid| harness.session_current_mode(sid))
-                    .is_some_and(|mode| mode != REVIEW_ACCESS.id())
+                    .is_some_and(|sid| harness.session_current_mode(sid) != Some(&REVIEW_ACCESS.id()))
             {
                 return refused("The child’s session no longer matches its read-only assignment.");
             }

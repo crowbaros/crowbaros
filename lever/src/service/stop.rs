@@ -199,7 +199,7 @@ impl Service {
                 thread,
                 turn,
                 returns_from,
-                ..
+                children,
             } => {
                 updates.extend(
                     self.recorded()
@@ -208,7 +208,7 @@ impl Service {
                         .map(|parent| thread_updated(parent, ThreadChange::default())),
                 );
                 self.record()
-                    .stop_tasks(thread.as_deref(), *turn, *returns_from)
+                    .stop_tasks(thread.as_deref(), *turn, *returns_from, children)
                     .map(|()| Vec::new())
             }
         };

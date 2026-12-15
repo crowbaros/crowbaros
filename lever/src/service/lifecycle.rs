@@ -66,7 +66,7 @@ impl Service {
             }
         };
         if let Some(archived) = archive {
-            if let Err(e) = self.record().archive(thread, archived) {
+            if let Err(e) = self.record().archive(thread, archived, &children) {
                 return error_outcome(ErrorCode::StorageError, &e);
             }
             self.flush_pending_session_reset(thread);

@@ -279,3 +279,106 @@ fn the_terminal_explains_control_and_requires_yes_before_making_a_working_child_
     release(&dir.0, 1);
     assert_eq!(review_ended(&mut watcher, &receipt)["state"], "done");
 }
+
+#[test]
+fn promotion_cannot_overtake_a_stop_that_lever_has_yet_to_save() {
+    let dir = TempDir::new();
+    let (lever, mut peer, parent) = review_parent(&dir.0);
+    let mut watcher = handshake(&lever.person);
+    resume(&mut watcher, &parent);
+    let receipt = call(&mut peer, review(&parent, "retry", "wait"));
+    wait_until("review prompt", || dir.0.join("reviews").exists());
+    let db = rusqlite::Connection::open(lever.state.join("lever.sqlite")).unwrap();
+    crate::common::refuse_writes(&db, "UPDATE OF stop_scope ON tasks");
+    let stop = call(&mut peer, json!({"op":"stop","thread":parent}));
+    assert_eq!(stop["code"], "storage-error", "{stop}");
+    let denied = call(&mut peer, promote(&receipt));
+    assert_eq!(denied["code"], "refused", "{denied}");
+    db.execute_batch("DROP TRIGGER refused").unwrap();
+    let task = review_ended(&mut watcher, &receipt);
+    assert_eq!(task["state"], "stopped");
+    assert!(task.get("independent").is_none());
+    assert_eq!(resume(&mut peer, &parent)["turns"].as_array().unwrap().len(), 1);
+}
+
+#[test]
+fn a_promoted_child_stays_out_of_the_cached_stop_path_when_storage_is_unavailable() {
+    let dir = TempDir::new();
+    let (lever, mut peer, parent) = review_parent(&dir.0);
+    let mut watcher = handshake(&lever.person);
+    resume(&mut watcher, &parent);
+    let receipt = call(&mut peer, review(&parent, "lost-link", "part 1"));
+    let child = receipt["child"].as_str().unwrap();
+    wait_for_part(&dir.0, 1);
+    assert_eq!(call(&mut peer, promote(&receipt))["reply"], "ok");
+    let db = rusqlite::Connection::open(lever.state.join("lever.sqlite")).unwrap();
+    db.execute_batch("ALTER TABLE tasks RENAME TO offline_tasks").unwrap();
+    let stop = call(&mut peer, json!({"op":"stop","thread":parent}));
+    db.execute_batch("ALTER TABLE offline_tasks RENAME TO tasks").unwrap();
+    assert_eq!(stop["code"], "storage-error", "{stop}");
+    release(&dir.0, 1);
+    let task = review_ended(&mut watcher, &receipt);
+    assert_eq!(task["state"], "done", "{task}");
+    assert_eq!(resume(&mut peer, child)["turns"][0]["answer"], "Finding 1");
+}
+
+#[test]
+fn an_interrupted_independent_thread_resumes_only_on_the_persons_message() {
+    let dir = TempDir::new();
+    let (lever, mut peer, parent) = review_parent(&dir.0);
+    let receipt = call(&mut peer, review(&parent, "interrupted", "wait"));
+    let child = receipt["child"].as_str().unwrap();
+    wait_until("review prompt", || dir.0.join("reviews").exists());
+    assert_eq!(call(&mut peer, promote(&receipt))["reply"], "ok");
+    let (lever, mut peer) = restart(&dir.0, lever);
+    let mut watcher = handshake(&lever.surface);
+    let record = resume(&mut watcher, child);
+    assert_eq!(record["parent"]["independent"], true);
+    assert_eq!(record["turns"][0]["state"], "interrupted");
+    assert_eq!(std::fs::read_to_string(dir.0.join("reviews")).unwrap(), "wait\n");
+    let n = follow_up(&mut peer, child, "part 2");
+    wait_for_part(&dir.0, 2);
+    assert_eq!(call(&mut peer, json!({"op":"stop","thread":parent}))["reply"], "ok");
+    release(&dir.0, 2);
+    assert_eq!(text_of(&turn_events(&mut watcher, child, n)), "Finding 2");
+    let record = resume(&mut peer, &parent);
+    assert_eq!(record["turns"].as_array().unwrap().len(), 1);
+    assert_eq!(record["turns"][0]["tasks"][0]["state"], "interrupted");
+    drop(lever);
+}
+
+#[test]
+fn promotion_during_research_keeps_project_checks_and_removes_the_parent_from_prompt_admission() {
+    for restrict in [true, false] {
+        let dir = TempDir::new();
+        let (lever, mut peer, parent) = review_parent(&dir.0);
+        let mut watcher = handshake(&lever.surface);
+        resume(&mut watcher, &parent);
+        let hold = dir.0.join("hold-review");
+        std::fs::write(&hold, "").unwrap();
+        let mut request = review(&parent, "research", "One question");
+        request["op"] = json!("research");
+        let receipt = call(&mut peer, request);
+        assert_eq!(receipt["reply"], "research-accepted", "{receipt}");
+        wait_until("checking the review", || dir.0.join("checking-review").exists());
+        let reply = call(&mut peer, promote(&receipt));
+        assert_eq!(reply["reply"], "ok", "{reply}");
+        assert_eq!(
+            call(&mut peer, json!({"op":"archive","thread":parent}))["reply"],
+            "archived"
+        );
+        if restrict {
+            let limit = call(
+                &mut peer,
+                json!({"op":"set-project-delegation","expected":[],"projects":[{"folder":"/tmp","allowed":[]}]}),
+            );
+            assert_eq!(limit["reply"], "ok", "{limit}");
+        }
+        std::fs::remove_file(&hold).unwrap();
+        let task = review_ended(&mut watcher, &receipt);
+        assert_eq!(task["kind"], "research");
+        assert_eq!(task["independent"], true);
+        assert_eq!(task["state"], if restrict { "failed" } else { "done" }, "{task}");
+        assert_eq!(dir.0.join("reviews").exists(), !restrict);
+    }
+}

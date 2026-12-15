@@ -706,15 +706,28 @@ impl TurnTracker {
             .collect()
     }
 
+    pub(super) fn working_children(&self, thread: &str) -> impl Iterator<Item = String> {
+        self.task_parents
+            .iter()
+            .filter(move |(child, (parent, _))| thread == parent && self.has_live_session_work(child))
+            .map(|(child, _)| child.clone())
+    }
+
     pub(super) fn known_children(&self, thread: &str, turn: Option<u64>) -> Vec<String> {
+        let mut attached: HashMap<&str, Vec<&str>> = HashMap::new();
+        for (child, (parent, active)) in &self.task_parents {
+            if parent != thread || turn.is_none() || turn == *active {
+                attached.entry(parent).or_default().push(child);
+            }
+        }
         let mut children = Vec::new();
         let mut seen = HashSet::from([thread]);
-        let mut pending = vec![(thread, turn)];
-        while let Some((owner, requested)) = pending.pop() {
-            for (child, (parent, active)) in &self.task_parents {
-                if parent == owner && (requested.is_none() || requested == *active) && seen.insert(child) {
-                    children.push(child.clone());
-                    pending.push((child, None));
+        let mut pending = vec![thread];
+        while let Some(owner) = pending.pop() {
+            for child in attached.remove(owner).unwrap_or_default() {
+                if seen.insert(child) {
+                    children.push(child.to_owned());
+                    pending.push(child);
                 }
             }
         }
