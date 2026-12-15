@@ -528,3 +528,28 @@ fn leaving_the_window_clears_the_shortcut_highlight_after_scrolling(cx: &mut Tes
         );
     });
 }
+
+#[gpui::test]
+fn the_first_pointer_move_after_scrolling_refreshes_the_row_underneath(cx: &mut TestAppContext) {
+    let (_, mut win) = open(devices(), cx);
+    resize(&mut win, 213., 133.);
+    let position = center(&mut win, Role::Slider, "Volume");
+    win.simulate_mouse_move(position, None, Default::default());
+    win.simulate_event(ScrollEvent {
+        position,
+        delta: ScrollDelta::Lines(point(0., -20.)),
+        ..Default::default()
+    });
+    win.run_until_parked();
+    let shortcut = row(&mut win, Role::Button, "Studio Settings");
+    assert!(shortcut.contains(&position), "{shortcut:?} at {position:?}");
+    let handle = win.update(|w, _| w.window_handle());
+    let before = win.frame_wake_count(handle);
+    win.simulate_mouse_move(point(px(205.), px(5.)), None, Default::default());
+    win.run_until_parked();
+    let after = win.frame_wake_count(handle);
+    assert!(after > before);
+    win.simulate_mouse_move(point(px(204.), px(6.)), None, Default::default());
+    win.run_until_parked();
+    assert_eq!(win.frame_wake_count(handle), after);
+}
