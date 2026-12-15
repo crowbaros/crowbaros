@@ -207,11 +207,16 @@ impl DockFit {
         self.last > 0
     }
 
-    fn for_model(model: &Model, shelf: &[crate::dock::ShelfEntry], display_width: Option<f32>) -> Self {
+    fn for_model(
+        model: &Model,
+        shelf: &[crate::dock::ShelfEntry],
+        display_width: Option<f32>,
+        reveal: Option<&Target>,
+    ) -> Self {
         let apps = &model.dock.slots;
         let mut fit = dock_fit_with_shelf(apps.len(), crate::dock::shelf_slot_count(shelf.len()), display_width);
         fit.first = model.dock_first.min(fit.last);
-        if let Some(target) = &model.dock_menu_for
+        if let Some(target) = reveal
             && let Some(index) = target.item(model, shelf)
         {
             fit.first = fit.first.min(index).max((index + 1).saturating_sub(fit.visible));
@@ -409,7 +414,7 @@ impl Render for Dock {
             .display(cx)
             .map(|display| f32::from(display.bounds().size.width))
             .filter(|width| *width >= 1.);
-        let fit = DockFit::for_model(m, &shelf_entries, display_width);
+        let fit = DockFit::for_model(m, &shelf_entries, display_width, menu_for.as_ref());
         let width = dock_layer_width_with_shelf(slots.len(), shelf_slots, display_width);
         let viewport = window.viewport_size();
         let changed = (width - self.width).abs() > 0.5;

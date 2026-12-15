@@ -123,7 +123,7 @@ impl Menu {
             &model.dock.minimized_order,
             &model.snapshot,
         );
-        let fit = super::DockFit::for_model(model, &entries, display_width);
+        let fit = super::DockFit::for_model(model, &entries, display_width, Some(target));
         let label = target.label(model, &entries, fit)?;
         match target {
             Target::Applications => return None,
