@@ -317,3 +317,109 @@ fn default_app_status_fits_during_scans_and_updates() {
     cx.run_until_parked();
     super::device_pages::compact_status_fits(cx, "Default Web Browser set to Second browser.");
 }
+
+#[gpui::test]
+fn mixed_handlers_can_be_reunited_even_when_only_one_browser_is_installed(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let (paths, backends) = fake_backends(&dir);
+    let mime = backends.default_apps_paths.user_mimeapps.clone().unwrap();
+    let system = &backends.default_apps_paths.system_mimeapps;
+    fs::create_dir_all(system.parent().unwrap()).unwrap();
+    let base =
+        "[Default Applications]\nx-scheme-handler/http=firefox.desktop\nx-scheme-handler/https=firefox.desktop\n";
+    fs::write(system, base).unwrap();
+    let original = "[Default Applications]\nx-scheme-handler/https=old.desktop\ntext/plain=editor.desktop\n";
+    fs::write(&mime, original).unwrap();
+    cx.update(crate::bind_settings_keys);
+    let (_, cx) = cx.add_window_view(|w, cx| Settings::new(paths, backends, w, cx));
+    resize(cx, 980., 720.);
+    click_control(cx, Role::Tab, "Default Apps");
+    let mixed = "Web Browser: Varies by type";
+    assert!(assert_window_tree(cx).find(Role::Button, mixed).is_some());
+    click_control(cx, Role::Button, mixed);
+    let browser = "Web Browser: Firefox";
+    focused(cx, Role::RadioButton, browser);
+    assert_eq!(
+        assert_window_tree(cx).find(Role::RadioButton, browser).unwrap().toggled,
+        Some(Toggled::False)
+    );
+    keypress(cx, "escape");
+    focused(cx, Role::Button, mixed);
+    assert_eq!(fs::read_to_string(&mime).unwrap(), original);
+    keypress(cx, "enter");
+    keypress(cx, "space");
+    focused(cx, Role::Button, "Refresh");
+    assert!(assert_window_tree(cx).find(Role::Group, browser).is_some());
+    let saved = fs::read_to_string(&mime).unwrap();
+    for mime_type in crate::default_apps::AppCategory::Browser.mimes() {
+        assert!(saved.contains(&format!("{mime_type}=firefox.desktop")));
+    }
+    assert!(saved.contains("text/plain=editor.desktop"));
+}
+
+#[gpui::test]
+fn a_blank_application_name_uses_its_desktop_name(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let (paths, backends) = fake_backends(&dir);
+    let mime = backends.default_apps_paths.user_mimeapps.clone().unwrap();
+    let apps = &backends.default_apps_paths.desktop_dirs[0];
+    fs::write(
+        apps.join("sample.desktop"),
+        "[Desktop Entry]\nName=   \nCategories=WebBrowser;\n",
+    )
+    .unwrap();
+    let original = "[Default Applications]\nx-scheme-handler/http=sample.desktop\n";
+    fs::write(&mime, original).unwrap();
+    cx.update(crate::bind_settings_keys);
+    let (_, cx) = cx.add_window_view(|w, cx| Settings::new(paths, backends, w, cx));
+    resize(cx, 980., 720.);
+    click_control(cx, Role::Tab, "Default Apps");
+    let field = "Web Browser: sample";
+    assert!(assert_window_tree(cx).find(Role::Button, field).is_some());
+    click_control(cx, Role::Button, field);
+    focused(cx, Role::RadioButton, field);
+    keypress(cx, "enter");
+    focused(cx, Role::Button, field);
+    assert_eq!(fs::read_to_string(mime).unwrap(), original);
+}
+
+#[gpui::test]
+fn a_failed_default_write_leaves_the_choice_available_for_retry(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let (paths, backends) = fake_backends(&dir);
+    let mime = backends.default_apps_paths.user_mimeapps.clone().unwrap();
+    fs::create_dir(&mime).unwrap();
+    cx.update(crate::bind_settings_keys);
+    let (_, cx) = cx.add_window_view(|w, cx| Settings::new(paths, backends, w, cx));
+    resize(cx, 980., 720.);
+    click_control(cx, Role::Tab, "Default Apps");
+    resize(cx, 213., 133.);
+    let browser = "Web Browser: Not set";
+    keypress(cx, "tab");
+    keypress(cx, "tab");
+    focused(cx, Role::Button, browser);
+    keypress(cx, "enter");
+    keypress(cx, "space");
+    focused(cx, Role::Button, browser);
+    let error = "Error details";
+    assert!(assert_window_tree(cx).find(Role::Button, error).is_some());
+    assert!(mime.is_dir());
+    fs::remove_dir(&mime).unwrap();
+    click_control(cx, Role::Button, error);
+    keypress(cx, "f5");
+    assert!(assert_window_tree(cx).find(Role::Button, error).is_none());
+    assert!(!mime.exists());
+    click_control(cx, Role::Button, browser);
+    focused(cx, Role::RadioButton, "Web Browser: Firefox");
+    keypress(cx, "enter");
+    focused(cx, Role::Button, "Refresh");
+    let tree = assert_window_tree(cx);
+    assert!(tree.find(Role::Button, browser).is_none());
+    assert!(tree.find(Role::Group, "Web Browser: Firefox").is_some());
+    assert!(tree.find(Role::Status, "Saved").is_some());
+    assert!(
+        fs::read_to_string(mime)
+            .unwrap()
+            .contains("x-scheme-handler/http=firefox.desktop")
+    );
+}
