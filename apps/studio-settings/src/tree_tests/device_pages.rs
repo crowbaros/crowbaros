@@ -318,10 +318,8 @@ fn compact_display_errors_explain_an_unverified_partial_apply_through_undo(cx: &
     );
 }
 
-#[gpui::test]
-fn the_refresh_key_retries_a_system_error_from_its_details(cx: &mut TestAppContext) {
-    let dir = tempfile::tempdir().unwrap();
-    let (paths, backends) = fake_backends(&dir);
+fn about_error_details<'a>(cx: &'a mut TestAppContext, dir: &tempfile::TempDir) -> &'a mut VisualTestContext {
+    let (paths, backends) = fake_backends(dir);
     cx.update(crate::bind_settings_keys);
     let (view, cx) = cx.add_window_view(|w, cx| Settings::new(paths, backends, w, cx));
     resize(cx, 980., 720.);
@@ -333,6 +331,13 @@ fn the_refresh_key_retries_a_system_error_from_its_details(cx: &mut TestAppConte
     });
     cx.run_until_parked();
     click_control(cx, Role::Button, "Error details");
+    cx
+}
+
+#[gpui::test]
+fn the_refresh_key_retries_a_system_error_from_its_details(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let cx = about_error_details(cx, &dir);
     keypress(cx, "f5");
     one_refresh(cx);
     focused(cx, Role::Button, "Settings pages: About");
@@ -342,18 +347,7 @@ fn the_refresh_key_retries_a_system_error_from_its_details(cx: &mut TestAppConte
 #[gpui::test]
 fn widening_error_details_keeps_focus_on_refresh(cx: &mut TestAppContext) {
     let dir = tempfile::tempdir().unwrap();
-    let (paths, backends) = fake_backends(&dir);
-    cx.update(crate::bind_settings_keys);
-    let (view, cx) = cx.add_window_view(|w, cx| Settings::new(paths, backends, w, cx));
-    resize(cx, 980., 720.);
-    click_control(cx, Role::Tab, "About");
-    resize(cx, 213., 133.);
-    view.update(cx, |this, cx| {
-        this.pages.about.state.async_state.finish_load_failed("Unavailable");
-        cx.notify();
-    });
-    cx.run_until_parked();
-    click_control(cx, Role::Button, "Error details");
+    let cx = about_error_details(cx, &dir);
     keypress(cx, "tab");
     focused(cx, Role::Button, "Refresh");
     resize(cx, 980., 720.);
@@ -499,12 +493,7 @@ fn the_page_thumb_and_wheel_can_browse_away_from_a_focused_switch(cx: &mut TestA
 #[gpui::test]
 fn tab_reveals_each_storage_control_above_the_footer(cx: &mut TestAppContext) {
     let dir = tempfile::tempdir().unwrap();
-    let (paths, backends) = fake_backends(&dir);
-    cx.update(crate::bind_settings_keys);
-    cx.update(bind_text_input_keys);
-    let (_, cx) = cx.add_window_view(|w, cx| Settings::new(paths, backends, w, cx));
-    resize(cx, 980., 720.);
-    click_control(cx, Role::Tab, "Storage");
+    let (_, cx) = super::storage::open(cx, &dir, |_| {});
     resize(cx, 640., 222.);
     for (role, name) in [
         (Role::TextInput, "Snapshot name"),

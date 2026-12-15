@@ -22,7 +22,7 @@ fn volume(target: &str, available: Option<u64>, total: Option<u64>) -> Volume {
     .unwrap()
 }
 
-fn open<'a>(
+pub(super) fn open<'a>(
     app: &'a mut TestAppContext,
     dir: &tempfile::TempDir,
     setup: impl Fn(&mut StorageReport) + Send + Sync + 'static,

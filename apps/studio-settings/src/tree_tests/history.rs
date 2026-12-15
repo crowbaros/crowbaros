@@ -396,7 +396,7 @@ fn older_pins_are_reachable_after_restart_and_unpin_warns_before_retention_ends(
 fn a_blank_history_is_read_only_and_escape_and_sidebar_leave_the_browser(cx: &mut TestAppContext) {
     let root = tempfile::tempdir().unwrap();
     let (_, backends) = fake_backends(&root);
-    let paths = AppearancePaths::in_dir(root.path().join("empty"), root.path().join("themes"));
+    let paths = super::tests::window_paths(&root, "empty");
     let store = paths.theme_store();
     let cx = open(paths, backends, cx);
     status(cx, "No saved appearances yet");
