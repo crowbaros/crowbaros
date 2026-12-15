@@ -796,12 +796,19 @@ fn dock_material_and_frame_weight_leave_the_icons_and_input_strip_in_place(cx: &
                 .iter()
                 .find(|q| q.bounds.size.height == px(40.).scale(scale) && q.bounds.size.width > px(180.).scale(scale))
                 .unwrap();
-            assert_eq!(pill.corner_radii.top_left, px(radius).scale(scale));
-            let outline = quads.iter().find(|q| q.bounds == pill.bounds && q.border_color.a > 0.);
-            assert_eq!(
-                outline.map_or_default(|q| q.border_widths.left),
-                px(border).scale(scale)
-            );
+            let edges = quads.iter().filter(|q| q.bounds == pill.bounds);
+            let corner = edges.clone().map(|q| q.corner_radii.top_left.0).fold(0., f32::max);
+            assert_eq!(corner, radius * scale, "{style:?}");
+            let outline = edges.filter(|q| q.border_color.a > 0.);
+            let weight = if radius == 0. {
+                outline
+                    .map(|q| q.content_mask.bounds.size.width.0)
+                    .reduce(f32::min)
+                    .unwrap()
+            } else {
+                outline.map(|q| q.border_widths.left.0).fold(0., f32::max)
+            };
+            assert_eq!(weight, border * scale, "{style:?}");
             assert!((pill.background.as_solid().unwrap().a - opacity).abs() < 0.001);
         });
     }

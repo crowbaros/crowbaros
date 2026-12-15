@@ -8,7 +8,11 @@ mod wallpaper;
 pub use wallpaper::{wallpaper_label, watch_user_wallpaper};
 
 pub use crowbar_theme::ThemeSubscription as ThemeWatcher;
-use crowbar_theme::{ActiveTheme, Theme, ThemeColors, ThemeStore, contrast_ratio, store::WatchHandle};
+use crowbar_theme::{
+    ActiveTheme, Theme, ThemeColors, ThemeStore, contrast_ratio, mix,
+    store::WatchHandle,
+    style::{StyleSettings, SurfaceStyle},
+};
 
 /// Semantic color palette consumed by all CrowbarOS GPUI UI components.
 ///
@@ -31,6 +35,27 @@ pub struct UiPalette {
 }
 
 impl UiPalette {
+    /// Resolve a translucent desktop against the lightest and darkest possible backdrops.
+    pub fn surface_style(self, settings: StyleSettings) -> SurfaceStyle {
+        let style = settings.resolve(true);
+        if style.opacity.value == 100 {
+            return style;
+        }
+        let alpha = f64::from(style.opacity.value) / 100.;
+        let readable = [0, 0xffffff].into_iter().all(|backdrop| {
+            let surface = mix(backdrop, self.canvas, alpha);
+            contrast_ratio(self.text, surface) >= 4.5
+                && contrast_ratio(self.muted, surface) >= 4.5
+                && contrast_ratio(self.focus, surface) >= 3.
+        });
+        if readable { style } else { settings.resolve(false) }
+    }
+
+    /// The desktop background fill, leaving foreground labels and icons opaque.
+    pub fn surface_fill(self, style: SurfaceStyle) -> gpui::Hsla {
+        gpui::Hsla::from(gpui::rgb(self.canvas)).opacity(f32::from(style.opacity.value) / 100.)
+    }
+
     /// Derive a [`UiPalette`] directly from a [`ThemeColors`] struct and dark/light flag.
     pub const fn from_colors(colors: &ThemeColors, dark: bool) -> Self {
         Self {

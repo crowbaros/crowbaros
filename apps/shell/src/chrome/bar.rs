@@ -494,7 +494,8 @@ impl Render for Bar {
             (None, timer, None)
         };
         let stacked = below.is_some();
-        let height = f32::from(m.surface_style().bar_height);
+        let style = m.surface_style();
+        let height = f32::from(style.bar_height);
         let half = px((height / 2.).min(11.));
         let launcher = m.popover::<launcher::Launcher>().is_some();
         let yolo_open = m.popover::<yolo::YoloPopover>().is_some();
@@ -575,9 +576,9 @@ impl Render for Bar {
             .text_size(px(11.5))
             .line_height(px(15.))
             .text_color(rgb(p.text))
-            .bg(rgb(p.canvas))
+            .bg(p.surface_fill(style))
             .when(height > 20. && (!stacked || height > 22.), |d| {
-                d.border_b_1()
+                d.border_b(px(f32::from(style.frame_border)))
                     .border_color(rgb(crowbar_theme::mix(p.canvas, p.text, 0.16)))
             })
             .child(
