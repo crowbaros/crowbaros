@@ -122,23 +122,6 @@ fn variant(state: &AppearanceState) -> String {
     )
 }
 
-fn disclosure(expanded: bool) -> impl IntoElement {
-    gpui::canvas(
-        |_, _, _| (),
-        move |bounds, (), window, _| {
-            let at = |x: f32, y: f32| bounds.origin + gpui::point(px(x), px(if expanded { 12. - y } else { y }));
-            let mut chevron = gpui::PathBuilder::stroke(px(1.5));
-            chevron.move_to(at(2., 4.));
-            chevron.line_to(at(6., 8.));
-            chevron.line_to(at(10., 4.));
-            if let Ok(path) = chevron.build() {
-                window.paint_path(path, window.text_style().color);
-            }
-        },
-    )
-    .size(px(12.))
-}
-
 fn details(state: &AppearanceState, accents: Div, tools: Div, p: Palette, width: f32) -> Div {
     let stack = width < 568.;
     let (name, source) = picture_description(state);
@@ -295,7 +278,7 @@ impl AppearancePage {
                         d.bg(gpui::rgba((crowbar_ui::compact::signal(p) << 8) | 0x24))
                     })
                     .gap_2()
-                    .child(disclosure(inspector.expanded))
+                    .child(crate::frame::disclosure(inspector.expanded))
                     .on_key_down(cx.listener(|this, event: &gpui::KeyDownEvent, window, cx| {
                         if !event.keystroke.modifiers.modified() && event.keystroke.key == "down" {
                             cx.stop_propagation();

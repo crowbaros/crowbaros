@@ -54,6 +54,7 @@ pub(crate) struct Navigation {
     pub(crate) open: bool,
     pages: FocusHandle,
     fullscreen: FocusHandle,
+    list: FocusHandle,
     scroll: ScrollHandle,
     pub(crate) browsing: bool,
 }
@@ -64,6 +65,7 @@ impl Navigation {
             open: false,
             pages: tab_focus(cx),
             fullscreen: tab_focus(cx),
+            list: cx.focus_handle(),
             scroll: ScrollHandle::new(),
             browsing: false,
         }
@@ -78,6 +80,23 @@ pub(crate) fn small(button: Stateful<Div>) -> Stateful<Div> {
         .rounded(px(6.))
         .whitespace_nowrap()
         .text_size(px(12.))
+}
+
+pub(crate) fn disclosure(expanded: bool) -> impl IntoElement {
+    gpui::canvas(
+        |_, _, _| (),
+        move |bounds, (), window, _| {
+            let at = |x: f32, y: f32| bounds.origin + gpui::point(px(x), px(if expanded { 12. - y } else { y }));
+            let mut chevron = gpui::PathBuilder::stroke(px(1.5));
+            chevron.move_to(at(2., 4.));
+            chevron.line_to(at(6., 8.));
+            chevron.line_to(at(10., 4.));
+            if let Ok(path) = chevron.build() {
+                window.paint_path(path, window.text_style().color);
+            }
+        },
+    )
+    .size(px(12.))
 }
 
 impl Settings {
@@ -100,11 +119,17 @@ impl Settings {
         }
         if self.navigation.open {
             if let Some(index) = focused {
-                self.navigation.scroll.scroll_to_item(index);
+                let scroll = &self.navigation.scroll;
+                if window.last_input_was_keyboard() {
+                    scroll.scroll_to_item(index);
+                } else if !(scroll.top_item()..=scroll.bottom_item()).contains(&index) {
+                    window.focus(&self.navigation.list, cx);
+                }
             }
         } else if layout == Layout::SingleRow
             || (layout == Layout::Compact && focused.is_some())
-            || (layout == Layout::Sidebar && self.navigation.pages.is_focused(window))
+            || (layout == Layout::Sidebar
+                && (self.navigation.pages.is_focused(window) || self.navigation.list.is_focused(window)))
             || (self.navigation.fullscreen.is_focused(window) && !window.is_fullscreen())
         {
             window.focus(self.page_focus(window), cx);
@@ -117,6 +142,7 @@ impl Settings {
         }
         self.navigation.open = !self.navigation.open && Layout::fit(window) == Layout::Compact;
         if self.navigation.open {
+            self.navigation.scroll.scroll_to_item(self.page.index());
             window.focus(&self.sidebar_focus[self.page.index()], cx);
         } else {
             window.focus(self.page_focus(window), cx);
@@ -129,14 +155,10 @@ impl Settings {
             return;
         }
         let len = self.sidebar_focus.len();
-        let current = self
-            .sidebar_focus
-            .iter()
-            .position(|f| f.is_focused(window))
-            .unwrap_or(self.page.index());
+        let current = self.sidebar_focus.iter().position(|f| f.is_focused(window));
         let index = match event.keystroke.key.as_str() {
-            "down" => (current + 1) % len,
-            "up" => (current + len - 1) % len,
+            "down" => current.map_or_else(|| self.navigation.scroll.top_item(), |i| (i + 1) % len),
+            "up" => current.map_or_else(|| self.navigation.scroll.bottom_item(), |i| (i + len - 1) % len),
             "home" => 0,
             "end" => len - 1,
             _ => return,
@@ -219,11 +241,14 @@ impl Settings {
         );
         let select = small(crowbar_ui::compact::quiet_action(select, p))
             .aria_keyshortcuts("Control+L")
+            .when(self.navigation.pages.is_focused(w), |b| {
+                b.border_color(rgb(crowbar_ui::compact::signal(p)))
+            })
             .when(!open, |b| {
                 b.aria_expanded(false)
                     .aria_label(format!("Settings pages: {label}"))
                     .gap_2()
-                    .child("⌄")
+                    .child(disclosure(false))
             });
         row.h(px(30.))
             .child(select)
@@ -241,6 +266,8 @@ impl Settings {
             .id("settings-pages-list")
             .role(Role::TabList)
             .aria_label("Settings pages")
+            .track_focus(&self.navigation.list)
+            .on_scroll(cx.listener(|this, _, w, cx| w.focus(&this.navigation.list, cx)))
             .on_key_down(cx.listener(Self::move_page))
             .track_scroll(&self.navigation.scroll)
             .overflow_y_scroll()
