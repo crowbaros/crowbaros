@@ -326,3 +326,160 @@ fn an_empty_list_distinguishes_scanning_off_and_ready(cx: &mut TestAppContext) {
     visible(cx, Role::Button, "Scan");
     assert!(interfaces.requests().is_empty());
 }
+
+#[gpui::test]
+fn the_keyboard_can_show_hide_cancel_and_submit_a_masked_connection(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let (_, interfaces, cx) = open(cx, &dir, |_| {});
+    resize(cx, 213., 133.);
+    for attempt in 0..2 {
+        click_control(cx, Role::Button, "Refresh");
+        keypress(cx, "shift-tab");
+        focused(cx, Role::Button, "CoffeeShop");
+        keypress(cx, "space");
+        keypress(cx, "tab");
+        focused(cx, Role::Button, "Connect to CoffeeShop");
+        keypress(cx, "enter");
+        focused(cx, Role::PasswordInput, "Wi-Fi passphrase");
+        let tree = assert_window_tree(cx);
+        assert!(
+            tree.find(Role::Button, "Submit passphrase for CoffeeShop")
+                .unwrap()
+                .disabled
+        );
+        assert_eq!(
+            tree.find(Role::Button, "Show passphrase").unwrap().toggled,
+            Some(gpui::Toggled::False)
+        );
+        cx.simulate_input("example only");
+        keypress(cx, "tab");
+        focused(cx, Role::Button, "Show passphrase");
+        keypress(cx, "space");
+        let tree = assert_window_tree(cx);
+        assert_eq!(
+            tree.find(Role::Button, "Show passphrase").unwrap().toggled,
+            Some(gpui::Toggled::True)
+        );
+        assert!(
+            tree.find(Role::PasswordInput, "Wi-Fi passphrase")
+                .unwrap()
+                .value
+                .is_none()
+        );
+        keypress(cx, "enter");
+        assert_eq!(
+            assert_window_tree(cx)
+                .find(Role::Button, "Show passphrase")
+                .unwrap()
+                .toggled,
+            Some(gpui::Toggled::False)
+        );
+        keypress(cx, "tab");
+        focused(cx, Role::Button, "Cancel");
+        if attempt == 1 {
+            keypress(cx, "tab");
+            focused(cx, Role::Button, "Submit passphrase for CoffeeShop");
+        }
+        keypress(cx, "enter");
+        focused(cx, Role::Button, "Scan");
+        assert!(
+            assert_window_tree(cx)
+                .find(Role::PasswordInput, "Wi-Fi passphrase")
+                .is_none()
+        );
+        assert_eq!(interfaces.requests().len(), attempt);
+    }
+    assert_eq!(
+        interfaces.requests(),
+        [Request::Connect("/net/connman/iwd/0/1/net_2".into(), true)]
+    );
+}
+
+#[gpui::test]
+fn a_failed_connection_keeps_the_network_available_for_retry(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let (_, interfaces, cx) = open(cx, &dir, |_| {});
+    *interfaces.failure.lock().unwrap() = Some("Check the passphrase.".into());
+    for attempt in 1..=2 {
+        click_control(cx, Role::Button, "CoffeeShop");
+        click_control(cx, Role::Button, "Connect to CoffeeShop");
+        focused(cx, Role::PasswordInput, "Wi-Fi passphrase");
+        assert!(
+            assert_window_tree(cx)
+                .find(Role::Button, "Submit passphrase for CoffeeShop")
+                .unwrap()
+                .disabled
+        );
+        cx.simulate_input("example only");
+        keypress(cx, "enter");
+        focused(cx, Role::Button, "Scan");
+        assert_eq!(interfaces.requests().len(), attempt);
+        if attempt == 1 {
+            resize(cx, 213., 133.);
+            click_control(cx, Role::Button, "Error details");
+            visible(cx, Role::Alert, "Check the passphrase.");
+            keypress(cx, "escape");
+            resize(cx, 980., 720.);
+        }
+    }
+    assert!(assert_window_tree(cx).find(Role::Button, "Error details").is_none());
+    visible(cx, Role::Status, "Connected to CoffeeShop.");
+}
+
+#[test]
+fn long_wireless_names_wrap_without_hiding_focused_controls_or_the_form() {
+    let platform = gpui_platform::current_platform(true);
+    let mut app = TestAppContext::build_with_text_system(gpui::TestDispatcher::new(0), None, platform.text_system());
+    app.update(crowbar_ui::load_fonts);
+    let dir = tempfile::tempdir().unwrap();
+    let long = "WWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWW";
+    let (view, interfaces, cx) = open(&mut app, &dir, |snapshot| {
+        station(snapshot).networks[1].ssid = long.into();
+    });
+    let scroll = cx.read(|cx| view.read(cx).navigation.content.clone());
+    for (width, height) in [
+        (209., 129.),
+        (213., 133.),
+        (284., 160.),
+        (355., 220.),
+        (356., 230.),
+        (456., 330.),
+        (640., 400.),
+        (704., 480.),
+        (980., 720.),
+    ] {
+        resize(cx, width, height);
+        click_control(cx, Role::Button, "Refresh");
+        keypress(cx, "shift-tab");
+        let area = scroll.bounds();
+        let scale = cx.update(|w, _| f64::from(w.scale_factor()));
+        let control = |cx: &mut VisualTestContext, role, label: &str| {
+            focused(cx, role, label);
+            let bounds = assert_window_tree(cx).find(role, label).unwrap().bounds.unwrap();
+            assert!(
+                bounds.x0 >= f64::from(f32::from(area.left())) * scale
+                    && bounds.x1 <= f64::from(f32::from(area.right() - px(16.))) * scale
+                    && bounds.y0 >= f64::from(f32::from(area.top())) * scale
+                    && bounds.y1 <= f64::from(f32::from(area.bottom())) * scale,
+                "{width}: {label} at {bounds:?} in {area:?}"
+            );
+        };
+        control(cx, Role::Button, long);
+        if width <= 213. {
+            assert!(cx.debug_bounds(long).unwrap().size.height > px(20.));
+        }
+        keypress(cx, "enter");
+        keypress(cx, "tab");
+        control(cx, Role::Button, &format!("Connect to {long}"));
+        keypress(cx, "enter");
+        control(cx, Role::PasswordInput, "Wi-Fi passphrase");
+        cx.simulate_input("example only");
+        for name in ["Show passphrase", "Cancel", &format!("Submit passphrase for {long}")] {
+            keypress(cx, "tab");
+            control(cx, Role::Button, name);
+        }
+        keypress(cx, "escape");
+        control(cx, Role::Button, "Scan");
+    }
+    assert!(interfaces.requests().is_empty());
+}
