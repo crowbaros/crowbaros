@@ -14,12 +14,13 @@ import time
 import unittest
 from unittest.mock import patch
 
-sys.path.insert(0, str(Path(__file__).resolve().parent))
+if (here := str(Path(__file__).resolve().parent)) not in sys.path:
+    sys.path.insert(0, here)
 
-import boot_checks  # noqa: E402
-import image  # noqa: E402
-import rootfs  # noqa: E402
-import void_base  # noqa: E402
+import boot_checks
+import image
+import rootfs
+import void_base
 
 HERE = Path(__file__).resolve().parent
 

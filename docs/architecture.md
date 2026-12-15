@@ -1518,6 +1518,10 @@ another crate can therefore fail the run that introduces the reader.
 - **A Rust source a script's test reads** runs `Lab scripts` as well as its
   crate's job (`SCRIPT_TEST_SOURCES`), as a change to
   `compositor/src/policy.rs` does.
+- **Python files outside documentation** run `Lab scripts` even inside a
+  crate. [The Python check](../.github/workflows/check_python.py) compiles
+  the tracked sources and runs Ruff. The [workflow](../.github/workflows/ci.yml)
+  pins the release.
 - **A file the classifier does not know** runs every crate and the lab's
   scripts.
 - **Documentation changes** run only `What changed` and `CI passed` unless
@@ -1575,7 +1579,9 @@ cargo deny check
 cargo deny --manifest-path compositor/Cargo.toml --config compositor/deny.toml check
 cargo machete
 cargo machete compositor
+python3 .github/workflows/check_python.py
 python3 -m unittest discover -s base -p "test_*.py"
+python3 -m unittest discover -s lab/void -p "test_*.py"
 python3 -m unittest discover -s .github/workflows -p "test_*.py"
 ```
 

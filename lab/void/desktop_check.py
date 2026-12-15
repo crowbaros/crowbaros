@@ -16,13 +16,12 @@ import json
 from pathlib import Path
 import sys
 
-HERE = Path(__file__).resolve().parent
-if str(HERE) not in sys.path:
-    sys.path.insert(0, str(HERE))
+if (here := str(Path(__file__).resolve().parent)) not in sys.path:
+    sys.path.insert(0, here)
 
-import desktop_session  # noqa: E402
-import guest  # noqa: E402
-from scenarios import agent_surface, agent_threads, apps, compact_notifications, default_apps, fulcrum, launcher_entries, lever_settings, notifications, portal, screenshot, shell, snapshots  # noqa: E402
+import desktop_session
+import guest
+from scenarios import agent_surface, agent_threads, apps, compact_notifications, default_apps, fulcrum, launcher_entries, lever_settings, notifications, portal, screenshot, shell, snapshots
 
 void_base = guest.void_base
 

@@ -16,6 +16,8 @@ import time
 import tomllib
 import unittest
 
+import check_python
+
 # Isolate git from host/system config so tests match CI runner defaults.
 GIT_ENV = {'GIT_CONFIG_GLOBAL': os.devnull, 'GIT_CONFIG_SYSTEM': os.devnull,
            'GIT_AUTHOR_NAME': 'A test', 'GIT_AUTHOR_EMAIL': 'test@example.org',
@@ -179,6 +181,18 @@ class Changes(unittest.TestCase):
         self.assertEqual(self.needs(base=self.first, head=head), {
             'code': 'true', 'lab_scripts': 'true', 'compositor': 'false',
             'boot': 'false', 'rust_packages': '', 'interface_packages': '', 'saved_appearance': 'false',
+        })
+
+    def test_a_python_fixture_in_a_crate_runs_its_suite_and_the_python_checks(self):
+        path = 'lever/tests/suite/driver with spaces.py'
+        head = self.commit({path: 'pass\n'})
+        needs = self.needs(base=self.first, head=head)
+        self.assertEqual(needs['lab_scripts'], 'true')
+        self.assertIn('crowbar-lever', needs['rust_packages'].split())
+
+        self.commit({'docs/evidence/record.py': 'historical record\n'})
+        self.assertEqual(set(check_python.sources(self.repo)), {
+            '.github/workflows/classify.py', 'base/void_base.py', 'lab/void/guest.py', path,
         })
 
     def test_compositor_core_skips_unrelated_rust_and_interface_jobs(self):

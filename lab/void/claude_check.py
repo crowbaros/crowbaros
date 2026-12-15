@@ -22,12 +22,11 @@ import shlex
 import sys
 import time
 
-LAB = Path(__file__).resolve().parent
-if str(LAB) not in sys.path:
-    sys.path.insert(0, str(LAB))
+if (here := str(Path(__file__).resolve().parent)) not in sys.path:
+    sys.path.insert(0, here)
 
-import evidence  # noqa: E402
-import guest  # noqa: E402
+import evidence
+import guest
 
 void_base = guest.void_base
 

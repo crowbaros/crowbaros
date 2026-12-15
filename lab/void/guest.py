@@ -22,13 +22,13 @@ import tempfile
 import time
 import zlib
 
-LAB = Path(__file__).resolve().parent
-ROOT = LAB.parents[1]
-if str(ROOT / "base") not in sys.path:
-    sys.path.insert(0, str(ROOT / "base"))
+if (base := str(Path(__file__).resolve().parents[2] / "base")) not in sys.path:
+    sys.path.insert(0, base)
 
-import vm as base_vm  # noqa: E402
-import void_base  # noqa: E402
+import vm as base_vm
+import void_base
+
+ROOT = void_base.ROOT
 
 FRAMED_CLIENT = """
 import json, socket, struct, sys

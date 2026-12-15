@@ -68,9 +68,16 @@ jobs:
         with:
           persist-credentials: false
 
+      - name: Compile and lint Python
+        run: |
+          archive="$RUNNER_TEMP/ruff.tar.gz"
+          curl -fsSL --retry 3 https://github.com/astral-sh/ruff/releases/download/0.17.7/ruff-x86_64-unknown-linux-gnu.tar.gz -o "$archive"
+          echo "1dedddb9cf7cf14b1e15192a5b8fc916a0fcab9517ada3a1a861f9cbcdd3a3cf  $archive" | sha256sum -c -
+          tar -xzf "$archive" -C "$RUNNER_TEMP" --strip-components=1 ruff-x86_64-unknown-linux-gnu/ruff
+          PATH="$RUNNER_TEMP:$PATH" python3 .github/workflows/check_python.py
+
       - name: Lab scripts compile and pass their tests
         run: |
-          python3 -m py_compile base/*.py base/host/*.py lab/void/*.py lab/void/scenarios/*.py .github/workflows/*.py third_party/gpui/packaging/*.py
           sh -n base/host/build.sh
           sh -n base/host/image.sh
           sh -n base/host/install-originals.sh

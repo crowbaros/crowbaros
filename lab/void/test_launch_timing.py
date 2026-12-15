@@ -16,12 +16,11 @@ import time
 import unittest
 from unittest import mock
 
-HERE = Path(__file__).resolve().parent
-if str(HERE) not in sys.path:
-    sys.path.insert(0, str(HERE))
+if (here := str(Path(__file__).resolve().parent)) not in sys.path:
+    sys.path.insert(0, here)
 
-import desktop_session  # noqa: E402
-import launch_timing  # noqa: E402
+import desktop_session
+import launch_timing
 
 
 class FakeGuest:

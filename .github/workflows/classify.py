@@ -18,7 +18,6 @@ import os
 from pathlib import Path
 import re
 import subprocess
-import sys
 import tomllib
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -321,7 +320,7 @@ def classify(repo_root, env):
             continue
         logs.append(f"code: {sanitize(f)}")
         code = True
-        if f in SCRIPT_TEST_SOURCES:
+        if f.endswith(b".py") or f in SCRIPT_TEST_SOURCES:
             lab_scripts = True
 
         matched = False

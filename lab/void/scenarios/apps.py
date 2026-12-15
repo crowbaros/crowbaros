@@ -288,7 +288,10 @@ def monitor_check(session, theme):
     session.as_app('env CROWBAR_MONITOR_CHECK=1 crowbaros-monitor', logfile)
     session.wait('Monitor opens and takes focus',
                  lambda: session.snapshot()['active'].get('class') == 'com.crowbaros.Monitor')
-    log = lambda: session.run('cat ' + logfile)
+
+    def log():
+        return session.run('cat ' + logfile)
+
     session.wait('Monitor receives live CPU deltas and memory',
                  lambda: 'MONITOR sample cpu=true memory=true' in log())
     session.capture(f'monitor-{theme}-after')
@@ -314,7 +317,10 @@ def monitor_check(session, theme):
                        '/tmp/monitor-child.log')
         pid = session.wait('Monitor test child starts',
                            lambda: session.guest.ssh('cat ' + pidfile, check=False).stdout.strip())
-        alive = lambda: session.guest.ssh('kill -0 ' + pid, check=False).returncode == 0
+
+        def alive():
+            return session.guest.ssh('kill -0 ' + pid, check=False).returncode == 0
+
         try:
             before = log().count('MONITOR sample')
             session.wait('Monitor refreshes its process list', lambda: log().count('MONITOR sample') > before)

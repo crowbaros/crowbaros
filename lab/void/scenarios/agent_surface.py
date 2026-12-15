@@ -12,11 +12,18 @@ def agent_surface(session):
     single-display checks since it plugs a second display in."""
     shown = 'agent surface shown output='
     opened, away, back = (f'SHELL agent-surface {what}' for what in ('up=true', 'up=false', 'keyboard=true'))
-    shell = lambda text: session.shell_log().count(text)
-    active = lambda: session.snapshot()['active']['address']
     preferences = session.preferences()
     ground = (0x11, 0x11, 0x11) if preferences['studio'] else CANVAS[preferences['theme']]
-    drawn = lambda name, head=0, point=DRAWER_POINT: like(session.pixel(name, *point, head=head), ground)
+
+    def shell(text):
+        return session.shell_log().count(text)
+
+    def active():
+        return session.snapshot()['active']['address']
+
+    def drawn(name, head=0, point=DRAWER_POINT):
+        return like(session.pixel(name, *point, head=head), ground)
+
     session.run('pkill -x chromium; true')
     session.wait('Chromium closes',
                  lambda: not any('chromium' in c['class'].lower() for c in session.snapshot()['clients']))

@@ -342,8 +342,11 @@ class Screendumps(unittest.TestCase):
             predicted = {0: bytes(21), 2: above,
                          3: bytes((a + b) // 2 for a, b in zip(left, above))}[kind]
             filtered += bytes([kind]) + bytes((v - p) & 255 for v, p in zip(row, predicted))
-        chunk = lambda kind, body: (struct.pack('>I', len(body)) + kind + body
-                                    + struct.pack('>I', zlib.crc32(kind + body)))
+
+        def chunk(kind, body):
+            return (struct.pack('>I', len(body)) + kind + body
+                    + struct.pack('>I', zlib.crc32(kind + body)))
+
         packed = zlib.compress(filtered)
         self.path.write_bytes(b'\x89PNG\r\n\x1a\n'
                               + chunk(b'IHDR', struct.pack('>IIBBBBB', 7, 5, 8, 2, 0, 0, 0))

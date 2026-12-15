@@ -30,18 +30,15 @@ import sys
 import time
 from pathlib import Path
 
-HERE = Path(__file__).resolve().parent
-ROOT = HERE.parents[1]
-sys.path.insert(0, str(ROOT / "base"))
-sys.path.insert(0, str(HERE))
+if (here := str(Path(__file__).resolve().parent)) not in sys.path:
+    sys.path.insert(0, here)
 
-import guest  # noqa: E402
-import rootfs  # noqa: E402
+import guest
 
-WORK = rootfs.WORK
+WORK = guest.void_base.WORK
 KEY = WORK / "id_ed25519"
 MONITOR = WORK / "monitor.sock"
-SSH_PORT = rootfs.CFG["ssh_port"]
+SSH_PORT = guest.void_base.CFG["ssh_port"]
 
 ROOT_HELPER = "/run/crowbar-trusted/root-helper/compositor"
 UNLOCK = "/run/crowbar-trusted/unlock/compositor"
@@ -180,7 +177,9 @@ def press_at(fx, fy):
 
 
 def act(title, rows, sentence=None):
-    act = {"title": title, "rows": [{"label": l, "value": v, "machine": m} for l, v, m in rows]}
+    act = {"title": title, "rows": [
+        {"label": label, "value": value, "machine": machine} for label, value, machine in rows
+    ]}
     if sentence:
         act["sentence"] = sentence
     return act
@@ -421,8 +420,10 @@ def drawer_place(popped):
 def window_region(path, frame):
     """How much of the popped-out Agent's surface shows at the bottom right
     of the screendump at `path`, in its pixels, inside its frame."""
+    def framed(p):
+        return p[1] > 150 and p[2] > 180 and p[0] < 120
+
     width, height, rows = guest.png_pixels(path)
-    framed = lambda p: p[1] > 150 and p[2] > 180 and p[0] < 120  # noqa: E731
     left = next(x for x in range(width // 2, width) if framed(rows[height - height // 12][x * 3:x * 3 + 3]))
     top = next(y for y in range(height // 3, height) if framed(rows[y][(width - 12) * 3:(width - 12) * 3 + 3]))
     return width - (left + frame), height - (top + frame)
@@ -435,14 +436,17 @@ def capture_narrowest(out, name, scale):
     factor = SCALES[scale][2] // 120
     width, height = SCALES[scale][0], SCALES[scale][1]
     target = (240 * factor, 300 * factor)
+
+    def at(x, y):
+        return f"at {x / width} {y / height}"
+
+    def drag(x0, y0, x1, y1):
+        tablet(at(x0, y0), "super", "press", at((x0 + x1) / 2, (y0 + y1) / 2), at(x1, y1), "release", "unsuper")
+
     drawer_place(True)
     try:
         summon()
-        at = lambda x, y: f"at {x / width} {y / height}"  # noqa: E731
         probe = out / f".{name}-region.png"
-        drag = lambda x0, y0, x1, y1: tablet(  # noqa: E731
-            at(x0, y0), "super", "press", at((x0 + x1) / 2, (y0 + y1) / 2), at(x1, y1), "release", "unsuper"
-        )
         drag(width // 2, height // 2, width - 20, height - 20)
         time.sleep(0.8)
         for _ in range(6):

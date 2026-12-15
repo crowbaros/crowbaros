@@ -124,7 +124,7 @@ sides hold.
 - Never leak our conversation, prompt, or iteration history into code comments or PR descriptions ("added this", "changed from", "previously", "as requested", "now uses X instead of Y"). Write for readers who have not seen our conversation.
 - Do not add comments that restate the code, explain a change, or justify a decision. If the reasoning matters, put it in the pull request, which becomes the commit message.
 - If code needs a comment to be understood, rewrite the code instead.
-- Allowed: doc comments on public API, license headers, and tool directives (noqa, @ts-expect-error) with a short reason or issue link.
+- Allowed: doc comments on public API, license headers, and tool directives with a short reason or issue link.
 - If lint fails on comments, fix the code. If you can't, stop and ask.
 
 ## The repository is public

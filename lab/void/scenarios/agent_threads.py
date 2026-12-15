@@ -2299,7 +2299,7 @@ def _foot_use_step_in_and_stop(stub):
     )
 
     db_act_details = s.guest.ssh(
-        f'python3 -c '
+        'python3 -c '
         + shlex.quote(
             'import json, sqlite3, sys; '
             'conn = sqlite3.connect(sys.argv[1]); '
