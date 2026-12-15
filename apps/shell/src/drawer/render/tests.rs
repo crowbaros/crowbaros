@@ -3281,9 +3281,19 @@ fn review_navigation_keeps_the_child_while_the_drawer_gains_room_for_the_parent_
                     .iter()
                     .any(|(_, n)| n.label() == Some("Put away the drawer (Super+Space)"))
             );
+            let actions = tree
+                .nodes
+                .iter()
+                .find(|(_, node)| node.role() == gpui::Role::Group && node.label() == Some("Parent thread actions"))
+                .expect("Reply and Stop all belong to the parent");
+            let scale = f64::from(win.update(|w, _| w.scale_factor()));
+            let area = actions.1.bounds().unwrap();
+            assert!((area.y1 / scale - 888.).abs() <= 1.);
             let sibling = control(win, "task:other").unwrap();
             let reply = control(win, "review-back").unwrap();
             assert!(reply.top() > sibling.bottom());
+            assert!((area.y0 / scale - f64::from(f32::from(reply.top()))).abs() <= 1.);
+            assert!((area.y1 / scale - f64::from(f32::from(reply.bottom()))).abs() <= 1.);
             let stop = control(win, "stop-parent").unwrap();
             assert!((reply.left() - sibling.left()).abs() <= px(1.), "{reply:?} {sibling:?}");
             assert!(reply.right() < stop.left());
