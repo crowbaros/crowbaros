@@ -95,13 +95,13 @@ jobs:
       - name: Test
         run: |
           set -o pipefail
-          cargo test --locked 2>&1 | tee "$RUNNER_TEMP/test.log"
+          cargo test --locked 2>&1 | tee "$RUNNER_TEMP/test.log" | python3 -u ../.github/workflows/suite_times.py "Compositor"
 
       # Run only nested:: under --features nested to avoid duplicating ~500 non-nested tests.
       - name: Test the nested build
         run: |
           set -o pipefail
-          cargo test --locked --features nested --test suite nested:: 2>&1 | tee -a "$RUNNER_TEMP/test.log"
+          cargo test --locked --features nested --test suite nested:: 2>&1 | tee -a "$RUNNER_TEMP/test.log" | python3 -u ../.github/workflows/suite_times.py "Nested compositor"
 
       - name: Count the skipped tests
         if: ${{ !cancelled() }}

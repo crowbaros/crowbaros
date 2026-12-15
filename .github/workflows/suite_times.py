@@ -1,0 +1,43 @@
+import os
+from pathlib import Path
+import re
+import sys
+
+
+COLOR = re.compile(r'\x1b\[[0-9;]*[mK]')
+BINARY = re.compile(r'Running .* \(.*/([A-Za-z0-9_-]+)-[a-f0-9]+\)')
+RESULT = re.compile(
+    r'test result: (?:ok|FAILED)\. (\d+) passed; (\d+) failed; (\d+) ignored; '
+    r'\d+ measured; \d+ filtered out; finished in (\d+(?:\.\d+)?)s'
+)
+
+
+def suites(lines):
+    name = None
+    for raw in lines:
+        sys.stdout.buffer.write(raw)
+        line = COLOR.sub('', raw.decode(errors='replace')).strip()
+        if binary := BINARY.fullmatch(line):
+            name = binary[1]
+        elif docs := re.fullmatch(r'Doc-tests ([A-Za-z0-9_-]+)', line):
+            name = docs[1] + ' docs'
+        elif name and (result := RESULT.fullmatch(line)):
+            passed, failed, ignored, seconds = result.groups()
+            yield name, seconds, passed, failed, ignored
+            name = None
+
+
+def main():
+    rows = sorted(suites(sys.stdin.buffer), key=lambda row: float(row[1]), reverse=True)
+    if rows and (destination := os.environ.get('GITHUB_STEP_SUMMARY')):
+        with Path(destination).open('a') as summary:
+            print(f'### {sys.argv[1]}\n', file=summary)
+            print('| Suite | Seconds | Passed | Failed | Ignored |', file=summary)
+            print('| --- | ---: | ---: | ---: | ---: |', file=summary)
+            for row in rows:
+                print('| ' + ' | '.join(row) + ' |', file=summary)
+            print(file=summary)
+
+
+if __name__ == '__main__':
+    main()

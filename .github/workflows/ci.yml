@@ -179,7 +179,8 @@ jobs:
           cargo deny --manifest-path compositor/Cargo.toml --config compositor/deny.toml check
           cargo machete
           cargo machete compositor
-          cargo test --locked -p xtask --all-features
+          set -o pipefail
+          cargo test --locked -p xtask --all-features 2>&1 | python3 -u .github/workflows/suite_times.py "Guardrails"
 
   # Non-GPUI crates; bus tests start dbus-daemon only when CROWBAR_HOST_BUS_TESTS=1.
   rust:
@@ -277,7 +278,8 @@ jobs:
             if [[ "$p" != xtask ]]; then args+=(-p "$p"); fi
           done
           if (( ${#args[@]} )); then
-            cargo test --locked --all-features "${args[@]}"
+            set -o pipefail
+            cargo test --locked --all-features "${args[@]}" 2>&1 | python3 -u .github/workflows/suite_times.py "Rust"
           fi
 
       - name: Record cache revision
@@ -397,7 +399,8 @@ jobs:
               targets+=(--bin "$p")
             done
           fi
-          cargo test --locked --all-features "${args[@]}" "${targets[@]}"
+          set -o pipefail
+          cargo test --locked --all-features "${args[@]}" "${targets[@]}" 2>&1 | python3 -u .github/workflows/suite_times.py "Interface"
 
       # Four apps document a build with no GPUI for testing their logic alone; run it so it cannot rot.
       - name: Test the apps that build without GPUI
@@ -412,7 +415,8 @@ jobs:
           done
           if (( ${#args[@]} )); then
             cargo clippy --locked --no-default-features --all-targets "${args[@]}" -- -D warnings
-            cargo test --locked --no-default-features "${args[@]}"
+            set -o pipefail
+            cargo test --locked --no-default-features "${args[@]}" 2>&1 | python3 -u .github/workflows/suite_times.py "Without GPUI"
           fi
 
       - name: Record cache revision
