@@ -275,7 +275,9 @@ With more than one display, click a screen on the map or open **Display**
 and choose a connector. The list pairs each connector with its screen
 number, even if the map is too small to show the number. It also marks
 screens with pending changes. **Position** places the selected screen
-to the left, right, above or below the named screen.
+to the left, right, above or below the named screen. If a screen
+disconnects, choosing the current position leaves the remaining
+screens in place.
 
 Tab to a row with a chevron and press Enter or Space. Up and Down move
 the focus ring. Home and End move to the first and last choices. The

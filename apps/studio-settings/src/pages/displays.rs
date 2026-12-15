@@ -694,9 +694,11 @@ impl DisplaysData {
                 RelativeSide::Left | RelativeSide::Right => format!("{} of {anchor}", side.label()),
                 RelativeSide::Above | RelativeSide::Below => format!("{} {anchor}", side.label()),
             };
-            let mut placed = self.drafts.clone();
-            arrange_relative(&mut placed, self.selected, side);
-            (label, placed == self.drafts)
+            let draft = &self.drafts[self.selected];
+            (
+                label,
+                side.position(&self.drafts, self.selected) == Some((draft.x, draft.y)),
+            )
         })
     }
 }
