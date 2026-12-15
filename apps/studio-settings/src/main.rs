@@ -512,6 +512,7 @@ impl Render for Settings {
                 !self.navigation.browsing
                     && (window.last_input_was_keyboard()
                         || compact && self.pages.appearance.state.preview_scope().is_some()),
+                self.pages.appearance.question_fallback(window),
             )
             .id("appearance-content")
             .track_scroll(&self.pages.appearance.scroll)

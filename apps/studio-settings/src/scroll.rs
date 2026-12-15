@@ -161,13 +161,30 @@ pub(crate) fn target<E: Styled + ParentElement>(element: E, focused: bool) -> E 
     )
 }
 
-pub(crate) fn follow(content: gpui::Div, handle: &ScrollHandle, reveal: bool) -> gpui::Div {
+pub(crate) fn follow(
+    content: gpui::Div,
+    handle: &ScrollHandle,
+    reveal: bool,
+    fallback: Option<&gpui::FocusHandle>,
+) -> gpui::Div {
+    let fallback = fallback.cloned();
     let handle = handle.clone();
     let previous = handle.bounds().size;
     content.on_children_prepainted(move |_, window, cx| {
         let Some(bounds) = window.take_autoscroll() else { return };
         let viewport = handle.bounds();
         if !reveal && (previous == viewport.size || previous.height == px(0.)) {
+            if !viewport.intersects(&bounds)
+                && let Some(fallback) = &fallback
+                && let Some(current) = window.focused(cx)
+            {
+                let fallback = fallback.clone();
+                window.defer(cx, move |w, cx| {
+                    if current.is_focused(w) {
+                        w.focus(&fallback, cx);
+                    }
+                });
+            }
             return;
         }
         let pad = ((viewport.size.height - bounds.size.height) * 0.5).clamp(px(0.), px(6.));
