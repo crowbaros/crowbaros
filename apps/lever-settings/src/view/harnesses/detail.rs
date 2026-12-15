@@ -48,14 +48,17 @@ pub(super) fn render_instance_detail(
         .flex()
         .items_center()
         .gap(px(8.))
-        .child(harness_icon(
-            inst.config.kind,
-            accent,
-            has_twin(inst, &state.snapshot().instances),
-            28.,
-            palette.surface,
-            palette,
-        ))
+        .child(
+            harness_icon(
+                inst.config.kind,
+                accent,
+                has_twin(inst, &state.snapshot().instances),
+                28.,
+                palette.surface,
+                palette,
+            )
+            .mb_auto(),
+        )
         .child(
             div()
                 .id("instance-heading")

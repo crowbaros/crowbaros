@@ -69,14 +69,17 @@ pub(super) fn render_left_rail(
             .flex()
             .items_center()
             .gap(px(6.0))
-            .child(harness_icon(
-                inst.config.kind,
-                &inst.config.accent,
-                has_twin(inst, &state.snapshot().instances),
-                20.0,
-                if selected { palette.surface } else { palette.canvas },
-                palette,
-            ))
+            .child(
+                harness_icon(
+                    inst.config.kind,
+                    &inst.config.accent,
+                    has_twin(inst, &state.snapshot().instances),
+                    20.0,
+                    if selected { palette.surface } else { palette.canvas },
+                    palette,
+                )
+                .mb_auto(),
+            )
             .child(
                 div()
                     .flex_1()

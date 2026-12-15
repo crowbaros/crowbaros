@@ -248,7 +248,7 @@ pub(super) fn render_models_section(
             div()
                 .w_full()
                 .px(px(16.))
-                .py(px(5.))
+                .py(px(4.))
                 .line_height(px(18.))
                 .rounded(px(8.))
                 .hover(move |s| s.bg(rgb(palette.surface_elevated)))
