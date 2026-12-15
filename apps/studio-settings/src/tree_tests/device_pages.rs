@@ -509,3 +509,54 @@ fn the_first_lines_of_system_pages_leave_room_for_the_scrollbar() {
         }
     }
 }
+
+#[test]
+fn the_display_status_fits_beside_the_actions_in_a_compact_window() {
+    use gpui::{TextRun, font, px};
+    let platform = gpui_platform::current_platform(true);
+    let mut app = TestAppContext::build_with_text_system(gpui::TestDispatcher::new(0), None, platform.text_system());
+    app.update(crowbar_ui::load_fonts);
+    app.update(crate::bind_settings_keys);
+    let dir = tempfile::tempdir().unwrap();
+    let (paths, backends) = fake_backends(&dir);
+    let (_, cx) = app.add_window_view(|w, cx| Settings::new(paths, backends, w, cx));
+    resize(cx, 980., 720.);
+    click_control(cx, Role::Tab, "Displays");
+    for draft in [true, false] {
+        if draft {
+            click_control(cx, Role::RadioButton, "Scale 150%");
+        } else {
+            keypress(cx, "ctrl-z");
+            keypress(cx, "f5");
+        }
+        for width in [209., 213., 284.] {
+            resize(cx, width, 133.);
+            let tree = capture_window_tree(cx).unwrap();
+            let report = crowbar_ui::audit_tree(Some(&tree)).unwrap();
+            let status = report.controls.iter().find(|c| c.role == Role::Status).unwrap();
+            let caption = &status.name;
+            let needed = cx.update(|w, _| {
+                let run = TextRun {
+                    font: font(crowbar_ui::FONT_UI),
+                    len: caption.len(),
+                    ..Default::default()
+                };
+                let line = w
+                    .text_system()
+                    .shape_line(caption.clone().into(), px(12.), &[run], None);
+                f64::from(f32::from(line.width()) * w.scale_factor())
+            });
+            let available = status.bounds.unwrap().width();
+            assert!(available >= needed, "{caption} needs {needed}, has {available}");
+            let (_, node) = tree.nodes.iter().find(|(id, _)| *id == status.id).unwrap();
+            assert_eq!(
+                node.description(),
+                Some(if draft {
+                    "Pending display changes · not applied"
+                } else {
+                    "Display settings up to date"
+                })
+            );
+        }
+    }
+}
