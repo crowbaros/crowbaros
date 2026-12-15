@@ -1507,6 +1507,11 @@ another crate can therefore fail the run that introduces the reader.
   directories there are and to the crates whose sources name each.
 - **A change runs what depends on it.** A change to a crate runs that crate
   and every crate that depends on it, by any chain.
+- **Interface tests keep Cargo's shared features.** Interface selects all
+  GPUI packages together. For a pull request where every affected package
+  has just one testable binary of the same name, it runs those binaries.
+  Any other target, including a separate integration test, keeps the whole
+  suite. On `main` and weekly runs, Interface always runs the whole suite.
 - **Files a crate reads from outside its own directory** are named with the
   crate that reads them: a file a crate embeds, a directory a crate's tests
   read, and a README a crate's tests read.

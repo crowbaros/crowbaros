@@ -522,6 +522,40 @@ class Changes(unittest.TestCase):
                                         env=env, check=True, text=True, capture_output=True)
                 self.assertEqual(result.stdout.splitlines(), [f'test --locked --all-features{args}'] if tested else [])
 
+    def test_interface_narrows_only_to_complete_binary_suites_on_pull_requests(self):
+        script = step_script('Test Interface')
+        packages = ['crowbar-ui', 'crowbaros-shell', 'crowbaros-viewer']
+        all_packages = [arg for name in packages for arg in ('-p', name)]
+        shell, viewer = packages[1:]
+        targets = [{'name': name, 'targets': [{'name': name, 'kind': [kind], 'test': True}]}
+                   for name, kind in zip(packages, ['lib', 'bin', 'bin'])]
+        cargo = """cargo() {
+          if [[ "$1" == metadata ]]; then printf '%s' "$METADATA"; else printf '%s\\n' "$@"; fi
+        }
+        """
+
+        def selected(affected, event='pull_request'):
+            env = dict(os.environ, EVENT=event, AFFECTED=affected, INTERFACE_PACKAGES_ALL=' '.join(packages),
+                       METADATA=json.dumps({'packages': targets}))
+            result = subprocess.run(['bash', '-eo', 'pipefail', '-c', cargo + script],
+                                    env=env, text=True, check=True, capture_output=True)
+            argv = result.stdout.splitlines()
+            prefix = ['test', '--locked', '--all-features', *all_packages]
+            self.assertEqual(argv[:len(prefix)], prefix)
+            return argv[len(prefix):]
+
+        self.assertEqual(selected(shell), ['--bin', shell])
+        self.assertEqual(selected(f'{shell} {viewer}'), ['--bin', shell, '--bin', viewer])
+        self.assertEqual(selected(shell, 'push'), [])
+        self.assertEqual(selected(shell, 'schedule'), [])
+        self.assertEqual(selected(' '.join(packages)), [])
+        self.assertEqual(selected('unknown'), [])
+        self.assertEqual(selected(''), [])
+        targets[1]['targets'].append({'name': 'journey', 'kind': ['test'], 'test': True})
+        self.assertEqual(selected(shell), [])
+        self.assertEqual(selected(f'{shell} {viewer}'), [])
+        self.assertEqual(selected(viewer), ['--bin', viewer])
+
     def test_shared_libs_propagate_to_their_dependents(self):
         head = self.commit({'libs/crowbar-theme/src/lib.rs': 'pub fn ok() {}\n'})
         needs = self.needs(base=self.first, head=head)
