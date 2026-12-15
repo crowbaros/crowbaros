@@ -898,7 +898,12 @@ impl AgentSurface {
                 .filter(|_| turn.turn == 1)
                 .map(|link| &link.kind)
         });
-        let mut turn_col = div().w_full().flex().flex_col().gap(px(12.));
+        let short_brief = short && assignment.is_some();
+        let mut turn_col = div()
+            .w_full()
+            .flex()
+            .flex_col()
+            .gap(px(if short_brief { 8. } else { 12. }));
         if turn.from_task {
             turn_col = turn_col
                 .when(
@@ -928,45 +933,45 @@ impl AgentSurface {
                     .child(div().min_w_0().text_ellipsis().child(wait_came_line(&turn.message))),
             );
         } else if let Some(kind) = assignment {
+            let title = format!("{} brief", kind.label());
+            let warning = "Messages and files sent to a Model can’t be recalled.";
             turn_col = turn_col.child(
                 div()
                     .w_full()
                     .rounded(px(style::RADIUS_M))
                     .bg(rgb(style::block_fill(p)))
                     .px(px(12.))
-                    .py(px(10.))
+                    .py(px(if short { 6. } else { 10. }))
                     .flex()
                     .flex_col()
                     .gap(px(4.))
                     .child(
                         div()
-                            .w_full()
-                            .flex()
-                            .flex_wrap()
-                            .justify_between()
-                            .gap_x(px(8.))
+                            .id(("brief-title", turn.turn))
+                            .role(Role::Heading)
+                            .aria_label(title.clone())
                             .text_size(px(style::SMALL))
                             .line_height(px(17.))
                             .text_color(rgb(p.muted))
-                            .child(
-                                div()
-                                    .font_weight(FontWeight::SEMIBOLD)
-                                    .child(format!("{} brief", kind.label())),
-                            )
-                            .when(
-                                controller.opened_turns.contains(&turn.turn) || turn.acts.is_empty(),
-                                |row| {
-                                    row.child(
-                                        div()
-                                            .id(("brief-effect", turn.turn))
-                                            .role(Role::Label)
-                                            .aria_label("Messages and files sent to a Model can’t be recalled.")
-                                            .child("Sent messages and files can’t be recalled."),
-                                    )
-                                },
-                            ),
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .child(title),
                     )
-                    .child(sel.selectable_plain(&format!("assignment-{}", turn.turn), turn.message.clone(), "")),
+                    .child(sel.selectable_plain(&format!("assignment-{}", turn.turn), turn.message.clone(), ""))
+                    .when(
+                        controller.opened_turns.contains(&turn.turn) || turn.acts.is_empty(),
+                        |brief| {
+                            brief.child(
+                                div()
+                                    .id(("brief-effect", turn.turn))
+                                    .role(Role::Label)
+                                    .aria_label(warning)
+                                    .text_size(px(style::SMALL))
+                                    .line_height(px(17.))
+                                    .text_color(rgb(p.muted))
+                                    .child(warning),
+                            )
+                        },
+                    ),
             );
         } else {
             let thread_id = controller.state.thread().map(str::to_string);

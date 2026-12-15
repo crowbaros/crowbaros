@@ -2943,7 +2943,15 @@ fn review_navigation_keeps_the_child_while_the_drawer_gains_room_for_the_parent_
         if beside {
             let hide = control(win, "review-hide").unwrap();
             let pop = control(win, "pop-out").unwrap();
+            let close = control(win, "close").unwrap();
             assert!(hide.right() + px(12.) < pop.left() && hide.top() > pop.top());
+            assert!(pop.right() <= close.left());
+            let tree = win.activate_a11y().unwrap();
+            assert!(
+                tree.nodes
+                    .iter()
+                    .any(|(_, n)| n.label() == Some("Put away the drawer (Super+Space)"))
+            );
             let sibling = control(win, "task:other").unwrap();
             let reply = control(win, "review-back").unwrap();
             assert!(reply.top() > sibling.bottom());
@@ -3795,8 +3803,13 @@ fn review_evidence_keeps_the_actions_in_reach_and_the_recheck_in_the_composer(cx
         assert_eq!(snapshot.place.unwrap().turn, 1);
     });
     let show = control(win, "review-evidence").unwrap();
+    view.read_with(win, |v, _| {
+        let area = v.frame.borrow().thread_area.unwrap();
+        assert!(show.is_contained_within(&area), "{show:?} in {area:?}");
+    });
     win.simulate_click(show.center(), Default::default());
     win.run_until_parked();
+    assert!(model.read_with(win, |m, _| m.agent.render_snapshot().review_details));
     model.update(win, |m, _| {
         m.agent.handle_event(report(true));
     });
@@ -3899,11 +3912,19 @@ fn a_review_brief_keeps_the_send_warning_without_a_saved_observation(cx: &mut gp
     let (_, win) = cx.add_window_view(|_, cx| super::AgentSurface::new(model, "Virtual-1".into(), 0., 1280., true, cx));
     win.run_until_parked();
     let tree = win.activate_a11y().unwrap();
-    assert!(
+    let position = |role, label| {
         tree.nodes
             .iter()
-            .any(|(_, n)| n.label() == Some("Messages and files sent to a Model can’t be recalled."))
+            .find(|(_, n)| n.role() == role && n.label() == Some(label))
+            .and_then(|(_, n)| n.bounds())
+            .unwrap_or_else(|| panic!("Missing {label}"))
+    };
+    let title = position(gpui::Role::Heading, "Review brief");
+    let warning = position(
+        gpui::Role::Label,
+        "Messages and files sent to a Model can’t be recalled.",
     );
+    assert!(warning.y0 > title.y1 + title.height(), "{title:?} {warning:?}");
 }
 
 #[gpui::test]

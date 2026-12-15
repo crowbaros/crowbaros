@@ -614,11 +614,27 @@ impl AgentSurface {
 
         let dock_button = dock_button.when(!popped && state.task_parent().is_none(), |d| d.ml(px(8.)));
         if !popped {
-            return bar.child(dock_button).child(
-                style::icon_button("close-agent-surface", "close", "Put away (Super+Space)", true, p)
-                    .child(tracked(&self.frame, "close".into(), false))
-                    .on_mouse_down(MouseButton::Left, |_, w, _| w.prevent_default())
-                    .on_click(cx.listener(|this, _, w, cx| this.put_away(w, cx))),
+            let close = style::icon_button(
+                "close-agent-surface",
+                "close",
+                "Put away the drawer (Super+Space)",
+                true,
+                p,
+            )
+            .child(tracked(&self.frame, "close".into(), false))
+            .on_mouse_down(MouseButton::Left, |_, w, _| w.prevent_default())
+            .on_click(cx.listener(|this, _, w, cx| this.put_away(w, cx)));
+            return bar.child(
+                div()
+                    .id("drawer-controls")
+                    .role(Role::Group)
+                    .aria_label("Drawer controls")
+                    .flex_none()
+                    .flex()
+                    .gap(px(4.))
+                    .when(beside, |d| d.rounded(px(style::RADIUS_M)).bg(rgb(style::block_fill(p))))
+                    .child(dock_button)
+                    .child(close),
             );
         }
 
