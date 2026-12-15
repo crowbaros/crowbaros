@@ -4,10 +4,10 @@ use crate::common;
 
 use common::*;
 use serde_json::json;
-use std::io::{self, Read, Write};
+use std::io::{Read, Write};
 use std::os::unix::fs::{MetadataExt, PermissionsExt};
 use std::os::unix::net::UnixStream;
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::mpsc;
 use std::time::{Duration, Instant};
 
 #[test]
@@ -416,49 +416,48 @@ fn a_peer_that_reads_nothing_is_held_and_loses_nothing_it_sent() {
 
 #[test]
 fn a_peer_that_keeps_sending_and_reading_is_answered_beside_the_others() {
-    const REQUESTS: usize = 400_000;
+    const BATCH: usize = 1_000;
 
     let dir = TempDir::new();
     let uid = my_uid();
     let mut lever = RunningLever::start(&dir.0, uid, uid);
 
-    let busy = handshake(&lever.person);
+    let mut busy = handshake(&lever.person);
     busy.set_read_timeout(Some(Duration::from_secs(20))).unwrap();
     busy.set_write_timeout(Some(Duration::from_secs(20))).unwrap();
-    let mut busy_writer = busy.try_clone().unwrap();
-    let mut busy_reader = busy;
-
-    // Exceeds one wake's capacity so the shell request below is served concurrently.
-    let writer = std::thread::spawn(move || {
-        let request = encode_frame(&json!({ "op": "status" }));
-        let chunk: Vec<u8> = request.iter().copied().cycle().take(request.len() * 1000).collect();
-        for _ in 0..REQUESTS / 1000 {
-            busy_writer.write_all(&chunk)?;
-        }
-        Ok::<(), io::Error>(())
-    });
-    let answered = std::sync::Arc::new(AtomicUsize::new(0));
-    let counted = answered.clone();
+    let mut writer = busy.try_clone().unwrap();
+    let (sent, batches) = mpsc::channel();
+    let (active, ready) = mpsc::channel();
     let reader = std::thread::spawn(move || {
-        for _ in 0..REQUESTS {
-            let reply = read_frame(&mut busy_reader)?;
-            assert_eq!(reply["reply"], "status");
-            counted.fetch_add(1, Ordering::Relaxed);
+        for (index, ()) in batches.into_iter().enumerate() {
+            for _ in 0..BATCH {
+                assert_eq!(read_frame(&mut busy).unwrap()["reply"], "status");
+            }
+            if index == 0 {
+                active.send(()).unwrap();
+            }
         }
-        Ok::<UnixStream, io::Error>(busy_reader)
+        busy
     });
 
-    let deadline = Instant::now() + Duration::from_secs(20);
-    while answered.load(Ordering::Relaxed) < 1000 {
-        assert!(Instant::now() < deadline, "the busy peer was not answered");
-        std::thread::sleep(Duration::from_millis(1));
-    }
-    let mut shell = handshake(&lever.surface);
-    write_frame(&mut shell, &json!({ "op": "status" })).unwrap();
-    assert_eq!(read_frame(&mut shell).unwrap()["reply"], "status");
+    let surface = lever.surface.clone();
+    let shell = std::thread::spawn(move || {
+        ready
+            .recv_timeout(Duration::from_secs(20))
+            .expect("the busy peer was not answered");
+        let mut shell = handshake(&surface);
+        write_frame(&mut shell, &json!({ "op": "status" })).unwrap();
+        assert_eq!(read_frame(&mut shell).unwrap()["reply"], "status");
+    });
 
-    writer.join().unwrap().expect("the busy peer's requests were all taken");
-    let mut busy = reader.join().unwrap().expect("the busy peer's replies all came");
+    let requests = encode_frame(&json!({ "op": "status" })).repeat(BATCH);
+    while !shell.is_finished() {
+        writer.write_all(&requests).unwrap();
+        sent.send(()).unwrap();
+    }
+    drop(sent);
+    shell.join().unwrap();
+    let mut busy = reader.join().unwrap();
 
     write_frame(&mut busy, &json!({ "op": "status" })).unwrap();
     assert_eq!(read_frame(&mut busy).unwrap()["reply"], "status");
