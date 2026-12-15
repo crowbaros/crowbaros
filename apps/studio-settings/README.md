@@ -243,11 +243,11 @@ work from a terminal too.
 ## System pages
 
 On pages such as Sound and About, choose **Refresh** or press **F5**
-to read the current settings again. The footer shows progress while
-Settings reads. Pressing F5 from a control inside the page moves
-focus to **Refresh** so a new item cannot take over that control’s
-focus. In a small window, choose **Error details** to read a message
-and **Back** to return to the page.
+to read the current settings again. The footer shows progress.
+Pressing F5 from a control inside the page moves focus to **Refresh**.
+If the list of snapshots changes while you read it, focus leaves
+the old Restore button. In a small window, choose **Error details**
+to read a message and **Back** to return to the page.
 
 Use the wheel, drag the scrollbar or press **Page Up** and **Page Down**.
 **Home** and **End** go to the top and bottom. In a text field, Home
@@ -256,8 +256,13 @@ Scrolling a control out of view moves focus to the page so Enter
 cannot activate it.
 
 On **Displays**, **Undo** and **Apply changes** take the place of
-**Refresh** while you have a draft. In a small window, the button
-reads **Apply**. F5 leaves the draft alone.
+**Refresh** while you have a draft. In a small window, **Not applied**
+means the display still uses its current settings. Choose **Apply**
+to use the draft or **Undo** to discard it. F5 leaves the draft alone.
+
+| Current display settings | Pending display change |
+| --- | --- |
+| ![Refresh in One Light](docs/assets/displays-refresh.webp) | ![Undo and Apply in One Dark](docs/assets/displays-draft.webp) |
 
 ## Storage & Snapshots
 
