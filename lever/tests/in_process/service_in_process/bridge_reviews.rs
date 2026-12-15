@@ -46,6 +46,65 @@ fn give(auth: &str) -> serde_json::Value {
 }
 
 #[test]
+fn review_targets_count_each_child_with_follow_ups_once_when_the_folder_check_returns() {
+    let dir = TempDir::new();
+    let (mut svc, handle, mut log, db, thread, auth, _) = caller(&dir, HarnessKind::OpenCode);
+    let rules = json!({"op":"set-project-delegation","expected":[],"projects":[{"folder":dir.0,"allowed":[]}]});
+    assert!(svc.handle_request(1, true, false, &rules, &mut log).reply.is_none());
+    assert_eq!(project_reply(&mut svc, &mut log, 1)["reply"], "ok");
+    let targets = json!({"op":"mcp-call","auth":auth,"meta_session":"main","tool":"review_targets","arguments":{}});
+    let spawns = handle.spawns();
+    let pending = svc.handle_request(2, false, true, &targets, &mut log);
+    assert!(pending.reply.is_none() && pending.broadcasts.is_empty());
+    db.execute(
+        "INSERT INTO task_groups (id,parent_thread,parent_turn,caller_key,request_hash,created_at)
+         VALUES ('group',?1,1,'check','identity',1)",
+        [&thread],
+    )
+    .unwrap();
+    db.execute_batch(
+        "INSERT INTO threads (id,title,cwd,created_at,updated_at)
+         VALUES ('one','One','/tmp',1,2), ('two','Two','/tmp',1,2);
+         INSERT INTO turns (thread_id,turn_number,message,state,created_at,ended_at)
+         VALUES ('one',1,'First','done',1,2), ('two',1,'Second','done',1,2),
+                ('one',2,'Follow up','working',3,NULL);
+         INSERT INTO tasks (id,group_id,position,instance,model,cwd,access,state,created_at,ended_at,child_thread,child_turn)
+         VALUES ('first','group',0,'fake','example','/tmp','read-only','done',1,2,'one',1),
+                ('second','group',1,'fake','example','/tmp','read-only','done',1,2,'two',1);
+         INSERT INTO queued (id,thread_id,turn_number,text,state,created_at)
+         VALUES ('next','two',1,'Follow up','queued',3), ('later','two',1,'More','queued',4);"
+    ).unwrap();
+    let reply = project_reply(&mut svc, &mut log, 2);
+    assert_eq!(reply["ok"], true, "{reply}");
+    let choices: serde_json::Value = serde_json::from_str(reply["text"].as_str().unwrap()).unwrap();
+    assert_eq!(choices["capacity"], json!({"limit":3,"active":2,"available":1}));
+    assert_eq!(choices["targets"][0]["status"], "project-restricted");
+    assert_eq!(handle.spawns(), spawns);
+    svc.shutdown(&mut log).unwrap();
+}
+
+#[test]
+fn review_targets_report_an_unreadable_count_without_guessing_or_starting_work() {
+    let dir = TempDir::new();
+    let (mut svc, handle, mut log, db, _, auth, _) = caller(&dir, HarnessKind::OpenCode);
+    let targets = json!({"op":"mcp-call","auth":auth,"meta_session":"main","tool":"review_targets","arguments":{}});
+    let spawns = handle.spawns();
+    let polls = svc.wait_poll_fds().len();
+    db.execute_batch("ALTER TABLE queued RENAME TO unavailable").unwrap();
+    let outcome = svc.handle_request(2, false, true, &targets, &mut log);
+    assert!(outcome.broadcasts.is_empty() && outcome.subscribe.is_none());
+    let reply = outcome.reply.unwrap();
+    assert_eq!(reply["ok"], false, "{reply}");
+    assert_eq!(reply["text"], "Could not check this thread’s task capacity.");
+    db.execute_batch("ALTER TABLE unavailable RENAME TO queued").unwrap();
+    let restored = svc.handle_request(2, false, true, &targets, &mut log).reply.unwrap();
+    assert_eq!(restored["ok"], true, "{restored}");
+    assert_eq!(handle.spawns(), spawns);
+    assert_eq!(svc.wait_poll_fds().len(), polls);
+    svc.shutdown(&mut log).unwrap();
+}
+
+#[test]
 fn review_tools_require_a_verified_adapter_owner_and_live_main_turn() {
     for kind in [HarnessKind::Acp, HarnessKind::OpenCode] {
         let dir = TempDir::new();

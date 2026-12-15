@@ -21,6 +21,25 @@ enum ReviewChoice {
     Unavailable(&'static str),
 }
 
+#[derive(serde::Serialize)]
+pub(super) struct ReviewCapacity {
+    limit: usize,
+    active: usize,
+    available: usize,
+}
+
+impl ReviewCapacity {
+    fn require(&self, count: usize) -> Result<(), RequestOutcome> {
+        if count > self.available {
+            return Err(refused(&format!(
+                "This parent has {} of {} places free for attached tasks. Wait for a task or a follow-up to finish.",
+                self.available, self.limit
+            )));
+        }
+        Ok(())
+    }
+}
+
 fn evidence_reply(thread: String, evidence: Option<crowbar_protocol::lever::ReviewEvidence>) -> RequestOutcome {
     RequestOutcome {
         reply: Some(
@@ -237,6 +256,15 @@ impl Service {
         )
     }
 
+    pub(super) fn review_capacity(&self, thread: &str) -> Result<ReviewCapacity, RequestOutcome> {
+        let active = self.recorded().review_count(thread, None).map_err(storage)?;
+        Ok(ReviewCapacity {
+            limit: MAX_ACTIVE_REVIEWS,
+            active,
+            available: MAX_ACTIVE_REVIEWS.saturating_sub(active),
+        })
+    }
+
     pub(super) fn admit_review(&self, request: &ReviewGroup) -> Result<ThreadMeta, RequestOutcome> {
         let record = self.recorded();
         if let Some((receipt, same)) = record.prior_review(request).map_err(storage)? {
@@ -261,9 +289,7 @@ impl Service {
                 "Choose an existing parent turn.",
             ));
         }
-        if record.review_count(&request.thread, None).map_err(storage)? >= MAX_ACTIVE_REVIEWS {
-            return Err(refused("This parent already has three active tasks."));
-        }
+        self.review_capacity(&request.thread)?.require(1)?;
         Ok(parent)
     }
 
@@ -447,11 +473,7 @@ impl Service {
         if count == 0 {
             return Err(refused(&refusals.join("\n")));
         }
-        if self.recorded().review_count(&request.thread, None).map_err(storage)? + count > MAX_ACTIVE_REVIEWS {
-            return Err(refused(
-                "A parent can have at most three active tasks. Wait for a task or a follow-up to finish.",
-            ));
-        }
+        self.review_capacity(&request.thread)?.require(count)?;
         Ok(plans)
     }
 

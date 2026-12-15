@@ -1,8 +1,9 @@
 use super::super::decode::ReviewCaller;
+use super::super::delegation::ReviewCapacity;
 use super::super::instances::ProjectCheck;
 use super::super::turns::TurnDispatch;
 use super::super::wire::ReplyFrame;
-use super::{HarnessKey, McpCall, RequestOutcome, Service, error_outcome, mcp, mcp_result};
+use super::{HarnessKey, McpCall, RequestOutcome, Service, WireReply, error_outcome, mcp, mcp_result};
 use crate::log::Log;
 use crate::store::{ReviewFolder, ReviewGroup, ReviewResult, TaskEvidence};
 use crowbar_protocol::lever::{DelegationWhen, ErrorCode, ReviewAssignment, TaskChild};
@@ -63,6 +64,13 @@ struct Discovery {
     instance: Option<String>,
 }
 
+#[derive(Serialize)]
+struct DiscoveryReply<'a> {
+    #[serde(flatten)]
+    choices: &'a WireReply,
+    capacity: ReviewCapacity,
+}
+
 #[derive(serde::Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Submission {
@@ -118,6 +126,19 @@ pub(in super::super) fn review_reply(mut outcome: RequestOutcome) -> RequestOutc
 }
 
 impl Service {
+    pub(in super::super) fn review_targets_reply(&self, mut outcome: RequestOutcome) -> RequestOutcome {
+        let Some(choices @ WireReply::ReviewTargets { thread, .. }) =
+            outcome.reply.as_ref().and_then(ReplyFrame::as_reply)
+        else {
+            return review_reply(outcome);
+        };
+        outcome.reply = Some(match self.review_capacity(thread) {
+            Ok(capacity) => tool_json(&DiscoveryReply { choices, capacity }),
+            Err(_) => mcp_result(false, "Could not check this thread’s task capacity.".into(), None),
+        });
+        outcome
+    }
+
     pub(super) fn review_call(
         &mut self,
         thread: &str,
@@ -274,7 +295,8 @@ impl Service {
     ) -> RequestOutcome {
         review_reply(match tool {
             ReviewTool::Targets(instance) => {
-                self.handle_review_targets(peer, thread.to_string(), instance, Some(caller))
+                let outcome = self.handle_review_targets(peer, thread.to_string(), instance, Some(caller));
+                return self.review_targets_reply(outcome);
             }
             ReviewTool::Give(request) => self.handle_review(peer, request, Some(caller)),
             ReviewTool::Stop(child) => self.cancel_review(child, log),

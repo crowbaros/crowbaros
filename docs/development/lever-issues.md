@@ -606,6 +606,11 @@ does not reserve a place or promise that a target can launch.
   before allocation and explain a refusal. Preserve identical retries. Keep
   older clients working and avoid polling or a new background process.
 
+The [bridge](../../lever/README.md#reviews-through-the-crowbar-bridge)
+reports the parent’s available places. The
+[capacity checks](lever-capacity-2026-12-15.md) cover follow-ups,
+promotion, retries and a change while a group waits for confirmation.
+
 ## 6. Working alongside the Agent
 
 The person can go from an assignment to the actual window and help there. The

@@ -181,7 +181,7 @@ pub(crate) fn review_tool_definitions() -> Vec<Value> {
     vec![
         json!({
             "name": TOOL_REVIEW_TARGETS,
-            "description":"List read-only review and research choices for this thread’s folder, with or without a project. Use the exact instance, Model and effort of an available target. Never replace a requested reviewer without asking.",
+            "description":"List read-only review and research choices for this thread’s folder, with or without a project. See capacity.available for free places across this thread’s groups. This snapshot reserves nothing and does not guarantee launch. Use the exact instance, Model and effort of an available target. Never replace a requested reviewer without asking.",
             "inputSchema":{"type":"object","properties":{"instance":name},"additionalProperties":false},
             "annotations":read
         }),

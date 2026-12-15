@@ -45,6 +45,138 @@ fn report(peer: &mut UnixStream, parent: &str, n: u64) -> Vec<Value> {
 }
 
 #[test]
+fn review_targets_show_only_this_parents_capacity_across_groups_and_instances() {
+    let dir = TempDir::new();
+    let mut spare = codex_instance("spare", "Spare", &dir.0.join("spare"));
+    spare["enabled"] = json!(false);
+    let (lever, mut peer, parent) = review_parent_with_instances(&dir.0, vec![spare]);
+    let mut other = handshake(&lever.person);
+    let (foreign, n) = send(&mut other, None, "Another parent");
+    turn_events(&mut other, &foreign, n);
+    let private = call(&mut other, review(&foreign, "private", "wait"));
+    assert_eq!(private["reply"], "review-accepted", "{private}");
+
+    let targets = json!({"name":"review_targets","arguments":{}});
+    let filtered = json!({"name":"review_targets","arguments":{"instance":"spare"}});
+    let forged = json!({"name":"review_targets","arguments":{"thread":foreign}});
+    let mut research = bridge_assignment("question", "wait");
+    research["arguments"]["research"] = json!({});
+    let pair = give("pair", &["wait", "wait"]);
+    let extra = bridge_assignment("full", "wait");
+    let n = send_calls(
+        &dir.0,
+        &mut peer,
+        &parent,
+        json!([
+            targets, research, filtered, pair, targets, research, pair, extra, forged
+        ]),
+    );
+    let result = tool_results(&mut peer, &parent, n);
+    let replies = result["replies"].as_array().unwrap();
+    let [
+        empty,
+        question,
+        partial,
+        group,
+        full,
+        retry,
+        group_retry,
+        overflow,
+        denied,
+    ] = replies.as_slice()
+    else {
+        panic!("Missing review tool reply: {result}");
+    };
+    assert_eq!(denied, &json!({"error":"Give only the optional harness instance."}));
+    let all = call(&mut peer, json!({"op":"review-targets","thread":parent}));
+    let one = call(
+        &mut peer,
+        json!({"op":"review-targets","thread":parent,"instance":"spare"}),
+    );
+    assert_eq!(one["targets"][0]["status"], "off", "{one}");
+    assert!(
+        full["targets"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|t| t["instance"] == "fixture" && t["status"] == "available")
+    );
+    for (reply, active, legacy) in [(empty, 0, &all), (partial, 1, &one), (full, 3, &all)] {
+        assert!(legacy.get("capacity").is_none());
+        let mut expected = legacy.clone();
+        expected["capacity"] = json!({"limit":3,"active":active,"available":3-active});
+        assert_eq!(reply, &expected);
+        let decoded: crowbar_protocol::lever::Reply = serde_json::from_value(reply.clone()).unwrap();
+        assert_eq!(&serde_json::to_value(decoded).unwrap(), legacy);
+    }
+    assert_eq!(question["reply"], "research-accepted");
+    assert_eq!(group["tasks"].as_array().unwrap().len(), 2);
+    assert_eq!(retry, question);
+    assert_eq!(group_retry, group);
+    let error = overflow["error"].as_str().unwrap();
+    assert!(error.contains("0 of 3") && error.contains("follow-up"), "{error}");
+    assert_eq!(call(&mut other, json!({"op":"stop","thread":foreign}))["reply"], "ok");
+    assert_eq!(call(&mut peer, json!({"op":"stop","thread":parent}))["reply"], "ok");
+}
+
+#[test]
+fn review_targets_reserve_no_places_while_a_group_waits_for_confirmation() {
+    let dir = TempDir::new();
+    let (lever, mut peer, parent) = review_parent(&dir.0);
+    let mut person = handshake(&lever.person);
+    let settings = json!({"op":"set-delegation","expected":{},"delegation":{"when":"ask-before-delegating"}});
+    assert_eq!(call(&mut person, settings)["reply"], "ok");
+    let targets = json!({"name":"review_targets","arguments":{}});
+    let three = give("inspect", &["One", "Two", "Three"]);
+    let n = send_calls(&dir.0, &mut peer, &parent, json!([targets, three, targets]));
+    let request = read_until(&mut peer, |event| event["event"] == "request");
+    assert_eq!(request["state"], "waiting", "{request}");
+    let working = call(&mut person, review(&parent, "another", "wait"));
+    assert_eq!(working["reply"], "review-accepted", "{working}");
+    let yes = json!({"op":"answer","thread":parent,"request":request["request"],"answer":"once"});
+    assert_eq!(call(&mut person, yes)["reply"], "ok");
+    let results = tool_results(&mut peer, &parent, n);
+    let replies = &results["replies"];
+    assert_eq!(replies[0]["capacity"]["available"], 3);
+    let error = replies[1]["error"].as_str().unwrap();
+    assert!(error.contains("2 of 3") && error.contains("follow-up"), "{error}");
+    assert_eq!(replies[2]["capacity"]["available"], 2);
+    let db = store(&lever);
+    for (table, count) in [("threads", 2), ("task_groups", 1), ("tasks", 1)] {
+        let actual: i64 = db
+            .query_row(&format!("SELECT COUNT(*) FROM {table}"), [], |row| row.get(0))
+            .unwrap();
+        assert_eq!(actual, count, "{table}");
+    }
+    assert_eq!(call(&mut person, json!({"op":"stop","thread":parent}))["reply"], "ok");
+}
+
+#[test]
+fn review_targets_reclaim_a_place_after_completion_and_after_promotion() {
+    let dir = TempDir::new();
+    let (_lever, mut peer, parent) = review_parent(&dir.0);
+    let (_, receipt) = group(&mut peer, &dir.0, &parent, &["part 1", "part 2"]);
+    let members = &receipt["tasks"];
+    let capacity = |peer: &mut UnixStream| {
+        let targets = json!({"name":"review_targets","arguments":{}});
+        let n = send_calls(&dir.0, peer, &parent, json!([targets]));
+        tool_results(peer, &parent, n)["replies"][0]["capacity"].clone()
+    };
+    crate::common::wait_until("two running reviews", || {
+        dir.0.join("ready-1").exists() && dir.0.join("ready-2").exists()
+    });
+    assert_eq!(capacity(&mut peer), json!({"limit":3,"active":2,"available":1}));
+    std::fs::write(dir.0.join("release-1"), "").unwrap();
+    assert_eq!(review_ended(&mut peer, &members[0])["state"], "done");
+    assert_eq!(capacity(&mut peer), json!({"limit":3,"active":1,"available":2}));
+    let promote = json!({"op":"promote","thread":members[1]["child"],"task":members[1]["task"]});
+    assert_eq!(call(&mut peer, promote)["reply"], "ok");
+    assert_eq!(capacity(&mut peer), json!({"limit":3,"active":0,"available":3}));
+    std::fs::write(dir.0.join("release-2"), "").unwrap();
+    assert_eq!(review_ended(&mut peer, &members[1])["state"], "done");
+}
+
+#[test]
 fn a_retry_returns_the_same_ids_and_reverse_completion_yields_one_ordered_report() {
     let dir = TempDir::new();
     let (mut lever, mut peer, parent) = review_parent(&dir.0);
