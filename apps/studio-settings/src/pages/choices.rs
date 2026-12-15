@@ -210,14 +210,15 @@ impl Rows<'_> {
         };
         let group = div().flex().flex_col().min_w_0();
         if options.iter().all(|(_, chosen)| *chosen) {
-            let group = group.when(layout::Layout::fit(w) == layout::Layout::Compact, |group| {
-                group.line_height(px(16.))
-            });
+            let group = group
+                .debug_selector(move || name.into())
+                .when(layout::Layout::fit(w) == layout::Layout::Compact, |group| {
+                    group.line_height(px(16.))
+                });
             return with_note(
                 group.child(
                     div()
                         .id(name)
-                        .debug_selector(move || name.into())
                         .role(gpui::Role::Group)
                         .aria_label(label)
                         .when_some(field.description, gpui::StatefulInteractiveElement::aria_description)

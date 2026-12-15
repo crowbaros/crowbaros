@@ -480,7 +480,7 @@ fn all_six_app_purposes_stay_with_their_values_and_only_choices_take_tab(cx: &mu
 }
 
 #[test]
-fn the_last_app_keeps_its_category_in_view_at_the_end_of_a_short_page() {
+fn the_first_and_last_apps_keep_their_names_and_purposes_in_view() {
     let platform = gpui_platform::current_platform(true);
     let mut app = TestAppContext::build_with_text_system(gpui::TestDispatcher::new(0), None, platform.text_system());
     app.update(crowbar_ui::load_fonts);
@@ -495,7 +495,7 @@ fn the_last_app_keeps_its_category_in_view_at_the_end_of_a_short_page() {
     .unwrap();
     fs::write(
         backends.default_apps_paths.user_mimeapps.as_ref().unwrap(),
-        "[Default Applications]\nvideo/mp4=player.desktop\n",
+        "[Default Applications]\nx-scheme-handler/http=firefox.desktop\nvideo/mp4=player.desktop\n",
     )
     .unwrap();
     let (view, cx) = app.add_window_view(|w, cx| Settings::new(paths, backends, w, cx));
@@ -504,8 +504,14 @@ fn the_last_app_keeps_its_category_in_view_at_the_end_of_a_short_page() {
     let scroll = cx.read(|cx| view.read(cx).navigation.content.clone());
     for width in [209., 213., 284., 356., 640.] {
         resize(cx, width, 133.);
-        keypress(cx, "end");
+        keypress(cx, "home");
         let bounds = scroll.bounds();
+        let first = cx.debug_bounds("Web Browser").unwrap();
+        assert!(
+            first.top() >= bounds.top() && first.bottom() <= bounds.bottom(),
+            "first app at {width}: {first:?} in {bounds:?}"
+        );
+        keypress(cx, "end");
         let last = cx.debug_bounds("Media Player").unwrap();
         assert!(
             last.top() >= bounds.top() && last.bottom() <= bounds.bottom(),
