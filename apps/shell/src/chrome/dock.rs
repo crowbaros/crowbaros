@@ -130,6 +130,7 @@ pub(crate) struct Dock {
     model: Entity<Model>,
     pub(crate) hovered: Option<Hover>,
     paging: paging::Paging,
+    input_region: Option<Bounds<Pixels>>,
     /// The width the dock's layer was last asked to take.
     width: f32,
     /// Whether the dock has drawn a frame, so the compositor has configured
@@ -601,6 +602,7 @@ impl Dock {
             width,
             hovered: None,
             paging: Default::default(),
+            input_region: None,
             drawn: false,
             pulse_redraw: None,
         }
