@@ -97,6 +97,10 @@ impl<'a> Recorded<'a> {
         Ok(self.store.awaiting_review_results(thread)? || self.review_count(thread, None)? != 0)
     }
 
+    pub(super) fn pending_task_move(&self, thread: &str) -> Result<bool, String> {
+        Ok(self.meta(thread)?.is_some_and(|meta| meta.has_pending_move()) && self.needs_task_handoff(thread)?)
+    }
+
     pub(super) fn task_folder_matches(
         &self,
         thread: &str,

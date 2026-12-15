@@ -466,6 +466,20 @@ impl Service {
             self.turns.drain_done(thread_id);
             return;
         };
+        if !retry_move {
+            match self.recorded().pending_task_move(thread_id) {
+                Ok(false) => {}
+                Ok(true) => {
+                    self.turns.drain_done(thread_id);
+                    return;
+                }
+                Err(err) => {
+                    self.turns.retry_drain(thread_id, UNSAVED_RETRY);
+                    store_failed(log, &err);
+                    return;
+                }
+            }
+        }
         match self.record().queued_goes(thread_id, &queued.id) {
             Ok(true) => {}
             Ok(false) => return,
@@ -892,13 +906,7 @@ impl Service {
             if matches!(reply, Some(WireReply::Queued { .. }))
                 && client.caller == SendCaller::Person
                 && !self.thread_busy(thread)
-                && self
-                    .recorded()
-                    .meta(thread)
-                    .ok()
-                    .flatten()
-                    .is_some_and(|m| m.has_pending_move())
-                && self.recorded().needs_task_handoff(thread) == Ok(true)
+                && self.recorded().pending_task_move(thread) == Ok(true)
             {
                 self.drain_queue(thread, true, &mut outcome.broadcasts, log);
             }

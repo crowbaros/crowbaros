@@ -283,6 +283,10 @@ fn a_group_that_finishes_during_selection_follows_only_a_confirmed_move() {
         let db = store(&lever);
         assert!(resume(&mut peer, &parent)["pending_move"].is_object());
         expect_delivery(&db, "ready");
+        let target = dir.0.join("new-project");
+        let project = json!({"op":"make-project","thread":parent,"path":target});
+        assert_eq!(call(&mut peer, project)["code"], "refused");
+        assert!(!target.exists());
         let n = if cancel {
             select(&mut peer, &parent, "fixture", "fixture");
             1
@@ -934,14 +938,25 @@ fn a_person_can_retry_a_failed_move_with_queued_input_and_a_ready_group() {
         json!({"op":"send","thread":parent,"text":"First queued message"}),
     );
     assert_eq!(queued["reply"], "queued", "{queued}");
+    let db = store(&lever);
+    db.execute_batch(
+        "CREATE TABLE claims (message TEXT);
+         CREATE TRIGGER record_claim AFTER UPDATE OF state ON queued WHEN NEW.state='going'
+         BEGIN INSERT INTO claims VALUES (NEW.text); END;",
+    )
+    .unwrap();
     std::fs::write(dir.0.join("release-1"), "").unwrap();
     assert_eq!(review_ended(&mut watcher, &task)["state"], "done");
     std::fs::remove_file(hold).unwrap();
     let events = turn_events(&mut peer, &parent, n);
     assert_eq!(events.last().unwrap()["event"], "failed", "{events:?}");
-    let db = store(&lever);
     expect_delivery(&db, "ready");
     assert!(resume(&mut drawer, &parent)["pending_move"].is_object());
+    let claims = || {
+        db.query_row("SELECT count(*) FROM claims", [], |row| row.get::<_, i64>(0))
+            .unwrap()
+    };
+    assert_eq!(claims(), 0);
     assert!(!other.0.join("parent-prompts").exists());
     std::fs::remove_file(tighten).unwrap();
     let retry = call(
@@ -960,6 +975,7 @@ fn a_person_can_retry_a_failed_move_with_queued_input_and_a_ready_group() {
     }
     let received = prompts(&other.0);
     assert_eq!(received.len(), 3, "{received:?}");
+    assert_eq!(claims(), 2);
     assert!(received[0].contains("First queued message"));
     assert!(received[1].contains("Retry this move"));
     assert!(received[2].contains("Finding 1"));
