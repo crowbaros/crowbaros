@@ -14,9 +14,12 @@ pub(super) fn render_left_rail(
 ) -> gpui::Stateful<gpui::Div> {
     let connected = state.connected;
     let mut rail = crate::view::widgets::scrollable(palette, "harnesses-list-scroll", window, cx)
-        .w((window.viewport_size().width * 0.235).clamp(px(192.), px(232.)))
+        .role(Role::List)
+        .aria_label("Harnesses")
+        .w((window.viewport_size().width * 0.235).clamp(px(192.), px(232.)) + px(8.))
+        .m(px(-4.))
+        .p(px(4.))
         .flex_none()
-        .h_full()
         .gap(px(4.))
         .flex()
         .flex_col();

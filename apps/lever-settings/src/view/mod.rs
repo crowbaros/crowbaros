@@ -576,11 +576,8 @@ impl LeverSettingsView {
                 .gap(px(8.))
                 .rounded(px(8.0))
                 .border_1()
-                .border_color(if focused {
-                    rgb(palette.focus)
-                } else {
-                    gpui::transparent_black().into()
-                })
+                .border_color(gpui::transparent_black())
+                .focus_visible(move |s| crowbar_ui::compact::focus_ring(s, palette))
                 .when(active, |d| d.bg(gpui::rgba(palette.selection_bg())))
                 .when(!active, |d| {
                     d.hover(move |s| s.bg(rgb(palette.surface_elevated)).text_color(rgb(palette.text)))

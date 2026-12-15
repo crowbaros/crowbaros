@@ -484,10 +484,10 @@ fn render_setup(
             .child(Icon::Expand(view.editor() == Some(&Editor::Accent)).draw(14., palette.muted))
             .border_1()
             .border_color(gpui::transparent_black())
-            .when(
-                view.editor() == Some(&Editor::Accent) || (accent_trig_focused && connected),
-                |d| d.border_color(rgb(palette.focus)),
-            )
+            .when(view.editor() == Some(&Editor::Accent), |d| {
+                d.border_color(rgb(palette.focus))
+            })
+            .focus_visible(move |s| crowbar_ui::compact::focus_ring(s, palette))
             .when(connected, |d| d.cursor_pointer().hover(|s| s.opacity(0.85))),
         &accent_trig_focus,
         accent_trig_focused,

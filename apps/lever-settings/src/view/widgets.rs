@@ -5,7 +5,7 @@ use crate::state::LeverSettingsState;
 use crowbar_protocol::lever::{HarnessInstanceStatus, HarnessKind, InstanceState};
 use crowbar_ui::{
     FONT_MONO, RADIUS_CARD, RADIUS_CONTROL, TEXT_BODY, TEXT_LABEL, TEXT_SUPPORTING, TEXT_TECHNICAL, UiPalette,
-    harness_marks,
+    compact::focus_ring, harness_marks,
 };
 use gpui::{
     Div, FocusHandle, Focusable, FontWeight, Role, SharedString, Stateful, Toggled, Window, div, prelude::*, px, rgb,
@@ -221,9 +221,6 @@ impl<'a> WidgetCtx<'a> {
     }
 }
 
-/// Attaches mouse click + `Enter`/`Space` keyboard activation and a visible
-/// 1px focus border (reserving a transparent 1px border when unfocused so focus
-/// causes no layout shift).
 pub(crate) fn attach_activation(
     el: Stateful<Div>,
     focus: &FocusHandle,
@@ -233,11 +230,10 @@ pub(crate) fn attach_activation(
     palette: UiPalette,
     on_activate: impl Fn(&mut Window, &mut gpui::App) + 'static,
 ) -> Stateful<Div> {
-    let el = el.border_1().border_color(if focused && enabled {
-        rgb(palette.focus)
-    } else {
-        gpui::transparent_black().into()
-    });
+    let el = el
+        .border_1()
+        .border_color(gpui::transparent_black())
+        .focus_visible(move |s| focus_ring(s, palette));
     attach_activation_custom_border(el, focus, focused, enabled, stop_prop, on_activate)
 }
 
@@ -485,13 +481,7 @@ pub(crate) fn switch(
     let label = label.into();
     let track_bg = if on { palette.accent } else { palette.canvas };
     let thumb_bg = if on { palette.on_accent } else { palette.muted };
-    let border = if ctx.focused && enabled {
-        palette.focus
-    } else if on {
-        palette.accent
-    } else {
-        palette.line
-    };
+    let border = if on { palette.accent } else { palette.line };
     let toggled = if on { Toggled::True } else { Toggled::False };
 
     let track = div()
@@ -505,16 +495,7 @@ pub(crate) fn switch(
         .px(px(2.0))
         .flex()
         .items_center()
-        .when(ctx.focused && enabled, |d| {
-            d.child(
-                div()
-                    .absolute()
-                    .inset(px(-4.))
-                    .rounded_full()
-                    .border_1()
-                    .border_color(rgb(palette.focus)),
-            )
-        })
+        .when(ctx.focused && enabled, |d| focus_ring(d, palette))
         .when(on, gpui::Styled::justify_end)
         .when(!on, gpui::Styled::justify_start)
         .child(div().w(px(14.0)).h(px(14.0)).rounded_full().bg(rgb(thumb_bg)));
@@ -596,11 +577,8 @@ pub(crate) fn ghost_icon_action(
         .px(px(8.0))
         .rounded(px(6.0))
         .border_1()
-        .border_color(if ctx.focused && enabled {
-            rgb(palette.focus)
-        } else {
-            gpui::transparent_black().into()
-        })
+        .border_color(gpui::transparent_black())
+        .focus_visible(move |s| focus_ring(s, palette))
         .flex()
         .items_center()
         .justify_center()
@@ -705,25 +683,13 @@ pub(crate) fn subtle_button(
         .bg(bg)
         .border_1()
         .border_color(gpui::transparent_black())
-        .when(ctx.focused && enabled && !primary && !danger, |d| {
-            d.border_color(rgb(palette.focus))
-        })
+        .focus_visible(move |s| focus_ring(s, palette))
         .flex()
         .items_center()
         .justify_center()
         .text_size(px(TEXT_SUPPORTING))
         .font_weight(FontWeight::SEMIBOLD)
         .text_color(rgb(fg))
-        .when(ctx.focused && enabled && (primary || danger), |d| {
-            d.child(
-                div()
-                    .absolute()
-                    .inset(px(-4.))
-                    .rounded(px(10.))
-                    .border_1()
-                    .border_color(rgb(palette.focus)),
-            )
-        })
         .when(enabled, |d| d.cursor_pointer().hover(|s| s.opacity(0.86)))
         .when(!enabled, |button| disabled_button(button, palette))
         .child(label);
@@ -784,7 +750,8 @@ pub(crate) fn select_trigger(
         .bg(rgb(palette.canvas))
         .border_1()
         .border_color(gpui::transparent_black())
-        .when(open || (ctx.focused && enabled), |d| d.border_color(rgb(palette.focus)))
+        .when(open, |d| d.border_color(rgb(palette.focus)))
+        .focus_visible(move |s| focus_ring(s, palette))
         .flex()
         .items_center()
         .justify_between()

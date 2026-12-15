@@ -406,6 +406,33 @@ fn the_switch_target_extends_beyond_the_track_without_selecting_the_harness(cx: 
 }
 
 #[gpui::test]
+fn the_harness_list_leaves_room_around_the_first_row_for_keyboard_focus(cx: &mut TestAppContext) {
+    cx.update(crate::bind_settings_keys);
+    let (_, window) = open("many-models", cx);
+    let tree = assert_window_tree(window);
+    let row = tree
+        .controls
+        .iter()
+        .find(|c| c.role == Role::ListItem && c.selected == Some(true))
+        .unwrap();
+    for _ in 0..12 {
+        window.simulate_keystrokes("tab");
+        if focus_name(window) == row.name {
+            break;
+        }
+    }
+    assert_eq!(focus_name(window), row.name);
+    let tree = assert_window_tree(window);
+    let list = tree.find(Role::List, "Harnesses").unwrap().bounds.unwrap();
+    let item = tree.find(Role::ListItem, &row.name).unwrap().bounds.unwrap();
+    let gap = 4. * f64::from(window.update(|w, _| w.scale_factor()));
+    assert!(
+        item.x0 >= list.x0 + gap && item.x1 <= list.x1 - gap && item.y0 >= list.y0 + gap && item.y1 <= list.y1 - gap,
+        "{item:?} in {list:?}"
+    );
+}
+
+#[gpui::test]
 fn instance_switches_align_with_status_below_short_and_long_names(cx: &mut TestAppContext) {
     for scene in ["harnesses", "many-models"] {
         let (_, window) = open(scene, cx);
