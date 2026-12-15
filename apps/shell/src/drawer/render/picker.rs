@@ -119,7 +119,7 @@ pub(crate) fn picker_lists_room(surface_height: f32) -> f32 {
 
 /// The height of a line of a heading over one of the picker's lists.
 const PICKER_HEADING: f32 = 16.;
-const MIN_LISTS_ROOM: f32 = 3. * 30. + 16.;
+const MIN_LISTS_ROOM: f32 = 3. * style::CONTROL + PICKER_HEADING + 20.;
 
 /// The room one of the picker's lists has under its heading, of the room
 /// they have together. Past it that list scrolls, and its heading stays.
@@ -270,6 +270,22 @@ pub(super) fn settings_control(id: &'static str, p: Palette) -> Stateful<Div> {
         .hover(move |s| s.bg(rgb(p.surface)).text_color(rgb(p.text)))
         .child(icon("gear", p.muted, 13.))
         .child("Lever Settings")
+}
+
+fn picker_footer_action(button: Stateful<Div>, intent: AgentIntent, cx: &mut Context<AgentSurface>) -> Stateful<Div> {
+    let activate = move |this: &mut AgentSurface, w: &mut Window, cx: &mut Context<AgentSurface>| {
+        if matches!(intent, AgentIntent::Pick(Run::Settings)) {
+            this.close_picker(false, w, cx);
+        }
+        this.dispatch_intent(intent.clone(), w, cx);
+    };
+    let click = activate.clone();
+    button
+        .on_click(cx.listener(move |this, _, w, cx| click(this, w, cx)))
+        .on_action(cx.listener(move |this, _: &SendMessage, w, cx| {
+            cx.stop_propagation();
+            activate(this, w, cx);
+        }))
 }
 
 fn picker_tab(button: Stateful<Div>, scrolls: &[&ScrollHandle], window: &mut Window, cx: &mut App) -> Stateful<Div> {
@@ -502,31 +518,30 @@ impl AgentSurface {
                         .items_center()
                         .flex_wrap()
                         .when_some(free, |row, inst| {
-                            let instance = inst.config.id.clone();
-                            let free_on = inst.config.free_hosted_models;
-                            row.child(
-                                free_models_switch("model-picker-free-models", free_on, p)
-                                    .child(tracked(&self.frame, "toggle-free-models".into(), false))
-                                    .on_click(cx.listener(move |this, _, w, cx| {
-                                        this.dispatch_intent(
-                                            AgentIntent::ModelPickerFreeModels {
-                                                instance: instance.clone(),
-                                                enabled: !free_on,
-                                            },
-                                            w,
-                                            cx,
-                                        );
-                                    })),
-                            )
+                            let free = inst.config.free_hosted_models;
+                            row.child(picker_footer_action(
+                                free_models_switch("model-picker-free-models", free, p).child(tracked(
+                                    &self.frame,
+                                    "toggle-free-models".into(),
+                                    false,
+                                )),
+                                AgentIntent::ModelPickerFreeModels {
+                                    instance: inst.config.id.clone(),
+                                    enabled: !free,
+                                },
+                                cx,
+                            ))
                         })
                         .child(div().flex_1())
-                        .child(
-                            settings_control("model-picker-settings", p)
-                                .child(tracked(&self.frame, "picker-settings".into(), false))
-                                .on_click(cx.listener(|this, _, w, cx| {
-                                    this.dispatch_intent(AgentIntent::Pick(Run::Settings), w, cx);
-                                })),
-                        ),
+                        .child(picker_footer_action(
+                            settings_control("model-picker-settings", p).child(tracked(
+                                &self.frame,
+                                "picker-settings".into(),
+                                false,
+                            )),
+                            AgentIntent::Pick(Run::Settings),
+                            cx,
+                        )),
                 )
             })
             .child(
@@ -1496,34 +1511,26 @@ impl AgentSurface {
             .items_center()
             .flex_wrap()
             .when_some(switch, |row, inst| {
-                let instance = inst.config.id.clone();
                 let free = inst.config.free_hosted_models;
-                row.child(
+                row.child(picker_footer_action(
                     free_models_switch("picker-free-models", free, p)
                         .map(|b| picker_tab(b, &[&panel_scroll], window, cx))
-                        .child(tracked(&self.frame, "toggle-free-models".into(), false))
-                        .on_click(cx.listener(move |this, _, w, cx| {
-                            this.dispatch_intent(
-                                AgentIntent::Pick(Run::SetFreeModels {
-                                    instance: instance.clone(),
-                                    enabled: !free,
-                                }),
-                                w,
-                                cx,
-                            );
-                        })),
-                )
+                        .child(tracked(&self.frame, "toggle-free-models".into(), false)),
+                    AgentIntent::Pick(Run::SetFreeModels {
+                        instance: inst.config.id.clone(),
+                        enabled: !free,
+                    }),
+                    cx,
+                ))
             })
             .child(div().flex_1())
-            .child(
+            .child(picker_footer_action(
                 settings_control("picker-settings", p)
                     .map(|b| picker_tab(b, &[&panel_scroll], window, cx))
-                    .child(tracked(&self.frame, "picker-settings".into(), false))
-                    .on_click(cx.listener(|this, _, w, cx| {
-                        this.close_picker(false, w, cx);
-                        this.dispatch_intent(AgentIntent::Pick(Run::Settings), w, cx);
-                    })),
-            );
+                    .child(tracked(&self.frame, "picker-settings".into(), false)),
+                AgentIntent::Pick(Run::Settings),
+                cx,
+            ));
         let move_hint = if searching {
             None
         } else {

@@ -750,10 +750,10 @@ fn the_message_box_keeps_its_settings_dimmed_while_lever_is_out_of_reach() {
 #[test]
 fn the_pickers_lists_fit_a_small_window_and_the_keys_go_round_a_list() {
     use super::{picker_list_room, picker_lists_room, stepped_row};
-    assert_eq!(picker_lists_room(480.), 106.);
+    assert_eq!(picker_lists_room(480.), 120.);
     assert!(picker_lists_room(760.) > picker_lists_room(480.));
     assert_eq!(picker_lists_room(4000.), 420.);
-    assert_eq!(picker_list_room(picker_lists_room(480.)), 70.);
+    assert_eq!(picker_list_room(picker_lists_room(480.)), 84.);
     assert_eq!(picker_list_room(picker_lists_room(4000.)), 384.);
 
     assert_eq!(stepped_row(0, 5, false), 1);
@@ -1373,6 +1373,7 @@ fn a_narrow_picker_names_the_destination_and_keeps_settings_in_reach(cx: &mut gp
                     "provider":"zen", "provider_name":"OpenCode Zen"
                 })
             })
+            .chain([json!({"id":"local/example", "name":"Local example", "provider":"local", "provider_name":"Local"})])
             .collect::<Vec<_>>();
         for message in [
             json!({"reply":"resumed", "thread":"parent", "instance":"work", "model":"example", "effort":"medium",
@@ -1518,6 +1519,25 @@ fn a_narrow_picker_names_the_destination_and_keeps_settings_in_reach(cx: &mut gp
         let bounds = node.bounds().unwrap_or_else(|| panic!("{label} is out of view"));
         assert!(bounds.height() >= 24. * scale, "{label} {bounds:?}");
     }
+    win.simulate_keystrokes("enter");
+    view.read_with(win, |v, _| {
+        assert!(!v.picker_open, "Enter on Lever Settings closes the picker");
+    });
+    win.update(|w, cx| {
+        view.update(cx, |v, cx| {
+            v.toggle_picker(w, cx);
+            v.pick_harness("target".into(), cx);
+        });
+    });
+    win.run_until_parked();
+    let tree = crowbar_ui::capture_window_tree(win).unwrap();
+    let second = tree
+        .nodes
+        .iter()
+        .find(|(_, n)| n.role() == Role::Button && n.label() == Some("Local"))
+        .unwrap();
+    let bounds = second.1.bounds().expect("The second provider is visible");
+    assert!(bounds.height() >= 26. * scale, "Second provider {bounds:?}");
     win.simulate_keystrokes("escape");
     view.read_with(win, |v, _| assert!(!v.picker_open));
 }
