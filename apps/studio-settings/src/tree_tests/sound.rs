@@ -730,3 +730,36 @@ fn a_reorder_reveals_the_whole_device_after_a_click_but_a_volume_update_keeps_th
     assert_eq!(volume(cx, "HDMI Output"), 45.);
     assert_eq!(devices.changes(), vec![Change::Mute(2, false)]);
 }
+
+#[test]
+fn wide_audio_rows_keep_their_volume_bars_and_switches_aligned() {
+    let platform = gpui_platform::current_platform(true);
+    let mut app = TestAppContext::build_with_text_system(gpui::TestDispatcher::new(0), None, platform.text_system());
+    app.update(crowbar_ui::load_fonts);
+    let dir = tempfile::tempdir().unwrap();
+    let (devices, view, cx) = open(&mut app, &dir);
+    add_usb_mic(&devices, &view, cx);
+    for width in [704., 980., 1280.] {
+        resize(cx, width, 720.);
+        for _ in 0..2 {
+            let tree = assert_window_tree(cx);
+            let left = tree.find(Role::Slider, "Speakers volume").unwrap().bounds.unwrap();
+            let mute = tree.find(Role::Switch, "Mute Speakers").unwrap().bounds.unwrap();
+            for node in &tree.controls {
+                let expected = match node.role {
+                    Role::Slider => left,
+                    Role::Switch => mute,
+                    _ => continue,
+                };
+                let actual = node.bounds.unwrap();
+                assert_eq!(
+                    (actual.x0, actual.x1),
+                    (expected.x0, expected.x1),
+                    "{} at {width}",
+                    node.name
+                );
+            }
+            click_control(cx, Role::Switch, "Mute Speakers");
+        }
+    }
+}
