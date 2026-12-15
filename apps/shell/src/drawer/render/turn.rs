@@ -1770,6 +1770,16 @@ pub(crate) fn move_endpoint_tip(instance_name: &str, model_label: Option<&str>) 
     }
 }
 
+fn move_mode(pending: bool, failed: bool) -> &'static str {
+    if failed {
+        "target mode"
+    } else if pending {
+        "mode will change to"
+    } else {
+        "mode changed to"
+    }
+}
+
 /// Plain-language accessible label for a timeline move divider separator.
 pub(crate) fn move_divider_aria_label(
     pending: bool,
@@ -1794,11 +1804,7 @@ pub(crate) fn move_divider_aria_label(
     };
     let mut label = format!("{verb} from {} to {}", endpoint(from), endpoint(to));
     if let Some(mode) = mode_label.filter(|m| !m.trim().is_empty()) {
-        if pending {
-            let _ = write!(label, ", mode will change to {mode}");
-        } else {
-            let _ = write!(label, ", mode changed to {mode}");
-        }
+        let _ = write!(label, ", {} {mode}", move_mode(pending, failed));
     }
     if failed && let Some(err) = error.filter(|e| !e.trim().is_empty()) {
         let _ = write!(label, ": {err}");
@@ -1870,7 +1876,8 @@ fn move_divider(spec: MoveDividerSpec<'_>, p: Palette) -> Stateful<Div> {
         .child(icon(symbol, heading_color, 13.))
         .child(verb_el)
         .when_some(spec.mode_label, |d, mode| {
-            d.child(div().min_w_0().truncate().child(format!("· {mode}")))
+            let change = move_mode(spec.pending, spec.failed);
+            d.child(div().min_w_0().truncate().child(format!("· {change} {mode}")))
         });
     div()
         .id(SharedString::from(format!("move-divider-{}", spec.key)))

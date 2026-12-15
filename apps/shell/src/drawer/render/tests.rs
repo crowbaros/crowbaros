@@ -1311,6 +1311,10 @@ fn move_divider_helpers_format_tips_aria_labels_and_removed_instance_marks() {
         ),
         "Move failed from OpenCode to Claude Code: handoff error"
     );
+    assert_eq!(
+        move_divider_aria_label(false, true, ("Work", None), ("Home", None), Some("Ask first"), None),
+        "Move failed from Work to Home, target mode Ask first"
+    );
 
     let live = HarnessInstanceStatus {
         config: HarnessInstanceConfig {
