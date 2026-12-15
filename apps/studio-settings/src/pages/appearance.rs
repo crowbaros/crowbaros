@@ -589,12 +589,7 @@ impl AppearanceState {
                 }
                 self.status = saved.restart_notice.map_or_else(
                     || "Saved.".into(),
-                    |_| {
-                        format!(
-                            "{} saved. Reopen affected apps to see the new colors.",
-                            self.live_theme.name
-                        )
-                    },
+                    |_| format!("{} {SAVED_REOPEN}", self.live_theme.name),
                 );
                 if refresh {
                     self.refresh_warning = self.error.clone().map(|warning| (warning, self.status.clone()));
@@ -789,12 +784,17 @@ impl AppearanceState {
         self.read != ReadState::Ready || self.has_unsaved_edits() || self.busy || !self.status.is_empty()
     }
 
-    pub(crate) fn draft_notice(&self) -> Option<&str> {
+    pub(crate) fn compact_notice(&self) -> Option<&str> {
+        if self.read != ReadState::Ready || self.load_error {
+            return None;
+        }
         match self.status.as_str() {
             "" => None,
             HISTORY_BLOCKED | PICTURE_BLOCKED | UNPIN_BLOCKED => Some("Save or undo first"),
             PREVIEW_ENDED => Some("Preview ended"),
-            status => Some(status),
+            status if status.ends_with(SAVED_REOPEN) => Some("Saved. Reopen affected apps."),
+            status if self.has_unsaved_edits() => Some(status),
+            _ => None,
         }
     }
 
@@ -813,6 +813,7 @@ impl AppearanceState {
     }
 }
 
+const SAVED_REOPEN: &str = "saved. Reopen affected apps to see the new colors.";
 const HISTORY_BLOCKED: &str = "Save or undo your draft before opening history.";
 const PICTURE_BLOCKED: &str = "Save or undo your draft before changing the pinned picture.";
 const UNPIN_BLOCKED: &str = "Save or undo your draft, then unpin the picture.";

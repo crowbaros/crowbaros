@@ -213,7 +213,7 @@ impl Settings {
             .when_some(
                 self.draft_scope().filter(|_| {
                     !open
-                        && (self.pages.appearance.state.draft_notice().is_some()
+                        && (self.pages.appearance.state.compact_notice().is_some()
                             || self.pages.appearance.state.error.is_some())
                 }),
                 |row, scope| row.child(scope_label(scope, true, p)),
@@ -353,7 +353,11 @@ impl Settings {
 
     pub(crate) fn compact_status(&self, status: String, p: Palette) -> Div {
         let scope = self.draft_scope();
-        let notice = scope.and_then(|_| self.pages.appearance.state.draft_notice());
+        let notice = if self.page == PageId::Appearance {
+            self.pages.appearance.state.compact_notice()
+        } else {
+            None
+        };
         let label = match (scope, notice) {
             (Some(scope), None) => scope_label(scope, false, p).aria_description(status),
             _ => {
