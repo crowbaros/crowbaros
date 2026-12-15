@@ -17,7 +17,12 @@ impl FulcrumControl for Monitors {
 
     fn apply_outputs(&self, live: &[OutputInfo], drafts: &[OutputDraft]) -> Result<Vec<String>, PartialApply> {
         let mut outputs = self.0.lock().unwrap();
-        assert_eq!(outputs.as_slice(), live);
+        if outputs.as_slice() != live {
+            return Err(PartialApply {
+                applied: Vec::new(),
+                error: DisplayError::Failed("Connected displays changed".into()),
+            });
+        }
         let mut applied = Vec::new();
         for (output, draft) in outputs.iter_mut().zip(drafts) {
             if !draft.matches_output(output) {
@@ -436,4 +441,123 @@ fn the_active_mode_and_rate_fit_with_the_draft_in_a_short_window() {
         );
         visible(cx, Role::Status, "Not applied");
     }
+}
+
+#[gpui::test]
+fn the_remaining_display_shows_its_pending_position_after_a_disconnect(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let (paths, mut backends) = fake_backends(&dir);
+    let monitors = Arc::new(Monitors(Mutex::new(backends.fulcrum.fetch_outputs().unwrap())));
+    backends.fulcrum = monitors.clone();
+    cx.update(crate::bind_settings_keys);
+    let (_, cx) = cx.add_window_view(|w, cx| Settings::new(paths, backends, w, cx));
+    resize(cx, 980., 720.);
+    click_control(cx, Role::Tab, "Displays");
+    click_control(cx, Role::RadioButton, "Display HDMI-A-1");
+    click_control(cx, Role::Button, "Position: Right of DP-1");
+    click_control(cx, Role::RadioButton, "Position: Below DP-1");
+    click_control(cx, Role::RadioButton, "Display DP-1");
+    change_scale(cx, "150%");
+    monitors.0.lock().unwrap().remove(0);
+    click_control(cx, Role::Button, "Apply changes");
+    let title = "HDMI-A-1, 100%, 1920×1080 · 60 Hz";
+    let coordinates = "Side Display · Logical size 1920×1080 · Position (0, 1080)";
+    for (width, height) in [(980., 720.), (213., 133.)] {
+        resize(cx, width, height);
+        let tree = assert_window_tree(cx);
+        assert!(tree.find(Role::Button, "Apply changes").is_some());
+        keypress(cx, "end");
+        visible(cx, Role::Group, coordinates);
+        assert_eq!(
+            summary_description(cx, title).as_deref(),
+            Some("Pending changes. Active · Position (1920, 0)")
+        );
+    }
+    keypress(cx, "ctrl-z");
+    assert_eq!(summary_description(cx, title), None);
+    assert!(assert_window_tree(cx).find(Role::Group, coordinates).is_none());
+    visible(cx, Role::Button, "Refresh");
+    let remaining = monitors.fetch_outputs().unwrap();
+    assert_eq!((remaining[0].x, remaining[0].y), (1920, 0));
+}
+
+#[gpui::test]
+fn an_acknowledged_scale_is_unverified_until_a_successful_read(cx: &mut TestAppContext) {
+    use std::sync::atomic::{AtomicBool, Ordering};
+
+    struct MissedRead {
+        monitors: Monitors,
+        skip: AtomicBool,
+    }
+
+    impl FulcrumControl for MissedRead {
+        fn fetch_outputs(&self) -> Result<Vec<OutputInfo>, DisplayError> {
+            if self.skip.swap(false, Ordering::SeqCst) {
+                return Err(DisplayError::Failed("No reply".into()));
+            }
+            self.monitors.fetch_outputs()
+        }
+
+        fn apply_outputs(&self, live: &[OutputInfo], drafts: &[OutputDraft]) -> Result<Vec<String>, PartialApply> {
+            let applied = self.monitors.apply_outputs(live, drafts)?;
+            self.skip.store(true, Ordering::SeqCst);
+            Ok(applied)
+        }
+    }
+
+    let dir = tempfile::tempdir().unwrap();
+    let (paths, mut backends) = fake_backends(&dir);
+    let mut outputs = backends.fulcrum.fetch_outputs().unwrap();
+    outputs.truncate(1);
+    backends.fulcrum = Arc::new(MissedRead {
+        monitors: Monitors(Mutex::new(outputs)),
+        skip: AtomicBool::new(false),
+    });
+    cx.update(crate::bind_settings_keys);
+    let (_, cx) = cx.add_window_view(|w, cx| Settings::new(paths, backends, w, cx));
+    resize(cx, 980., 720.);
+    click_control(cx, Role::Tab, "Displays");
+    change_scale(cx, "150%");
+    click_control(cx, Role::Button, "Apply changes");
+    visible(cx, Role::Status, "No reply");
+    let draft = "DP-1, 125%, 1920×1080 · 60 Hz";
+    for kind in ["Unverified", "Active"] {
+        click_control(cx, Role::Button, "Scale: 150%");
+        click_control(cx, Role::RadioButton, "Scale: 125%");
+        assert_eq!(
+            summary_description(cx, draft),
+            Some(format!("Pending changes. {kind} · 150%"))
+        );
+        keypress(cx, "ctrl-z");
+        keypress(cx, "f5");
+        visible(cx, Role::Button, "Scale: 150%");
+        assert!(assert_window_tree(cx).find(Role::Status, "No reply").is_none());
+    }
+}
+
+#[gpui::test]
+fn a_single_mode_can_be_chosen_when_the_current_resolution_is_missing(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let (paths, mut backends) = fake_backends(&dir);
+    let mut outputs = backends.fulcrum.fetch_outputs().unwrap();
+    outputs.truncate(1);
+    outputs[0].width = 0;
+    outputs[0].height = 0;
+    outputs[0].refresh = 0;
+    outputs[0].modes.truncate(1);
+    backends.fulcrum = Arc::new(Monitors(Mutex::new(outputs)));
+    cx.update(crate::bind_settings_keys);
+    let (_, cx) = cx.add_window_view(|w, cx| Settings::new(paths, backends, w, cx));
+    resize(cx, 980., 720.);
+    click_control(cx, Role::Tab, "Displays");
+    click_control(cx, Role::Button, "Scale: 100%");
+    keypress(cx, "escape");
+    keypress(cx, "tab");
+    focused(cx, Role::Button, "Resolution: 0×0 · Default");
+    keypress(cx, "space");
+    let mode = "Resolution: 1920×1080 · 60 Hz";
+    focused(cx, Role::RadioButton, mode);
+    keypress(cx, "enter");
+    visible(cx, Role::Group, mode);
+    focused(cx, Role::Button, "Undo");
 }
