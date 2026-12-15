@@ -9,7 +9,7 @@ use crate::network::{WifiNetwork, WifiState, WifiStation, signal_quality};
 use crate::pages::choices;
 use crate::pages::common::{PageAction, fresh_click, page_action_button, reveal_group, tab_focus, toggled};
 use crate::theme::Palette;
-use crowbar_ui::{TEXT_BODY, TEXT_SUPPORTING, compact::search_field};
+use crowbar_ui::{FONT_MONO, TEXT_BODY, TEXT_SUPPORTING, compact::search_field};
 use gpui::{Context, Div, FocusHandle, Focusable, FontWeight, Role, Stateful, Window, div, prelude::*, px, rgb};
 
 pub(super) struct Row {
@@ -172,6 +172,10 @@ struct Controls<'a> {
 }
 
 impl Controls<'_> {
+    fn short(&self) -> bool {
+        layout::Layout::height(self.w) < layout::Layout::PAGE_BAR + layout::Layout::ACTIONS + 90.
+    }
+
     fn button(
         &self,
         focus: &FocusHandle,
@@ -218,7 +222,10 @@ impl Controls<'_> {
         let security = net.security.label();
         let signal = net.signal_label();
         let details = format!("{state} · {security} · {signal}");
-        let caption = if choices::stacked(w) {
+        let short = self.short();
+        let caption = if short && open {
+            format!("{state} · {security}")
+        } else if choices::stacked(w) {
             match net.signal_dbm {
                 Some(dbm) => format!("{state} · {security} · {}", signal_quality(dbm)),
                 None => format!("{state} · {security}"),
@@ -235,6 +242,7 @@ impl Controls<'_> {
             .line_height(px(14.))
             .px(px(4.))
             .py(px(2.))
+            .when(short, |row| row.line_height(px(13.)).py_0())
             .child(
                 div()
                     .min_w_0()
@@ -244,6 +252,7 @@ impl Controls<'_> {
                     .child(
                         div()
                             .debug_selector(move || label)
+                            .when(short, |name| name.font_family(FONT_MONO).text_size(px(TEXT_SUPPORTING)))
                             .font_weight(FontWeight::SEMIBOLD)
                             .child(net.ssid.clone()),
                     )
@@ -267,7 +276,12 @@ impl Controls<'_> {
             this.navigation.reveal = true;
             cx.notify();
         });
-        let group = div().flex().flex_col().gap(px(2.)).min_w_0().child(trigger);
+        let group = div()
+            .flex()
+            .flex_col()
+            .gap(px(if short { 0. } else { 2. }))
+            .min_w_0()
+            .child(trigger);
         if !open {
             return group;
         }
@@ -322,9 +336,11 @@ impl Controls<'_> {
         let shown = !input.is_masked();
         let can_submit = page.state.can_submit_passphrase(input.is_empty(), input.is_composing());
         let typing = page.passphrase_input.focus_handle(cx).is_focused(w);
+        let short = self.short();
+        let fit = |button: Stateful<Div>| button.when(short, |b| b.h(px(20.)).line_height(px(14.)));
         let field = search_field(&page.passphrase_input, None, p, w, cx)
             .flex_1()
-            .h(px(27.))
+            .h(px(if short { 21. } else { 27. }))
             .pr_1()
             .map(|d| crate::scroll::target(d, typing));
         let show = self
@@ -350,34 +366,39 @@ impl Controls<'_> {
                 this.pages.network.submit_passphrase(Some(w), cx);
             })
             .aria_label(format!("Submit passphrase for {ssid}"));
-        let controls = div()
+        let title = format!("Connect to {ssid}");
+        let heading = div()
+            .text_size(px(TEXT_BODY))
+            .font_weight(FontWeight::SEMIBOLD)
+            .when(short, |d| {
+                d.font_family(FONT_MONO)
+                    .text_size(px(TEXT_SUPPORTING))
+                    .line_height(px(12.))
+            })
+            .child(if short { ssid.to_owned() } else { title.clone() });
+        let focused = typing || page.show.is_focused(w) || page.cancel.is_focused(w) || page.submit.is_focused(w);
+        let form = div()
+            .debug_selector(|| "Connection form".into())
             .flex()
             .flex_col()
-            .gap(px(2.))
             .min_w_0()
-            .child(div().flex().items_center().gap_1().child(field).child(show))
+            .gap(px(if short { 1. } else { 2. }))
+            .child(heading)
+            .child(div().flex().items_center().gap_1().child(field).child(fit(show)))
             .child(
                 div()
                     .flex()
                     .items_center()
                     .gap_1()
                     .justify_end()
-                    .child(cancel)
-                    .child(submit),
+                    .child(fit(cancel))
+                    .child(fit(submit)),
             );
-        let focused = typing || page.show.is_focused(w) || page.cancel.is_focused(w) || page.submit.is_focused(w);
-        div()
-            .debug_selector(|| "Connection form".into())
-            .flex()
-            .flex_col()
-            .min_w_0()
-            .gap(px(2.))
-            .child(
-                div()
-                    .text_size(px(TEXT_BODY))
-                    .font_weight(FontWeight::SEMIBOLD)
-                    .child(format!("Connect to {ssid}")),
-            )
-            .child(reveal_group(controls, focused, cx))
+        div().child(
+            reveal_group(form, focused, cx)
+                .id("wifi-connection-form")
+                .role(Role::Group)
+                .aria_label(title),
+        )
     }
 }

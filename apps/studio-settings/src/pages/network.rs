@@ -161,7 +161,7 @@ impl NetworkPage {
             TextInput::new_masked("Passphrase", MAX_WIFI_PASSPHRASE, cx)
                 .with_style(TextInputStyle::Bare)
                 .with_text_size(13.)
-                .with_line_height(20.)
+                .with_line_height(17.)
                 .with_aria_label("Wi-Fi passphrase")
         });
         let passphrase_sub = cx.subscribe_in(
