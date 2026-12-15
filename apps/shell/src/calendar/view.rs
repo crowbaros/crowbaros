@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MIT
 //! Bar clock month calendar and quick timer popover.
 
-use super::{CalendarMonth, TIMER_PRESETS_SECS, WEEKDAY_HEADERS, month_grid};
+use super::{CalendarCell, CalendarMonth, TIMER_PRESETS_SECS, WEEKDAY_HEADERS, month_grid};
 use crate::{
     model::{ActivePopover, Model, Popover, clear_active_popover_if, close_active_popover},
     quick_timer::{Phase, QuickTimer},
@@ -311,27 +311,7 @@ impl CalendarPopover {
                             .flex_1()
                             .flex()
                             .justify_center()
-                            .child(
-                                div()
-                                    .size(px(if tight { 24. } else { 28. }))
-                                    .flex()
-                                    .items_center()
-                                    .justify_center()
-                                    .when(cell.is_today, |d| {
-                                        d.rounded_full()
-                                            .bg(rgb(p.accent))
-                                            .text_color(rgb(p.on_accent))
-                                            .font_weight(FontWeight::BOLD)
-                                    })
-                                    .when(
-                                        !cell.is_today && cell.in_month && p.interface.weight() == FontWeight::NORMAL,
-                                        |d| d.font_weight(FontWeight::MEDIUM),
-                                    )
-                                    .when(!cell.is_today && !cell.in_month, |d| {
-                                        d.text_size(p.interface.px(11.5)).text_color(rgb(adjacent))
-                                    })
-                                    .child(cell.date.day().to_string()),
-                            )
+                            .child(day_label(cell, p, tight, adjacent))
                     }))
             }))
     }
@@ -435,6 +415,24 @@ impl CalendarPopover {
             .child(row)
             .child(detail)
     }
+}
+
+fn day_label(cell: &CalendarCell, p: Palette, tight: bool, adjacent: u32) -> Div {
+    div()
+        .size(px(if tight { 24. } else { 28. }))
+        .flex()
+        .items_center()
+        .justify_center()
+        .when(cell.is_today, |d| {
+            d.rounded_full()
+                .bg(rgb(p.accent))
+                .text_color(rgb(p.on_accent))
+                .font_weight(FontWeight::BOLD)
+        })
+        .when(!cell.is_today && !cell.in_month, |d| {
+            d.text_size(p.interface.px(11.5)).text_color(rgb(adjacent))
+        })
+        .child(cell.date.day().to_string())
 }
 
 impl Render for CalendarPopover {
@@ -557,5 +555,32 @@ pub(crate) fn toggle(model: Entity<Model>, cx: &mut App) {
             cx.refresh_windows();
         }
         Err(e) => log::error!("Opening calendar: {e}"),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{Palette, day_label, month_grid};
+    use crowbar_theme::typography::Weight;
+    use gpui::{FontWeight, Styled};
+
+    #[test]
+    fn calendar_dates_keep_the_selected_weight_except_for_today() {
+        let today = chrono::NaiveDate::from_ymd_opt(2026, 11, 25).unwrap();
+        let grid = month_grid(2026, 11, today);
+        let mut p = Palette::default();
+        for weight in [Weight::Regular, Weight::Semibold, Weight::Bold] {
+            p.interface.weight = weight;
+            for cell in &grid {
+                let mut label = day_label(cell, p, false, p.muted);
+                let actual = label.text_style().font_weight.unwrap_or(p.interface.weight());
+                let expected = if cell.is_today {
+                    FontWeight::BOLD
+                } else {
+                    p.interface.weight()
+                };
+                assert_eq!(actual, expected, "{cell:?} {weight:?}");
+            }
+        }
     }
 }
