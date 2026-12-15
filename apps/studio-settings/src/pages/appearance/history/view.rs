@@ -11,6 +11,7 @@ use crate::{
 };
 use chrono::{DateTime, Local};
 use crowbar_actions::appearance::{ChangeSource, HistoryEntry, WallpaperOrigin};
+use crowbar_theme::style::{StyleField, StyleSettings};
 use crowbar_ui::compact::{accent_caption, focus_ring, signal};
 use gpui::{Context, Div, FocusHandle, FontWeight, KeyDownEvent, Role, Stateful, Window, div, prelude::*, px, rgb};
 
@@ -78,8 +79,25 @@ fn switches(entry: &HistoryEntry) -> String {
     )
 }
 
+fn style_summary(settings: StyleSettings, other: StyleSettings) -> Option<String> {
+    if settings.is_default() && other.is_default() {
+        return None;
+    }
+    let mut labels = vec![
+        StyleField::Style.value(settings).to_owned(),
+        StyleField::Density.value(settings).to_owned(),
+    ];
+    for field in StyleField::ALL.into_iter().skip(2) {
+        let inherited = field.value(StyleSettings::default());
+        if field.value(settings) != inherited || field.value(other) != inherited {
+            labels.push(format!("{}: {}", field.label(), field.value(settings)));
+        }
+    }
+    Some(labels.join(" · "))
+}
+
 fn card(
-    card: &Card,
+    page: &Comparison,
     current: bool,
     p: Palette,
     accent_index: usize,
@@ -95,6 +113,11 @@ fn card(
         ((available - 12.) / 2. - 28.).min(430.)
     };
     let side = if current { "Current" } else { "Selected" };
+    let (card, compared) = if current {
+        (&page.current, &page.selected)
+    } else {
+        (&page.selected, &page.current)
+    };
     let entry = &card.entry;
     let other = card
         .other_accents()
@@ -203,6 +226,13 @@ fn card(
                     .aria_label(format!("Accent: {}", accent.explanation()))
                     .flex_1(),
                 ),
+        )
+        .when_some(
+            style_summary(entry.after.visuals, compared.entry.after.visuals),
+            |d, summary| {
+                let id = if current { "current-style" } else { "selected-style" };
+                d.child(status(id, summary.clone(), p.text).aria_label(format!("{side} style: {summary}")))
+            },
         )
         .when_some(entry.after.masked_accent(), |d, local| {
             let id = if current { "current-local" } else { "selected-local" };
@@ -513,7 +543,7 @@ impl Browser {
             }
             let compare = compare.when(!compact || (can_browse && self.prompt.is_none()), |d| d.child(browse));
             let cards = div().flex().gap_3().when(stacked, gpui::Styled::flex_col).child(card(
-                &page.current,
+                page,
                 true,
                 p,
                 self.accent_index,
@@ -553,7 +583,7 @@ impl Browser {
                 )
             } else {
                 cards.when(stacked, gpui::Styled::flex_col_reverse).child(card(
-                    &page.selected,
+                    page,
                     false,
                     p,
                     self.accent_index,
