@@ -405,6 +405,15 @@ fn the_dock_uses_a_whole_row_when_the_fractional_scale_leaves_room(cx: &mut Test
 
 #[gpui::test]
 fn a_double_click_restores_only_the_window_that_was_under_the_pointer(cx: &mut TestAppContext) {
+    double_click(cx, 7, 4, "Restore Document 5 · Workspace 1");
+}
+
+#[gpui::test]
+fn a_double_click_cannot_activate_the_app_that_moves_under_a_restored_window(cx: &mut TestAppContext) {
+    double_click(cx, 5, 0, "App 3");
+}
+
+fn double_click(cx: &mut TestAppContext, count: usize, index: usize, replacement: &str) {
     use crate::compositor::{
         Compositor, CompositorClient,
         test_support::{exchange_versions, framed, read_frame},
@@ -416,7 +425,7 @@ fn a_double_click_restores_only_the_window_that_was_under_the_pointer(cx: &mut T
         sync::Arc,
         time::Duration,
     };
-    let (dock, win) = crowded(cx, 4, 7);
+    let (dock, win) = crowded(cx, 4, count);
     let model = win.update(|_, cx| dock.read(cx).model.clone());
     let (ours, mut peer) = UnixStream::pair().unwrap();
     peer.set_read_timeout(Some(Duration::from_secs(3))).unwrap();
@@ -424,24 +433,34 @@ fn a_double_click_restores_only_the_window_that_was_under_the_pointer(cx: &mut T
     exchange_versions(&mut peer);
     model.update(win, |m, _| {
         m.compositor = CompositorClient::from_adapter(Arc::new(compositor));
+        m.snapshot.clients[1].class = "app-3".into();
     });
     page(win, "Next dock items");
-    page(win, "Next dock items");
-    let position = button(win, "Restore Document 4 · Workspace 1");
+    if count == 7 {
+        page(win, "Next dock items");
+    }
+    let position = button(win, &format!("Restore Document {index} · Workspace 1"));
     win.simulate_mouse_move(position, None, Default::default());
     win.simulate_click(position, Default::default());
     let request: serde_json::Value = serde_json::from_str(&read_frame(&mut peer)).unwrap();
-    assert_eq!(request, serde_json::json!({"op":"focus_window","id":"0x4"}));
+    assert_eq!(
+        request,
+        serde_json::json!({"op":"focus_window","id":format!("0x{index:x}")})
+    );
     peer.write_all(&framed(r#"{"reply":"ok"}"#)).unwrap();
     win.update(|_, cx| {
         model.update(cx, |m, _| {
-            m.snapshot.clients[4].minimized = false;
+            m.snapshot.clients[index].minimized = false;
             crate::model::reconcile_dock(m);
         });
         cx.refresh_windows();
     });
     win.run_until_parked();
-    assert_eq!(position, button(win, "Restore Document 5 · Workspace 1"));
+    let scale = win.update(|w, _| f64::from(w.scale_factor()));
+    let tree = crowbar_ui::assert_window_tree(win);
+    let bounds = tree.find(Role::Button, replacement).unwrap().bounds.unwrap();
+    let x = f64::from(f32::from(position.x)) * scale;
+    assert!(bounds.x0 <= x && x < bounds.x1, "{x} {bounds:?}");
     win.simulate_event(MouseDownEvent {
         position,
         button: MouseButton::Left,
