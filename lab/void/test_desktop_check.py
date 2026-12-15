@@ -171,6 +171,44 @@ class StudioSettingsNavigation(unittest.TestCase):
         self.assertIsNone(next(events, None))
         self.assertEqual(self.actions, [(720, 935), '04-restored-after-reboot', *self.visits('light')])
 
+    def test_save_and_undo_wait_for_fresh_events_in_the_active_session(self):
+        settings = {'class': 'com.crowbaros.StudioSettings', 'address': 'settings'}
+        terminal = {'class': 'foot', 'address': 'terminal'}
+        saved = {'theme': 'light'}
+        events = [
+            'preview theme=Light studio=false', 'saved theme=Light studio=false',
+            'preview theme=WarmPaper studio=false', 'undo',
+        ]
+        self.session.app_log.return_value = ''.join(f'STUDIO event={event}\n' for event in events)
+        self.session.shell_log.return_value = 'SHELL appearance theme=Light\n'
+        self.session.preferences.return_value = None
+        self.session.check.side_effect = lambda name, result, *_: self.assertTrue(result, name)
+
+        def click(x, _y):
+            active = {680: terminal, 80: {'address': ''}, 60: terminal, 720: settings}[x]
+            self.session.snapshot.return_value = {
+                'clients': [terminal], 'active': active, 'workspace': 2 if x == 80 else 1,
+            }
+
+        def wait(name, probe):
+            result = probe()
+            if not result:
+                event = events.pop(0)
+                self.session.app_log.return_value += f'STUDIO event={event}\n'
+                result = probe()
+                if event.startswith('saved '):
+                    self.session.preferences.return_value = saved
+                    self.session.shell_log.return_value += 'SHELL appearance theme=Light\n'
+            self.assertTrue(result, name)
+            return result
+
+        self.session.click.side_effect = click
+        self.session.wait.side_effect = wait
+        with patch.object(apps, 'launch_settings', return_value=settings), \
+                patch.object(apps, 'visit_settings_pages'), patch.object(shell, 'bar_follows_workspaces'):
+            self.assertEqual(apps.studio_settings_appearance_flow(self.session, terminal), (settings, saved))
+        self.assertEqual(events, [])
+
     def test_dark_captures_precede_the_first_save_and_the_gallery_has_keyboard_focus(self):
         with patch.object(shell, 'bar_follows_workspaces'):
             apps.studio_settings_appearance_flow(self.session, {'address': 'terminal'})
