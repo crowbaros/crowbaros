@@ -86,16 +86,18 @@ impl Action {
     }
 
     pub(super) fn run(self, backend: &dyn NetworkBackend, adapter: &Adapter) -> Result<NetworkSnapshot, NetworkError> {
-        let changed = || NetworkError::Failed("Wi-Fi changed. Refresh and choose the network again.".into());
-        let WifiState::Available(station) = backend.fetch().wifi else {
+        let changed = || NetworkError::Failed("Wi-Fi changed. Choose Refresh and try again.".into());
+        let snapshot = backend.fetch();
+        let WifiState::Available(station) = &snapshot.wifi else {
             return Err(changed());
         };
-        if !station.powered || Adapter::from(&station) != *adapter {
+        if !station.powered || Adapter::from(station) != *adapter {
             return Err(changed());
         }
         let matches = |selected: &WifiNetwork| station.networks.iter().any(|n| same_target(n, selected));
         match self {
-            Self::Scan if !station.scanning => backend.scan(&station.device_path)?,
+            Self::Scan if station.scanning => return Ok(snapshot),
+            Self::Scan => backend.scan(&station.device_path)?,
             Self::Connect(network, passphrase) if matches(&network) && !network.connected => {
                 backend.connect(&network.path, passphrase)?;
             }
@@ -155,7 +157,8 @@ impl NetworkPage {
 
     pub(super) fn mutate_network(&mut self, action: Action, cx: &mut Context<Settings>) {
         let Some(adapter) = self.adapter.clone() else { return };
-        let meta = action.feedback();
+        let scan = matches!(action, Action::Scan);
+        let mut meta = action.feedback();
         if !self.state.begin_mutation(meta.pending_status) {
             return;
         }
@@ -166,6 +169,13 @@ impl NetworkPage {
             .spawn(async move { action.run(backend.as_ref(), &adapter) });
         cx.spawn(async move |this, cx| {
             let result = task.await;
+            if scan
+                && let Ok(snapshot) = &result
+                && matches!(&snapshot.wifi, WifiState::Available(st) if st.scanning)
+            {
+                meta.notice = "Scanning…";
+                meta.done_status = "Scanning for Wi-Fi networks…".into();
+            }
             let _ = this.update(cx, |this, cx| {
                 match this
                     .pages

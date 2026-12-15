@@ -115,15 +115,6 @@ impl NetworkPage {
         }
         let enabled = !self.state.async_state.is_in_flight();
         let ui = Controls { p, w, cx, enabled };
-        let scan = ui.button(
-            &self.scan_focus,
-            if station.scanning { "Scanning…" } else { "Scan" },
-            false,
-            !station.scanning,
-            move |this, _, cx| {
-                this.pages.network.mutate_network(Action::Scan, cx);
-            },
-        );
         let mut section = section.child(
             div()
                 .flex()
@@ -137,12 +128,15 @@ impl NetworkPage {
                         .when(!choices::stacked(w), gpui::Styled::flex_1)
                         .child(view::wireless(station, p)),
                 )
-                .child(scan),
+                .child(ui.scan(&self.scan_focus, station.scanning)),
         );
         if let Some(prompt) = &self.state.wifi_prompt {
             section = section.child(ui.form(self, &prompt.ssid));
         }
-        if self.rows.is_empty() && !station.scanning {
+        if self.rows.is_empty() {
+            if station.scanning {
+                return section;
+            }
             let message = "No networks found. Choose Scan to look again.";
             return section.child(
                 div()
@@ -217,6 +211,40 @@ impl Controls<'_> {
         .map(layout::small)
         .when(self.short(), |button| button.h(px(22.)).line_height(px(15.)))
         .map(|button| crate::scroll::target(button, focus.is_focused(self.w)))
+    }
+
+    fn scan(&self, focus: &FocusHandle, scanning: bool) -> impl IntoElement {
+        let scan = self.button(
+            focus,
+            if scanning { "Scanning…" } else { "Scan" },
+            false,
+            !scanning,
+            move |this, _, cx| {
+                this.pages.network.mutate_network(Action::Scan, cx);
+            },
+        );
+        if !scanning {
+            return scan.into_any_element();
+        }
+        let message = "Choose Refresh to see results.";
+        let guidance = div()
+            .debug_selector(|| "Scan guidance".into())
+            .flex()
+            .flex_col()
+            .items_start()
+            .gap_1()
+            .min_w_0()
+            .child(scan)
+            .child(
+                div()
+                    .id("scan-guidance")
+                    .role(Role::Status)
+                    .aria_label(message)
+                    .text_size(px(TEXT_SUPPORTING))
+                    .text_color(rgb(self.p.muted))
+                    .child(message),
+            );
+        reveal_group(guidance, focus.is_focused(self.w), self.cx).into_any_element()
     }
 
     fn network(&self, row: &Row, open: bool) -> Div {

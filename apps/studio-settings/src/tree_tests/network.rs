@@ -829,7 +829,10 @@ fn a_scan_still_in_progress_explains_how_to_read_results() {
     keypress(cx, "enter");
     assert_eq!(interfaces.requests(), [Request::Scan("/net/connman/iwd/0/1".into())]);
     visible(cx, Role::Status, "Scanning…");
-    fits_page(cx, &scroll, "Scan guidance");
+    for (width, height) in [(213., 133.), (209., 129.), (355., 133.), (356., 133.), (456., 330.)] {
+        resize(cx, width, height);
+        fits_page(cx, &scroll, "Scan guidance");
+    }
     assert!(assert_window_tree(cx).find(Role::Button, "Scanning…").unwrap().disabled);
     interfaces.update(|st| {
         st.scanning = false;
