@@ -4,11 +4,55 @@ use super::{Dock, DockFit};
 use crate::{theme::Palette, ui::icon};
 use gpui::{prelude::*, *};
 
+use std::time::{Duration, Instant};
+
+#[derive(Clone, Copy)]
+struct Press {
+    fit: DockFit,
+    at: Instant,
+    from_center: Point<Pixels>,
+}
+
+impl Press {
+    fn repeats(self, earlier: Self) -> bool {
+        let distance = self.from_center - earlier.from_center;
+        self.at.duration_since(earlier.at) < Duration::from_millis(400)
+            && distance.x.abs() <= px(5.)
+            && distance.y.abs() <= px(5.)
+    }
+}
+
 #[derive(Default)]
 pub(super) struct Paging {
-    pub(super) pressed: Option<DockFit>,
-    pub(super) restored: bool,
+    pressed: Option<Press>,
+    restored: Option<Press>,
     wheel: f32,
+}
+
+impl Paging {
+    pub(super) fn press(&mut self, event: &MouseDownEvent, fit: DockFit, w: &Window, cx: &App) {
+        let press = Press {
+            fit,
+            at: cx.background_executor().now(),
+            from_center: event.position - point(w.viewport_size().width * 0.5, px(0.)),
+        };
+        let repeated = event.button == MouseButton::Left
+            && self
+                .restored
+                .is_some_and(|last| event.click_count > 1 || press.repeats(last));
+        self.restored = repeated.then_some(press);
+        self.pressed = (!repeated).then_some(press);
+    }
+
+    pub(super) fn keep_press(&mut self, fit: DockFit, resized: bool) {
+        if resized || self.pressed.is_some_and(|press| press.fit != fit) {
+            self.pressed = None;
+        }
+    }
+
+    pub(super) fn restored(&mut self) {
+        self.restored = self.pressed.take();
+    }
 }
 
 impl Dock {
@@ -18,13 +62,10 @@ impl Dock {
         action: impl Fn(&mut Self, &ClickEvent, &mut Context<Self>) + 'static,
     ) -> impl Fn(&ClickEvent, &mut Window, &mut App) + 'static {
         cx.listener(move |this, event: &ClickEvent, _, cx| {
-            let pressed = this.paging.pressed.take().is_some();
-            if event.click_count() == 1 {
-                this.paging.restored = false;
-            }
-            if event.is_keyboard() || (pressed && !this.paging.restored) {
+            if event.is_keyboard() || this.paging.pressed.is_some() {
                 action(this, event, cx);
             }
+            this.paging.pressed = None;
         })
     }
 

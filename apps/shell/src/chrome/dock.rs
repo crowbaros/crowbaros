@@ -257,9 +257,7 @@ impl Render for Dock {
             }
             hover.label(m, &shelf_entries, fit)
         });
-        if changed || self.paging.pressed.is_some_and(|at| at != fit) {
-            self.paging.pressed = None;
-        }
+        self.paging.keep_press(fit, changed);
         if m.dock_first != fit.first {
             self.model.update(cx, |m, _| m.dock_first = fit.first);
         }
@@ -471,7 +469,9 @@ impl Render for Dock {
                         }))
                         .on_click(self.click(cx, move |this, event, cx| {
                             if event.is_keyboard() || event.click_count() == 1 {
-                                this.paging.restored = !event.is_keyboard();
+                                if !event.is_keyboard() {
+                                    this.paging.restored();
+                                }
                                 this.hovered = None;
                                 cx.notify();
                                 focus_window(&this.model, &focus_addr, cx);
@@ -566,8 +566,9 @@ impl Render for Dock {
             .child(
                 div()
                     .id("dock")
-                    .capture_any_mouse_down(cx.listener(move |this, _, _, cx| {
-                        this.paging.pressed = (this.model.read(cx).dock_first == fit.first).then_some(fit);
+                    .capture_any_mouse_down(cx.listener(move |this, event, w, cx| {
+                        this.paging.press(event, fit, w, cx);
+                        this.paging.keep_press(fit, this.model.read(cx).dock_first != fit.first);
                     }))
                     .when(fit.paged(), |d| {
                         d.on_scroll(cx.listener(move |this, event, _, cx| {
