@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MIT
 //! Default Applications management via `$XDG_CONFIG_HOME/mimeapps.list`.
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::BTreeMap;
 use std::fs;
 use std::path::{Path, PathBuf};
 
@@ -325,11 +325,6 @@ fn build_category_states(
     system_mime: &MimeApps,
     installed: &[DesktopInfo],
 ) -> Vec<CategoryState> {
-    let names_by_id: HashMap<&str, &str> = installed
-        .iter()
-        .map(|d| (d.desktop_id.as_str(), d.name.as_str()))
-        .collect();
-
     AppCategory::ALL
         .into_iter()
         .map(|category| {
@@ -342,7 +337,8 @@ fn build_category_states(
             let mut candidates: Vec<AppCandidate> = installed
                 .iter()
                 .filter(|d| {
-                    category.mimes().iter().any(|m| d.mimes.iter().any(|dm| dm == m))
+                    current.as_ref() == Some(&d.desktop_id)
+                        || category.mimes().iter().any(|m| d.mimes.iter().any(|dm| dm == m))
                         || d.categories.iter().any(|c| c == category.desktop_category_hint())
                 })
                 .map(|d| AppCandidate {
@@ -351,18 +347,6 @@ fn build_category_states(
                 })
                 .collect();
 
-            if let Some(cur) = &current
-                && !candidates.iter().any(|c| &c.desktop_id == cur)
-            {
-                candidates.push(AppCandidate {
-                    desktop_id: cur.clone(),
-                    name: names_by_id
-                        .get(cur.as_str())
-                        .copied()
-                        .unwrap_or_else(|| cur.trim_end_matches(".desktop"))
-                        .to_string(),
-                });
-            }
             candidates.sort_by_key(|a| a.name.to_lowercase());
             CategoryState {
                 category,
@@ -389,6 +373,22 @@ pub(crate) fn set_category_default_at(path: &Path, category: AppCategory, deskto
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_current_app_is_a_choice_only_when_installed_even_without_type_hints() {
+        let installed = parse_desktop_entry("other.desktop".into(), "[Desktop Entry]\nName=Other").unwrap();
+        let user = MimeApps::parse("[Default Applications]\nx-scheme-handler/http=absent.desktop\n");
+        let system = MimeApps::parse("[Default Applications]\nx-scheme-handler/http=other.desktop\n");
+        let entries = [installed];
+        let stale = build_category_states(&user, &system, &entries);
+        assert_eq!(stale[0].current.as_deref(), Some("absent.desktop"));
+        assert!(stale[0].candidates.is_empty());
+        let system = build_category_states(&MimeApps::default(), &system, &entries);
+        assert_eq!(system[0].current.as_deref(), Some("other.desktop"));
+        assert_eq!(system[0].candidates.len(), 1);
+        assert_eq!(system[0].candidates[0].name, "Other");
+        assert!(system[1].candidates.is_empty());
+    }
 
     #[test]
     fn mimeapps_roundtrip_preserves_unrelated_sections_and_keys() {
