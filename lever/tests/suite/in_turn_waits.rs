@@ -230,14 +230,8 @@ fn wait_returns_on_thread_process_exited_with_status_and_blocks_other_threads() 
     assert!(res1["process"]["signal"].is_null());
 
     let (_, turn2) = send(&mut peer, Some(&tid), "wait-signal");
-    wait_until("sig.pid written", || {
-        std::fs::read_to_string(&pid_sig)
-            .ok()
-            .and_then(|s| s.trim().parse::<u32>().ok())
-            .is_some()
-    });
-    let sig_pid: u32 = std::fs::read_to_string(&pid_sig).unwrap().trim().parse().unwrap();
-    std::thread::sleep(Duration::from_millis(120));
+    wait_for_working_act(&mut peer, &tid, turn2);
+    let sig_pid = read_pid_file(&pid_sig);
     // SAFETY: sending SIGTERM to our test's spawned child process.
     unsafe {
         libc::kill(sig_pid as libc::pid_t, libc::SIGTERM);
@@ -257,12 +251,7 @@ fn wait_returns_on_thread_process_exited_with_status_and_blocks_other_threads() 
     let mut peer_b = handshake(&lever.person);
     let (tid_a, _) = send(&mut peer_a, None, "spawn-for-a");
     read_until(&mut peer_a, |f| f["event"] == "text" && f["thread"] == tid_a);
-    wait_until("other.pid written", || {
-        std::fs::read_to_string(&pid_other)
-            .ok()
-            .and_then(|s| s.trim().parse::<u32>().ok())
-            .is_some()
-    });
+    read_pid_file(&pid_other);
 
     let (tid_b, turn_b) = send(&mut peer_b, None, "peek-other-thread");
     let events_b = turn_events(&mut peer_b, &tid_b, turn_b);
@@ -864,9 +853,30 @@ fn window_opened_before_first_wait_call_in_turn_still_matches() {
     lever.kill_and_wait();
 }
 
+fn child_gate(dir: &Path) -> std::path::PathBuf {
+    let go = dir.join("go.fifo");
+    rustix::fs::mkfifoat(rustix::fs::CWD, &go, rustix::fs::Mode::from_raw_mode(0o600)).unwrap();
+    go
+}
+
+fn release_child(go: &Path) {
+    let mut fifo = None;
+    wait_until("the process to read its FIFO", || {
+        use std::os::unix::fs::OpenOptionsExt;
+        fifo = std::fs::OpenOptions::new()
+            .write(true)
+            .custom_flags(libc::O_NONBLOCK)
+            .open(go)
+            .ok();
+        fifo.is_some()
+    });
+    std::io::Write::write_all(&mut fifo.unwrap(), b"go\n").unwrap();
+}
+
 #[test]
 fn wait_observes_child_reaped_by_its_own_parent_and_respects_command_filter_on_immediate_exit() {
     let dir = TempDir::new();
+    let go = child_gate(&dir.0);
     let pid_reaped = dir.0.join("reaped.pid");
     let pid_zombie = dir.0.join("zombie.pid");
 
@@ -876,7 +886,7 @@ fn wait_observes_child_reaped_by_its_own_parent_and_respects_command_filter_on_i
             "modes": true,
             "turns": [
                 {
-                    "match": "parent-reaped",
+                    "match": "start-child",
                     "steps": [
                         {
                             "kind": "spawn",
@@ -884,11 +894,16 @@ fn wait_observes_child_reaped_by_its_own_parent_and_respects_command_filter_on_i
                             "detach": false,
                             // Parent reaps $c via `wait` so it never orphans to Lever's subreaper.
                             "command": format!(
-                                "(sleep 0.45; exit 33) & c=$!; echo $c > '{}'; wait $c; sleep 0.5",
+                                "(read go < '{}'; exit 33) & c=$!; echo $c > '{}'; wait $c",
+                                go.display(),
                                 pid_reaped.display()
                             )
-                        },
-                        { "kind": "pause_ms", "ms": 40 },
+                        }
+                    ]
+                },
+                {
+                    "match": "parent-reaped",
+                    "steps": [
                         {
                             "kind": "mcp_call",
                             "id": "call-parent-reaped",
@@ -933,13 +948,17 @@ fn wait_observes_child_reaped_by_its_own_parent_and_respects_command_filter_on_i
     let mut lever = start_lever_with_fulcrum(&dir.0, &script, None);
     let mut peer = handshake(&lever.person);
 
-    let (tid, turn1) = send(&mut peer, None, "parent-reaped");
+    let (tid, start) = send(&mut peer, None, "start-child");
+    assert_eq!(turn_events(&mut peer, &tid, start).last().unwrap()["event"], "done");
+    let expected_pid = read_pid_file(&pid_reaped);
+    let (_, turn1) = send(&mut peer, Some(&tid), "parent-reaped");
+    wait_for_working_act(&mut peer, &tid, turn1);
+    release_child(&go);
     let events1 = turn_events(&mut peer, &tid, turn1);
     assert_eq!(events1.last().unwrap()["event"], "done");
     let text1 = text_of(&events1);
     let res1: Value = serde_json::from_str(text1.strip_prefix("REAPED=").expect(&text1))
         .unwrap_or_else(|e| panic!("bad json ({e}): {text1}"));
-    let expected_pid: u64 = std::fs::read_to_string(&pid_reaped).unwrap().trim().parse().unwrap();
     assert_eq!(res1["matched"], true);
     assert_eq!(res1["process"]["pid"], expected_pid);
     assert_eq!(res1["process"]["exit_code"], 33);
@@ -1090,12 +1109,8 @@ fn wait_returns_a_process_that_starts_and_ends_between_two_looks_at_the_thread()
         return;
     }
     let dir = TempDir::new();
-    let go = dir.0.join("go.fifo");
+    let go = child_gate(&dir.0);
     let short_pid = dir.0.join("short.pid");
-    let go_c = std::ffi::CString::new(go.to_str().unwrap()).unwrap();
-    // SAFETY: `go_c` is a valid path.
-    assert_eq!(unsafe { libc::mkfifo(go_c.as_ptr(), 0o600) }, 0);
-
     let script = write_script(
         &dir.0,
         &json!({
@@ -1135,26 +1150,15 @@ fn wait_returns_a_process_that_starts_and_ends_between_two_looks_at_the_thread()
     let mut peer = handshake(&lever.person);
 
     let (tid, turn) = send(&mut peer, None, "short-lived");
-    // Opening the FIFO O_NONBLOCK for write succeeds only once the parent opens it for read.
-    std::thread::sleep(Duration::from_millis(700));
-    let mut fifo = None;
-    wait_until("the parent to read its FIFO", || {
-        use std::os::unix::fs::OpenOptionsExt;
-        fifo = std::fs::OpenOptions::new()
-            .write(true)
-            .custom_flags(libc::O_NONBLOCK)
-            .open(&go)
-            .ok();
-        fifo.is_some()
-    });
-    std::io::Write::write_all(&mut fifo.unwrap(), b"go\n").unwrap();
+    wait_for_working_act(&mut peer, &tid, turn);
+    release_child(&go);
 
     let events = turn_events(&mut peer, &tid, turn);
     assert_eq!(events.last().unwrap()["event"], "done");
     let text = text_of(&events);
     let res: Value = serde_json::from_str(text.strip_prefix("SHORT=").expect(&text))
         .unwrap_or_else(|e| panic!("bad json ({e}): {text}"));
-    let expected_pid: u64 = std::fs::read_to_string(&short_pid).unwrap().trim().parse().unwrap();
+    let expected_pid = read_pid_file(&short_pid);
     assert_eq!(res["matched"], true, "{res}");
     assert_eq!(res["process"]["pid"], expected_pid, "{res}");
     assert_eq!(res["process"]["exit_code"], 7, "{res}");

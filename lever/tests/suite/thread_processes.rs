@@ -46,16 +46,6 @@ fn proc_cgroup_path(pid: u32) -> Option<String> {
         .find_map(|line| line.strip_prefix("0::").map(str::to_string))
 }
 
-fn read_pid_file(path: &Path) -> u32 {
-    wait_until(&format!("pid file {}", path.display()), || {
-        std::fs::read_to_string(path)
-            .ok()
-            .and_then(|s| s.trim().parse::<u32>().ok())
-            .is_some()
-    });
-    std::fs::read_to_string(path).unwrap().trim().parse().unwrap()
-}
-
 #[test]
 fn two_threads_get_two_harnesses_and_each_action_reaches_the_right_one() {
     let dir = TempDir::new();
