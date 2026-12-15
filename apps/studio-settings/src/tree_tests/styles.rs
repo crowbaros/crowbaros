@@ -167,3 +167,113 @@ fn concurrent_style_edits_name_both_choices_and_follow_untouched_settings(cx: &m
     keypress(cx, "ctrl-z");
     assert!(assert_window_tree(cx).find(Role::Button, "Style: Classic").is_some());
 }
+
+#[test]
+fn every_style_control_fits_above_save_with_desktop_fonts_and_an_open_list_keeps_tab_order() {
+    let platform = gpui_platform::current_platform(true);
+    let mut app = TestAppContext::build_with_text_system(gpui::TestDispatcher::new(0), None, platform.text_system());
+    app.update(crowbar_ui::load_fonts);
+    app.update(crate::bind_settings_keys);
+    let root = tempfile::tempdir().unwrap();
+    let (paths, backends) = fake_backends(&root);
+    let (view, cx) = app.add_window_view(|w, cx| Settings::new(paths, backends, w, cx));
+    let in_view = |cx: &mut VisualTestContext, name: &'static str| {
+        let viewport = cx.read(|cx| view.read(cx).pages.appearance.scroll.bounds());
+        let b = cx.debug_bounds(name).unwrap();
+        assert!(
+            b.left() >= viewport.left()
+                && b.right() <= viewport.right() - px(8.)
+                && b.top() >= viewport.top()
+                && b.bottom() <= viewport.bottom(),
+            "{name}: {b:?} outside {viewport:?}"
+        );
+    };
+    for (width, height) in [
+        (209., 129.),
+        (213., 133.),
+        (284., 205.),
+        (355., 190.),
+        (356., 190.),
+        (568., 360.),
+        (704., 460.),
+        (800., 640.),
+        (980., 720.),
+    ] {
+        super::compact::resize(cx, width, height);
+        keypress(cx, "ctrl-shift-i");
+        focused(cx, Role::Button, "Style: Crowbar");
+        in_view(cx, "Style");
+        for key in ["enter", "end", "enter", "space", "tab"] {
+            keypress(cx, key);
+        }
+        focused(cx, Role::Button, "Density: Comfortable");
+        in_view(cx, "Density");
+        keypress(cx, "space");
+        focused(cx, Role::RadioButton, "Density: Comfortable");
+        keypress(cx, "shift-tab");
+        focused(cx, Role::Button, "Style: Classic");
+        in_view(cx, "Style");
+        for key in ["tab", "tab", "enter"] {
+            keypress(cx, key);
+        }
+        for field in [
+            "Bar height",
+            "Dock icons",
+            "Frame border",
+            "Corners",
+            "Shadow",
+            "Opacity",
+        ] {
+            keypress(cx, "tab");
+            focused(cx, Role::Button, &format!("{field}: Inherit"));
+            in_view(cx, field);
+            for key in ["enter", "end", "enter"] {
+                keypress(cx, key);
+            }
+            in_view(cx, field);
+        }
+        keypress(cx, "escape");
+        focused(cx, Role::Button, "Fine-tune style");
+        keypress(cx, "escape");
+        focused(cx, Role::Button, "Style…");
+        keypress(cx, "escape");
+        focused(cx, Role::Button, "Customize");
+        keypress(cx, "ctrl-z");
+    }
+}
+
+#[gpui::test]
+fn history_compares_the_actual_style_and_overrides_of_each_revision(cx: &mut TestAppContext) {
+    let root = tempfile::tempdir().unwrap();
+    let (paths, backends) = fake_backends(&root);
+    appearance::set(
+        &paths,
+        &AppearanceSetArgs {
+            visuals: StyleEdits {
+                style: Some(Style::Sharp),
+                frame_border: Some(Border::Bold),
+                ..Default::default()
+            },
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    cx.update(crate::bind_settings_keys);
+    let (_, cx) = cx.add_window_view(|w, cx| Settings::new(paths, backends, w, cx));
+    super::compact::resize(cx, 980., 720.);
+    keypress(cx, "ctrl-h");
+    let report = assert_window_tree(cx);
+    assert!(
+        report
+            .find(Role::Status, "Current style: Sharp · Comfortable · Frame border: Bold")
+            .is_some()
+    );
+    assert!(
+        report
+            .find(
+                Role::Status,
+                "Selected style: Crowbar · Comfortable · Frame border: Inherit"
+            )
+            .is_some()
+    );
+}
