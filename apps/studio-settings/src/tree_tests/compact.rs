@@ -102,6 +102,7 @@ fn a_draft_survives_resizing_and_the_close_prompt_stays_in_reach(cx: &mut TestAp
     resize(cx, 800., 640.);
     keypress(cx, "right");
     assert!(cx.read(|cx| view.read(cx).pages.appearance.state.has_unsaved_edits()));
+    visible(cx, Role::Status, "Unsaved changes");
     keypress(cx, "ctrl-q");
     keypress(cx, "tab");
     focused(cx, Role::Button, "Discard & close");
@@ -116,6 +117,7 @@ fn a_draft_survives_resizing_and_the_close_prompt_stays_in_reach(cx: &mut TestAp
         visible(cx, Role::Button, "Undo");
         visible(cx, Role::Button, "Save changes");
         visible(cx, Role::Status, "Settings preview");
+        assert!(assert_window_tree(cx).find(Role::Status, "Unsaved changes").is_none());
         keypress(cx, "ctrl-q");
         focused(cx, Role::Button, "Keep editing");
         visible(cx, Role::Button, "Discard & close");
