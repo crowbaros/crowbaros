@@ -485,3 +485,131 @@ fn long_wireless_names_wrap_without_hiding_focused_controls_or_the_form() {
     }
     assert!(interfaces.requests().is_empty());
 }
+
+#[gpui::test]
+fn refreshing_signal_strength_keeps_the_selected_network_through_a_reorder(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let (_, interfaces, cx) = open(cx, &dir, saved_and_open);
+    click_control(cx, Role::Button, "Library");
+    interfaces.update(|st| {
+        st.networks[2].signal_dbm = Some(-45);
+        st.networks.swap(1, 2);
+    });
+    keypress(cx, "f5");
+    focused(cx, Role::Button, "Refresh");
+    assert_eq!(
+        description(cx, Role::Button, "Library"),
+        "Saved · WPA · -45 dBm · Excellent"
+    );
+    visible(cx, Role::Button, "Forget Library");
+    assert!(
+        assert_window_tree(cx)
+            .find(Role::Button, "Connect to CoffeeShop")
+            .is_none()
+    );
+    interfaces.update(|st| {
+        st.networks.remove(1);
+    });
+    keypress(cx, "f5");
+    focused(cx, Role::Button, "Refresh");
+    assert!(assert_window_tree(cx).find(Role::Button, "Forget Library").is_none());
+    assert!(interfaces.requests().is_empty());
+}
+
+#[gpui::test]
+fn an_open_prompt_survives_a_reorder_but_never_follows_a_reused_path(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let (_, interfaces, cx) = open(cx, &dir, |_| {});
+    click_control(cx, Role::Button, "CoffeeShop");
+    click_control(cx, Role::Button, "Connect to CoffeeShop");
+    cx.simulate_input("example only");
+    interfaces.update(|st| st.networks.reverse());
+    keypress(cx, "f5");
+    assert!(
+        !assert_window_tree(cx)
+            .find(Role::Button, "Submit passphrase for CoffeeShop")
+            .unwrap()
+            .disabled
+    );
+    interfaces.update(|st| st.networks[0].ssid = "Other".into());
+    keypress(cx, "f5");
+    focused(cx, Role::Button, "Refresh");
+    assert!(
+        assert_window_tree(cx)
+            .find(Role::PasswordInput, "Wi-Fi passphrase")
+            .is_none()
+    );
+    click_control(cx, Role::Button, "Other");
+    click_control(cx, Role::Button, "Connect to Other");
+    focused(cx, Role::PasswordInput, "Wi-Fi passphrase");
+    assert!(
+        assert_window_tree(cx)
+            .find(Role::Button, "Submit passphrase for Other")
+            .unwrap()
+            .disabled
+    );
+    assert!(interfaces.requests().is_empty());
+}
+
+#[gpui::test]
+fn a_replaced_network_or_adapter_cannot_receive_a_stale_action(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let (_, interfaces, cx) = open(cx, &dir, saved_and_open);
+    click_control(cx, Role::Button, "CoffeeShop");
+    click_control(cx, Role::Button, "Connect to CoffeeShop");
+    cx.simulate_input("example only");
+    interfaces.update(|st| st.networks[1].security = WifiSecurity::Open);
+    keypress(cx, "enter");
+    assert!(interfaces.requests().is_empty());
+    keypress(cx, "f5");
+    click_control(cx, Role::Button, "Library");
+    interfaces.update(|st| st.networks[2].known_network_path = Some("/example/other".into()));
+    click_control(cx, Role::Button, "Forget Library");
+    assert!(interfaces.requests().is_empty());
+    keypress(cx, "f5");
+    click_control(cx, Role::Button, "StudioNet");
+    interfaces.update(|st| st.connected_ssid = Some("Elsewhere".into()));
+    click_control(cx, Role::Button, "Disconnect StudioNet");
+    assert!(interfaces.requests().is_empty());
+    keypress(cx, "f5");
+    interfaces.update(|st| st.device_name = "wlan1".into());
+    click_control(cx, Role::Button, "Scan");
+    assert!(interfaces.requests().is_empty());
+}
+
+#[gpui::test]
+fn replacing_a_saved_connection_during_a_click_does_not_forget_the_replacement(cx: &mut TestAppContext) {
+    use gpui::{Modifiers, MouseButton};
+    let dir = tempfile::tempdir().unwrap();
+    let (_, interfaces, cx) = open(cx, &dir, saved_and_open);
+    click_control(cx, Role::Button, "Library");
+    let tree = assert_window_tree(cx);
+    let forget = tree.find(Role::Button, "Forget Library").unwrap();
+    let position = forget.center_logical(cx.update(|w, _| w.scale_factor())).unwrap();
+    cx.simulate_mouse_move(position, None, Modifiers::none());
+    cx.simulate_mouse_down(position, MouseButton::Left, Modifiers::none());
+    interfaces.update(|station| station.networks[2].known_network_path = Some("/example/replacement".into()));
+    keypress(cx, "f5");
+    cx.simulate_mouse_up(position, MouseButton::Left, Modifiers::none());
+    cx.run_until_parked();
+    focused(cx, Role::Button, "Refresh");
+    assert!(interfaces.requests().is_empty());
+    click_control(cx, Role::Button, "Forget Library");
+    assert_eq!(interfaces.requests(), [Request::Forget("/example/replacement".into())]);
+}
+
+#[gpui::test]
+fn changing_only_signal_and_order_does_not_block_the_selected_connection(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let (_, interfaces, cx) = open(cx, &dir, saved_and_open);
+    click_control(cx, Role::Button, "Library");
+    interfaces.update(|st| {
+        st.networks[2].signal_dbm = None;
+        st.networks.reverse();
+    });
+    click_control(cx, Role::Button, "Connect to Library");
+    assert_eq!(
+        interfaces.requests(),
+        [Request::Connect("/example/saved".into(), false)]
+    );
+}
