@@ -124,6 +124,74 @@ fn a_verified_destination_receives_live_assignments_then_one_group_report() {
 }
 
 #[test]
+fn a_handoff_tracks_the_reassigned_turn_and_leaves_a_promoted_decision_in_its_child() {
+    let dir = TempDir::new();
+    let other = TempDir::new();
+    let (lever, mut peer, parent) = setup(&dir.0, &other.0);
+    let (_, receipt) = group(&mut peer, &dir.0, &parent, &["wait", "Which change?", "Private review"]);
+    let members = &receipt["tasks"];
+    let busy = members[0]["child"].as_str().unwrap();
+    let independent = members[1]["child"].as_str().unwrap();
+    let reused = members[2]["child"].as_str().unwrap();
+    let mut drawer = handshake(&lever.surface);
+    let db = store(&lever);
+    wait_until("a pending decision and a reusable child", || {
+        resume(&mut drawer, independent)["turns"][0]["requests"][0]["state"] == "waiting"
+            && db
+                .query_row("SELECT state='done' FROM tasks WHERE child_thread=?1", [reused], |r| {
+                    r.get::<_, bool>(0)
+                })
+                .unwrap()
+    });
+    let separate = resume(&mut drawer, independent)["turns"][0]["requests"][0]["request"].clone();
+    let promoted = call(
+        &mut drawer,
+        json!({"op":"promote","thread":independent,"task":members[1]["task"]}),
+    );
+    assert_eq!(promoted["reply"], "ok", "{promoted}");
+    let follow = call(
+        &mut drawer,
+        json!({"op":"send","thread":reused,"text":"Personal message"}),
+    );
+    assert_eq!(follow["turn"], 2, "{follow}");
+    assert_eq!(text_of(&turn_events(&mut drawer, reused, 2)), "answered");
+    let mut research = review(&parent, "continue", "Which change?");
+    research["op"] = json!("research");
+    research["reuse_child"] = json!(reused);
+    let next = call(&mut peer, research.clone());
+    assert_eq!(next["child"], reused, "{next}");
+    wait_until("the second assignment's question", || {
+        resume(&mut drawer, reused)["turns"][2]["requests"][0]["state"] == "waiting"
+    });
+    let attached = resume(&mut drawer, reused)["turns"][2]["requests"][0]["request"].clone();
+    let n = open(&mut peer, &parent);
+    assert_eq!(text_of(&turn_events(&mut peer, &parent, n)), "answered");
+    let inputs = prompts(&other.0);
+    let prompt = &inputs[0];
+    assert!(!prompt.contains(separate.as_str().unwrap()));
+    assert!(!prompt.contains("Personal message"));
+    let tasks: Vec<Value> = serde_json::from_str(prompt.lines().find(|line| line.starts_with("[{")).unwrap()).unwrap();
+    assert_eq!(tasks.len(), 3, "{tasks:?}");
+    assert_eq!(tasks[0]["child"]["thread"], busy);
+    assert_eq!(tasks[1]["id"], members[2]["task"]);
+    assert_eq!(tasks[1]["answer"], "Independent answer");
+    assert_eq!(tasks[1]["decisions"], json!([]));
+    assert_eq!(tasks[2]["id"], next["task"]);
+    assert_eq!(tasks[2]["child"]["turn"], 3);
+    assert_eq!(tasks[2]["decisions"][0]["request"], attached);
+    assert_eq!(call(&mut peer, research), next);
+    assert_eq!(call(&mut drawer, json!({"op":"stop","thread":parent}))["reply"], "ok");
+    assert_eq!(
+        resume(&mut drawer, independent)["turns"][0]["requests"][0]["state"],
+        "waiting"
+    );
+    assert_eq!(
+        call(&mut drawer, json!({"op":"stop","thread":independent}))["reply"],
+        "ok"
+    );
+}
+
+#[test]
 fn the_handoff_marks_shortened_questions_and_leaves_response_choices_in_the_child() {
     let dir = TempDir::new();
     let other = TempDir::new();

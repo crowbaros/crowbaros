@@ -172,6 +172,26 @@ fn archive_recovery_drops_queued_follow_ups_only_inside_the_attached_branch() {
 }
 
 #[test]
+fn only_groups_with_an_active_attached_member_take_space_in_a_parent_handoff() {
+    let store = branch();
+    store
+        .conn
+        .execute_batch(
+            "INSERT INTO tasks (id,group_id,position,instance,model,cwd,access,state,created_at,ended_at)
+         SELECT 'refused',group_id,1,instance,model,cwd,access,'refused',10,10 FROM tasks WHERE id='branch';",
+        )
+        .unwrap();
+    assert_eq!(store.task_progress("parent", "/tmp").unwrap().len(), 3);
+    store.promote("branch", "branch").unwrap().pop().unwrap();
+    let tasks = store.task_progress("parent", "/tmp").unwrap();
+    assert_eq!(tasks.len(), 1);
+    assert_eq!(tasks[0].result.task.id, "sibling");
+    store.promote("sibling", "sibling").unwrap().pop().unwrap();
+    assert!(store.task_progress("parent", "/tmp").unwrap().is_empty());
+    assert!(store.awaiting_review_results("parent").unwrap());
+}
+
+#[test]
 fn promotion_rechecks_the_target_and_never_claims_a_ready_return() {
     let store = branch();
     for update in [

@@ -223,6 +223,34 @@ fn a_thread_cannot_choose_the_destination_or_answer_a_relayed_child_request() {
 }
 
 #[test]
+fn only_the_person_can_answer_a_promoted_child_after_its_source_is_deleted() {
+    let dir = TempDir::new();
+    let (mut svc, handle, mut log, db, child) = collecting(&dir);
+    let request = ask_from_task_helper(&mut svc, &handle, &mut log, &child);
+    db.execute_batch(
+        "INSERT INTO promotions (child_thread,parent_thread,parent_turn,group_id,task_id,kind,instance,model,effort,cwd,access)
+         SELECT t.child_thread,g.parent_thread,g.parent_turn,g.id,t.id,g.kind,t.instance,t.model,'high',t.cwd,t.access
+         FROM tasks t JOIN task_groups g ON g.id=t.group_id;
+         DELETE FROM threads WHERE id='parent';"
+    ).unwrap();
+    let answer = json!({"op":"answer","thread":child,"request":request,"answer":"once"});
+    handle.take_calls();
+    let agent = crowbar_lever::channel::PeerProcess {
+        pid: std::process::id(),
+        start_time: None,
+    };
+    let refused = svc
+        .handle_request_from(2, true, false, Some(agent), &answer, &mut log)
+        .reply
+        .unwrap();
+    assert_eq!(refused["code"], "unauthorized", "{refused}");
+    assert!(handle.take_calls().is_empty());
+    let accepted = svc.handle_request(1, false, false, &answer, &mut log).reply.unwrap();
+    assert_eq!(accepted["reply"], "ok");
+    svc.shutdown(&mut log).unwrap();
+}
+
+#[test]
 fn another_sessions_access_event_cannot_change_the_parent_or_stop_its_child() {
     let dir = TempDir::new();
     let (mut svc, handle, mut log, db, child) = collecting(&dir);

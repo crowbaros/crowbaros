@@ -1,6 +1,6 @@
 use super::{
-    NewThread, REVIEW_THREADS, ReviewGroup, ReviewPlan, ReviewResult, ReviewReturn, Store, TASK_COLUMNS, TaskProgress, TurnOrigin,
-    task_summary,
+    NewThread, REVIEW_THREADS, ReviewGroup, ReviewPlan, ReviewResult, ReviewReturn, Store, TASK_COLUMNS, TaskProgress,
+    TurnOrigin, task_summary,
 };
 use crate::harness::{REVIEW_ACCESS, ReviewSession};
 use crate::observation::Observation;
@@ -475,6 +475,9 @@ impl Store {
              FROM task_groups g JOIN tasks t ON t.group_id=g.id
              LEFT JOIN turns c ON c.thread_id=t.child_thread AND c.turn_number=t.child_turn
              WHERE g.parent_thread=?1 AND g.delivery='collecting'
+               AND NOT EXISTS (SELECT 1 FROM promotions p WHERE p.child_thread=t.child_thread)
+               AND EXISTS (SELECT 1 FROM tasks live WHERE live.group_id=g.id AND live.ended_at IS NULL
+                           AND live.child_thread NOT IN (SELECT child_thread FROM promotions))
              ORDER BY g.seq,t.position LIMIT ?3"
             ))
             .map_err(failed)?;
