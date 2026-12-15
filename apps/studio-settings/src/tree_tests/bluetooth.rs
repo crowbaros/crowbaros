@@ -746,3 +746,65 @@ fn scanning_leaves_the_first_result_in_view_on_a_short_screen() {
     }
     assert!(radio.requests().is_empty());
 }
+
+#[test]
+fn opening_devices_with_the_same_long_name_keeps_their_addresses_beside_the_actions() {
+    let platform = gpui_platform::current_platform(true);
+    let mut app = TestAppContext::build_with_text_system(gpui::TestDispatcher::new(0), None, platform.text_system());
+    app.update(crowbar_ui::load_fonts);
+    let dir = tempfile::tempdir().unwrap();
+    let name = "Studio Conference Room Wireless Headset with Noise Cancellation";
+    let (view, radio, cx) = open(&mut app, &dir, |radio| {
+        radio.change(|_, devices| {
+            for device in devices {
+                device.name = name.into();
+                device.paired = true;
+            }
+        });
+    });
+    let scroll = cx.read(|cx| view.read(cx).navigation.content.clone());
+    for (width, height) in [(209., 129.), (213., 133.), (213., 152.), (284., 160.)] {
+        resize(cx, width, height);
+        keypress(cx, "ctrl-l");
+        keypress(cx, "enter");
+        click_control(cx, Role::Button, "Refresh");
+        for suffix in ["11", "10"] {
+            let address = format!("02:00:00:00:00:{suffix}");
+            let label = format!("{name} · {address}");
+            keypress(cx, "shift-tab");
+            focused(cx, Role::Button, &label);
+            keypress(cx, "enter");
+            for action in ["Connect to", "Forget"] {
+                keypress(cx, "tab");
+                focused(cx, Role::Button, &format!("{action} {label}"));
+                fits(cx, &scroll, "Selected Bluetooth device");
+            }
+            keypress(cx, "escape");
+            focused(cx, Role::Button, &label);
+        }
+    }
+    assert!(radio.requests().is_empty());
+}
+
+#[test]
+fn opening_a_device_at_high_scale_leaves_no_fragment_of_the_previous_device_above_it() {
+    let platform = gpui_platform::current_platform(true);
+    let mut app = TestAppContext::build_with_text_system(gpui::TestDispatcher::new(0), None, platform.text_system());
+    app.update(crowbar_ui::load_fonts);
+    let dir = tempfile::tempdir().unwrap();
+    let (view, radio, cx) = open(&mut app, &dir, |_| {});
+    let scroll = cx.read(|cx| view.read(cx).navigation.content.clone());
+    resize(cx, 213., 133.);
+    for _ in 0..5 {
+        keypress(cx, "tab");
+    }
+    focused(cx, Role::Button, "Desk Mouse");
+    keypress(cx, "enter");
+    for key in ["tab", "shift-tab"] {
+        keypress(cx, key);
+        fits(cx, &scroll, "Selected Bluetooth device");
+        let previous = cx.debug_bounds("Paired · 90% battery").unwrap();
+        assert!(previous.bottom() <= scroll.bounds().top(), "{previous:?}");
+    }
+    assert!(radio.requests().is_empty());
+}
