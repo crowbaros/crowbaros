@@ -752,6 +752,11 @@ from what [Lever supports today](../lever/README.md#review).
   session and process group. A task's origin stays fixed even if the child
   becomes independent. A harness owns its subagents as before. They stay
   in the owning thread's record.
+- **The person can make a branch independent.** Track control by child
+  thread and origin by assignment. Confirm the current assignment before
+  changing control. Stop follows attached links and ends at an independent
+  thread. The change keeps the original delivery decision and the child's
+  access limits. Those limits survive deletion of the former parent.
 - **One part decides what may run.** A private part of Lever checks ownership,
   limits, access and readiness. The steps above the parts start turns, apply
   Stop and publish results. The part never calls back up to dispatch. The

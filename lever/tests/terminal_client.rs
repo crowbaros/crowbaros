@@ -881,6 +881,7 @@ fn client_speaks_and_reads_every_message_documented_in_readme() {
     let reply_status = find_reply("status");
     let reply_models = find_reply("models");
     let reply_tasks = find_reply("tasks");
+    let promotion = blocks.iter().find(|v| v["op"] == "promote").unwrap().clone();
     let receipt = find_reply("review-accepted");
     let research_receipt = find_reply("research-accepted");
     let reply_targets = find_reply("review-targets");
@@ -926,7 +927,7 @@ fn client_speaks_and_reads_every_message_documented_in_readme() {
 
     let server_ops = doc_ops.clone();
     let server = std::thread::spawn(move || {
-        for turn_case in 0..32 {
+        for turn_case in 0..33 {
             let (mut stream, _) = listener.accept().expect("accept client");
             let ver = read_framed(&mut stream);
             assert_eq!(ver, json!({ "version": 1 }));
@@ -1055,6 +1056,19 @@ fn client_speaks_and_reads_every_message_documented_in_readme() {
                     write_framed(&mut stream, &reply_sent);
                     write_framed(&mut stream, &ev_text);
                     write_framed(&mut stream, &ev_closed);
+                }
+                (32, "tasks") => {
+                    assert_eq!(req, json!({"op":"tasks","thread":receipt["child"]}));
+                    write_framed(
+                        &mut stream,
+                        &json!({"reply":"tasks","thread":receipt["child"],"tasks":[],
+                            "parent":{"thread":receipt["thread"],"turn":receipt["turn"],
+                            "group":receipt["group"],"task":receipt["task"]}}),
+                    );
+                    let confirmed = read_framed(&mut stream);
+                    assert_eq!(confirmed, promotion);
+                    ops_ref.lock().unwrap().insert("promote".into());
+                    write_framed(&mut stream, &reply_ok);
                 }
                 (31, "research") => {
                     assert_eq!(
@@ -1331,6 +1345,13 @@ fn client_speaks_and_reads_every_message_documented_in_readme() {
             .contains("Open the research task with crowbar-agent --resume t-abcdef012346")
     );
     assert!(!research.out.contains("pears") && !research.out.contains("counted"));
+    let independent = lab.run(&["promote", "t-abcdef012345"], "yes\n");
+    assert_eq!(independent.status, 0, "{independent:?}");
+    assert!(independent.err.contains("task-a"), "{independent:?}");
+    assert!(
+        independent.out.contains("t-abcdef012345 is independent"),
+        "{independent:?}"
+    );
     server.join().unwrap();
     assert_eq!(*sent_ops.lock().unwrap(), doc_ops);
 }

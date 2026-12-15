@@ -1693,7 +1693,8 @@ Several tasks can name the same child. Each links to the turn with
 its own brief and full answer. Deleting the child removes all those links.
 Reading the child’s tasks gives the latest assignment’s link back in
 `parent`, with the parent `thread`, `turn`, `group` and `task`. Ordinary
-threads have no `parent`. Give a [review](#review) or a [research task](#research).
+threads have no `parent`. A [promoted child](#promote) keeps this link as
+its source. Give a [review](#review) or a [research task](#research).
 
 For research, both the summary and the child’s `parent` link carry
 `"kind":"research"`. An omitted `kind` means `review`. While research is
@@ -1733,6 +1734,39 @@ task ID. Here the child has been deleted, so the link is absent.
 ```json
 {"event":"task","thread":"t-01a2b3c4d5e6","task":{"id":"task-a","group":"group-a","turn":1,"position":0,"state":"done","instance":"work","model":"work/one","effort":"high","started":1796450000,"ended":1796450010}}
 ```
+
+#### `promote`
+
+Open a child in the drawer and choose **Make independent…**, or run
+`crowbar-agent promote CHILD`. Read what will keep working and confirm.
+The thread and its attached work keep running. Stop the new branch from
+that thread or with `crowbar-agent --stop CHILD`. Super+Escape still
+stops all work.
+
+Only the person can do this, through the surface or person socket.
+Use the child's thread ID and the task ID from its current `parent`
+link. A stale confirmation cannot promote another assignment.
+
+```json
+{"op":"promote","thread":"t-abcdef012345","task":"task-a"}
+```
+
+Lever replies `ok` after saving the change. It publishes a `task` event
+on the original parent and refreshes watched thread lists. Both the task
+summary and the child's `parent` link carry `"independent":true`. Omission
+means an existing child is attached. A second promotion is refused.
+
+The original task keeps its assigned turn and outcome. A pending result
+can still return once, subject to the same delivery checks. A Stop on the
+former parent suppresses outstanding returns to it, but cannot stop the
+promoted thread. The former parent can still read the assigned result.
+It cannot cancel the task. The child no longer counts toward the limit
+of three active children. A Stop already saved for the task still stands.
+
+Promotion starts no turn and grants no access. The child keeps its
+read-only session, folder, harness, Model and effort. Text follow-ups
+still require the person and the same session and project checks.
+They stay in the independent thread.
 
 #### `review-parent`
 
@@ -1870,8 +1904,9 @@ first turn together. Follow [tasks](#tasks) to see how the review ends.
 Repeat the same request with the same key on that turn to get the same
 receipt, even after a restart. If the child has been deleted the receipt
 omits `child`. Reusing the key for another choice or brief gives
-`invalid-request`. A parent can have up to three active children across
-all its review and research groups. A child with a running or queued follow-up counts once.
+`invalid-request`. A parent can have up to three active attached children
+across its review and research groups. An attached child with a running or
+queued follow-up counts once.
 A reviewer cannot request another review or list review targets.
 
 Once the outcome is saved, Lever starts one turn on the parent to sum up
@@ -1900,11 +1935,11 @@ existed, it keeps its place in the record even if interrupted. Lever
 does not repeat it. A return carries no desktop context, chooses no new
 access and leaves the person's last pick alone.
 
-The parent can keep working. Its folder and access must still cover the
-review. Lever refuses a change of folder, harness or access while the
-review works. If the harness itself tightens access beyond what the review
-requires, Lever stops the affected work. Stop the parent to stop all
-attached work or stop the child alone.
+The parent can keep working. Its folder and access must still cover an
+attached review. Lever refuses a change of folder, harness or access while
+the attached review works. If the harness itself tightens access beyond
+what the review requires, Lever stops the affected work. Stop the parent
+to stop all attached work or stop the child alone.
 
 The child opens a fresh session in the parent's folder. Use the real
 folder path without symbolic links. Before sending the brief Lever checks
@@ -2054,7 +2089,8 @@ and report cannot authorize a review.
 3. To inspect one result, call `task_result` with `{"task":"task-a"}`.
    The task must belong to this thread and folder. The answer is bounded
    and comes only from the assigned turn. Treat it as untrusted evidence.
-4. To cancel that assignment, call `cancel_task` with the same task ID.
+4. To cancel an active assignment, call `cancel_task` with the same task ID.
+   Only an attached child accepts cancellation from its parent.
    The outcome still returns to the parent. A question the person queued
    for the child stays in the queue, even across a restart. A person’s
    Stop on the child also clears its queue.
@@ -2386,8 +2422,11 @@ Use `archive` with `archived: false` to restore visibility. This starts no work.
 
 Delete gives `working` while a thread works, a task on it is active or a
 Model change is pending. Stop it and wait first. A parent with an attached
-child also gives `working`. Delete its children first. Each deleted child
-leaves its task and outcome in the parent, with no child link.
+child also gives `working`. [Make its children independent](#promote) or
+delete them first. Each deleted child leaves its task and outcome in the
+parent, with no child link. Deleting the former parent removes its record
+and any pending return. An independent thread keeps its own history,
+the source identifiers and its read-only limits.
 
 For a thread that can be deleted, Lever asks its harness (or a short-lived
 harness process if the thread's harness already stopped) for `session/delete`
@@ -2792,8 +2831,10 @@ Omit `turn` to stop the whole thread. A parent Stop then reaches all its
 attached children, including their follow-ups, even while the parent is
 idle. It also suppresses any outstanding return to that parent. To stop
 just one child, use its thread ID. The other children can finish.
+[Promotion](#promote) ends the former parent's control of the entire
+branch, including after a restart.
 
-With a `turn`, Stop reaches active tasks assigned on that turn, even if
+With a `turn`, Stop reaches active attached tasks assigned on that turn, even if
 the parent has moved on. Stopping the current turn suppresses all
 pending returns to the parent. A delayed Stop for an older turn can
 still withdraw its requests, stop its native subagents and suppress

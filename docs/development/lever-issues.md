@@ -187,6 +187,10 @@ Cover deeper branches with store fixtures until nested work is available.
 - Race promotion with Stop and result delivery. Keep one owner, preserve
   earlier outcomes and prevent a second return or a grant of access.
 
+The [promotion checks](lever-promotion-2026-12-15.md) cover working
+children, recovery, access and delivery with scripted harnesses, drawer
+state tests and deeper branches in the store.
+
 ### L10. Move a parent while its children keep working
 
 [#1057](https://github.com/crowbaros/crowbaros/issues/1057) · **Needs** [B6](lever-plan.md#one-local-assignment), [C1](lever-plan.md#the-first-council) · [Q28](lever-plan.md#q22-to-q29-tasks-groups-and-ownership)

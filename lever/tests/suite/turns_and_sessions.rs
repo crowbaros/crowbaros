@@ -708,6 +708,7 @@ fn lever_speaks_every_message_documented_in_readme() {
                 "list",
                 "make-project",
                 "models",
+                "promote",
                 "read-text",
                 "read-turns",
                 "research",
@@ -1268,6 +1269,11 @@ fn lever_speaks_every_message_documented_in_readme() {
         request["model"] = json!("fixture");
         let receipt = ask_lever(&mut peer, request);
         assert_eq!(receipt["reply"], reply, "{receipt}");
+        let mut promote = blocks.iter().find(|block| block["op"] == "promote").unwrap().clone();
+        promote["thread"] = receipt["child"].clone();
+        promote["task"] = receipt["task"].clone();
+        let promoted = ask_lever(&mut peer, promote);
+        assert_eq!(promoted["reply"], "ok", "{promoted}");
         record(receipt, &mut seen_replies, &mut seen_events);
     }
     let group_fixture = TempDir::new();
