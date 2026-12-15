@@ -250,10 +250,10 @@ impl Render for Dock {
         let fit = DockFit::for_model(m, &shelf_entries, display_width, menu_for.as_ref());
         let width = fit.layer_width(display_width);
         let viewport = window.viewport_size();
-        let needs_resize =
-            (width - self.width).abs() > 0.5 || (width - f32::from(window.bounds().size.width)).abs() >= 1.;
+        let changed = (width - self.width).abs() > 0.5;
+        let needs_resize = changed || (width - f32::from(window.bounds().size.width)).abs() >= 1.;
         let tip = self.hovered.as_ref().and_then(|hover| {
-            if m.active_popover.is_some() || cx.has_active_drag() || needs_resize {
+            if m.active_popover.is_some() || cx.has_active_drag() || changed {
                 return None;
             }
             hover.label(m, &shelf_entries, fit)
