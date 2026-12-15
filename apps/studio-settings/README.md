@@ -213,7 +213,8 @@ selected design appears above the current one. The arrow next to
 the bottom for the actions. **Review restore…** shows the design and
 picture you are about to bring back. Focus starts on **Cancel**. Press
 Tab and then Enter to **Confirm restore**. The current appearance stays
-in history.
+in history. If you scroll the focused action out of view, focus returns
+to the comparison. Tab brings **Cancel** back into view.
 
 In a compact window the question takes the place of the comparison.
 For a long question, scroll the text with the wheel, the scrollbar or

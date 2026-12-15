@@ -174,7 +174,7 @@ pub(crate) fn follow(
         let Some(bounds) = window.take_autoscroll() else { return };
         let viewport = handle.bounds();
         if !reveal && (previous == viewport.size || previous.height == px(0.)) {
-            if !viewport.intersects(&bounds)
+            if !viewport.contains(&bounds.center())
                 && let Some(fallback) = &fallback
                 && let Some(current) = window.focused(cx)
             {
