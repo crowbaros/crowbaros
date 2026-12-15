@@ -776,6 +776,26 @@ fn the_scan_status_follows_the_read_after_starting_or_stopping_discovery(cx: &mu
     );
 }
 
+#[gpui::test]
+fn an_empty_scan_shows_the_refresh_hint_once_in_each_layout(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let (view, radio, cx) = open(cx, &dir, |radio| {
+        radio.change(|adapter, devices| {
+            adapter.discovering = true;
+            devices.clear();
+        });
+    });
+    visible(cx, Role::Status, "No devices found yet.");
+    assert_eq!(
+        cx.read(|cx| view.read(cx).pages.bluetooth.state.footer_status()),
+        "Scanning for nearby devices. Choose Refresh to see results."
+    );
+    resize(cx, 213., 133.);
+    visible(cx, Role::Status, "Choose Refresh to see nearby devices.");
+    visible(cx, Role::Status, "Scanning…");
+    assert!(radio.requests().is_empty());
+}
+
 #[test]
 fn scanning_leaves_the_first_result_in_view_on_a_short_screen() {
     let platform = gpui_platform::current_platform(true);
