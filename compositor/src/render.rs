@@ -31,6 +31,7 @@ impl Renderer {
         Renderer {
             gles,
             textures: HashMap::new(),
+            frames: HashMap::new(),
             icons: HashMap::new(),
             cursors: HashMap::new(),
             agent_pointer: None,
@@ -92,9 +93,27 @@ impl Renderer {
         }
         self.icons
             .retain(|id, _| state.window_stack().iter().any(|w| w.surface == *id));
+        self.frames.retain(|key, _| {
+            scene
+                .elements
+                .iter()
+                .any(|e| matches!(e, Element::Frame { tile, rect } if *key == (*tile, tile.size(*rect))))
+        });
         let mut has_ask = false;
         for element in &scene.elements {
             match element {
+                Element::Frame { rect, tile } => {
+                    let size = tile.size(*rect);
+                    if let std::collections::hash_map::Entry::Vacant(entry) = self.frames.entry((*tile, size)) {
+                        let piece = tile.image(size);
+                        match self.gles.upload(piece.width, piece.height, &piece.pixels) {
+                            Ok(texture) => {
+                                entry.insert(texture);
+                            }
+                            Err(error) => crate::log::warning!("could not upload a window frame: {error}"),
+                        }
+                    }
+                }
                 Element::Icon { surface, serial, .. } => {
                     if self.icons.get(surface).is_some_and(|(cached, _)| cached == serial) {
                         continue;
@@ -266,6 +285,26 @@ impl Renderer {
                             false,
                             1.0,
                         );
+                    }
+                    Element::Frame { rect, tile } => {
+                        if !rect.overlaps(clip) {
+                            continue;
+                        }
+                        if let Some(texture) = self.frames.get(&(*tile, tile.size(*rect))) {
+                            frame.draw(
+                                texture,
+                                (0., 0., texture.width as f32, texture.height as f32),
+                                (rect.x, rect.y, rect.width, rect.height),
+                                clip_box,
+                                false,
+                                1.,
+                            );
+                        } else {
+                            for (area, colour) in tile.fallback(*rect) {
+                                let inside = area.intersection(clip);
+                                frame.clear((inside.x, inside.y, inside.width, inside.height), colour);
+                            }
+                        }
                     }
                     Element::Icon { rect, surface, serial } => {
                         if let Some((_, texture)) = self

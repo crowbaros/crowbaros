@@ -22,6 +22,10 @@ pub enum Element {
     },
     /// A rectangle of one opaque colour: part of a frame.
     Solid { rect: Rect, colour: u32 },
+    Frame {
+        rect: Rect,
+        tile: crate::model::frame::Tile,
+    },
     /// The cursor theme's image of a shape at `scale_120`, drawn into `rect`
     /// (see `xcursor.rs`).
     Cursor { shape: u32, scale_120: u32, rect: Rect },
@@ -46,6 +50,7 @@ impl Element {
             } => rect.intersection(clip),
             Element::Surface { rect, .. }
             | Element::Solid { rect, .. }
+            | Element::Frame { rect, .. }
             | Element::Cursor { rect, .. }
             | Element::Icon { rect, .. }
             | Element::AgentPointer { rect, .. }

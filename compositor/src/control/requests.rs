@@ -566,6 +566,40 @@ impl State {
     }
 }
 
+fn theme_colors(request: &BTreeMap<String, Value>) -> Result<[u32; 3], String> {
+    let color = |name: &str| -> Result<u32, String> {
+        match request.get(name) {
+            Some(Value::String(value))
+                if value.len() == 7 && value.starts_with('#') && value[1..].bytes().all(|b| b.is_ascii_hexdigit()) =>
+            {
+                u32::from_str_radix(&value[1..], 16)
+                    .map(|rgb| 0xff00_0000 | rgb)
+                    .map_err(|e| e.to_string())
+            }
+            _ => Err(format!("{name} must be an opaque #rrggbb color")),
+        }
+    };
+    Ok([color("focused")?, color("unfocused")?, color("background")?])
+}
+
+fn frame_style(request: &BTreeMap<String, Value>) -> Result<crate::model::frame::Style, String> {
+    if request.get("version") != Some(&Value::Number(1)) {
+        return Err("unsupported frame style version".into());
+    }
+    if request.get("opacity") != Some(&Value::Number(100)) {
+        return Err("frames without blur require opacity 100".into());
+    }
+    let pixels = |name: &str, max: i32| match request.get(name) {
+        Some(Value::Number(n)) if (0..=i64::from(max)).contains(n) => Ok(*n as i32),
+        _ => Err(format!("{name} must be a whole number from 0 to {max}")),
+    };
+    Ok(crate::model::frame::Style {
+        border: pixels("border", crate::model::scene::FRAME_WIDTH)?,
+        radius: pixels("radius", 14)?,
+        shadow: pixels("shadow", 12)?,
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use std::collections::BTreeMap;
@@ -811,38 +845,4 @@ mod tests {
         assert_eq!(json(&reply), json(fixture!("configure_power.reply")));
         assert_eq!(state.power_timeouts(), (600, 1800));
     }
-}
-
-fn theme_colors(request: &BTreeMap<String, Value>) -> Result<[u32; 3], String> {
-    let color = |name: &str| -> Result<u32, String> {
-        match request.get(name) {
-            Some(Value::String(value))
-                if value.len() == 7 && value.starts_with('#') && value[1..].bytes().all(|b| b.is_ascii_hexdigit()) =>
-            {
-                u32::from_str_radix(&value[1..], 16)
-                    .map(|rgb| 0xff00_0000 | rgb)
-                    .map_err(|e| e.to_string())
-            }
-            _ => Err(format!("{name} must be an opaque #rrggbb color")),
-        }
-    };
-    Ok([color("focused")?, color("unfocused")?, color("background")?])
-}
-
-fn frame_style(request: &BTreeMap<String, Value>) -> Result<crate::model::frame::Style, String> {
-    if request.get("version") != Some(&Value::Number(1)) {
-        return Err("unsupported frame style version".into());
-    }
-    if request.get("opacity") != Some(&Value::Number(100)) {
-        return Err("frames without blur require opacity 100".into());
-    }
-    let pixels = |name: &str, max: i32| match request.get(name) {
-        Some(Value::Number(n)) if (0..=i64::from(max)).contains(n) => Ok(*n as i32),
-        _ => Err(format!("{name} must be a whole number from 0 to {max}")),
-    };
-    Ok(crate::model::frame::Style {
-        border: pixels("border", crate::model::scene::FRAME_WIDTH)?,
-        radius: pixels("radius", 14)?,
-        shadow: pixels("shadow", 12)?,
-    })
 }

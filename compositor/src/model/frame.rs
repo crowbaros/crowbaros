@@ -1,3 +1,6 @@
+mod material;
+pub(crate) use material::Tile;
+
 use crate::{
     geometry::Rect,
     image::Image,
@@ -7,7 +10,7 @@ use fulcrum_wire::protocol::{
     cursor_shape_v1::wp_cursor_shape_device_v1::shape, xdg_shell::xdg_toplevel::resize_edge as edge,
 };
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub(crate) struct Style {
     pub(crate) border: i32,
     pub(crate) radius: i32,
