@@ -442,8 +442,9 @@ Studio Settings refreshes the list after you answer. In a small window,
 if it cannot reread the mounted volumes, open **Error details** to check
 which change succeeded. Press `F5` to read the list again.
 
-**Restore pending** means the named snapshot will take effect at the
-next boot. Creation and restore stay disabled while a restore is pending.
+Studio Settings names the snapshot scheduled for the next boot. In a
+small window the footer shows **Restore pending**. Creation and restore
+stay disabled until the pending restore clears.
 Your home stays on its permanent subvolume, including changes made after
 you requested the restore. Older images that share a subvolume with
 `/home` can display storage usage but cannot stage a restore.
