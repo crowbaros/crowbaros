@@ -659,3 +659,44 @@ fn history_keeps_a_way_back_when_the_last_action_is_in_view(cx: &mut TestAppCont
         assert_eq!(store.display_appearance().unwrap(), before);
     }
 }
+
+#[gpui::test]
+fn a_draft_leaves_the_theme_tools_fully_visible_below_the_sample_at_the_top(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let (paths, backends) = fake_backends(&dir);
+    cx.update(crate::bind_settings_keys);
+    let (view, cx) = cx.add_window_view(|w, cx| Settings::new(paths, backends, w, cx));
+    resize(cx, 213., 133.);
+    keypress(cx, "right");
+    focused(cx, Role::RadioButton, "Theme: Nullkeel Light");
+    for (width, height) in [(213., 133.), (232., 145.), (256., 160.), (284., 177.)] {
+        resize(cx, width, height);
+        wheel(cx, 40.);
+        let scale = cx.update(|w, _| f64::from(w.scale_factor()));
+        let tree = assert_window_tree(cx);
+        let viewport = cx.read(|cx| view.read(cx).pages.appearance.scroll.bounds());
+        let bottom = f64::from(f32::from(viewport.bottom())) * scale;
+        let preview = tree
+            .controls
+            .iter()
+            .find(|c| c.name.starts_with("Desktop preview: Nullkeel Light"))
+            .unwrap();
+        let sample = preview.bounds.unwrap();
+        assert!(sample.height() >= 28. * scale && sample.y0 >= f64::from(f32::from(viewport.top())) * scale);
+        for label in ["Accent & details", "History"] {
+            let button = tree.find(Role::Button, label).unwrap();
+            assert!(
+                button
+                    .bounds
+                    .is_some_and(|b| b.y0 >= sample.y1 && b.height() >= 24. * scale && b.y1 + 4. * scale <= bottom),
+                "{width}×{height} {label} {:?} with sample {sample:?} above footer at {bottom}",
+                button.bounds
+            );
+        }
+        visible(cx, Role::Status, "Settings preview");
+        visible(cx, Role::Button, "Save changes");
+    }
+    click_control(cx, Role::Button, "Accent & details");
+    focused(cx, Role::Button, "Accent & details");
+    assert!(cx.read(|cx| view.read(cx).pages.appearance.state.has_unsaved_edits()));
+}
