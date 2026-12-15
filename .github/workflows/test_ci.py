@@ -535,21 +535,27 @@ class Changes(unittest.TestCase):
         self.assertEqual(workflow.count('cargo fmt --all --check'), 2)
         self.assertNotIn('cargo fmt', COMPOSITOR_WORKFLOW.read_text())
         self.assertIn('cargo test --locked -p xtask --all-features', guardrails)
-        for event, hit, affected, tested in [
-            ('pull_request', 'false', 'xtask', []),
-            ('pull_request', 'true', 'crowbar-fs xtask', ['crowbar-fs']),
-            ('push', 'true', 'crowbar-fs', ['crowbar-fs']),
-            ('push', 'false', 'xtask', ['crowbar-fs', 'crowbar-lever']),
-            ('schedule', 'true', 'crowbar-fs crowbar-lever xtask', ['crowbar-fs', 'crowbar-lever']),
+        for event, hit, affected, tested, threads in [
+            ('pull_request', 'false', 'xtask', [], 'default'),
+            ('pull_request', 'true', 'crowbar-fs xtask', ['crowbar-fs'], 'default'),
+            ('pull_request', 'false', 'crowbar-lever', ['crowbar-lever'], '8'),
+            ('pull_request', 'true', 'crowbar-agent crowbar-lever', ['crowbar-agent', 'crowbar-lever'], 'default'),
+            ('push', 'true', 'crowbar-lever', ['crowbar-lever'], '8'),
+            ('push', 'true', 'crowbar-fs', ['crowbar-fs'], 'default'),
+            ('push', 'false', 'crowbar-lever', ['crowbar-fs', 'crowbar-lever'], 'default'),
+            ('push', 'false', 'xtask', ['crowbar-fs', 'crowbar-lever'], 'default'),
+            ('schedule', 'true', 'crowbar-fs crowbar-lever xtask', ['crowbar-fs', 'crowbar-lever'], 'default'),
         ]:
             with self.subTest(event=event, hit=hit, affected=affected):
                 env = dict(os.environ, EVENT=event, CACHE_HIT=hit, AFFECTED=affected,
                            RUST_PACKAGES_ALL='crowbar-fs crowbar-lever xtask')
-                cargo = 'cargo() { printf "%s\\n" "$*"; }\n'
+                env.pop('RUST_TEST_THREADS', None)
+                cargo = 'cargo() { printf "%s\\n" "$*" "${RUST_TEST_THREADS:-default}"; }\n'
                 args = ''.join(f' -p {package}' for package in tested)
                 result = subprocess.run(['bash', '-eo', 'pipefail', '-c', cargo + step_script('Test')],
                                         cwd=REPO_ROOT, env=env, check=True, text=True, capture_output=True)
-                self.assertEqual(result.stdout.splitlines(), [f'test --locked --all-features{args}'] if tested else [])
+                expected = [f'test --locked --all-features{args}', threads] if tested else []
+                self.assertEqual(result.stdout.splitlines(), expected)
 
     def test_interface_narrows_only_to_complete_binary_suites_on_pull_requests(self):
         script = step_script('Test Interface')
