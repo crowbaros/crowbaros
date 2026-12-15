@@ -325,12 +325,9 @@ fn stopping_turn_during_model_switch_locks_thread_and_preserves_saved_model() {
 
 #[test]
 fn surface_send_attaches_fulcrum_desktop_context_and_falls_back_when_fulcrum_is_away() {
-    use std::os::unix::net::UnixListener;
-
     let dir = TempDir::new();
     let uid = my_uid();
     let rpc_log = dir.0.join("rpc.log");
-    let fulcrum_sock = dir.0.join("fulcrum.sock");
     let script = write_script(
         &dir.0,
         &json!({
@@ -340,156 +337,29 @@ fn surface_send_attaches_fulcrum_desktop_context_and_falls_back_when_fulcrum_is_
         }),
     );
 
-    let listener = UnixListener::bind(&fulcrum_sock).unwrap();
-    let fulcrum_thread = std::thread::spawn(move || {
-        use fulcrum_wire::protocol::{
-            crowbar_agent_v1::{crowbar_agent_context_v1, crowbar_agent_manager_v1, crowbar_thread_socket_v1},
-            wayland::{wl_callback, wl_display, wl_registry},
-        };
-        use fulcrum_wire::{ArgReader, ArgWriter, Connection, Encode};
-
-        fn send(conn: &mut Connection, obj: u32, msg: impl Encode) {
-            let mut w = ArgWriter::default();
-            let op = msg.opcode();
-            msg.encode(&mut w);
-            let (bytes, fds) = w.finish(obj, op).unwrap();
-            let _ = conn.queue(bytes, fds);
-            let _ = conn.flush();
-        }
-        let emit_ctx = |conn: &mut Connection, ctx_id: u32| {
-            send(
-                conn,
-                ctx_id,
-                crowbar_agent_context_v1::Event::State {
-                    workspace: 2,
-                    active_window: Some("0x2".into()),
-                    locked: 0,
-                    pointer_display: None,
-                },
-            );
-            send(
-                conn,
-                ctx_id,
-                crowbar_agent_context_v1::Event::Display {
-                    name: "Virtual-1".into(),
-                    width: 1280,
-                    height: 960,
-                    x: 0,
-                    y: 0,
-                    scale: 120,
-                },
-            );
-            send(
-                conn,
-                ctx_id,
-                crowbar_agent_context_v1::Event::Window {
-                    id: "0x1".into(),
-                    app_id: "com.crowbaros.Files".into(),
-                    title: "Home".into(),
-                    workspace: 1,
-                    display: Some("Virtual-1".into()),
-                    mode: crowbar_agent_context_v1::window_mode::FLOATING,
-                    x: 0,
-                    y: 0,
-                    width: 800,
-                    height: 600,
-                    attention: 0,
-                    thread: None,
-                },
-            );
-            send(
-                conn,
-                ctx_id,
-                crowbar_agent_context_v1::Event::Window {
+    let start_fulcrum = || {
+        let fulcrum = FakeFulcrum::start(
+            &dir.0,
+            vec![
+                FakeWindow {
                     id: "0x2".into(),
                     app_id: "foot".into(),
                     title: "terminal".into(),
                     workspace: 2,
-                    display: Some("Virtual-1".into()),
-                    mode: crowbar_agent_context_v1::window_mode::FLOATING,
-                    x: 0,
-                    y: 0,
-                    width: 800,
-                    height: 600,
-                    attention: 0,
-                    thread: None,
                 },
-            );
-            send(conn, ctx_id, crowbar_agent_context_v1::Event::Done);
-        };
-        let (stream, _) = listener.accept().unwrap();
-        let mut conn = Connection::new(stream).unwrap();
-        let mut reg_id = 0u32;
-        let mut mgr_id = 0u32;
-        let mut ctx_id = 0u32;
-        let deadline = std::time::Instant::now() + Duration::from_secs(10);
-        while std::time::Instant::now() < deadline {
-            if let Ok(Some(msg)) = conn.next_message() {
-                let mut r = ArgReader::new(&msg.body, conn.fds());
-                if msg.header.object == 1 {
-                    match wl_display::Request::decode(msg.header.opcode, &mut r).unwrap() {
-                        wl_display::Request::GetRegistry { registry } => {
-                            reg_id = registry.0;
-                            send(
-                                &mut conn,
-                                reg_id,
-                                wl_registry::Event::Global {
-                                    name: 1,
-                                    interface: crowbar_agent_manager_v1::NAME.into(),
-                                    version: 1,
-                                },
-                            );
-                            send(
-                                &mut conn,
-                                reg_id,
-                                wl_registry::Event::Global {
-                                    name: 2,
-                                    interface: crowbar_agent_context_v1::NAME.into(),
-                                    version: crowbar_agent_context_v1::VERSION,
-                                },
-                            );
-                        }
-                        wl_display::Request::Sync { callback } => {
-                            send(&mut conn, callback.0, wl_callback::Event::Done { callback_data: 0 });
-                        }
-                    }
-                } else if msg.header.object == reg_id {
-                    let wl_registry::Request::Bind { id, .. } =
-                        wl_registry::Request::decode(msg.header.opcode, &mut r).unwrap();
-                    if id.interface == crowbar_agent_manager_v1::NAME {
-                        mgr_id = id.id;
-                    } else if id.interface == crowbar_agent_context_v1::NAME {
-                        ctx_id = id.id;
-                        emit_ctx(&mut conn, ctx_id);
-                    }
-                } else if msg.header.object == mgr_id {
-                    if let Ok(crowbar_agent_manager_v1::Request::CreateThreadSocket { id, .. }) =
-                        crowbar_agent_manager_v1::Request::decode(msg.header.opcode, &mut r)
-                    {
-                        send(
-                            &mut conn,
-                            id.0,
-                            crowbar_thread_socket_v1::Event::Failed {
-                                reason: "unused".into(),
-                            },
-                        );
-                    }
-                } else if msg.header.object == ctx_id
-                    && let Ok(crowbar_agent_context_v1::Request::Refresh) =
-                        crowbar_agent_context_v1::Request::decode(msg.header.opcode, &mut r)
-                {
-                    emit_ctx(&mut conn, ctx_id);
-                }
-                continue;
-            }
-            match conn.fill() {
-                Ok(0) => std::thread::sleep(Duration::from_millis(5)),
-                Ok(_) => {}
-                Err(_) => break,
-            }
-        }
-    });
-
+                FakeWindow {
+                    id: "0x1".into(),
+                    app_id: "com.crowbaros.Files".into(),
+                    title: "Home".into(),
+                    workspace: 1,
+                },
+            ],
+        );
+        fulcrum.refuse_thread_sockets("unused");
+        fulcrum
+    };
+    let fulcrum = start_fulcrum();
+    let fulcrum_sock = fulcrum.socket.clone();
     let stub = Stub::new(&script)
         .log(&rpc_log)
         .lever_args(&["--fulcrum-wayland-socket", fulcrum_sock.to_str().unwrap()]);
@@ -528,7 +398,7 @@ fn surface_send_attaches_fulcrum_desktop_context_and_falls_back_when_fulcrum_is_
     assert!(lever.log_text().contains(&format!(
         "could not create Wayland socket for {tid}: Fulcrum refused to create thread Wayland socket: unused"
     )));
-    fulcrum_thread.join().unwrap();
+    drop(fulcrum);
 
     let rec = resume(&mut surface, &tid);
     assert_eq!(rec["turns"][0]["context"]["active"]["app_id"], "foot");
@@ -542,7 +412,7 @@ fn surface_send_attaches_fulcrum_desktop_context_and_falls_back_when_fulcrum_is_
         log_after_1.contains("terminal (id: 0x2, app_id: foot)"),
         "{log_after_1}"
     );
-    assert!(!log_after_1.contains("Virtual-1: 1280x960"), "{log_after_1}");
+    assert!(!log_after_1.contains("DP-1: 1280x960"), "{log_after_1}");
     let prompt_req = first
         .iter()
         .find(|v| v["method"] == "session/prompt")
@@ -560,7 +430,7 @@ fn surface_send_attaches_fulcrum_desktop_context_and_falls_back_when_fulcrum_is_
     );
     assert_eq!(blocks[1]["text"], "what is open?");
 
-    let _ = std::fs::remove_file(&fulcrum_sock);
+    std::fs::remove_file(&fulcrum_sock).unwrap();
     let log_offset = first.len();
     write_frame(
         &mut surface,
@@ -586,134 +456,12 @@ fn surface_send_attaches_fulcrum_desktop_context_and_falls_back_when_fulcrum_is_
     assert!(log_after_2.contains("without fulcrum"), "{log_after_2}");
     assert!(!log_after_2.contains("<desktop-context>"), "{log_after_2}");
 
-    let listener2 = UnixListener::bind(&fulcrum_sock).unwrap();
-    let refresh_calls = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
-    let refresh_calls_srv = std::sync::Arc::clone(&refresh_calls);
-    let stop_srv2 = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
-    let stop_srv2_bg = std::sync::Arc::clone(&stop_srv2);
-    let fulcrum_thread2 = std::thread::spawn(move || {
-        use fulcrum_wire::protocol::crowbar_agent_v1::{
-            crowbar_agent_context_v1, crowbar_agent_manager_v1, crowbar_thread_socket_v1,
-        };
-        use fulcrum_wire::protocol::wayland::{wl_callback, wl_display, wl_registry};
-        use fulcrum_wire::{ArgReader, ArgWriter, Connection, Encode};
-
-        listener2.set_nonblocking(true).unwrap();
-        let stream = loop {
-            if stop_srv2_bg.load(std::sync::atomic::Ordering::Relaxed) {
-                return;
-            }
-            match listener2.accept() {
-                Ok((s, _)) => break s,
-                Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {
-                    std::thread::sleep(Duration::from_millis(5));
-                }
-                Err(_) => return,
-            }
-        };
-        let mut conn = Connection::new(stream).unwrap();
-        let mut reg_id = 0u32;
-        let mut mgr_id = 0u32;
-        let mut ctx_id = 0u32;
-
-        fn send<E: Encode>(conn: &mut Connection, object: u32, ev: E) {
-            let mut w = ArgWriter::default();
-            let op = ev.opcode();
-            ev.encode(&mut w);
-            let (bytes, fds) = w.finish(object, op).unwrap();
-            let _ = conn.queue(bytes, fds);
-            let _ = conn.flush();
-        }
-
-        while !stop_srv2_bg.load(std::sync::atomic::Ordering::Relaxed) {
-            if let Ok(Some(msg)) = conn.next_message() {
-                let mut r = ArgReader::new(&msg.body, conn.fds());
-                if msg.header.object == 1 {
-                    match wl_display::Request::decode(msg.header.opcode, &mut r).unwrap() {
-                        wl_display::Request::GetRegistry { registry } => {
-                            reg_id = registry.0;
-                            send(
-                                &mut conn,
-                                reg_id,
-                                wl_registry::Event::Global {
-                                    name: 1,
-                                    interface: crowbar_agent_manager_v1::NAME.into(),
-                                    version: 1,
-                                },
-                            );
-                            send(
-                                &mut conn,
-                                reg_id,
-                                wl_registry::Event::Global {
-                                    name: 2,
-                                    interface: crowbar_agent_context_v1::NAME.into(),
-                                    version: crowbar_agent_context_v1::VERSION,
-                                },
-                            );
-                        }
-                        wl_display::Request::Sync { callback } => {
-                            send(&mut conn, callback.0, wl_callback::Event::Done { callback_data: 0 });
-                        }
-                    }
-                } else if msg.header.object == reg_id {
-                    let wl_registry::Request::Bind { id, .. } =
-                        wl_registry::Request::decode(msg.header.opcode, &mut r).unwrap();
-                    if id.interface == crowbar_agent_manager_v1::NAME {
-                        mgr_id = id.id;
-                    } else if id.interface == crowbar_agent_context_v1::NAME {
-                        ctx_id = id.id;
-                        send(
-                            &mut conn,
-                            ctx_id,
-                            crowbar_agent_context_v1::Event::State {
-                                workspace: 2,
-                                active_window: Some("0x2".into()),
-                                locked: 0,
-                                pointer_display: None,
-                            },
-                        );
-                        send(&mut conn, ctx_id, crowbar_agent_context_v1::Event::Done);
-                    }
-                } else if msg.header.object == mgr_id {
-                    if let Ok(crowbar_agent_manager_v1::Request::CreateThreadSocket { id, .. }) =
-                        crowbar_agent_manager_v1::Request::decode(msg.header.opcode, &mut r)
-                    {
-                        send(
-                            &mut conn,
-                            id.0,
-                            crowbar_thread_socket_v1::Event::Failed {
-                                reason: "unused".into(),
-                            },
-                        );
-                    }
-                } else if msg.header.object == ctx_id
-                    && let Ok(crowbar_agent_context_v1::Request::Refresh) =
-                        crowbar_agent_context_v1::Request::decode(msg.header.opcode, &mut r)
-                {
-                    refresh_calls_srv.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-                    send(&mut conn, ctx_id, crowbar_agent_context_v1::Event::Done);
-                }
-                continue;
-            }
-            match conn.fill() {
-                Ok(0) => std::thread::sleep(Duration::from_millis(5)),
-                Ok(_) => {}
-                Err(_) => break,
-            }
-        }
-    });
+    let fulcrum = start_fulcrum();
     let log_offset_3 = required_log_entries(&rpc_log).len();
     let mut person = handshake(&lever.person);
     let (ptid, pturn) = send(&mut person, None, "from terminal");
     let pevs = turn_events(&mut person, &ptid, pturn);
     assert_eq!(text_of(&pevs), "seen");
-    stop_srv2.store(true, std::sync::atomic::Ordering::Relaxed);
-    let _ = fulcrum_thread2.join();
-    assert_eq!(
-        refresh_calls.load(std::sync::atomic::Ordering::Relaxed),
-        0,
-        "person send should not refresh Fulcrum desktop context"
-    );
     let log_after_3 = serde_json::to_string(&required_log_entries(&rpc_log)[log_offset_3..]).unwrap();
     assert!(log_after_3.contains("from terminal"), "{log_after_3}");
     assert!(!log_after_3.contains("<desktop-context>"), "{log_after_3}");
@@ -722,6 +470,11 @@ fn surface_send_attaches_fulcrum_desktop_context_and_falls_back_when_fulcrum_is_
 
     lever.signal(libc::SIGTERM);
     assert_eq!(lever.wait().code(), Some(0));
+    assert_eq!(
+        fulcrum.manager_refreshes(),
+        0,
+        "person send should not refresh Fulcrum desktop context"
+    );
 }
 
 #[test]

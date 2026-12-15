@@ -53,6 +53,8 @@ pub(crate) struct FakeFulcrumState {
     pub stall_manager: bool,
     /// The `version` Lever's manager connection was last told.
     pub manager_told_version: u64,
+    manager_refreshes: usize,
+    thread_socket_refusal: Option<&'static str>,
     /// When true, a thread socket's accept queue is full before Lever is told
     /// the socket's path, so Lever's first connection to it finds no room.
     pub fill_new_thread_queues: bool,
@@ -102,18 +104,7 @@ impl FakeFulcrum {
         let state = Arc::new(Mutex::new(FakeFulcrumState {
             windows: initial_windows.into_iter().map(|w| (w, None)).collect(),
             version: 1,
-            bound_thread_watchers: HashSet::new(),
-            manager_context_bound: false,
-            omit_thread_context: false,
-            draw_waits_started: 0,
-            draw_waits_destroyed: 0,
-            stall_thread_handshake: false,
-            stalled_handshakes: 0,
-            stall_manager: false,
-            manager_told_version: 0,
-            fill_new_thread_queues: false,
-            thread_socket_paths: HashMap::new(),
-            stop: false,
+            ..FakeFulcrumState::default()
         }));
         let state_bg = Arc::clone(&state);
         let handle = std::thread::spawn(move || {
@@ -217,6 +208,14 @@ impl FakeFulcrum {
 
     pub(crate) fn set_stall_manager(&self, stall: bool) {
         self.state.lock().unwrap().stall_manager = stall;
+    }
+
+    pub(crate) fn refuse_thread_sockets(&self, reason: &'static str) {
+        self.state.lock().unwrap().thread_socket_refusal = Some(reason);
+    }
+
+    pub(crate) fn manager_refreshes(&self) -> usize {
+        self.state.lock().unwrap().manager_refreshes
     }
 
     pub(crate) fn set_new_thread_sockets_take_no_connection(&self) {
@@ -371,10 +370,22 @@ pub(crate) fn serve_manager_conn(stream: UnixStream, thread_dir: PathBuf, state:
                             &mut conn,
                             id,
                             crowbar_agent_context_v1::Event::State {
-                                workspace: 1,
+                                workspace: wins.first().map_or(1, |w| w.workspace),
                                 active_window: wins.first().map(|w| w.id.clone()),
                                 locked: 0,
                                 pointer_display: Some("DP-1".into()),
+                            },
+                        );
+                        wl_send(
+                            &mut conn,
+                            id,
+                            crowbar_agent_context_v1::Event::Display {
+                                name: "DP-1".into(),
+                                width: 1280,
+                                height: 960,
+                                x: 0,
+                                y: 0,
+                                scale: 120,
                             },
                         );
                         emit_context_batch(&mut conn, id, &mut sent_windows, &wins);
@@ -389,6 +400,14 @@ pub(crate) fn serve_manager_conn(stream: UnixStream, thread_dir: PathBuf, state:
                             id: NewId(sock_obj),
                             thread_id,
                         } => {
+                            if let Some(reason) = state.lock().unwrap().thread_socket_refusal {
+                                wl_send(
+                                    &mut conn,
+                                    sock_obj,
+                                    crowbar_thread_socket_v1::Event::Failed { reason: reason.into() },
+                                );
+                                continue;
+                            }
                             let sock_path = thread_dir.join(format!("t-{next_sock_num}"));
                             next_sock_num += 1;
                             let _ = std::fs::remove_file(&sock_path);
@@ -424,7 +443,8 @@ pub(crate) fn serve_manager_conn(stream: UnixStream, thread_dir: PathBuf, state:
                     crowbar_agent_context_v1::Request::decode(msg.header.opcode, &mut reader)
             {
                 let (ver, wins) = {
-                    let st = state.lock().unwrap();
+                    let mut st = state.lock().unwrap();
+                    st.manager_refreshes += 1;
                     (st.version, st.windows_for(None))
                 };
                 emit_context_batch(&mut conn, obj, &mut sent_windows, &wins);
