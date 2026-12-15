@@ -677,6 +677,8 @@ fn a_folder_switch_shows_the_local_rule_and_any_known_broader_block(cx: &mut Tes
     assert!(!folder.hidden && !reason.hidden);
     assert!(folder.bounds.unwrap().x1 < reason.bounds.unwrap().x0);
     assert!(reason.bounds.unwrap().x1 < parent.bounds.unwrap().x0);
+    let track = parent.bounds.unwrap();
+    assert!(f64::midpoint(track.y0, track.y1) < reason.bounds.unwrap().y0);
     assert!(
         tree.find(
             Role::Switch,

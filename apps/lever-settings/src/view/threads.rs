@@ -17,7 +17,7 @@ const TITLES_OWN_HARNESS: &str = "The thread's own harness";
 const TITLES_SUPPORTING: &str =
     "Use these choices when a harness skips the first title or you choose Regenerate title.";
 
-fn harness_choice(state: &LeverSettingsState, instance: &HarnessInstanceStatus) -> String {
+fn harness_name(state: &LeverSettingsState, instance: &HarnessInstanceStatus) -> String {
     let config = &instance.config;
     let mut name = config.name.clone();
     if state
@@ -29,7 +29,12 @@ fn harness_choice(state: &LeverSettingsState, instance: &HarnessInstanceStatus) 
         name.push_str(" · ");
         name.push_str(&config.id);
     }
-    if !config.enabled || instance.state == InstanceState::Off {
+    name
+}
+
+fn harness_choice(state: &LeverSettingsState, instance: &HarnessInstanceStatus) -> String {
+    let mut name = harness_name(state, instance);
+    if !instance.config.enabled || instance.state == InstanceState::Off {
         name.push_str(" · Off");
     }
     name
@@ -100,7 +105,7 @@ fn last_pick_note(state: &LeverSettingsState) -> Option<String> {
 }
 
 fn compact(window: &Window) -> bool {
-    window.viewport_size().height < px(760.)
+    window.viewport_size().height < px(720.)
 }
 
 fn thread_row(
@@ -110,7 +115,11 @@ fn thread_row(
     palette: UiPalette,
     window: &Window,
 ) -> gpui::Div {
-    settings_row(title, description, control, palette).when(compact(window), |d| d.py(px(4.)).line_height(px(17.)))
+    settings_row(title, description, control, palette)
+        .when(compact(window), |d| d.py(px(4.)).line_height(px(17.)))
+        .when(!compact(window) && window.viewport_size().height < px(760.), |d| {
+            d.py(px(6.))
+        })
 }
 
 fn manage_limits(
@@ -347,19 +356,10 @@ fn project_limits(
                 None
             };
             let identity = div()
+                .id(format!("{key}-label"))
                 .w_full()
-                .flex()
-                .flex_wrap()
-                .items_baseline()
-                .gap_x(px(8.))
-                .child(label.clone())
-                .child(
-                    crate::view::widgets::mono_value(id.clone(), palette)
-                        .font_weight(FontWeight::NORMAL)
-                        .min_w_0()
-                        .truncate()
-                        .text_ellipsis_middle(),
-                );
+                .tooltip(crate::view::widgets::tip(format!("{label} · {id}"), palette))
+                .child(harness_name(state, instance));
             let restriction = |label: &'static str| {
                 div()
                     .flex()
@@ -374,11 +374,15 @@ fn project_limits(
             let identity = div()
                 .flex()
                 .flex_col()
+                .pt(px(3.))
                 .child(identity)
                 .when(blocked, |d| d.child(restriction("Delegation off in Setup")))
                 .when_some(parent, |d, path| {
-                    let path = path.display().to_string();
-                    let reason = format!("Blocked by {path}");
+                    let reason = format!("Blocked by {}", path.display());
+                    let path = path
+                        .file_name()
+                        .and_then(|name| name.to_str())
+                        .map_or_else(|| path.display().to_string(), |name| format!("…/{name}"));
                     d.child(
                         div()
                             .id(format!("{key}-parent"))
@@ -422,18 +426,22 @@ fn project_limits(
                     .aria_label(label.clone())
                     .w_full()
                     .flex()
-                    .items_center()
+                    .items_start()
                     .pl(px(16.))
-                    .child(crate::view::widgets::harness_icon(
-                        instance.config.kind,
-                        &instance.config.accent,
-                        crate::view::widgets::has_twin(instance, &snapshot.instances),
-                        20.,
-                        palette.surface,
-                        palette,
-                    ))
+                    .child(
+                        crate::view::widgets::harness_icon(
+                            instance.config.kind,
+                            &instance.config.accent,
+                            crate::view::widgets::has_twin(instance, &snapshot.instances),
+                            20.,
+                            palette.surface,
+                            palette,
+                        )
+                        .mt(px(12.)),
+                    )
                     .child(
                         settings_row(identity, detail.as_deref(), toggle, palette)
+                            .items_start()
                             .flex_1()
                             .min_w_0()
                             .pl(px(12.))
