@@ -272,6 +272,14 @@ impl SettingsPage for StoragePage {
         let creating = self.create_focus.is_focused(window);
         let input = search_field(&self.name, None, p, window, cx)
             .debug_selector(|| "Snapshot input".into())
+            .when(!enabled, |d| {
+                d.cursor_default().capture_any_mouse_down(|event, w, cx| {
+                    if event.button == gpui::MouseButton::Left {
+                        w.prevent_default();
+                        cx.stop_propagation();
+                    }
+                })
+            })
             .pr_2()
             .when(compact, |d| d.h(px(28_f32.min(space))))
             .when(stacked, gpui::Styled::w_full)
@@ -328,9 +336,9 @@ impl SettingsPage for StoragePage {
             )
             .map(snapshot_button)
             .when(compact, layout::small)
-            .map(|button| crate::scroll::target(button, focus.is_focused(window)))
+            .map(|button| crate::scroll::target(button, focus.is_focused(window) && compact && space < 67.))
             .aria_label(format!("Restore snapshot {}", entry.label));
-            snapshots = snapshots.child(details::snapshot(entry, restore, stacked, p));
+            snapshots = snapshots.child(details::snapshot(entry, restore, focus.is_focused(window), window, p));
         }
         page.child(snapshots)
     }

@@ -130,7 +130,13 @@ pub(super) fn layout(report: &StorageReport, stacked: bool, p: Palette) -> impl 
         .child(div().text_size(px(TEXT_BODY)).text_color(rgb(p.muted)).child(scope))
 }
 
-pub(super) fn snapshot(entry: &Snapshot, action: impl IntoElement, stacked: bool, p: Palette) -> impl IntoElement {
+pub(super) fn snapshot(
+    entry: &Snapshot,
+    action: impl IntoElement,
+    focused: bool,
+    window: &Window,
+    p: Palette,
+) -> impl IntoElement {
     let created = entry.created.clone();
     let label = entry.label.clone();
     let date = format!("Created {created}");
@@ -138,36 +144,46 @@ pub(super) fn snapshot(entry: &Snapshot, action: impl IntoElement, stacked: bool
         || "Exclusive size unknown".to_owned(),
         |n| format!("Exclusive size {}", space(n)),
     );
+    let stacked = super::choices::stacked(window);
+    let compact = Layout::fit(window) == Layout::Compact;
+    let together = !compact || Layout::height(window) - Layout::PAGE_BAR - Layout::ACTIONS >= 67.;
     let title = div()
         .debug_selector(move || label)
+        .min_w_0()
         .text_size(px(TEXT_BODY))
         .font_weight(FontWeight::SEMIBOLD)
-        .child(entry.label.clone());
-    let details = div()
-        .flex()
-        .flex_col()
-        .min_w_0()
-        .text_size(px(TEXT_SUPPORTING))
+        .when(stacked, |d| {
+            d.font_family(FONT_MONO)
+                .text_size(px(TEXT_SUPPORTING))
+                .line_height(px(14.))
+                .w_full()
+        })
         .when(!stacked, gpui::Styled::flex_1)
-        .when(stacked, gpui::Styled::w_full)
+        .child(entry.label.clone());
+    let target = div()
+        .flex()
+        .min_w_0()
+        .gap_2()
+        .items_center()
+        .when(stacked, |d| d.flex_col().items_start().gap(px(1.)))
         .child(title)
-        .child(
-            div()
-                .debug_selector(move || created)
-                .text_color(rgb(p.muted))
-                .child(date.clone()),
-        )
-        .child(div().text_color(rgb(p.muted)).child(size.clone()));
+        .child(action)
+        .map(|d| crate::scroll::target(d, focused && together));
     div()
         .id(format!("snapshot-{}", entry.label))
         .role(Role::Group)
         .aria_label(format!("Snapshot {}", entry.label))
         .aria_description(format!("{date} · {size}"))
         .flex()
+        .flex_col()
         .min_w_0()
-        .items_center()
-        .gap_2()
-        .when(stacked, |d| d.flex_col().items_start().gap_1())
-        .child(details)
-        .child(action)
+        .text_size(px(TEXT_SUPPORTING))
+        .child(target)
+        .child(
+            div()
+                .debug_selector(move || created)
+                .text_color(rgb(p.muted))
+                .child(date),
+        )
+        .child(div().text_color(rgb(p.muted)).child(size))
 }
