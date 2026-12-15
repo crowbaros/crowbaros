@@ -36,7 +36,10 @@ enum Region {
     Paragraph,
     Fence(block::Fence),
     Inline(usize),
-    Until(&'static str),
+    Until {
+        marker: &'static str,
+        block: bool,
+    },
     Destination {
         depth: usize,
         quote: Option<char>,
@@ -55,7 +58,13 @@ impl Prose {
             let end = tokens::word_end(text, text.ceil_char_boundary(range.end));
             let mask: String = text.as_bytes()[start..end]
                 .iter()
-                .map(|b| if *b == b'\n' { '\n' } else { '\0' })
+                .map(|&b| {
+                    if matches!(b, b'\n' | b'\r') {
+                        char::from(b)
+                    } else {
+                        '\0'
+                    }
+                })
                 .collect();
             visible.to_mut().replace_range(start..end, &mask);
         }
@@ -82,6 +91,7 @@ impl Prose {
         let mut region = context.region;
 
         let mut rest = line;
+        let first = line.trim_start().len();
         let mut may_close_tag = true;
         while !rest.is_empty() {
             let skip = match region {
@@ -94,7 +104,7 @@ impl Prose {
                     }
                     end + run
                 }
-                Region::Until(marker) => {
+                Region::Until { marker, .. } => {
                     let Some(end) = rest.find(marker) else { break };
                     region = Region::Text;
                     end + marker.len()
@@ -110,7 +120,10 @@ impl Prose {
                     width
                 }
                 Region::Text if markdown && rest.starts_with("<!--") => {
-                    region = Region::Until("-->");
+                    region = Region::Until {
+                        marker: "-->",
+                        block: true,
+                    };
                     4
                 }
                 Region::Text if markdown && rest.starts_with("](") => {
@@ -121,11 +134,17 @@ impl Prose {
                     rest[2..].find(']').map_or(rest.len(), |end| end + 3)
                 }
                 Region::Text if markdown && rest.starts_with("<code>") => {
-                    region = Region::Until("</code>");
+                    region = Region::Until {
+                        marker: "</code>",
+                        block: false,
+                    };
                     6
                 }
                 Region::Text if markdown && rest.starts_with("<pre>") => {
-                    region = Region::Until("</pre>");
+                    region = Region::Until {
+                        marker: "</pre>",
+                        block: first == rest.len(),
+                    };
                     5
                 }
                 Region::Text

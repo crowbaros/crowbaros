@@ -22,11 +22,13 @@ stay in place.
 
 This is a conservative scanner for writing fields. It skips ambiguous
 technical tokens such as dotted names, paths, flags, hyphenated names
-and mixed-case identifiers. Backticks and fenced code are recognized in every mode.
+and mixed-case identifiers. All-capital words go to the dictionary.
+Backticks and fenced code are recognized in every mode.
 Drawer and Markdown recognize link labels, destinations, reference
 definitions, HTML markup and comments. Markdown also skips indented
-code. An unfinished inline code span or destination can hide text up to
-the next blank line. An open fence continues until a matching closer.
+code. An unfinished inline code span, element or destination can hide
+text up to the next blank line. An open fence continues until a matching
+closer or the end of its list or quote.
 
 ## Updating a document
 

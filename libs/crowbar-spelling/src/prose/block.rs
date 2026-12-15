@@ -7,6 +7,7 @@ pub(super) struct Fence {
     marker: char,
     width: usize,
     quotes: usize,
+    max_indent: usize,
 }
 
 fn unquote(mut line: &str, limit: usize) -> (usize, &str) {
@@ -49,7 +50,7 @@ pub(super) fn line(format: Prose, context: &mut Context, text: &str) -> bool {
         let spaces = body.len() - start.len();
         if quotes == fence.quotes && (body.trim().is_empty() || spaces >= *list_indent) {
             let tail = start.trim_start_matches(fence.marker);
-            if spaces <= *list_indent + 3 && start.len() - tail.len() >= fence.width && tail.trim().is_empty() {
+            if spaces <= fence.max_indent && start.len() - tail.len() >= fence.width && tail.trim().is_empty() {
                 *region = Region::Text;
             }
             return true;
@@ -60,8 +61,8 @@ pub(super) fn line(format: Prose, context: &mut Context, text: &str) -> bool {
     let (quotes, base) = if markdown { unquote(text, usize::MAX) } else { (0, text) };
     let mut start = base.trim_start_matches(' ');
     let spaces = base.len() - start.len();
-    if text.trim().is_empty() {
-        if format == Prose::Drawer || !matches!(region, Region::Until(_)) {
+    if base.trim().is_empty() {
+        if format == Prose::Drawer || !matches!(region, Region::Until { block: true, .. }) {
             *region = Region::Text;
         }
         return true;
@@ -107,7 +108,13 @@ pub(super) fn line(format: Prose, context: &mut Context, text: &str) -> bool {
         let tail = start.trim_start_matches(marker);
         let width = start.len() - tail.len();
         if width >= 3 && (marker == '~' || !tail.contains(marker)) {
-            *region = Region::Fence(Fence { marker, width, quotes });
+            let max_indent = (*list_indent + 3).max(base.len() - start.len());
+            *region = Region::Fence(Fence {
+                marker,
+                width,
+                quotes,
+                max_indent,
+            });
             return true;
         }
     }

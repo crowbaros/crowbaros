@@ -195,3 +195,53 @@ fn list_continuations_keep_their_own_fence_margin_and_literal_quote_markers() {
     let text = "- ~~~sh\n  > output\n  hidden\n  ~~~\nVisible";
     assert_eq!(words(Prose::Markdown, text), ["Visible"]);
 }
+
+#[test]
+fn unfinished_inline_elements_end_at_a_blank_line_while_blocks_continue() {
+    for format in [Prose::Markdown, Prose::Drawer] {
+        for tag in ["code", "pre"] {
+            let text = format!("Use the <{tag}> tag here.\n\nLater paragraph wrods.\n\nEnd");
+            assert_eq!(
+                words(format, &text),
+                ["Use", "the", "Later", "paragraph", "wrods", "End"]
+            );
+        }
+        let text = "1. ```python\n   >>> print(\"hidden\")\n   ```\nNext step prose";
+        assert_eq!(words(format, text), ["Next", "step", "prose"]);
+    }
+    for text in [
+        "<pre>\ncode\n\nstill code\n</pre>\nVisible",
+        "<!--\ncomment\n\ncomment -->\nVisible",
+    ] {
+        assert_eq!(words(Prose::Markdown, text), ["Visible"]);
+    }
+    let text = "Paragraph\n    ```\n    more\n\nEnd";
+    assert_eq!(words(Prose::Markdown, text), ["Paragraph", "End"]);
+}
+
+#[test]
+fn matching_fences_can_close_at_their_opening_indent_in_every_format() {
+    for format in [Prose::Plain, Prose::Drawer] {
+        let text = "    ```rust\n    hidden\n    ```\nVisible";
+        assert_eq!(words(format, text), ["Visible"]);
+    }
+    for format in [Prose::Markdown, Prose::Drawer] {
+        for text in [
+            "-     ```rust\n      hidden\n      ```\nVisible",
+            "> - ~~~rust\n>   hidden\n>\n>   hidden\n>   ~~~\n> Visible",
+            "> `unfinished\n>\n> Visible",
+        ] {
+            assert_eq!(words(format, text), ["Visible"], "{text}");
+        }
+    }
+}
+
+#[test]
+fn excluded_blank_lines_end_inline_code_in_both_line_endings() {
+    for end in ["\n", "\r\n"] {
+        let text = format!("`code{end}{end}Visible");
+        let blank = 5 + end.len()..5 + 2 * end.len();
+        let words = Prose::Drawer.words(&text, std::slice::from_ref(&blank));
+        assert_eq!(words.into_iter().map(|r| &text[r]).collect::<Vec<_>>(), ["Visible"]);
+    }
+}
