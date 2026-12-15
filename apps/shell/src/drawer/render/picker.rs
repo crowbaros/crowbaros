@@ -209,24 +209,37 @@ pub(crate) fn picker_move_hint(
     }
     let target_id = browsed_id?;
     let target_name = browsed_name?;
-    if state.thread_instance() == Some(target_id) {
+    let same = state.thread_instance() == Some(target_id);
+    let current = state.shown_mode();
+    let next = state.mode_after_move(target_id);
+    if same && (next.is_none() || current.as_deref() == next) {
         return None;
     }
-    let action = if state.cancels_pending_move(target_id) {
-        "stay on"
+    let action = if same {
+        "on"
+    } else if state.cancels_pending_move(target_id) {
+        "to stay on"
     } else {
-        "move to"
+        "to move to"
     };
-    let mut text = format!("Pick a Model to {action} {target_name}.");
+    let mut text = format!("Pick a Model {action} {target_name}.");
     let separator = if stacked { "\n" } else { " " };
-    if let Some(next) = state.mode_after_move(target_id) {
-        if next == crowbar_protocol::lever::CHOOSE_ACCESS {
-            text.push_str(separator);
-            text.push_str("Choose access before sending.");
-        } else if let Some(mode) = state.shown_mode().filter(|mode| mode != next) {
-            let current = agent::mode_name(&mode, state.modes());
-            let next = agent::mode_name(next, &[]);
-            let _ = write!(text, "{separator}“{current}” becomes “{next}”.");
+    if next == Some(crowbar_protocol::lever::CHOOSE_ACCESS) {
+        text.push_str(separator);
+        text.push_str("Choose access before sending.");
+    } else if let (Some(mode), Some(next)) = (current.as_deref(), next)
+        && mode != next
+    {
+        let label = |id: &str, modes: &[agent::types::ModeInfo]| {
+            crowbar_protocol::lever::AccessMode::parse(id)
+                .map_or_else(|| agent::mode_name(id, modes), |access| access.display_name())
+        };
+        let from = label(mode, state.modes());
+        let to = label(next, state.offer_modes(target_id).unwrap_or_default());
+        if from == to {
+            let _ = write!(text, "{separator}Access will be “{to}”.");
+        } else {
+            let _ = write!(text, "{separator}“{from}” becomes “{to}”.");
         }
     }
     Some(text)
@@ -1050,6 +1063,17 @@ impl AgentSurface {
             .filter(|inst| state.picker_offers(&inst.config.id))
             .collect();
         let harness = state.picker_instance(self.picker_harness.as_deref());
+        let harness_name = |inst: &HarnessInstanceStatus| {
+            let name = &inst.config.name;
+            if harnesses
+                .iter()
+                .any(|other| other.config.id != inst.config.id && other.config.name == *name)
+            {
+                format!("{name} ({})", inst.config.id)
+            } else {
+                name.clone()
+            }
+        };
         let harness_id = harness.map(|inst| inst.config.id.as_str());
         let active = state.active_instance();
         // The thread's Model is ticked only among the Models of its harness.
@@ -1215,24 +1239,22 @@ impl AgentSurface {
             .to_string();
         for inst in &harnesses {
             let id = inst.config.id.clone();
+            let name = harness_name(inst);
             let offers = state.picker_offers(&id);
             let position = harness_position(state, &id);
             let on = !searching && Some(id.as_str()) == harness_id;
             let says = if !offers {
                 if locked {
-                    format!(
-                        "{}  ·  Wait for the current turn to finish to move this thread",
-                        inst.config.name
-                    )
+                    format!("{name}  ·  Wait for the current turn to finish to move this thread")
                 } else if let Some(trouble) = instance_trouble(inst, state.offer_models(&id).is_some()) {
-                    format!("{}  ·  {trouble}", inst.config.name)
+                    format!("{name}  ·  {trouble}")
                 } else {
-                    format!("{}  ·  This thread is on {stays_on}", inst.config.name)
+                    format!("{name}  ·  This thread is on {stays_on}")
                 }
             } else if let Some(trouble) = instance_trouble(inst, state.offer_models(&id).is_some()) {
-                format!("{}  ·  {trouble}", inst.config.name)
+                format!("{name}  ·  {trouble}")
             } else {
-                inst.config.name.clone()
+                name.clone()
             };
             let tip = if let Some(label) = position {
                 format!("{says} · {label} harness")
@@ -1287,7 +1309,7 @@ impl AgentSurface {
                             .truncate()
                             .text_ellipsis_middle()
                             .when(!stacked, gpui::Styled::flex_1)
-                            .child(inst.config.name.clone()),
+                            .child(name),
                     )
                     .when_some(position, |r, label| {
                         r.child(
@@ -1441,6 +1463,11 @@ impl AgentSurface {
                     .child(div().flex_1().min_w_0().child(self.picker_search.clone())),
             )
             .when(!stacked, |row| row.child(shortcuts().pr(px(4.))));
+        let browse_hint = if searching {
+            None
+        } else {
+            picker_move_hint(state, harness_id, harness.map(harness_name).as_deref(), stacked)
+        };
         if searching {
             let groups: Vec<(Option<&HarnessInstanceStatus>, &[agent::types::ModelInfo])> = if offering.is_empty() {
                 vec![(None, state.models())]
@@ -1461,17 +1488,7 @@ impl AgentSurface {
                     continue;
                 }
                 found = true;
-                let source = inst.map(|inst| {
-                    let name = &inst.config.name;
-                    if offering
-                        .iter()
-                        .any(|other| other.config.id != inst.config.id && other.config.name == *name)
-                    {
-                        format!("{name} ({})", inst.config.id)
-                    } else {
-                        name.clone()
-                    }
-                });
+                let source = inst.map(harness_name);
                 let hint = picker_move_hint(state, of, source.as_deref(), stacked);
                 for model in hits {
                     let id = match of {
@@ -1515,7 +1532,7 @@ impl AgentSurface {
                     format!("picker-model:{}", model.id),
                     model.label().to_string(),
                     None,
-                    None,
+                    browse_hint.as_deref(),
                     on_active && current.as_deref() == Some(model.id.as_str()),
                     pick(harness_id, &model.id),
                     window,
@@ -1678,11 +1695,7 @@ impl AgentSurface {
         let sources = model_sources(hosted, settings, p)
             .pb(px(if short { 0. } else { 4. }))
             .when(reveal_sources, |row| row.child(reveal_picker_row(&[&panel_scroll])));
-        let move_hint = if searching {
-            focused_move
-        } else {
-            picker_move_hint(state, harness_id, harness.map(|h| h.config.name.as_str()), stacked)
-        };
+        let move_hint = if searching { focused_move } else { browse_hint };
         let summarize_settings = !locked && (searching || move_hint.is_some());
         let show_effort = !summarize_settings || !levels.is_empty() || effort.as_deref().is_none_or(str::is_empty);
         let harnesses = (!searching && !harnesses.is_empty()).then_some(harness_rail);

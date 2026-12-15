@@ -564,9 +564,11 @@ historical behavior evidence, not a current Fedora workflow.
   with a setting to show and **Next message** during a pending move.
   Picking a Model on the original harness during a pending move restores
   the mode the thread had there. The picker shows any change in access.
-  When moving to a third harness, Lever tries the original mode if it
-  tightened access automatically, or the mode you explicitly picked.
-  Some moves require a fresh choice of access before sending.
+  When you choose another Model before sending, Lever tries the original
+  mode if it tightened access automatically, or the mode you explicitly
+  picked. This also applies on the pending destination. The preview includes
+  changes to network access and review. Some moves require a fresh choice
+  of access before sending.
   Picking a Model sends `set-model` with that instance. While a turn works, other
   harnesses are dimmed and locked until the turn ends. When a
   thread moves between harnesses, a centered heading appears in the

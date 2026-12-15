@@ -1145,6 +1145,10 @@ fn picker_move_hint_predicts_mode_tightening_and_back_to_session_instance() {
     );
     assert_eq!(harness_position(&state, "claude-code"), Some("Current"));
     assert_eq!(harness_position(&state, "opencode"), Some("Next"));
+    assert_eq!(
+        picker_move_hint(&state, Some("opencode"), Some("OpenCode"), false),
+        None
+    );
     assert_eq!(harness_position(&state, "custom-acp"), None);
     assert_eq!(
         picker_move_hint(&state, Some("claude-code"), Some("Claude Code"), false).as_deref(),
@@ -1314,6 +1318,75 @@ fn a_pending_move_from_configured_access_restores_it_only_on_the_original_harnes
         picker_move_hint(&state, Some("other"), Some("Other"), false).as_deref(),
         Some("Pick a Model to move to Other. Choose access before sending.")
     );
+}
+
+#[test]
+fn move_hints_keep_access_qualifiers_and_the_destination_mode_name() {
+    use super::picker::picker_move_hint;
+    use crate::agent::wire::parse_agent_event;
+    use serde_json::json;
+    let mut state = agent::AgentState::new(true);
+    state.set_connected_for_test(true);
+    state.apply(
+        agent::AgentEvent::Instances(
+            serde_json::from_value(json!({"instances":[
+                {"id":"home","name":"Home","kind":"codex","program":"codex","enabled":true,"state":"signed-in"},
+                {"id":"work","name":"Work","kind":"codex","program":"codex","enabled":true,"state":"signed-in"}
+            ]}))
+            .unwrap(),
+        ),
+        true,
+    );
+    for (current, original, change) in [
+        (
+            "workspace-write",
+            "workspace-write+network",
+            "“Workspace write” becomes “Workspace write + network”.",
+        ),
+        (
+            "read-only",
+            "read-only+never",
+            "“Read only” becomes “Read only · no requests”.",
+        ),
+        (
+            "read-only+automatic",
+            "read-only",
+            "“Read only · auto review” becomes “Read only”.",
+        ),
+        (
+            "choose-access",
+            "workspace-write+no-tmp",
+            "“Choose access” becomes “Workspace write · limited temp files”.",
+        ),
+        (
+            "choose-access",
+            "read-only+untrusted",
+            "“Choose access” becomes “Read only · untrusted commands”.",
+        ),
+        ("ask-first", "review", "“Ask first” becomes “Review only”."),
+        ("full-access", "unrestricted", "Access will be “Full access”."),
+    ] {
+        state.apply(
+            parse_agent_event(&json!({
+                "reply":"resumed","thread":"thread","instance":"work","session_instance":"home",
+                "mode":current,"pending_move":{"from_instance":"home","to_instance":"work","pre_pending_mode":original}
+            }))
+            .unwrap(),
+            true,
+        );
+        state.apply(
+            parse_agent_event(&json!({
+                "reply":"models","instance":"home","supported":true,
+                "modes":[{"id":"review","name":"Review only"}],"models":[]
+            }))
+            .unwrap(),
+            true,
+        );
+        assert_eq!(
+            picker_move_hint(&state, Some("home"), Some("Home"), false).unwrap(),
+            format!("Pick a Model to stay on Home. {change}")
+        );
+    }
 }
 
 #[test]
@@ -1784,6 +1857,71 @@ fn pending_move_search_shows_when_staying_or_redirecting_restores_full_access(cx
         assert!(tree.nodes.iter().any(|(_, node)| node.role() == Role::Status
             && node.label() == Some(hint.as_str())
             && node.bounds().is_some_and(|b| b.height() >= 34.)));
+    }
+}
+
+#[gpui::test]
+fn a_model_on_the_pending_destination_can_restore_access_after_a_redirect(cx: &mut gpui::TestAppContext) {
+    use crate::agent::wire::parse_agent_event;
+    use gpui::{Focusable, Role, px, size};
+    use serde_json::json;
+    let (view, win) = picker_for_move(cx);
+    win.simulate_resize(size(px(360.), px(480.)));
+    win.update(|_, cx| {
+        view.read(cx).model.clone().update(cx, |m, _| {
+            m.agent.handle_event(agent::AgentEvent::Instances(serde_json::from_value(json!({"instances":[
+                {"id":"work","name":"OpenCode","kind":"opencode","program":"opencode","enabled":true,"state":"signed-in"},
+                {"id":"codex","name":"Codex","kind":"codex","program":"codex","enabled":true,"state":"signed-in"},
+                {"id":"target","name":"OpenCode","kind":"opencode","program":"opencode","enabled":true,"state":"signed-in"}
+            ]})).unwrap()));
+            for event in [
+                json!({"reply":"resumed","thread":"parent","instance":"codex","session_instance":"work",
+                    "mode":"choose-access","pending_move":{"from_instance":"work","to_instance":"codex",
+                    "mode_changed_to":"choose-access","pre_pending_mode":"full-access"}}),
+                json!({"event":"thread-updated","thread":"parent","instance":"target","model":"first",
+                    "mode":"choose-access","pending_move":{"from_instance":"work","to_instance":"target",
+                    "mode_changed_to":"choose-access","pre_pending_mode":"full-access"}}),
+                json!({"reply":"models","instance":"target","supported":true,
+                    "models":[{"id":"first","name":"First"},{"id":"second","name":"Second"}],
+                    "modes":[{"id":"full-access","name":"Full access"},{"id":"ask-first","name":"Ask first"}]}),
+            ] {
+                m.agent.handle_event(parse_agent_event(&event).unwrap());
+            }
+        });
+    });
+    let hint = "Pick a Model on OpenCode (target).\n“Choose access” becomes “Full access”.";
+    for search in [false, true] {
+        if search {
+            win.update(|w, cx| {
+                let input = view.read(cx).picker_search.clone();
+                input.update(cx, |input, cx| input.set_text("second", cx));
+                w.focus(&input.focus_handle(cx), cx);
+            });
+            win.run_until_parked();
+            win.simulate_keystrokes("tab");
+        }
+        win.run_until_parked();
+        let tree = crowbar_ui::capture_window_tree(win).unwrap();
+        let (_, row) = tree
+            .nodes
+            .iter()
+            .find(|(_, n)| n.role() == Role::Button && n.label().is_some_and(|name| name.starts_with("Second")))
+            .unwrap();
+        assert_eq!(row.description(), Some(hint));
+        if search {
+            assert_eq!(row.label(), Some("Second · OpenCode (target)"));
+        } else {
+            for name in ["OpenCode (target)", "OpenCode (work)"] {
+                assert!(
+                    tree.nodes
+                        .iter()
+                        .any(|(_, n)| n.role() == Role::Button && n.label() == Some(name))
+                );
+            }
+        }
+        assert!(tree.nodes.iter().any(|(_, n)| n.role() == Role::Status
+            && n.label() == Some(hint)
+            && n.bounds().is_some_and(|b| b.height() >= 34.)));
     }
 }
 

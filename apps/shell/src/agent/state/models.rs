@@ -362,7 +362,12 @@ impl AgentState {
         if self.cancels_pending_move(target) {
             return original.or(self.mode.as_deref());
         }
-        if self.configured_access(Some(target)) || self.configured_access(self.thread_instance()) {
+        let current = self.thread_instance();
+        if pending.is_none() && current == Some(target) {
+            return self.mode.as_deref();
+        }
+        let configured = self.configured_access(Some(target));
+        if current.is_some_and(|id| id != target) && (configured || self.configured_access(current)) {
             return Some(CHOOSE_ACCESS);
         }
         let mode = if pending.is_some_and(|pm| pm.mode_changed_to.is_some()) {
@@ -370,24 +375,31 @@ impl AgentState {
         } else {
             self.mode.as_deref()?
         };
-        if matches!(mode, CHOOSE_ACCESS | CONFIGURED_ACCESS) || AccessMode::parse(mode).is_some() {
+        let access = AccessMode::parse(mode).is_some();
+        if configured {
+            return Some(if access { mode } else { CHOOSE_ACCESS });
+        }
+        if matches!(mode, CHOOSE_ACCESS | CONFIGURED_ACCESS) || access {
             return Some(CHOOSE_ACCESS);
         }
         if mode == "ask-first" {
             return Some(mode);
         }
-        let modes = self
-            .instance_offers
-            .get(target)
-            .map(|offer| offer.modes.as_slice())
-            .or_else(|| {
-                (self.offer_known && self.offer_instance.as_deref() == Some(target)).then_some(self.modes.as_slice())
-            })?;
+        let modes = self.offer_modes(target)?;
         Some(if modes.iter().any(|m| m.id == mode) {
             mode
         } else {
             "ask-first"
         })
+    }
+
+    pub(crate) fn offer_modes(&self, target: &str) -> Option<&[ModeInfo]> {
+        self.instance_offers
+            .get(target)
+            .map(|offer| offer.modes.as_slice())
+            .or_else(|| {
+                (self.offer_known && self.offer_instance.as_deref() == Some(target)).then_some(self.modes.as_slice())
+            })
     }
 
     pub(crate) fn offered_model_label(&self, instance: Option<&str>, id: &str) -> Option<String> {
