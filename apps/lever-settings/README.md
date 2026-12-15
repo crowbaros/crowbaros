@@ -63,7 +63,9 @@ directly to Lever over the person socket (`$XDG_RUNTIME_DIR/crowbar-lever/person
   ordinary threads. A saved restriction follows the instance ID across
   removal. OpenCode also has a **Free hosted Models** switch.
 - **Models** lists names and IDs. Choose which Models appear in the picker,
-  star favourites, change their order, or add a Model by ID. **Refresh**
+  star favourites, change their order, or add a Model by ID. Point to a row
+  or focus it with Tab to reach its ordering arrows. A Model added by ID
+  also has a remove action on that row. **Refresh**
   checks the selected instance. When a harness chooses its own Model,
   **Harness default** lets you clear a saved Model for new threads or titles.
   The harness can still take work. Expand the row below the count to

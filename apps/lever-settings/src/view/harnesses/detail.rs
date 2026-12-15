@@ -218,7 +218,7 @@ pub(super) fn render_instance_detail(
         .bg(rgb(palette.surface))
         .overflow_hidden()
         .pt(px(if roomy { 16. } else { 12. }))
-        .pb(px(12.))
+        .pb(px(if view.detail == Detail::Models { 24. } else { 12. }))
         .flex()
         .flex_col()
         .child(title)

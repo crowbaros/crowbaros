@@ -175,7 +175,7 @@ pub(super) fn render_models_section(
             .child(if automatic {
                 "This harness chooses its own Model. You can remove saved entries here."
             } else {
-                "Star favourites and choose which Models appear in the picker."
+                "Star or hide Models. Point to a row or use Tab to reorder."
             }),
     );
     for (idx, row) in rows.into_iter().enumerate() {
@@ -244,11 +244,117 @@ pub(super) fn render_models_section(
             }),
         );
 
+        let remove = row.added.then(|| {
+            let key = format!("model-rm-{mid}");
+            let focus = view.focus_for(&key, cx);
+            (key, focus)
+        });
+        let focused = star_focused
+            || up_focused
+            || down_focused
+            || vis_focused
+            || remove.as_ref().is_some_and(|(_, focus)| focus.is_focused(window));
+        let tools = div()
+            .flex()
+            .items_center()
+            .gap(px(10.))
+            .when(!focused && !automatic, |d| {
+                d.opacity(0.).group_hover("model-row", |s| s.opacity(1.))
+            })
+            .when_some(remove, |d, (rm_id, rm_focus)| {
+                let after_removal = if !automatic {
+                    toggle_add_focus.clone()
+                } else if can_refresh {
+                    refresh_focus.clone()
+                } else {
+                    view.focus_for(&view.detail.tab_key(), cx)
+                };
+                let rm_focused = rm_focus.is_focused(window);
+                d.child(
+                    ghost_icon_action(
+                        rm_id,
+                        Icon::Close
+                            .draw(16., if rm_focused { palette.danger } else { palette.muted })
+                            .when(connected, |icon| {
+                                icon.group_hover("remove-model", |s| s.text_color(rgb(palette.danger)))
+                            }),
+                        format!("Remove added Model {mid}"),
+                        true,
+                        connected,
+                        WidgetCtx::new(&rm_focus, rm_focused, palette),
+                        view.action_cb(cx, move |this, window, cx| {
+                            if this.state.remove_custom_model(&inst_rm, &mid_rm, this.backend.as_ref()) {
+                                window.focus(&after_removal, cx);
+                            }
+                            cx.notify();
+                        }),
+                    )
+                    .size(px(28.))
+                    .px_0()
+                    .mr(px(2.))
+                    .group("remove-model"),
+                )
+            })
+            .child(
+                div()
+                    .flex()
+                    .gap(px(2.))
+                    .child(
+                        ghost_icon_action(
+                            up_id,
+                            Icon::Earlier
+                                .draw(15., if up_focused { palette.text } else { palette.muted })
+                                .when(can_choose && idx > 0, |icon| {
+                                    icon.group_hover("earlier", |s| s.text_color(rgb(palette.text)))
+                                }),
+                            format!("Move Model {mid} up"),
+                            false,
+                            can_choose && idx > 0,
+                            WidgetCtx::new(&up_focus, up_focused, palette),
+                            view.action_cb(cx, move |this, window, cx| {
+                                if this.state.move_model(&inst_up, &mid_up, -1, this.backend.as_ref()) && idx == 1 {
+                                    window.focus(&this.focus_for(&format!("model-down-{mid_up}"), cx), cx);
+                                }
+                                cx.notify();
+                            }),
+                        )
+                        .size(px(28.))
+                        .px_0()
+                        .group("earlier"),
+                    )
+                    .child(
+                        ghost_icon_action(
+                            down_id,
+                            Icon::Later
+                                .draw(15., if down_focused { palette.text } else { palette.muted })
+                                .when(can_choose && idx + 1 < total, |icon| {
+                                    icon.group_hover("later", |s| s.text_color(rgb(palette.text)))
+                                }),
+                            format!("Move Model {mid} down"),
+                            false,
+                            can_choose && idx + 1 < total,
+                            WidgetCtx::new(&down_focus, down_focused, palette),
+                            view.action_cb(cx, move |this, window, cx| {
+                                if this.state.move_model(&inst_down, &mid_down, 1, this.backend.as_ref())
+                                    && idx + 2 == total
+                                {
+                                    window.focus(&this.focus_for(&format!("model-up-{mid_down}"), cx), cx);
+                                }
+                                cx.notify();
+                            }),
+                        )
+                        .size(px(28.))
+                        .px_0()
+                        .group("later"),
+                    ),
+            );
+
         section = section.child(
             div()
                 .w_full()
                 .px(px(16.))
                 .py(px(5.))
+                .group("model-row")
                 .line_height(px(18.))
                 .rounded(px(8.))
                 .hover(move |s| s.bg(rgb(palette.surface_elevated)))
@@ -305,97 +411,7 @@ pub(super) fn render_models_section(
                         .flex()
                         .items_center()
                         .gap(px(10.))
-                        .when(row.added, |d| {
-                            let after_removal = if !automatic {
-                                toggle_add_focus.clone()
-                            } else if can_refresh {
-                                refresh_focus.clone()
-                            } else {
-                                view.focus_for(&view.detail.tab_key(), cx)
-                            };
-                            let rm_id = format!("model-rm-{mid}");
-                            let rm_focus = view.focus_for(&rm_id, cx);
-                            let rm_focused = rm_focus.is_focused(window);
-                            d.child(
-                                ghost_icon_action(
-                                    rm_id,
-                                    Icon::Close
-                                        .draw(16., if rm_focused { palette.danger } else { palette.muted })
-                                        .when(connected, |icon| {
-                                            icon.group_hover("remove-model", |s| s.text_color(rgb(palette.danger)))
-                                        }),
-                                    format!("Remove added Model {mid}"),
-                                    true,
-                                    connected,
-                                    WidgetCtx::new(&rm_focus, rm_focused, palette),
-                                    view.action_cb(cx, move |this, window, cx| {
-                                        if this.state.remove_custom_model(&inst_rm, &mid_rm, this.backend.as_ref()) {
-                                            window.focus(&after_removal, cx);
-                                        }
-                                        cx.notify();
-                                    }),
-                                )
-                                .size(px(28.))
-                                .px_0()
-                                .mr(px(2.))
-                                .group("remove-model"),
-                            )
-                        })
-                        .child(
-                            div()
-                                .flex()
-                                .gap(px(2.))
-                                .child(
-                                    ghost_icon_action(
-                                        up_id,
-                                        Icon::Earlier
-                                            .draw(15., if up_focused { palette.text } else { palette.muted })
-                                            .when(can_choose && idx > 0, |icon| {
-                                                icon.group_hover("earlier", |s| s.text_color(rgb(palette.text)))
-                                            }),
-                                        format!("Move Model {mid} up"),
-                                        false,
-                                        can_choose && idx > 0,
-                                        WidgetCtx::new(&up_focus, up_focused, palette),
-                                        view.action_cb(cx, move |this, window, cx| {
-                                            if this.state.move_model(&inst_up, &mid_up, -1, this.backend.as_ref())
-                                                && idx == 1
-                                            {
-                                                window.focus(&this.focus_for(&format!("model-down-{mid_up}"), cx), cx);
-                                            }
-                                            cx.notify();
-                                        }),
-                                    )
-                                    .size(px(28.))
-                                    .px_0()
-                                    .group("earlier"),
-                                )
-                                .child(
-                                    ghost_icon_action(
-                                        down_id,
-                                        Icon::Later
-                                            .draw(15., if down_focused { palette.text } else { palette.muted })
-                                            .when(can_choose && idx + 1 < total, |icon| {
-                                                icon.group_hover("later", |s| s.text_color(rgb(palette.text)))
-                                            }),
-                                        format!("Move Model {mid} down"),
-                                        false,
-                                        can_choose && idx + 1 < total,
-                                        WidgetCtx::new(&down_focus, down_focused, palette),
-                                        view.action_cb(cx, move |this, window, cx| {
-                                            if this.state.move_model(&inst_down, &mid_down, 1, this.backend.as_ref())
-                                                && idx + 2 == total
-                                            {
-                                                window.focus(&this.focus_for(&format!("model-up-{mid_down}"), cx), cx);
-                                            }
-                                            cx.notify();
-                                        }),
-                                    )
-                                    .size(px(28.))
-                                    .px_0()
-                                    .group("later"),
-                                ),
-                        )
+                        .child(tools)
                         .child(switch(
                             vis_id,
                             format!("Show Model {mid_hide}"),

@@ -989,6 +989,37 @@ fn a_compact_model_list_keeps_the_first_five_choices_and_preferences_in_reach(cx
 }
 
 #[gpui::test]
+fn the_keyboard_reaches_reordering_and_removal_without_a_pointer(cx: &mut TestAppContext) {
+    cx.update(crate::bind_settings_keys);
+    let (view, window) = open("many-models", cx);
+    click(window, Role::Tab, "Models");
+    let target = "Move Model openai/gpt-5 up";
+    for _ in 0..12 {
+        window.simulate_keystrokes("tab");
+        if focus_name(window) == target {
+            break;
+        }
+    }
+    assert_eq!(focus_name(window), target);
+    window.simulate_keystrokes("space");
+    assert_eq!(focus_name(window), "Move Model openai/gpt-5 down");
+    view.read_with(window, |v, _| {
+        assert_eq!(v.state.resolved_models_for("opencode")[0].id, "openai/gpt-5");
+    });
+    let remove = "Remove added Model local/qwen-coder";
+    for _ in 0..16 {
+        window.simulate_keystrokes("tab");
+        if focus_name(window) == remove {
+            break;
+        }
+    }
+    assert_eq!(focus_name(window), remove);
+    window.simulate_keystrokes("enter");
+    assert_eq!(focus_name(window), "Add Model");
+    assert!(assert_window_tree(window).find(Role::Button, remove).is_none());
+}
+
+#[gpui::test]
 fn tab_scrolls_both_ways_in_the_model_list(cx: &mut TestAppContext) {
     cx.update(crate::bind_settings_keys);
     let (_, window) = open("many-models", cx);
