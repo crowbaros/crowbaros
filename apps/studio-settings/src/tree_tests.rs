@@ -3,6 +3,7 @@
 
 mod accents;
 mod compact;
+mod device_pages;
 mod history;
 
 pub(crate) fn publish_accent(

@@ -1,0 +1,115 @@
+use super::tests::{click_control, fake_backends, keypress};
+use crate::{Settings, pages::PageId};
+use crowbar_ui::{assert_window_tree, bind_text_input_keys, capture_window_tree};
+use gpui::{Role, TestAppContext, VisualTestContext, px, size};
+
+fn resize(cx: &mut VisualTestContext, width: f32, height: f32) {
+    cx.simulate_resize(size(px(width), px(height)));
+    cx.run_until_parked();
+}
+
+fn one_refresh(cx: &mut VisualTestContext) {
+    let tree = assert_window_tree(cx);
+    let buttons = tree
+        .controls
+        .iter()
+        .filter(|c| c.role == Role::Button && c.name == "Refresh")
+        .count();
+    assert_eq!(buttons, 1);
+    super::compact::visible(cx, Role::Button, "Refresh");
+    let refresh = tree.find(Role::Button, "Refresh").unwrap();
+    let bottom = cx.update(|w, _| f64::from(f32::from(w.viewport_size().height) * w.scale_factor()));
+    assert!(refresh.bounds.unwrap().y0 > bottom * 0.7);
+}
+
+#[gpui::test]
+fn one_refresh_stays_in_the_footer_on_each_system_page(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let (paths, backends) = fake_backends(&dir);
+    cx.update(crate::bind_settings_keys);
+    cx.update(bind_text_input_keys);
+    let (_, cx) = cx.add_window_view(|w, cx| Settings::new(paths, backends, w, cx));
+    for page in PageId::ALL.into_iter().skip(1).rev() {
+        resize(cx, 980., 720.);
+        click_control(cx, Role::Tab, page.label());
+        one_refresh(cx);
+        let wide = assert_window_tree(cx);
+        let title = wide.controls.iter().find(|c| c.role == Role::Heading).unwrap();
+        resize(cx, 213., 133.);
+        one_refresh(cx);
+        let tree = assert_window_tree(cx);
+        assert!(
+            tree.find(Role::Button, &format!("Settings pages: {}", page.label()))
+                .is_some()
+        );
+        assert!(tree.find(Role::Heading, &title.name).is_none());
+        if matches!(page, PageId::Input | PageId::Power) {
+            assert!(
+                tree.find(Role::Status, "Live via Fulcrum")
+                    .or_else(|| tree.find(Role::Status, "Saved locally"))
+                    .is_some()
+            );
+        }
+        assert!(tree.find(Role::Button, "Undo").is_none());
+        assert!(tree.find(Role::Button, "Apply changes").is_none());
+    }
+}
+
+#[gpui::test]
+fn refresh_by_click_or_f5_rereads_the_active_page(cx: &mut TestAppContext) {
+    use std::sync::{
+        Arc,
+        atomic::{AtomicUsize, Ordering},
+    };
+    let dir = tempfile::tempdir().unwrap();
+    let (paths, mut backends) = fake_backends(&dir);
+    let calls = Arc::new(AtomicUsize::new(0));
+    let count = calls.clone();
+    let collect = backends.collect_system_info;
+    backends.collect_system_info = Arc::new(move || {
+        count.fetch_add(1, Ordering::SeqCst);
+        collect()
+    });
+    cx.update(crate::bind_settings_keys);
+    let (_, cx) = cx.add_window_view(|w, cx| Settings::new(paths, backends, w, cx));
+    resize(cx, 980., 720.);
+    click_control(cx, Role::Tab, "About");
+    assert_eq!(calls.load(Ordering::SeqCst), 1);
+    keypress(cx, "f5");
+    assert_eq!(calls.load(Ordering::SeqCst), 2);
+    resize(cx, 213., 133.);
+    click_control(cx, Role::Button, "Refresh");
+    assert_eq!(calls.load(Ordering::SeqCst), 3);
+    let tree = capture_window_tree(cx).unwrap();
+    let report = crowbar_ui::audit_tree(Some(&tree)).unwrap();
+    assert_eq!(tree.focus, report.find(Role::Button, "Refresh").unwrap().id);
+    keypress(cx, "ctrl-l");
+    keypress(cx, "f5");
+    assert_eq!(calls.load(Ordering::SeqCst), 3);
+    keypress(cx, "escape");
+    keypress(cx, "f5");
+    assert_eq!(calls.load(Ordering::SeqCst), 4);
+}
+
+#[gpui::test]
+fn the_display_draft_owns_the_footer_until_it_is_undone(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let (paths, backends) = fake_backends(&dir);
+    cx.update(crate::bind_settings_keys);
+    let (_, cx) = cx.add_window_view(|w, cx| Settings::new(paths, backends, w, cx));
+    resize(cx, 980., 720.);
+    click_control(cx, Role::Tab, "Displays");
+    click_control(cx, Role::RadioButton, "Scale 150%");
+    keypress(cx, "f5");
+    resize(cx, 213., 133.);
+    let tree = assert_window_tree(cx);
+    assert!(tree.find(Role::Button, "Refresh").is_none());
+    assert!(!tree.find(Role::Button, "Apply changes").unwrap().disabled);
+    super::compact::visible(cx, Role::Button, "Undo");
+    super::compact::visible(cx, Role::Button, "Apply changes");
+    click_control(cx, Role::Button, "Undo");
+    one_refresh(cx);
+    assert!(assert_window_tree(cx).find(Role::Button, "Apply changes").is_none());
+    keypress(cx, "ctrl-l");
+    super::compact::visible(cx, Role::Tab, "Displays");
+}
