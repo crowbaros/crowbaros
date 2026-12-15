@@ -3,7 +3,7 @@
 use super::{Beside, Card, Place};
 use crate::{
     notifications::MAX_CARDS,
-    ui::{BAR_HEIGHT, DOCK_HEIGHT},
+    ui::{BAR_HEIGHT, LayerArea},
 };
 use gpui::{App, FontWeight, Pixels, Size, TextRun, WindowTextSystem, font, px};
 
@@ -96,6 +96,7 @@ fn line_count(
 
 pub(super) struct Layout {
     pub display: Size<Pixels>,
+    width: f32,
     pub spacing: Spacing,
     pub pad_x: f32,
     edge: f32,
@@ -112,10 +113,11 @@ pub(super) fn right(agent: Option<Beside>) -> f32 {
 impl Layout {
     pub(super) fn fit(cards: &[Card], display: Size<Pixels>, cx: &App) -> Self {
         let system = WindowTextSystem::new(cx.text_system().clone());
-        let width = Self::width(display);
+        let area = LayerArea::new(display);
+        let width = area.width_inside(EDGE, WIDTH);
         let pad_x = if width < WIDTH { 8. } else { PAD_X };
-        let width = px((width - 2. * (pad_x + BORDER)).max(1.));
-        let space = f32::from(display.height) - BAR_HEIGHT - DOCK_HEIGHT;
+        let text_width = px((width - 2. * (pad_x + BORDER)).max(1.));
+        let space = area.usable_height();
         let count = MAX_CARDS as f32;
         let spare = space - count * (APP_LINE + 2. * BORDER);
         let edge = (spare / (count + 1.)).floor().clamp(1., EDGE);
@@ -127,10 +129,17 @@ impl Layout {
                     &card.summary,
                     SUMMARY_SIZE,
                     FontWeight::SEMIBOLD,
-                    width,
+                    text_width,
                     SUMMARY_LINES,
                 );
-                let body = line_count(&system, &card.body, BODY_SIZE, FontWeight::NORMAL, width, BODY_LINES);
+                let body = line_count(
+                    &system,
+                    &card.body,
+                    BODY_SIZE,
+                    FontWeight::NORMAL,
+                    text_width,
+                    BODY_LINES,
+                );
                 Lines {
                     summary: summary.min(SUMMARY_LINES),
                     body: body.min(BODY_LINES),
@@ -141,6 +150,7 @@ impl Layout {
             .collect();
         let mut layout = Self {
             display,
+            width,
             rows,
             edge,
             pad_x,
@@ -149,10 +159,6 @@ impl Layout {
         };
         layout.fit_height(space - 2. * edge);
         layout
-    }
-
-    fn width(display: Size<Pixels>) -> f32 {
-        (f32::from(display.width) - 2. * EDGE).clamp(1., WIDTH)
     }
 
     fn height(&self) -> f32 {
@@ -191,7 +197,7 @@ impl Layout {
 
     pub(super) fn place(&self, agent: Option<Beside>) -> Option<Place> {
         (!self.rows.is_empty()).then(|| Place {
-            width: Self::width(self.display),
+            width: self.width,
             height: self.height(),
             top: BAR_HEIGHT + self.edge,
             right: right(agent),

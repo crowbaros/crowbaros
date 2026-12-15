@@ -44,10 +44,14 @@ fn the_short_character_picker_keeps_the_selection_on_screen(cx: &mut TestAppCont
     panel.win.simulate_keystrokes("pagedown down");
     for (w, h) in [
         (213., 133.),
+        (232., 145.),
         (256., 160.),
+        (284., 177.),
         (320., 196.),
         (320., 200.),
+        (365., 228.),
         (426., 266.),
+        (512., 320.),
         (640., 400.),
         (213., 133.),
     ] {

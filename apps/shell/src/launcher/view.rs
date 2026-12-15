@@ -5,7 +5,7 @@ use crate::{
     icons::app_icon,
     model::Popover,
     theme::Palette,
-    ui::{BAR_HEIGHT, Close, DOCK_HEIGHT, Next, Previous, hint, icon},
+    ui::{Close, DOCK_HEIGHT, LayerArea, Next, Previous, hint, icon},
 };
 use crowbar_ui::{
     TextInput, bind_activate,
@@ -26,24 +26,21 @@ pub(super) struct Layout {
 
 impl Layout {
     pub(super) fn fit(size: Size<Pixels>) -> Self {
-        let width = f32::from(size.width);
-        let height = f32::from(size.height);
-        let compact = height < 224. || width < 360.;
+        let area = LayerArea::new(size);
+        let compact = area.height < 224. || area.width < 360.;
         let (header, footer, row, margin, room) = if compact {
             (34., 26., 30., 8., 4.)
         } else {
             (52., 38., ROW_HEIGHT, 12., 16.)
         };
-        let width = (width - 2. * margin).clamp(1., 520.);
-        let available = height - header - footer - BAR_HEIGHT - DOCK_HEIGHT - room;
+        let width = area.width_inside(margin, 520.);
         let stride = row + ROW_GAP;
-        let rows = ((available / stride) as usize).clamp(1, PAGE_SIZE);
-        let space = height - header - footer - rows as f32 * stride;
+        let rows = area.rows(header + footer + room, stride, PAGE_SIZE);
+        let panel_height = header + footer + rows as f32 * stride;
         let top = if compact {
-            ((space + BAR_HEIGHT - DOCK_HEIGHT) / 2.)
-                .clamp(BAR_HEIGHT + 2., 56.)
-                .min((space - 4.).max(0.))
+            area.centered_top(panel_height)
         } else {
+            let space = area.height - panel_height;
             (space / 2.).min(space - DOCK_HEIGHT - 8.).clamp(8., 56.)
         };
         Self {

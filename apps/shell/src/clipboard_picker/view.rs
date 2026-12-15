@@ -4,7 +4,7 @@ use super::{Kind, MAX_ROWS, Operation, Picker, ROW_GAP, ROW_HEIGHT, Row};
 use crate::{
     model::Popover,
     theme::Palette,
-    ui::{BAR_HEIGHT, Close, DOCK_HEIGHT, Next, Previous, hint, icon},
+    ui::{Close, LayerArea, Next, Previous, hint, icon},
 };
 use crowbar_ui::{
     TextInput,
@@ -28,29 +28,24 @@ pub(super) struct Layout {
 
 impl Layout {
     pub(super) fn fit(size: Size<Pixels>, kind: Kind) -> Self {
-        let width = f32::from(size.width);
-        let height = f32::from(size.height);
-        let compact = height < 256. || width < 360.;
+        let area = LayerArea::new(size);
+        let compact = area.height < 256. || area.width < 360.;
         let (title, search, row, footer, margin, room) = if compact {
             if kind == Kind::History {
                 (32., 30., 28., 2., 8., 4.)
             } else {
                 (0., 34., 28., 30., 8., 4.)
             }
-        } else if height < 512. {
+        } else if area.height < 512. {
             (48., 40., ROW_HEIGHT, FOOTER, 12., 16.)
         } else {
             (56., 48., ROW_HEIGHT, FOOTER, 12., 16.)
         };
-        let width = (width - 2. * margin).clamp(1., 520.);
+        let width = area.width_inside(margin, 520.);
         let fixed = title + search + footer + if compact { 0. } else { 8. };
-        let available = height - fixed - BAR_HEIGHT - DOCK_HEIGHT - room;
         let stride = row + ROW_GAP;
-        let rows = ((available / stride) as usize).clamp(1, MAX_ROWS);
-        let space = height - fixed - rows as f32 * stride;
-        let top = ((space + BAR_HEIGHT - DOCK_HEIGHT) / 2.)
-            .clamp(BAR_HEIGHT + 2., 56.)
-            .min((space - 4.).max(0.));
+        let rows = area.rows(fixed + room, stride, MAX_ROWS);
+        let top = area.centered_top(fixed + rows as f32 * stride);
         Self {
             top,
             width,

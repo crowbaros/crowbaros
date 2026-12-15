@@ -38,6 +38,40 @@ pub(crate) fn layer_display_size(window: &Window, cx: &App) -> Option<Size<Pixel
     Some(display.bounds().size)
 }
 
+#[derive(Clone, Copy)]
+pub(crate) struct LayerArea {
+    pub(crate) width: f32,
+    pub(crate) height: f32,
+}
+
+impl LayerArea {
+    pub(crate) fn new(size: Size<Pixels>) -> Self {
+        Self {
+            width: size.width.into(),
+            height: size.height.into(),
+        }
+    }
+
+    pub(crate) fn width_inside(self, edge: f32, maximum: f32) -> f32 {
+        (self.width - 2. * edge).clamp(1., maximum)
+    }
+
+    pub(crate) fn usable_height(self) -> f32 {
+        (self.height - BAR_HEIGHT - DOCK_HEIGHT).max(0.)
+    }
+
+    pub(crate) fn rows(self, fixed: f32, stride: f32, limit: usize) -> usize {
+        (((self.usable_height() - fixed) / stride) as usize).clamp(1, limit)
+    }
+
+    pub(crate) fn centered_top(self, panel_height: f32) -> f32 {
+        let space = self.height - panel_height;
+        ((space + BAR_HEIGHT - DOCK_HEIGHT) / 2.)
+            .clamp(BAR_HEIGHT + 2., 56.)
+            .min((space - 4.).max(0.))
+    }
+}
+
 struct Tip(String, theme::Palette);
 
 impl Render for Tip {
