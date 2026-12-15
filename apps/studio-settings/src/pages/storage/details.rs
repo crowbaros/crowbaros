@@ -92,33 +92,34 @@ pub(super) fn volumes(report: &StorageReport, p: Palette, window: &Window) -> Di
     )
 }
 
-pub(super) fn layout(report: &StorageReport, p: Palette) -> Div {
-    let heading = section_header("System snapshots", None, p);
-    let mut group = div()
-        .debug_selector(|| "Snapshot layout".into())
-        .flex()
-        .flex_col()
-        .gap_1()
-        .child(heading);
-    if let Some(root) = report.root().filter(|root| root.fstype == "btrfs") {
+pub(super) fn layout(report: &StorageReport, p: Palette) -> impl IntoElement {
+    let scope = report.snapshot_status();
+    let layout = report.root().filter(|root| root.fstype == "btrfs").map(|root| {
         let origin = match root.subvolume_id() {
             Some(5) => "Btrfs top level (ID 5)".to_owned(),
             Some(id) => format!("Btrfs subvolume ID {id}"),
             None => "Btrfs".to_owned(),
         };
-        group = group.child(
-            div()
-                .font_family(FONT_MONO)
-                .text_size(px(TEXT_SUPPORTING))
-                .child(format!("{origin} · root {}", root.fsroot)),
-        );
-    }
-    group.child(
-        div()
-            .text_size(px(TEXT_BODY))
-            .text_color(rgb(p.muted))
-            .child(report.snapshot_status()),
-    )
+        format!("{origin} · root {}", root.fsroot)
+    });
+    div()
+        .id("snapshot-layout")
+        .debug_selector(|| "Snapshot layout".into())
+        .role(Role::Group)
+        .aria_label("System snapshots")
+        .aria_description(
+            layout
+                .as_ref()
+                .map_or_else(|| scope.to_owned(), |root| format!("{root}. {scope}")),
+        )
+        .flex()
+        .flex_col()
+        .gap_1()
+        .child(section_header("System snapshots", None, p))
+        .when_some(layout, |d, root| {
+            d.child(div().font_family(FONT_MONO).text_size(px(TEXT_SUPPORTING)).child(root))
+        })
+        .child(div().text_size(px(TEXT_BODY)).text_color(rgb(p.muted)).child(scope))
 }
 
 pub(super) fn snapshot(entry: &Snapshot, action: impl IntoElement, stacked: bool, p: Palette) -> impl IntoElement {

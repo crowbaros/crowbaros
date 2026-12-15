@@ -55,36 +55,28 @@ impl StoragePage {
             Some("Awaiting reply…")
         } else if self.state.error().is_some() {
             None
-        } else if self.pending().is_some() {
+        } else if self.staged.is_some() {
             Some("Restore pending")
         } else if let Some(target) = self.restore.iter().find(|entry| entry.focus.is_focused(window)) {
             Some(&target.label)
         } else if !self.state.status.is_empty() {
             Some("Snapshot created")
         } else {
-            self.state.value().map(|report| match report.volumes.len() {
-                0 => "No volumes",
-                1 => "1 volume",
-                _ => "Storage loaded",
-            })
+            None
         }
     }
 
-    fn pending(&self) -> Option<&str> {
-        self.state
-            .value()?
-            .inventory
-            .as_ref()
-            .ok()
-            .and_then(|i| i.pending.as_deref())
-            .or(self.staged.as_deref())
+    fn remember_restore(&mut self, report: &StorageReport) {
+        if let Ok(inventory) = &report.inventory {
+            self.staged.clone_from(&inventory.pending);
+        }
     }
 
     fn start(&mut self, action: Action, name: String, cx: &mut Context<Settings>) {
         let Some(inventory) = self.state.value().and_then(|r| r.inventory.as_ref().ok()) else {
             return;
         };
-        if self.pending().is_some() || self.state.is_in_flight() {
+        if self.staged.is_some() || self.state.is_in_flight() {
             return;
         }
         let exists = inventory.snapshots.iter().any(|s| s.label == name);
@@ -113,17 +105,17 @@ impl StoragePage {
             let (outcome, report, name) = task.await;
             let _ = this.update(cx, |this, cx| {
                 let page = &mut this.pages.storage;
-                let status = match action {
-                    Action::Create => format!("Created '{name}'."),
-                    Action::Rollback => format!("Rollback to '{name}' is staged for the next boot."),
+                let status = match (&outcome, action) {
+                    (Err(_), _) => String::new(),
+                    (Ok(()), Action::Create) => format!("Created '{name}'."),
+                    (Ok(()), Action::Rollback) => format!("Restore {name} at next boot"),
                 };
                 match report {
-                    Ok(report) => page
-                        .state
-                        .finish_mutation_ok(report, if outcome.is_ok() { status } else { String::new() }),
-                    Err(e) => page
-                        .state
-                        .finish_mutation_err(e, if outcome.is_ok() { status } else { String::new() }),
+                    Ok(report) => {
+                        page.remember_restore(&report);
+                        page.state.finish_mutation_ok(report, status);
+                    }
+                    Err(e) => page.state.finish_mutation_err(e, status),
                 }
                 if let Err(e) = outcome {
                     page.state.error = Some(e);
@@ -148,7 +140,7 @@ impl SettingsPage for StoragePage {
     fn prepare_render(&mut self, p: Palette, window: &mut Window, fallback: &FocusHandle, cx: &mut Context<Settings>) {
         let inventory = self.state.value().and_then(|r| r.inventory.as_ref().ok());
         let snapshots = inventory.map_or(&[][..], |i| i.snapshots.as_slice());
-        let pending = self.pending().is_some();
+        let pending = self.staged.is_some();
         let same_list = self.restore.len() == snapshots.len()
             && self.restore.iter().zip(snapshots).all(|(button, snapshot)| {
                 button.label == snapshot.label && button.created == snapshot.created && button.focus.tab_stop != pending
@@ -192,9 +184,7 @@ impl SettingsPage for StoragePage {
                 match result {
                     Ok(report) => {
                         log::info!("STUDIO event=storage-loaded volumes={}", report.volumes.len());
-                        if report.inventory.is_ok() {
-                            page.staged = None;
-                        }
+                        page.remember_restore(&report);
                         page.state.finish_ready(report);
                     }
                     Err(error) => page.state.finish_load_failed(error),
@@ -216,7 +206,7 @@ impl SettingsPage for StoragePage {
         }
         if self.state.is_loading() {
             "Reading storage…".into()
-        } else if let Some(name) = self.pending() {
+        } else if let Some(name) = &self.staged {
             format!("Restore {name} at next boot")
         } else if let Some(report) = self.state.value() {
             match report.volumes.len() {
@@ -249,7 +239,7 @@ impl SettingsPage for StoragePage {
         };
         let page = page.child(details::volumes(report, p, window));
         let mut snapshots = details::section(p, window).child(details::layout(report, p));
-        if let Some(name) = self.pending() {
+        if let Some(name) = &self.staged {
             let pending = format!("Restore {name} at next boot");
             snapshots = snapshots.child(
                 div()
@@ -266,7 +256,7 @@ impl SettingsPage for StoragePage {
             Err(reason) => return page.child(snapshots.child(details::message(reason, "snapshots-unavailable", p))),
             Ok(data) => data,
         };
-        let enabled = !self.state.is_in_flight() && self.pending().is_none();
+        let enabled = !self.state.is_in_flight() && self.staged.is_none();
         let stacked = choices::stacked(window);
         let compact = Layout::fit(window) == Layout::Compact;
         let space = Layout::height(window) - Layout::PAGE_BAR - Layout::ACTIONS;
