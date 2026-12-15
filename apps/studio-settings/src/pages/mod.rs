@@ -174,6 +174,9 @@ pub(crate) trait SettingsPage {
         false
     }
     fn can_refresh(&self) -> bool;
+    fn keep_focus_on_refresh(&self, _window: &Window) -> bool {
+        false
+    }
     /// True while a persisting write or live apply is in flight and should block closing.
     fn blocks_close(&self) -> bool {
         false

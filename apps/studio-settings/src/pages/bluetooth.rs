@@ -280,6 +280,10 @@ impl SettingsPage for BluetoothPage {
         self.prepare_controls(window, fallback, cx);
     }
 
+    fn keep_focus_on_refresh(&self, window: &Window) -> bool {
+        self.rows.iter().any(|row| row.focused(window))
+    }
+
     fn refresh(&mut self, cx: &mut Context<Settings>) -> bool {
         if !self.state.begin_refresh() {
             return false;
@@ -302,6 +306,9 @@ impl SettingsPage for BluetoothPage {
                     }
                 }
                 this.pages.bluetooth.state.finish_refresh(bt_state);
+                if this.page == crate::pages::PageId::Bluetooth && !this.navigation.browsing {
+                    this.navigation.reveal = true;
+                }
                 cx.notify();
             });
         })
