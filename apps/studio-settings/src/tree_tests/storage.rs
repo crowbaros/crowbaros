@@ -175,6 +175,9 @@ fn empty_and_unavailable_storage_have_distinct_messages(cx: &mut TestAppContext)
     let tree = assert_window_tree(cx);
     assert!(tree.find(Role::TextInput, "Snapshot name").is_none());
     assert!(tree.find(Role::Button, "Create snapshot…").is_none());
+    keypress(cx, "tab");
+    keypress(cx, "tab");
+    focused(cx, Role::Button, "Refresh");
     keypress(cx, "f5");
     focused(cx, Role::Button, "Refresh");
 }

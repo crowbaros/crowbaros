@@ -1,0 +1,164 @@
+use crate::layout::Layout;
+use crate::storage::{StorageReport, Volume};
+use crate::system_info::format_bytes;
+use crate::theme::Palette;
+use crowbar_actions::snapshots::Snapshot;
+use crowbar_ui::{FONT_MONO, TEXT_BODY, TEXT_LABEL, TEXT_SUPPORTING, card, section_header};
+use gpui::{Div, FontWeight, Role, Window, div, prelude::*, px, rgb};
+
+fn space(bytes: u64) -> String {
+    match bytes {
+        0..1024 => format!("{bytes} B"),
+        1024..1_048_576 if bytes.is_multiple_of(1024) => format!("{} KiB", bytes / 1024),
+        1024..1_048_576 => format!("{:.1} KiB", bytes as f64 / 1024.),
+        _ => format_bytes(bytes),
+    }
+}
+
+pub(super) fn section(p: Palette, window: &Window) -> Div {
+    if Layout::fit(window) == Layout::Compact {
+        div().flex().flex_col().gap_3().line_height(px(17.))
+    } else {
+        card(p)
+    }
+}
+
+pub(super) fn message(text: &str, id: &'static str, p: Palette) -> impl IntoElement {
+    div()
+        .id(id)
+        .role(Role::Status)
+        .aria_label(text.to_owned())
+        .text_size(px(TEXT_BODY))
+        .text_color(rgb(p.muted))
+        .child(text.to_owned())
+}
+
+fn volume_row(index: usize, volume: &Volume, stacked: bool, p: Palette) -> impl IntoElement {
+    let available = volume.avail.map_or_else(
+        || "Available space unknown".into(),
+        |n| format!("{} available", space(n)),
+    );
+    let total = volume
+        .size
+        .map_or_else(|| "Total size unknown".into(), |n| format!("{} total", space(n)));
+    let target = volume.target.clone();
+    let title = div()
+        .min_w_0()
+        .font_family(FONT_MONO)
+        .text_size(px(TEXT_LABEL))
+        .when(!stacked, gpui::Styled::flex_1)
+        .child(format!("{target} · {}", volume.fstype));
+    div()
+        .id(("mounted-volume", index))
+        .debug_selector(move || target)
+        .role(Role::Group)
+        .aria_label(format!("Volume {}", volume.target))
+        .aria_description(format!("{} · {available} · {total}", volume.fstype))
+        .flex()
+        .min_w_0()
+        .when(stacked, gpui::Styled::flex_col)
+        .when(!stacked, |d| d.gap_3().items_start())
+        .child(title)
+        .child(
+            div()
+                .when(!stacked, |d| d.w(px(155.)).flex_shrink_0())
+                .text_size(px(TEXT_BODY))
+                .font_weight(FontWeight::SEMIBOLD)
+                .child(available),
+        )
+        .child(
+            div()
+                .when(!stacked, |d| d.w(px(130.)).flex_shrink_0())
+                .text_size(px(TEXT_SUPPORTING))
+                .text_color(rgb(p.muted))
+                .child(total),
+        )
+}
+
+pub(super) fn volumes(report: &StorageReport, p: Palette, window: &Window) -> Div {
+    let group = section(p, window).when(Layout::fit(window) == Layout::Sidebar, |d| {
+        d.child(section_header("Mounted volumes", None, p))
+    });
+    if report.volumes.is_empty() {
+        return group.child(message("No mounted volumes found.", "no-volumes", p));
+    }
+    let stacked = window.viewport_size().width < px(456.);
+    let mut rows = report.volumes.iter().collect::<Vec<_>>();
+    rows.sort_by_key(|v| v.target != "/");
+    group.children(
+        rows.into_iter()
+            .enumerate()
+            .map(|(index, volume)| volume_row(index, volume, stacked, p)),
+    )
+}
+
+pub(super) fn layout(report: &StorageReport, p: Palette) -> Div {
+    let heading = section_header("System snapshots", None, p);
+    let mut group = div()
+        .debug_selector(|| "Snapshot layout".into())
+        .flex()
+        .flex_col()
+        .gap_1()
+        .child(heading);
+    if let Some(root) = report.root().filter(|root| root.fstype == "btrfs") {
+        let origin = match root.subvolume_id() {
+            Some(5) => "Btrfs top level (ID 5)".to_owned(),
+            Some(id) => format!("Btrfs subvolume ID {id}"),
+            None => "Btrfs".to_owned(),
+        };
+        group = group.child(
+            div()
+                .font_family(FONT_MONO)
+                .text_size(px(TEXT_SUPPORTING))
+                .child(format!("{origin} · root {}", root.fsroot)),
+        );
+    }
+    group.child(
+        div()
+            .text_size(px(TEXT_BODY))
+            .text_color(rgb(p.muted))
+            .child(report.snapshot_status()),
+    )
+}
+
+pub(super) fn snapshot(entry: &Snapshot, action: impl IntoElement, stacked: bool, p: Palette) -> impl IntoElement {
+    let created = entry.created.clone();
+    let label = entry.label.clone();
+    let date = format!("Created {created}");
+    let size = entry.exclusive_bytes.map_or_else(
+        || "Exclusive size unknown".to_owned(),
+        |n| format!("Exclusive size {}", space(n)),
+    );
+    let title = div()
+        .debug_selector(move || label)
+        .text_size(px(TEXT_BODY))
+        .font_weight(FontWeight::SEMIBOLD)
+        .child(entry.label.clone());
+    let details = div()
+        .flex()
+        .flex_col()
+        .min_w_0()
+        .text_size(px(TEXT_SUPPORTING))
+        .when(!stacked, gpui::Styled::flex_1)
+        .when(stacked, gpui::Styled::w_full)
+        .child(title)
+        .child(
+            div()
+                .debug_selector(move || created)
+                .text_color(rgb(p.muted))
+                .child(date.clone()),
+        )
+        .child(div().text_color(rgb(p.muted)).child(size.clone()));
+    div()
+        .id(format!("snapshot-{}", entry.label))
+        .role(Role::Group)
+        .aria_label(format!("Snapshot {}", entry.label))
+        .aria_description(format!("{date} · {size}"))
+        .flex()
+        .min_w_0()
+        .items_center()
+        .gap_2()
+        .when(stacked, |d| d.flex_col().items_start().gap_1())
+        .child(details)
+        .child(action)
+}
