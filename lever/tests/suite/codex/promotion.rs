@@ -267,7 +267,7 @@ fn archiving_then_deleting_the_source_cannot_stop_or_relax_a_promoted_review() {
 #[test]
 fn the_terminal_explains_control_and_requires_yes_before_making_a_working_child_independent() {
     use std::io::Write;
-    use std::process::{Command, Stdio};
+    use std::process::Command;
 
     let dir = TempDir::new();
     let (lever, mut peer, parent) = review_parent(&dir.0);
@@ -280,17 +280,16 @@ fn the_terminal_explains_control_and_requires_yes_before_making_a_working_child_
     std::fs::create_dir(&socket_dir).unwrap();
     std::os::unix::fs::symlink(&lever.person, socket_dir.join("person")).unwrap();
     let terminal = |args: &[&str], input: &str| {
-        let mut command = Command::new(crate::common::built_example("terminal-client"))
+        let (reader, mut writer) = std::io::pipe().unwrap();
+        writer.write_all(input.as_bytes()).unwrap();
+        drop(writer);
+        let output = Command::new(crate::common::built_example("terminal-client"))
             .env("XDG_RUNTIME_DIR", &dir.0)
             .current_dir(&dir.0)
             .args(args)
-            .stdin(Stdio::piped())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped())
-            .spawn()
+            .stdin(reader)
+            .output()
             .unwrap();
-        command.stdin.take().unwrap().write_all(input.as_bytes()).unwrap();
-        let output = command.wait_with_output().unwrap();
         let stdout = String::from_utf8(output.stdout).unwrap();
         let stderr = String::from_utf8(output.stderr).unwrap();
         (output.status.success(), format!("{stdout}\n{stderr}"))
@@ -313,7 +312,11 @@ fn the_terminal_explains_control_and_requires_yes_before_making_a_working_child_
     }
     let (ok, result) = terminal(&["promote", child], "yes\n");
     assert!(ok && result.contains("is independent"), "{result}");
-    assert!(!terminal(&["promote", child], "yes\n").0);
+    let (ok, refused) = terminal(&["promote", child], "yes\n");
+    assert!(
+        !ok && refused.contains("still attached") && !refused.contains("Type yes"),
+        "{refused}"
+    );
     assert!(terminal(&["tasks", child], "").1.contains("Independent"));
     assert!(terminal(&["tasks", &parent], "").1.contains("independent"));
     assert!(terminal(&["--list"], "").1.contains("(independent)"));
