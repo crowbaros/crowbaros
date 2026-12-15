@@ -307,6 +307,23 @@ jobs:
             libxkbcommon-dev libxkbcommon-x11-dev libwayland-dev \
             libfontconfig-dev libfreetype-dev poppler-utils
 
+      - name: Use the linker defaults for Fontconfig
+        id: fontconfig
+        run: |
+          set -o pipefail
+          version=$(pkg-config --modversion fontconfig)
+          flags=$(pkg-config --libs --cflags fontconfig)
+          key=$(printf '%s\n' "$version" "$flags" | sha256sum | cut -c1-16)
+          tool="$RUNNER_TEMP/pkg-config-$key"
+          cat > "$tool" <<'SH'
+          #!/bin/sh
+          case " $* " in *" fontconfig "*) unset PKG_CONFIG_ALLOW_SYSTEM_LIBS ;; esac
+          exec pkg-config "$@"
+          SH
+          chmod +x "$tool"
+          echo "PKG_CONFIG=$tool" >> "$GITHUB_ENV"
+          echo "key=$key" >> "$GITHUB_OUTPUT"
+
       - name: Restore Cargo cache
         id: cache
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
@@ -316,7 +333,7 @@ jobs:
             ~/.cargo/git
             ~/.cache/crowbaros/gpui
             target
-          key: ci-interface-${{ hashFiles('Cargo.lock', 'third_party/gpui/patches/*', 'third_party/gpui/packaging/prepare-gpui.py') }}-${{ steps.rustc.outputs.key }}
+          key: ci-interface-${{ hashFiles('Cargo.lock', 'third_party/gpui/patches/*', 'third_party/gpui/packaging/prepare-gpui.py') }}-${{ steps.rustc.outputs.key }}-${{ steps.fontconfig.outputs.key }}
           restore-keys: |
             ci-interface-${{ hashFiles('Cargo.lock', 'third_party/gpui/patches/*', 'third_party/gpui/packaging/prepare-gpui.py') }}-
             ci-interface-

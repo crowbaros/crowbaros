@@ -730,6 +730,42 @@ class Changes(unittest.TestCase):
         self.assertIn('cargo test --locked --all-features "${args[@]}"', text)
         self.assertIn('ci-interface-${{ hashFiles(\'Cargo.lock\'', text)
 
+    def test_interface_tracks_fontconfig_without_watching_the_system_library_directory(self):
+        step = 'Use the linker defaults for Fontconfig'
+        script = step_script(step)
+        env_file = self.repo / 'env'
+        env = dict(self.env, RUNNER_TEMP=str(self.repo), GITHUB_ENV=str(env_file), GITHUB_OUTPUT=str(self.output),
+                   PKG_CONFIG_LIBDIR=str(self.repo), PKG_CONFIG_SYSTEM_LIBRARY_PATH='/usr/lib')
+        pc = self.repo / 'fontconfig.pc'
+
+        def configure(version, directory):
+            pc.write_text(f'Name: Fontconfig\nDescription: Fonts\nVersion: {version}\nLibs: -L{directory} -lfontconfig\n')
+            env_file.write_text('')
+            self.output.write_text('')
+            subprocess.run(['bash', '-e', '-c', script], cwd=self.repo, env=env, check=True)
+            tool = dict(line.split('=', 1) for line in env_file.read_text().splitlines())['PKG_CONFIG']
+            key = dict(line.split('=', 1) for line in self.output.read_text().splitlines())['key']
+            flags = subprocess.check_output([tool, '--libs', 'fontconfig'], text=True,
+                                            env=dict(env, PKG_CONFIG_ALLOW_SYSTEM_LIBS='1'))
+            return key, tool, flags.split()
+
+        key, tool, flags = configure('1', '/usr/lib')
+        self.assertEqual(flags, ['-lfontconfig'])
+        self.assertEqual(configure('1', '/usr/lib'), (key, tool, flags))
+        (self.repo / 'unrelated.pc').write_text(pc.read_text().replace('fontconfig', 'unrelated'))
+        other = subprocess.check_output([tool, '--libs', 'unrelated'], text=True,
+                                        env=dict(env, PKG_CONFIG_ALLOW_SYSTEM_LIBS='1'))
+        self.assertEqual(other.split(), ['-L/usr/lib', '-lunrelated'])
+        for version, directory, expected in [('2', '/usr/lib', flags), ('1', '/opt/fonts', ['-L/opt/fonts', *flags])]:
+            other_key, other_tool, found = configure(version, directory)
+            self.assertNotEqual(key, other_key)
+            self.assertNotEqual(tool, other_tool)
+            self.assertEqual(found, expected)
+        job = WORKFLOW.read_text().split('  shell:\n', 1)[1].split('  compositor:\n', 1)[0]
+        self.assertLess(job.index(step), job.index('Restore Cargo cache'))
+        self.assertIn('id: fontconfig', job)
+        self.assertIn('-${{ steps.fontconfig.outputs.key }}', job)
+
     def test_guardrails_reuse_only_the_same_checker_and_scan_current_sources(self):
         job = WORKFLOW.read_text().split('  guardrails:\n', 1)[1].split('  rust:\n', 1)[0]
         self.assertNotIn('restore-keys:', job)
