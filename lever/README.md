@@ -566,7 +566,12 @@ code of its own for this: the tool and its description come from
 ### Shipped OS skills
 
 Base ships a [CrowbarOS guide](../base/desktop/skills/crowbaros/SKILL.md)
-and a [council skill](../base/desktop/skills/council/SKILL.md). Say
+with separate guides for [system actions](../base/desktop/skills/crowbaros/system.md),
+[software](../base/desktop/skills/crowbaros/software.md),
+[GitHub sign-in](../base/desktop/skills/crowbaros/github.md) and
+[delegation](../base/desktop/skills/crowbaros/delegation.md).
+
+The [council skill](../base/desktop/skills/council/SKILL.md) is separate. Say
 “Run the council” in an eligible OpenCode, Codex or Claude Code thread.
 Name three reviewers in the request or in standing instructions. The skill asks
 for missing choices and checks the [review targets](#review-targets)

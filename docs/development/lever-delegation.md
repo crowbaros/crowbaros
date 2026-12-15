@@ -101,7 +101,7 @@ The bridge may only act for its own verified active turn.
 | C3. Review in parallel | C2 | Admit a bounded list in one request. Preserve request order, schedule one return after all settle, keep individual results on partial failure and enforce capacity before launch. Test reverse completion order, one unavailable reviewer, a child Stop and a parent Stop. |
 | C4. Follow a group in the drawer | C3 | Fold rows by group. Show the purpose, progress, elapsed time and requests. Hide attached children from the ordinary list while retaining their activity. Fold completed work unless the person expanded it or something needs attention. Test a mix of native and delegated work. |
 | C5. Work beside a child | C4 | Reuse the child transcript and composer. Navigate with Back when narrow and show both when wide. Preserve focus, drafts and scroll position. A child's request is visible from the parent and answered against the child's ID. A follow-up after completion cannot alter a delivered answer. |
-| C6. Run the council | C5, verified targets from A3 | Document the tools in the [OS skill](../../base/desktop/skills/crowbaros/SKILL.md). Give the council skill a CrowbarOS route using discovery and one submission. Test the prompt, individual results, synthesis and cancellation. Never override a person's skill or substitute a missing member. |
+| C6. Run the council | C5, verified targets from A3 | Document the tools in the [delegation guide](../../base/desktop/skills/crowbaros/delegation.md). Give the council skill a CrowbarOS route using discovery and one submission. Test the prompt, individual results, synthesis and cancellation. Never override a person's skill or substitute a missing member. |
 
 ### What the person can see at each step
 

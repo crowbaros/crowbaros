@@ -6,14 +6,16 @@ description: Use on CrowbarOS when the person says “Run the council” or asks
 # Council
 
 Give three reviewers the same change to read independently. The parent
-thread weighs their findings and gives the person one answer.
+thread weighs their findings and gives the person one answer. Use this
+for “Run the council on this change”. A request for a second opinion
+alone does not call for three reviewers.
 
 ## Choose the reviewers
 
 Use the members the person chose for this review or named in their
 standing instructions. A personal council skill takes precedence.
 
-Call the Crowbar tool `review_targets` with `{}` in the parent thread.
+Call the Crowbar tool `review_targets` in the parent thread.
 For each reviewer, match an `available` instance and a Model ID with an
 effort listed for that Model in this project. If the person hasn't chosen
 a council, show the choices and ask whom to use. Ask about any ambiguous
@@ -34,13 +36,10 @@ findings with file and line references, and any limits on what the
 reviewer could check. For code review ask for a score out of ten.
 Keep secrets, unrelated context and other reviewers' answers out.
 
-Call `delegate` **once** with one `key`, a short `purpose` such as
-“Reviewing the change”, and the ordered `assignments` array. Each entry
-has the exact `instance`, `model`, `effort` and `brief`. Give each a short
-`purpose` naming its work. Keep each visible label to one line of at most
-96 characters and leave out private details. Respect any confirmation.
-For a retry on the same turn send the identical request, including the
-key and order.
+Use the `delegate` schema to submit all three assignments together in
+the chosen order. Give the group and each assignment a short, public
+purpose. Respect any confirmation. For a retry in the same turn send
+the identical request, including the key and order.
 
 If Lever refuses the whole request, explain why and stop. Otherwise
 keep the group ID and match the receipt's `tasks` to the reviewers in
@@ -52,7 +51,7 @@ Do not poll or submit the group again.
 
 ## Follow the work
 
-- For one result, call `task_result` with the task ID in `{"task":"…"}`.
+- For one result, call `task_result` with the task ID.
   The person can open the review from the group in the drawer, answer a
   question, or ask a follow-up there.
 - To stop a named assignment, use `cancel_task` with that task ID. Leave

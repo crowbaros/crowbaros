@@ -1548,6 +1548,7 @@ COMMON_COMMANDS = ("clear", "tput", "reset", "ping", "traceroute", "man", "file"
                    "fuser", "nano", "wl-copy", "wl-paste", "htop", "nc", "whois", "time")
 GH_GIT_CREDENTIAL_HELPER = "!/usr/bin/gh auth git-credential"
 SYSTEM_SKILLS_DIR = "/usr/share/crowbaros/skills"
+CROWBAROS_GUIDES = ("SKILL.md", "system.md", "software.md", "github.md", "delegation.md")
 
 
 def debugging_tools_installed(out):
@@ -1580,13 +1581,12 @@ def agent_cli_tools_and_git_gh_ready(out):
 
 
 def crowbaros_skill_installed(out):
-    """Whether `/usr/share/crowbaros/skills/crowbaros/` ships `SKILL.md` and
-    `github.md` owned by root, and both `~/.agents/skills/crowbaros` and
+    """Whether `/usr/share/crowbaros/skills/crowbaros/` ships all guides
+    owned by root, and both `~/.agents/skills/crowbaros` and
     `~/.config/opencode/skills/crowbaros` link to it."""
     lines = labelled(out)
     expected_target = f"{SYSTEM_SKILLS_DIR}/crowbaros"
-    return (only(lines, "skill-md") == "root root 644"
-            and only(lines, "github-md") == "root root 644"
+    return (all(only(lines, guide) == "root root 644" for guide in CROWBAROS_GUIDES)
             and only(lines, "agents-link") == expected_target
             and only(lines, "opencode-link") == expected_target)
 
@@ -2301,8 +2301,7 @@ CHECKS = [
      "git config --get user.email >/dev/null 2>&1; echo \"user-email-rc $?\"",
      lambda out: agent_cli_tools_and_git_gh_ready(out), "person"),
     ("Base installs the crowbaros OS skill and links it for agents",
-     f"stat -c 'skill-md %U %G %a' {SYSTEM_SKILLS_DIR}/crowbaros/SKILL.md 2>/dev/null; "
-     f"stat -c 'github-md %U %G %a' {SYSTEM_SKILLS_DIR}/crowbaros/github.md 2>/dev/null; "
+     f"(cd {SYSTEM_SKILLS_DIR}/crowbaros && stat -c '%n %U %G %a' {' '.join(CROWBAROS_GUIDES)}) 2>/dev/null; "
      "echo \"agents-link $(readlink \"$HOME/.agents/skills/crowbaros\" 2>/dev/null)\"; "
      + wait_in_guest("[ -L \"$HOME/.config/opencode/skills/crowbaros\" ]", 10)
      + "echo \"opencode-link $(readlink \"$HOME/.config/opencode/skills/crowbaros\" 2>/dev/null)\"",

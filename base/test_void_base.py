@@ -860,7 +860,7 @@ class Desktop(BuildFixture):
         review = (rootfs.ROOT / 'lever/src/opencode/review.rs').read_text()
         self.assertEqual(re.findall(r'const VERSION: &str = "([^"]+)";', review), [rootfs.CFG['opencode_version']])
 
-    def test_base_ships_gitconfig_for_gh_and_crowbaros_skill(self):
+    def test_base_ships_gitconfig_for_gh(self):
         gitconfig = (rootfs.HERE / 'system/gitconfig').read_text()
         for host in ('https://github.com', 'https://gist.github.com'):
             section = re.search(rf'\[credential "{re.escape(host)}"\](.*?)(?=\n\[|\Z)', gitconfig, re.S)
@@ -870,60 +870,70 @@ class Desktop(BuildFixture):
         self.assertNotIn('user.name', gitconfig)
         self.assertNotIn('user.email', gitconfig)
 
-        skill_md = (rootfs.HERE / 'desktop/skills/crowbaros/SKILL.md').read_text()
-        github_md = (rootfs.HERE / 'desktop/skills/crowbaros/github.md').read_text()
-        self.assertIn('name: crowbaros', skill_md)
-        self.assertIn('crowbar describe', skill_md)
-        self.assertIn('github.md', skill_md)
-        self.assertNotIn('xbps-install', skill_md)
-        self.assertIn('gh auth status', github_md)
-        self.assertIn('CROWBAR_THREAD_ID', github_md)
-        self.assertIn('gh auth login', github_md)
-
         image_sh = (rootfs.HERE / 'host/image.sh').read_text()
         self.assertIn('install -D -m 644 "$REPO_ROOT/base/system/gitconfig" "$R/etc/gitconfig"', image_sh)
-        self.assertIn('install -d -m 755 "$R/usr/share/crowbaros/skills"', image_sh)
-        self.assertIn('cp -a "$skill/." "$R/usr/share/crowbaros/skills/$skill_name/"', image_sh)
-        self.assertIn('chroot "$R" chown -Rh "$PERSON:$PERSON" "/home/$PERSON/.agents"', image_sh)
 
-    def test_image_skills_leave_the_persons_own_skill_alone(self):
+    def install_skills(self):
         image_sh = (rootfs.HERE / 'host/image.sh').read_text()
         start = image_sh.index('install -d -m 755 "$R/usr/share/crowbaros/skills"')
         end = image_sh.index('chroot "$R" chown -Rh "$PERSON:$PERSON" "/home/$PERSON/.agents"', start)
         self.assertLess(end, image_sh.index('.crowbar-factory-home.tar'))
         stage = self.work / 'staging'
         desktop = rootfs.HERE / 'desktop'
-        skills = stage / 'home/person/.agents/skills'
+        subprocess.run(['sh', '-eu', '-c', image_sh[start:end]], check=True,
+                       env=dict(os.environ, R=str(stage), PERSON='person', DESKTOP=str(desktop)))
+        return stage / 'home/person/.agents/skills'
 
-        def install():
-            subprocess.run(['sh', '-eu', '-c', image_sh[start:end]], check=True,
-                           env=dict(os.environ, R=str(stage), PERSON='person', DESKTOP=str(desktop)))
-
-        install()
-        guide = skills / 'crowbaros'
-        self.assertEqual(guide.readlink(), Path('/usr/share/crowbaros/skills/crowbaros'))
-        guide.unlink()
-        guide.symlink_to('../my-guide')
-        install()
-        self.assertEqual(guide.readlink(), Path('../my-guide'))
-        guide.unlink()
-        guide.mkdir()
-        (guide / 'SKILL.md').write_text('My guide')
-        install()
-        self.assertEqual(list(guide.iterdir()), [guide / 'SKILL.md'])
-        self.assertEqual((guide / 'SKILL.md').read_text(), 'My guide')
+    def test_image_skills_leave_the_persons_own_skill_alone(self):
+        skills = self.install_skills()
         for name in ('crowbaros', 'council'):
-            original = desktop / 'skills' / name / 'SKILL.md'
-            shipped = stage / 'usr/share/crowbaros/skills' / name / 'SKILL.md'
-            self.assertEqual(shipped.read_bytes(), original.read_bytes())
-            self.assertEqual(shipped.stat().st_mode & 0o777, 0o644)
-        self.assertEqual((skills / 'council').readlink(), Path('/usr/share/crowbaros/skills/council'))
-        council = (desktop / 'skills/council/SKILL.md').read_text()
+            guide = skills / name
+            self.assertEqual(guide.readlink(), Path(boot_checks.SYSTEM_SKILLS_DIR) / name)
+            guide.unlink()
+            guide.symlink_to('../my-guide')
+            self.install_skills()
+            self.assertEqual(guide.readlink(), Path('../my-guide'))
+            guide.unlink()
+            guide.mkdir()
+            (guide / 'SKILL.md').write_text('My guide')
+            self.install_skills()
+            self.assertEqual(list(guide.iterdir()), [guide / 'SKILL.md'])
+            self.assertEqual((guide / 'SKILL.md').read_text(), 'My guide')
+
+    def test_installed_guides_keep_software_and_delegation_separate(self):
+        skills = self.install_skills()
+        shipped = self.work / 'staging/usr/share/crowbaros/skills'
+        for name in ('crowbaros', 'council'):
+            self.assertEqual((skills / name).readlink(), Path(boot_checks.SYSTEM_SKILLS_DIR) / name)
+            for path in (rootfs.HERE / 'desktop/skills' / name).glob('*.md'):
+                installed = shipped / name / path.name
+                self.assertEqual(installed.read_bytes(), path.read_bytes())
+                self.assertEqual(installed.stat().st_mode & 0o777, 0o644)
+                for link in re.findall(r'\]\(([^)]+)\)', installed.read_text()):
+                    self.assertTrue((installed.parent / link).is_file(), f'{installed.name} links to {link}')
+
+        guide = shipped / 'crowbaros'
+        entry = (guide / 'SKILL.md').read_text()
+        self.assertIn('name: crowbaros', entry)
+        topics = {label: guide / target for label, target in re.findall(r'\[([^]]+)\]\(([^)]+)\)', entry)}
+        self.assertEqual(set(topics), {'System', 'Software', 'GitHub', 'Delegation'})
+        self.assertEqual({'SKILL.md', *(path.name for path in topics.values())}, set(boot_checks.CROWBAROS_GUIDES))
+        self.assertIn('crowbar describe', topics['System'].read_text())
+        github = topics['GitHub'].read_text()
+        for term in ('gh auth status', 'CROWBAR_THREAD_ID', 'gh auth login'):
+            self.assertIn(term, github)
+        software = topics['Software'].read_text()
+        delegation = topics['Delegation'].read_text()
+        self.assertIn('crowbar software', software)
+        self.assertNotIn('xbps-install', entry + software)
+        for command in ('crowbar software', 'xbps-query', 'crowbar vendor-apps'):
+            self.assertNotIn(command, entry + delegation)
+        council = (shipped / 'council/SKILL.md').read_text()
         self.assertIn('name: council', council)
         self.assertIn('Run the council', council)
-        guide = (desktop / 'skills/crowbaros/SKILL.md').read_text()
         for tool in ('review_targets', 'delegate', 'task_result', 'cancel_task'):
-            self.assertIn(f'`{tool}`', guide)
+            self.assertNotIn(f'`{tool}`', entry + software)
+            self.assertIn(f'`{tool}`', delegation)
             self.assertIn(f'`{tool}`', council)
 
     def test_the_image_step_has_a_mount_namespace_to_lend_the_lab_packages_dev(self):
@@ -1640,13 +1650,15 @@ class LeverChecks(unittest.TestCase):
         self.assertFalse(boot_checks.agent_cli_tools_and_git_gh_ready(cli_ok.replace('user-name-rc 1', 'user-name-rc 0')))
 
         skill_ok = '\n'.join([
-            'skill-md root root 644',
-            'github-md root root 644',
+            *(f'{guide} root root 644' for guide in boot_checks.CROWBAROS_GUIDES),
             f'agents-link {boot_checks.SYSTEM_SKILLS_DIR}/crowbaros',
             f'opencode-link {boot_checks.SYSTEM_SKILLS_DIR}/crowbaros',
         ]) + '\n'
         self.assertTrue(boot_checks.crowbaros_skill_installed(skill_ok))
-        self.assertFalse(boot_checks.crowbaros_skill_installed(skill_ok.replace('skill-md root root 644', 'skill-md crowbar crowbar 644')))
+        for guide in boot_checks.CROWBAROS_GUIDES:
+            line = f'{guide} root root 644'
+            self.assertFalse(boot_checks.crowbaros_skill_installed(skill_ok.replace(line, '')))
+            self.assertFalse(boot_checks.crowbaros_skill_installed(skill_ok.replace(line, f'{guide} crowbar crowbar 644')))
         self.assertFalse(boot_checks.crowbaros_skill_installed(skill_ok.replace('agents-link ', 'agents-link /wrong')))
         self.assertFalse(boot_checks.crowbaros_skill_installed(skill_ok.replace('opencode-link ', 'opencode-link /wrong')))
 

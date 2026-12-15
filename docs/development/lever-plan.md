@@ -119,14 +119,13 @@ can pass one check without passing the other. The person can also
 
 ### Fix the current path
 
-Start with [L43]. The four fixes are independent and use existing
+Start with [L43]. The remaining fixes are independent and use existing
 capabilities. Keep [group Stop][L13], [deliberate recovery][L14] and
 [safe retries][L15] moving alongside them.
 
 | Today | Next delivery |
 | --- | --- |
 | A finding past the first 4 KiB is out of reach through the bridge. | [L43] Let the parent read more of that answer on demand. |
-| The system guide mixes package management and delegation. | [L44] Keep a short entry point and separate topic guides. |
 | A research return asks for a review summary. The council asks for a score on every code review. | [L45] Continue the original work after research. Give evidence in reviews and score only on request. |
 | A parent can discover eligible Models and still hit the three-task limit at submission. | [L46] Report capacity before it assigns work. |
 
@@ -151,7 +150,7 @@ goal is complete.
 
 | Goal | Progress | Decisions |
 | --- | --- | --- |
-| [1. Threads working together](lever-issues.md#1-threads-working-together) | L01–L10 are complete. A parent can reuse a child or move while children work. The skill and return guidance need [L44] and [L45]. | Q1–13, Q19, Q21–22, Q26, Q28 |
+| [1. Threads working together](lever-issues.md#1-threads-working-together) | L01–L10 are complete. A parent can reuse a child or move while children work. The [system skill][L44] links to separate guides. Research and review returns need [L45]. | Q1–13, Q19, Q21–22, Q26, Q28 |
 | [2. Seeing the work](lever-issues.md#2-seeing-the-work) | [Follow and answer a review](lever-drawer-2026-12-14.md) beside its parent, [inspect the evidence](../../lever/README.md#review-evidence) and request a fresh check. | Q4–5, Q18–19, Q38–44, Q50–51, Q60 |
 | [3. Coordinating work](lever-issues.md#3-coordinating-work) | Parallel reviews return together. Group controls, deliberate recovery, dependencies, messaging and nesting remain. | Q9, Q13, Q16, Q22–29, Q47–51 |
 | [4. Teams and roles](lever-issues.md#4-teams-and-roles) | The council skill works with explicit choices. Saved roles, teams and project members remain. | Q29–36 |
@@ -228,7 +227,7 @@ Keep these numbers stable when updating status.
 
 | Decision | What the person can expect | Status and evidence |
 | --- | --- | --- |
-| **Q7** | Prefer a harness’s own helpers when they fit the task. Use Lever when work needs another harness or its own thread. | **Partial** · The [system skill](../../base/desktop/skills/crowbaros/SKILL.md#read-only-research) guides the choice for research. Independent reviews get fresh threads. [C2] [L07] |
+| **Q7** | Prefer a harness’s own helpers when they fit the task. Use Lever when work needs another harness or its own thread. | **Partial** · The [delegation guide](../../base/desktop/skills/crowbaros/delegation.md) guides the choice for research. Independent reviews get fresh threads. [C2] [L07] |
 | **Q8** | Offer shared work in the parent’s folder and work in separate writable copies. Respect the person’s choice within policy. | **Planned** · A shared review folder permits reads. Q55 covers how to choose a place to edit. [L31] [L32] [L33] |
 | **Q9** | Allow nesting for eligible work. Start with configurable limits of three levels and eight active delegated threads per originating thread. Native helpers stay with their harness. | **Planned** · A parent can have three active attached reviewers across all groups. Reviewers cannot delegate. [C3] [L18] |
 | **Q10** | Allow automatic selection among eligible instances and Models. Default **Allow delegation** on for enabled instances. Honor an explicit instance, Model and effort. | **Partial** · Discovery respects the settings. A council asks for missing choices. More adapters need separate proof for starting and taking work. [B1] [B2] [L01] [L02] [L03] [L04] [L05] |
