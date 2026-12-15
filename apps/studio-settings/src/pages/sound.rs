@@ -477,8 +477,13 @@ impl Controls {
                 let navigation = &settings.read(cx).navigation;
                 let viewport = navigation.content.bounds();
                 let bounds = children[0];
-                if !navigation.browsing && bounds.size.height <= viewport.size.height {
-                    window.request_autoscroll(bounds);
+                if !navigation.browsing
+                    && let Some(control) = window.take_autoscroll()
+                {
+                    let mut group = bounds;
+                    group.size.height = bounds.size.height.min(viewport.size.height);
+                    group.origin.y = (bounds.bottom() - group.size.height).min(control.top());
+                    window.request_autoscroll(group);
                 }
                 let hidden = compact && bounds.top() < viewport.top();
                 if clipped.replace(hidden) != hidden {
