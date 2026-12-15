@@ -553,7 +553,9 @@ historical behavior evidence, not a current Fedora workflow.
   A fill shows the harness and provider being browsed. Keyboard focus
   has its own outline.
   A search on an idle thread looks through every enabled harness. Each
-  match names its provider and harness under the Model. Point to a result
+  match names its provider and harness under the Model. When harnesses
+  share a name, their instance IDs distinguish them in the picker and
+  move history. You can search for the ID shown. Point to a result
   or focus it with Tab to see where a move goes and how access will change.
   During search, **Current settings** keeps effort and mode in reach.
   On an idle thread, picking a harness lets

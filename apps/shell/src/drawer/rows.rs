@@ -149,13 +149,25 @@ fn is_home(cwd: &str, home: Option<&str>) -> bool {
     }
 }
 
+pub(crate) fn instance_name(inst: &HarnessInstanceStatus, instances: &[HarnessInstanceStatus]) -> String {
+    let name = &inst.config.name;
+    if instances
+        .iter()
+        .any(|other| other.config.id != inst.config.id && other.config.name == *name)
+    {
+        format!("{name} ({})", inst.config.id)
+    } else {
+        name.clone()
+    }
+}
+
 /// An instance of the person's as its icon. `instances` is every harness
 /// they have, on or off.
 pub(crate) fn instance_mark(inst: &HarnessInstanceStatus, instances: &[HarnessInstanceStatus]) -> HarnessMark {
     HarnessMark {
         kind: Some(inst.config.kind),
         letters: crowbar_ui::harness_marks::monogram(inst.config.kind).into(),
-        name: inst.config.name.clone(),
+        name: instance_name(inst, instances),
         accent: parse_hex_accent(&inst.config.accent),
         show_badge: crowbar_ui::harness_marks::has_twin(
             &inst.config.id,
@@ -978,6 +990,9 @@ mod tests {
         let row = thread_row(&t, &list, None, Some("/home/crowbar"), None, false, NOW);
         assert_eq!(row.harness.badge(), Some(0x6e9cd8));
         assert_eq!(row.harness.dimmed, Some(Dimmed::Off));
+        assert_eq!(row.harness.name, "Claude Home");
+        list[1].config.name = "Claude Home".into();
+        assert_eq!(instance_mark(&list[2], &list).name, "Claude Home (claude-home)");
     }
 
     #[test]

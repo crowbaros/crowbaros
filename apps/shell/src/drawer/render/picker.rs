@@ -284,9 +284,14 @@ fn model_sources(switch: Option<Stateful<Div>>, settings: Stateful<Div>, p: Pale
 
 /// The switch for free hosted Models, as the picker and the Model list both
 /// show it: its knob is to the right while they are on.
-fn free_models_switch(id: &'static str, instance: &HarnessInstanceStatus, p: Palette) -> Stateful<Div> {
+fn free_models_switch(
+    id: &'static str,
+    instance: &HarnessInstanceStatus,
+    instances: &[HarnessInstanceStatus],
+    p: Palette,
+) -> Stateful<Div> {
     let on = instance.config.free_hosted_models;
-    let name = format!("Free hosted Models for {}", instance.config.name);
+    let name = format!("Free hosted Models for {}", rows::instance_name(instance, instances));
     div()
         .id(id)
         .role(Role::Switch)
@@ -620,11 +625,8 @@ impl AgentSurface {
                     .and_then(|id| controller.state.free_models_instance(id));
                 let switch = free.map(|inst| {
                     picker_action(
-                        free_models_switch("model-picker-free-models", inst, p).child(tracked(
-                            &self.frame,
-                            "toggle-free-models".into(),
-                            false,
-                        )),
+                        free_models_switch("model-picker-free-models", inst, controller.state.instances(), p)
+                            .child(tracked(&self.frame, "toggle-free-models".into(), false)),
                         AgentIntent::ModelPickerFreeModels {
                             instance: inst.config.id.clone(),
                             enabled: !inst.config.free_hosted_models,
@@ -1065,17 +1067,7 @@ impl AgentSurface {
             .filter(|inst| state.picker_offers(&inst.config.id))
             .collect();
         let harness = state.picker_instance(self.picker_harness.as_deref());
-        let harness_name = |inst: &HarnessInstanceStatus| {
-            let name = &inst.config.name;
-            if harnesses
-                .iter()
-                .any(|other| other.config.id != inst.config.id && other.config.name == *name)
-            {
-                format!("{name} ({})", inst.config.id)
-            } else {
-                name.clone()
-            }
-        };
+        let harness_name = |inst: &HarnessInstanceStatus| rows::instance_name(inst, state.instances());
         let harness_id = harness.map(|inst| inst.config.id.as_str());
         let active = state.active_instance();
         // The thread's Model is ticked only among the Models of its harness.
@@ -1235,10 +1227,13 @@ impl AgentSurface {
                     .when(inline_harness, |d| d.px(px(4.)).pb_0()),
             );
         let stays_on = state
-            .thread_harness_name()
+            .instances()
+            .iter()
+            .find(|inst| Some(inst.config.id.as_str()) == state.thread_instance())
+            .map(harness_name)
+            .or_else(|| state.thread_harness_name().map(str::to_owned))
             .filter(|name| !name.trim().is_empty())
-            .unwrap_or("another harness")
-            .to_string();
+            .unwrap_or_else(|| "another harness".into());
         for inst in &harnesses {
             let id = inst.config.id.clone();
             let name = harness_name(inst);
@@ -1482,15 +1477,15 @@ impl AgentSurface {
             let mut found = false;
             for (inst, offer) in groups {
                 let of = inst.map(|inst| inst.config.id.as_str());
+                let source = inst.map(harness_name);
                 let hits: Vec<_> = offer
                     .iter()
-                    .filter(|m| model_matches(m, inst.map(|inst| inst.config.name.as_str()), &query))
+                    .filter(|m| model_matches(m, source.as_deref(), &query))
                     .collect();
                 if hits.is_empty() {
                     continue;
                 }
                 found = true;
-                let source = inst.map(harness_name);
                 let hint = picker_move_hint(state, of, source.as_deref(), stacked);
                 for model in hits {
                     let id = match of {
@@ -1677,7 +1672,7 @@ impl AgentSurface {
         };
         let hosted = switch.map(|inst| {
             picker_action(
-                free_models_switch("picker-free-models", inst, p)
+                free_models_switch("picker-free-models", inst, state.instances(), p)
                     .map(|b| source_tab(b, cx))
                     .child(tracked(&self.frame, "toggle-free-models".into(), false)),
                 AgentIntent::Pick(Run::SetFreeModels {

@@ -1890,11 +1890,11 @@ fn a_model_on_the_pending_destination_can_restore_access_after_a_redirect(cx: &m
         });
     });
     let hint = "Pick a Model on OpenCode (target).\n“Choose access” becomes “Full access”.";
-    for search in [false, true] {
-        if search {
+    for query in [None, Some("second"), Some("target")] {
+        if let Some(query) = query {
             win.update(|w, cx| {
                 let input = view.read(cx).picker_search.clone();
-                input.update(cx, |input, cx| input.set_text("second", cx));
+                input.update(cx, |input, cx| input.set_text(query, cx));
                 w.focus(&input.focus_handle(cx), cx);
             });
             win.run_until_parked();
@@ -1908,9 +1908,12 @@ fn a_model_on_the_pending_destination_can_restore_access_after_a_redirect(cx: &m
             .find(|(_, n)| n.role() == Role::Button && n.label().is_some_and(|name| name.starts_with("Second")))
             .unwrap();
         assert_eq!(row.description(), Some(hint));
-        if search {
+        if query.is_some() {
             assert_eq!(row.label(), Some("Second · OpenCode (target)"));
         } else {
+            assert!(tree.nodes.iter().any(
+                |(_, n)| n.role() == Role::Switch && n.label() == Some("Free hosted Models for OpenCode (target)")
+            ));
             for name in ["OpenCode (target)", "OpenCode (work)"] {
                 assert!(
                     tree.nodes
@@ -2246,7 +2249,7 @@ fn a_pending_move_explains_how_to_stay_only_while_the_original_models_are_availa
     model.update(cx, |m, _| {
         m.agent.handle_event(AgentEvent::Instances(serde_json::from_value(json!({"instances":[
             {"id":"home","name":"OpenCode","kind":"opencode","program":"opencode","enabled":true,"state":"signed-in"},
-            {"id":"work","name":"Work","kind":"claude-code","program":"claude","enabled":true,"state":"signed-in"}
+            {"id":"work","name":"OpenCode","kind":"opencode","program":"opencode","enabled":true,"state":"signed-in"}
         ]})).unwrap()));
         m.agent.handle_event(parse_agent_event(&json!({
             "reply":"resumed","thread":"parent","instance":"work","session_instance":"home",
@@ -2279,10 +2282,10 @@ fn a_pending_move_explains_how_to_stay_only_while_the_original_models_are_availa
         let (_, pending) = tree
             .nodes
             .iter()
-            .find(|(_, node)| node.label() == Some("Move pending from OpenCode to Work"))
+            .find(|(_, node)| node.label() == Some("Move pending from OpenCode (home) to OpenCode (work)"))
             .unwrap();
         let expected = if available {
-            "Moves on the next turn. Pick a Model on OpenCode to stay."
+            "Moves on the next turn. Pick a Model on OpenCode (home) to stay."
         } else {
             "Moves on the next turn."
         };
