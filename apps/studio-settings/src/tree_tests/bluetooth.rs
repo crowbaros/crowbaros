@@ -658,3 +658,46 @@ fn two_short_devices_fit_in_both_tab_directions_at_high_scale() {
     }
     assert!(radio.requests().is_empty());
 }
+
+#[test]
+fn a_short_window_opens_on_controls_and_the_first_device_before_adapter_details() {
+    let platform = gpui_platform::current_platform(true);
+    let mut app = TestAppContext::build_with_text_system(gpui::TestDispatcher::new(0), None, platform.text_system());
+    app.update(crowbar_ui::load_fonts);
+    let dir = tempfile::tempdir().unwrap();
+    let (view, radio, cx) = open(&mut app, &dir, |radio| {
+        radio.change(|adapter, devices| {
+            adapter.alias = "Studio Workshop and Conference Room Adapter".into();
+            devices[0].connected = true;
+        })
+    });
+    let scroll = cx.read(|cx| view.read(cx).navigation.content.clone());
+    for (width, height) in [(209., 129.), (213., 133.), (356., 133.), (456., 133.), (640., 133.)] {
+        resize(cx, width, height);
+        keypress(cx, "home");
+        for name in ["Bluetooth controls", "Studio Headphones", "Connected · 90% battery"] {
+            fits(cx, &scroll, name);
+        }
+        keypress(cx, "end");
+        fits(cx, &scroll, "02:00:00:00:00:02");
+    }
+    assert!(radio.requests().is_empty());
+}
+
+#[gpui::test]
+fn a_compact_connection_count_cannot_be_mistaken_for_the_focused_device_state(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let (_, radio, cx) = open(cx, &dir, |radio| radio.change(|_, devices| devices[0].connected = true));
+    resize(cx, 213., 133.);
+    click_control(cx, Role::Button, "Refresh");
+    keypress(cx, "shift-tab");
+    focused(cx, Role::Button, "Desk Mouse");
+    visible(cx, Role::Status, "1 connected");
+    super::device_pages::compact_status_fits(cx, "Bluetooth on · 1 connected");
+    radio.change(|_, devices| devices[1].connected = true);
+    keypress(cx, "f5");
+    focused(cx, Role::Button, "Desk Mouse");
+    visible(cx, Role::Status, "2 connected");
+    super::device_pages::compact_status_fits(cx, "Bluetooth on · 2 connected");
+    assert!(radio.requests().is_empty());
+}
