@@ -563,7 +563,9 @@ fn only_an_idle_matching_child_of_this_parent_can_take_more_research() {
     let child = receipt["child"].as_str().unwrap();
     crate::common::wait_until("research starts", || dir.0.join("ready-1").exists());
     let next = another_assignment(&parent, child, "again", "Count again");
-    assert_eq!(call(&mut peer, next.clone())["code"], "refused");
+    let busy = call(&mut peer, next.clone());
+    assert_eq!(busy["code"], "refused", "{busy}");
+    assert!(busy["message"].as_str().unwrap().contains("Wait"), "{busy}");
     std::fs::write(dir.0.join("release-1"), "").unwrap();
     assert_eq!(review_ended(&mut watcher, &receipt)["state"], "done");
     turn_events(&mut watcher, &parent, 2);
@@ -598,6 +600,7 @@ fn only_an_idle_matching_child_of_this_parent_can_take_more_research() {
         ("cwd", "'/different'"),
         ("session_instance", "'other'"),
         ("session_continuation_key", "NULL"),
+        ("session_continuation_key", "'codex:invalid'"),
         ("harness_session_id", "NULL"),
     ] {
         let before: rusqlite::types::Value = db
@@ -743,7 +746,33 @@ fn a_v22_child_keeps_its_receipt_and_can_be_reassigned_after_upgrading() {
     old.execute_batch(
         "UPDATE meta SET value='22' WHERE key='schema_version';
          UPDATE turns SET origin=NULL WHERE thread_id IN (SELECT child_thread FROM tasks);
-         CREATE UNIQUE INDEX v22_child ON tasks(child_thread);",
+         ALTER TABLE tasks RENAME TO saved_assignments;
+         CREATE TABLE IF NOT EXISTS tasks (
+             id TEXT PRIMARY KEY NOT NULL,
+             group_id TEXT NOT NULL REFERENCES task_groups(id) ON DELETE CASCADE,
+             position INTEGER NOT NULL CHECK (position BETWEEN 0 AND 2),
+             instance TEXT NOT NULL,
+             model TEXT NOT NULL,
+             effort TEXT,
+             cwd TEXT NOT NULL,
+             access TEXT NOT NULL,
+             state TEXT NOT NULL CHECK (state IN ('starting','working','done','failed','stopped','interrupted','refused')),
+             created_at INTEGER NOT NULL,
+             ended_at INTEGER,
+             error TEXT,
+             child_thread TEXT UNIQUE,
+             child_turn INTEGER,
+             FOREIGN KEY(child_thread, child_turn) REFERENCES turns(thread_id, turn_number) ON DELETE SET NULL,
+             UNIQUE(group_id, position),
+             CHECK ((child_thread IS NULL) = (child_turn IS NULL)),
+             CHECK (state <> 'refused' OR child_thread IS NULL),
+             CHECK ((state IN ('starting','working')) = (ended_at IS NULL))
+         );
+         ALTER TABLE tasks ADD COLUMN purpose TEXT;
+         ALTER TABLE tasks ADD COLUMN stop_scope TEXT CHECK(stop_scope IN ('thread','task'));
+         INSERT INTO tasks SELECT id,group_id,position,instance,model,effort,cwd,access,state,created_at,ended_at,error,child_thread,child_turn,purpose,stop_scope FROM saved_assignments;
+         DROP TABLE saved_assignments;
+         CREATE INDEX active_tasks ON tasks(group_id) WHERE ended_at IS NULL;",
     )
     .unwrap();
     drop(old);

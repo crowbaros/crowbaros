@@ -80,6 +80,13 @@ fn store_key(instance: &str, path: &Path) -> String {
     format!("codex:{:x}", hash.finalize())
 }
 
+pub(crate) fn plausible_account_key(store: &str, saved: &str) -> bool {
+    saved != store
+        && saved
+            .strip_prefix("codex:")
+            .is_some_and(|key| key.len() == 64 && key.bytes().all(|byte| byte.is_ascii_hexdigit()))
+}
+
 pub(super) fn configured_store(config: &HarnessConfig) -> io::Result<String> {
     let (_, path) = config
         .env
@@ -290,6 +297,9 @@ mod tests {
             .unwrap()
         };
         let key = account("user-1").continuation_key("store-1");
+        assert!(plausible_account_key("store-1", &key));
+        assert!(!plausible_account_key(&key, &key));
+        assert!(!plausible_account_key("store-1", "codex:invalid"));
         assert_ne!(key, account("user-2").continuation_key("store-1"));
         for field in ["workspace-1", "user-1", "store-1", "example@example.org"] {
             assert!(!key.contains(field));

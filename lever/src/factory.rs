@@ -116,7 +116,7 @@ pub(crate) fn background_compaction(instance: &HarnessInstanceConfig, version: O
 
 pub(crate) fn can_resume_review(kind: HarnessKind, configured: &str, saved: &str) -> bool {
     match kind {
-        HarnessKind::Codex => saved.starts_with("codex:"),
+        HarnessKind::Codex => codex::plausible_account_key(configured, saved),
         _ => configured == saved,
     }
 }

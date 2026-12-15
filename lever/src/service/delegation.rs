@@ -212,6 +212,18 @@ impl Service {
                 "Choose an idle child of this parent with the same folder, harness, Model, effort and access, or start fresh.",
             )
         };
+        if !self.free_for_machine_turn(child) || record.return_waits_for_work(child) {
+            if !record.stop_stands(child)
+                && !record.being_deleted(child)
+                && record
+                    .task_for_child(child)
+                    .map_err(storage)?
+                    .is_some_and(|(parent, _)| parent == request.thread)
+            {
+                return Err(refused("This child is busy. Wait for it to finish or start fresh."));
+            }
+            return Err(unavailable());
+        }
         let configured = self.continuation_key_for_instance(instance).ok_or_else(unavailable)?;
         let harness = self.instance_config(instance).ok_or_else(unavailable)?;
         let continuation_key = record
@@ -225,9 +237,7 @@ impl Service {
             .research_session(request, cwd, &continuation_key)
             .map_err(storage)?
             .ok_or_else(unavailable)?;
-        if !self.free_for_machine_turn(child)
-            || record.return_waits_for_work(child)
-            || record.holds_old_session(child)
+        if record.holds_old_session(child)
             || self.session_owned_or_loading_elsewhere(instance, child, &session_id)
             || self.session_disputed(instance, &session_id)
         {
