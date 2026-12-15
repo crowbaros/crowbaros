@@ -505,7 +505,8 @@ impl Render for Settings {
                         d,
                         &self.pages.appearance.scroll,
                         !self.navigation.browsing
-                            && (window.last_input_was_keyboard() || self.pages.appearance.preview_scope().is_some()),
+                            && (window.last_input_was_keyboard()
+                                || self.pages.appearance.state.preview_scope().is_some()),
                     )
                 })
                 .id("appearance-content")

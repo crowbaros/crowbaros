@@ -213,7 +213,7 @@ impl Settings {
             .when_some(
                 self.draft_scope().filter(|_| {
                     !open
-                        && (self.pages.appearance.draft_notice().is_some()
+                        && (self.pages.appearance.state.draft_notice().is_some()
                             || self.pages.appearance.state.error.is_some())
                 }),
                 |row, scope| row.child(scope_label(scope, true, p)),
@@ -277,7 +277,7 @@ impl Settings {
 
     fn draft_scope(&self) -> Option<PreviewScope> {
         (self.page == PageId::Appearance)
-            .then(|| self.pages.appearance.preview_scope())
+            .then(|| self.pages.appearance.state.preview_scope())
             .flatten()
     }
 }
@@ -353,7 +353,7 @@ impl Settings {
 
     pub(crate) fn compact_status(&self, status: String, p: Palette) -> Div {
         let scope = self.draft_scope();
-        let notice = scope.and_then(|_| self.pages.appearance.draft_notice());
+        let notice = scope.and_then(|_| self.pages.appearance.state.draft_notice());
         let label = match (scope, notice) {
             (Some(scope), None) => scope_label(scope, false, p).aria_description(status),
             _ => {

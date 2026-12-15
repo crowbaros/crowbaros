@@ -777,6 +777,23 @@ impl AppearanceState {
         }
     }
 
+    pub(crate) fn preview_scope(&self) -> Option<PreviewScope> {
+        self.has_unsaved_edits().then_some(if self.trial.is_some() {
+            PreviewScope::Desktop
+        } else {
+            PreviewScope::Settings
+        })
+    }
+
+    pub(crate) fn draft_notice(&self) -> Option<&str> {
+        match self.status.as_str() {
+            "" => None,
+            HISTORY_BLOCKED | PICTURE_BLOCKED | UNPIN_BLOCKED => Some("Save or undo first"),
+            PREVIEW_ENDED => Some("Preview ended"),
+            status => Some(status),
+        }
+    }
+
     pub(crate) fn footer_status(&self) -> String {
         if self.read != ReadState::Ready {
             "Loading appearance…".into()
@@ -1109,23 +1126,6 @@ impl AppearancePage {
                 ),
             ),
         )
-    }
-
-    pub(crate) fn preview_scope(&self) -> Option<PreviewScope> {
-        self.state.has_unsaved_edits().then_some(if self.state.trial.is_some() {
-            PreviewScope::Desktop
-        } else {
-            PreviewScope::Settings
-        })
-    }
-
-    pub(crate) fn draft_notice(&self) -> Option<&str> {
-        match self.state.status.as_str() {
-            "" => None,
-            HISTORY_BLOCKED | PICTURE_BLOCKED | UNPIN_BLOCKED => Some("Save or undo first"),
-            PREVIEW_ENDED => Some("Preview ended"),
-            status => Some(status),
-        }
     }
 
     pub(crate) fn needs_footer(&self) -> bool {

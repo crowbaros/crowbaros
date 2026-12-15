@@ -435,7 +435,7 @@ impl AppearancePage {
                     .gap_2()
                     .min_h(px(22.))
                     .when(stack, |d| d.flex_col().items_start().gap_1())
-                    .when_some(self.preview_scope().filter(|_| !compact), |d, preview| {
+                    .when_some(state.preview_scope().filter(|_| !compact), |d, preview| {
                         let scope = preview.label();
                         let signal = crowbar_ui::compact::signal(p);
                         d.child(
