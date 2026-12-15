@@ -263,6 +263,9 @@ directory, as `portal-*.png`.
 | `lab/void/desktop_check.py --only notifications` | Desktop delivery, dismissal, overflow and locking in Dark and Light |
 | `lab/void/desktop_check.py --only notifications --profile compact` | Three persistent cards at 640 × 400 in both themes, from 100% through 300% in 25% steps |
 
+To reproduce one case directly, append `--case dark-300` to the compact
+command. Use `dark` or `light` followed by the percentage.
+
 The compact run checks the guest programs against the build. It compares
 each QEMU frame with the desktop before delivery, measures the three cards,
 replaces and clicks the newest one, and checks the dismissed ID, keyboard

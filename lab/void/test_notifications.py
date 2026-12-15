@@ -23,6 +23,14 @@ class FocusedNotifications(unittest.TestCase):
             self.assertIn('requires --only notifications', error.getvalue())
             preflight.assert_not_called()
 
+    def test_a_single_case_requires_the_compact_profile_and_a_real_scale(self):
+        for options in (['--case', 'dark-300'], ['--profile', 'compact', '--case', 'light-301']):
+            argv = ['desktop_check.py', '--only', 'notifications', *options]
+            with self.subTest(options=options), patch('sys.argv', argv), patch('sys.stderr'), \
+                    patch.object(desktop_check.void_base, 'preflight') as preflight, self.assertRaises(SystemExit):
+                desktop_check.main()
+            preflight.assert_not_called()
+
     def test_a_card_click_uses_the_captured_display(self):
         qmp = Mock()
         session = desktop_session.DesktopSession(Mock(), qmp=qmp, evidence=Mock())
@@ -34,7 +42,7 @@ class FocusedNotifications(unittest.TestCase):
 
     def test_every_theme_and_scale_restores_the_display_even_on_failure(self):
         original = dict(name='Virtual-1', width=1280, height=960, refresh=60000, scale=120, x=0, y=0)
-        for fail in (False, True):
+        for fail, case in ((False, None), (True, None), (False, 'dark-300')):
             current = original.copy()
 
             def displays(request):
@@ -64,10 +72,11 @@ class FocusedNotifications(unittest.TestCase):
                     patch.object(compact_notifications, 'use_theme'):
                 if fail:
                     with self.assertRaisesRegex(RuntimeError, 'bad replacement'):
-                        compact_notifications.compact(session)
+                        compact_notifications.compact(session, case)
                 else:
-                    compact_notifications.compact(session)
-                    self.assertCountEqual(seen, [(theme, s) for theme in ('light', 'dark') for s in range(120, 361, 30)])
+                    compact_notifications.compact(session, case)
+                    all_cases = [(theme, s) for theme in ('light', 'dark') for s in range(120, 361, 30)]
+                    self.assertCountEqual(seen, [('dark', 360)] if case else all_cases)
             self.assertEqual(current, original)
             self.assertEqual(session.guest.plug_monitor.call_args_list, [call(0, 640, 400), call(0, 1280, 960)])
 
@@ -111,11 +120,13 @@ class FocusedNotifications(unittest.TestCase):
             compact_notifications.measure(session, [], 'stack', 1, 120)
 
     def test_the_cli_routes_to_notifications_and_marks_cached_runs(self):
-        for build in (True, False):
-            with self.subTest(build=build), tempfile.TemporaryDirectory() as folder:
+        for build, case in ((True, None), (True, 'light-225'), (False, 'dark-300')):
+            with self.subTest(build=build, case=case), tempfile.TemporaryDirectory() as folder:
                 vm = Mock(work=Path(folder), revision='test-revision', dirty=False)
                 vm.running.return_value = False
                 args = ['desktop_check.py', '--only', 'notifications', '--profile', 'compact']
+                if case:
+                    args.extend(['--case', case])
                 if not build:
                     args.append('--no-build')
                 run = Mock(return_value=[{'theme': 'dark'}])
@@ -126,7 +137,7 @@ class FocusedNotifications(unittest.TestCase):
                         patch.object(desktop_check, 'run_suite') as full:
                     self.assertEqual(desktop_check.main(), 0)
                 full.assert_not_called()
-                self.assertEqual(run.call_args.kwargs, {'profile': 'compact'})
+                self.assertEqual(run.call_args.kwargs, {'profile': 'compact', 'case': case})
                 self.assertEqual(run.call_count, 1)
                 name = 'measurements.json' if build else 'measurements-not-evidence.json'
                 self.assertEqual((vm.work / 'measurements.json').exists(), build)

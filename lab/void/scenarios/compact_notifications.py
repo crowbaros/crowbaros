@@ -7,7 +7,8 @@ from scenarios.notifications import logged_since, send, use_theme, wait_logged_s
 
 
 SIZE = (640, 400)
-SCALES = range(120, 361, 30)
+CASES = {f'{theme}-{scale * 100 // 120}': (theme, scale)
+         for theme in ('dark', 'light') for scale in range(120, 361, 30)}
 PROBE = 'org.crowbaros.ProbePaste'
 
 
@@ -147,7 +148,8 @@ def examine_stack(session, theme, scale):
             'dismissed': newest, 'cleared_on_lock': ids[:-1], 'capture': name}
 
 
-def compact(session):
+def compact(session, case=None):
+    selected = [CASES[case]] if case else CASES.values()
     display = output(session)
     original = {key: display[key] for key in ('name', 'width', 'height', 'refresh', 'x', 'y', 'scale')}
     cases = []
@@ -157,11 +159,10 @@ def compact(session):
             session.wait('the monitor offers 640 × 400',
                          lambda: any((m['width'], m['height']) == SIZE for m in output(session)['modes']))
             session.probe_window('crowbar-probe paste', PROBE, '/tmp/notification-probe.log')
-            for theme in ('dark', 'light'):
+            for theme, scale in selected:
                 use_theme(session, theme)
-                for scale in SCALES:
-                    configure(session, dict(name=display['name'], width=SIZE[0], height=SIZE[1], scale=scale))
-                    cases.append(examine_stack(session, theme, scale))
+                configure(session, dict(name=display['name'], width=SIZE[0], height=SIZE[1], scale=scale))
+                cases.append(examine_stack(session, theme, scale))
         finally:
             session.guest.plug_monitor(0, original['width'], original['height'])
             configure(session, original)
