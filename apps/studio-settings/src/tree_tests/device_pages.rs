@@ -770,12 +770,12 @@ fn remove_focused_adapter(cx: &mut TestAppContext, page: &str, role: Role, contr
 
 #[gpui::test]
 fn losing_bluetooth_during_refresh_returns_focus_from_power(cx: &mut TestAppContext) {
-    remove_focused_adapter(cx, "Bluetooth", Role::Switch, "Bluetooth power", 2);
+    remove_focused_adapter(cx, "Bluetooth", Role::Switch, "Bluetooth power", 4);
 }
 
 #[gpui::test]
 fn losing_bluetooth_during_refresh_returns_focus_from_scan(cx: &mut TestAppContext) {
-    remove_focused_adapter(cx, "Bluetooth", Role::Button, "Scan", 1);
+    remove_focused_adapter(cx, "Bluetooth", Role::Button, "Scan", 3);
 }
 
 #[gpui::test]
@@ -983,7 +983,7 @@ fn lose_control_while_closing(cx: &mut TestAppContext, page: PageId, role: Role,
     click_control(cx, Role::Button, "Refresh");
     let steps = match page {
         PageId::Network => 3,
-        PageId::Bluetooth => 2,
+        PageId::Bluetooth => 4,
         _ => 1,
     };
     for _ in 0..steps {
