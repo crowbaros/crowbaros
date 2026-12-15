@@ -2,6 +2,7 @@
 //! Live GPUI theme palette, filesystem change watcher backed by `crowbar-theme`,
 //! and optional `gpui-component` theme synchronization.
 
+mod icons;
 mod trials;
 mod wallpaper;
 

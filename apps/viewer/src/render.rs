@@ -1,23 +1,22 @@
 // SPDX-License-Identifier: MIT
 use super::app::{Document, FOOTER_HEIGHT, INSPECTOR_WIDTH, ImageScale, Prompt, Viewer};
 use super::*;
+use crowbar_ui::{ButtonLabel, Icon};
 
 impl Viewer {
     fn symbol(
         &self,
         id: &'static str,
-        symbol: &'static str,
+        symbol: Icon,
         label: &'static str,
         action: impl Action,
         enabled: bool,
         w: &Window,
     ) -> impl IntoElement {
-        self.button(id, symbol, action, enabled, w)
-            .aria_label(label)
+        self.button(id, ButtonLabel::icon(symbol, label), action, enabled, w)
             .tooltip(move |w, cx| gpui_component::tooltip::Tooltip::new(label).build(w, cx))
             .w(px(32.))
             .px_0()
-            .text_size(px(18.))
     }
 
     fn toolbar(&self, pdf: bool, w: &Window) -> impl IntoElement {
@@ -33,8 +32,8 @@ impl Viewer {
                         .flex()
                         .items_center()
                         .mr_2()
-                        .child(self.symbol("prev", "←", "Previous", Previous, ready && index > 0, w))
-                        .child(self.symbol("next", "→", "Next", Next, ready && index + 1 < count, w)),
+                        .child(self.symbol("prev", Icon::ArrowLeft, "Previous", Previous, ready && index > 0, w))
+                        .child(self.symbol("next", Icon::ArrowRight, "Next", Next, ready && index + 1 < count, w)),
                 )
             })
             .child(
@@ -42,9 +41,9 @@ impl Viewer {
                     .flex()
                     .items_center()
                     .mr_2()
-                    .child(self.symbol("minus", "−", "Zoom out", ZoomOut, true, w))
+                    .child(self.symbol("minus", Icon::Minus, "Zoom out", ZoomOut, true, w))
                     .child(self.button("fit", "Fit", Fit, true, w))
-                    .child(self.symbol("plus", "+", "Zoom in", ZoomIn, true, w)),
+                    .child(self.symbol("plus", Icon::Plus, "Zoom in", ZoomIn, true, w)),
             )
             .when(pdf, |d| {
                 d.child(self.button("thumbs", "Pages", Thumbnails, true, w))

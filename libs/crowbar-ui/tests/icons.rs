@@ -53,6 +53,8 @@ fn status_changes_retain_a_readable_shape_without_any_color() -> gpui::Result<()
         (Icon::Bluetooth, Icon::BluetoothOff),
         (Icon::Clock, Icon::Check),
         (Icon::Folder, Icon::FolderPlus),
+        (Icon::Plus, Icon::Minus),
+        (Icon::Refresh, Icon::Reboot),
     ] {
         for treatment in Treatment::ALL {
             for width in [13, 16] {

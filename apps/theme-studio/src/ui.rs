@@ -9,8 +9,8 @@ use artwork::{Artwork, Pick};
 use crowbar_actions::appearance::{self, AppearancePaths};
 use crowbar_theme::{Appearance, Theme as Bundle, ThemeColors, ThemeStore, extract};
 use crowbar_ui::{
-    ButtonVariant, DraftGuard, FocusPool, UiPalette, WindowControlFocus, action_button, bootstrap_component_app,
-    watch_component_theme,
+    ButtonLabel, ButtonVariant, DraftGuard, FocusPool, UiPalette, WindowControlFocus, action_button,
+    bootstrap_component_app, watch_component_theme,
 };
 use gpui::{actions, prelude::*, *};
 use gpui_component::{
@@ -460,13 +460,13 @@ impl Studio {
 struct ControlSpec {
     id: ElementId,
     key: StudioControl,
-    label: SharedString,
+    label: ButtonLabel,
     action: Action,
     enabled: bool,
     primary: bool,
 }
 impl ControlSpec {
-    fn new(id: impl Into<ElementId>, key: StudioControl, label: impl Into<SharedString>, action: Action) -> Self {
+    fn new(id: impl Into<ElementId>, key: StudioControl, label: impl Into<ButtonLabel>, action: Action) -> Self {
         Self {
             id: id.into(),
             key,

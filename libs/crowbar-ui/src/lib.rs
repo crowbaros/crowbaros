@@ -26,9 +26,9 @@ mod typography;
 #[cfg(feature = "gpui-component")]
 pub use component_input::component_input;
 pub use components::{
-    ButtonVariant, Titlebar, WindowControlFocus, WindowControls, action_button, action_chip, badge, bind_activate,
-    button, card, confirm_bar, divider, is_activate_key, prompt_bar, section_header, sidebar, status_footer, titlebar,
-    toggle_pill, window_controls,
+    ButtonLabel, ButtonVariant, Titlebar, WindowControlFocus, WindowControls, action_button, action_chip, badge,
+    bind_activate, button, card, confirm_bar, divider, is_activate_key, prompt_bar, section_header, sidebar,
+    status_footer, titlebar, toggle_pill, window_controls,
 };
 pub use desktop::{artwork_title, desktop_scene, styled_desktop_scene};
 pub use draft::DraftGuard;

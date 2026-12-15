@@ -723,7 +723,7 @@ impl Viewer {
     pub(crate) fn button(
         &self,
         id: &'static str,
-        label: &'static str,
+        label: impl Into<crowbar_ui::ButtonLabel>,
         action: impl Action,
         enabled: bool,
         w: &Window,

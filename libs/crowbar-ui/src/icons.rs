@@ -1,12 +1,6 @@
 // SPDX-License-Identifier: MIT
 
-use crate::UiPalette;
-use crowbar_theme::{
-    contrast_ratio, ensure_contrast,
-    icons::{FolderColor, ResolvedIcons, Treatment},
-    mix,
-};
-use gpui::{Svg, prelude::*, px, rgb, svg};
+use crowbar_theme::icons::Treatment;
 
 macro_rules! catalog {
     ($($symbol:ident => $name:literal,)+) => {
@@ -80,6 +74,7 @@ catalog! {
     Lock => "lock",
     Microphone => "microphone",
     MicrophoneOff => "microphone-off",
+    Minus => "minus",
     Monitor => "monitor",
     More => "more",
     Music => "music",
@@ -99,6 +94,7 @@ catalog! {
     Rectangle => "rectangle",
     Redact => "redact",
     Redo => "redo",
+    Refresh => "refresh",
     Sample => "sample",
     Search => "search",
     Settings => "settings",
@@ -137,43 +133,4 @@ impl Icon {
 pub struct IconPalette {
     pub treatment: Treatment,
     pub folder: u32,
-}
-
-impl UiPalette {
-    pub fn with_icons(mut self, icons: ResolvedIcons) -> Self {
-        self.icons = IconPalette {
-            treatment: icons.treatment.value,
-            folder: self.folder_ink(icons.folder.value),
-        };
-        self
-    }
-
-    pub fn icon(self, glyph: Icon, ink: u32, size: f32) -> Svg {
-        svg()
-            .data(glyph.svg(self.icons.treatment))
-            .size(px(size))
-            .text_color(rgb(ink))
-    }
-
-    pub fn folder_ink(self, choice: FolderColor) -> u32 {
-        let pair = |light, dark| if self.is_dark { dark } else { light };
-        let ink = match choice {
-            FolderColor::Accent => self.accent,
-            FolderColor::Blue => pair(0x215ebc, 0x75b5ff),
-            FolderColor::Teal => pair(0x00705e, 0x53d4bc),
-            FolderColor::Gold => pair(0x925900, 0xf5be60),
-            FolderColor::Rose => pair(0xb83260, 0xff8baa),
-            FolderColor::Violet => pair(0x7142bf, 0xc4a0ff),
-            FolderColor::Neutral => self.text,
-        };
-        let surfaces = [self.canvas, self.surface, self.surface_elevated]
-            .map(|bg| [bg, mix(bg, self.focus, f64::from(self.selection_bg() & 255) / 255.)]);
-        let surfaces = surfaces.as_flattened();
-        let corrected = surfaces.iter().fold(ink, |fg, &bg| ensure_contrast(fg, bg, 3.25));
-        if surfaces.iter().all(|&bg| contrast_ratio(corrected, bg) >= 3.) {
-            corrected
-        } else {
-            self.text
-        }
-    }
 }

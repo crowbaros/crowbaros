@@ -20,6 +20,29 @@ pub enum ButtonVariant {
     Danger,
 }
 
+pub struct ButtonLabel {
+    name: SharedString,
+    icon: Option<crate::Icon>,
+}
+
+impl ButtonLabel {
+    pub fn icon(icon: crate::Icon, name: impl Into<SharedString>) -> Self {
+        Self {
+            name: name.into(),
+            icon: Some(icon),
+        }
+    }
+}
+
+impl<T: Into<SharedString>> From<T> for ButtonLabel {
+    fn from(name: T) -> Self {
+        Self {
+            name: name.into(),
+            icon: None,
+        }
+    }
+}
+
 fn button_hover(style: gpui::StyleRefinement) -> gpui::StyleRefinement {
     style.underline()
 }
@@ -69,7 +92,7 @@ where
 pub fn button<'a>(
     id: impl Into<ElementId>,
     focus_handle: impl Into<Option<&'a FocusHandle>>,
-    label: impl Into<SharedString>,
+    label: impl Into<ButtonLabel>,
     palette: UiPalette,
     window: &Window,
     variant: ButtonVariant,
@@ -77,12 +100,18 @@ pub fn button<'a>(
 ) -> Stateful<Div> {
     let focus_handle = focus_handle.into();
     let focused = focus_handle.is_some_and(|h| h.is_focused(window));
-    let label = label.into();
+    let ButtonLabel { name, icon } = label.into();
+    let ink = match variant {
+        ButtonVariant::Primary => palette.on_accent,
+        ButtonVariant::Danger => palette.on_danger(),
+        ButtonVariant::Ghost | ButtonVariant::Secondary => palette.text,
+    };
 
     let base = div()
         .id(id)
         .role(Role::Button)
-        .aria_label(label.clone())
+        .aria_label(name.clone())
+        .text_color(rgb(ink))
         .aria_disabled(!enabled)
         .when_some(focus_handle, gpui::InteractiveElement::track_focus)
         .flex()
@@ -100,12 +129,10 @@ pub fn button<'a>(
         ButtonVariant::Primary => base
             .border_color(rgb(if focused { palette.on_accent } else { palette.accent }))
             .bg(rgb(palette.accent))
-            .text_color(rgb(palette.on_accent))
             .when(enabled, |d| d.cursor_pointer().hover(button_hover)),
         ButtonVariant::Secondary => base
             .border_color(rgb(if focused { palette.focus } else { palette.line }))
             .bg(rgb(palette.surface))
-            .text_color(rgb(palette.text))
             .when(enabled, |d| d.cursor_pointer().hover(button_hover)),
         ButtonVariant::Ghost => base
             .border_color(if focused {
@@ -113,21 +140,21 @@ pub fn button<'a>(
             } else {
                 transparent_black()
             })
-            .text_color(rgb(palette.text))
             .when(enabled, |d| {
                 d.cursor_pointer()
                     .hover(move |s| s.bg(rgb(palette.surface)).underline())
             }),
-        ButtonVariant::Danger => {
-            let on_danger = palette.on_danger();
-            base.border_color(rgb(if focused { on_danger } else { palette.danger }))
-                .bg(rgb(palette.danger))
-                .text_color(rgb(on_danger))
-                .when(enabled, |d| d.cursor_pointer().hover(button_hover))
-        }
+        ButtonVariant::Danger => base
+            .border_color(rgb(if focused { ink } else { palette.danger }))
+            .bg(rgb(palette.danger))
+            .when(enabled, |d| d.cursor_pointer().hover(button_hover)),
     };
 
-    styled.when(!enabled, |d| d.opacity(0.5)).child(label)
+    let styled = styled.when(!enabled, |d| d.opacity(0.5));
+    match icon {
+        Some(icon) => styled.child(palette.icon(icon, ink, 16.)),
+        None => styled.child(name),
+    }
 }
 
 /// Keyboard-activatable (`Enter`/`Space`) and clickable CrowbarOS [`button`].
@@ -138,7 +165,7 @@ pub fn button<'a>(
 pub fn action_button<'a, F>(
     id: impl Into<ElementId>,
     focus_handle: impl Into<Option<&'a FocusHandle>>,
-    label: impl Into<SharedString>,
+    label: impl Into<ButtonLabel>,
     palette: UiPalette,
     window: &Window,
     variant: ButtonVariant,
@@ -963,7 +990,7 @@ mod tests {
             let refresh = action_button(
                 "trailing-refresh",
                 None,
-                "Refresh",
+                ButtonLabel::icon(crate::Icon::Refresh, "Refresh"),
                 p,
                 window,
                 ButtonVariant::Secondary,
