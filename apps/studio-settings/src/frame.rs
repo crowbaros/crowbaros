@@ -42,6 +42,10 @@ impl Navigation {
     }
 }
 
+fn show_screen_button(window: &Window) -> bool {
+    window.is_fullscreen() || window.viewport_size().height < px(196.)
+}
+
 impl Settings {
     pub(crate) fn page_focus(&self, window: &Window) -> &FocusHandle {
         match Layout::fit(window) {
@@ -83,7 +87,7 @@ impl Settings {
                     || self.navigation.list.is_focused(window)
                     || self.navigation.details.is_focused(window)))
             || (layout == Layout::Compact && self.navigation.panel.is_none() && self.reload_focus.is_focused(window))
-            || (self.navigation.fullscreen.is_focused(window) && !window.is_fullscreen())
+            || (self.navigation.fullscreen.is_focused(window) && !show_screen_button(window))
         {
             window.focus(self.page_focus(window), cx);
         }
@@ -222,9 +226,7 @@ impl Settings {
                 }),
                 |row, scope| row.child(scope_label(scope, true, p)),
             )
-            .when(w.is_fullscreen() || w.viewport_size().height < px(196.), |row| {
-                row.child(self.screen_button(p, w, cx))
-            })
+            .when(show_screen_button(w), |row| row.child(self.screen_button(p, w, cx)))
     }
 
     pub(crate) fn page_list(&self, p: Palette, w: &Window, cx: &Context<Self>) -> Div {
