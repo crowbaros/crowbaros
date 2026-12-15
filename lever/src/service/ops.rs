@@ -1486,16 +1486,19 @@ impl Service {
             model: parsed.requested_model,
             effort: parsed.requested_effort,
         };
+        let first_queued = if matches!(origin, SendOrigin::Client(_)) {
+            self.recorded()
+                .next_queued(tid)
+                .map_err(|err| error_outcome(ErrorCode::StorageError, &err))?
+        } else {
+            None
+        };
         if let SendOrigin::Client(client) = origin
-            && (self.recorded().has_queued(tid) || steer_pending || self.recorded().task_pending(tid))
+            && (first_queued.is_some() || steer_pending || self.recorded().task_pending(tid))
         {
             if !busy
                 && client.caller == SendCaller::Person
-                && self
-                    .recorded()
-                    .next_queued(tid)
-                    .map_err(|err| error_outcome(ErrorCode::StorageError, &err))?
-                    .is_some_and(|(_, next)| !next.from_person)
+                && first_queued.is_some_and(|(_, next)| !next.from_person)
                 && (moves_tasks
                     || requested_different_target && parsed.requested_mode.is_some() && inst.kind.configured_access()
                     || self

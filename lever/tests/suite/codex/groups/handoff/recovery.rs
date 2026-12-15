@@ -230,6 +230,54 @@ fn global_stop_drops_a_failed_moves_waiting_queue_before_cancellation() {
 }
 
 #[test]
+fn a_personal_retry_waits_until_the_first_queued_message_can_be_read() {
+    for from_person in [true, false] {
+        let dir = TempDir::new();
+        let other = TempDir::new();
+        let (lever, mut peer, parent, db) = failed_move(&dir.0, &other.0);
+        db.execute("UPDATE queued SET from_person=?1", [from_person]).unwrap();
+        db.execute_batch("ALTER TABLE queued RENAME TO offline_queue").unwrap();
+        let retry = json!({"op":"send","thread":parent,"text":"Try the move again"});
+        let blocked = call(&mut peer, retry.clone());
+        assert_eq!(blocked["code"], "storage-error", "{blocked}");
+        db.execute_batch("ALTER TABLE offline_queue RENAME TO queued").unwrap();
+        let before = resume(&mut peer, &parent);
+        assert_eq!(before["session_instance"], "fixture");
+        assert!(before["pending_move"].is_object());
+        assert_eq!(before["turns"].as_array().unwrap().len(), 2);
+        let waiting = before["turns"][1]["queued"].as_array().unwrap();
+        assert_eq!(waiting.len(), 1);
+        assert_eq!(waiting[0]["text"], "First queued message");
+        assert_eq!(waiting[0]["state"], "queued");
+        assert_eq!(claims(&db), 0);
+        assert!(!other.0.join("parent-prompts").exists());
+        expect_delivery(&db, "ready");
+
+        let mut watcher = handshake(&lever.person);
+        resume(&mut watcher, &parent);
+        let reply = call(&mut peer, retry);
+        if from_person {
+            assert_eq!(reply["reply"], "queued", "{reply}");
+            for n in 3..=5 {
+                assert_eq!(text_of(&turn_events(&mut watcher, &parent, n)), "answered");
+            }
+            let received = prompts(&other.0);
+            assert_eq!(received.len(), 3);
+            assert!(received[0].contains("First queued message"));
+            assert!(received[1].contains("Try the move again"));
+            assert!(received[2].contains("Finding 1"));
+            expect_delivery(&db, "delivered");
+        } else {
+            assert_eq!(reply["code"], "refused", "{reply}");
+            assert!(reply["message"].as_str().unwrap().contains("another thread"));
+            assert_eq!(claims(&db), 0);
+            assert!(!other.0.join("parent-prompts").exists());
+            expect_delivery(&db, "ready");
+        }
+    }
+}
+
+#[test]
 fn global_stop_retries_unreadable_queues_before_allowing_more_input() {
     let dir = TempDir::new();
     let other = TempDir::new();
