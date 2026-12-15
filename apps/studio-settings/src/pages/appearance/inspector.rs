@@ -514,7 +514,7 @@ impl AppearancePage {
                     .flex()
                     .items_center()
                     .gap_4()
-                    .when(compact, |d| d.gap_2())
+                    .when(compact, gpui::Styled::gap_2)
                     .child(
                         div()
                             .flex()

@@ -648,7 +648,7 @@ impl AppearancePage {
         let themes = row == Row::Theme;
         let small = super::content_width(window) < 456.;
         let paged = count > self.gallery.strip(row).capacity;
-        let separate = !themes && paged && super::HeaderLayout::new(window).wallpaper_width < 352.;
+        let separate = !themes && paged && super::HeaderLayout::new(window).wallpaper_width < 340.;
         div()
             .flex()
             .items_center()
