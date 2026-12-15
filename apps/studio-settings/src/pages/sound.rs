@@ -153,12 +153,15 @@ impl SoundState {
         if self.async_state.value() == Some(&snapshot) {
             return false;
         }
+        if !self.async_state.is_in_flight() && self.async_state.error().is_none() {
+            self.async_state.status.clear();
+        }
         self.async_state.sync_value(snapshot);
         true
     }
 
     pub(crate) fn begin_mutation(&mut self) -> bool {
-        self.async_state.begin_mutation(self.async_state.status.clone())
+        self.async_state.begin_mutation("Updating audio…")
     }
 
     pub(crate) fn finish_mutation(
@@ -260,6 +263,9 @@ impl Settings {
         let sinks = snapshot.sinks.len();
         let sources = snapshot.sources.len();
         if self.pages.sound.state.apply_synced_snapshot(snapshot) {
+            if self.page == PageId::Sound {
+                self.navigation.reveal = true;
+            }
             log::info!("STUDIO event=sound-synced sinks={sinks} sources={sources}");
             cx.notify();
         }
