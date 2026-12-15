@@ -296,7 +296,7 @@ impl AgentSurface {
                 )
                 .mx(px(-4.))
                 .flex_none()
-                .text_color(rgb(p.text))
+                .text_color(rgb(p.muted))
                 .font_family("IBM Plex Mono")
                 .font_weight(FontWeight::NORMAL)
                 .child(icon("copy", p.muted, 13.))
@@ -313,7 +313,6 @@ impl AgentSurface {
             folder = folder.child(
                 line(path.clone(), p)
                     .font_family("IBM Plex Mono")
-                    .text_color(rgb(p.text))
                     .text_ellipsis()
                     .id("evidence-folder")
                     .tooltip(move |_, cx| cx.new(|_| style::Tip::new(path.clone(), p)).into()),
@@ -374,45 +373,31 @@ impl AgentSurface {
             TaskState::Failed => "Failed",
             TaskState::Other(_) => "Unknown",
         };
-        let mut detail = div()
-            .w_full()
-            .min_w_0()
-            .flex()
-            .flex_col()
-            .when_some(self.review_observation(controller, record, p, cx), |d, observation| {
-                d.child(observation)
-            });
-        if let Some(follow) = &record.latest {
-            let text = follow.source.as_ref().map_or_else(
-                || "No observation".into(),
-                |src| {
-                    let revision = src.revision.as_deref().map_or("Revision unknown", short);
-                    format!(
-                        "{revision} · {}",
-                        changed(src, record).unwrap_or(
-                            if src.folder_changed == Some(false)
-                                && src.settings_changed == Some(false)
-                                && src.revision == record.revision
-                            {
-                                "No change detected"
-                            } else {
-                                "Check incomplete"
-                            }
-                        )
-                    )
-                },
+        let mut detail = div().w_full().min_w_0().flex().flex_col();
+        if let Some(path) = shared_path(controller) {
+            let note = format!(
+                "The reviewer reported reading {path}. Parent turn {} reported an edit to it. Lever’s comparison cannot identify which file changed.",
+                link.turn
             );
-            detail = detail.child(line(format!("Follow-up {} · {text}", follow.turn), p));
+            detail = detail.child(
+                div()
+                    .mt(px(6.))
+                    .child(
+                        line(path.to_owned(), p)
+                            .font_family("IBM Plex Mono")
+                            .text_color(rgb(p.text))
+                            .text_size(px(style::UI))
+                            .text_ellipsis()
+                            .id("evidence-path")
+                            .role(Role::Label)
+                            .aria_label(note.clone())
+                            .tooltip(move |_, cx| cx.new(|_| style::Tip::new(note.clone(), p)).into()),
+                    )
+                    .child(line("Reviewer reported a read · Parent reported an edit", p)),
+            );
         }
+        let mut links = div().w_full().mt(px(3.)).mb(px(6.)).flex().flex_col();
         let assigned = state.turns().iter().find(|t| t.turn == turn);
-        let mut links = div()
-            .w_full()
-            .mt(px(5.))
-            .mb(px(5.))
-            .flex()
-            .flex_col()
-            .rounded(px(style::RADIUS_S))
-            .bg(rgb(style::mix(style::block_fill(p), p.canvas, 0.78)));
         for (is_parent, label, source) in [
             (false, format!("Review turn {turn} · {result}"), assigned),
             (true, format!("Parent turn {}", link.turn), parent),
@@ -441,7 +426,7 @@ impl AgentSurface {
                     cx,
                 )
                 .w_full()
-                .px(px(8.))
+                .ml(px(-4.))
                 .min_h(px(28.))
                 .aria_description(format!("{description} · {summary}"))
                 .when(!summary.is_empty(), |d| {
@@ -451,27 +436,30 @@ impl AgentSurface {
                 .child(div().flex_none().child(icon("chevron-right", tone, 13.))),
             );
         }
-        if let Some(path) = shared_path(controller) {
-            let note = format!(
-                "The reviewer reported reading {path}. Parent turn {} reported an edit to it. Lever’s comparison cannot identify which file changed.",
-                link.turn
+        detail = detail
+            .child(links)
+            .children(self.review_observation(controller, record, p, cx));
+        if let Some(follow) = &record.latest {
+            let text = follow.source.as_ref().map_or_else(
+                || "No observation".into(),
+                |src| {
+                    let revision = src.revision.as_deref().map_or("Revision unknown", short);
+                    format!(
+                        "{revision} · {}",
+                        changed(src, record).unwrap_or(
+                            if src.folder_changed == Some(false)
+                                && src.settings_changed == Some(false)
+                                && src.revision == record.revision
+                            {
+                                "No change detected"
+                            } else {
+                                "Check incomplete"
+                            }
+                        )
+                    )
+                },
             );
-            links = links.child(
-                row()
-                    .px(px(8.))
-                    .pb(px(5.))
-                    .child(line("Reported read and edit", p).flex_none())
-                    .child(
-                        line(path.to_owned(), p)
-                            .font_family("IBM Plex Mono")
-                            .text_color(rgb(p.text))
-                            .text_ellipsis()
-                            .id("evidence-path")
-                            .role(Role::Label)
-                            .aria_label(note.clone())
-                            .tooltip(move |_, cx| cx.new(|_| style::Tip::new(note.clone(), p)).into()),
-                    ),
-            );
+            detail = detail.child(line(format!("Follow-up {} · {text}", follow.turn), p));
         }
         if record.assigned.answer_bytes > REVIEW_EXCERPT_BYTES as u64 && record.outcome == TaskState::Done {
             detail = detail.child(line("Only an excerpt of this answer fits in the parent.", p));
@@ -490,23 +478,19 @@ impl AgentSurface {
             None => "Check the revision, file metadata and Lever settings".into(),
         };
         Some(
-            detail
-                .child(
-                    field("Last checked", p)
-                        .child(line(text, p).text_color(rgb(p.text)))
-                        .child(
-                            self.evidence_action(
-                                ThreadAction::CheckReview(child.into()),
-                                caption.into(),
-                                enabled && !controller.checking_review,
-                                p,
-                                cx,
-                            )
-                            .aria_description(scope.clone())
-                            .tooltip(move |_, cx| cx.new(|_| style::Tip::new(scope.clone(), p)).into()),
-                        ),
-                )
-                .child(links),
+            detail.child(
+                field("Last checked", p).child(line(text, p)).child(
+                    self.evidence_action(
+                        ThreadAction::CheckReview(child.into()),
+                        caption.into(),
+                        enabled && !controller.checking_review,
+                        p,
+                        cx,
+                    )
+                    .aria_description(scope.clone())
+                    .tooltip(move |_, cx| cx.new(|_| style::Tip::new(scope.clone(), p)).into()),
+                ),
+            ),
         )
     }
 
@@ -604,12 +588,6 @@ impl AgentSurface {
                     .child(div().flex_none().child(icon(symbol, color, 15.)))
                     .child(div().flex_1().min_w_0().child(title)),
             );
-        if expanded
-            && let Some(record) = evidence
-            && let Some(detail) = self.review_details(controller, record, p, cx)
-        {
-            panel = panel.child(detail);
-        }
         let clear =
             controller.draft.is_empty() && controller.staged_quotes.is_empty() && controller.pending_ask.is_none();
         let mut actions = row().ml(px(-4.)).justify_between().flex_wrap().mt(px(2.));
@@ -648,7 +626,6 @@ impl AgentSurface {
                     .when(caution && enabled && state.can_send(), |b| {
                         let fill = style::mix(style::block_fill(p), p.accent, 0.14);
                         b.bg(rgb(fill))
-                            .border_color(rgb(style::mix(fill, p.accent, 0.38)))
                             .text_color(rgb(crowbar_theme::ensure_contrast(p.accent, fill, 4.5)))
                     })
                     .tooltip(move |_, cx| cx.new(|_| style::Tip::new(tip.clone(), p)).into()),
@@ -674,7 +651,11 @@ impl AgentSurface {
         } else {
             return Some(panel);
         }
-        Some(panel.child(actions))
+        panel = panel.child(actions);
+        if expanded && let Some(record) = evidence {
+            panel = panel.children(self.review_details(controller, record, p, cx));
+        }
+        Some(panel)
     }
 }
 

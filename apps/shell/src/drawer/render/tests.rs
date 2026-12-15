@@ -3604,6 +3604,7 @@ fn review_evidence_keeps_the_actions_in_reach_and_the_recheck_in_the_composer(cx
             "{id}: {rect:?}"
         );
     }
+    assert!(control(win, "draft-recheck").unwrap().bottom() <= control(win, "copy-revision").unwrap().top());
     let full = control(win, "review-answer").unwrap();
     view.read_with(win, |v, _| {
         let area = v.frame.borrow().thread_area.unwrap();
@@ -3627,6 +3628,13 @@ fn review_evidence_keeps_the_actions_in_reach_and_the_recheck_in_the_composer(cx
     win.update(|w, _| w.refresh());
     win.run_until_parked();
     let draft = control(win, "draft-recheck").unwrap();
+    view.read_with(win, |v, _| {
+        let area = v.frame.borrow().thread_area.unwrap();
+        assert!(
+            draft.top() >= area.top() && draft.bottom() <= area.bottom(),
+            "{draft:?} in {area:?}"
+        );
+    });
     win.simulate_click(draft.center(), Default::default());
     win.run_until_parked();
     win.update(|w, cx| assert!(view.read(cx).input.focus_handle(cx).is_focused(w)));
