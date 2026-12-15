@@ -546,6 +546,47 @@ fn a_pointer_press_cannot_forget_a_replacement_on_the_same_row(cx: &mut TestAppC
     );
 }
 
+fn release_after_refresh(cx: &mut TestAppContext, role: Role, label: &str, change: impl FnOnce(&mut BluetoothAdapter)) {
+    use gpui::{Modifiers, MouseButton};
+    let dir = tempfile::tempdir().unwrap();
+    let (view, radio, cx) = open(cx, &dir, |_| {});
+    resize(cx, 213., 133.);
+    let tree = assert_window_tree(cx);
+    let control = tree.find(role, label).unwrap();
+    let position = control.center_logical(cx.update(|w, _| w.scale_factor())).unwrap();
+    cx.simulate_mouse_move(position, None, Modifiers::none());
+    cx.simulate_mouse_down(position, MouseButton::Left, Modifiers::none());
+    radio.change(|adapter, _| change(adapter));
+    view.update(cx, |settings, cx| {
+        let state = &mut settings.pages.bluetooth.state;
+        assert!(state.begin_refresh());
+        state.finish_refresh(radio.fetch());
+        cx.notify();
+    });
+    cx.run_until_parked();
+    if role == Role::Button {
+        visible(cx, Role::Button, "Stop scan");
+    } else {
+        assert_eq!(
+            assert_window_tree(cx).find(role, label).unwrap().toggled,
+            Some(gpui::Toggled::False)
+        );
+    }
+    cx.simulate_mouse_up(position, MouseButton::Left, Modifiers::none());
+    cx.run_until_parked();
+    assert!(radio.requests().is_empty(), "{label} sent {:?}", radio.requests());
+}
+
+#[gpui::test]
+fn a_refresh_between_frames_cannot_turn_a_scan_press_into_stop(cx: &mut TestAppContext) {
+    release_after_refresh(cx, Role::Button, "Scan", |adapter| adapter.discovering = true);
+}
+
+#[gpui::test]
+fn a_refresh_between_frames_cannot_turn_a_power_off_press_into_power_on(cx: &mut TestAppContext) {
+    release_after_refresh(cx, Role::Switch, "Bluetooth power", |adapter| adapter.powered = false);
+}
+
 #[gpui::test]
 fn a_scan_press_cannot_stop_discovery_that_started_during_the_click(cx: &mut TestAppContext) {
     use gpui::{Modifiers, MouseButton};
