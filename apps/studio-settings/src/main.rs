@@ -477,7 +477,9 @@ impl Render for Settings {
             }
             page.prepare_gallery(window, cx);
         }
-        self.pages.active_mut(self.page).prepare_render(content_palette, cx);
+        self.pages
+            .active_mut(self.page)
+            .prepare_render(content_palette, window, &self.footer_refresh_focus, cx);
 
         let save_busy = self.pages.any_save_busy();
         let active = self.pages.active(self.page);

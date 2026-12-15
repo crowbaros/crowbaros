@@ -11,12 +11,18 @@ use crowbar_ui::{FONT_MONO, TEXT_BODY, TEXT_LABEL, TextInput, card, divider, sec
 use gpui::{Context, Div, Entity, FocusHandle, Focusable, Window, div, prelude::*, px, rgb};
 use std::sync::Arc;
 
+struct RestoreButton {
+    label: String,
+    created: String,
+    focus: FocusHandle,
+}
+
 pub(crate) struct StoragePage {
     state: AsyncState<StorageReport>,
     collect: StorageCollector,
     name: Entity<TextInput>,
     create_focus: FocusHandle,
-    restore_focus: Vec<FocusHandle>,
+    restore: Vec<RestoreButton>,
 }
 
 impl StoragePage {
@@ -26,7 +32,7 @@ impl StoragePage {
             collect,
             name: cx.new(|cx| TextInput::new("Snapshot name", 48, cx).with_aria_label("Snapshot name")),
             create_focus: tab_focus(cx),
-            restore_focus: Vec::new(),
+            restore: Vec::new(),
         }
     }
 
@@ -92,10 +98,28 @@ impl SettingsPage for StoragePage {
         self.state.busy
     }
 
-    fn prepare_render(&mut self, p: Palette, cx: &mut Context<Settings>) {
+    fn prepare_render(&mut self, p: Palette, window: &mut Window, refresh: &FocusHandle, cx: &mut Context<Settings>) {
         let inventory = self.state.value().and_then(|r| r.inventory.as_ref().ok());
-        let count = inventory.map_or(0, |i| i.snapshots.len());
-        self.restore_focus.resize_with(count, || tab_focus(cx));
+        let snapshots = inventory.map_or(&[][..], |i| i.snapshots.as_slice());
+        let same_list = self.restore.len() == snapshots.len()
+            && self
+                .restore
+                .iter()
+                .zip(snapshots)
+                .all(|(button, snapshot)| button.label == snapshot.label && button.created == snapshot.created);
+        if !same_list && self.restore.iter().any(|button| button.focus.is_focused(window)) {
+            window.focus(refresh, cx);
+        }
+        if !same_list {
+            self.restore = snapshots
+                .iter()
+                .map(|snapshot| RestoreButton {
+                    label: snapshot.label.clone(),
+                    created: snapshot.created.clone(),
+                    focus: tab_focus(cx),
+                })
+                .collect();
+        }
         self.name.update(cx, |input, _| {
             input.set_palette(p);
             input.set_disabled(self.state.is_in_flight() || inventory.is_none_or(|i| i.pending.is_some()));
@@ -225,7 +249,8 @@ impl SettingsPage for StoragePage {
                 if inventory.snapshots.is_empty() {
                     snapshots = snapshots.child("No system snapshots yet.");
                 }
-                for (index, snapshot) in inventory.snapshots.iter().enumerate() {
+                for (snapshot, button) in inventory.snapshots.iter().zip(&self.restore) {
+                    let focus = &button.focus;
                     let name = snapshot.label.clone();
                     let size = snapshot
                         .exclusive_bytes
@@ -247,8 +272,8 @@ impl SettingsPage for StoragePage {
                             .child(
                                 page_action_button(
                                     PageAction {
-                                        id: ("snapshot-restore", index).into(),
-                                        focus: &self.restore_focus[index],
+                                        id: focus.into(),
+                                        focus,
                                         label: "Restore…".into(),
                                         p,
                                         primary: false,
@@ -258,9 +283,7 @@ impl SettingsPage for StoragePage {
                                     cx,
                                     move |this, _, cx| this.pages.storage.start(Action::Rollback, name.clone(), cx),
                                 )
-                                .map(|button| {
-                                    crate::scroll::target(button, self.restore_focus[index].is_focused(window))
-                                })
+                                .map(|button| crate::scroll::target(button, focus.is_focused(window)))
                                 .aria_label(format!("Restore snapshot {}", snapshot.label)),
                             ),
                     );

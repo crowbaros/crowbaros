@@ -26,7 +26,7 @@ use crowbar_actions::appearance::AppearancePaths;
 use crowbar_actions::fulcrum::{FulcrumBridge, SocketFulcrumBridge};
 use crowbar_actions::input::InputPaths;
 use crowbar_actions::power::PowerPaths;
-use gpui::{Context, Div, Window};
+use gpui::{Context, Div, FocusHandle, Window};
 use std::sync::Arc;
 
 pub(crate) type AppStarter =
@@ -136,7 +136,14 @@ pub(crate) enum FooterMode {
 pub(crate) trait SettingsPage {
     fn on_enter(&mut self, _cx: &mut Context<Settings>) {}
     fn on_leave(&mut self, _cx: &mut Context<Settings>) {}
-    fn prepare_render(&mut self, _p: Palette, _cx: &mut Context<Settings>) {}
+    fn prepare_render(
+        &mut self,
+        _p: Palette,
+        _window: &mut Window,
+        _refresh: &FocusHandle,
+        _cx: &mut Context<Settings>,
+    ) {
+    }
     /// Refreshes or reloads the page. Returns `true` when refresh started or succeeded.
     fn refresh(&mut self, cx: &mut Context<Settings>) -> bool;
     fn dirty(&self) -> bool {

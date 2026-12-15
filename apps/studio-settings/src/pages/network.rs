@@ -625,7 +625,7 @@ impl SettingsPage for NetworkPage {
         self.clear_prompt(None, cx);
     }
 
-    fn prepare_render(&mut self, p: Palette, cx: &mut Context<Settings>) {
+    fn prepare_render(&mut self, p: Palette, _: &mut Window, _: &FocusHandle, cx: &mut Context<Settings>) {
         self.sync_input(p, cx);
     }
 
