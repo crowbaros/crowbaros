@@ -644,7 +644,7 @@ pub(crate) fn dropdown_wrap(
         )
 }
 
-const DISABLED_TEXT: f32 = 0.72;
+const DISABLED_TEXT: f32 = 0.86;
 
 fn disabled_button(button: Stateful<Div>, palette: UiPalette) -> Stateful<Div> {
     button
@@ -942,7 +942,7 @@ mod tests {
                 let tint = |opacity| u32::from(rgb(ground).blend(rgb(palette.muted).opacity(opacity))) >> 8;
                 let text = tint(DISABLED_TEXT);
                 let ratio = contrast_ratio(text, tint(DISABLED_TEXT * 0.08));
-                assert!(ratio >= 3., "{} {ratio}", theme.id);
+                assert!(ratio >= 4., "{} {ratio}", theme.id);
                 assert!(contrast_ratio(text, ground) < contrast_ratio(palette.muted, ground));
             }
         }
