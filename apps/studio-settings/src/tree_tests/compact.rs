@@ -521,3 +521,78 @@ fn a_pointer_can_review_then_cancel_a_restore_after_scrolling(cx: &mut TestAppCo
         assert_eq!(store.display_appearance().unwrap(), before);
     }
 }
+
+#[gpui::test]
+fn trying_the_first_match_leaves_the_search_field_and_focus_ring_in_view(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let (paths, backends) = fake_backends(&dir);
+    cx.update(crate::bind_settings_keys);
+    cx.update(bind_text_input_keys);
+    let (view, cx) = cx.add_window_view(|w, cx| Settings::new(paths, backends, w, cx));
+    resize(cx, 209., 27.);
+    click_control(cx, Role::Button, "Full screen");
+    resize(cx, 213., 133.);
+    keypress(cx, "ctrl-f");
+    cx.simulate_input("warm");
+    cx.run_until_parked();
+    keypress(cx, "enter");
+    let label = "Theme: Warm Paper";
+    for (width, height) in [(213., 133.), (256., 160.), (320., 200.), (213., 133.)] {
+        resize(cx, width, height);
+        focused(cx, Role::RadioButton, label);
+        let field = cx.debug_bounds("Theme search field").unwrap();
+        let viewport = cx.read(|cx| view.read(cx).pages.appearance.scroll.bounds());
+        let tree = assert_window_tree(cx);
+        let tile = tree.find(Role::RadioButton, label).unwrap().bounds.unwrap();
+        let scale = cx.update(|w, _| f64::from(w.scale_factor()));
+        assert!(
+            field.top() >= viewport.top()
+                && f64::from(f32::from(field.bottom())) * scale <= tile.y0 - 4. * scale
+                && tile.y1 + 4. * scale <= f64::from(f32::from(viewport.bottom())) * scale,
+            "{width} {field:?} {tile:?} {viewport:?} at {scale}×"
+        );
+    }
+}
+
+#[gpui::test]
+fn the_compact_scroll_thumb_clears_the_focused_theme(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let (paths, backends) = fake_backends(&dir);
+    cx.update(crate::bind_settings_keys);
+    let (view, cx) = cx.add_window_view(|w, cx| Settings::new(paths, backends, w, cx));
+    resize(cx, 213., 133.);
+    for (key, label) in [("right", "Theme: Nullkeel Light"), ("home", "Theme: Nullkeel Dark")] {
+        keypress(cx, key);
+        focused(cx, Role::RadioButton, label);
+        let tile = assert_window_tree(cx)
+            .find(Role::RadioButton, label)
+            .unwrap()
+            .bounds
+            .unwrap();
+        cx.update(|w, cx| {
+            let page = &view.read(cx).pages.appearance;
+            let scale = w.scale_factor();
+            let right = f32::from(page.scroll.bounds().right()) * scale;
+            let thumb = w
+                .painted_quads()
+                .into_iter()
+                .find(|q| {
+                    let b = q.bounds;
+                    b.origin.x.0 >= right - 14. * scale
+                        && b.right().0 <= right
+                        && b.size.height.0 >= 23. * scale
+                        && b.size.width.0 >= 4. * scale
+                })
+                .unwrap();
+            assert!(
+                f64::from(thumb.bounds.origin.x.0) > tile.x1 + 4. * f64::from(scale),
+                "{label} {tile:?} {:?} at {scale}×",
+                thumb.bounds
+            );
+            let canvas = page.active_palette().canvas;
+            let ink = u32::from(gpui::rgb(canvas).blend(thumb.background.as_solid().unwrap().to_rgb())) >> 8;
+            let contrast = crowbar_theme::contrast_ratio(canvas, ink);
+            assert!(contrast >= 3., "{label}: {contrast:.2}");
+        });
+    }
+}

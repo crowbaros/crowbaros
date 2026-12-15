@@ -692,6 +692,7 @@ impl AppearancePage {
                 })
                 .child(
                     search_field(&self.gallery.search, clear, p, window, cx)
+                        .debug_selector(|| "Theme search field".into())
                         .when(show_key, |field| {
                             field.child(crowbar_ui::compact::keycap("Ctrl+F", p).mr_1())
                         })
