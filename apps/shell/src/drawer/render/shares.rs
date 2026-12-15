@@ -547,6 +547,50 @@ impl AgentSurface {
         )
     }
 
+    pub(super) fn share_trigger(
+        &self,
+        button: Stateful<Div>,
+        label: &'static str,
+        menu: ShareMenuKind,
+        live: bool,
+        cx: &mut Context<Self>,
+    ) -> Stateful<Div> {
+        let activate = move |this: &mut Self, w: &mut Window, cx: &mut Context<Self>| {
+            let action = match menu {
+                ShareMenuKind::Clipboard => ThreadAction::ToggleShareMenu,
+                ShareMenuKind::Visual => ThreadAction::ToggleVisualShareMenu,
+                ShareMenuKind::Use => ThreadAction::ToggleUseShareMenu,
+            };
+            this.close_picker(true, w, cx);
+            this.action(action, w, cx);
+        };
+        button
+            .role(Role::Button)
+            .aria_label(label)
+            .aria_disabled(!live)
+            .aria_expanded(self.share_menu_seen == Some(menu))
+            .when(!live, |d| d.opacity(0.5))
+            .when(live, |d| {
+                d.tab_index(0)
+                    .cursor_pointer()
+                    .on_click(cx.listener(move |this, _, w, cx| activate(this, w, cx)))
+                    .on_key_down(cx.listener(move |this, event: &KeyDownEvent, w, cx| {
+                        if event.keystroke.key != "enter" || event.keystroke.modifiers != Modifiers::default() {
+                            return;
+                        }
+                        cx.stop_propagation();
+                        if event.is_held {
+                            return;
+                        }
+                        if this.share_menu_seen == Some(menu) {
+                            this.activate_share_menu_row(false, w, cx);
+                        } else {
+                            activate(this, w, cx);
+                        }
+                    }))
+            })
+    }
+
     /// Quiet icon-only Share triggers sitting inline on the composer's single
     /// bottom toolbar right beside Send/Stop (no stacked pill row when idle).
     pub(super) fn share_trigger_buttons(
@@ -564,15 +608,12 @@ impl AgentSurface {
             SettingsLine::Nothing | SettingsLine::Status => return None,
         };
         let ink = style::accent_ink(p);
-        let clip_open = controller.share_menu == Some(ShareMenuKind::Clipboard);
         let clip_active = controller.clipboard_share != ClipboardShareMode::Off;
         let clip_allowed = controller.clipboard_share == ClipboardShareMode::Allowance;
 
-        let win_open = controller.share_menu == Some(ShareMenuKind::Visual);
         let win_active = controller.visual_share != VisualShareMode::Off || !controller.visual_allowances.is_empty();
         let win_allowed = controller.visual_share.is_allowance() || !controller.visual_allowances.is_empty();
 
-        let use_open = controller.share_menu == Some(ShareMenuKind::Use);
         let use_active = controller.use_share != VisualShareMode::Off
             || controller.staged_once_use.is_some()
             || !controller.use_allowances.is_empty()
@@ -585,11 +626,11 @@ impl AgentSurface {
                        icon_name: &'static str,
                        tip: &'static str,
                        control: &'static str,
-                       open: bool,
+                       menu: ShareMenuKind,
                        active: bool,
                        allowed: bool,
-                       action: ThreadAction,
                        cx: &mut Context<Self>| {
+            let open = controller.share_menu == Some(menu);
             let icon_color = if allowed {
                 ink
             } else if open {
@@ -623,9 +664,7 @@ impl AgentSurface {
             } else {
                 transparent_black()
             };
-            let action_click = action.clone();
-            let action_enter = action;
-            div()
+            let button = div()
                 .id(id)
                 .relative()
                 .flex_none()
@@ -637,28 +676,12 @@ impl AgentSurface {
                 .flex()
                 .items_center()
                 .justify_center()
-                .tab_index(0)
-                .when(live, |d| {
-                    d.cursor_pointer().hover(move |s| s.bg(rgb(style::hover_fill(p))))
-                })
-                .when(!live, |d| d.opacity(0.5))
+                .when(live, |d| d.hover(move |s| s.bg(rgb(style::hover_fill(p)))))
                 .focus(move |s| s.border_color(rgb(p.focus)))
                 .child(icon(icon_name, icon_color, 16.))
                 .child(tracked(&self.frame, control.into(), false))
-                .tooltip(move |_, cx| cx.new(|_| style::Tip::new(tip, p)).into())
-                .on_click(cx.listener(move |this, _, w, cx| {
-                    if live {
-                        this.close_picker(true, w, cx);
-                        this.action(action_click.clone(), w, cx);
-                    }
-                }))
-                .on_action(cx.listener(move |this, _: &SendMessage, w, cx| {
-                    cx.stop_propagation();
-                    if live {
-                        this.close_picker(true, w, cx);
-                        this.action(action_enter.clone(), w, cx);
-                    }
-                }))
+                .tooltip(move |_, cx| cx.new(|_| style::Tip::new(tip, p)).into());
+            self.share_trigger(button, tip, menu, live, cx)
         };
 
         Some(
@@ -672,10 +695,9 @@ impl AgentSurface {
                     "clipboard",
                     "Share clipboard",
                     "share-clipboard",
-                    clip_open,
+                    ShareMenuKind::Clipboard,
                     clip_active,
                     clip_allowed,
-                    ThreadAction::ToggleShareMenu,
                     cx,
                 ))
                 .child(trigger(
@@ -683,10 +705,9 @@ impl AgentSurface {
                     "display",
                     "Share window or display",
                     "share-window",
-                    win_open,
+                    ShareMenuKind::Visual,
                     win_active,
                     win_allowed,
-                    ThreadAction::ToggleVisualShareMenu,
                     cx,
                 ))
                 .child(trigger(
@@ -694,10 +715,9 @@ impl AgentSurface {
                     "pointer",
                     "Use window or display",
                     "share-use",
-                    use_open,
+                    ShareMenuKind::Use,
                     use_active,
                     use_allowed,
-                    ThreadAction::ToggleUseShareMenu,
                     cx,
                 )),
         )

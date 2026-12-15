@@ -1355,10 +1355,8 @@ fn move_divider_helpers_format_tips_aria_labels_and_removed_instance_marks() {
     assert!(removed_acp.asset().is_none());
 }
 
-#[gpui::test]
-fn a_new_thread_names_the_selected_harness_before_its_inventory_arrives(cx: &mut gpui::TestAppContext) {
+fn new_thread_before_inventory(cx: &mut gpui::TestAppContext) -> gpui::Entity<crate::model::Model> {
     use crate::agent::{AgentEvent, AgentIntent, ThreadAction, types::StatusInfo, wire::parse_agent_event};
-    use gpui::{Role, px, size};
     use serde_json::json;
 
     let model = drawer_test_model(cx);
@@ -1391,6 +1389,88 @@ fn a_new_thread_names_the_selected_harness_before_its_inventory_arrives(cx: &mut
             .unwrap(),
         );
     });
+    model
+}
+
+#[gpui::test]
+fn a_new_thread_offers_the_same_share_menus_by_keyboard_and_pointer(cx: &mut gpui::TestAppContext) {
+    use super::{ClipboardShareMode, ShareMenuKind};
+    use gpui::{Role, px, size};
+
+    cx.update(crate::ui::bind_keys);
+    cx.update(crate::composer::bind);
+    for (label, menu) in [
+        ("Share clipboard", ShareMenuKind::Clipboard),
+        ("Share a window or display", ShareMenuKind::Visual),
+    ] {
+        let model = new_thread_before_inventory(cx);
+        let (view, win) = cx
+            .add_window_view(|_, cx| super::AgentSurface::new(model.clone(), "Virtual-1".into(), 0., 1080., false, cx));
+        win.simulate_resize(size(px(360.), px(800.)));
+        win.update(|w, cx| w.focus(&view.read(cx).focus.clone(), cx));
+        win.run_until_parked();
+        let scale = f64::from(win.update(|w, _| w.scale_factor()));
+        let tree = crowbar_ui::capture_window_tree(win).unwrap();
+        let (id, node) = tree
+            .nodes
+            .iter()
+            .find(|(_, node)| {
+                node.role() == Role::Button
+                    && node.label() == Some(label)
+                    && node.bounds().is_some_and(|b| b.width() > 200. * scale)
+            })
+            .unwrap_or_else(|| panic!("Missing {label}"));
+        assert_eq!(node.is_expanded(), Some(false));
+        assert!(
+            tree.nodes.iter().any(|_| {
+                win.simulate_keystrokes("tab");
+                crowbar_ui::capture_window_tree(win).unwrap().focus == *id
+            }),
+            "{label}"
+        );
+        win.simulate_keystrokes("enter");
+        win.run_until_parked();
+        model.read_with(win, |m, _| {
+            let snapshot = m.agent.render_snapshot();
+            assert_eq!(snapshot.share_menu, Some(menu));
+            assert!(snapshot.state.turns().is_empty());
+            assert!(snapshot.draft.is_empty());
+        });
+        let opened = crowbar_ui::capture_window_tree(win).unwrap();
+        assert_eq!(opened.focus, *id);
+        assert_eq!(
+            opened.nodes.iter().find(|(key, _)| key == id).unwrap().1.is_expanded(),
+            Some(true)
+        );
+        win.simulate_keystrokes("escape");
+        win.run_until_parked();
+        assert!(model.read_with(win, |m, _| m.agent.render_snapshot().share_menu.is_none()));
+        if menu == ShareMenuKind::Clipboard {
+            win.simulate_keystrokes("enter down up enter");
+            win.run_until_parked();
+            model.read_with(win, |m, _| {
+                let snapshot = m.agent.render_snapshot();
+                assert!(snapshot.share_menu.is_none());
+                assert_eq!(snapshot.clipboard_share, ClipboardShareMode::Once);
+                assert!(snapshot.state.turns().is_empty());
+                assert!(snapshot.draft.is_empty());
+            });
+        }
+        let b = node.bounds().unwrap();
+        let middle = |a: f64, b: f64| px((a.midpoint(b) / scale) as f32);
+        win.simulate_click(gpui::point(middle(b.x0, b.x1), middle(b.y0, b.y1)), Default::default());
+        win.run_until_parked();
+        assert_eq!(
+            model.read_with(win, |m, _| m.agent.render_snapshot().share_menu),
+            Some(menu)
+        );
+    }
+}
+
+#[gpui::test]
+fn a_new_thread_names_the_selected_harness_before_its_inventory_arrives(cx: &mut gpui::TestAppContext) {
+    use gpui::{Role, px, size};
+    let model = new_thread_before_inventory(cx);
     let (_, win) =
         cx.add_window_view(|_, cx| super::AgentSurface::new(model, "Virtual-1".into(), 0., 1080., false, cx));
     win.simulate_resize(size(px(360.), px(800.)));

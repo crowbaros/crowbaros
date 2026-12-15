@@ -457,6 +457,7 @@ impl Render for AgentSurface {
                 && (state.missing_model().is_some() || state.no_models_available());
             let hint = |key: &'static str, says: &'static str| {
                 div()
+                    .min_h(px(style::CONTROL))
                     .flex()
                     .items_center()
                     .gap(px(8.))
@@ -481,40 +482,40 @@ impl Render for AgentSurface {
             let icon_hint = |id: &'static str,
                              glyph: &'static str,
                              says: &'static str,
-                             action: ThreadAction,
+                             menu: ShareMenuKind,
                              cx: &mut Context<Self>| {
-                let click = action.clone();
-                div()
+                let live = state.can_share();
+                let ink = if live { evidence::link_ink(p) } else { p.muted };
+                let button = div()
                     .id(id)
                     .mx(px(-6.))
-                    .px(px(6.))
-                    .py(px(3.))
+                    .px(px(5.))
+                    .min_h(px(style::CONTROL))
+                    .border_1()
+                    .border_color(transparent_black())
+                    .focus(move |s| s.border_color(rgb(p.focus)))
                     .rounded(px(style::RADIUS_S))
                     .flex()
                     .items_center()
                     .gap(px(8.))
-                    .cursor_pointer()
-                    .hover(move |s| s.bg(rgb(style::hover_fill(p))))
+                    .when(live, |d| d.hover(move |s| s.bg(rgb(style::hover_fill(p)))))
                     .child(
                         div()
                             .flex_none()
                             .w(px(64.))
                             .flex()
                             .items_center()
-                            .child(icon(glyph, p.text, 14.)),
+                            .child(icon(glyph, ink, 14.)),
                     )
                     .child(
                         div()
                             .flex_1()
                             .min_w_0()
                             .text_size(px(style::UI))
-                            .text_color(rgb(p.muted))
+                            .text_color(rgb(ink))
                             .child(says),
-                    )
-                    .on_click(cx.listener(move |this, _, w, cx| {
-                        this.close_picker(true, w, cx);
-                        this.action(click.clone(), w, cx);
-                    }))
+                    );
+                self.share_trigger(button, says, menu, live, cx)
             };
             body = body.child(
                 div()
@@ -541,7 +542,7 @@ impl Render for AgentSurface {
                                 .pt(px(8.))
                                 .flex()
                                 .flex_col()
-                                .gap(px(6.))
+                                .gap(px(2.))
                                 .child(hint("/", "Every command"))
                                 .child(hint("/model", "Pick the Model"))
                                 .child(hint("/mode", "How much the Agent asks before it acts"))
@@ -549,14 +550,14 @@ impl Render for AgentSurface {
                                     "empty-hint-clipboard",
                                     "clipboard",
                                     "Share clipboard",
-                                    ThreadAction::ToggleShareMenu,
+                                    ShareMenuKind::Clipboard,
                                     cx,
                                 ))
                                 .child(icon_hint(
                                     "empty-hint-window",
                                     "display",
                                     "Share a window or display",
-                                    ThreadAction::ToggleVisualShareMenu,
+                                    ShareMenuKind::Visual,
                                     cx,
                                 )),
                         )
@@ -1100,6 +1101,9 @@ impl Render for AgentSurface {
                 } else if key == "escape" && this.picker_open {
                     cx.stop_propagation();
                     this.close_picker(false, w, cx);
+                } else if key == "escape" && this.model.read(cx).agent.share_menu_open() {
+                    cx.stop_propagation();
+                    this.dispatch_intent(AgentIntent::Dismiss, w, cx);
                 } else if key == "escape" && confirm_delete {
                     this.action(ThreadAction::CancelDelete, w, cx);
                 } else if key == "escape" && this.model.read(cx).agent.confirm_promotion() {
