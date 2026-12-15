@@ -60,7 +60,6 @@ fn status(id: &'static str, text: impl Into<String>, color: u32) -> gpui::Statef
         .text_size(px(12.))
         .text_color(rgb(color))
         .min_w_0()
-        .truncate()
         .child(text)
 }
 
@@ -124,6 +123,7 @@ fn variant(state: &AppearanceState) -> String {
 
 fn details(state: &AppearanceState, accents: Div, tools: Div, p: Palette, width: f32) -> Div {
     let stack = width < 568.;
+    let narrow = width < 336.;
     let (name, source) = picture_description(state);
     let wallpaper = format!("{name} · {source}");
     let item = |id, label: &'static str, (text, value): (String, String)| {
@@ -131,6 +131,7 @@ fn details(state: &AppearanceState, accents: Div, tools: Div, p: Palette, width:
             .flex()
             .gap_2()
             .items_center()
+            .when(narrow, |row| row.flex_col().items_start().gap_0())
             .child(
                 div()
                     .w(px(70.))
@@ -142,7 +143,8 @@ fn details(state: &AppearanceState, accents: Div, tools: Div, p: Palette, width:
             .child(
                 status(id, text, p.text)
                     .aria_label(format!("{label}: {value}"))
-                    .flex_1(),
+                    .when(!narrow, |item| item.flex_1().truncate())
+                    .when(narrow, |item| item.w_full().line_height(px(16.))),
             )
     };
     let reset = match (
@@ -449,6 +451,7 @@ impl AppearancePage {
                         let signal = crowbar_ui::compact::signal(p);
                         d.child(
                             status("appearance-unsaved", scope, signal)
+                                .truncate()
                                 .bg(gpui::rgba((signal << 8) | 0x16))
                                 .rounded(px(6.))
                                 .px_2()
@@ -470,6 +473,7 @@ impl AppearancePage {
                             .when(!compact && changed && ready && !state.load_error, |row| {
                                 row.child(
                                     status("preview-context", context.clone(), p.muted)
+                                        .truncate()
                                         .flex_1()
                                         .text_size(px(13.))
                                         .tooltip(move |_, cx| {
@@ -479,6 +483,7 @@ impl AppearancePage {
                             })
                             .child(
                                 status("active-design", caption.clone(), p.muted)
+                                    .truncate()
                                     .when(!compact && changed && ready && !state.load_error, |item| {
                                         item.flex_shrink_0().max_w(gpui::relative(0.52))
                                     })
@@ -518,7 +523,7 @@ impl AppearancePage {
             .when(compact, |d| d.child(self.inspection_controls(p, window, cx)))
             .when(stack, |d| d.child(self.wallpapers(p, window, cx)))
             .when_some(self.inspector.notice, |d, message| {
-                d.child(status("studio-launch", message, p.text))
+                d.child(status("studio-launch", message, p.text).truncate())
             })
             .when(self.inspector.expanded, |d| {
                 d.child(details(
