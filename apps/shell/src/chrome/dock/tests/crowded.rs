@@ -644,6 +644,8 @@ fn the_input_region_leaves_the_label_strip_to_the_window_above_the_dock(cx: &mut
         let position = button(win, "2 more minimized");
         win.simulate_mouse_move(position, None, Default::default());
         win.run_until_parked();
+        win.update(gpui::Window::simulate_next_frame);
+        win.run_until_parked();
         let region = win.update(|w, cx| {
             let dock = dock.read(cx);
             assert!(dock.hovered.is_some());
@@ -675,6 +677,12 @@ fn the_dock_waits_for_the_first_frame_before_committing_its_input_region(cx: &mu
     let (dock, win) = cx.add_window_view(|_, _| Dock::new(model, crate::ui::DOCK_WIDTH));
     win.run_until_parked();
     win.update(|_, cx| assert!(dock.read(cx).input_region.is_none()));
+    win.update(gpui::Window::simulate_next_frame);
+    win.run_until_parked();
+    win.update(|_, cx| {
+        assert!(dock.read(cx).drawn);
+        assert!(dock.read(cx).input_region.is_none());
+    });
     win.update(gpui::Window::simulate_next_frame);
     win.run_until_parked();
     win.update(|_, cx| assert!(dock.read(cx).input_region.is_some()));
