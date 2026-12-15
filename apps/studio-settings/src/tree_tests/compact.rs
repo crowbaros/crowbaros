@@ -69,9 +69,21 @@ fn choose_a_page_by_pointer_or_keyboard_without_a_permanent_sidebar(cx: &mut Tes
     for (width, height) in [(316., 94.), (213., 133.), (636., 294.), (496., 650.)] {
         resize(cx, width, height);
         visible(cx, Role::Button, "Settings pages: Appearance");
-        assert!(assert_window_tree(cx).find(Role::Tab, "Displays").is_none());
+        let closed = assert_window_tree(cx);
+        assert!(closed.find(Role::Tab, "Displays").is_none());
+        assert_eq!(
+            closed
+                .find(Role::Button, "Settings pages: Appearance")
+                .unwrap()
+                .expanded,
+            Some(false)
+        );
         click_control(cx, Role::Button, "Settings pages: Appearance");
         focused(cx, Role::Tab, "Appearance");
+        assert_eq!(
+            assert_window_tree(cx).find(Role::Button, "Back").unwrap().expanded,
+            Some(true)
+        );
         keypress(cx, "end");
         focused(cx, Role::Tab, "Storage");
         keypress(cx, "enter");
@@ -951,4 +963,31 @@ fn opening_an_empty_search_keeps_the_previewed_theme_in_view(cx: &mut TestAppCon
         focused(cx, Role::RadioButton, "Theme: Nullkeel Dark");
         keypress(cx, "escape");
     }
+}
+
+#[gpui::test]
+fn read_a_stacked_history_comparison_by_keyboard_without_choosing_another_revision(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let (paths, backends) = super::history::setup(&dir);
+    let store = paths.theme_store();
+    let before = store.display_appearance().unwrap();
+    cx.update(crate::bind_settings_keys);
+    let (view, cx) = cx.add_window_view(|w, cx| Settings::new(paths, backends, w, cx));
+    resize(cx, 213., 133.);
+    keypress(cx, "ctrl-h");
+    let offset = |cx: &VisualTestContext| cx.read(|cx| view.read(cx).pages.appearance.scroll.offset().y);
+    let initial = offset(cx);
+    keypress(cx, "shift-pagedown");
+    assert!(offset(cx) < initial);
+    for _ in 0..15 {
+        keypress(cx, "shift-pagedown");
+    }
+    visible(cx, Role::Button, "Review restore…");
+    for _ in 0..15 {
+        keypress(cx, "shift-pageup");
+    }
+    visible(cx, Role::Status, "Selected · Revision 2 · Harbor");
+    keypress(cx, "right");
+    visible(cx, Role::Status, "Selected · Revision 1 · Nullkeel Dark");
+    assert_eq!(store.display_appearance().unwrap(), before);
 }
