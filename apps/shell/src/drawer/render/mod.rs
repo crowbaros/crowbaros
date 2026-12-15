@@ -552,7 +552,7 @@ impl Render for AgentSurface {
                                 .gap(px(2.))
                                 .child(hint("/", "Every command"))
                                 .child(hint("/model", "Pick the Model"))
-                                .child(hint("/mode", "How much the Agent asks before it acts"))
+                                .child(hint("/mode", "How much the Agent asks before it acts").mb(px(10.)))
                                 .child(icon_hint(
                                     "empty-hint-clipboard",
                                     "clipboard",
