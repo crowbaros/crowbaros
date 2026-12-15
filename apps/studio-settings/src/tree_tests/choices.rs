@@ -20,10 +20,7 @@ fn input_and_power_show_the_current_values_as_one_tab_stop_per_setting(cx: &mut 
                 "Pointer speed: Default",
             ][..],
         ),
-        (
-            "Power",
-            &["Automatic screen lock: 5 minutes", "Automatic suspend: Never"][..],
-        ),
+        ("Power", &["Screen lock: 5 minutes", "Suspend: Never"][..]),
     ] {
         for (width, height) in [(980., 720.), (640., 240.), (213., 133.)] {
             resize(cx, 980., 720.);
@@ -158,23 +155,23 @@ fn choosing_a_preset_applies_only_that_value_and_returns_to_its_row(cx: &mut Tes
     assert_eq!(crowbar_actions::input::load_saved(&input).unwrap(), Some(current));
     click_control(cx, Role::Tab, "Power");
     let mut timers = bridge.load_power_config().unwrap();
-    click_control(cx, Role::Button, "Automatic screen lock: 5 minutes");
-    focused(cx, Role::RadioButton, "Automatic screen lock: 5 minutes");
-    click_control(cx, Role::RadioButton, "Automatic screen lock: 15 minutes");
-    focused(cx, Role::Button, "Automatic screen lock: 15 minutes");
+    click_control(cx, Role::Button, "Screen lock: 5 minutes");
+    focused(cx, Role::RadioButton, "Screen lock: 5 minutes");
+    click_control(cx, Role::RadioButton, "Screen lock: 15 minutes");
+    focused(cx, Role::Button, "Screen lock: 15 minutes");
     timers.lock_after_secs = 900;
     assert_eq!(bridge.load_power_config().unwrap(), timers);
     keypress(cx, "tab");
-    focused(cx, Role::Button, "Automatic suspend: Never");
+    focused(cx, Role::Button, "Suspend: Never");
     keypress(cx, "space");
     keypress(cx, "end");
-    focused(cx, Role::RadioButton, "Automatic suspend: 2 hours");
+    focused(cx, Role::RadioButton, "Suspend: 2 hours");
     assert_eq!(bridge.load_power_config().unwrap(), timers);
     keypress(cx, "space");
     timers.suspend_after_secs = 7200;
     assert_eq!(bridge.load_power_config().unwrap(), timers);
     assert_eq!(crowbar_actions::power::load_saved(&power).unwrap(), Some(timers));
-    focused(cx, Role::Button, "Automatic suspend: 2 hours");
+    focused(cx, Role::Button, "Suspend: 2 hours");
 }
 
 #[gpui::test]
@@ -212,10 +209,7 @@ fn values_between_presets_are_shown_without_selecting_a_neighbor(cx: &mut TestAp
         ),
         (
             "Power",
-            &[
-                ("Automatic screen lock: 90 seconds", 6),
-                ("Automatic suspend: 45 minutes", 5),
-            ][..],
+            &[("Screen lock: 90 seconds", 6), ("Suspend: 45 minutes", 5)][..],
         ),
     ] {
         click_control(cx, Role::Tab, page);
@@ -337,10 +331,7 @@ fn the_switch_and_each_setting_fit_above_the_footer_at_high_scale() {
                     "Pointer speed: Default",
                 ][..],
             ),
-            (
-                "Power",
-                &["Automatic screen lock: 5 minutes", "Automatic suspend: Never"][..],
-            ),
+            ("Power", &["Screen lock: 5 minutes", "Suspend: Never"][..]),
         ] {
             resize(cx, 980., 720.);
             click_control(cx, Role::Tab, page);
@@ -413,7 +404,7 @@ fn holding_enter_or_reselecting_the_current_value_never_writes_a_preference(cx: 
     let (_, cx) = cx.add_window_view(|w, cx| Settings::new(paths, backends, w, cx));
     resize(cx, 980., 720.);
     click_control(cx, Role::Tab, "Power");
-    let field = "Automatic screen lock: 5 minutes";
+    let field = "Screen lock: 5 minutes";
     click_control(cx, Role::Button, field);
     keypress(cx, "end");
     cx.simulate_event(gpui::KeyDownEvent {
@@ -422,7 +413,7 @@ fn holding_enter_or_reselecting_the_current_value_never_writes_a_preference(cx: 
         prefer_character_input: false,
     });
     cx.run_until_parked();
-    focused(cx, Role::RadioButton, "Automatic screen lock: 30 minutes");
+    focused(cx, Role::RadioButton, "Screen lock: 30 minutes");
     click_control(cx, Role::RadioButton, field);
     focused(cx, Role::Button, field);
     keypress(cx, "space");
@@ -441,7 +432,7 @@ fn an_initial_read_error_does_not_offer_unverified_input_or_power_defaults(cx: &
     let (view, cx) = cx.add_window_view(|w, cx| Settings::new(paths, backends, w, cx));
     for (page, label) in [
         ("Input", "Keyboard layout: English (US)"),
-        ("Power", "Automatic screen lock: 5 minutes"),
+        ("Power", "Screen lock: 5 minutes"),
     ] {
         resize(cx, 980., 720.);
         click_control(cx, Role::Tab, page);
@@ -491,7 +482,7 @@ fn compact_choices_keep_their_scope_in_the_footer_and_the_first_value_in_view() 
     let scroll = cx.read(|cx| view.read(cx).navigation.content.clone());
     for (page, label) in [
         ("Input", "Keyboard layout: English (US)"),
-        ("Power", "Automatic screen lock: 5 minutes"),
+        ("Power", "Screen lock: 5 minutes"),
     ] {
         resize(cx, 980., 720.);
         click_control(cx, Role::Tab, page);
@@ -541,8 +532,8 @@ fn opening_a_list_keeps_the_heading_with_the_first_selected_option() {
     let scroll = cx.read(|cx| view.read(cx).navigation.content.clone());
     for (page, label, steps) in [
         ("Input", "Keyboard layout: English (US)", 2),
-        ("Power", "Automatic screen lock: Never", 2),
-        ("Power", "Automatic suspend: Never", 3),
+        ("Power", "Screen lock: Never", 2),
+        ("Power", "Suspend: Never", 3),
     ] {
         for width in [209., 213., 284.] {
             resize(cx, 980., 720.);

@@ -2708,7 +2708,7 @@ pub(crate) mod tests {
         keypress(cx, "escape");
 
         click_control(cx, Role::Tab, "Power");
-        for field in ["Automatic screen lock: 5 minutes", "Automatic suspend: Never"] {
+        for field in ["Screen lock: 5 minutes", "Suspend: Never"] {
             click_control(cx, Role::Button, field);
             assert!(assert_window_tree(cx).find(Role::RadioButton, field).is_some());
             keypress(cx, "escape");

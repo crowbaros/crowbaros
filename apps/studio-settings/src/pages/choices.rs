@@ -157,7 +157,9 @@ impl Rows<'_> {
                     .gap(px(8.))
                     .when(stacked, |d| d.flex_col().gap(px(1.)))
                     .child(div().font_weight(FontWeight::SEMIBOLD).child(name))
-                    .child(div().min_w_0().text_color(rgb(p.muted)).child(value)),
+                    .when(!stacked || !open || selected.is_none(), |d| {
+                        d.child(div().min_w_0().text_color(rgb(p.muted)).child(value))
+                    }),
             )
             .child(layout::disclosure(open));
         let trigger = activate(main, enabled, cx, move |this, w, cx| {

@@ -185,8 +185,8 @@ impl PowerPage {
             paths,
             bridge,
             choices: Choices::default(),
-            lock: Field::new("Automatic screen lock", cx),
-            suspend: Field::new("Automatic suspend", cx),
+            lock: Field::new("Screen lock", cx),
+            suspend: Field::new("Suspend", cx),
         }
     }
 
