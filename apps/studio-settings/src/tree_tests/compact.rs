@@ -617,3 +617,45 @@ fn the_small_saved_notice_keeps_the_instruction_to_reopen_apps(cx: &mut TestAppC
     resize(cx, 980., 720.);
     visible(cx, Role::Status, full);
 }
+
+#[gpui::test]
+fn history_keeps_a_way_back_when_the_last_action_is_in_view(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let (paths, backends) = super::history::setup(&dir);
+    let store = paths.theme_store();
+    let before = store.display_appearance().unwrap();
+    cx.update(crate::bind_settings_keys);
+    let (view, cx) = cx.add_window_view(|w, cx| Settings::new(paths, backends, w, cx));
+    for (width, height) in [(213., 133.), (316., 94.), (636., 294.)] {
+        resize(cx, width, height);
+        keypress(cx, "ctrl-h");
+        keypress(cx, "right");
+        wheel(cx, -40.);
+        visible(cx, Role::Button, "Review restore…");
+        visible(cx, Role::Button, "Back to Appearance");
+        visible(cx, Role::Button, "Settings pages: History");
+        let tree = assert_window_tree(cx);
+        let back = tree.find(Role::Button, "Back to Appearance").unwrap().bounds.unwrap();
+        let pages = tree
+            .find(Role::Button, "Settings pages: History")
+            .unwrap()
+            .bounds
+            .unwrap();
+        let top = cx.update(|w, cx| {
+            let viewport = view.read(cx).pages.appearance.scroll.bounds();
+            f64::from(f32::from(viewport.top()) * w.scale_factor())
+        });
+        assert!(
+            back.x1 <= pages.x0 && back.y1 <= top && pages.y1 <= top,
+            "{back:?} {pages:?}"
+        );
+        click_control(cx, Role::Button, "Settings pages: History");
+        focused(cx, Role::Tab, "Appearance");
+        keypress(cx, "escape");
+        focused(cx, Role::Button, "Settings pages: History");
+        click_control(cx, Role::Button, "Back to Appearance");
+        focused(cx, Role::Button, "History");
+        visible(cx, Role::Button, "Settings pages: Appearance");
+        assert_eq!(store.display_appearance().unwrap(), before);
+    }
+}
