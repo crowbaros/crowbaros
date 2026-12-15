@@ -2022,9 +2022,10 @@ still open a child to steer it or answer its question. Finished groups
 wait, and Lever refuses new assignments until the choice settles. If the
 new session cannot open or prove its access, send another message to
 retry or select the original instance. Earlier messages wait for that
-choice and go first. If another thread’s message heads the queue, remove
-it or select the original instance. Only the person can choose access or
-change the pending destination, Model or effort while results are due.
+choice and go first, even after Lever restarts and holds the report.
+If another thread’s message heads the queue, remove it or select the
+original instance. Only the person can choose access or change the
+pending destination, Model or effort until the move settles.
 An unsuccessful check sends no assignment text to the new session.
 
 Lever checks the receiving harness’s main session, the actual project

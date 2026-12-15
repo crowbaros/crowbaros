@@ -372,6 +372,7 @@ pub struct PendingMoveUpdate<'a> {
     pub target_mode: &'a str,
     pub target_effort: Option<&'a str>,
     pub mode_tightened: bool,
+    pub task_handoff: bool,
     pub pre_move_harness_name: Option<&'a str>,
     pub pre_move_kind: Option<HarnessKind>,
     pub pre_move_accent: Option<&'a str>,

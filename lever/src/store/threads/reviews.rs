@@ -125,11 +125,15 @@ impl Store {
         Ok(Some((receipt(request, group, &tasks), hash == request_hash(request))))
     }
 
-    pub(crate) fn awaiting_review_results(&self, thread: &str) -> Result<bool, String> {
-        self.conn.query_row(
-            "SELECT EXISTS(SELECT 1 FROM task_groups WHERE parent_thread=?1 AND delivery IN ('collecting','ready'))",
-            [thread], |row| row.get(0),
-        ).map_err(|e| format!("could not check outstanding groups: {e}"))
+    pub(crate) fn task_handoff_pending(&self, thread: &str) -> Result<bool, String> {
+        self.conn
+            .query_row(
+                "SELECT EXISTS(SELECT 1 FROM threads WHERE id=?1 AND pending_task_move=1)
+                 OR EXISTS(SELECT 1 FROM task_groups WHERE parent_thread=?1 AND delivery IN ('collecting','ready'))",
+                [thread],
+                |row| row.get(0),
+            )
+            .map_err(|e| format!("could not check pending task handoff: {e}"))
     }
 
     pub(crate) fn task_folder_matches(

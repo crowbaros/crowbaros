@@ -1753,6 +1753,10 @@ impl Service {
                 target_mode: &new_mode,
                 target_effort: reconciled_effort.as_deref(),
                 mode_tightened,
+                task_handoff: self.recorded().needs_task_handoff(thread_id).map_err(|err| {
+                    store_failed(log, &err);
+                    error_outcome(ErrorCode::StorageError, &err)
+                })?,
                 pre_move_harness_name: Some(from_name.as_str()),
                 pre_move_kind: from_cfg.as_ref().map(|c| c.kind),
                 pre_move_accent: from_cfg.as_ref().map(|c| c.accent.as_str()).filter(|s| !s.is_empty()),

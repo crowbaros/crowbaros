@@ -800,7 +800,8 @@ impl Store {
                     .execute(
                         "UPDATE threads \
                          SET harness_instance = ?1, harness_name = ?2, model = ?3, mode = ?4, \
-                             effort = ?5, pending_mode_tightened = ?6, updated_at = ?7 \
+                             effort = ?5, pending_mode_tightened = ?6, updated_at = ?7, \
+                             pending_task_move = pending_task_move OR ?9 \
                          WHERE id = ?8",
                         params![
                             update.target_instance,
@@ -811,6 +812,7 @@ impl Store {
                             i64::from(update.mode_tightened),
                             now,
                             thread_id,
+                            update.task_handoff,
                         ],
                     )
                     .map_err(|e| format!("could not retarget pending move: {e}"))?;
@@ -822,7 +824,7 @@ impl Store {
                              effort = ?5, pending_mode_tightened = ?6, \
                              pre_move_harness_name = ?7, pre_move_kind = ?8, pre_move_accent = ?9, \
                              pre_move_model = ?10, pre_move_mode = ?11, pre_move_effort = ?12, \
-                             updated_at = ?13 \
+                             updated_at = ?13, pending_task_move = ?15 \
                          WHERE id = ?14",
                         params![
                             update.target_instance,
@@ -839,6 +841,7 @@ impl Store {
                             update.pre_move_effort,
                             now,
                             thread_id,
+                            update.task_handoff,
                         ],
                     )
                     .map_err(|e| format!("could not enter pending move: {e}"))?;
@@ -892,7 +895,7 @@ impl Store {
                          access_session_id = CASE WHEN ?8 AND access_instance = ?1 THEN access_session_id END, \
                          pre_move_harness_name = NULL, pre_move_kind = NULL, pre_move_accent = NULL, \
                          pre_move_model = NULL, pre_move_mode = NULL, pre_move_effort = NULL, \
-                         pending_mode_tightened = 0, updated_at = ?6 \
+                         pending_mode_tightened = 0, pending_task_move = 0, updated_at = ?6 \
                      WHERE id = ?7",
                     params![
                         session_inst,
@@ -929,7 +932,7 @@ impl Store {
                      effort = ?5, \
                      pre_move_harness_name = NULL, pre_move_kind = NULL, pre_move_accent = NULL, \
                      pre_move_model = NULL, pre_move_mode = NULL, pre_move_effort = NULL, \
-                     pending_mode_tightened = 0, \
+                     pending_mode_tightened = 0, pending_task_move = 0, \
                      updated_at = ?6 \
                  WHERE id = ?7",
                 params![
@@ -1092,7 +1095,7 @@ impl Store {
                          needs_handoff = ?5, handoff_kind = ?6, handoff_from_harness = ?7, \
                          pre_move_harness_name = NULL, pre_move_kind = NULL, pre_move_accent = NULL, \
                          pre_move_model = NULL, pre_move_mode = NULL, pre_move_effort = NULL, \
-                         pending_mode_tightened = 0, updated_at = ?8 \
+                         pending_mode_tightened = 0, pending_task_move = 0, updated_at = ?8 \
                      WHERE id = ?9",
                     params![
                         commit.new_instance,

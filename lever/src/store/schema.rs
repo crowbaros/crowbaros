@@ -445,6 +445,7 @@ pub(super) fn initialize(conn: &Connection, path: &Path, now: i64) -> Result<(),
              access TEXT NOT NULL
          );"
     ).map_err(|e| format!("could not open task history: {e}"))?;
+    ensure_column(&migration, "threads", "pending_task_move", "INTEGER NOT NULL DEFAULT 0")?;
     ensure_column(&migration, "task_groups", "purpose", "TEXT")?;
     ensure_column(&migration, "task_groups", "folder_id", "TEXT")?;
     ensure_column(&migration, "promotions", "child_turn", "INTEGER")?;
@@ -468,6 +469,15 @@ pub(super) fn initialize(conn: &Connection, path: &Path, now: i64) -> Result<(),
              DROP TABLE previous_tasks;",
             )
             .map_err(|e| format!("could not upgrade the assigned turns: {e}"))?;
+    }
+    if prev_schema_version.is_some_and(|v| v < 25) {
+        migration
+            .execute(
+                "UPDATE threads SET pending_task_move=1 WHERE harness_instance<>session_instance
+                 AND id IN (SELECT parent_thread FROM task_groups WHERE delivery IN ('collecting','ready'))",
+                [],
+            )
+            .map_err(|e| format!("could not preserve pending parent moves: {e}"))?;
     }
     migration
         .execute_batch(

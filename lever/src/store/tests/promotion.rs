@@ -188,7 +188,7 @@ fn only_groups_with_an_active_attached_member_take_space_in_a_parent_handoff() {
     assert_eq!(tasks[0].result.task.id, "sibling");
     store.promote("sibling", "sibling").unwrap().pop().unwrap();
     assert!(store.task_progress("parent", "/tmp").unwrap().is_empty());
-    assert!(store.awaiting_review_results("parent").unwrap());
+    assert!(store.task_handoff_pending("parent").unwrap());
 }
 
 #[test]

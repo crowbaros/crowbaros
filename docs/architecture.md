@@ -779,6 +779,8 @@ from what [Lever supports today](../lever/README.md#review).
   assigned turn with a promoted child even after source deletion. Refuse
   task evidence when the identity differs. Bind an access confirmation to
   the session that gave it. A failed move cannot transfer a confirmation.
+  Record the need for the person’s decision with the pending move so a
+  restart cannot release queued messages when it holds a report.
   A request relayed by another thread keeps its origin. The thread that
   relays it cannot answer for the person.
 - **The record determines delivery.** Lever commits the task and child

@@ -94,7 +94,7 @@ impl<'a> Recorded<'a> {
     }
 
     pub(super) fn needs_task_handoff(&self, thread: &str) -> Result<bool, String> {
-        Ok(self.store.awaiting_review_results(thread)? || self.review_count(thread, None)? != 0)
+        Ok(self.store.task_handoff_pending(thread)? || self.review_count(thread, None)? != 0)
     }
 
     pub(super) fn pending_task_move(&self, thread: &str) -> Result<bool, String> {
