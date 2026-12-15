@@ -13,6 +13,7 @@ mod history;
 mod network;
 mod sound;
 mod storage;
+mod styles;
 
 pub(crate) fn publish_accent(
     paths: &crowbar_actions::appearance::AppearancePaths,
