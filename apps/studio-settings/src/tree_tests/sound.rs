@@ -575,10 +575,7 @@ fn reversing_through_audio_devices_keeps_the_name_with_the_controls() {
     }
 }
 
-#[gpui::test]
-fn a_clipped_device_name_stays_in_the_footer_while_its_control_has_focus(cx: &mut TestAppContext) {
-    let dir = tempfile::tempdir().unwrap();
-    let (devices, view, cx) = open(cx, &dir);
+fn add_usb_mic(devices: &Devices, view: &Entity<Settings>, cx: &mut VisualTestContext) -> &'static str {
     let name = "USB Conference Microphone with Echo Cancellation";
     devices.snapshot.lock().unwrap().sources.push(AudioEndpoint {
         id: 4,
@@ -587,7 +584,15 @@ fn a_clipped_device_name_stays_in_the_footer_while_its_control_has_focus(cx: &mu
         is_default: false,
         volume: 0.32,
     });
-    devices.sync(&view, cx);
+    devices.sync(view, cx);
+    name
+}
+
+#[gpui::test]
+fn a_clipped_device_name_stays_in_the_footer_while_its_control_has_focus(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let (devices, view, cx) = open(cx, &dir);
+    let name = add_usb_mic(&devices, &view, cx);
     resize(cx, 213., 133.);
     click_control(cx, Role::Button, "Refresh");
     keypress(cx, "shift-tab");
@@ -623,4 +628,46 @@ fn dragging_into_the_sidebar_previews_the_level_that_release_will_set(cx: &mut T
     release(cx, outside);
     assert_eq!(devices.changes(), vec![Change::Volume(1, 0)]);
     focused(cx, Role::Slider, "Speakers volume");
+}
+
+#[gpui::test]
+fn a_long_name_keeps_volume_mute_and_default_together_when_tabbing_forward(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let (devices, view, cx) = open(cx, &dir);
+    let name = add_usb_mic(&devices, &view, cx);
+    let scroll = cx.read(|cx| view.read(cx).navigation.content.clone());
+    for (width, height) in [(213., 133.), (209., 129.)] {
+        resize(cx, width, height);
+        keypress(cx, "ctrl-l");
+        keypress(cx, "escape");
+        keypress(cx, "home");
+        for _ in 0..9 {
+            keypress(cx, "tab");
+        }
+        let slider = format!("{name} volume");
+        focused(cx, Role::Slider, &slider);
+        visible(cx, Role::Status, name);
+        let tree = assert_window_tree(cx);
+        let area = scroll.bounds();
+        let scale = cx.update(|w, _| f64::from(w.scale_factor()));
+        for (role, label) in [
+            (Role::Slider, slider),
+            (Role::Switch, format!("Mute {name}")),
+            (Role::Button, format!("Set {name} as default")),
+        ] {
+            let bounds = tree.find(role, &label).unwrap().bounds.unwrap();
+            assert!(
+                bounds.y0 >= f64::from(f32::from(area.top())) * scale
+                    && bounds.y1 <= f64::from(f32::from(area.bottom())) * scale
+                    && bounds.height() >= 24. * scale,
+                "{label} at {width}: {bounds:?} in {area:?}"
+            );
+        }
+        let offset = scroll.offset();
+        for key in ["tab", "tab", "shift-tab", "shift-tab"] {
+            keypress(cx, key);
+            assert_eq!(scroll.offset(), offset);
+        }
+    }
+    assert!(devices.changes().is_empty());
 }
