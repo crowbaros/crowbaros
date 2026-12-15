@@ -2,7 +2,7 @@
 
 use crowbar_ui::{FONT_MONO, FONT_UI, FontBook, MANROPE_REGULAR_TTF, UiPalette, load_fonts};
 use gpui::{
-    Bounds, DevicePixels, Font, FontId, FontMetrics, FontRun, GlyphId, LineLayout, NoopTextSystem, Pixels,
+    Bounds, DevicePixels, Font, FontId, FontMetrics, FontRun, FontWeight, GlyphId, LineLayout, NoopTextSystem, Pixels,
     PlatformTextSystem, RenderGlyphParams, Result, Size, TestAppContext, TestDispatcher, TextRenderingMode, font,
 };
 use std::{
@@ -58,16 +58,13 @@ impl PlatformTextSystem for OfflineFonts {
                     && (name != self.family || !matches!(self.defect, Defect::Unreadable))
             })
             .map(|index| {
-                if index == 1 && self.family == "Space Mono" && descriptor.weight != gpui::FontWeight::NORMAL {
-                    return FontId(2);
-                }
-                if index == 1
-                    && matches!(self.defect, Defect::TallSemibold)
-                    && descriptor.weight == gpui::FontWeight::SEMIBOLD
-                {
-                    FontId(2)
-                } else {
-                    FontId(index)
+                let weight = descriptor.weight;
+                match (index, self.family) {
+                    (1, "Inter") if weight == FontWeight::BOLD => FontId(3),
+                    (1, "Inter") if weight == FontWeight::SEMIBOLD => FontId(2),
+                    (1, "Source Sans 3") if weight == FontWeight::BOLD => FontId(2),
+                    (1, "Space Mono") if weight != FontWeight::NORMAL => FontId(2),
+                    _ => FontId(index),
                 }
             })
             .ok_or_else(|| std::io::Error::other("unknown family").into())
@@ -195,12 +192,17 @@ fn source_sans_3_and_space_mono_pass_the_line_height_check() {
 
 #[test]
 fn the_font_book_identifies_weight_choices_that_draw_the_same_face() {
+    for (family, note) in [
+        ("Space Mono", Some("Semibold and Bold share a face")),
+        ("Source Sans 3", Some("Regular and Semibold share a face")),
+        ("JetBrains Mono", Some("All weights share one face")),
+        ("Inter", None),
+    ] {
+        assert_eq!(scan(family, Defect::None).weight_note(family), note, "{family}");
+    }
     let book = scan("Space Mono", Defect::None);
-    assert_eq!(book.weight_note("Space Mono"), Some("Semibold and Bold share a face"));
     assert_eq!(book.weight_note(FONT_MONO), None);
     assert_eq!(book.weight_note("Inter"), None);
-    let single = scan("JetBrains Mono", Defect::None);
-    assert_eq!(single.weight_note("JetBrains Mono"), Some("All weights share one face"));
 }
 
 #[test]
@@ -212,7 +214,7 @@ fn a_regular_choice_cannot_put_an_unusable_emphasis_face_on_controls() {
     assert_eq!(resolved.interface.choice.family.name(), "Inter");
     assert_eq!(resolved.interface.choice.weight, Weight::Regular);
     let interface = UiPalette::default().with_fonts(resolved).interface;
-    assert_eq!(interface.emphasis(), gpui::FontWeight::SEMIBOLD);
+    assert_eq!(interface.emphasis(), FontWeight::SEMIBOLD);
     assert_eq!(interface.family, FONT_UI);
 }
 
@@ -253,8 +255,8 @@ fn only_usable_local_families_replace_the_two_bundled_roles() {
         assert_eq!(p.interface.family, if usable { "Inter" } else { FONT_UI });
         assert_eq!(p.mono.family, FONT_MONO);
         assert_eq!(p.interface.px(13.), gpui::px(15.));
-        assert_eq!(p.interface.font().weight, gpui::FontWeight::BOLD);
+        assert_eq!(p.interface.font().weight, FontWeight::BOLD);
         assert_eq!(p.mono.px(11.), gpui::px(10.));
-        assert_eq!(p.mono.font().weight, gpui::FontWeight::SEMIBOLD);
+        assert_eq!(p.mono.font().weight, FontWeight::SEMIBOLD);
     }
 }
