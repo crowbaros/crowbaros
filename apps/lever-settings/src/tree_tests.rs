@@ -1576,10 +1576,14 @@ fn setup_actions_keep_their_position_when_typing_and_discarding(cx: &mut TestApp
         let (view, window) = open("harnesses", cx);
         window.simulate_resize(size(px(width), px(height)));
         window.run_until_parked();
-        let position = |w: &mut VisualTestContext| {
+        let position = |w: &mut VisualTestContext, dirty: bool| {
             let tree = assert_window_tree(w);
+            let save = tree.find(Role::Button, "Save").unwrap();
+            assert!(!save.hidden);
+            assert_eq!(save.disabled, !dirty);
+            assert_eq!(tree.find(Role::Button, "Discard").is_some(), dirty);
             let hint = tree
-                .find(Role::Status, "Switches autosave. Save appears as you type.")
+                .find(Role::Status, "Switches save immediately. Use Save for text.")
                 .unwrap()
                 .bounds
                 .unwrap();
@@ -1595,23 +1599,24 @@ fn setup_actions_keep_their_position_when_typing_and_discarding(cx: &mut TestApp
                 .unwrap();
             let name = tree.find(Role::Button, "Choose accent colour").unwrap().bounds.unwrap();
             assert!(hint.y1 <= delegation.y0 && delegation.y1 <= switches.y0 && switches.y1 <= name.y0);
-            let dirty = tree.find(Role::Button, "Save").is_some();
             assert_eq!(tree.find(Role::Status, "Unsaved fields").is_some(), dirty);
-            tree.find(Role::Button, "Reset OpenCode to defaults")
+            let reset = tree
+                .find(Role::Button, "Reset OpenCode to defaults")
                 .unwrap()
                 .bounds
-                .unwrap()
+                .unwrap();
+            (reset, save.bounds.unwrap())
         };
-        let reset = position(window);
+        let actions = position(window, false);
         window.update(|_, cx| {
             view.update(cx, |v, cx| {
                 v.name_input.update(cx, |i, cx| i.set_text("Working", cx));
             });
         });
         window.run_until_parked();
-        assert_eq!(position(window), reset, "{width} × {height}");
+        assert_eq!(position(window, true), actions, "{width} × {height}");
         click(window, Role::Button, "Discard");
-        assert_eq!(position(window), reset);
+        assert_eq!(position(window, false), actions);
         window.update(|w, _| w.remove_window());
     }
 }
@@ -1680,7 +1685,7 @@ fn an_uninstalled_harness_keeps_its_delegation_preference_separate_from_availabi
         assert!(tracks.all(|q| f64::from(q.bounds.size.height.0) < hit.height()));
     });
     assert!(
-        tree.find(Role::Status, "This switch autosaves. Save appears as you type.")
+        tree.find(Role::Status, "This switch saves immediately. Use Save for text.")
             .is_some()
     );
     assert!(tree.controls.iter().any(|item| item.role == Role::ListItem

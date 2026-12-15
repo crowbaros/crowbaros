@@ -268,11 +268,10 @@ pub(super) fn render_instance_detail(
                     .px(px(16.))
                     .pt(px(if roomy { 20. } else { 8. }))
                     .when(view.detail == Detail::Setup, |footer| {
-                        footer.child(setup_action(view, inst, palette, window, cx))
+                        footer.child(setup_action(view, inst, palette, window, cx).ml(px(-9.)))
                     })
                     .when(dirty && connected, |footer| {
                         let discard_focus = view.focus_for("detail-discard", cx);
-                        let save_focus = view.focus_for("detail-save", cx);
                         footer.child(
                             div()
                                 .flex_1()
@@ -308,24 +307,28 @@ pub(super) fn render_instance_detail(
                                         this.focus_detail(window, cx);
                                         cx.notify();
                                     }),
-                                ))
-                                .child(subtle_button(
-                                    "detail-save",
-                                    "Save",
-                                    true,
-                                    false,
-                                    true,
-                                    WidgetCtx::new(&save_focus, save_focus.is_focused(window), palette),
-                                    view.action_cb(cx, |this, window, cx| {
-                                        this.pull_detail_inputs(cx);
-                                        if this.state.save_draft(this.backend.as_ref()) {
-                                            this.focus_detail(window, cx);
-                                        }
-                                        this.sync_detail_inputs(cx);
-                                        cx.notify();
-                                    }),
                                 )),
                         )
+                    })
+                    .justify_between()
+                    .when(connected, |footer| {
+                        let save_focus = view.focus_for("detail-save", cx);
+                        footer.child(subtle_button(
+                            "detail-save",
+                            "Save",
+                            true,
+                            false,
+                            dirty,
+                            WidgetCtx::new(&save_focus, save_focus.is_focused(window), palette),
+                            view.action_cb(cx, |this, window, cx| {
+                                this.pull_detail_inputs(cx);
+                                if this.state.save_draft(this.backend.as_ref()) {
+                                    this.focus_detail(window, cx);
+                                }
+                                this.sync_detail_inputs(cx);
+                                cx.notify();
+                            }),
+                        ))
                     }),
             )
         })
@@ -386,14 +389,14 @@ fn render_setup(
     let has_hosted = inst.config.kind.supports_free_hosted_models();
     if delegation_enabled || (connected && has_hosted) {
         let caption = if delegation_enabled && has_hosted {
-            "Switches autosave. Save appears as you type."
+            "Switches save immediately. Use Save for text."
         } else {
-            "This switch autosaves. Save appears as you type."
+            "This switch saves immediately. Use Save for text."
         };
         pane = pane.child(
             crate::view::widgets::message("switch-saving", caption.into(), palette.muted)
                 .mx(px(16.))
-                .mt(px(if roomy { 8. } else { 0. })),
+                .my(px(if roomy { 8. } else { 0. })),
         );
     }
     pane = pane.child(
