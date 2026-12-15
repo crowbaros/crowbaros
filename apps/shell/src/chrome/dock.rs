@@ -337,8 +337,10 @@ impl Render for Dock {
             .filter(|width| *width >= 1.);
         let fit = dock_fit_with_shelf(slots.len(), shelf_slots, display_width);
         let width = dock_layer_width_with_shelf(slots.len(), shelf_slots, display_width);
+        let viewport = window.viewport_size();
+        let changed = (width - self.width).abs() > 0.5;
         let tip = self.hovered.as_ref().and_then(|hover| {
-            if m.active_popover.is_some() || cx.has_active_drag() || (width - self.width).abs() > 0.5 {
+            if m.active_popover.is_some() || cx.has_active_drag() || changed {
                 return None;
             }
             hover.label(m, &shelf_entries, fit)
@@ -346,7 +348,6 @@ impl Render for Dock {
         if tip.is_none() {
             self.hovered = None;
         }
-        let viewport = window.viewport_size();
         if !self.drawn {
             let dock = cx.entity();
             window.on_next_frame(move |_, cx| {
@@ -355,7 +356,7 @@ impl Render for Dock {
                     cx.notify();
                 });
             });
-        } else if (width - self.width).abs() > 0.5 {
+        } else if changed || (width - f32::from(window.bounds().size.width)).abs() >= 1. {
             self.width = width;
             cx.defer_in(window, move |_, window, _| {
                 window.resize(size(px(width), px(DOCK_LAYER_HEIGHT)));
