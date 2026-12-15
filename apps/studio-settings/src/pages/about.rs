@@ -104,7 +104,7 @@ impl SettingsPage for AboutPage {
         ));
 
         let sys_card = if let Some(info) = self.state.async_state.value() {
-            let rows: [(&str, String); 7] = [
+            let rows: [(&'static str, String); 7] = [
                 ("Hostname", info.hostname.clone()),
                 ("Operating System", info.os_name.clone()),
                 ("Kernel", info.kernel.clone()),
@@ -125,6 +125,11 @@ impl SettingsPage for AboutPage {
                         .child(div().text_size(px(TEXT_LABEL)).text_color(rgb(p.muted)).child(label))
                         .child(
                             div()
+                                .debug_selector(move || match label {
+                                    "Operating System" => "Operating system".into(),
+                                    "Root Storage" => "Root storage".into(),
+                                    _ => label.into(),
+                                })
                                 .font_family(FONT_MONO)
                                 .text_size(px(TEXT_TECHNICAL))
                                 .text_color(rgb(p.text))
@@ -164,6 +169,7 @@ impl SettingsPage for AboutPage {
                     .justify_between()
                     .child(
                         div()
+                            .debug_selector(|| "Version".into())
                             .text_size(px(TEXT_LABEL))
                             .child(format!(
                                 "CrowbarOS · Studio Settings {}",
@@ -172,6 +178,7 @@ impl SettingsPage for AboutPage {
                     )
                     .child(
                         div()
+                            .debug_selector(|| "Software".into())
                             .font_family(FONT_MONO)
                             .text_size(px(TEXT_TECHNICAL))
                             .text_color(rgb(p.muted))
