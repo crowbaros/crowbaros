@@ -544,9 +544,12 @@ impl Render for Settings {
         } else {
             (div().child(content), &self.navigation.content, "settings-content")
         };
-        let reveal = !self.navigation.browsing
-            && (window.last_input_was_keyboard()
-                || self.page == PageId::Appearance && compact && self.pages.appearance.state.preview_scope().is_some());
+        let reveal = std::mem::take(&mut self.navigation.reveal)
+            || !self.navigation.browsing
+                && (window.last_input_was_keyboard()
+                    || self.page == PageId::Appearance
+                        && compact
+                        && self.pages.appearance.state.preview_scope().is_some());
         let reader = (self.page != PageId::Appearance).then_some(&self.navigation.reader);
         let fallback = reader.or_else(|| self.pages.appearance.question_fallback(window));
         let content = scroll::follow(content, handle, reveal, fallback)

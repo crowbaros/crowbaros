@@ -478,7 +478,7 @@ impl NetworkPage {
                             .child(
                                 action_chip("wifi-prompt-cancel", "Cancel", p, false).on_click(cx.listener(
                                     |this, _, w, cx| {
-                                        this.pages.network.clear_prompt(Some(w), cx);
+                                        this.navigation.reveal = this.pages.network.clear_prompt(Some(w), cx);
                                         cx.notify();
                                     },
                                 )),
@@ -487,7 +487,8 @@ impl NetworkPage {
                                 action_chip("wifi-prompt-submit", "Connect", p, can_submit)
                                     .aria_label(format!("Submit passphrase for {}", prompt.ssid))
                                     .aria_disabled(!can_submit)
-                                    .on_click(cx.listener(|this, _, w, cx| {
+                                    .on_click(cx.listener(move |this, _, w, cx| {
+                                        this.navigation.reveal = can_submit;
                                         this.pages.network.submit_passphrase(Some(w), cx);
                                     })),
                             ),
@@ -595,6 +596,7 @@ impl NetworkPage {
                                 if this.pages.network.state.async_state.is_in_flight() {
                                     return;
                                 }
+                                this.navigation.reveal = needs_pass || this.pages.network.state.wifi_prompt.is_some();
                                 if needs_pass {
                                     this.pages
                                         .network

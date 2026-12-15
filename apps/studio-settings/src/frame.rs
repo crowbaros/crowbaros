@@ -27,6 +27,7 @@ pub(crate) struct Navigation {
     pub(crate) content: ScrollHandle,
     pub(crate) reader: FocusHandle,
     pub(crate) browsing: bool,
+    pub(crate) reveal: bool,
 }
 
 impl Navigation {
@@ -42,6 +43,7 @@ impl Navigation {
             content: ScrollHandle::new(),
             reader: cx.focus_handle(),
             browsing: false,
+            reveal: false,
         }
     }
 }

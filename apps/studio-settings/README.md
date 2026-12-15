@@ -255,7 +255,8 @@ Use the wheel, drag the scrollbar or press **Page Up** and **Page Down**.
 text fields. **Home** and **End** go to the top and bottom. In a text
 field, Home and End move the cursor. Tab reveals the focused control.
 Scrolling a control out of view moves focus to the page so Enter
-cannot activate it.
+cannot activate it. Choosing a Wi-Fi network that needs a passphrase
+brings its field into view. Cancel or submit the form to return to Scan.
 
 On **Displays**, **Undo** and **Apply changes** take the place of
 **Refresh** while you have a draft. In a small window, **Not applied**

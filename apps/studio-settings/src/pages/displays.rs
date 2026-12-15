@@ -344,10 +344,11 @@ impl DisplaysState {
     }
 
     pub(crate) fn compact_notice(&self) -> Option<&'static str> {
-        if self.async_state.is_in_flight() || !self.async_state.status.is_empty() {
+        let state = &self.async_state;
+        if state.is_in_flight() || state.error().is_some() || !state.status.is_empty() {
             return None;
         }
-        let data = self.async_state.value()?;
+        let data = state.value()?;
         Some(if data.dirty() { "Not applied" } else { "Up to date" })
     }
 
@@ -356,6 +357,8 @@ impl DisplaysState {
             self.async_state.status.clone()
         } else if self.async_state.is_loading() {
             "Reading displays…".into()
+        } else if self.async_state.error().is_some() {
+            "Could not read display settings.".into()
         } else if self.async_state.unavailable().is_some() {
             "Display controls unavailable".into()
         } else if self.dirty() {
