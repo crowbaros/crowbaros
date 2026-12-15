@@ -17,7 +17,7 @@ use crate::{
     launcher,
     model::{LAUNCH_PULSE, Model, activate_app, focus_window, launch_app, move_app},
     theme,
-    ui::{DOCK_LAYER_HEIGHT, DOCK_WIDTH, icon},
+    ui::{DOCK_LAYER_HEIGHT, DOCK_WIDTH, icon, layer_display_size},
 };
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -184,6 +184,7 @@ const DOCK_MARGIN: f32 = 8.;
 pub(crate) struct DockFit {
     pub(crate) slot: f32,
     pub(crate) gap: f32,
+    count_extra: f32,
     first: usize,
     visible: usize,
     last: usize,
@@ -214,7 +215,7 @@ impl DockFit {
         reveal: Option<&Target>,
     ) -> Self {
         let apps = &model.dock.slots;
-        let mut fit = dock_fit_with_shelf(apps.len(), crate::dock::shelf_slot_count(shelf.len()), display_width);
+        let mut fit = dock_fit_with_shelf(apps.len(), shelf.len(), display_width);
         fit.first = model.dock_first.min(fit.last);
         if let Some(target) = reveal
             && let Some(index) = target.item(model, shelf)
@@ -228,13 +229,19 @@ impl DockFit {
 /// The slots' size for `slots` apps besides Applications and `shelf_slots`
 /// minimized shelf slots on a display of `display_width`, or full size where
 /// its width is not known.
-pub(crate) fn dock_fit_with_shelf(slots: usize, shelf_slots: usize, display_width: Option<f32>) -> DockFit {
+pub(crate) fn dock_fit_with_shelf(slots: usize, minimized: usize, display_width: Option<f32>) -> DockFit {
+    let shelf_slots = crate::dock::shelf_slot_count(minimized);
+    let count_width = minimized
+        .saturating_sub(crate::dock::MAX_SHELF_ICONS)
+        .checked_ilog10()
+        .map_or(0., |digits| MIN_SLOT_WIDTH + 8. * digits as f32);
     let room = display_width.unwrap_or(f32::INFINITY) - 2. * (DOCK_MARGIN + DOCK_INSET);
     let overflow = usize::from(shelf_slots > crate::dock::MAX_SHELF_ICONS);
     let items = slots + shelf_slots - overflow;
     let mut fit = DockFit {
         slot: SLOT_WIDTH,
         gap: SLOT_GAP,
+        count_extra: (count_width - SLOT_WIDTH).max(0.),
         first: 0,
         visible: items,
         last: 0,
@@ -244,14 +251,23 @@ pub(crate) fn dock_fit_with_shelf(slots: usize, shelf_slots: usize, display_widt
     let inset = if shelf { SHELF_INSET } else { 0. };
     let gaps = if shelf { total } else { total - 1. };
     let full = total * SLOT_WIDTH + gaps * SLOT_GAP;
-    if full + inset <= room {
+    if full + inset + fit.count_extra <= room {
         return fit;
     }
-    let scale = ((room - inset) / full).clamp(MIN_SLOT_WIDTH / SLOT_WIDTH, 1.);
+    let mut scale = (room - inset) / full;
+    if overflow > 0 {
+        scale = scale.min((room - inset - count_width) / (full - SLOT_WIDTH));
+    }
+    let scale = scale.clamp(MIN_SLOT_WIDTH / SLOT_WIDTH, 1.);
     fit.slot = (SLOT_WIDTH * scale).floor();
     fit.gap = (SLOT_GAP * scale).floor();
-    if total * fit.slot + gaps * fit.gap + inset > room {
-        let available = if shelf { room - inset } else { room + fit.gap };
+    fit.count_extra = (count_width - fit.slot).max(0.);
+    if total * fit.slot + gaps * fit.gap + inset + fit.count_extra > room {
+        let available = if shelf {
+            room - inset - fit.count_extra
+        } else {
+            room + fit.gap
+        };
         let count = (available / (fit.slot + fit.gap)).floor() as usize;
         fit.visible = count.saturating_sub(3 + overflow).max(1).min(items);
         fit.last = items - fit.visible;
@@ -279,7 +295,7 @@ pub(crate) fn dock_pill_width_with_shelf(slots: usize, shelf_slots: usize, fit: 
     } else {
         (total_slots - 1., 0.)
     };
-    total_slots * fit.slot + gaps * fit.gap + inset + 2. * DOCK_INSET
+    total_slots * fit.slot + gaps * fit.gap + inset + fit.count_extra + 2. * DOCK_INSET
 }
 
 /// How wide the dock's pill is with `slots` apps besides Applications.
@@ -291,8 +307,9 @@ pub(crate) fn dock_pill_width(slots: usize, fit: DockFit) -> f32 {
 /// How wide the dock's layer is with `shelf_slots` minimized shelf slots, with
 /// room either side for the name of the item under the pointer, and no wider
 /// than its display.
-pub(crate) fn dock_layer_width_with_shelf(slots: usize, shelf_slots: usize, display_width: Option<f32>) -> f32 {
-    let fit = dock_fit_with_shelf(slots, shelf_slots, display_width);
+pub(crate) fn dock_layer_width_with_shelf(slots: usize, minimized: usize, display_width: Option<f32>) -> f32 {
+    let fit = dock_fit_with_shelf(slots, minimized, display_width);
+    let shelf_slots = crate::dock::shelf_slot_count(minimized);
     let width = (dock_pill_width_with_shelf(slots, shelf_slots, fit) + 120.).max(DOCK_WIDTH);
     display_width.map_or(width, |display| width.min(display))
 }
@@ -332,7 +349,12 @@ pub(crate) fn shelf_slot_offset(slots: usize, shelf_slots: usize, shelf_index: u
     } else {
         2 + slots + shelf_index - fit.first
     };
-    DOCK_INSET + index as f32 * (fit.slot + fit.gap) + SHELF_INSET + fit.gap + fit.slot / 2.
+    let width = if shelf_index == crate::dock::MAX_SHELF_ICONS {
+        fit.slot + fit.count_extra
+    } else {
+        fit.slot
+    };
+    DOCK_INSET + index as f32 * (fit.slot + fit.gap) + SHELF_INSET + fit.gap + width / 2.
         - dock_pill_width_with_shelf(slots, shelf_slots, fit) / 2.
 }
 
@@ -410,12 +432,11 @@ impl Render for Dock {
             .collect();
         let menu_for = m.dock_menu_for.clone();
 
-        let display_width = window
-            .display(cx)
-            .map(|display| f32::from(display.bounds().size.width))
+        let display_width = layer_display_size(window, cx)
+            .map(|display| f32::from(display.width))
             .filter(|width| *width >= 1.);
         let fit = DockFit::for_model(m, &shelf_entries, display_width, menu_for.as_ref());
-        let width = dock_layer_width_with_shelf(slots.len(), shelf_slots, display_width);
+        let width = dock_layer_width_with_shelf(slots.len(), shelf_entries.len(), display_width);
         let viewport = window.viewport_size();
         let changed = (width - self.width).abs() > 0.5;
         let tip = self.hovered.as_ref().and_then(|hover| {
@@ -660,7 +681,7 @@ impl Render for Dock {
                         .id("dock-shelf-overflow")
                         .role(Role::Button)
                         .aria_label(format!("{overflow_count} more minimized"))
-                        .w(px(fit.slot))
+                        .w(px(fit.slot + fit.count_extra))
                         .h(px(32.))
                         .flex()
                         .items_center()

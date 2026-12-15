@@ -46,11 +46,7 @@ fn with_display(
             .collect();
         crate::model::reconcile_dock(m);
     });
-    let layer = super::super::dock_layer_width_with_shelf(
-        apps,
-        crate::dock::shelf_slot_count(minimized_count),
-        Some(width as f32),
-    );
+    let layer = super::super::dock_layer_width_with_shelf(apps, minimized_count, Some(width as f32));
     let (dock, win) = cx.add_window_view(|_, _| Dock {
         drawn: true,
         ..Dock::new(model, layer)
@@ -289,7 +285,7 @@ fn the_menu_and_the_dock_keep_the_same_window_in_view_when_the_display_changes(c
     menu.simulate_keystrokes("down");
     for width in [213, 320, 1280, 213] {
         display(win, width);
-        let layer = super::super::dock_layer_width_with_shelf(4, 6, Some(width as f32));
+        let layer = super::super::dock_layer_width_with_shelf(4, 7, Some(width as f32));
         win.simulate_resize(size(px(layer), px(DOCK_LAYER_HEIGHT)));
         menu.simulate_resize(size(px(width as f32), px(200.)));
         win.run_until_parked();
