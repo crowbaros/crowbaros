@@ -6,6 +6,7 @@ import importlib.util
 import json
 import os
 import re
+import runpy
 from pathlib import Path
 import shutil
 import subprocess
@@ -124,8 +125,34 @@ class Changes(unittest.TestCase):
         })
         self.assertEqual(self.needs(base=self.first, head=head), {
             'code': 'false', 'lab_scripts': 'false', 'compositor': 'false',
-            'boot': 'false', 'rust_packages': '', 'interface_packages': '',
+            'boot': 'false', 'rust_packages': '', 'interface_packages': '', 'saved_appearance': 'false',
         })
+
+    def test_the_saved_appearance_journey_runs_for_its_participants_and_inputs(self):
+        mod = load_classify()
+        driver = 'libs/crowbar-theme/tests/fixtures/saved-appearance/journey.py'
+        journey = runpy.run_path(str(REPO_ROOT / driver))
+        peers = {package for package, _ in journey['PEERS'].values()}
+        self.assertEqual(mod.APPEARANCE_PARTICIPANTS, peers.union(journey['COMMANDS']))
+        dirs = {name: path for path, name in mod.load_workspace_graph(REPO_ROOT)[0].items()}
+        sources = [f'{dirs[name]}/src/main.rs' for name in sorted(mod.APPEARANCE_PARTICIPANTS)]
+        before = self.first
+        for path in [*sources, driver, 'libs/crowbar-actions/src/appearance/themes.rs',
+                     'apps/shell/assets/nightwatch.png']:
+            with self.subTest(path=path):
+                head = self.commit({path: 'a change'})
+                needs = self.needs(base=before, head=head)
+                self.assertEqual(needs['saved_appearance'], 'true')
+                before = head
+        for path in ['apps/calc/src/main.rs', 'lever/src/main.rs', 'README.md']:
+            with self.subTest(path=path):
+                head = self.commit({path: 'an unrelated change'})
+                self.assertEqual(self.needs(base=before, head=head)['saved_appearance'], 'false')
+                before = head
+        workflow = WORKFLOW.read_text()
+        self.assertIn("if: needs.changes.outputs.interface_packages != '' || needs.changes.outputs.saved_appearance == 'true'", workflow)
+        self.assertIn("if: needs.changes.outputs.saved_appearance == 'true'", workflow)
+        self.assertIn(f'python3 {driver} --interface-packages', step_script('Check saved appearance'))
 
     def test_the_root_license_runs_the_theme_notice_checks_and_their_dependents(self):
         mod = load_classify()
@@ -135,7 +162,7 @@ class Changes(unittest.TestCase):
         self.assertEqual(self.needs(base=self.first, head=head), {
             'code': 'true', 'lab_scripts': 'false', 'compositor': 'false', 'boot': 'false',
             'rust_packages': ' '.join(sorted(affected - gpui)),
-            'interface_packages': ' '.join(sorted(affected & gpui)),
+            'interface_packages': ' '.join(sorted(affected & gpui)), 'saved_appearance': 'true',
         })
 
     def test_shipped_skill_markdown_runs_lab_scripts_and_boot(self):
@@ -144,21 +171,21 @@ class Changes(unittest.TestCase):
         })
         self.assertEqual(self.needs(base=self.first, head=head), {
             'code': 'true', 'lab_scripts': 'true', 'compositor': 'false',
-            'boot': 'true', 'rust_packages': '', 'interface_packages': '',
+            'boot': 'true', 'rust_packages': '', 'interface_packages': '', 'saved_appearance': 'false',
         })
 
     def test_a_lab_script_runs_lab_scripts_alone(self):
         head = self.commit({'lab/void/guest.py': 'print("another guest")\n'})
         self.assertEqual(self.needs(base=self.first, head=head), {
             'code': 'true', 'lab_scripts': 'true', 'compositor': 'false',
-            'boot': 'false', 'rust_packages': '', 'interface_packages': '',
+            'boot': 'false', 'rust_packages': '', 'interface_packages': '', 'saved_appearance': 'false',
         })
 
     def test_compositor_core_skips_unrelated_rust_and_interface_jobs(self):
         head = self.commit({'compositor/src/main.rs': 'fn main() { loop {} }\n'})
         self.assertEqual(self.needs(base=self.first, head=head), {
             'code': 'true', 'lab_scripts': 'false', 'compositor': 'true',
-            'boot': 'true', 'rust_packages': '', 'interface_packages': '',
+            'boot': 'true', 'rust_packages': '', 'interface_packages': '', 'saved_appearance': 'false',
         })
 
     def test_compositor_wire_and_protocols_run_dependent_rust_and_interface_crates(self):
@@ -591,7 +618,7 @@ class Changes(unittest.TestCase):
         needs = self.needs(base=self.first, head=head)
         self.assertEqual(needs, {
             'code': 'true', 'lab_scripts': 'true', 'compositor': 'false',
-            'boot': 'true', 'rust_packages': '', 'interface_packages': '',
+            'boot': 'true', 'rust_packages': '', 'interface_packages': '', 'saved_appearance': 'false',
         })
 
     def test_the_installer_the_crowbar_command_and_a_recipe_each_run_what_builds_on_them(self):
@@ -913,6 +940,7 @@ class Changes(unittest.TestCase):
         self.assertEqual(needs['lab_scripts'], 'true')
         self.assertEqual(needs['compositor'], 'true')
         self.assertEqual(needs['boot'], 'true')
+        self.assertEqual(needs['saved_appearance'], 'true')
         self.assertIn('crowbar-lever', needs['rust_packages'].split())
         self.assertIn('crowbaros-shell', needs['interface_packages'].split())
 
@@ -923,6 +951,7 @@ class Changes(unittest.TestCase):
         self.assertEqual(needs['lab_scripts'], 'true')
         self.assertEqual(needs['compositor'], 'true')
         self.assertEqual(needs['boot'], 'true')
+        self.assertEqual(needs['saved_appearance'], 'true')
         self.assertIn('crowbar-lever', needs['rust_packages'].split())
         self.assertIn('crowbaros-shell', needs['interface_packages'].split())
 

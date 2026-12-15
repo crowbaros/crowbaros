@@ -33,6 +33,7 @@ jobs:
       lab_scripts: ${{ steps.classify.outputs.lab_scripts }}
       rust_packages: ${{ steps.classify.outputs.rust_packages }}
       interface_packages: ${{ steps.classify.outputs.interface_packages }}
+      saved_appearance: ${{ steps.classify.outputs.saved_appearance }}
       compositor: ${{ steps.classify.outputs.compositor }}
       boot: ${{ steps.classify.outputs.boot }}
     steps:
@@ -301,7 +302,7 @@ jobs:
   shell:
     name: Interface
     needs: changes
-    if: needs.changes.outputs.interface_packages != ''
+    if: needs.changes.outputs.interface_packages != '' || needs.changes.outputs.saved_appearance == 'true'
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     env:
@@ -368,6 +369,7 @@ jobs:
           echo "Files changed since $built: $(tr -cd '\0' < "$changed" | wc -c)"
 
       - name: Lint
+        if: needs.changes.outputs.interface_packages != '' || github.event_name != 'pull_request'
         run: |
           read -ra packages <<< "$INTERFACE_PACKAGES_ALL"
           args=()
@@ -377,6 +379,7 @@ jobs:
           cargo clippy --locked "${args[@]}" -- -D warnings
 
       - name: Test Interface
+        if: needs.changes.outputs.interface_packages != '' || github.event_name != 'pull_request'
         env:
           EVENT: ${{ github.event_name }}
           AFFECTED: ${{ needs.changes.outputs.interface_packages }}
@@ -418,6 +421,12 @@ jobs:
             set -o pipefail
             cargo test --locked --no-default-features "${args[@]}" 2>&1 | python3 -u .github/workflows/suite_times.py "Without GPUI"
           fi
+
+      - name: Check saved appearance
+        if: needs.changes.outputs.saved_appearance == 'true'
+        run: |
+          read -ra packages <<< "$INTERFACE_PACKAGES_ALL"
+          python3 libs/crowbar-theme/tests/fixtures/saved-appearance/journey.py --interface-packages "${packages[@]}"
 
       - name: Record cache revision
         if: github.event_name != 'pull_request' && steps.cache.outputs.cache-hit != 'true'
