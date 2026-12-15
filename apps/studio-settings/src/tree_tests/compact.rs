@@ -1200,6 +1200,27 @@ fn read_a_long_restore_question_without_losing_the_actions() {
         assert!(assert_window_tree(cx).find(Role::Status, &question).is_none());
         assert_eq!(store.display_appearance().unwrap(), before);
     }
+    for (confirm, pointer) in [(true, false), (false, true), (true, true), (false, false)] {
+        resize(cx, 213., 133.);
+        keypress(cx, "enter");
+        let action = if confirm {
+            keypress(cx, "tab");
+            "Confirm restore"
+        } else {
+            "Cancel"
+        };
+        if pointer {
+            wheel(cx, -20.);
+        } else {
+            keypress(cx, "shift-pagedown");
+        }
+        focused(cx, Role::Button, action);
+        resize(cx, 704., 460.);
+        focused(cx, Role::Button, action);
+        visible(cx, Role::Status, &question);
+        keypress(cx, "escape");
+        assert_eq!(store.display_appearance().unwrap(), before);
+    }
 }
 
 #[gpui::test]
