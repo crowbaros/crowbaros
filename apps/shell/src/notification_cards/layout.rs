@@ -167,13 +167,12 @@ impl Layout {
         self.spacing = COMPACT;
         self.spacing.gap = self.spacing.gap.min(self.edge);
         let count = self.rows.len() as f32;
+        let padding = |excess: f32| COMPACT.pad - (excess.max(0.) / (2. * count)).ceil();
         let mut excess = self.height() - available;
-        for limit in (1..SUMMARY_LINES + BODY_LINES).rev() {
+        'shorten: for limit in (1..SUMMARY_LINES + BODY_LINES).rev() {
             for row in self.rows.iter_mut().rev() {
-                let pad = self.spacing.pad - (excess.max(0.) / (2. * count)).ceil();
-                if pad >= 1. {
-                    self.spacing.pad = pad;
-                    return;
+                if padding(excess) >= 1. {
+                    break 'shorten;
                 }
                 if row.summary + row.body > limit {
                     let height = row.height(self.spacing);
@@ -182,18 +181,12 @@ impl Layout {
                 }
             }
         }
-        if excess > 0. {
-            let per_card = (available - self.spacing.gap * (count - 1.)) / count;
-            let text = APP_LINE + self.spacing.row_gap + SUMMARY_LINE;
-            let content = if per_card >= text + 2. * (BORDER + 2.) {
-                text
-            } else {
-                self.inline = true;
-                self.rows.fill(Lines::default());
-                APP_LINE
-            };
-            self.spacing.pad = ((per_card - content) / 2. - BORDER).floor().clamp(0., COMPACT.pad);
+        if padding(excess) < 1. {
+            self.inline = true;
+            self.rows.fill(Lines::default());
+            excess = self.height() - available;
         }
+        self.spacing.pad = padding(excess).max(0.);
     }
 
     pub(super) fn place(&self, agent: Option<Beside>) -> Option<Place> {
