@@ -789,12 +789,82 @@ fn the_children_can_finish_and_take_direction_while_a_different_parent_is_select
 }
 
 #[test]
+fn task_result_pages_follow_the_assignment_across_reuse_restart_and_a_parent_move() {
+    let dir = TempDir::new();
+    let other = TempDir::new();
+    let (mut lever, mut peer, parent) = setup(&dir.0, &other.0);
+    let prefix = "a".repeat(4095);
+    std::fs::write(dir.0.join("finding"), format!("{prefix}📘First finding")).unwrap();
+    let first = call(&mut peer, review(&parent, "original", "Private review"));
+    let child = first["child"].as_str().unwrap();
+    let original = &report(&mut peer, &parent, 1)[0];
+    assert_eq!(original["answer"], prefix);
+    assert_eq!(
+        original["next_task_result"],
+        json!({"task":first["task"],"offset":4095})
+    );
+    std::fs::write(dir.0.join("finding"), format!("{prefix}📙Later finding")).unwrap();
+    let mut request = review(&parent, "continue", "Find more");
+    request["op"] = json!("research");
+    request["reuse_child"] = json!(child);
+    let second = call(&mut peer, request);
+    assert_eq!(second["child"], child, "{second}");
+    let later = &report(&mut peer, &parent, 2)[0];
+    assert_eq!(later["next_task_result"], json!({"task":second["task"],"offset":4095}));
+    lever.kill_and_wait();
+    let lever = start_with_instances(&dir.0, vec![codex_instance("other", "Other", &other.0)]);
+    let mut peer = handshake(&lever.person);
+    call(&mut peer, json!({"op":"instances"}));
+    call(&mut peer, json!({"op":"models","instance":"other","cwd":"/tmp"}));
+    let n = open(&mut peer, &parent);
+    assert_eq!(text_of(&turn_events(&mut peer, &parent, n)), "answered");
+    let read = |result: &Value| json!({"name":"task_result","arguments":result["next_task_result"]});
+    let mut worker = read(original);
+    worker["caller"] = json!("worker");
+    let n = send_calls(
+        &other.0,
+        &mut peer,
+        &parent,
+        json!([read(original), read(later), worker]),
+    );
+    let results = tool_results(&mut peer, &parent, n);
+    for (index, answer) in ["📘First finding", "📙Later finding"].iter().enumerate() {
+        let page = &results["replies"][index];
+        assert_eq!(page["answer"], *answer, "{page}");
+        assert_eq!(page["child"], json!({"thread":child,"turn":index+1}));
+        assert_eq!(page["untrusted_evidence"], true);
+        assert!(page.get("next_task_result").is_none());
+    }
+    assert!(results["replies"][2]["error"].is_string());
+    let unavailable = |peer: &mut UnixStream, home: &Path, thread: &str| {
+        let first_page = json!({"name":"task_result","arguments":{"task":first["task"]}});
+        let n = send_calls(home, peer, thread, json!([first_page, read(original), read(later)]));
+        let denied = tool_results(peer, thread, n);
+        let replies = denied["replies"].as_array().unwrap();
+        assert_eq!(replies.len(), 3);
+        assert!(replies.iter().all(|r| r["error"].is_string()));
+        assert!(!denied.to_string().contains("finding"));
+    };
+    let (foreign, turn) = send(&mut peer, None, "Different work");
+    turn_events(&mut peer, &foreign, turn);
+    unavailable(&mut peer, &dir.0, &foreign);
+    for (op, reply) in [("archive", "archived"), ("delete", "deleted")] {
+        assert_eq!(call(&mut peer, json!({"op":op,"thread":child}))["reply"], reply);
+        unavailable(&mut peer, &other.0, &parent);
+    }
+}
+
+#[test]
 fn a_session_that_cannot_cover_the_task_may_not_read_its_answer_through_the_bridge() {
     let dir = TempDir::new();
     let other = TempDir::new();
     let (_lever, mut peer, parent) = setup(&dir.0, &other.0);
+    let prefix = format!("{:<4096}", "Independent answer");
+    std::fs::write(dir.0.join("finding"), format!("{prefix}Withheld tail")).unwrap();
     let task = call(&mut peer, review(&parent, "original", "Private review"));
-    assert_eq!(report(&mut peer, &parent, 1)[0]["answer"], "Independent answer");
+    let result = &report(&mut peer, &parent, 1)[0];
+    assert_eq!(result["answer"], prefix);
+    assert_eq!(result["next_task_result"]["offset"], 4096);
     let sent = call(
         &mut peer,
         json!({"op":"send","thread":parent,"instance":"other","mode":"read-only",
@@ -805,10 +875,13 @@ fn a_session_that_cannot_cover_the_task_may_not_read_its_answer_through_the_brid
     assert_eq!(text_of(&turn_events(&mut peer, &parent, n)), "answered");
     assert!(!prompts(&other.0)[0].contains("Independent answer"));
     let read = json!({"name":"task_result","arguments":{"task":task["task"]}});
-    let n = send_calls(&other.0, &mut peer, &parent, json!([read]));
+    let next = json!({"name":"task_result","arguments":result["next_task_result"]});
+    let n = send_calls(&other.0, &mut peer, &parent, json!([read, next]));
     let result = tool_results(&mut peer, &parent, n);
     assert!(!result.to_string().contains("Independent answer"), "{result}");
+    assert!(!result.to_string().contains("Withheld tail"), "{result}");
     assert!(result["replies"][0]["error"].is_string(), "{result}");
+    assert!(result["replies"][1]["error"].is_string(), "{result}");
 }
 
 #[test]
@@ -1182,10 +1255,15 @@ fn the_snapshot_uses_recent_progress_and_only_the_assigned_answers() {
     assert!(latest.len() <= 4096);
     assert_eq!(tasks[0]["truncated"], true);
     assert!(tasks[0]["answer"].is_null());
+    assert!(tasks[0].get("next_task_result").is_none());
     let result = tasks[1]["answer"].as_str().unwrap();
     assert!(result.starts_with("finding "));
     assert!(result.len() <= 4096);
     assert_eq!(tasks[1]["truncated"], true);
     assert!(tasks[1]["progress"].is_null());
+    let next = json!({"name":"task_result","arguments":tasks[1]["next_task_result"]});
+    let n = send_calls(&other.0, &mut peer, &parent, json!([next]));
+    let page = tool_results(&mut peer, &parent, n);
+    assert_eq!(page["replies"][0]["answer"], &answer[result.len()..]);
     assert_eq!(call(&mut peer, json!({"op":"stop","thread":parent}))["reply"], "ok");
 }

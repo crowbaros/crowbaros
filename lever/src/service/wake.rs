@@ -149,8 +149,8 @@ impl Service {
                     self.review_evidence_reply(child, &task, &cwd, result.observation.as_ref())
                 }
                 ProjectCheck::Result {
-                    caller, thread, task, ..
-                } => self.checked_task_result(&caller, &thread, &task, result.folder()),
+                    caller, thread, page, ..
+                } => self.checked_task_result(&caller, &thread, &page, result.folder()),
                 ProjectCheck::Parent {
                     thread, turn, session, ..
                 } => {

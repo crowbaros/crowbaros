@@ -15807,6 +15807,19 @@ fn assigned_turn(dir: &TempDir) -> (Service, FakeHarnessHandle, Log, rusqlite::C
     assigned_turn_with_desktop(dir, None)
 }
 
+fn folder_identity(path: &std::path::Path) -> String {
+    use std::os::unix::fs::MetadataExt;
+    let folder = std::fs::metadata(path).unwrap();
+    let mut identity = format!("{}:{}", folder.dev(), folder.ino());
+    if let Ok(created) = folder.created()
+        && let Ok(timestamp) = created.duration_since(std::time::UNIX_EPOCH)
+    {
+        use std::fmt::Write as _;
+        write!(&mut identity, ":{}", timestamp.as_nanos()).unwrap();
+    }
+    identity
+}
+
 fn assigned_turn_with_desktop(
     dir: &TempDir,
     desktop: Option<PathBuf>,
@@ -15832,19 +15845,10 @@ fn assigned_turn_with_desktop(
            VALUES ('parent',1,'Question','done',1,2);",
     )
     .unwrap();
-    use std::os::unix::fs::MetadataExt;
-    let folder = std::fs::metadata("/tmp").unwrap();
-    let mut identity = format!("{}:{}", folder.dev(), folder.ino());
-    if let Ok(created) = folder.created()
-        && let Ok(timestamp) = created.duration_since(std::time::UNIX_EPOCH)
-    {
-        use std::fmt::Write as _;
-        write!(&mut identity, ":{}", timestamp.as_nanos()).unwrap();
-    }
     db.execute(
         "INSERT INTO task_groups (id,parent_thread,parent_turn,caller_key,request_hash,created_at,folder_id)
          VALUES ('group','parent',1,'key','hash',3,?1)",
-        [identity],
+        [folder_identity(std::path::Path::new("/tmp"))],
     )
     .unwrap();
     db.execute(

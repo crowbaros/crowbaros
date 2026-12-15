@@ -141,12 +141,23 @@ pub(crate) struct ReviewReturn {
     pub instance: Option<String>,
 }
 
+#[derive(serde::Deserialize, serde::Serialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct TaskResultPage {
+    pub task: String,
+    #[serde(default)]
+    pub offset: u32,
+}
+
 #[derive(serde::Serialize)]
 pub(crate) struct ReviewResult {
     #[serde(flatten)]
     pub task: TaskSummary,
+    pub untrusted_evidence: bool,
     pub answer: Option<String>,
     pub truncated: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub next_task_result: Option<TaskResultPage>,
 }
 
 #[derive(serde::Serialize)]

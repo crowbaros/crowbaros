@@ -632,8 +632,14 @@ fn the_parent_gets_a_bounded_quoted_excerpt_or_just_the_outcome() {
         if state == "done" {
             let excerpt = result["answer"].as_str().unwrap();
             assert!(text.starts_with(excerpt) && (4093..=4096).contains(&excerpt.len()));
+            assert_eq!(
+                result["next_task_result"],
+                json!({"task":"check","offset":excerpt.len()})
+            );
+            assert_eq!(result["untrusted_evidence"], true);
         } else {
             assert!(result["answer"].is_null());
+            assert!(result.get("next_task_result").is_none());
         }
         assert_eq!(saved_returns(&db), 1);
         svc.shutdown(&mut log).unwrap();

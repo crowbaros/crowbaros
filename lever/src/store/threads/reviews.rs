@@ -1,6 +1,6 @@
 use super::{
     NewThread, REVIEW_THREADS, ReviewFolder, ReviewGroup, ReviewPlan, ReviewResult, ReviewReturn, Store, TASK_COLUMNS,
-    TaskEvidence, TaskProgress, TurnOrigin, task_summary,
+    TaskEvidence, TaskProgress, TaskResultPage, TurnOrigin, task_summary,
 };
 use crate::harness::{REVIEW_ACCESS, ReviewSession};
 use crate::observation::Observation;
@@ -75,25 +75,35 @@ fn receipt(request: &ReviewGroup, group: String, tasks: &[TaskSummary]) -> Revie
     }
 }
 
-fn review_result(row: &rusqlite::Row<'_>) -> rusqlite::Result<ReviewResult> {
+fn review_result(row: &rusqlite::Row<'_>, offset: u32) -> rusqlite::Result<ReviewResult> {
     let bytes = row.get::<_, Option<Vec<u8>>>("excerpt")?;
     let truncated = bytes.as_ref().is_some_and(|b| b.len() > REVIEW_EXCERPT_BYTES);
     let mut task = task_summary(row)?;
-    let answer = bytes.map(|bytes| {
-        let text = String::from_utf8_lossy(&bytes);
+    let answer = bytes.map(|mut bytes| {
         if task.ended.is_none() {
+            let text = String::from_utf8_lossy(&bytes);
             text[text.ceil_char_boundary(text.len().saturating_sub(REVIEW_EXCERPT_BYTES))..].to_owned()
         } else {
-            text[..text.floor_char_boundary(REVIEW_EXCERPT_BYTES)].to_owned()
+            bytes.truncate(REVIEW_EXCERPT_BYTES);
+            bytes.utf8_chunks().next().map_or("", |chunk| chunk.valid()).to_owned()
         }
     });
+    let next_task_result = answer
+        .as_ref()
+        .filter(|_| truncated && task.ended.is_some())
+        .map(|text| TaskResultPage {
+            task: task.id.clone(),
+            offset: offset + text.len() as u32,
+        });
     if task.state != TaskState::Refused {
         task.error = None;
     }
     Ok(ReviewResult {
         task,
+        untrusted_evidence: true,
         answer,
         truncated,
+        next_task_result,
     })
 }
 
@@ -483,18 +493,24 @@ impl Store {
         self.results_for(&target.parent, Some(&target.group), None)
     }
 
-    pub(crate) fn task_result(&self, parent: &str, task: &str) -> Result<Option<ReviewResult>, String> {
-        self.results_for(parent, None, Some(task)).map(|mut rows| rows.pop())
+    pub(crate) fn task_result(&self, parent: &str, page: &TaskResultPage) -> Result<Option<ReviewResult>, String> {
+        self.results_for(parent, None, Some(page)).map(|mut rows| rows.pop())
     }
 
-    fn results_for(&self, parent: &str, group: Option<&str>, task: Option<&str>) -> Result<Vec<ReviewResult>, String> {
-        const LIMIT: usize = REVIEW_EXCERPT_BYTES;
+    fn results_for(
+        &self,
+        parent: &str,
+        group: Option<&str>,
+        page: Option<&TaskResultPage>,
+    ) -> Result<Vec<ReviewResult>, String> {
+        let task = page.map(|p| &p.task);
+        let offset = page.map_or(0, |p| p.offset);
         let failed = |e| format!("could not read the review results: {e}");
         let mut statement = self
             .conn
             .prepare(&format!(
                 "SELECT g.parent_thread,{TASK_COLUMNS},
-                    CASE WHEN t.state='done' AND c.state='done' THEN substr(CAST(c.answer AS BLOB),1,?3) END AS excerpt
+                    CASE WHEN t.state='done' AND c.state='done' THEN substr(CAST(c.answer AS BLOB),?5+1,?3) END AS excerpt
              FROM task_groups g JOIN tasks t ON t.group_id=g.id
              LEFT JOIN turns c ON c.thread_id=t.child_thread AND c.turn_number=t.child_turn
              WHERE g.parent_thread=?2 AND ((g.id=?1 AND g.delivery='ready')
@@ -503,7 +519,10 @@ impl Store {
             ))
             .map_err(failed)?;
         statement
-            .query_map(params![group, parent, LIMIT as i64 + 1, task], review_result)
+            .query_map(
+                params![group, parent, REVIEW_EXCERPT_BYTES as i64 + 1, task, offset],
+                |row| review_result(row, offset),
+            )
             .map_err(failed)?
             .collect::<Result<_, _>>()
             .map_err(failed)
@@ -534,7 +553,7 @@ impl Store {
             .query_map(
                 params![parent, REVIEW_EXCERPT_BYTES as i64 + 1, (limit + 1) as i64],
                 |row| {
-                    let mut result = review_result(row)?;
+                    let mut result = review_result(row, 0)?;
                     let progress = if result.task.ended.is_none() {
                         result.answer.take()
                     } else {

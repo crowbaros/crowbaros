@@ -1,4 +1,5 @@
 use super::*;
+use serde_json::Value;
 
 fn caller(
     dir: &TempDir,
@@ -43,6 +44,142 @@ fn give(auth: &str) -> serde_json::Value {
     json!({"op":"mcp-call","auth":auth,"meta_session":"main","tool":"delegate","arguments":{
         "key":"answer","assignments":[{"instance":"fake","model":"example","effort":"high","brief":"Read the file."}]
     }})
+}
+
+fn saved_answer(dir: &TempDir, db: &rusqlite::Connection, parent: &str, answer: &str) {
+    db.execute(
+        "INSERT INTO threads (id,title,cwd,waits_stopped,created_at,updated_at) VALUES ('child','Review',?1,1,1,2)",
+        [dir.0.to_str().unwrap()],
+    )
+    .unwrap();
+    db.execute(
+        "INSERT INTO turns (thread_id,turn_number,message,answer,state,created_at,ended_at)
+         VALUES ('child',1,'Private brief',?1,'done',1,2), ('child',2,'Private follow-up','Later answer','done',3,4)",
+        [answer],
+    )
+    .unwrap();
+    db.execute(
+        "INSERT INTO task_groups (id,parent_thread,parent_turn,caller_key,request_hash,created_at,delivery,folder_id)
+         VALUES ('group',?1,1,'key','hash',1,'held',?2)",
+        (parent, folder_identity(&dir.0)),
+    )
+    .unwrap();
+    db.execute_batch(
+        "INSERT INTO tasks (id,group_id,position,instance,model,cwd,access,state,created_at,ended_at,child_thread,child_turn)
+           SELECT 'item','group',0,'fake','example',cwd,'read-only','done',1,2,'child',1 FROM threads WHERE id='child';
+         INSERT INTO acts (id,thread_id,turn_number,harness_call_id,kind,title,state,detail,seq)
+           VALUES ('tool','child',1,'call','command','Private command','done','Private log',1);
+         INSERT INTO requests (id,thread_id,turn_number,kind,title,answers,state,seq)
+           VALUES ('ask','child',1,'permission','Private question','[]','answered',1);"
+    ).unwrap();
+}
+
+fn result_call(auth: &str, arguments: &Value) -> Value {
+    json!({"op":"mcp-call","auth":auth,"meta_session":"main","tool":"task_result","arguments":arguments})
+}
+
+fn result_reply(svc: &mut Service, log: &mut Log, auth: &str, arguments: &Value) -> Value {
+    svc.handle_request(2, false, true, &result_call(auth, arguments), log)
+        .reply
+        .unwrap_or_else(|| project_reply(svc, log, 2))
+}
+
+#[test]
+fn task_result_reads_only_the_assigned_answer_without_starting_or_resuming_work() {
+    let dir = TempDir::new();
+    let (mut svc, handle, mut log, db, parent, auth, _) = caller(&dir, HarnessKind::OpenCode);
+    let answer = format!("{}📘{}漢Finding after both cuts.", "a".repeat(4095), "b".repeat(4091));
+    saved_answer(&dir, &db, &parent, &answer);
+    handle.take_calls();
+    let mut read = |arguments: &Value| {
+        let reply = result_reply(&mut svc, &mut log, &auth, arguments);
+        assert_eq!(reply["ok"], true, "{reply}");
+        let text = reply["text"].as_str().unwrap();
+        assert!(!text.contains("Private") && !text.contains("Later answer"));
+        let page: Value = serde_json::from_str(text).unwrap();
+        assert_eq!(page["untrusted_evidence"], true);
+        assert_eq!(page["child"], json!({"thread":"child","turn":1}));
+        page
+    };
+    let first = read(&json!({"task":"item"}));
+    assert_eq!(first["truncated"], true);
+    assert_eq!(first["next_task_result"], json!({"task":"item","offset":4095}));
+    let second = read(&first["next_task_result"]);
+    assert_eq!(second["truncated"], true);
+    assert_eq!(second, read(&first["next_task_result"]));
+    assert_eq!(second["next_task_result"], json!({"task":"item","offset":8190}));
+    let last = read(&second["next_task_result"]);
+    assert_eq!(last["answer"], "漢Finding after both cuts.");
+    assert_eq!(last["truncated"], false);
+    assert!(last.get("next_task_result").is_none());
+    let mut assembled = String::new();
+    for page in [&first, &second, &last] {
+        let text = page["answer"].as_str().unwrap();
+        assert!(text.len() <= 4096);
+        assembled.push_str(text);
+    }
+    assert_eq!(assembled, answer);
+    assert_eq!(handle.spawns(), 1);
+    assert!(handle.take_calls().is_empty());
+    assert_eq!(task_delivery(&db), "held");
+    let stopped = |thread: &str| {
+        db.query_row("SELECT waits_stopped FROM threads WHERE id=?1", [thread], |row| {
+            row.get::<_, bool>(0)
+        })
+        .unwrap()
+    };
+    assert!(stopped("child"));
+    let pending = svc.handle_request(
+        2,
+        false,
+        true,
+        &result_call(&auth, &first["next_task_result"]),
+        &mut log,
+    );
+    assert!(pending.reply.is_none());
+    let stop = svc.handle_request(1, true, false, &json!({"op":"stop","thread":parent}), &mut log);
+    assert_eq!(stop.reply.unwrap()["reply"], "ok");
+    let refused = project_reply(&mut svc, &mut log, 2);
+    assert_eq!(refused["ok"], false);
+    assert!(refused["text"].as_str().unwrap().contains("current turn"));
+    assert!(stopped(&parent));
+    svc.shutdown(&mut log).unwrap();
+}
+
+#[test]
+fn task_result_checks_the_offset_and_stops_at_an_exact_page_boundary() {
+    let dir = TempDir::new();
+    let (mut svc, _handle, mut log, db, parent, auth, _) = caller(&dir, HarnessKind::OpenCode);
+    let tail = "漢\0".repeat(1024);
+    let answer = format!("{}{tail}", "📘".repeat(1024));
+    saved_answer(&dir, &db, &parent, &answer);
+    let last = json!({"task":"item","offset":4096});
+    let reply = result_reply(&mut svc, &mut log, &auth, &last);
+    let page: Value = serde_json::from_str(reply["text"].as_str().unwrap()).unwrap();
+    assert_eq!(page["answer"], tail);
+    assert_eq!(page["truncated"], false);
+    assert!(page.get("next_task_result").is_none());
+    for arguments in [
+        json!({"task":"item","offset":1}),
+        json!({"task":"item","offset":answer.len()}),
+        json!({"task":"item","offset":u32::MAX}),
+        json!({"task":"item","offset":u64::MAX}),
+        json!({"task":"item","offset":-1}),
+        json!({"task":"item","offset":1.5}),
+        json!({"task":"item","offset":null}),
+        json!({"task":"item","offset":"4096"}),
+        json!({"task":"item","turn":2}),
+        json!({"task":"item","limit":65536}),
+        json!(["item", 4096]),
+    ] {
+        let reply = result_reply(&mut svc, &mut log, &auth, &arguments);
+        assert_eq!(reply["ok"], false, "{arguments}: {reply}");
+    }
+    db.execute("UPDATE task_groups SET folder_id='different'", []).unwrap();
+    let refused = result_reply(&mut svc, &mut log, &auth, &last);
+    assert_eq!(refused["ok"], false);
+    assert!(!refused.to_string().contains("漢"));
+    svc.shutdown(&mut log).unwrap();
 }
 
 #[test]
