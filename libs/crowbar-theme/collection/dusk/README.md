@@ -40,12 +40,12 @@ The [installed entries](../../README.md#installed-originals) share the art.
 ## Reproduction
 
 From the repository root, with the Python packages cached, regenerate the
-five files in place and run the [offline review](../../tests/dusk.rs).
+five files in place and run the [offline review](../../tests/families/bundles/dusk.rs).
 
 ```sh
 uv run --offline --no-project --python 3.14 --with numpy==2.5.5 --with pillow==12.3.0 \
   python libs/crowbar-theme/collection/dusk/source/dusk.py
-cargo test --locked --all-features -p crowbar-theme --test dusk
+cargo test --locked --all-features -p crowbar-theme --test families bundles::dusk::
 ```
 
 Two renders with Python 3.14.10, NumPy 2.5.5, Pillow 12.3.0 and libwebp 1.6.0
@@ -72,7 +72,7 @@ keeps 12 fractional bits and Rain Delay's colors keep seven until the
 focus blend. Rounding, edge sampling and WebP compression can change
 individual pixels.
 
-Run `cargo test --locked -p crowbar-theme --features procedural --test procedural_dusk`
+Run `cargo test --locked -p crowbar-theme --features procedural --test families procedural::dusk::`
 to check the filenames, landmarks, crops, size limits and cancellation.
 
 ## Review

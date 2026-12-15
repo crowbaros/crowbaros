@@ -58,12 +58,12 @@ Ridge filters round to whole pixels. Vesper's stars and meteor scale with
 the scene. Grain is drawn afresh at each output pixel. Floating-point
 rounding and WebP compression can change individual color values.
 
-Run `cargo test --locked -p crowbar-theme --features procedural --test procedural_afterglow`
+Run `cargo test --locked -p crowbar-theme --features procedural --test families procedural::afterglow::`
 to check the filenames, seeded landmarks, crops, size limits and cancellation.
 
 ## Review scope
 
-The [integration test](../../tests/afterglow.rs) resolves the local files
+The [integration test](../../tests/families/bundles/afterglow.rs) resolves the local files
 and runs the shared desktop contrast checks on both variants. Static
 mockups used the editor, terminal, selection and status examples from the
 [review scenes](../../src/review/scenes.rs).

@@ -119,13 +119,13 @@ Run from the repository root with the Python packages cached.
 ```sh
 uv run --offline --no-project --with pillow==12.3.0 --with numpy==2.5.5 --python 3.14 \
   python libs/crowbar-theme/collection/gruvbox/source/gruvbox.py
-cargo test --locked --all-features -p crowbar-theme --test gruvbox
+cargo test --locked --all-features -p crowbar-theme --test families bundles::gruvbox::
 ```
 
 Two runs with Python 3.14.10 and libwebp 1.6.0 at quality 80 and method 6
 reproduced each print byte for byte. Other versions may encode differently.
 
-The [offline tests](../../tests/gruvbox.rs) exercise the embedded fallback,
+The [offline tests](../../tests/families/bundles/gruvbox.rs) exercise the embedded fallback,
 standalone copies with and without art, and all six v2 palettes. Each
 resolves without warnings and passes all 76 [review pairs](../../src/review/mod.rs),
 including statuses, muted text, focus and overlay fallbacks. The table

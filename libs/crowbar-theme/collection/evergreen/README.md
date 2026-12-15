@@ -69,8 +69,8 @@ colors, and the lake's eight-bit reflection buffer can produce small
 differences from the uncompressed Python render. The reflection and
 Hemlock's soft shadow clamp at the visible edges.
 
-Run `cargo test --locked -p crowbar-theme --features procedural --test procedural_evergreen`
-for the [native rendering checks](../../tests/procedural_evergreen.rs).
+Run `cargo test --locked -p crowbar-theme --features procedural --test families procedural::evergreen::`
+for the [native rendering checks](../../tests/families/procedural/evergreen.rs).
 
 ## Reproduce offline
 
@@ -90,8 +90,8 @@ wc -c "$family"/theme.json "$family"/wallpapers/*.webp
 
 ## Review
 
-Run `cargo test --locked --all-features -p crowbar-theme --test evergreen`.
-The [test](../../tests/evergreen.rs) resolves the bundle against an empty
+Run `cargo test --locked --all-features -p crowbar-theme --test families bundles::evergreen::`.
+The [test](../../tests/families/bundles/evergreen.rs) resolves the bundle against an empty
 catalog, checks both orders and defaults, and verifies attribution, terms,
 dimensions and the flattened manifest and bytes. A palette-only export
 also resolves offline with no wallpaper references.

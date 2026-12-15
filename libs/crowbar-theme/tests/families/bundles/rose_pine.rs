@@ -1,5 +1,4 @@
 // SPDX-License-Identifier: MIT
-#![cfg(feature = "validation")]
 
 use crowbar_theme::{
     Appearance, contrast_ratio, hex, mix, parse_hex, review, rgb_components,
@@ -10,8 +9,8 @@ use serde_json::Value;
 use std::{fs, io::Cursor, path::Path, sync::LazyLock};
 
 const ART: [&str; 2] = ["alpine-nocturne", "first-bloom"];
-const NOTICES: &str = include_str!("../collection/rose-pine/NOTICES");
-const UPSTREAM: &str = include_str!("../collection/rose-pine/source/upstream.json");
+const NOTICES: &str = include_str!("../../../collection/rose-pine/NOTICES");
+const UPSTREAM: &str = include_str!("../../../collection/rose-pine/source/upstream.json");
 static FAMILY: LazyLock<ResolvedBundle> = LazyLock::new(|| {
     let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("collection/rose-pine");
     resolve_bundle(&path, &LocalCatalog::new()).unwrap_or_else(|error| panic!("Invalid Rosé Pine bundle · {error}"))
@@ -124,7 +123,7 @@ fn muted_text_and_selected_rows_stay_distinct_on_every_surface() {
 
 #[test]
 fn both_prints_flatten_with_credits_and_the_bundle_carries_all_three_mit_notices() {
-    let mit = include_str!("../../../LICENSE");
+    let mit = include_str!("../../../../../LICENSE");
     for owner in ["mvllow", "Rosé Pine", "2026 CrowbarOS contributors"] {
         assert!(NOTICES.contains(&mit.replace("2026 CrowbarOS contributors", owner)));
     }
@@ -139,7 +138,7 @@ fn both_prints_flatten_with_credits_and_the_bundle_carries_all_three_mit_notices
     let flat = FAMILY.flatten(&ART).unwrap();
     assert_eq!(
         flat.manifest,
-        serde_json::from_str::<Value>(include_str!("../collection/rose-pine/theme.json")).unwrap()
+        serde_json::from_str::<Value>(include_str!("../../../collection/rose-pine/theme.json")).unwrap()
     );
     assert_eq!(flat.wallpapers.len(), ART.len());
     for (id, title) in ART.into_iter().zip(["Alpine Nocturne", "First Bloom"]) {

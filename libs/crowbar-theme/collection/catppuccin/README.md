@@ -103,14 +103,14 @@ family=libs/crowbar-theme/collection/catppuccin
 uv run --offline --no-project --with pillow==12.3.0 --with numpy==2.5.5 \
   --python 3.14 python "$family/source/cafe.py" target/catppuccin/reproduction
 diff -qr "$family/wallpapers" target/catppuccin/reproduction
-cargo test --locked --all-features -p crowbar-theme --test catppuccin
+cargo test --locked --all-features -p crowbar-theme --test families bundles::catppuccin::
 ```
 
 Two offline renders produced byte-identical 2560 × 1440 RGB WebPs with
 Python 3.14.10, NumPy 2.5.5, Pillow 12.3.0 and libwebp 1.6.0 at quality 90,
 method 6. Other encoder versions may produce different bytes.
 
-The [family tests](../../tests/catppuccin.rs) resolve against an empty
+The [family tests](../../tests/families/bundles/catppuccin.rs) resolve against an empty
 catalog, rebuild every role from the reference, exercise the embedded Mocha
 fallback and reopen full and single-flavor drafts with notices. Each flavor
 passed all 76 [review pairs](../../src/review/mod.rs) without validation

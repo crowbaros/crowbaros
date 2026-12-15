@@ -1,7 +1,5 @@
 // SPDX-License-Identifier: MIT
 
-#![cfg(feature = "validation")]
-
 use crowbar_theme::{
     Appearance, ThemeColors, contrast_ratio, mix, parse_hex,
     review::{self, Status, Syntax},
@@ -28,7 +26,7 @@ fn both_dracula_variants_pass_desktop_review_offline() {
     assert!(report.warnings.is_empty(), "{:?}", report.warnings);
     assert!(report.export_restrictions.is_empty());
 
-    let source: Value = serde_json::from_str(include_str!("../collection/dracula/source/swatches.json")).unwrap();
+    let source: Value = serde_json::from_str(include_str!("../../../collection/dracula/source/swatches.json")).unwrap();
     for (key, tone, art) in [
         ("classic", Appearance::Dark, ART),
         ("alucard", Appearance::Light, ["first-bell", "moonrise"]),
@@ -133,8 +131,8 @@ fn check_mapping(source: &Value, tone: Appearance, colors: &ThemeColors) -> Resu
 fn standalone_drafts_keep_credits_and_fall_back_to_the_canvas_without_art() {
     let catalog = LocalCatalog::new();
     let family = resolve_bundle(Path::new(FAMILY), &catalog).unwrap();
-    let notices = include_str!("../collection/dracula/NOTICES.txt");
-    let license = include_str!("../../../LICENSE");
+    let notices = include_str!("../../../collection/dracula/NOTICES.txt");
+    let license = include_str!("../../../../../LICENSE");
     let terms = license.splitn(3, "\n\n").nth(2).unwrap();
     assert_eq!(notices.matches("Copyright (c) 2023 Dracula Theme").count(), 2);
     assert_eq!(notices.matches(terms).count(), 3);
@@ -147,7 +145,7 @@ fn standalone_drafts_keep_credits_and_fall_back_to_the_canvas_without_art() {
     assert!(family.attribution.credits.as_ref().unwrap().contains("NOTICES.txt"));
     assert_eq!(family.wallpapers.len(), ART.len());
     let draft = family.flatten(&ART).unwrap();
-    let manifest: Value = serde_json::from_str(include_str!("../collection/dracula/theme.json")).unwrap();
+    let manifest: Value = serde_json::from_str(include_str!("../../../collection/dracula/theme.json")).unwrap();
     assert_eq!(draft.manifest, manifest);
     assert_eq!(draft.wallpapers.len(), ART.len());
     for id in ART {

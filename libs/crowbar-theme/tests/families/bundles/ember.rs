@@ -1,7 +1,5 @@
 // SPDX-License-Identifier: MIT
 
-#![cfg(feature = "validation")]
-
 use crowbar_theme::{
     Appearance, ThemeColors, contrast_ratio, review, rgb_to_hsl,
     validation::{Attribution, LocalCatalog, resolve_bundle},
@@ -57,7 +55,8 @@ fn ember_resolves_offline_and_exports_both_palettes_and_all_five_studies() {
     }
 
     let draft = family.flatten(&dark).unwrap();
-    let manifest: serde_json::Value = serde_json::from_str(include_str!("../collection/ember/theme.json")).unwrap();
+    let manifest: serde_json::Value =
+        serde_json::from_str(include_str!("../../../collection/ember/theme.json")).unwrap();
     assert_eq!(draft.manifest, manifest);
     assert_eq!(family.wallpapers.len(), dark.len());
     assert_eq!(draft.wallpapers.len(), dark.len());

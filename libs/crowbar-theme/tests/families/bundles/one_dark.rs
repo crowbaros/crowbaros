@@ -1,5 +1,4 @@
 // SPDX-License-Identifier: MIT
-#![cfg(feature = "validation")]
 
 use crowbar_theme::{
     Appearance, contrast_ratio, hex, hsl_to_rgb, parse_hex,
@@ -11,7 +10,7 @@ use serde_json::Value;
 use std::{collections::BTreeMap, fs, io::Cursor, path::Path, sync::LazyLock};
 
 const ART: [&str; 2] = ["nightside", "dayside"];
-const NOTICES: &str = include_str!("../collection/one-dark/LICENSES.txt");
+const NOTICES: &str = include_str!("../../../collection/one-dark/LICENSES.txt");
 
 static FAMILY: LazyLock<Result<ResolvedBundle, ValidationError>> = LazyLock::new(|| {
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("collection/one-dark");
@@ -43,7 +42,7 @@ struct Reference {
 fn both_standalone_variants_follow_the_recorded_atom_swatches_and_lightness_changes() {
     let family = FAMILY.as_ref().unwrap();
     let reference: Reference =
-        serde_json::from_str(include_str!("../collection/one-dark/source/palette.json")).unwrap();
+        serde_json::from_str(include_str!("../../../collection/one-dark/source/palette.json")).unwrap();
     let report = &family.report;
     assert_eq!(report.schema_version, 2);
     assert_eq!(report.id, "one-dark");
@@ -125,7 +124,7 @@ fn both_palettes_pass_review_and_keep_code_readable_on_selected_rows() {
 #[test]
 fn flat_copies_with_both_notices_reopen_offline_with_or_without_art() {
     let family = FAMILY.as_ref().unwrap();
-    let original: Value = serde_json::from_str(include_str!("../collection/one-dark/theme.json")).unwrap();
+    let original: Value = serde_json::from_str(include_str!("../../../collection/one-dark/theme.json")).unwrap();
     assert!(family.report.export_restrictions.is_empty());
     assert_eq!(
         family.attribution.author.as_deref(),
@@ -134,7 +133,7 @@ fn flat_copies_with_both_notices_reopen_offline_with_or_without_art() {
     assert_eq!(family.attribution.license.as_deref(), Some("MIT"));
     assert!(original["credits"].as_str().unwrap().contains("LICENSES.txt"));
     assert!(NOTICES.contains("Copyright (c) 2016 GitHub Inc."));
-    assert!(NOTICES.ends_with(include_str!("../../../LICENSE")));
+    assert!(NOTICES.ends_with(include_str!("../../../../../LICENSE")));
     assert_eq!(NOTICES.matches("Permission is hereby granted").count(), 2);
 
     for allowed in [&ART[..], &[]] {
