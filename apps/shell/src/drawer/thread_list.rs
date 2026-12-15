@@ -23,7 +23,7 @@ const COPY_WIDTH: f32 = 168.;
 const MENU_ITEM: f32 = 30.;
 const MENU_PAD: f32 = 6.;
 /// A rule between two groups of items, with the room around it.
-const MENU_RULE: f32 = 9.;
+const MENU_GROUP_GAP: f32 = 8.;
 /// The room kept between a menu and the surface's edge.
 const MENU_EDGE: f32 = 8.;
 
@@ -61,7 +61,7 @@ pub(crate) fn step_row(entries: &[MenuEntry], from: Option<usize>, down: bool) -
 /// How tall the menu is, for `groups` of items.
 fn menu_height(groups: &[Vec<MenuEntry>]) -> f32 {
     let items: usize = groups.iter().map(Vec::len).sum();
-    2. * MENU_PAD + items as f32 * MENU_ITEM + groups.len().saturating_sub(1) as f32 * MENU_RULE
+    2. * MENU_PAD + items as f32 * MENU_ITEM + groups.len().saturating_sub(1) as f32 * MENU_GROUP_GAP
 }
 
 /// Where a menu of `size` goes so that it opens at `at` and stays inside a
@@ -993,7 +993,6 @@ impl AgentSurface {
             within,
         );
 
-        let rule = style::hairline(p);
         let mut panel = self
             .menu_panel("thread-menu", "Thread", MENU_WIDTH, p)
             .left(px(left))
@@ -1002,19 +1001,12 @@ impl AgentSurface {
         let mut copy_row_top = top;
         for (group_ix, group) in groups.iter().enumerate() {
             if group_ix > 0 {
-                panel = panel.child(
-                    div()
-                        .w_full()
-                        .h(px(MENU_RULE))
-                        .flex()
-                        .items_center()
-                        .child(div().w_full().h(px(1.)).bg(rgb(rule))),
-                );
+                panel = panel.child(div().flex_none().h(px(MENU_GROUP_GAP)));
             }
             for entry in group {
                 let opens = entry.item == MenuItem::Copy;
                 if opens {
-                    copy_row_top = top + MENU_PAD + index as f32 * MENU_ITEM + group_ix as f32 * MENU_RULE;
+                    copy_row_top = top + MENU_PAD + index as f32 * MENU_ITEM + group_ix as f32 * MENU_GROUP_GAP;
                 }
                 let on = menu.row == Some(index) || (opens && menu.copy_open);
                 panel = panel.child(self.menu_item(entry, on, opens, p, cx));

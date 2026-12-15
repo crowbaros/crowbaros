@@ -275,14 +275,12 @@ impl AgentSurface {
             );
         }
 
-        pill = pill
-            .child(div().w(px(1.)).h(px(16.)).mx(px(2.)).bg(rgb(style::hairline(p))))
-            .child(
-                pill_btn("selection-quote", None, "Quote", Some("Super+Q")).on_click(cx.listener(|this, _, w, cx| {
-                    this.close_thread_menu(cx);
-                    this.open_quote_popover_from_selection(w, cx);
-                })),
-            );
+        pill = pill.child(
+            pill_btn("selection-quote", None, "Quote", Some("Super+Q")).on_click(cx.listener(|this, _, w, cx| {
+                this.close_thread_menu(cx);
+                this.open_quote_popover_from_selection(w, cx);
+            })),
+        );
 
         Some(deferred(pill).with_priority(1))
     }
@@ -704,8 +702,6 @@ impl AgentSurface {
                 .px(px(TRAY_INSET))
                 .pt(px(8.))
                 .pb(px(6.))
-                .border_b_1()
-                .border_color(rgb(style::hairline(p)))
                 .flex()
                 .flex_col()
                 .gap(px(4.))

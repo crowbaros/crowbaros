@@ -2435,6 +2435,8 @@ mod tests {
 
         let secondary = super::render::button_colors(p, false);
         assert_eq!(secondary.text, p.text);
+        assert_eq!(secondary.border, None);
+        assert_eq!(secondary.focus_border, p.focus);
         assert_eq!(secondary.focus_bg, Some(p.surface));
         assert_eq!(secondary.hover_bg, Some(p.surface));
     }

@@ -612,16 +612,7 @@ impl AgentSurface {
         ))
         .on_click(cx.listener(move |this, _, w, cx| this.move_to(!popped, w, cx)));
 
-        if !popped && state.task_parent().is_none() {
-            bar = bar.child(
-                div()
-                    .flex_none()
-                    .mx(px(4.))
-                    .w(px(1.))
-                    .h(px(16.))
-                    .bg(rgb(style::mix(p.canvas, p.line, 0.45))),
-            );
-        }
+        let dock_button = dock_button.when(!popped && state.task_parent().is_none(), |d| d.ml(px(8.)));
         if !popped {
             return bar.child(dock_button).child(
                 style::icon_button("close-agent-surface", "close", "Put away (Super+Space)", true, p)
@@ -647,9 +638,7 @@ impl AgentSurface {
         .id_prefix("agent-window")
         .focus(&controls_focus);
 
-        bar.child(dock_button)
-            .child(div().flex_none().mx(px(4.)).w(px(1.)).h(px(16.)).bg(rgb(p.line)))
-            .child(controls)
+        bar.child(dock_button.mr(px(8.))).child(controls)
     }
 
     /// The further actions of a thread, under its header where the drawer is
@@ -937,7 +926,6 @@ impl AgentSurface {
         let home = proj.browse_home.as_deref();
         let step = self.project_step;
         let query = self.project_search.read(cx).text().trim().to_lowercase();
-        let rule = style::hairline(p);
         let busy = state.loading();
         let label = |text: &'static str| {
             div()
@@ -979,9 +967,7 @@ impl AgentSurface {
             .pr(px(6.))
             .flex()
             .items_center()
-            .gap(px(4.))
-            .border_b_1()
-            .border_color(rgb(rule));
+            .gap(px(4.));
         if step != ProjectStep::Sources {
             bar = bar.child(
                 style::icon_button("agent-project-back", "chevron-left", "Back (Esc)", true, p)
@@ -1213,8 +1199,6 @@ impl AgentSurface {
                                 .px(px(12.))
                                 .py(px(10.))
                                 .mt(px(6.))
-                                .border_t_1()
-                                .border_color(rgb(rule))
                                 .flex()
                                 .items_center()
                                 .gap(px(10.))
@@ -1292,8 +1276,6 @@ impl AgentSurface {
                 .w_full()
                 .px(px(14.))
                 .py(px(8.))
-                .border_t_1()
-                .border_color(rgb(rule))
                 .font_family("IBM Plex Mono")
                 .text_size(px(style::META))
                 .text_color(rgb(p.muted))
@@ -1344,8 +1326,7 @@ impl AgentSurface {
         };
         let rows = waits
             .into_iter()
-            .enumerate()
-            .map(|(place, wait)| {
+            .map(|wait| {
                 let (line, tone) = wait_line(wait, today);
                 let title = wait_title(wait, today);
                 let color = match tone {
@@ -1357,7 +1338,6 @@ impl AgentSurface {
                     .w_full()
                     .px(px(12.))
                     .py(px(7.))
-                    .when(place > 0, |row| row.border_t_1().border_color(rgb(style::hairline(p))))
                     .flex()
                     .items_center()
                     .gap(px(10.))
@@ -1405,8 +1385,6 @@ impl AgentSurface {
                 .w_full()
                 .rounded(px(style::RADIUS_L))
                 .bg(rgb(field_fill(p)))
-                .border_1()
-                .border_color(rgb(p.line))
                 .py(px(4.))
                 .flex()
                 .flex_col()
@@ -1420,7 +1398,6 @@ impl AgentSurface {
                         .flex()
                         .items_center()
                         .gap(px(6.))
-                        .when(!folded, |row| row.border_b_1().border_color(rgb(style::hairline(p))))
                         .cursor_pointer()
                         .text_size(px(style::SMALL))
                         .font_weight(FontWeight::SEMIBOLD)
@@ -1777,16 +1754,7 @@ impl AgentSurface {
                 .items_center()
                 .gap(px(4.))
                 .children(settings)
-                .when_some(buttons, |row, btns| {
-                    row.child(btns).child(
-                        div()
-                            .flex_none()
-                            .w(px(1.))
-                            .h(px(14.))
-                            .mx(px(2.))
-                            .bg(rgb(style::hairline(p))),
-                    )
-                })
+                .when_some(buttons, |row, btns| row.child(btns.mr(px(8.))))
                 .child(send)
         };
         let ask = controller
@@ -2063,8 +2031,6 @@ impl AgentSurface {
             .px(px(10.))
             .pt(px(8.))
             .pb(px(6.))
-            .border_b_1()
-            .border_color(rgb(style::hairline(p)))
             .flex()
             .flex_col()
             .gap(px(6.));
@@ -2091,7 +2057,7 @@ impl AgentSurface {
                         .rounded(px(style::RADIUS_S))
                         .bg(rgb(p.surface))
                         .border_1()
-                        .border_color(rgb(style::hairline(p)))
+                        .border_color(transparent_black())
                         .flex()
                         .items_center()
                         .gap(px(5.))
@@ -2142,7 +2108,7 @@ impl AgentSurface {
                         .rounded(px(style::RADIUS_S))
                         .bg(rgb(p.surface))
                         .border_1()
-                        .border_color(rgb(style::hairline(p)))
+                        .border_color(transparent_black())
                         .flex()
                         .items_center()
                         .gap(px(5.))
