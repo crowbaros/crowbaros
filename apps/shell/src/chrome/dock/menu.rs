@@ -123,11 +123,7 @@ impl Menu {
             &model.dock.minimized_order,
             &model.snapshot,
         );
-        let fit = super::dock_fit_with_shelf(
-            model.dock.slots.len(),
-            dock::shelf_slot_count(entries.len()),
-            display_width,
-        );
+        let fit = super::DockFit::for_model(model, &entries, display_width);
         let label = target.label(model, &entries, fit)?;
         match target {
             Target::Applications => return None,
@@ -720,10 +716,11 @@ fn toggle(model: Entity<Model>, target: Target, cx: &mut App) {
     let Some(first) = menu.rows.into_iter().next() else {
         return;
     };
-    let (namespace, app) = match &target {
-        Target::App(id) => ("dock-menu", Some(id.clone())),
-        Target::Window(_) => ("dock-shelf-menu", None),
-        Target::Overflow => ("dock-minimized", None),
+    let menu_for = target.clone();
+    let namespace = match &target {
+        Target::App(_) => "dock-menu",
+        Target::Window(_) => "dock-shelf-menu",
+        Target::Overflow => "dock-minimized",
         Target::Applications => return,
     };
     let owner = model.clone();
@@ -755,7 +752,7 @@ fn toggle(model: Entity<Model>, target: Target, cx: &mut App) {
         Ok(w) => {
             model.update(cx, |m, _| {
                 m.active_popover = Some(ActivePopover::new(w));
-                m.dock_menu_for = app;
+                m.dock_menu_for = Some(menu_for);
             });
             cx.refresh_windows();
         }

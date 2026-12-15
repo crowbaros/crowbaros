@@ -35,6 +35,14 @@ fn fits(pins: &[String]) -> bool {
 /// additional windows collapse into a `+N` overflow pill.
 pub(crate) const MAX_SHELF_ICONS: usize = 5;
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) enum Target {
+    Applications,
+    App(String),
+    Window(String),
+    Overflow,
+}
+
 /// What the dock holds.
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) struct Dock {

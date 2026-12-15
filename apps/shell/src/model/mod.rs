@@ -180,8 +180,8 @@ pub(crate) struct Model {
     /// Apps started from the dock whose window has not come yet, each with
     /// when it was started and how many windows it had then.
     pub(crate) dock_launching: HashMap<String, (std::time::Instant, usize)>,
-    /// The app whose menu in the dock is open.
-    pub(crate) dock_menu_for: Option<String>,
+    pub(crate) dock_menu_for: Option<dock::Target>,
+    pub(crate) dock_first: usize,
     /// The icons the apps' entries name, drawn by Base's launcher service.
     pub(crate) icons: Icons,
     pub(crate) window_icons: crate::icons::WindowIcons,
@@ -259,6 +259,7 @@ impl Model {
             dock_keeper: Default::default(),
             dock_launching: HashMap::new(),
             dock_menu_for: None,
+            dock_first: 0,
             icons: Default::default(),
             window_icons: crate::icons::WindowIcons::new(&init.compositor),
             tx: init.tx,
