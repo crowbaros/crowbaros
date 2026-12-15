@@ -732,7 +732,7 @@ fn scanning_leaves_the_first_result_in_view_on_a_short_screen() {
     app.update(crowbar_ui::load_fonts);
     let dir = tempfile::tempdir().unwrap();
     let (view, radio, cx) = open(&mut app, &dir, |radio| {
-        radio.change(|adapter, _| adapter.discovering = true)
+        radio.change(|adapter, _| adapter.discovering = true);
     });
     let scroll = cx.read(|cx| view.read(cx).navigation.content.clone());
     for (width, height) in [(209., 129.), (213., 133.), (356., 133.)] {
