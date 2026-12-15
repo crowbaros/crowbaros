@@ -714,3 +714,90 @@ fn clicking_a_network_at_the_end_reveals_its_form_once(cx: &mut TestAppContext) 
     click_control(cx, Role::Button, "Submit passphrase for Example 20");
     focused(cx, Role::Button, "Scan");
 }
+
+fn retry_from_watcher(cx: &mut TestAppContext, page: PageId) {
+    use crate::async_state::AsyncState;
+    use crowbar_actions::{
+        input::Input,
+        power::Power,
+        watch::{InputSnapshot, PowerSnapshot},
+    };
+    let dir = tempfile::tempdir().unwrap();
+    let (paths, backends) = fake_backends(&dir);
+    cx.update(crate::bind_settings_keys);
+    let (view, cx) = cx.add_window_view(|w, cx| Settings::new(paths, backends, w, cx));
+    resize(cx, 980., 720.);
+    click_control(cx, Role::Tab, page.label());
+    view.update(cx, |this, cx| {
+        if page == PageId::Input {
+            let state = &mut this.pages.input.state;
+            state.async_state = AsyncState::new();
+            state.finish_refresh(Err("Could not read input settings.".into()));
+        } else {
+            let state = &mut this.pages.power.state;
+            state.async_state = AsyncState::new();
+            state.finish_refresh(Err("Could not read power timers.".into()));
+        }
+        cx.notify();
+    });
+    cx.run_until_parked();
+    for _ in PageId::ALL.iter().skip(page.index()) {
+        keypress(cx, "tab");
+    }
+    let failed = assert_window_tree(cx);
+    view.update(cx, |this, cx| {
+        if page == PageId::Input {
+            let state = &mut this.pages.input.state;
+            assert!(state.should_refresh_for_external_snapshot(InputSnapshot {
+                settings: Ok(Some(Default::default()))
+            }));
+            assert!(state.begin_refresh());
+        } else {
+            let state = &mut this.pages.power.state;
+            assert!(state.should_refresh_for_external_snapshot(PowerSnapshot {
+                settings: Ok(Some(Default::default()))
+            }));
+            assert!(state.begin_refresh());
+        }
+        cx.notify();
+    });
+    cx.run_until_parked();
+    focused(cx, Role::Button, "Refresh");
+    assert!(failed.find(Role::Switch, "Natural scrolling").is_none());
+    assert!(!failed.controls.iter().any(|c| c.role == Role::RadioButton));
+    assert!(failed.find(Role::Status, "Saved locally").is_none());
+    let pending = assert_window_tree(cx);
+    assert!(pending.find(Role::Button, "Refresh").unwrap().disabled);
+    assert!(pending.find(Role::Status, "Saved locally").is_none());
+    view.update(cx, |this, cx| {
+        if page == PageId::Input {
+            this.pages
+                .input
+                .state
+                .finish_refresh(Ok(Input::from_settings(&Default::default(), true)));
+        } else {
+            this.pages
+                .power
+                .state
+                .finish_refresh(Ok(Power::from_settings(&Default::default(), true)));
+        }
+        cx.notify();
+    });
+    cx.run_until_parked();
+    focused(cx, Role::Button, "Refresh");
+    let ready = assert_window_tree(cx);
+    assert!(!ready.find(Role::Button, "Refresh").unwrap().disabled);
+    assert!(ready.find(Role::Status, "Live via Fulcrum").is_some());
+    keypress(cx, "ctrl-l");
+    focused(cx, Role::Tab, page.label());
+}
+
+#[gpui::test]
+fn an_input_watcher_retry_after_a_failed_first_read_keeps_focus_on_refresh(cx: &mut TestAppContext) {
+    retry_from_watcher(cx, PageId::Input);
+}
+
+#[gpui::test]
+fn a_power_watcher_retry_after_a_failed_first_read_keeps_focus_on_refresh(cx: &mut TestAppContext) {
+    retry_from_watcher(cx, PageId::Power);
+}
