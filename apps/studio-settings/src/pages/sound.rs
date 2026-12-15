@@ -89,6 +89,24 @@ impl Target {
     }
 }
 
+struct DeviceName(String, Palette);
+
+impl Render for DeviceName {
+    fn render(&mut self, window: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        div()
+            .max_w((window.viewport_size().width - px(20.)).min(px(320.)))
+            .px_2()
+            .py_1()
+            .rounded(px(6.))
+            .shadow_md()
+            .bg(rgb(self.1.surface_elevated))
+            .text_color(rgb(self.1.text))
+            .text_size(px(TEXT_SUPPORTING))
+            .line_height(px(16.))
+            .child(self.0.clone())
+    }
+}
+
 struct Controls {
     target: Target,
     volume: FocusHandle,
@@ -395,13 +413,26 @@ impl Controls {
             .as_ref()
             .filter(|d| d.target == self.target)
             .map_or_else(|| endpoint.volume_percent(), |d| d.level);
+        let leading = compact && page.controls.first().is_some_and(|row| row.target == self.target);
+        let controls = if stacked && !endpoint.is_default { 50. } else { 42. };
+        let name_space = Layout::height(window) - Layout::PAGE_BAR - Layout::ACTIONS - controls;
+        let top = (name_space - 16.).clamp(0., 6.);
         let title = div()
+            .id("device-name")
             .debug_selector(move || format!("{label} name"))
             .min_w_0()
             .flex_1()
             .text_size(px(TEXT_SECTION))
             .line_height(px(if compact { 16. } else { 20. }))
             .font_weight(FontWeight::SEMIBOLD)
+            .when(leading, |title| {
+                let lines = ((name_space - top) / 16.).max(1.) as usize;
+                let name = endpoint.name.clone();
+                title
+                    .when(lines == 1, |d| d.truncate().text_ellipsis_middle())
+                    .when(lines > 1, |d| d.line_clamp(lines).text_ellipsis())
+                    .tooltip(move |_, cx| cx.new(|_| DeviceName(name.clone(), p)).into())
+            })
             .child(endpoint.name.clone());
         let kind = div()
             .text_size(px(TEXT_SUPPORTING))
@@ -497,28 +528,31 @@ impl Controls {
                 .child(row().child(kind.min_w_0()).child(percent))
                 .child(row().mt(px(1.)).child(slider).child(mute).children(set_default))
         };
-        div().child(device).when(self.focused(window), |container| {
-            let settings = cx.weak_entity();
-            let clipped = self.name_clipped.clone();
-            container.on_children_prepainted(move |children, window, cx| {
-                let Some(settings) = settings.upgrade() else { return };
-                let navigation = &settings.read(cx).navigation;
-                let viewport = navigation.content.bounds();
-                let bounds = children[0];
-                if !navigation.browsing
-                    && let Some(control) = window.take_autoscroll()
-                {
-                    let mut group = bounds;
-                    group.size.height = bounds.size.height.min(viewport.size.height);
-                    group.origin.y = (bounds.bottom() - group.size.height).min(control.top());
-                    window.request_autoscroll(group);
-                }
-                let hidden = compact && bounds.top() < viewport.top();
-                if clipped.replace(hidden) != hidden {
-                    window.defer(cx, |window, _| window.refresh());
-                }
+        div()
+            .when(leading, |d| d.mt(px(top - 6.)))
+            .child(device)
+            .when(self.focused(window), |container| {
+                let settings = cx.weak_entity();
+                let clipped = self.name_clipped.clone();
+                container.on_children_prepainted(move |children, window, cx| {
+                    let Some(settings) = settings.upgrade() else { return };
+                    let navigation = &settings.read(cx).navigation;
+                    let viewport = navigation.content.bounds();
+                    let bounds = children[0];
+                    if !navigation.browsing
+                        && let Some(control) = window.take_autoscroll()
+                    {
+                        let mut group = bounds;
+                        group.size.height = bounds.size.height.min(viewport.size.height);
+                        group.origin.y = (bounds.bottom() - group.size.height).min(control.top());
+                        window.request_autoscroll(group);
+                    }
+                    let hidden = compact && bounds.top() < viewport.top();
+                    if clipped.replace(hidden) != hidden {
+                        window.defer(cx, |window, _| window.refresh());
+                    }
+                })
             })
-        })
     }
 }
 
