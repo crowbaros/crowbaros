@@ -405,25 +405,30 @@ fn the_dock_uses_a_whole_row_when_the_fractional_scale_leaves_room(cx: &mut Test
 
 #[gpui::test]
 fn a_double_click_restores_only_the_window_that_was_under_the_pointer(cx: &mut TestAppContext) {
-    double_click(cx, 7, 4, "Restore Document 5 · Workspace 1", None);
+    shelf_clicks(cx, 7, 4, "Restore Document 5 · Workspace 1", None);
 }
 
 #[gpui::test]
 fn a_double_click_cannot_activate_the_app_that_moves_under_a_restored_window(cx: &mut TestAppContext) {
-    double_click(cx, 5, 0, "App 3", None);
+    shelf_clicks(cx, 5, 0, "App 3", None);
 }
 
 #[gpui::test]
 fn a_double_click_cannot_reach_an_app_when_the_dock_recenters(cx: &mut TestAppContext) {
-    double_click(cx, 5, 0, "App 3", Some(330.));
+    shelf_clicks(cx, 5, 0, "App 3", Some((330., 330.)));
 }
 
 #[gpui::test]
 fn a_double_click_cannot_reach_the_next_window_when_the_dock_recenters(cx: &mut TestAppContext) {
-    double_click(cx, 5, 0, "Restore Document 1 · Workspace 1", Some(354.));
+    shelf_clicks(cx, 5, 0, "Restore Document 1 · Workspace 1", Some((354., 354.)));
 }
 
-fn double_click(cx: &mut TestAppContext, count: usize, index: usize, replacement: &str, screen_x: Option<f32>) {
+#[gpui::test]
+fn moving_to_another_window_can_repeat_the_local_position_after_recentering(cx: &mut TestAppContext) {
+    shelf_clicks(cx, 5, 0, "Restore Document 1 · Workspace 1", Some((342.5, 362.5)));
+}
+
+fn shelf_clicks(cx: &mut TestAppContext, count: usize, index: usize, replacement: &str, screen_x: Option<(f32, f32)>) {
     use crate::compositor::{
         Compositor, CompositorClient,
         test_support::{exchange_versions, framed, read_frame},
@@ -453,7 +458,7 @@ fn double_click(cx: &mut TestAppContext, count: usize, index: usize, replacement
     }
     let mut position = button(win, &format!("Restore Document {index} · Workspace 1"));
     let before = win.update(|w, _| w.viewport_size().width);
-    if let Some(x) = screen_x {
+    if let Some((x, _)) = screen_x {
         position.x = px(x - 320.) + before * 0.5;
     }
     win.simulate_mouse_move(position, None, Default::default());
@@ -472,14 +477,21 @@ fn double_click(cx: &mut TestAppContext, count: usize, index: usize, replacement
         cx.refresh_windows();
     });
     win.run_until_parked();
-    let click_count = if screen_x.is_some() {
+    let moved = screen_x.is_some_and(|(start, end)| start != end);
+    let click_count = if let Some((_, end)) = screen_x {
         let after = win.update(|w, _| w.bounds().size);
         assert_eq!(before - after.width, px(40.));
         win.simulate_resize(after);
         win.run_until_parked();
-        position.x -= (before - after.width) * 0.5;
+        let previous = position.x;
+        position.x = px(end - 320.) + after.width * 0.5;
         win.simulate_mouse_move(position, None, Default::default());
-        1
+        if moved {
+            assert_eq!(position.x, previous);
+            2
+        } else {
+            1
+        }
     } else {
         2
     };
@@ -503,7 +515,7 @@ fn double_click(cx: &mut TestAppContext, count: usize, index: usize, replacement
         click_count,
     });
     win.run_until_parked();
-    if screen_x.is_some() {
+    if screen_x.is_some() && !moved {
         peer.set_nonblocking(true).unwrap();
         assert_eq!(
             peer.read(&mut [0; 4]).unwrap_err().kind(),
@@ -517,6 +529,8 @@ fn double_click(cx: &mut TestAppContext, count: usize, index: usize, replacement
         }
         win.simulate_click(position, Default::default());
         win.run_until_parked();
+    }
+    if screen_x.is_some() {
         let fresh: serde_json::Value = serde_json::from_str(&read_frame(&mut peer)).unwrap();
         assert_eq!(fresh, serde_json::json!({"op":"focus_window","id":"0x1"}));
         peer.write_all(&framed(r#"{"reply":"ok"}"#)).unwrap();
