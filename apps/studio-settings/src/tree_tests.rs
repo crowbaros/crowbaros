@@ -9,6 +9,7 @@ mod default_apps;
 mod device_pages;
 mod displays;
 mod history;
+mod network;
 mod sound;
 mod storage;
 
