@@ -29,6 +29,23 @@ development Wayland session. It has also rendered on
 [Settings validation](../../docs/development/studio-settings-validation-2026-11-14.md)
 is retained as dated evidence.
 
+## Small windows
+
+Click the page name or press **Ctrl+L** to open the page list when the
+sidebar is hidden. Use the arrow keys, Home or End to find a page, then
+press Enter. **Back** or Escape returns to the current page.
+
+If only one row fits, choose **Expand** or **Full screen** to use the
+whole display. **F11** switches in and out of full screen. Choose
+**Exit** or **Exit full screen** to return to the window.
+
+In Appearance, the page scrolls between the page name and the draft
+actions. **Live** means the preview is on the desktop. **Local** means
+only Settings is showing the draft. **Error details** opens the full
+message. Go back to keep editing or choose **Reload saved** to discard
+the draft. When you close Settings with unsaved changes, Escape keeps
+the draft open. **Discard** closes the window without saving.
+
 ## Appearance
 
 The desktop preview shows your wallpaper behind two sample windows, the
@@ -61,16 +78,17 @@ the first match. **Clear search** reveals your choice again, even after
 a search with no results. Filtering leaves your draft alone.
 
 Scroll by row, drag the theme scrollbar, or click above or below its
-thumb. The gallery fits one to three rows to the window and keeps the
-search field in place. **Accent & details** leaves a complete row in
-view and shows more rows when the window is tall enough.
-Use the arrows beside the wallpapers to see more pictures. Page Up
-and Page Down work on both sets of tiles. In a short window the wheel
-scrolls the page first. These gestures leave the draft alone. Choose a theme to try its colors
-in Settings. Choose a wallpaper to remember it for that
-design when you save. Studio Mode covers the colors and pictures with
-a neutral preview. The names and selection marks stay visible. Turn it
-off to see the underlying choice again.
+thumb. The gallery fits one to three rows to the window. In a narrow
+window, use the arrows beside search to browse themes. A small sample
+sits beside each name. Use the arrows beside the wallpapers to see more
+pictures. Page Up and Page Down work on both sets of tiles. In a short
+window the wheel scrolls the page first. These gestures leave the draft
+alone.
+
+Choose a theme to try its colors in Settings. Choose a wallpaper to
+remember it for that design when you save. Studio Mode covers the
+colors and pictures with a neutral preview. The names and selection
+marks stay visible. Turn it off to see the underlying choice again.
 
 The Wallpapers section shows the saved source and pin, just as in Files
 and Viewer. **Choose image…** opens the file chooser. Choosing a
@@ -175,10 +193,12 @@ entries from oldest to newest. Revision numbers stay the same after removal.
 | Escape | Cancel a question or return to Appearance |
 
 **Older** and **Newer** keep focus while you browse, even at the end of
-the list. Press Tab to move to another control. **Review restore…** shows the
-design and picture you are about to bring back. Focus starts on
-**Cancel**. Press Tab and then Enter to **Confirm restore**. The current
-appearance stays in history.
+the list. Press Tab to move to another control. In a narrow window, the
+selected design appears below the current one. Scroll to the bottom for
+the actions. **Review restore…** shows the design and picture you are
+about to bring back. In a compact window the question takes the place of
+the comparison. Focus starts on **Cancel**. Press Tab and then Enter to
+**Confirm restore**. The current appearance stays in history.
 
 This account keeps a rolling history of 30 changes. A pin keeps an
 older entry until you unpin it. Removing an entry is permanent.
@@ -225,6 +245,8 @@ Older shared-home images can display storage usage but cannot stage a restore.
 | Input | Action |
 | --- | --- |
 | Tab / Shift+Tab | Move visible focus without choosing a card |
+| Ctrl+L | Focus the sidebar or open and close the compact page list |
+| F11 | Enter or leave full screen |
 | Ctrl+H | Open or close [Appearance history](#appearance-history) |
 | Ctrl+F | Search the theme gallery |
 | Ctrl+I | Show or hide the theme details |
@@ -265,8 +287,10 @@ host, OS, kernel, CPU, memory, GPU, and root disk summaries for the About page,
 `src/async_state.rs` holds the shared async page lifecycle state, `src/theme.rs`
 maps brand tokens, `src/pages/` hosts the page-scoped GPUI modules behind
 `SettingsPage` (using `crowbar_ui::TextInput` for masked Wi-Fi passphrases), and
-`src/main.rs` handles window close requests, sidebar routing, live theme subscription,
-and close-guard orchestration.
+`src/main.rs` handles window close requests, page routing and live theme
+updates. `src/layout.rs` selects the layout. `src/frame.rs` draws compact
+navigation, preview status, error details and the close prompt.
+
 At desktop startup, the launcher reads the person's private Input and Power
 files for the shell, which validates and restores them through the bounded
 settings bridge before accepting live changes. They take effect after a reboot

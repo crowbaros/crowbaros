@@ -205,9 +205,11 @@ Page headings use the title role, setting names use section, and explanations an
 
 ## Layout
 
-Studio Settings requests a 980 × 720 window with an 800 × 640 minimum. On a compact display, open maximized to keep the controls clear of the bar and dock. Below Fulcrum’s 30px titlebar, a 176px sidebar with 16px padding sits beside the content. Allow 24px around Appearance and center its content at up to 1056px on wide screens. Reduce vertical padding to 12px in short windows. Show a slim draggable thumb at the edge when the page scrolls. Use three to five equal columns in the theme gallery, 8px between tiles and 16px between rows. Fit one to three complete rows below the preview and any open accent tools. Show up to three wallpapers at a time.
+Studio Settings requests a 980 × 720 window with an 800 × 640 minimum and opens maximized on a small display. When Fulcrum gives the app at least 704px of width and 440px of height below the titlebar, use a 176px sidebar with 16px padding. Allow 24px around Appearance and center its content at up to 1056px on wide screens. Reduce vertical padding to 12px in short windows.
 
-The content scrolls vertically as space tightens. The titlebar, sidebar and footer remain outside that scrolling plane; the error band sits immediately above the footer when needed. The app retains its desktop composition at minimum size rather than shrinking the type or adopting a mobile navigation model. No web breakpoint or iOS/Android layout is implied.
+In a narrower or shorter window, put the current page and a chevron in a 30px header. Open the page list in the space below it. Keep **Back** in the same spot as the page name. If fewer than 88px of height remain, show the page name, any preview scope and a way to enter full screen. Use **Expand** and **Exit** on the narrowest screens.
+
+Keep the header and actions outside the scrolling content. Give keyboard focus room between them. Let the wheel and thumb move away from the focused item. The theme gallery uses one to five equal columns, 8px between tiles and 16px between rows. Show one to three rows and up to three wallpapers. In a narrow space, put the sample beside the name and the paging arrows beside search. Keep the query and first match together when they fit.
 
 **The Stable Actions Rule.** Keep the status and save/recovery actions reachable while the settings content scrolls.
 
@@ -229,7 +231,7 @@ Use gently rounded controls. Theme and wallpaper cards have a 10px radius and an
 
 Buttons are compact and direct: 40px high, with 16px horizontal padding, the control radius, a two-pixel border and semibold label type. Primary uses accent/on-accent; secondary uses surface/text with the line border. Focus uses the State Separation Rule. Enabled hover and disabled opacity are recorded under Elevation & Depth.
 
-The Studio Settings sidebar uses left-aligned, 34px-high destinations. Use the primary fill for the active page and leave other destinations unframed. Use 32–34px actions for the theme tools, history and save controls. A single primary action anchors each decision.
+The Studio Settings sidebar uses left-aligned, 34px-high destinations. Use the primary fill for the active page and leave other destinations unframed. Use 32–34px actions for the theme tools, history and save controls. In a compact window, use 28px rows for the page list and 24px actions. A single primary action anchors each decision.
 
 ### Window titlebar and controls
 
@@ -273,15 +275,15 @@ The Quick Theme Switcher sits at the bottom edge of the desktop. The **Themes** 
 
 On a narrow or short desktop, show one choice between the arrows. Put the sample beside the name when space allows and leave just the name and selection mark when it does not. Keep the bar clear. Move **Customize** into the options menu and group the filters in one row on short screens. Name the theme each action affects, since the filtered choice and the desktop can differ. Offer **Keep** only while the visible choice identifies the live preview.
 
-The switcher and Settings share a 16∶9 desktop with two sample windows, a bar and a dock. Settings scales it from 160 to 464px wide. In a tall tile, put the wallpapers below the sample. Short windows fit the tools beneath the sample. Distinguish a live **Desktop preview** from a local **Settings preview** even when a trial ends. **Accent & details** reveals sources, locks, Reset theme and Theme Studio in place. Keep History close to the name. Place search beside the Themes heading. An empty result preserves the preview and keeps the tabs and search in place. Keep **Clear search** inside the field.
+The switcher and Settings share a 16∶9 desktop with two sample windows, a bar and a dock. Settings scales it from 160 to 464px wide where space permits. Narrow windows use a thumbnail next to the name. Keep the wallpaper choices under the sample and the tools close to the name. Distinguish a live **Desktop preview** from a local **Settings preview** even when a trial ends. **Accent & details** reveals sources, locks, Reset theme and Theme Studio in place. Keep History close to the name. Place search beside the Themes heading and use the field alone when space is tight. An empty result preserves the preview and keeps search in place. Keep **Clear search** inside the field.
 
 The [accent inspector](apps/studio-settings/README.md#personal-accents) names each swatch and sets the selected name in bold. Keyboard focus has an outer ring. Show the displayed hex color and its source together. Keep the local choice visible under a lock. When a contrast adjustment changes the fill, show the requested color as well. Studio Mode hides the color dots and keeps their names.
 
-Show artwork behind the sample windows and five palette dots. Keep the name and trailing check below the scene. Label the wallpaper with its title or personal filename. When the artwork is unavailable, show a palette sample in the theme tile. Duplicate design names include the source and catalog ID in the accessible label and heading.
+Show artwork behind the sample windows and five palette dots. Keep the name and trailing check below the scene in a large tile and beside it in a compact one. Label the wallpaper with its title or personal filename. When the artwork is unavailable, show a palette sample in the theme tile. Duplicate design names include the source and catalog ID in the accessible label and heading.
 
 Tab moves focus without changing the draft. Keep the focused group in view above the footer. Choosing a tile previews the design in Settings. Paging, scrolling and filtering leave the selection alone. Studio Mode keeps the choice names visible against a neutral canvas.
 
-[Appearance history](apps/studio-settings/README.md#appearance-history) places the current and selected revisions side by side. Show a sample desktop in each palette with the theme, time, source and picture status. Include the saved artwork only for a verified installed wallpaper outside Studio Mode. Keep personal windows and photos out of both samples. Keep the selected card marked while focus moves to its actions. Confirm removal and restore in place. Name the appearance being restored. Place confirmation below the original target so a repeated click cannot apply the change. Start on **Cancel** for a restore and whenever the action would permanently remove an entry.
+[Appearance history](apps/studio-settings/README.md#appearance-history) places the current and selected revisions side by side, stacking them when the content is narrower than 460px. Show the theme, time, source, picture status and a sample desktop in each palette. Include artwork only for a verified installed wallpaper outside Studio Mode. Keep personal windows and photos out of both samples. Mark the selected card while focus moves to its actions. Name the appearance being restored. Place the question below the original target in a roomy window. In a compact window, give it the content area. Require a fresh click to confirm. Start on **Cancel** for a restore and whenever the action would permanently remove an entry.
 
 ### Setting rows and switches
 
@@ -291,11 +293,11 @@ The **Reduced motion** row says “Skip the fade between wallpapers.” This swi
 
 ### Status, errors and close protection
 
-The footer uses supporting text on the surface color with 8px vertical padding. In Appearance, show the footer when a change, status or action needs attention. Keep Undo and Save changes together at the trailing edge while editing. Saving disables conflicting actions. Undo discards the preview and reveals the latest saved choices.
+The footer uses supporting text on the surface color with 8px vertical padding, or 4px in compact windows. In Appearance, show it when a change, status or action needs attention. Keep Undo and Save changes together at the trailing edge while editing. Saving disables conflicting actions. Undo discards the preview and reveals the latest saved choices. When a short message needs the footer, move the preview scope to the header as **Live** or **Local**.
 
-Errors appear in a separate band above the footer, using the current text and line colors rather than an invented error palette. The source's write-permission message names the settings directory, asks the user to restore write permission, and directs them to Save changes again. The text column wraps within the available width while Reload saved retains its width; the error band does not shrink into the footer. The draft remains available. Reload saved re-reads storage and discards the current preview; it does not repair permissions.
+Show errors in a separate band above the footer. Let the message wrap and reserve room for **Reload saved**. A write-permission error names the settings directory and explains how to restore permission and retry. In compact windows, open the scrollable message from **Error details**. Going back keeps the draft. Reload saved reads storage again and discards the preview.
 
-Unsaved close replaces the footer actions with Keep editing and Discard & close, preserving the surrounding context. The prompt focuses Keep editing; Escape cancels the close confirmation. No modal overlay is introduced. The theme gallery uses the shared text input for search.
+When closing with unsaved changes, replace the footer actions with **Keep editing** and **Discard & close**. Give the question the whole content area in a compact window. Start on **Keep editing** and let Escape cancel the close.
 
 ### Identity and artwork
 
