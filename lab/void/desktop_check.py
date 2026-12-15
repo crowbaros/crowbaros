@@ -12,6 +12,7 @@ touches Base's own disk. Failure leaves logs, screenshots, and the disk in
 place.
 """
 import argparse
+import json
 from pathlib import Path
 import sys
 
@@ -21,7 +22,7 @@ if str(HERE) not in sys.path:
 
 import desktop_session  # noqa: E402
 import guest  # noqa: E402
-from scenarios import agent_surface, agent_threads, apps, default_apps, fulcrum, launcher_entries, lever_settings, notifications, portal, screenshot, shell, snapshots  # noqa: E402
+from scenarios import agent_surface, agent_threads, apps, compact_notifications, default_apps, fulcrum, launcher_entries, lever_settings, notifications, portal, screenshot, shell, snapshots  # noqa: E402
 
 void_base = guest.void_base
 
@@ -60,44 +61,50 @@ def run_suite(session, built):
     snapshots.rollback(session)
 
 
-def run_portal(session, built):
-    """Unlock, and run the portal's scenario alone (`--only portal`)."""
+def unlock_desktop(session):
     session.qmp = session.guest.qmp()
     session.ready()
     session.wait('the session starts locked', lambda: session.snapshot().get('locked'))
     session.unlock()
     session.wait('the session unlocks', lambda: not session.snapshot().get('locked'))
+
+
+def run_notifications(session, built, *, profile=None):
+    unlock_desktop(session)
+    programs = ('crowbaros-shell', 'crowbar-compositor', 'crowbar-notify', 'crowbar-probe')
+    digests = session.run('sha256sum ' + ' '.join('/usr/local/bin/' + name for name in programs))
+    session.check('the shell, compositor, notification service and probe match the build',
+                  all(f'{built[name]}  /usr/local/bin/{name}' in digests for name in programs))
+    if profile == 'compact':
+        cases = compact_notifications.compact(session)
+        compact_notifications.recording(session.work, cases)
+        return cases
+    for theme in ('dark', 'light'):
+        notifications.notification_cards(session, theme)
+
+
+def run_portal(session, built):
+    """Unlock, and run the portal's scenario alone (`--only portal`)."""
+    unlock_desktop(session)
     portal.portal(session)
 
 
 def run_launcher_entries(session, built):
     """Unlock, and run the person's launcher entry alone (`--only launcher`)."""
-    session.qmp = session.guest.qmp()
-    session.ready()
-    session.wait('the session starts locked', lambda: session.snapshot().get('locked'))
-    session.unlock()
-    session.wait('the session unlocks', lambda: not session.snapshot().get('locked'))
+    unlock_desktop(session)
     launcher_entries.launcher_entries(session)
 
 
 def run_default_apps(session, built):
     """Unlock and check package transactions and media playback."""
-    session.qmp = session.guest.qmp()
-    session.ready()
-    session.wait('the session starts locked', lambda: session.snapshot().get('locked'))
-    session.unlock()
-    session.wait('the session unlocks', lambda: not session.snapshot().get('locked'))
+    unlock_desktop(session)
     default_apps.packages(session)
     default_apps.playback(session)
 
 
 def run_lever_settings_install(session, built):
     """Unlock and install Claude Code from Lever Settings (`--only lever-settings-install`)."""
-    session.qmp = session.guest.qmp()
-    session.ready()
-    session.wait('the session starts locked', lambda: session.snapshot().get('locked'))
-    session.unlock()
-    session.wait('the session unlocks', lambda: not session.snapshot().get('locked'))
+    unlock_desktop(session)
     lever_settings.install_claude_code(session)
 
 
@@ -107,7 +114,8 @@ def run_snapshots(session, built):
 
 
 ONLY = {'default-apps': run_default_apps, 'portal': run_portal, 'launcher': run_launcher_entries,
-        'lever-settings-install': run_lever_settings_install, 'snapshots': run_snapshots}
+        'lever-settings-install': run_lever_settings_install, 'snapshots': run_snapshots,
+        'notifications': run_notifications}
 
 
 def main():
@@ -116,7 +124,11 @@ def main():
     guest.add_arguments(parser)
     parser.add_argument('--only', choices=sorted(ONLY),
                         help="run one scenario in place of Base's boot checks and the rest")
+    parser.add_argument('--profile', choices=['compact'],
+                        help='exercise notifications at 640 × 400 from 100%% through 300%%')
     args = parser.parse_args()
+    if args.profile and args.only != 'notifications':
+        parser.error('--profile compact requires --only notifications')
     # What building and booting the image need, before the build spends its time.
     void_base.preflight(vm=True, build=True)
     vm = guest.Guest.create(guest.ROOT / '.lab/void-desktop-checks', 'crowbaros-desktop-check')
@@ -131,7 +143,16 @@ def main():
         built = guest.build_base(build_log, build=args.build)
         vm.start()
         vm.wait_ssh()
-        (ONLY[args.only] if args.only else run_suite)(session, built)
+        run = ONLY[args.only] if args.only else run_suite
+        if args.profile:
+            session.log(f'Notification profile {args.profile} at {vm.revision} (dirty={vm.dirty})')
+            cases = run(session, built, profile=args.profile)
+            evidence = {'revision': vm.revision, 'dirty': vm.dirty, 'built': args.build,
+                        'profile': args.profile, 'cases': cases}
+            name = 'measurements.json' if args.build else 'measurements-not-evidence.json'
+            (vm.work / name).write_text(json.dumps(evidence, indent=2) + '\n')
+        else:
+            run(session, built)
     except BaseException as error:
         # Catch BaseException (including Ctrl-C) so an aborted run records failure and keeps its disk.
         error_text = repr(error)
