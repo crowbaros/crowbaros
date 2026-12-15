@@ -14,6 +14,7 @@ place.
 import argparse
 import json
 from pathlib import Path
+import signal
 import sys
 
 if (here := str(Path(__file__).resolve().parent)) not in sys.path:
@@ -117,6 +118,10 @@ ONLY = {'default-apps': run_default_apps, 'portal': run_portal, 'launcher': run_
         'notifications': run_notifications}
 
 
+def terminate(signum, _frame):
+    raise SystemExit(128 + signum)
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__,
                                      formatter_class=argparse.RawDescriptionHelpFormatter)
@@ -134,9 +139,18 @@ def main():
         parser.error('--profile compact requires --only notifications')
     # What building and booting the image need, before the build spends its time.
     void_base.preflight(vm=True, build=True)
+    previous = signal.signal(signal.SIGTERM, terminate)
+    try:
+        return run_check(args)
+    finally:
+        signal.signal(signal.SIGTERM, previous)
+
+
+def run_check(args):
     vm = guest.Guest.create(guest.ROOT / '.lab/void-desktop-checks', 'crowbaros-desktop-check')
     session = desktop_session.DesktopSession(vm)
     session.log(f'Evidence and new guest disk: {vm.work}')
+    terminated = False
     try:
         build_log = vm.work / 'build.log'
         if args.build:
@@ -158,7 +172,8 @@ def main():
             run(session, built)
     except BaseException as error:
         # Catch BaseException (including Ctrl-C) so an aborted run records failure and keeps its disk.
-        error_text = repr(error)
+        terminated = isinstance(error, SystemExit) and error.code == 128 + signal.SIGTERM
+        error_text = 'SIGTERM' if terminated else repr(error)
         if all(row['passed'] for row in session.results):
             session.results.append({'name': 'smoke run completed', 'passed': False, 'detail': error_text})
         session.log(f'FAIL: {error_text}')
@@ -166,8 +181,11 @@ def main():
             raise
     finally:
         if vm.running():
-            session.diagnostics()
-            vm.stop()
+            try:
+                if not terminated:
+                    session.diagnostics()
+            finally:
+                vm.stop()
         results_name = 'results.json' if args.build else 'results-not-evidence.json'
         session.write_results(vm.work / results_name)
         failed = len(session.failed())
