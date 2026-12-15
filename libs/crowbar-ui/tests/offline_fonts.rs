@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: MIT
 
-use crowbar_ui::{FONT_MONO, FONT_UI, MANROPE_REGULAR_TTF, load_fonts};
+use crowbar_ui::{FONT_MONO, FONT_UI, FontBook, MANROPE_REGULAR_TTF, UiPalette, load_fonts};
 use gpui::{
     Bounds, DevicePixels, Font, FontId, FontMetrics, FontRun, GlyphId, LineLayout, NoopTextSystem, Pixels,
     PlatformTextSystem, RenderGlyphParams, Result, Size, TestAppContext, TestDispatcher, TextRenderingMode, font,
@@ -72,6 +72,13 @@ impl PlatformTextSystem for OfflineFonts {
 
     fn font_metrics(&self, id: FontId) -> FontMetrics {
         let mut metrics = NoopTextSystem.font_metrics(id);
+        if id != FontId(0) {
+            (metrics.ascent, metrics.descent) = match self.family {
+                "Source Sans 3" => (1024., -400.),
+                "Space Mono" => (1120., -361.),
+                _ => (metrics.ascent, metrics.descent),
+            };
+        }
         if matches!(self.defect, Defect::Tall) || (matches!(self.defect, Defect::TallSemibold) && id == FontId(2)) {
             metrics.ascent *= 2.;
         }
@@ -154,41 +161,53 @@ fn each_ui_weight_works_alone_when_other_faces_are_unavailable() {
     }
 }
 
-#[test]
-fn a_regular_choice_cannot_put_an_unusable_emphasis_face_on_controls() {
-    use crowbar_ui::{
-        FontBook, UiPalette,
-        crowbar_theme::typography::{Pairing, Typography, Weight},
-    };
+fn scan(family: &'static str, defect: Defect) -> FontBook {
     let platform = OfflineFonts {
-        defect: Defect::TallSemibold,
+        defect,
         available: MANROPE_REGULAR_TTF,
-        family: "Inter",
+        family,
         loaded: AtomicBool::new(false),
     };
     let app = TestAppContext::build_with_text_system(TestDispatcher::new(0), None, Arc::new(platform));
     app.update(load_fonts);
     app.run_until_parked();
-    app.update(|cx| {
+    app.update(|cx| FontBook::current(cx))
+}
+
+#[test]
+fn source_sans_3_and_space_mono_pass_the_line_height_check() {
+    use crowbar_ui::crowbar_theme::typography::{Pairing, Typography};
+    let pairs = [
+        ("Source Sans 3", Pairing::Traditional),
+        ("Space Mono", Pairing::Geometric),
+    ]
+    .map(|(family, pairing)| {
         let mut fonts = Typography::default();
-        fonts.adjustment.pair(Pairing::Modern);
-        let resolved = FontBook::current(cx).resolve(fonts);
-        assert_eq!(resolved.interface.choice.family.name(), "Inter");
-        assert_eq!(resolved.interface.choice.weight, Weight::Regular);
-        let interface = UiPalette::default().with_fonts(resolved).interface;
-        assert_eq!(interface.emphasis(), gpui::FontWeight::SEMIBOLD);
-        assert_eq!(interface.family, FONT_UI);
+        fonts.adjustment.pair(pairing);
+        let p = UiPalette::default().with_fonts(scan(family, Defect::None).resolve(fonts));
+        (p.interface.family, p.mono.family)
     });
+    assert_eq!(pairs, [("Source Sans 3", FONT_MONO), (FONT_UI, "Space Mono")]);
+}
+
+#[test]
+fn a_regular_choice_cannot_put_an_unusable_emphasis_face_on_controls() {
+    use crowbar_ui::crowbar_theme::typography::{Pairing, Typography, Weight};
+    let mut fonts = Typography::default();
+    fonts.adjustment.pair(Pairing::Modern);
+    let resolved = scan("Inter", Defect::TallSemibold).resolve(fonts);
+    assert_eq!(resolved.interface.choice.family.name(), "Inter");
+    assert_eq!(resolved.interface.choice.weight, Weight::Regular);
+    let interface = UiPalette::default().with_fonts(resolved).interface;
+    assert_eq!(interface.emphasis(), gpui::FontWeight::SEMIBOLD);
+    assert_eq!(interface.family, FONT_UI);
 }
 
 #[test]
 fn only_usable_local_families_replace_the_two_bundled_roles() {
-    use crowbar_ui::{
-        FontBook, UiPalette,
-        crowbar_theme::{
-            personalization::Source,
-            typography::{FontEdits, Pairing, Size, Typography, Weight},
-        },
+    use crowbar_ui::crowbar_theme::{
+        personalization::Source,
+        typography::{FontEdits, Pairing, Size, Typography, Weight},
     };
     let mut fonts = Typography::default();
     FontEdits {
@@ -209,31 +228,20 @@ fn only_usable_local_families_replace_the_two_bundled_roles() {
         ("Inter", Defect::Unreadable, false),
         ("JetBrains Mono", Defect::Proportional, false),
     ] {
-        let platform = OfflineFonts {
-            defect,
-            available: MANROPE_REGULAR_TTF,
-            family,
-            loaded: AtomicBool::new(false),
-        };
-        let app = TestAppContext::build_with_text_system(TestDispatcher::new(0), None, Arc::new(platform));
-        app.update(load_fonts);
-        app.run_until_parked();
-        app.update(|cx| {
-            let resolved = FontBook::current(cx).resolve(fonts);
-            assert_eq!(resolved.pairing(), Some(Pairing::Modern));
-            assert_eq!(
-                resolved.interface.source,
-                if usable { Source::Adjustment } else { Source::Fallback }
-            );
-            assert_eq!(resolved.monospace.source, Source::Fallback);
-            assert_eq!(resolved.monospace.choice_source, Source::Locked);
-            let p = UiPalette::default().with_fonts(resolved);
-            assert_eq!(p.interface.family, if usable { "Inter" } else { FONT_UI });
-            assert_eq!(p.mono.family, FONT_MONO);
-            assert_eq!(p.interface.px(13.), gpui::px(15.));
-            assert_eq!(p.interface.font().weight, gpui::FontWeight::BOLD);
-            assert_eq!(p.mono.px(11.), gpui::px(10.));
-            assert_eq!(p.mono.font().weight, gpui::FontWeight::SEMIBOLD);
-        });
+        let resolved = scan(family, defect).resolve(fonts);
+        assert_eq!(resolved.pairing(), Some(Pairing::Modern));
+        assert_eq!(
+            resolved.interface.source,
+            if usable { Source::Adjustment } else { Source::Fallback }
+        );
+        assert_eq!(resolved.monospace.source, Source::Fallback);
+        assert_eq!(resolved.monospace.choice_source, Source::Locked);
+        let p = UiPalette::default().with_fonts(resolved);
+        assert_eq!(p.interface.family, if usable { "Inter" } else { FONT_UI });
+        assert_eq!(p.mono.family, FONT_MONO);
+        assert_eq!(p.interface.px(13.), gpui::px(15.));
+        assert_eq!(p.interface.font().weight, gpui::FontWeight::BOLD);
+        assert_eq!(p.mono.px(11.), gpui::px(10.));
+        assert_eq!(p.mono.font().weight, gpui::FontWeight::SEMIBOLD);
     }
 }

@@ -119,7 +119,7 @@ fn fits(text: &TextSystem, face: Font, mono: bool) -> bool {
     }
     let em = px(15.);
     let height = text.ascent(id, em) - text.descent(id, em);
-    if !(px(10.)..=px(21.)).contains(&height) {
+    if !(px(10.)..=em * 1.5).contains(&height) {
         return false;
     }
     let Ok(zero) = text.advance(id, em, '0') else {
