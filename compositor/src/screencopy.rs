@@ -216,6 +216,7 @@ impl State {
                 *clip = clip.translated(-crop.x, -crop.y);
             }
             let (Element::Solid { rect, .. }
+            | Element::Frame { rect, .. }
             | Element::Scrim { rect, .. }
             | Element::Surface { rect, .. }
             | Element::Ask { rect, .. }

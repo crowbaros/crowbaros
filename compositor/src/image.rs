@@ -28,7 +28,7 @@ impl std::fmt::Debug for Image {
 }
 
 /// One channel of `s` over `d`, premultiplied: `s + d × (1 − αs)`.
-fn over(source: u32, destination: u32) -> u32 {
+pub(crate) fn over(source: u32, destination: u32) -> u32 {
     let inverse = 255 - (source >> 24);
     if inverse == 0 {
         return source;
@@ -253,7 +253,7 @@ fn rounded_coverage(rect: Rect, radius: i32, x: f32, y: f32) -> f32 {
 }
 
 /// A premultiplied colour with every channel scaled by `by`.
-fn scaled(argb: u32, by: f32) -> u32 {
+pub(crate) fn scaled(argb: u32, by: f32) -> u32 {
     if by >= 1.0 {
         return argb;
     }

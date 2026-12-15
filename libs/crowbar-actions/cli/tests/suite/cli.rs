@@ -207,7 +207,7 @@ fn a_cli_motion_edit_preserves_the_catalog_choice_and_personal_picture() {
             "theme_accent": null,
             "visuals": {
                 "style":"crowbar", "density":"comfortable", "bar_height":"inherit", "dock_icons":"inherit",
-                "frame_border":"inherit", "corners":"inherit", "shadow":"inherit", "opacity":"inherit"
+                "frame_border":"inherit", "corners":"inherit", "shadow":"inherit", "opacity":"inherit", "effects":"automatic"
             },
             "background": identity.background, "background_revision": identity.background_revision,
             "selected_background": null, "wallpaper_origin": "personal", "wallpaper_pinned":true,

@@ -83,14 +83,15 @@ fn visual_properties() -> Value {
         "frame_border": {"type":"string","enum":["inherit","none","thin","bold"]},
         "corners": {"type":"string","enum":["inherit","square","rounded","soft"]},
         "shadow": {"type":"string","enum":["inherit","none","soft","deep"]},
-        "opacity": {"type":"string","enum":["inherit","opaque","tinted","glass"]}
+        "opacity": {"type":"string","enum":["inherit","opaque","tinted","glass"]},
+        "effects": {"type":"string","enum":["automatic","full","minimal"]}
     })
 }
 
 pub(super) fn visuals_schema() -> Value {
     json!({
         "type":"object", "additionalProperties":false, "properties":visual_properties(),
-        "required":["style","density","bar_height","dock_icons","frame_border","corners","shadow","opacity"]
+        "required":["style","density","bar_height","dock_icons","frame_border","corners","shadow","opacity","effects"]
     })
 }
 
@@ -285,7 +286,7 @@ pub(super) fn describe(id: ActionId, action: Action) -> ActionDescriptor {
             thing: id.thing().to_string(),
             act: id.act().to_string(),
             summary: "Change the person's desktop appearance settings.".to_string(),
-            description: "Change at least one setting. The visuals object controls style, density and overrides across themes. Set accent to a color like #ff8c42 or use inherit to clear this theme's adjustment. Lock the chosen accent across themes with lock_accent or unlock to reveal the local choice. Setting theme or wallpaper selects a built-in design for the edit. Setting wallpaper clears the separate picture. Save one revision, then update app theme files as needed.".to_string(),
+            description: "Change at least one setting. The visuals object controls style, density and effects across themes. Minimal effects keep surfaces opaque and hide shadows without clearing those choices. Set accent to a color like #ff8c42 or use inherit to clear this theme's adjustment. Lock the chosen accent across themes with lock_accent or unlock to reveal the local choice. Setting theme or wallpaper selects a built-in design for the edit. Setting wallpaper clears the separate picture. Save one revision, then update app theme files as needed.".to_string(),
             mutates: true,
             needs_root: false,
             input_schema: json!({

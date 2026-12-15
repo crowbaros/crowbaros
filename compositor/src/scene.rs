@@ -17,7 +17,7 @@ use crate::{
         cursor::Cursor,
         ids::SurfaceId,
         modes::Mode,
-        scene::{Element, Scene},
+        scene::{Element, FrameStyle, FrameTheme, OutputView, Scene},
         windows::Window,
     },
     surface::MAX_SUBSURFACE_DEPTH,
@@ -53,7 +53,7 @@ const AGENT_POINTER_RIM: u32 = 0xfff5_fafc;
 impl State {
     pub(crate) fn ask_tone(&self) -> crate::model::ask::AskTone {
         use crate::model::ask::AskTone;
-        let canvas = self.theme_colors[2];
+        let canvas = self.theme_colors.background();
         let [_, red, green, blue] = canvas.to_be_bytes();
         if crate::image::light_canvas(canvas) {
             AskTone::Light
@@ -65,13 +65,18 @@ impl State {
     }
 
     pub(crate) fn frame_palette(&self) -> crate::model::frame::Palette {
-        crate::model::frame::Palette::from_canvas(self.theme_colors[2])
+        crate::model::frame::Palette::from_canvas(self.theme_colors.background())
     }
 
     pub(crate) fn set_theme_colors(&mut self, colors: [u32; 3]) {
-        if self.theme_colors != colors {
+        self.set_frames(colors, FrameStyle::default());
+    }
+
+    pub(crate) fn set_frames(&mut self, colors: [u32; 3], style: FrameStyle) {
+        let theme = FrameTheme::new(colors, style);
+        if self.theme_colors != theme {
             let old_ink = self.frame_palette().ink;
-            self.theme_colors = colors;
+            self.theme_colors = theme;
             let ink = self.frame_palette().ink;
             if old_ink != ink {
                 let serial = self.next_icon_serial();
@@ -81,7 +86,9 @@ impl State {
                     }
                 }
             }
-            self.queue_redraw_all();
+            if !self.locked() {
+                self.queue_redraw_all();
+            }
         }
     }
 
@@ -125,6 +132,7 @@ impl State {
                 self.push_tree(layer.surface, to_output((layer.rect.x, layer.rect.y)), &mut elements, 0);
             }
             return Some(Scene {
+                output: Some(OutputView::Live(number)),
                 size: output.logical_size(),
                 background: crate::lock::LOCKED_BACKGROUND,
                 elements,
@@ -175,8 +183,8 @@ impl State {
             push_surround(
                 inner,
                 output_bounds,
-                self.theme_colors[2],
-                self.theme_colors[1],
+                self.theme_colors.background(),
+                self.theme_colors.unfocused(),
                 &mut elements,
             );
         }
@@ -223,7 +231,7 @@ impl State {
                 if pointer_rect.overlaps(&output_bounds) {
                     elements.push(Element::AgentPointer {
                         rect: pointer_rect,
-                        accent: self.theme_colors[0],
+                        accent: self.theme_colors.focused(),
                     });
                 }
             }
@@ -271,12 +279,12 @@ impl State {
                         };
                         let clamped = expanded.intersection(&output_bounds);
                         if !clamped.is_empty() {
-                            push_capture_outline(clamped, self.theme_colors[0], &mut elements);
+                            push_capture_outline(clamped, self.theme_colors.focused(), &mut elements);
                         }
                     }
                 }
                 crate::model::shares::CaptureOutlineTarget::Display(name) if name == &output.name => {
-                    push_capture_outline(output_bounds, self.theme_colors[0], &mut elements);
+                    push_capture_outline(output_bounds, self.theme_colors.focused(), &mut elements);
                 }
                 crate::model::shares::CaptureOutlineTarget::Display(_) => {}
             }
@@ -295,8 +303,9 @@ impl State {
             }
         }
         Some(Scene {
+            output: Some(OutputView::Live(number)),
             size: output_logical,
-            background: self.theme_colors[2],
+            background: self.theme_colors.background(),
             elements,
         })
     }
@@ -344,6 +353,7 @@ impl State {
                 .surface(*surface)
                 .is_some_and(|s| matches!(s.current.content, Some(crate::model::surface::Content::Gpu(_)))),
             Element::Solid { .. }
+            | Element::Frame { .. }
             | Element::Cursor { .. }
             | Element::Icon { .. }
             | Element::AgentPointer { .. }
@@ -423,8 +433,9 @@ impl State {
             }
         }
         let scene = Scene {
+            output: Some(OutputView::Capture(number)),
             size: output.logical_size(),
-            background: self.theme_colors[2],
+            background: self.theme_colors.background(),
             elements,
         };
         let pixel_scene = if paint_cursors {
@@ -515,6 +526,7 @@ impl State {
             match element {
                 Element::Surface { rect: r, .. }
                 | Element::Solid { rect: r, .. }
+                | Element::Frame { rect: r, .. }
                 | Element::Cursor { rect: r, .. }
                 | Element::Icon { rect: r, .. }
                 | Element::AgentPointer { rect: r, .. }
@@ -528,6 +540,7 @@ impl State {
             let rect = match element {
                 Element::Surface { rect, .. }
                 | Element::Solid { rect, .. }
+                | Element::Frame { rect, .. }
                 | Element::Cursor { rect, .. }
                 | Element::Icon { rect, .. }
                 | Element::AgentPointer { rect, .. }
@@ -537,8 +550,9 @@ impl State {
             rect.overlaps(&bounds)
         });
         let scene = Scene {
+            output: None,
             size: (dst_w as i32, dst_h as i32),
-            background: self.theme_colors[2],
+            background: self.theme_colors.background(),
             elements,
         };
         Some((scene, scale_120))
@@ -556,9 +570,13 @@ impl State {
                 if let Element::Surface { clip: Some(clip), .. } = element {
                     *clip = scale_rect(*clip, output.scale_120);
                 }
+                if let Element::Frame { rect, tile } = element {
+                    tile.rescale(*rect, |r| scale_rect(r, output.scale_120));
+                }
                 match element {
                     Element::Surface { rect, .. }
                     | Element::Solid { rect, .. }
+                    | Element::Frame { rect, .. }
                     | Element::Cursor { rect, .. }
                     | Element::Icon { rect, .. }
                     | Element::AgentPointer { rect, .. }
@@ -588,9 +606,9 @@ impl State {
         let has_keyboard =
             focused.is_some_and(|focus| focus == window.surface || self.toplevel_of(focus) == Some(window.surface));
         let colour = if has_keyboard {
-            self.theme_colors[0]
+            self.theme_colors.focused()
         } else {
-            self.theme_colors[1]
+            self.theme_colors.unfocused()
         };
         let tile = window.tile();
         let rect = tile.unwrap_or_else(|| self.window_rect(window));
@@ -612,11 +630,37 @@ impl State {
         if !fullscreen {
             let height = self.bar_height(window.surface);
             let outer = crate::model::frame::outer(rect, height);
-            for side in frame_outside(outer) {
-                elements.push(Element::Solid { rect: side, colour });
-            }
-            if height > 0 {
+            if height == 0 {
+                push_border(elements, outer, FRAME_WIDTH, colour);
+            } else {
                 let bar = Rect::new(outer.x, outer.y, outer.width, height);
+                let palette = self.frame_palette();
+                let mut style = self.theme_colors.style();
+                if bar.width < crate::model::frame::MIN_TILE_WIDTH {
+                    style.radius = 0;
+                }
+                if window.mode != Mode::Floating {
+                    style.radius = 0;
+                    style.shadow = 0;
+                    if style.border < FRAME_WIDTH {
+                        push_border(elements, outer, FRAME_WIDTH, palette.surface);
+                    }
+                }
+                if style.radius > 0 || style.shadow > 0 {
+                    style.decorate(outer, height, colour, palette.surface, elements);
+                } else {
+                    push_border(elements, outer, style.border, colour);
+                    elements.push(Element::Solid {
+                        rect: bar,
+                        colour: palette.surface,
+                    });
+                }
+                if style.border == 0 && has_keyboard {
+                    elements.push(Element::Solid {
+                        rect: Rect::new(bar.x, bar.y + height - 2, bar.width, 2),
+                        colour,
+                    });
+                }
                 let (px, py) = self.pointer_at();
                 let hover = if include_agent_overlays && bar.contains(px as i32 - origin.0, py as i32 - origin.1) {
                     self.frame_under_pointer()
@@ -625,7 +669,7 @@ impl State {
                 } else {
                     None
                 };
-                push_titlebar(elements, window, bar, hover, self.frame_palette());
+                push_titlebar(elements, window, bar, hover, palette);
             }
         }
         for popup in &self.popups {
@@ -662,7 +706,12 @@ impl State {
             };
             let clamped = outline_bounds.intersection(&output_bounds);
             if !clamped.is_empty() {
-                push_use_outline(clamped, self.theme_colors[0], self.theme_colors[2], elements);
+                push_use_outline(
+                    clamped,
+                    self.theme_colors.focused(),
+                    self.theme_colors.background(),
+                    elements,
+                );
             }
         }
     }
@@ -734,6 +783,7 @@ impl State {
     /// Draws a scene with the CPU renderer.
     pub(crate) fn draw_scene(&self, scene: &Scene) -> Image {
         let mut image = Image::new(scene.size.0, scene.size.1);
+        let mut frames = std::collections::HashMap::new();
         image.fill(Rect::new(0, 0, scene.size.0, scene.size.1), scene.background);
         for element in &scene.elements {
             match element {
@@ -743,6 +793,11 @@ impl State {
                     }
                 }
                 Element::Solid { rect, colour } => image.fill(*rect, *colour),
+                Element::Frame { rect, tile } => {
+                    let size = tile.size(*rect);
+                    let piece = frames.entry((*tile, size)).or_insert_with(|| tile.image(size));
+                    image.draw_scaled(piece, *rect);
+                }
                 Element::Cursor { shape, scale_120, rect } => {
                     if let Some(cursor) = self.cursor_image_at_scale(*shape, *scale_120) {
                         image.draw_scaled(&cursor.image, *rect);
@@ -895,6 +950,7 @@ impl State {
         elements.retain(|element| match element {
             Element::Surface { rect, .. }
             | Element::Solid { rect, .. }
+            | Element::Frame { rect, .. }
             | Element::Cursor { rect, .. }
             | Element::Icon { rect, .. }
             | Element::AgentPointer { rect, .. }
@@ -1129,10 +1185,13 @@ fn cursor_clips(scene: &[Element], bounds: Rect) -> Vec<Rect> {
     for element in scene.iter().rev() {
         let show = match element {
             Element::Surface { .. } => true,
-            Element::Solid { .. } | Element::Ask { .. } => false,
+            Element::Solid { .. } | Element::Frame { .. } | Element::Ask { .. } => false,
             _ => continue,
         };
-        let cover = element.visible_rect();
+        let cover = match element {
+            Element::Frame { rect, tile } => tile.fallback(*rect)[0].0,
+            _ => element.visible_rect(),
+        };
         if !cover.overlaps(&bounds) {
             continue;
         }
@@ -1160,10 +1219,6 @@ fn push_titlebar(
     palette: crate::model::frame::Palette,
 ) {
     use crate::model::frame::{Part, buttons};
-    elements.push(Element::Solid {
-        rect: bar,
-        colour: palette.surface,
-    });
     if buttons(bar, window.mode).all(|(_, r)| r.x >= bar.x + 32) && bar.width >= 36 {
         elements.push(Element::Icon {
             rect: Rect::new(bar.x + 10, bar.y + 7, 16, 16),
@@ -1209,14 +1264,18 @@ fn push_titlebar(
     }
 }
 
-fn frame_outside(rect: Rect) -> [Rect; 4] {
-    let width = FRAME_WIDTH;
-    [
+fn push_border(elements: &mut Vec<Element>, rect: Rect, width: i32, colour: u32) {
+    if width == 0 {
+        return;
+    }
+    for rect in [
         Rect::new(rect.x - width, rect.y - width, rect.width + 2 * width, width),
         Rect::new(rect.x - width, rect.y + rect.height, rect.width + 2 * width, width),
         Rect::new(rect.x - width, rect.y, width, rect.height),
         Rect::new(rect.x + rect.width, rect.y, width, rect.height),
-    ]
+    ] {
+        elements.push(Element::Solid { rect, colour });
+    }
 }
 
 fn frame_inside(rect: Rect) -> [Rect; 4] {

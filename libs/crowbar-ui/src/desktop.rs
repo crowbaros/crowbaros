@@ -27,8 +27,9 @@ fn windows(p: Palette, scale: f32, style: SurfaceStyle) -> Div {
     let line = |width, color| line(width * scale, 2. * scale, color);
     let frame = |color, surface| {
         material(div(), style, scale, color)
+            .rounded_b(px(0.))
             .absolute()
-            .bg(gpui::Hsla::from(rgb(surface)).opacity(f32::from(style.opacity.value) / 100.))
+            .bg(rgb(surface))
             .flex()
             .flex_col()
             .gap(s(1. + f32::from(style.gap) / 2.))
@@ -230,31 +231,62 @@ mod tests {
 
     #[gpui::test]
     fn the_scene_paints_the_window_edges_bar_and_dock_at_the_chosen_density(cx: &mut gpui::TestAppContext) {
-        use crowbar_theme::style::{Density, Style, StyleSettings};
+        use crowbar_theme::style::{
+            Density,
+            Effects::{Automatic, Full, Minimal},
+            Style, StyleSettings,
+        };
 
         let (sample, cx) = cx.add_window_view(|_, _| StyledSample(StyleSettings::default()));
-        for (style, density, radius, border, bar, icon, alpha) in [
-            (Style::Classic, Density::Compact, 2., 2., 15., 8., 1.),
-            (Style::Glass, Density::Spacious, 10., 1., 18., 12., 0.9),
-            (Style::Soft, Density::Comfortable, 14., 0., 18., 10., 1.),
+        for (style, density, effects, radius, border, bar, icon, alpha) in [
+            (Style::Classic, Density::Compact, Automatic, 2., 2., 15., 8., 1.),
+            (Style::Glass, Density::Spacious, Full, 10., 1., 18., 12., 0.9),
+            (Style::Glass, Density::Spacious, Minimal, 10., 1., 18., 12., 1.),
+            (Style::Sharp, Density::Comfortable, Automatic, 0., 1., 18., 10., 1.),
+            (Style::Soft, Density::Comfortable, Automatic, 14., 0., 18., 10., 1.),
         ] {
             sample.update(cx, |sample, cx| {
                 sample.0.style = style;
                 sample.0.density = density;
+                sample.0.effects = effects;
                 cx.notify();
             });
             cx.run_until_parked();
             cx.update(|w, _| {
                 let scale = w.scale_factor();
                 let quads = w.painted_quads();
-                let frame = quads
+                for (width, height, fill) in [(156., 84., 0), (112., 76., Palette::default().surface_elevated)] {
+                    let frame = quads
+                        .iter()
+                        .filter(|q| q.bounds.size == gpui::size(px(width), px(height)).scale(scale));
+                    assert!(frame.clone().any(|q| q.background.as_solid() == Some(rgb(fill).into())));
+                    assert_eq!(
+                        frame.clone().map(|q| q.corner_radii.top_left.0).fold(0., f32::max),
+                        radius * scale
+                    );
+                    for corners in frame.clone().map(|q| q.corner_radii) {
+                        assert_eq!(corners.top_right, corners.top_left);
+                        assert_eq!(corners.bottom_left, px(0.).scale(scale));
+                        assert_eq!(corners.bottom_right, corners.bottom_left);
+                    }
+                    let outline = frame.filter(|q| q.border_color.a > 0.);
+                    let weight = if radius == 0. {
+                        outline
+                            .map(|q| q.content_mask.bounds.size.width.0)
+                            .reduce(f32::min)
+                            .unwrap()
+                    } else {
+                        outline.map(|q| q.border_widths.left.0).fold(0., f32::max)
+                    };
+                    assert_eq!(weight, border * scale, "{style:?}");
+                }
+                let dock = quads
                     .iter()
-                    .filter(|q| q.bounds.size == gpui::size(px(156.), px(84.)).scale(scale));
+                    .filter(|q| q.bounds.top() > px(190.).scale(scale) && q.bounds.size.height == px(20.).scale(scale));
                 assert_eq!(
-                    frame.clone().map(|q| q.corner_radii.top_left.0).fold(0., f32::max),
-                    radius * scale
+                    dock.map(|q| q.corner_radii.bottom_left.0).reduce(f32::max).unwrap(),
+                    radius.min(10.) * scale
                 );
-                assert_eq!(frame.map(|q| q.border_widths.left.0).fold(0., f32::max), border * scale);
                 let top = quads
                     .iter()
                     .find(|q| {

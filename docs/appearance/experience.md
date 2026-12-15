@@ -61,10 +61,11 @@ to preview a different shape, material or density with the same colors.
 Try Glass with Spacious density, then open **Fine-tune style** to keep the
 bar small. Change the palette and the bar stays small. Choose **Inherit**
 to take its height from the density again. **Reset style** keeps the
-palette. **Reset theme** keeps the style. The bar and dock follow the
-saved choice. The sample shows how the window frames would look.
+palette. **Reset theme** keeps the style. The bar, dock and window
+frames follow the saved choice. Choose **Minimal** under **Effects** to
+hide shadows and use opaque surfaces without losing the selected style.
 
-![Trying Glass with square corners and a bold frame in a Settings preview](assets/settings-preview.webp)
+![Trying Glass with square corners, a bold frame and Full effects in Settings](assets/settings-preview.webp)
 
 The following sections describe the broader customization plan. The
 [Settings guide](../../apps/studio-settings/README.md#appearance) lists the

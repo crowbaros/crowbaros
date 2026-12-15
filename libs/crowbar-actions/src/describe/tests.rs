@@ -447,6 +447,7 @@ fn visual_settings_are_sparse_in_edits_and_complete_in_saved_choices() {
         json!(["crowbar", "minimal", "glass", "sharp", "soft", "classic"])
     );
     assert_eq!(props["density"]["enum"], json!(["compact", "comfortable", "spacious"]));
+    assert_eq!(props["effects"]["enum"], json!(["automatic", "full", "minimal"]));
     let saved = &set.output_schema["properties"]["visuals"];
     assert_eq!(saved["properties"], *props);
     assert!(

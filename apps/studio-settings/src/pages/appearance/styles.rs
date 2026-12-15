@@ -3,7 +3,7 @@
 use super::{AppearanceState, Palette, Settings, Tools, pictures::Thumbnail, tab_focus};
 use crate::pages::choices::{Choices, Field, Rows};
 use crowbar_theme::style::{
-    Border, Corners, Density, Opacity, Shadow, Size, Style, StyleEdits, StyleField, StyleSettings,
+    Border, Corners, Density, Effects, Opacity, Shadow, Size, Style, StyleEdits, StyleField, StyleSettings,
 };
 use gpui::{Context, Div, FocusHandle, FontWeight, Role, Window, div, prelude::*, px, rgb};
 
@@ -60,6 +60,9 @@ fn options(field: StyleField) -> Vec<StyleEdits> {
             [Opacity::Inherit, Opacity::Opaque, Opacity::Tinted, Opacity::Glass],
             |e| &mut e.opacity,
         ),
+        StyleField::Effects => values([Effects::Automatic, Effects::Full, Effects::Minimal], |e| {
+            &mut e.effects
+        }),
     }
 }
 
@@ -146,7 +149,7 @@ impl Controls {
                     cx.notify();
                 },
             )
-            .aria_description("Bar height, dock icons, frame border, corners, shadow and opacity")
+            .aria_description("Bar height, dock icons, frame border, corners, shadow, opacity and effects")
             .aria_expanded(self.expanded)
             .gap_2()
             .child(crate::layout::disclosure(self.expanded))
@@ -167,7 +170,7 @@ impl Controls {
                     edit_style(this, |settings| *settings = StyleSettings::default(), cx);
                 },
             )
-            .aria_description("Use Crowbar, Comfortable density and inherited sizes and materials. Keep the theme.")
+            .aria_description("Use Crowbar, Comfortable density, Automatic effects and inherited sizes and materials. Keep the theme.")
     }
 
     pub(super) fn render(
@@ -280,12 +283,20 @@ fn sample(
         StyleField::Density.value(settings)
     );
     let sizes = format!("Bar {} px · Dock icons {} px", style.bar_height, style.dock_icon);
-    let material = if style.opacity.choice != style.opacity.value {
+    let material = if settings.effects == Effects::Minimal {
+        "Opaque".into()
+    } else if style.opacity.choice != style.opacity.value {
         "Opaque for contrast".into()
     } else {
         format!("{}% opacity", style.opacity.value)
     };
     let caption = format!("{sizes} · {material}");
+    let note = match settings.effects {
+        Effects::Minimal => "Minimal keeps surfaces opaque and hides shadows.",
+        _ if style.opacity.choice < 100 => "Opacity applies to the bar and dock. Frames stay opaque without blur.",
+        Effects::Full => "Full uses all supported effects.",
+        Effects::Automatic => "Automatic adapts to the effects your desktop supports.",
+    };
     div()
         .flex()
         .flex_col()
@@ -306,7 +317,7 @@ fn sample(
                     .role(Role::Image)
                     .aria_label(name)
                     .aria_description(format!(
-                        "{caption} · Frame border {} px · Corners {} px · Shadow {} px",
+                        "{caption} · Frame border {} px · Corners {} px · Shadow {} px. {note}",
                         style.frame_border, style.corners, style.shadow
                     )),
             ),
@@ -318,5 +329,5 @@ fn sample(
                 .aria_label(caption.clone())
                 .child(caption),
         )
-        .child("Across themes. Window frames are preview only.")
+        .child(note)
 }

@@ -34,6 +34,7 @@ pub(crate) fn action_help(id: ActionId) -> String {
              \x20                            [--corners <inherit|square|rounded|soft>] \\\n\
              \x20                            [--shadow <inherit|none|soft|deep>] \\\n\
              \x20                            [--opacity <inherit|opaque|tinted|glass>] \\\n\
+             \x20                            [--effects <automatic|full|minimal>] \\\n\
              \x20                            [--expected-revision <number>] \\\n\
              \x20                            [--studio <true|false>] \\\n\
              \x20                            [--reduced-motion <true|false>] \\\n\

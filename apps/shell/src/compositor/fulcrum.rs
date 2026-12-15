@@ -3,12 +3,17 @@ use anyhow::{Context, Result, bail};
 use crowbar_ipc::shell_control::AdoptError;
 use crowbar_protocol::settings_bridge;
 use rustix::event::{PollFd, PollFlags, Timespec, poll};
-use std::{io::Write, os::unix::net::UnixStream, sync::Mutex, time::Duration};
+use std::{
+    io::Write,
+    os::unix::net::UnixStream,
+    sync::{Mutex, MutexGuard, OnceLock},
+    time::Duration,
+};
 
 use super::protocol::{
-    Adapter, CONTROL_VERSION, ClipboardHistory, ControlRequest, Event, Frames, IncomingMessage, IncomingReply,
-    ReplyBody, ShareKind, ShareScope, SharesGrantRequest, SharesPayload, SharesSnapshot, Snapshot, SnapshotPayload,
-    Target, YoloDuration, deliver_compositor_event, frame,
+    Adapter, CONTROL_VERSION, ClipboardHistory, ControlRequest, Event, FrameCapabilities, FrameReply, Frames,
+    IncomingMessage, IncomingReply, ReplyBody, ShareKind, ShareScope, SharesGrantRequest, SharesPayload,
+    SharesSnapshot, Snapshot, SnapshotPayload, Target, YoloDuration, deliver_compositor_event, frame,
 };
 use crate::channel::Sender;
 
@@ -22,6 +27,7 @@ use crate::channel::Sender;
 pub(crate) struct Compositor {
     /// The socket. `None` once it has failed.
     channel: Mutex<Option<Channel>>,
+    frame_capabilities: OnceLock<Option<FrameCapabilities>>,
     /// Where unsolicited compositor events are delivered.
     events: Option<Sender<Event>>,
 }
@@ -75,6 +81,7 @@ impl Compositor {
             .inspect_err(|e| log::warn!("Compositor: could not state the version: {e}"));
         Ok(Self {
             channel: Mutex::new(stated.ok().map(|()| channel)),
+            frame_capabilities: OnceLock::new(),
             events,
         })
     }
@@ -91,20 +98,75 @@ impl Compositor {
         Self::new(stream, events)
     }
 
+    pub(super) fn frame_capabilities(&self) -> Result<&FrameCapabilities> {
+        let mut channel = self.lock_channel()?;
+        if self.frame_capabilities.get().is_none() {
+            let reply = self.exchange(&mut channel, &ControlRequest::FrameCapabilities)?;
+            self.frame_capabilities.get_or_init(|| {
+                let IncomingReply::Taken(body) = reply else { return None };
+                match body.decode::<FrameReply>() {
+                    Ok(FrameReply::FrameCapabilities(caps)) if caps.version == 1 => Some(caps),
+                    _ => None,
+                }
+            });
+        }
+        self.frame_capabilities
+            .get()
+            .and_then(Option::as_ref)
+            .context("Unsupported frame capabilities")
+    }
+
+    pub(super) fn set_theme(&self, colors: &crowbar_theme::ThemeColors) -> Result<()> {
+        Self::frame_ack(self.request(&ControlRequest::SetTheme(colors.into()))?)
+    }
+
+    fn frame_ack(reply: ReplyBody) -> Result<()> {
+        match reply.decode::<FrameReply>()? {
+            FrameReply::Ok => Ok(()),
+            FrameReply::FrameCapabilities(_) => bail!("Unexpected frame acknowledgement"),
+        }
+    }
+
+    pub(super) fn set_frame_style(
+        &self,
+        colors: &crowbar_theme::ThemeColors,
+        style: crowbar_theme::style::SurfaceStyle,
+    ) -> Result<()> {
+        let reply = self.request(&ControlRequest::SetFrameStyle {
+            version: 1,
+            colors: colors.into(),
+            border: style.frame_border,
+            radius: style.corners,
+            shadow: style.shadow,
+            opacity: style.opacity.value,
+        })?;
+        Self::frame_ack(reply)
+    }
+
     /// The most replies owed before the channel is given up: a compositor
     /// that far behind is stuck.
     const MAX_OWED: usize = 8;
 
+    fn lock_channel(&self) -> Result<MutexGuard<'_, Option<Channel>>> {
+        self.channel
+            .lock()
+            .map_err(|_| anyhow::anyhow!("Compositor channel failed"))
+    }
+
     /// Sends one request and returns its reply. Events that arrive first are
     /// delivered and skipped.
     fn request(&self, request: &ControlRequest<'_>) -> Result<ReplyBody> {
-        let mut guard = self
-            .channel
-            .lock()
-            .map_err(|_| anyhow::anyhow!("Compositor channel failed"))?;
+        let mut guard = self.lock_channel()?;
+        match self.exchange(&mut guard, request)? {
+            IncomingReply::Error { message: why } => bail!("The compositor refused: {why}"),
+            IncomingReply::Taken(body) => Ok(body),
+        }
+    }
+
+    fn exchange(&self, guard: &mut Option<Channel>, request: &ControlRequest<'_>) -> Result<IncomingReply> {
         let channel = guard.as_mut().context("The compositor channel is closed")?;
-        let reply = match channel.exchange(request, self.events.as_ref()) {
-            Ok(reply) => reply,
+        match channel.exchange(request, self.events.as_ref()) {
+            Ok(reply) => Ok(reply),
             Err(Failure::Late) if channel.owed < Self::MAX_OWED => {
                 channel.owed += 1;
                 bail!("The compositor's reply is late")
@@ -115,12 +177,8 @@ impl Compositor {
             }
             Err(Failure::Broken(error)) => {
                 *guard = None;
-                return Err(error);
+                Err(error)
             }
-        };
-        match reply {
-            IncomingReply::Error { message: why } => bail!("The compositor refused: {why}"),
-            IncomingReply::Taken(body) => Ok(body),
         }
     }
 }
@@ -178,13 +236,17 @@ impl Adapter for Compositor {
         Ok(reply.decode::<ClipboardHistory>()?.items)
     }
 
-    fn set_theme(&self, colors: &crowbar_theme::ThemeColors) -> Result<()> {
-        self.request(&ControlRequest::SetTheme {
-            focused: crowbar_theme::hex(colors.focus),
-            unfocused: crowbar_theme::hex(colors.line),
-            background: crowbar_theme::hex(colors.canvas),
-        })
-        .map(drop)
+    fn set_frames(&self, theme: &crowbar_theme::ActiveTheme) -> Result<()> {
+        if let Ok(caps) = self.frame_capabilities() {
+            let mut style = theme.visuals.resolve(caps.blur);
+            if !caps.shadows {
+                style.shadow = 0;
+            }
+            if self.set_frame_style(&theme.colors, style).is_ok() {
+                return Ok(());
+            }
+        }
+        self.set_theme(&theme.colors)
     }
 
     fn snapshot(&self) -> Result<Snapshot> {

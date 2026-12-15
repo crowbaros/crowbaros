@@ -75,7 +75,7 @@ CONTRACT_READERS = {
     b"compositor/tests/fixtures/frames/": ("crowbar-ipc",),
     b"compositor/tests/fixtures/root-helper-ask/": ("crowbar-helpers", "crowbar-ipc"),
     b"compositor/tests/fixtures/settings-bridge/": ("crowbar-actions", "crowbar-protocol", "crowbaros-shell"),
-    b"compositor/tests/fixtures/shell-control/": ("crowbaros-shell",),
+    b"compositor/tests/fixtures/shell-control/": ("crowbar-theme", "crowbaros-shell"),
     b"compositor/tests/fixtures/shell-layers/": ("crowbaros-shell",),
     b"compositor/tests/fixtures/thread-cgroup/": ("crowbar-ipc",),
     b"compositor/tests/fixtures/tree-limits/": ("crowbar-lever",),

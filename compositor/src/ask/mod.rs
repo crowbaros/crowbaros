@@ -315,9 +315,26 @@ mod tests {
                     "{canvas:#x} at {scale}"
                 );
                 let before = image.clone();
-                state.set_theme_colors([0xffaa_bbee, 0xffbb_3377, !canvas | 0xff00_0000]);
+                state.set_frames(
+                    [0xffaa_bbee, 0xffbb_3377, !canvas | 0xff00_0000],
+                    crate::model::scene::FrameStyle {
+                        border: 0,
+                        radius: 14,
+                        shadow: 12,
+                    },
+                );
                 state.rebuild_active_ask_layout_and_render();
                 assert_eq!(&before, state.ask_rendered_image().unwrap().1);
+                let after = state.asks.active().unwrap();
+                assert_eq!(
+                    (
+                        after.card_rect_local,
+                        after.yes_rect_desktop,
+                        after.no_rect_desktop,
+                        after.max_scroll
+                    ),
+                    geometry
+                );
                 assert!(!state.shares.yolo_mode());
                 state.dismiss_active_ask();
             }

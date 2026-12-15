@@ -4,6 +4,7 @@ use super::*;
 use crate::theme::{Preferences, Theme, ThemeCatalog};
 use crowbar_ipc::line::{read_request_line, write_json_line};
 use crowbar_protocol::launcher::{MAX_SHELL_REQUEST_BYTES, Reply, Request};
+use crowbar_theme::ThemeColors;
 use serde_json::json;
 use std::io::Read;
 use std::os::unix::net::UnixListener;
@@ -52,8 +53,8 @@ impl Service {
 
     fn start(&self) -> (Watch, UnixStream, mpsc::Receiver<ThemeColors>) {
         let (frames, rx) = mpsc::channel();
-        let watcher = watch(self.client.clone(), move |colors| {
-            frames.send(colors.clone()).unwrap();
+        let watcher = watch(self.client.clone(), move |theme| {
+            frames.send(theme.colors.clone()).unwrap();
             Ok(())
         })
         .unwrap()
@@ -101,6 +102,29 @@ fn the_shell_subscribes_before_reading_the_initial_snapshot() {
     assert!(frames.try_recv().is_err());
     drop(watcher);
     assert_eq!(stream.read(&mut [0]).unwrap(), 0);
+}
+
+#[test]
+fn a_style_change_reaches_the_frames_without_a_palette_change() {
+    let service = Service::new();
+    let (frames, rx) = mpsc::channel();
+    let watcher = watch(service.client.clone(), move |theme| {
+        frames.send(theme.clone()).unwrap();
+        Ok(())
+    })
+    .unwrap()
+    .unwrap();
+    let mut stream = service.request(Request::WatchAppearance {});
+    event(&mut stream, 1, 1);
+    let mut saved = choice(1, Theme::Light);
+    service.reply(&saved);
+    assert_eq!(rx.recv_timeout(TIMEOUT).unwrap(), saved.catalog.active);
+    saved.revision += 1;
+    saved.catalog.active.visuals.style = crowbar_theme::style::Style::Glass;
+    event(&mut stream, 2, saved.revision);
+    service.reply(&saved);
+    assert_eq!(rx.recv_timeout(TIMEOUT).unwrap(), saved.catalog.active);
+    assert_eq!(watcher.initial().unwrap().saved, saved);
 }
 
 #[test]
@@ -164,8 +188,8 @@ fn reconnect_arms_a_new_watch_before_recovering_the_latest_committed_snapshot() 
 fn returning_to_an_override_after_a_compositor_failure_revokes_the_painter() {
     let service = Service::new();
     let (frames, rx) = mpsc::channel();
-    let watcher = watch(service.client.clone(), move |colors| {
-        frames.send(colors.clone()).unwrap();
+    let watcher = watch(service.client.clone(), move |theme| {
+        frames.send(theme.colors.clone()).unwrap();
         anyhow::bail!("unavailable");
     })
     .unwrap()
@@ -190,8 +214,8 @@ fn retrying_the_compositor_does_not_repeat_catalog_events_or_launcher_reads() {
     let service = Service::new();
     let (frames, rx) = mpsc::channel();
     let mut failed = false;
-    let watcher = watch(service.client.clone(), move |colors| {
-        frames.send(colors.clone()).unwrap();
+    let watcher = watch(service.client.clone(), move |theme| {
+        frames.send(theme.colors.clone()).unwrap();
         if !failed {
             failed = true;
             anyhow::bail!("unavailable");
@@ -783,8 +807,8 @@ fn failed_recovery_retries_a_refused_frame_once_without_repeating_the_save() {
     let service = Service::new();
     let (frames, rx) = mpsc::channel();
     let mut first = true;
-    let watcher = watch(service.client.clone(), move |colors| {
-        frames.send(colors.clone()).unwrap();
+    let watcher = watch(service.client.clone(), move |theme| {
+        frames.send(theme.colors.clone()).unwrap();
         if std::mem::take(&mut first) {
             anyhow::bail!("Compositor busy");
         }
@@ -808,12 +832,12 @@ fn failed_recovery_finishes_with_default_frames_after_a_delayed_color_command() 
     let (started, writing) = mpsc::sync_channel(1);
     let (release, delayed) = mpsc::channel();
     let mut first = true;
-    let watcher = watch(service.client.clone(), move |colors| {
+    let watcher = watch(service.client.clone(), move |theme| {
         if std::mem::take(&mut first) {
             started.send(()).unwrap();
             delayed.recv_timeout(TIMEOUT).unwrap();
         }
-        frames.send(colors.clone()).unwrap();
+        frames.send(theme.colors.clone()).unwrap();
         Ok(())
     })
     .unwrap()
@@ -902,6 +926,11 @@ fn appearance_journey_shell() {
     let (frames, delivered) = mpsc::channel();
     std::thread::spawn(move || {
         exchange_versions(&mut peer);
+        assert_eq!(read_frame(&mut peer), r#"{"op":"frame_capabilities"}"#);
+        peer.write_all(&framed(include_str!(
+            "../../../../compositor/tests/fixtures/shell-control/frame_capabilities.reply.json"
+        )))
+        .unwrap();
         loop {
             let message = read_frame(&mut peer);
             frames
@@ -912,7 +941,7 @@ fn appearance_journey_shell() {
     });
     let compositor = Compositor::new(ours, None).unwrap();
     let launcher = LauncherClient::with_socket(std::env::current_dir().unwrap().join("shell"));
-    let watcher = watch(launcher, move |colors| compositor.set_theme(colors))
+    let watcher = watch(launcher, move |theme| compositor.set_frames(theme))
         .unwrap()
         .unwrap();
     watcher.locks.set(false);
@@ -920,16 +949,20 @@ fn appearance_journey_shell() {
     while let Ok(update) = watcher.updates.recv_blocking() {
         let state = update.saved;
         let active = state.catalog.active;
-        if last.as_ref() != Some(&active.colors) {
+        let current = (active.colors.clone(), active.visuals);
+        if last.as_ref() != Some(&current) {
             let colors = &active.colors;
+            let frame = active.visuals.resolve(false);
             assert_eq!(
                 delivered.recv_timeout(TIMEOUT).unwrap(),
                 json!({
-                    "op": "set_theme", "focused": crowbar_theme::hex(colors.focus),
-                    "unfocused": crowbar_theme::hex(colors.line), "background": crowbar_theme::hex(colors.canvas)
+                    "op": "set_frame_style", "version": 1, "focused": crowbar_theme::hex(colors.focus),
+                    "unfocused": crowbar_theme::hex(colors.line), "background": crowbar_theme::hex(colors.canvas),
+                    "border": frame.frame_border, "radius": frame.corners, "shadow": frame.shadow,
+                    "opacity": 100,
                 })
             );
-            last = Some(colors.clone());
+            last = Some(current);
         }
         assert_eq!(state.wallpaper.as_ref(), update.image.as_ref().map(|image| &image.info));
         let pixels = update
