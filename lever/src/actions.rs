@@ -149,7 +149,7 @@ struct BinaryFingerprint {
 
 fn binary_fingerprint(path: &Path) -> Option<BinaryFingerprint> {
     let meta = std::fs::metadata(path).ok()?;
-    if !meta.file_type().is_file() {
+    if !meta.is_file() || meta.mode() & 0o111 == 0 {
         return None;
     }
     Some(BinaryFingerprint {
@@ -749,6 +749,14 @@ mod tests {
                 },
             ]
         );
+
+        fs::set_permissions(&bin, fs::Permissions::from_mode(0o644)).unwrap();
+        assert!(catalog.refresh().unwrap());
+        assert!(catalog.mcp_tool_definitions().is_empty());
+        assert!(catalog.permission_specs().is_empty());
+        fs::set_permissions(&bin, fs::Permissions::from_mode(0o755)).unwrap();
+        assert!(catalog.refresh().unwrap());
+        assert_eq!(catalog.tools().len(), 2);
 
         fs::remove_file(&bin).unwrap();
         assert!(catalog.refresh().unwrap());

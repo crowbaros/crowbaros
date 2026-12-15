@@ -1474,8 +1474,9 @@ Either way the harness calls the same named tool. A lookup grants no
 access. Lever uses one catalog for the permission check and the call.
 The thread's permissions, Fulcrum's protected asks and the record of
 the act still apply. When the command changes, Lever drops the old
-catalog. If the replacement fails to describe its actions, cached names
-are unavailable until a later refresh succeeds.
+catalog. If the command disappears, loses all execute bits or fails to
+describe its actions, cached names are unavailable until a later refresh
+succeeds.
 
 ### The tree of a window's controls
 
