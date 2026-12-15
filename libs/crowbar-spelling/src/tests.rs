@@ -344,7 +344,7 @@ fn pinned_english() {
         Some(dir) => load::verified(Path::new(&dir), load::PINS),
         None => load::installed(),
     })
-    .unwrap();
+    .expect("stage the verified files in SPELLING_DATA_DIR or install Base's spelling data");
     let text = "$review the instalation notes in README.md";
     let flagged = Prose::Drawer
         .words(text, &[])
