@@ -991,3 +991,77 @@ fn read_a_stacked_history_comparison_by_keyboard_without_choosing_another_revisi
     visible(cx, Role::Status, "Selected · Revision 1 · Nullkeel Dark");
     assert_eq!(store.display_appearance().unwrap(), before);
 }
+
+#[gpui::test]
+fn read_theme_sources_by_keyboard_without_changing_the_draft(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let (paths, backends) = fake_backends(&dir);
+    super::add_harbor(&paths);
+    let store = paths.theme_store();
+    let saved = store.display_appearance().unwrap();
+    cx.update(crate::bind_settings_keys);
+    let (view, cx) = cx.add_window_view(|w, cx| Settings::new(paths, backends, w, cx));
+    resize(cx, 213., 133.);
+    keypress(cx, "end");
+    focused(cx, Role::RadioButton, "Theme: Harbor");
+    keypress(cx, "ctrl-i");
+    for _ in 0..24 {
+        keypress(cx, "tab");
+        if focused_control(cx).1 == "Lock across themes" {
+            break;
+        }
+    }
+    focused(cx, Role::Switch, "Lock across themes");
+    let scroll = cx.read(|cx| view.read(cx).pages.appearance.scroll.clone());
+    let initial = scroll.offset().y;
+    let scale = cx.update(|w, _| f64::from(w.scale_factor()));
+    let viewport = scroll.bounds();
+    let top = f64::from(f32::from(viewport.top())) * scale;
+    let bottom = f64::from(f32::from(viewport.bottom())) * scale;
+    let variant = "Variant: Dark · Personal · harbor";
+    let wallpaper = "Wallpaper: harbor-east.png · Theme default";
+    let mut read_variant = false;
+    let mut read_wallpaper = false;
+    for _ in 0..6 {
+        keypress(cx, "shift-pagedown");
+        assert!(scroll.offset().y < initial);
+        let tree = assert_window_tree(cx);
+        let in_view = |name| {
+            let field = tree.find(Role::Status, name).unwrap();
+            !field.hidden && field.bounds.is_some_and(|b| b.y0 >= top && b.y1 <= bottom)
+        };
+        read_variant |= in_view(variant);
+        read_wallpaper |= in_view(wallpaper);
+        if read_variant && read_wallpaper {
+            break;
+        }
+    }
+    assert!(
+        read_variant && read_wallpaper,
+        "variant {read_variant}, wallpaper {read_wallpaper}"
+    );
+    let offset = scroll.offset().y;
+    keypress(cx, "enter");
+    assert_eq!(scroll.offset().y, offset);
+    keypress(cx, "shift-pageup");
+    assert!(scroll.offset().y > offset);
+    keypress(cx, "tab");
+    focused(cx, Role::Button, "Reset theme");
+    let tree = assert_window_tree(cx);
+    assert_eq!(
+        tree.find(Role::Switch, "Lock across themes").unwrap().toggled,
+        Some(gpui::Toggled::False)
+    );
+    for name in ["Theme: Harbor", "Wallpaper: harbor-east.png", "Accent: Default"] {
+        assert_eq!(
+            tree.find(Role::RadioButton, name).unwrap().toggled,
+            Some(gpui::Toggled::True),
+            "{name}"
+        );
+    }
+    keypress(cx, "shift-pageup");
+    keypress(cx, "escape");
+    focused(cx, Role::Button, "Accent & details");
+    assert!(cx.read(|cx| view.read(cx).pages.appearance.state.has_unsaved_edits()));
+    assert_eq!(store.display_appearance().unwrap(), saved);
+}
