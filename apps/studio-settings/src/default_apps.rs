@@ -429,6 +429,29 @@ mod tests {
     }
 
     #[test]
+    fn matching_names_stay_distinct_across_unicode_case_variants() {
+        let apps = [
+            ("a.desktop", "Éditeur"),
+            ("b.desktop", "éditeur"),
+            ("c.desktop", "Éditeur"),
+        ]
+        .map(|(id, name)| {
+            parse_desktop_entry(
+                id.into(),
+                &format!("[Desktop Entry]\nName={name}\nMimeType=text/plain;\n"),
+            )
+            .unwrap()
+        });
+        let states = build_category_states(&MimeApps::default(), &MimeApps::default(), &apps);
+        let editor = states.iter().find(|s| s.category == AppCategory::TextEditor).unwrap();
+        let labels: Vec<_> = editor.candidates.iter().map(|app| app.name.as_str()).collect();
+        assert_eq!(
+            labels,
+            ["Éditeur (a.desktop)", "éditeur (b.desktop)", "Éditeur (c.desktop)"]
+        );
+    }
+
+    #[test]
     fn split_file_types_with_no_installed_handler_say_no_apps_are_available() {
         let user = MimeApps::parse("[Default Applications]\ntext/plain=missing.desktop\ntext/markdown=gone.desktop\n");
         let states = build_category_states(&user, &MimeApps::default(), &[]);

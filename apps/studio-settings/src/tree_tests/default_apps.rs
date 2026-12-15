@@ -330,15 +330,35 @@ fn default_app_status_fits_during_scans_and_updates() {
 
 #[gpui::test]
 fn mixed_handlers_can_be_reunited_even_when_only_one_browser_is_installed(cx: &mut TestAppContext) {
+    choose_the_only_browser(
+        cx,
+        "[Default Applications]\nx-scheme-handler/https=old.desktop\ntext/plain=editor.desktop\n",
+        true,
+    );
+}
+
+#[gpui::test]
+fn the_only_browser_can_fill_missing_file_and_link_defaults(cx: &mut TestAppContext) {
+    choose_the_only_browser(
+        cx,
+        "[Default Applications]\nx-scheme-handler/http=firefox.desktop\ntext/plain=editor.desktop\n",
+        false,
+    );
+}
+
+fn choose_the_only_browser(cx: &mut TestAppContext, original: &str, system_default: bool) {
     let dir = tempfile::tempdir().unwrap();
     let (paths, backends) = fake_backends(&dir);
     let mime = backends.default_apps_paths.user_mimeapps.clone().unwrap();
-    let system = &backends.default_apps_paths.system_mimeapps;
-    fs::create_dir_all(system.parent().unwrap()).unwrap();
-    let base =
-        "[Default Applications]\nx-scheme-handler/http=firefox.desktop\nx-scheme-handler/https=firefox.desktop\n";
-    fs::write(system, base).unwrap();
-    let original = "[Default Applications]\nx-scheme-handler/https=old.desktop\ntext/plain=editor.desktop\n";
+    if system_default {
+        let system = &backends.default_apps_paths.system_mimeapps;
+        fs::create_dir_all(system.parent().unwrap()).unwrap();
+        fs::write(
+            system,
+            "[Default Applications]\nx-scheme-handler/http=firefox.desktop\nx-scheme-handler/https=firefox.desktop\n",
+        )
+        .unwrap();
+    }
     fs::write(&mime, original).unwrap();
     cx.update(crate::bind_settings_keys);
     let (_, cx) = cx.add_window_view(|w, cx| Settings::new(paths, backends, w, cx));
