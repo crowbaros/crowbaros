@@ -140,7 +140,7 @@ pub(crate) trait SettingsPage {
         &mut self,
         _p: Palette,
         _window: &mut Window,
-        _refresh: &FocusHandle,
+        _fallback: &FocusHandle,
         _cx: &mut Context<Settings>,
     ) {
     }

@@ -247,8 +247,9 @@ to read the current settings again. The footer shows progress.
 Pressing F5 from a control inside the page moves focus to **Refresh**.
 If no Bluetooth or Wi-Fi adapter remains available, focus moves from
 its controls to **Refresh**. The same applies to a Restore button when
-the snapshot list changes. In a small window, choose **Error details**
-to read a message and **Back** to return to the page.
+the snapshot list changes. If the window is asking whether to discard
+changes, focus moves to **Keep editing**. In a small window, choose
+**Error details** to read a message and **Back** to return to the page.
 
 Input and Power show controls once they have read the settings. If the
 first read fails, use **Refresh** to try again. A later read failure

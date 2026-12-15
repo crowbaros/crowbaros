@@ -98,7 +98,7 @@ impl SettingsPage for StoragePage {
         self.state.busy
     }
 
-    fn prepare_render(&mut self, p: Palette, window: &mut Window, refresh: &FocusHandle, cx: &mut Context<Settings>) {
+    fn prepare_render(&mut self, p: Palette, window: &mut Window, fallback: &FocusHandle, cx: &mut Context<Settings>) {
         let inventory = self.state.value().and_then(|r| r.inventory.as_ref().ok());
         let snapshots = inventory.map_or(&[][..], |i| i.snapshots.as_slice());
         let same_list = self.restore.len() == snapshots.len()
@@ -110,7 +110,7 @@ impl SettingsPage for StoragePage {
         let lost_input = inventory.is_none()
             && (self.name.focus_handle(cx).is_focused(window) || self.create_focus.is_focused(window));
         if lost_input || (!same_list && self.restore.iter().any(|button| button.focus.is_focused(window))) {
-            window.focus(refresh, cx);
+            window.focus(fallback, cx);
         }
         if !same_list {
             self.restore = snapshots

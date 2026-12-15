@@ -478,9 +478,14 @@ impl Render for Settings {
             }
             page.prepare_gallery(window, cx);
         }
+        let fallback = if self.close_guard.confirming_close {
+            &self.keep_editing_focus
+        } else {
+            &self.footer_refresh_focus
+        };
         self.pages
             .active_mut(self.page)
-            .prepare_render(content_palette, window, &self.footer_refresh_focus, cx);
+            .prepare_render(content_palette, window, fallback, cx);
 
         let save_busy = self.pages.any_save_busy();
         let active = self.pages.active(self.page);
