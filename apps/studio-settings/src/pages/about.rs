@@ -77,6 +77,7 @@ fn detail(label: &'static str, value: SharedString, stacked: bool, p: Palette) -
         .when(stacked, |row| row.flex_col().gap(px(2.)))
         .child(
             div()
+                .debug_selector(move || format!("{label} label"))
                 .when(!stacked, |d| d.w(px(142.)).flex_shrink_0())
                 .text_size(px(TEXT_LABEL))
                 .text_color(rgb(p.muted))

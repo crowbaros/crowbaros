@@ -57,6 +57,12 @@ fn long_system_details_stay_inside_the_page_and_wrap_at_high_scale() {
         }
         keypress(cx, "end");
         let last = cx.debug_bounds("Software").unwrap();
+        let label = cx.debug_bounds("Software label").unwrap();
+        assert!(
+            label.top() >= scroll.bounds().top(),
+            "Software label at {width}px: {label:?} in {:?}",
+            scroll.bounds()
+        );
         assert!(
             last.bottom() <= scroll.bounds().bottom() + px(1.) && last.bottom() > scroll.bounds().top(),
             "unreachable last line at {width}px: {last:?}"
