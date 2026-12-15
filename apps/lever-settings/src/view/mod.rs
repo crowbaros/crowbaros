@@ -810,21 +810,29 @@ impl LeverSettingsView {
             );
         }
 
-        if self.state.harness_notice().is_some() {
+        None
+    }
+
+    fn page_notice(&self, palette: UiPalette) -> Option<gpui::Div> {
+        if self.state.confirm.is_some() || self.state.harness_notice().is_some() {
             return None;
         }
-        self.state.notice.as_deref().map(|notice| {
+        let notice = self.state.notice.as_ref()?;
+        Some(
             div()
                 .w_full()
                 .flex_none()
-                .px(px(20.0))
-                .py(px(8.0))
-                .bg(rgb(palette.surface))
+                .px(px(20.))
+                .pb(px(12.))
                 .flex()
+                .justify_end()
                 .items_center()
-                .justify_between()
-                .child(widgets::message("notice-detail", notice.to_string(), palette.muted).flex_1())
-        })
+                .gap(px(6.))
+                .when(notice.starts_with("Saved "), |row| {
+                    row.child(icons::Icon::Check.draw(14., palette.success))
+                })
+                .child(widgets::message("notice-detail", notice.clone(), palette.muted)),
+        )
     }
 }
 
@@ -905,32 +913,43 @@ impl Render for LeverSettingsView {
                     .w_full()
                     .flex()
                     .child(self.render_sidebar(palette, window, cx))
-                    .child(if is_harnesses {
+                    .child(
                         div()
-                            .id("lever-settings-harnesses-host")
-                            .flex()
-                            .justify_center()
                             .flex_1()
                             .min_w_0()
                             .h_full()
-                            .p(px(20.0))
-                            .child(page_content)
-                    } else {
-                        widgets::scrollable(
-                            palette,
-                            format!("lever-settings-{page_title}-{}", self.project_limits_open),
-                            window,
-                            cx,
-                        )
-                        .flex_1()
-                        .min_w_0()
-                        .h_full()
-                        .flex()
-                        .flex_col()
-                        .items_center()
-                        .p(px(20.0))
-                        .child(page_content)
-                    }),
+                            .flex()
+                            .flex_col()
+                            .child(if is_harnesses {
+                                div()
+                                    .id("lever-settings-harnesses-host")
+                                    .flex()
+                                    .justify_center()
+                                    .flex_1()
+                                    .min_w_0()
+                                    .min_h_0()
+                                    .w_full()
+                                    .p(px(20.0))
+                                    .child(page_content)
+                            } else {
+                                widgets::scrollable(
+                                    palette,
+                                    format!("lever-settings-{page_title}-{}", self.project_limits_open),
+                                    window,
+                                    cx,
+                                )
+                                .flex_1()
+                                .min_w_0()
+                                .min_h_0()
+                                .w_full()
+                                .flex()
+                                .flex_col()
+                                .items_center()
+                                .p(px(20.0))
+                                .child(page_content)
+                            })
+                            .children(self.page_notice(palette)),
+                    ),
             )
             .when_some(self.render_error_band(palette, window, cx), gpui::ParentElement::child)
             .when_some(self.render_bottom_bar(palette, window, cx), gpui::ParentElement::child)

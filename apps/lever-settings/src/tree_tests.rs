@@ -530,6 +530,14 @@ fn manage_keeps_folder_rules_in_view_and_requires_confirmation_to_remove_one(cx:
             .is_some()
     };
     assert!(saved(window));
+    let tree = assert_window_tree(window);
+    let notice = tree
+        .find(Role::Status, "Saved project delegation limits.")
+        .unwrap()
+        .bounds
+        .unwrap();
+    let sidebar = tree.find(Role::Tab, "Threads").unwrap().bounds.unwrap();
+    assert!(notice.x0 > sidebar.x1, "{notice:?} beside {sidebar:?}");
     window.update(|_, cx| {
         view.update(cx, |v, cx| {
             v.project_folder_input
