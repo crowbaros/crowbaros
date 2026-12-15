@@ -84,6 +84,54 @@ fn review_targets_count_each_child_with_follow_ups_once_when_the_folder_check_re
 }
 
 #[test]
+fn review_targets_leave_admission_to_recheck_capacity_after_the_folder_check() {
+    let dir = TempDir::new();
+    let (mut svc, handle, mut log, db, thread, auth, _) = caller(&dir, HarnessKind::OpenCode);
+    let targets = json!({"op":"mcp-call","auth":auth,"meta_session":"main","tool":"review_targets","arguments":{}});
+    let reply = svc.handle_request(2, false, true, &targets, &mut log).reply.unwrap();
+    let choices: serde_json::Value = serde_json::from_str(reply["text"].as_str().unwrap()).unwrap();
+    assert_eq!(choices["capacity"]["available"], 3);
+    let spawns = handle.spawns();
+    let pending = svc.handle_request(2, false, true, &give(&auth), &mut log);
+    assert!(pending.reply.is_none() && pending.broadcasts.is_empty());
+    db.execute(
+        "INSERT INTO task_groups (id,parent_thread,parent_turn,caller_key,request_hash,created_at)
+         VALUES ('other',?1,1,'other','identity',1)",
+        [&thread],
+    )
+    .unwrap();
+    for i in 0..3 {
+        let child = format!("child-{i}");
+        db.execute(
+            "INSERT INTO threads (id,title,cwd,created_at,updated_at) VALUES (?1,?1,'/tmp',1,2)",
+            [&child],
+        )
+        .unwrap();
+        db.execute(
+            "INSERT INTO turns (thread_id,turn_number,message,state,created_at) VALUES (?1,1,'Read','working',2)",
+            [&child],
+        )
+        .unwrap();
+        db.execute(
+            "INSERT INTO tasks (id,group_id,position,instance,model,cwd,access,state,created_at,child_thread,child_turn)
+             VALUES (?1,'other',?2,'fake','example','/tmp','read-only','working',2,?1,1)",
+            rusqlite::params![child, i],
+        )
+        .unwrap();
+    }
+    let refusal = project_reply(&mut svc, &mut log, 2);
+    assert_eq!(refusal["ok"], false, "{refusal}");
+    assert!(refusal["text"].as_str().unwrap().contains("0 of 3"), "{refusal}");
+    assert_eq!(
+        db.query_row("SELECT count(*) FROM task_groups", [], |r| r.get::<_, i64>(0))
+            .unwrap(),
+        1
+    );
+    assert_eq!(handle.spawns(), spawns);
+    svc.shutdown(&mut log).unwrap();
+}
+
+#[test]
 fn review_targets_report_an_unreadable_count_without_guessing_or_starting_work() {
     let dir = TempDir::new();
     let (mut svc, handle, mut log, db, _, auth, _) = caller(&dir, HarnessKind::OpenCode);
