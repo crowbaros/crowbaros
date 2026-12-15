@@ -107,7 +107,9 @@ impl SettingsPage for StoragePage {
                 .iter()
                 .zip(snapshots)
                 .all(|(button, snapshot)| button.label == snapshot.label && button.created == snapshot.created);
-        if !same_list && self.restore.iter().any(|button| button.focus.is_focused(window)) {
+        let lost_input = inventory.is_none()
+            && (self.name.focus_handle(cx).is_focused(window) || self.create_focus.is_focused(window));
+        if lost_input || (!same_list && self.restore.iter().any(|button| button.focus.is_focused(window))) {
             window.focus(refresh, cx);
         }
         if !same_list {
