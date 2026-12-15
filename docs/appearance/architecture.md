@@ -167,6 +167,15 @@ field, so a change to the dock icon size can coexist with a change to the
 bar height. The shell and preview cards use the same opacity check on
 the displayed palette. A solid fallback leaves the saved value intact.
 
+The shell caches Fulcrum's [frame capabilities](../../compositor/tests/fixtures/shell-control/README.md#window-frames)
+for the connection. After a timeout it asks again on the next frame
+update. The shell resolves the saved style against those capabilities
+and sends colors and measurements in one request.
+Automatic and Full both use the available effects. Without blur, frames
+stay opaque. Minimal also suppresses shadows and makes the bar and dock
+opaque. Neither fallback changes the saved choices. Fulcrum owns the
+titlebar height, resize targets and tile bounds.
+
 ## Storage and first save
 
 The [versioned store](../../libs/crowbar-theme/README.md#saved-revisions)
@@ -174,8 +183,9 @@ lives in the person's CrowbarOS configuration directory. An account without
 a store reads the embedded defaults as revision zero. Each save records
 the theme ID, installed or personal origin, name, tone, unmasked palette,
 selected background, wallpaper choice, personal accents, the accent lock,
-desktop style, density, overrides, Studio Mode and reduced motion.
+desktop style, density, overrides, effects, Studio Mode and reduced motion.
 Records without style settings use Crowbar and Comfortable density.
+Missing effects settings mean Automatic.
 The record binds any displayed pixels to their own origin and revision.
 No source image path goes in the record.
 
@@ -395,15 +405,15 @@ an entry updates only the history reference. Removal skips the record in
 the recent chain and preserves the data needed to undo later changes.
 
 **Recovery.** Fulcrum handles a physical Super+Ctrl+Shift+R while
-unlocked and outside a live ask. It restores Fulcrum's own colors before
+unlocked and outside a live ask. It restores Fulcrum's default frame and colors before
 sending the shell [`reset_appearance`](../../compositor/tests/fixtures/shell-control/reset_appearance.event.json).
 The shell switches to the embedded appearance immediately, then asks the
 launcher to reset the account. A reset retires outstanding snapshot
 requests and pictures. The shell records each revision before loading
 its artwork and tracks notifications while a reset is pending. After any
-outstanding frame command, the shell sends Nullkeel Dark's frame and
-canvas colors before waiting for the launcher. If Fulcrum refuses them,
-the shell retries once.
+outstanding frame command, the shell sends the embedded colors and
+style before waiting for the launcher. If Fulcrum refuses the update
+and its color-only fallback, the shell retries once.
 
 The launcher checks the saved design against the catalog, including
 its origin and unmasked palette. The switcher marks a design and
@@ -508,8 +518,7 @@ unavailable and I/O errors. Keep private paths out of shell replies.
 For each action include description, typed decoding, dispatch, CLI help,
 parity rules and tests of the generated catalog. Each Fulcrum wire change
 extends the [shell control fixtures](../../compositor/tests/fixtures/shell-control/)
-and readers on both sides, with CI classification. Today `set_theme`
-carries only three colors. Add capability negotiation and bounded geometry
-and material fields before offering new effects. A missing capability
-must still yield usable frames. Keep all work within the
+and readers on both sides, with CI classification. The shell uses
+`set_theme` for peers without a supported frame protocol or after a refused
+`set_frame_style` request. Keep all work within the
 [guardrails](../architecture.md#guardrails).

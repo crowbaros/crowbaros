@@ -994,3 +994,27 @@ fn kde_mode_change_before_mapping_updates_the_initial_maximized_size() {
     })
     .unwrap();
 }
+
+#[test]
+fn styled_windows_keep_square_tiles_and_no_shadow_across_the_shared_edge() {
+    let compositor = Compositor::start();
+    let mut control = common::control::Control::connect(&compositor);
+    let (mut client, window) = window(&compositor);
+    let request = include_str!("../fixtures/shell-control/set_frame_style.request.json");
+    assert_eq!(control.ask(request), r#"{"reply":"ok"}"#);
+    compositor.click(200, 33);
+    let (width, height, states) = last_configure(&mut client, &window);
+    assert!(states.contains(&xdg_toplevel::state::TILED_LEFT));
+    client.redraw(&window, (1, 1), COLOUR).unwrap();
+    assert_eq!(rect(&compositor), Rect::new(2, 32, width, height));
+    let screen = compositor.screen(0);
+    assert_eq!(screen.pixel(2, 2), screen.pixel(80, 2));
+    assert_eq!(screen.pixel(1, 1), Some(0xff49_d7e8));
+    assert_eq!(screen.pixel(width + 4, 80), Some(0xff11_161c));
+    compositor.click(width + 2 - 48, 17);
+    assert_eq!(last_configure(&mut client, &window).0, 200);
+    client.redraw(&window, (1, 1), COLOUR).unwrap();
+    assert_eq!(rect(&compositor), Rect::new(48, 48, 200, 100));
+    let restored = compositor.screen(0);
+    assert_ne!(restored.pixel(48, 18), restored.pixel(100, 18));
+}

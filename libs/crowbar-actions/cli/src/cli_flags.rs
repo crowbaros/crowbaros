@@ -277,7 +277,7 @@ pub(crate) fn parse_action_flags(id: ActionId, flags: &[String]) -> Result<Value
                         map.insert("lock_accent".into(), Value::from(parse_bool(flag, &take_val(&mut i)?)?));
                     }
                     "--style" | "--density" | "--bar-height" | "--dock-icons" | "--frame-border" | "--corners"
-                    | "--shadow" | "--opacity" => {
+                    | "--shadow" | "--opacity" | "--effects" => {
                         let key = flag[2..].replace('-', "_");
                         if visuals.insert(key, Value::from(take_val(&mut i)?)).is_some() {
                             return Err(ActionError::invalid_input(format!("Supply {flag} only once.")));

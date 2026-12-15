@@ -14,7 +14,7 @@ use crate::{
         layer::{LayerSurface, ScreenshotOutput},
         output::Output,
         redraw::{Redraw, Redraws, monotonic_ns, output_period_ns},
-        scene::Scene,
+        scene::{FrameTheme, Scene},
         shm::{Buffer, Pool},
         surface::Surface,
         windows::Window,
@@ -139,7 +139,7 @@ pub struct State {
     /// at (`agent_workspaces.rs`).
     pub(crate) agent_workspaces: crate::model::agent_workspaces::AgentWorkspaces,
     pub(crate) controls: crate::model::control::Controls,
-    pub(crate) theme_colors: [u32; 3],
+    pub(crate) theme_colors: FrameTheme,
     pub(crate) explicit_sync: crate::model::explicit_sync::ExplicitSync,
     /// Each monitor's mode, place, and scale, as the person chose them.
     pub(crate) layout: crate::layout::Layout,
@@ -230,7 +230,7 @@ impl State {
             workspace: 1,
             agent_workspaces: crate::model::agent_workspaces::AgentWorkspaces::default(),
             controls: crate::model::control::Controls::default(),
-            theme_colors: Self::DEFAULT_THEME_COLORS,
+            theme_colors: FrameTheme::new(Self::DEFAULT_THEME_COLORS, Default::default()),
             explicit_sync: crate::model::explicit_sync::ExplicitSync::default(),
             layout: crate::layout::Layout::default(),
             primary: crate::model::primary_selection::PrimarySelections::default(),

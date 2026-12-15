@@ -823,6 +823,7 @@ fn style_flags_and_action_input_edit_the_same_controls_and_history_names_the_sou
         ("--frame-border", "bold"),
         ("--shadow", "soft"),
         ("--opacity", "tinted"),
+        ("--effects", "full"),
     ];
     let mut args = vec!["appearance", "set"];
     for (flag, value) in flags {
@@ -840,10 +841,13 @@ fn style_flags_and_action_input_edit_the_same_controls_and_history_names_the_sou
             "appearance",
             "set",
             "--input",
-            r#"{"visuals":{"corners":"inherit","style":"soft"}}"#,
+            r#"{"visuals":{"corners":"inherit","style":"soft","effects":"minimal"}}"#,
         ],
     );
     assert_eq!(changed["visuals"]["corners"], "inherit");
+    assert_eq!(changed["visuals"]["effects"], "minimal");
+    assert_eq!(changed["visuals"]["opacity"], "tinted");
+    assert_eq!(changed["visuals"]["shadow"], "soft");
     assert_eq!(changed["visuals"]["dock_icons"], "large");
     let summary = run(&home, &["appearance", "get"], None);
     assert!(
@@ -852,7 +856,9 @@ fn style_flags_and_action_input_edit_the_same_controls_and_history_names_the_sou
     );
     let report = run(&home, &["appearance", "history"], None);
     assert!(
-        report.contains("Style Glass → Soft") && report.contains("Corners Square → Inherit"),
+        report.contains("Style Glass → Soft")
+            && report.contains("Corners Square → Inherit")
+            && report.contains("Effects Full → Minimal"),
         "{report}"
     );
     let undone = result(&home, &["theme", "undo"]);
@@ -862,6 +868,7 @@ fn style_flags_and_action_input_edit_the_same_controls_and_history_names_the_sou
         "--bar-height=100",
         "--dock-icons=huge",
         "--opacity=0",
+        "--effects=blur",
     ] {
         refused(&home, &["appearance", "set", bad], ErrorKind::InvalidInput);
     }

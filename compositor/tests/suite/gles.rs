@@ -230,3 +230,74 @@ fn only_what_a_client_damaged_is_uploaded_again() {
         "the rest was uploaded"
     );
 }
+
+#[test]
+fn frame_materials_and_shadows_match_on_the_gpu_across_changes_of_focus_and_style() {
+    let compositor = Compositor::start();
+    let mut control = common::control::Control::connect(&compositor);
+    let mut app = compositor.app();
+    for name in ["one", "two"] {
+        app.open_toplevel(name, "org.example.Frame", (200, 100), 0xff80_0000)
+            .unwrap();
+    }
+    app.roundtrip().unwrap();
+    for request in [
+        include_str!("../fixtures/shell-control/set_frame_style.request.json"),
+        r##"{"op":"set_frame_style","version":1,"focused":"#1144ee","unfocused":"#555555",
+             "background":"#eeeeee","border":0,"radius":14,"shadow":12,"opacity":100}"##,
+        r##"{"op":"set_frame_style","version":1,"focused":"#eeff11","unfocused":"#555555",
+             "background":"#262626","border":2,"radius":0,"shadow":4,"opacity":100}"##,
+        include_str!("../fixtures/shell-control/set_theme.request.json"),
+    ] {
+        assert_eq!(control.ask(request), r#"{"reply":"ok"}"#);
+        for pos in [(60, 60), (265, 170)] {
+            compositor.click(pos.0, pos.1);
+            let Some((cpu, gpu)) = both_kept(&compositor) else {
+                return;
+            };
+            let found = differences(&cpu, &gpu);
+            assert!(
+                found.is_empty(),
+                "{} pixels, first {:?}, {request}",
+                found.len(),
+                found.first()
+            );
+        }
+    }
+}
+
+#[test]
+fn frame_materials_at_each_output_scale_keep_the_titlebar_out_of_the_client() {
+    let compositor = Compositor::start();
+    let mut control = common::control::Control::connect(&compositor);
+    let mut app = compositor.app();
+    app.open_toplevel("work", "org.example.Work", (200, 100), 0xff80_0000)
+        .unwrap();
+    app.roundtrip().unwrap();
+    let request = include_str!("../fixtures/shell-control/set_frame_style.request.json");
+    assert_eq!(control.ask(request), r#"{"reply":"ok"}"#);
+    for scale in (120..=360).step_by(30) {
+        let window = compositor.with(move |state| {
+            state.set_output_scale(state.outputs()[0].number, scale).unwrap();
+            state.window_rects()[0]
+        });
+        let Some((cpu, gpu)) = both_kept(&compositor) else {
+            return;
+        };
+        let pixel = |n: i32| (n * scale as i32 + 60) / 120;
+        let x = pixel(window.x);
+        let y = pixel(window.y);
+        assert_eq!(cpu.pixel(x, y), Some(0xff80_0000));
+        assert_eq!(cpu.pixel(x, y - 1), Some(0xff21_262c));
+        assert_eq!(cpu.pixel(x - 1, y), Some(0xff49_d7e8));
+        let icon_x = pixel(window.x + 10)..pixel(window.x + 26);
+        let icon_y = pixel(window.y - 23)..pixel(window.y - 7);
+        let mismatches = differences(&cpu, &gpu);
+        for (x, y, a, b) in mismatches {
+            assert!(
+                icon_x.contains(&x) && icon_y.contains(&y),
+                "scale {scale}, ({x},{y}): {a:#x} vs {b:#x}"
+            );
+        }
+    }
+}

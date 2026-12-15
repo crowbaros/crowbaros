@@ -186,3 +186,22 @@ fn a_surface_with_another_role_cannot_be_the_cursor() {
     assert!(client.roundtrip().is_err());
     assert_eq!(client.error.clone().unwrap().code, wl_pointer::error::ROLE);
 }
+
+#[test]
+fn a_client_cursor_cannot_cover_styled_windows_titlebars_or_their_controls() {
+    let compositor = Compositor::start();
+    let mut control = common::control::Control::connect(&compositor);
+    let (mut client, _window, pointer) = window(&compositor);
+    let request = include_str!("../fixtures/shell-control/set_frame_style.request.json");
+    assert_eq!(control.ask(request), r#"{"reply":"ok"}"#);
+    compositor.pointer(228, 49);
+    let before = compositor.screen(0);
+    set_cursor(&mut client, pointer, RED);
+    let after = screen(&compositor);
+    assert_eq!(after.pixel(228, 49), Some(RED));
+    for x in 218..248 {
+        for y in 17..48 {
+            assert_eq!(before.pixel(x, y), after.pixel(x, y));
+        }
+    }
+}
