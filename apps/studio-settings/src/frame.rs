@@ -64,7 +64,8 @@ impl Settings {
             || (self.navigation.fullscreen.is_focused(window) && !show_screen_button(window));
         if self.close_guard.confirming_close {
             self.navigation.panel = None;
-            if lost_control {
+            let in_prompt = self.keep_editing_focus.is_focused(window) || self.discard_close_focus.is_focused(window);
+            if lost_control || (layout != Layout::Sidebar && !on_titlebar && !in_prompt) {
                 window.focus(&self.keep_editing_focus, cx);
             }
             return;
