@@ -25,6 +25,7 @@ pub(crate) struct Navigation {
     list: FocusHandle,
     scroll: ScrollHandle,
     pub(crate) content: ScrollHandle,
+    pub(crate) reader: FocusHandle,
     pub(crate) browsing: bool,
 }
 
@@ -39,6 +40,7 @@ impl Navigation {
             list: cx.focus_handle(),
             scroll: ScrollHandle::new(),
             content: ScrollHandle::new(),
+            reader: cx.focus_handle(),
             browsing: false,
         }
     }

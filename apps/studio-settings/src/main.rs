@@ -540,9 +540,16 @@ impl Render for Settings {
         let reveal = !self.navigation.browsing
             && (window.last_input_was_keyboard()
                 || self.page == PageId::Appearance && compact && self.pages.appearance.state.preview_scope().is_some());
-        let content = scroll::follow(content, handle, reveal, self.pages.appearance.question_fallback(window))
+        let reader = (self.page != PageId::Appearance).then_some(&self.navigation.reader);
+        let fallback = reader.or_else(|| self.pages.appearance.question_fallback(window));
+        let content = scroll::follow(content, handle, reveal, fallback)
             .id(id)
-            .track_scroll(handle);
+            .track_scroll(handle)
+            .when_some(reader, |d, focus| {
+                d.track_focus(focus)
+                    .role(Role::Group)
+                    .aria_label(format!("{} settings", self.page.label()))
+            });
 
         let viewport = div()
             .flex()
