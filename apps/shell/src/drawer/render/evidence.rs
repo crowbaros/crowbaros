@@ -15,6 +15,14 @@ pub(super) fn link_ink(p: Palette) -> u32 {
     crowbar_theme::ensure_contrast(p.accent, style::block_fill(p), 4.5)
 }
 
+fn warning_fill(p: Palette) -> u32 {
+    if p.is_dark() {
+        style::mix(style::block_fill(p), p.warning(), 0.06)
+    } else {
+        style::mix(p.elevated(), p.warning(), 0.08)
+    }
+}
+
 pub(super) fn stale_note(p: Palette) -> Div {
     let fill = style::mix(style::block_fill(p), p.warning(), if p.is_dark() { 0.08 } else { 0.12 });
     div()
@@ -232,11 +240,7 @@ impl AgentSurface {
                 | ThreadAction::CancelPromotion
         );
         let click = action.clone();
-        let hover = if matches!(action, ThreadAction::DraftRecheck(_)) {
-            style::mix(style::block_fill(p), p.accent, 0.21)
-        } else {
-            style::hover_fill(p)
-        };
+        let hover = style::hover_fill(p);
         div()
             .id(SharedString::from(id.clone()))
             .role(Role::Button)
@@ -296,7 +300,7 @@ impl AgentSurface {
                 )
                 .mx(px(-4.))
                 .flex_none()
-                .text_color(rgb(p.text))
+                .text_color(rgb(p.muted))
                 .font_family("IBM Plex Mono")
                 .font_weight(FontWeight::NORMAL)
                 .child(icon("copy", p.muted, 13.))
@@ -313,7 +317,6 @@ impl AgentSurface {
             folder = folder.child(
                 line(path.clone(), p)
                     .font_family("IBM Plex Mono")
-                    .text_color(rgb(p.text))
                     .text_ellipsis()
                     .id("evidence-folder")
                     .tooltip(move |_, cx| cx.new(|_| style::Tip::new(path.clone(), p)).into()),
@@ -352,6 +355,7 @@ impl AgentSurface {
         &self,
         controller: &AgentRenderSnapshot,
         record: &ReviewEvidence,
+        short_window: bool,
         p: Palette,
         cx: &mut Context<Self>,
     ) -> Option<Div> {
@@ -374,45 +378,36 @@ impl AgentSurface {
             TaskState::Failed => "Failed",
             TaskState::Other(_) => "Unknown",
         };
-        let mut detail = div()
-            .w_full()
-            .min_w_0()
-            .flex()
-            .flex_col()
-            .when_some(self.review_observation(controller, record, p, cx), |d, observation| {
-                d.child(observation)
-            });
-        if let Some(follow) = &record.latest {
-            let text = follow.source.as_ref().map_or_else(
-                || "No observation".into(),
-                |src| {
-                    let revision = src.revision.as_deref().map_or("Revision unknown", short);
-                    format!(
-                        "{revision} · {}",
-                        changed(src, record).unwrap_or(
-                            if src.folder_changed == Some(false)
-                                && src.settings_changed == Some(false)
-                                && src.revision == record.revision
-                            {
-                                "No change detected"
-                            } else {
-                                "Check incomplete"
-                            }
-                        )
-                    )
-                },
+        let mut detail = div().w_full().min_w_0().flex().flex_col();
+        if let Some(path) = shared_path(controller) {
+            let note = format!(
+                "The reviewer reported reading {path}. Parent turn {} reported an edit to it. Lever’s comparison cannot identify which file changed.",
+                link.turn
             );
-            detail = detail.child(line(format!("Follow-up {} · {text}", follow.turn), p));
+            detail = detail.child(
+                div()
+                    .mt(px(if short_window { 6. } else { 10. }))
+                    .child(
+                        line(path.to_owned(), p)
+                            .font_family("IBM Plex Mono")
+                            .text_color(rgb(p.text))
+                            .text_size(px(style::UI))
+                            .text_ellipsis()
+                            .id("evidence-path")
+                            .role(Role::Label)
+                            .aria_label(note.clone())
+                            .tooltip(move |_, cx| cx.new(|_| style::Tip::new(note.clone(), p)).into()),
+                    )
+                    .child(line("Reviewer reported a read · Parent reported an edit", p)),
+            );
         }
-        let assigned = state.turns().iter().find(|t| t.turn == turn);
         let mut links = div()
             .w_full()
-            .mt(px(5.))
-            .mb(px(5.))
+            .mt(px(if short_window { 3. } else { 12. }))
+            .mb(px(if short_window { 6. } else { 16. }))
             .flex()
-            .flex_col()
-            .rounded(px(style::RADIUS_S))
-            .bg(rgb(style::mix(style::block_fill(p), p.canvas, 0.78)));
+            .flex_col();
+        let assigned = state.turns().iter().find(|t| t.turn == turn);
         for (is_parent, label, source) in [
             (false, format!("Review turn {turn} · {result}"), assigned),
             (true, format!("Parent turn {}", link.turn), parent),
@@ -441,7 +436,7 @@ impl AgentSurface {
                     cx,
                 )
                 .w_full()
-                .px(px(8.))
+                .ml(px(-4.))
                 .min_h(px(28.))
                 .aria_description(format!("{description} · {summary}"))
                 .when(!summary.is_empty(), |d| {
@@ -451,27 +446,30 @@ impl AgentSurface {
                 .child(div().flex_none().child(icon("chevron-right", tone, 13.))),
             );
         }
-        if let Some(path) = shared_path(controller) {
-            let note = format!(
-                "The reviewer reported reading {path}. Parent turn {} reported an edit to it. Lever’s comparison cannot identify which file changed.",
-                link.turn
+        detail = detail
+            .child(links)
+            .children(self.review_observation(controller, record, p, cx));
+        if let Some(follow) = &record.latest {
+            let text = follow.source.as_ref().map_or_else(
+                || "No observation".into(),
+                |src| {
+                    let revision = src.revision.as_deref().map_or("Revision unknown", short);
+                    format!(
+                        "{revision} · {}",
+                        changed(src, record).unwrap_or(
+                            if src.folder_changed == Some(false)
+                                && src.settings_changed == Some(false)
+                                && src.revision == record.revision
+                            {
+                                "No change detected"
+                            } else {
+                                "Check incomplete"
+                            }
+                        )
+                    )
+                },
             );
-            links = links.child(
-                row()
-                    .px(px(8.))
-                    .pb(px(5.))
-                    .child(line("Reported read and edit", p).flex_none())
-                    .child(
-                        line(path.to_owned(), p)
-                            .font_family("IBM Plex Mono")
-                            .text_color(rgb(p.text))
-                            .text_ellipsis()
-                            .id("evidence-path")
-                            .role(Role::Label)
-                            .aria_label(note.clone())
-                            .tooltip(move |_, cx| cx.new(|_| style::Tip::new(note.clone(), p)).into()),
-                    ),
-            );
+            detail = detail.child(line(format!("Follow-up {} · {text}", follow.turn), p));
         }
         if record.assigned.answer_bytes > REVIEW_EXCERPT_BYTES as u64 && record.outcome == TaskState::Done {
             detail = detail.child(line("Only an excerpt of this answer fits in the parent.", p));
@@ -490,23 +488,19 @@ impl AgentSurface {
             None => "Check the revision, file metadata and Lever settings".into(),
         };
         Some(
-            detail
-                .child(
-                    field("Last checked", p)
-                        .child(line(text, p).text_color(rgb(p.text)))
-                        .child(
-                            self.evidence_action(
-                                ThreadAction::CheckReview(child.into()),
-                                caption.into(),
-                                enabled && !controller.checking_review,
-                                p,
-                                cx,
-                            )
-                            .aria_description(scope.clone())
-                            .tooltip(move |_, cx| cx.new(|_| style::Tip::new(scope.clone(), p)).into()),
-                        ),
-                )
-                .child(links),
+            detail.child(
+                field("Last checked", p).child(line(text, p)).child(
+                    self.evidence_action(
+                        ThreadAction::CheckReview(child.into()),
+                        caption.into(),
+                        enabled && !controller.checking_review,
+                        p,
+                        cx,
+                    )
+                    .aria_description(scope.clone())
+                    .tooltip(move |_, cx| cx.new(|_| style::Tip::new(scope.clone(), p)).into()),
+                ),
+            ),
         )
     }
 
@@ -532,10 +526,11 @@ impl AgentSurface {
         let observed = evidence
             .filter(|e| e.checked.is_some())
             .and_then(|e| recheck_target(e).source.as_ref());
+        let fill = if caution { warning_fill(p) } else { style::block_fill(p) };
         let (symbol, color) = if !state.connected() {
             ("clock", p.muted)
         } else if caution {
-            ("alert", p.warning())
+            ("alert", crowbar_theme::ensure_contrast(p.warning(), fill, 4.5))
         } else if observed.is_some_and(|s| s.revision.is_some()) {
             ("check", p.success())
         } else if observed.is_some() {
@@ -553,9 +548,9 @@ impl AgentSurface {
         let mut panel = div()
             .w_full()
             .rounded(px(style::RADIUS_M))
-            .bg(rgb(style::block_fill(p)))
+            .bg(rgb(fill))
             .px(px(12.))
-            .py(px(8.))
+            .py(px(if short_window { 8. } else { 12. }))
             .flex()
             .flex_col()
             .gap(px(3.))
@@ -604,12 +599,6 @@ impl AgentSurface {
                     .child(div().flex_none().child(icon(symbol, color, 15.)))
                     .child(div().flex_1().min_w_0().child(title)),
             );
-        if expanded
-            && let Some(record) = evidence
-            && let Some(detail) = self.review_details(controller, record, p, cx)
-        {
-            panel = panel.child(detail);
-        }
         let clear =
             controller.draft.is_empty() && controller.staged_quotes.is_empty() && controller.pending_ask.is_none();
         let mut actions = row().ml(px(-4.)).justify_between().flex_wrap().mt(px(2.));
@@ -623,37 +612,29 @@ impl AgentSurface {
                     cx,
                 )
                 .aria_expanded(expanded)
-                .child(icon(
-                    if expanded { "chevron-up" } else { "chevron-down" },
-                    link_ink(p),
-                    12.,
-                )),
+                .flex_row_reverse()
+                .gap(px(6.))
+                .child(disclosure_icon(expanded, link_ink(p))),
             );
-            if !state.can_stop() && clear {
+            if !controller.confirm_promotion && !state.can_stop() && clear {
                 let tip = format!(
                     "Edit a message to this reviewer about turn {} before sending",
                     recheck_target(record).turn
                 );
+                let action = ThreadAction::DraftRecheck(child.into());
+                let available = enabled && state.can_send();
+                let recheck = if caution {
+                    self.primary_button("draft-recheck", "Draft recheck", action, available, p, cx)
+                } else {
+                    self.evidence_action(action, "Draft recheck".into(), available, p, cx)
+                };
                 actions = actions.child(
-                    self.evidence_action(
-                        ThreadAction::DraftRecheck(child.into()),
-                        "Draft recheck".into(),
-                        enabled && state.can_send(),
-                        p,
-                        cx,
-                    )
-                    .aria_description(tip.clone())
-                    .min_h(px(28.))
-                    .px(px(10.))
-                    .when(caution && enabled && state.can_send(), |b| {
-                        let fill = style::mix(style::block_fill(p), p.accent, 0.14);
-                        b.bg(rgb(fill))
-                            .border_color(rgb(style::mix(fill, p.accent, 0.38)))
-                            .text_color(rgb(crowbar_theme::ensure_contrast(p.accent, fill, 4.5)))
-                    })
-                    .tooltip(move |_, cx| cx.new(|_| style::Tip::new(tip.clone(), p)).into()),
+                    recheck
+                        .aria_description(tip.clone())
+                        .tooltip(move |_, cx| cx.new(|_| style::Tip::new(tip.clone(), p)).into()),
                 );
-            } else if !controller.draft.is_empty() && controller.pending_ask.is_none() {
+            } else if !controller.confirm_promotion && !controller.draft.is_empty() && controller.pending_ask.is_none()
+            {
                 actions = actions.child(
                     div()
                         .flex()
@@ -674,7 +655,11 @@ impl AgentSurface {
         } else {
             return Some(panel);
         }
-        Some(panel.child(actions))
+        panel = panel.child(actions);
+        if expanded && let Some(record) = evidence {
+            panel = panel.children(self.review_details(controller, record, short_window, p, cx));
+        }
+        Some(panel)
     }
 }
 
@@ -685,6 +670,18 @@ mod tests {
     use crate::agent::types::ActState;
     use crate::agent::wire::parse_agent_event;
     use serde_json::json;
+
+    #[test]
+    fn evidence_keeps_text_and_links_readable_on_the_warning_surface() {
+        for theme in crowbar_theme::builtin_themes() {
+            let p = super::Palette::from_colors(&theme.colors);
+            let fill = super::warning_fill(p);
+            for ink in [p.text, p.muted, super::link_ink(p)] {
+                let ratio = crowbar_theme::contrast_ratio(ink, fill);
+                assert!(ratio >= 4.5, "{} {ink:#08x} on {fill:#08x} gives {ratio:.2}", theme.id);
+            }
+        }
+    }
 
     #[test]
     fn an_unknown_revision_or_incomplete_comparison_never_certifies_the_answer() {

@@ -24,6 +24,7 @@ pub(super) fn field_fill(p: Palette) -> u32 {
 pub(crate) fn can_offer_send_again(reachable: bool, controller: &agent::AgentRenderSnapshot) -> bool {
     reachable
         && controller.state.can_send()
+        && !controller.confirm_promotion
         && controller.pending_question.is_none()
         && controller.staged_quotes.is_empty()
         && controller.staged_images.is_empty()
@@ -319,8 +320,6 @@ fn failure_card_body(content: AnyElement, action: Option<Stateful<Div>>, p: Pale
         .py(px(10.))
         .rounded(px(style::RADIUS_M))
         .bg(rgb(style::mix(p.canvas, p.danger(), 0.1)))
-        .border_1()
-        .border_color(rgb(style::mix(p.canvas, p.danger(), 0.4)))
         .flex()
         .items_start()
         .gap(px(8.))
@@ -567,12 +566,10 @@ impl AgentSurface {
         let mut group = div()
             .w_full()
             .rounded(px(style::RADIUS_M))
-            .border_1()
-            .border_color(rgb(if stands.contains(&SubagentStands::Waiting) {
-                p.warning()
-            } else {
-                style::hairline(p)
-            }))
+            .bg(rgb(style::block_fill(p)))
+            .when(stands.contains(&SubagentStands::Waiting), |d| {
+                d.border_1().border_color(rgb(p.warning()))
+            })
             .overflow_hidden()
             .flex()
             .flex_col();
@@ -606,6 +603,7 @@ impl AgentSurface {
                     .gap(px(10.))
                     .cursor_pointer()
                     .hover(move |s| s.bg(rgb(style::hover_fill(p))))
+                    .child(disclosure_icon(!folded, p.muted))
                     .child(div().flex_none().child(icon("robot", p.muted, 16.)))
                     .child(
                         div()
@@ -649,11 +647,6 @@ impl AgentSurface {
                                 .child(took),
                         )
                     })
-                    .child(div().flex_none().child(icon(
-                        if folded { "chevron-right" } else { "chevron-down" },
-                        p.muted,
-                        14.,
-                    )))
                     .child(tracked(&self.frame, control, true))
                     .on_click(cx.listener(move |this, _, w, cx| {
                         this.action(action.clone(), w, cx);
@@ -662,13 +655,8 @@ impl AgentSurface {
             );
         }
         if !(several && folded) {
-            for (place, (sub, stands)) in turn.subagents.iter().zip(stands).enumerate() {
-                group = group.child(
-                    self.subagent_section(controller, sub, stands, view, cx)
-                        .when(several || place > 0, |row| {
-                            row.border_t_1().border_color(rgb(style::hairline(p)))
-                        }),
-                );
+            for (sub, stands) in turn.subagents.iter().zip(stands) {
+                group = group.child(self.subagent_section(controller, sub, stands, view, cx));
             }
         }
         group
@@ -717,6 +705,7 @@ impl AgentSurface {
                 .gap(px(10.))
                 .cursor_pointer()
                 .hover(move |s| s.bg(rgb(style::hover_fill(p))))
+                .child(disclosure_icon(open, p.muted))
                 .child(
                     div()
                         .flex_none()
@@ -770,11 +759,6 @@ impl AgentSurface {
                             .child(took),
                     )
                 })
-                .child(
-                    div()
-                        .flex_none()
-                        .child(icon(if open { "chevron-down" } else { "chevron-right" }, p.muted, 14.)),
-                )
                 .child(tracked(&self.frame, control, true))
                 .on_click(cx.listener(move |this, _, w, cx| {
                     this.action(action.clone(), w, cx);
@@ -786,8 +770,7 @@ impl AgentSurface {
                 .w_full()
                 .px(px(12.))
                 .py(px(10.))
-                .border_t_1()
-                .border_color(rgb(style::hairline(p)))
+                .bg(rgb(p.canvas))
                 .flex()
                 .flex_col()
                 .gap(px(8.));
@@ -908,7 +891,12 @@ impl AgentSurface {
                 .filter(|_| turn.turn == 1)
                 .map(|link| &link.kind)
         });
-        let mut turn_col = div().w_full().flex().flex_col().gap(px(12.));
+        let short_brief = short && assignment.is_some();
+        let mut turn_col = div()
+            .w_full()
+            .flex()
+            .flex_col()
+            .gap(px(if short_brief { 8. } else { 12. }));
         if turn.from_task {
             turn_col = turn_col
                 .when(
@@ -938,46 +926,44 @@ impl AgentSurface {
                     .child(div().min_w_0().text_ellipsis().child(wait_came_line(&turn.message))),
             );
         } else if let Some(kind) = assignment {
-            turn_col = turn_col.child(
-                div()
-                    .w_full()
-                    .rounded(px(style::RADIUS_M))
-                    .bg(rgb(style::block_fill(p)))
-                    .px(px(12.))
-                    .py(px(10.))
-                    .flex()
-                    .flex_col()
-                    .gap(px(4.))
-                    .child(
+            let title = format!("{} brief", kind.label());
+            let warning = "You can’t recall the brief or files sent to a Model.";
+            let brief = div()
+                .w_full()
+                .rounded(px(style::RADIUS_M))
+                .bg(rgb(style::block_fill(p)))
+                .px(px(12.))
+                .py(px(if short { 6. } else { 10. }))
+                .flex()
+                .flex_col()
+                .gap(px(4.))
+                .child(
+                    div()
+                        .id(("brief-title", turn.turn))
+                        .role(Role::Heading)
+                        .aria_label(title.clone())
+                        .text_size(px(style::SMALL))
+                        .line_height(px(17.))
+                        .text_color(rgb(p.muted))
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .child(title),
+                )
+                .child(sel.selectable_plain(&format!("assignment-{}", turn.turn), turn.message.clone(), ""));
+            turn_col = turn_col.child(div().w_full().flex().flex_col().gap(px(4.)).child(brief).when(
+                controller.opened_turns.contains(&turn.turn) || turn.acts.is_empty(),
+                |brief| {
+                    brief.child(
                         div()
-                            .w_full()
-                            .flex()
-                            .flex_wrap()
-                            .justify_between()
-                            .gap_x(px(8.))
+                            .id(("brief-effect", turn.turn))
+                            .role(Role::Label)
+                            .aria_label(warning)
                             .text_size(px(style::SMALL))
                             .line_height(px(17.))
                             .text_color(rgb(p.muted))
-                            .child(
-                                div()
-                                    .font_weight(FontWeight::SEMIBOLD)
-                                    .child(format!("{} brief", kind.label())),
-                            )
-                            .when(
-                                controller.opened_turns.contains(&turn.turn) || turn.acts.is_empty(),
-                                |row| {
-                                    row.child(
-                                        div()
-                                            .id(("brief-effect", turn.turn))
-                                            .role(Role::Label)
-                                            .aria_label("Messages and files sent to a Model can’t be recalled.")
-                                            .child("Can’t be recalled once sent"),
-                                    )
-                                },
-                            ),
+                            .child(warning),
                     )
-                    .child(sel.selectable_plain(&format!("assignment-{}", turn.turn), turn.message.clone(), "")),
-            );
+                },
+            ));
         } else {
             let thread_id = controller.state.thread().map(str::to_string);
             let labels: Vec<Option<String>> = turn.images.iter().map(|image| image.label.clone()).collect();
@@ -1072,12 +1058,8 @@ impl AgentSurface {
                     .when_some(context_toggle, gpui::ParentElement::child),
             );
         } else if acts.is_some() || context_toggle.is_some() {
-            let opened = acts_open && !turn.acts.is_empty();
             let mut header = div()
                 .w_full()
-                .when(!opened && controller.state.task_parent().is_none(), |header| {
-                    header.pb(px(8.)).border_b_1().border_color(rgb(style::hairline(p)))
-                })
                 .flex()
                 .flex_wrap()
                 .items_center()
@@ -1121,9 +1103,7 @@ impl AgentSurface {
                     .px(px(12.))
                     .py(px(8.))
                     .rounded(px(style::RADIUS_M))
-                    .bg(rgb(style::mix(p.canvas, p.warning(), 0.07)))
-                    .border_1()
-                    .border_color(rgb(style::mix(style::hairline(p), p.warning(), 0.35)))
+                    .bg(rgb(style::mix(p.canvas, p.warning(), 0.09)))
                     .flex()
                     .items_start()
                     .gap(px(8.))
@@ -1144,13 +1124,7 @@ impl AgentSurface {
             );
         }
         if has_context_or_shares && context_open {
-            let mut lines = div()
-                .w_full()
-                .pl(px(12.))
-                .border_l_2()
-                .border_color(rgb(style::hairline(p)))
-                .flex()
-                .flex_col();
+            let mut lines = div().w_full().pl(px(12.)).flex().flex_col();
             let multiple = contexts.len() > 1;
             let steer_count = turn.steered.len();
             for (entry_ix, (steer_num, ctx)) in contexts.iter().enumerate() {
@@ -1207,9 +1181,7 @@ impl AgentSurface {
         if !turn.acts.is_empty() && acts_open {
             let mut list = div()
                 .w_full()
-                .when(controller.state.task_parent().is_none(), |list| {
-                    list.pl(px(12.)).border_l_2().border_color(rgb(style::hairline(p)))
-                })
+                .when(controller.state.task_parent().is_none(), |list| list.pl(px(12.)))
                 .flex()
                 .flex_col()
                 .gap(px(4.));
@@ -1252,9 +1224,6 @@ impl AgentSurface {
                 });
             }
             turn_col = turn_col.child(list);
-            if !working && controller.state.task_parent().is_none() {
-                turn_col = turn_col.child(div().w_full().h(px(1.)).bg(rgb(style::hairline(p))));
-            }
         } else {
             // Keep user-steered messages visible even when acts are folded.
             for (part_ix, part) in parts.work.iter().enumerate() {
@@ -1402,15 +1371,17 @@ impl AgentSurface {
                 let id = format!("send-again:{}", turn.turn);
                 div()
                     .id(SharedString::from(id.clone()))
+                    .role(Role::Button)
+                    .aria_label("Send again")
                     .relative()
                     .flex_none()
                     .tab_index(0)
                     .h(px(style::CONTROL))
                     .px(px(12.))
-                    .rounded(px(style::RADIUS_S))
+                    .rounded(px(style::RADIUS_M))
                     .bg(rgb(p.elevated()))
                     .border_1()
-                    .border_color(rgb(p.line))
+                    .border_color(transparent_black())
                     .flex()
                     .items_center()
                     .cursor_pointer()
@@ -1418,7 +1389,7 @@ impl AgentSurface {
                     .font_weight(FontWeight::SEMIBOLD)
                     .text_color(rgb(p.text))
                     .focus(move |s| s.border_color(rgb(p.focus)))
-                    .hover(move |s| s.border_color(rgb(p.text)))
+                    .hover(move |s| s.bg(rgb(style::mix(p.elevated(), p.focus, 0.12))))
                     .child("Send again")
                     .child(tracked(&self.frame, id, true))
                     .on_click({
@@ -1631,7 +1602,7 @@ impl AgentSurface {
                 .rounded(px(style::RADIUS_S))
                 .bg(rgb(p.surface))
                 .border_1()
-                .border_color(rgb(style::hairline(p)))
+                .border_color(transparent_black())
                 .flex()
                 .items_center()
                 .gap(px(6.))
@@ -1705,7 +1676,7 @@ impl AgentSurface {
         move_divider(
             MoveDividerSpec {
                 key,
-                pending: false,
+                pending_note: None,
                 failed: moved.failed,
                 error: moved.error.as_deref(),
                 from_mark,
@@ -1753,10 +1724,23 @@ impl AgentSurface {
             .as_deref()
             .filter(|m| !m.trim().is_empty())
             .map(|m| agent::mode_name(m, state.modes()));
+        let source = pending.from_instance.as_str();
+        let can_stay = !state.mode_locked()
+            && state.picker_offers(source)
+            && state.offer_models(source).is_some_and(|models| !models.is_empty())
+            && state
+                .instances()
+                .iter()
+                .any(|inst| inst.config.id == source && picker::instance_trouble(inst, true).is_none());
+        let mut note = String::from("Moves on the next turn.");
+        if can_stay {
+            use std::fmt::Write as _;
+            let _ = write!(note, " Pick a Model on {} to stay.", from_mark.name);
+        }
         move_divider(
             MoveDividerSpec {
                 key: "pending".into(),
-                pending: true,
+                pending_note: Some(note),
                 failed: false,
                 error: None,
                 from_mark,
@@ -1772,7 +1756,7 @@ impl AgentSurface {
 
 struct MoveDividerSpec<'a> {
     key: String,
-    pending: bool,
+    pending_note: Option<String>,
     failed: bool,
     error: Option<&'a str>,
     from_mark: rows::HarnessMark,
@@ -1788,6 +1772,16 @@ pub(crate) fn move_endpoint_tip(instance_name: &str, model_label: Option<&str>) 
     match model_label.filter(|m| !m.trim().is_empty()) {
         Some(model) => format!("{instance_name} · {model}"),
         None => instance_name.to_string(),
+    }
+}
+
+fn move_mode(pending: bool, failed: bool) -> &'static str {
+    if failed {
+        "target mode"
+    } else if pending {
+        "mode will change to"
+    } else {
+        "mode changed to"
     }
 }
 
@@ -1815,11 +1809,7 @@ pub(crate) fn move_divider_aria_label(
     };
     let mut label = format!("{verb} from {} to {}", endpoint(from), endpoint(to));
     if let Some(mode) = mode_label.filter(|m| !m.trim().is_empty()) {
-        if pending {
-            let _ = write!(label, ", mode will change to {mode}");
-        } else {
-            let _ = write!(label, ", mode changed to {mode}");
-        }
+        let _ = write!(label, ", {} {mode}", move_mode(pending, failed));
     }
     if failed && let Some(err) = error.filter(|e| !e.trim().is_empty()) {
         let _ = write!(label, ": {err}");
@@ -1828,26 +1818,25 @@ pub(crate) fn move_divider_aria_label(
 }
 
 fn move_divider(spec: MoveDividerSpec<'_>, p: Palette) -> Stateful<Div> {
-    let rule_color = if spec.failed {
-        style::mix(p.canvas, p.danger(), 0.35)
+    let pending = spec.pending_note.is_some();
+    let (verb, symbol, heading_color) = if spec.failed {
+        ("Move failed", "alert", p.danger())
+    } else if pending {
+        ("Move pending", "clock", style::accent_ink(p))
     } else {
-        style::hairline(p)
+        ("Moved", "swap", p.muted)
     };
     let muted_color = if spec.failed { p.danger() } else { p.muted };
     let text_color = if spec.failed { p.danger() } else { p.text };
-    let verb = if spec.failed {
-        "Move failed"
-    } else if spec.pending {
-        "Move pending"
-    } else {
-        "Moved"
+    let endpoint_label = |mark: &rows::HarnessMark, model: Option<&str>| {
+        move_endpoint_tip(&mark.name, model.map(picker::short_model_name))
     };
-    let from_label = spec.from_model.clone().unwrap_or_else(|| spec.from_mark.name.clone());
-    let to_label = spec.to_model.clone().unwrap_or_else(|| spec.to_mark.name.clone());
+    let from_label = endpoint_label(&spec.from_mark, spec.from_model.as_deref());
+    let to_label = endpoint_label(&spec.to_mark, spec.to_model.as_deref());
     let from_tip = move_endpoint_tip(&spec.from_mark.name, spec.from_model.as_deref());
     let to_tip = move_endpoint_tip(&spec.to_mark.name, spec.to_model.as_deref());
     let aria = move_divider_aria_label(
-        spec.pending,
+        pending,
         spec.failed,
         (&spec.from_mark.name, spec.from_model.as_deref()),
         (&spec.to_mark.name, spec.to_model.as_deref()),
@@ -1861,53 +1850,41 @@ fn move_divider(spec: MoveDividerSpec<'_>, p: Palette) -> Stateful<Div> {
     let verb_el = div()
         .id(SharedString::from(format!("move-verb-{}", spec.key)))
         .flex_none()
-        .font_weight(FontWeight::MEDIUM)
-        .text_color(rgb(muted_color))
+        .font_weight(if pending || spec.failed {
+            FontWeight::SEMIBOLD
+        } else {
+            FontWeight::MEDIUM
+        })
+        .text_color(rgb(heading_color))
         .child(verb)
         .when_some(err_tip, |el, tip| {
             el.tooltip(move |_, cx| cx.new(|_| style::Tip::new(tip.clone(), p)).into())
         });
-    let from_el = div()
-        .id(SharedString::from(format!("move-from-{}", spec.key)))
-        .flex_none()
+    let endpoint = |side: &str, mark: &rows::HarnessMark, label: String, tip: String| {
+        div()
+            .id(SharedString::from(format!("move-{side}-{}", spec.key)))
+            .min_w_0()
+            .flex()
+            .items_center()
+            .gap(px(4.))
+            .text_color(rgb(text_color))
+            .child(thread_list::harness_icon(mark, 14., p.canvas, p))
+            .child(div().min_w_0().truncate().text_ellipsis_middle().child(label))
+            .tooltip(move |_, cx| cx.new(|_| style::Tip::new(tip.clone(), p)).into())
+    };
+    let heading = div()
+        .w_full()
         .flex()
-        .items_center()
-        .gap(px(4.))
-        .text_color(rgb(text_color))
-        .child(thread_list::move_harness_icon(&spec.from_mark, 13., p))
-        .child(from_label)
-        .tooltip(move |_, cx| cx.new(|_| style::Tip::new(from_tip.clone(), p)).into());
-    let to_el = div()
-        .id(SharedString::from(format!("move-to-{}", spec.key)))
-        .flex_none()
-        .flex()
-        .items_center()
-        .gap(px(4.))
-        .text_color(rgb(text_color))
-        .child(thread_list::move_harness_icon(&spec.to_mark, 13., p))
-        .child(to_label)
-        .tooltip(move |_, cx| cx.new(|_| style::Tip::new(to_tip.clone(), p)).into());
-    let rule = || div().flex_1().min_w(px(16.)).h(px(1.)).bg(rgb(rule_color));
-    let center = div()
-        .flex()
-        .flex_wrap()
         .items_center()
         .justify_center()
-        .gap(px(5.))
-        .text_size(px(style::SMALL))
-        .when(spec.pending, |d| d.opacity(0.85))
-        .child(div().flex_none().child(icon("swap", muted_color, 13.)))
+        .gap(px(6.))
+        .text_color(rgb(muted_color))
+        .child(icon(symbol, heading_color, 13.))
         .child(verb_el)
-        .child(from_el)
-        .child(div().flex_none().text_color(rgb(muted_color)).child("→"))
-        .child(to_el)
         .when_some(spec.mode_label, |d, mode| {
-            d.child(
-                div()
-                    .flex_none()
-                    .text_color(rgb(muted_color))
-                    .child(format!("· Mode: {mode}")),
-            )
+            let change = move_mode(pending, spec.failed);
+            d.child("·")
+                .child(div().min_w_0().truncate().child(format!("{change} {mode}")))
         });
     div()
         .id(SharedString::from(format!("move-divider-{}", spec.key)))
@@ -1915,9 +1892,24 @@ fn move_divider(spec: MoveDividerSpec<'_>, p: Palette) -> Stateful<Div> {
         .aria_label(aria)
         .w_full()
         .flex()
-        .items_center()
-        .gap(px(10.))
-        .child(rule())
-        .child(center)
-        .child(rule())
+        .flex_col()
+        .gap(px(4.))
+        .text_size(px(style::SMALL))
+        .line_height(px(18.))
+        .child(heading)
+        .child(
+            div()
+                .w_full()
+                .flex()
+                .items_center()
+                .justify_center()
+                .gap(px(8.))
+                .child(endpoint("from", &spec.from_mark, from_label, from_tip))
+                .child(div().flex_none().text_color(rgb(muted_color)).child("→"))
+                .child(endpoint("to", &spec.to_mark, to_label, to_tip)),
+        )
+        .when_some(spec.pending_note, |d, note| {
+            d.aria_description(note.clone())
+                .child(div().w_full().text_center().text_color(rgb(p.muted)).child(note))
+        })
 }

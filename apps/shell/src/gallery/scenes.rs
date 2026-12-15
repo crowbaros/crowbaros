@@ -1147,17 +1147,21 @@ pub(super) fn scene(name: &str) -> Scene {
                     DEFAULT_OPENCODE_PROGRAM, HarnessInstanceConfig, HarnessInstanceStatus, HarnessKind,
                     InstanceModelsConfig, InstanceState, InstancesSnapshot,
                 };
-                let mut thread = settled();
-                thread.thread = "t-picker-move".into();
+                let mut thread = moved_thread();
+                thread.turns.truncate(1);
+                thread.moves.clear();
+                thread.pending_move = None;
                 thread.instance = Some("claude-code".into());
                 thread.session_instance = Some("claude-code".into());
                 thread.harness_name = Some("Claude Code".into());
                 thread.model = Some("claude-sonnet-4-6".into());
+                thread.effort = Some("medium".into());
                 thread.mode = Some("accept-edits".into());
+                let list = threads_with_move(&thread);
                 vec![
                     connected(Some(thread)),
                     home(),
-                    threads("done"),
+                    list,
                     AgentEvent::Instances(InstancesSnapshot {
                         project_delegation: vec![],
                         delegation: Default::default(),
@@ -1302,10 +1306,12 @@ pub(super) fn scene(name: &str) -> Scene {
                     sensitive_env_set: Vec::new(),
                     keyring_locked: false,
                 };
+                let thread = moved_thread();
+                let list = threads_with_move(&thread);
                 vec![
-                    connected(Some(moved_thread())),
+                    connected(Some(thread)),
                     home(),
-                    threads("done"),
+                    list,
                     AgentEvent::Instances(InstancesSnapshot {
                         project_delegation: vec![],
                         delegation: Default::default(),
@@ -1588,18 +1594,26 @@ fn reviews(name: &str) -> Scene {
     let done = name == "reviews-done" || evidence;
     let failed = name == "reviews-failed";
     let now = unix_now();
-    let mut threads = vec![summary("parent", title, cwd, "done", 75, 0)];
+    let assigned_ago = if done || failed { 120 } else { 80 };
+    let mut threads = vec![summary(
+        "parent",
+        title,
+        cwd,
+        "done",
+        if done { 3 } else { assigned_ago - 5 },
+        0,
+    )];
     let mut ask = turn(
         2,
         "Review the retry limit before we ship. Check recovery and test coverage too.",
         "I split the review into three checks. I’ll bring the findings together here when everyone finishes.",
         TurnState::Done,
-        (86, 75),
+        (assigned_ago + 6, assigned_ago - 5),
     );
     let mut front = None;
     for (position, (id, purpose, secs)) in [
         ("limit", "Check the attempt limit", 21),
-        ("restart", "Trace restart recovery", 54),
+        ("restart", "Trace restart recovery", 94),
         (
             "tests",
             if failed {
@@ -1607,7 +1621,7 @@ fn reviews(name: &str) -> Scene {
             } else {
                 "Review test coverage"
             },
-            69,
+            109,
         ),
     ]
     .into_iter()
@@ -1636,12 +1650,19 @@ fn reviews(name: &str) -> Scene {
             turn: 2,
             activity: None,
         };
-        let mut row = on(summary(id, purpose, cwd, status, 80, 0), instance, harness, model);
+        let mut row = on(
+            summary(id, purpose, cwd, status, assigned_ago, 0),
+            instance,
+            harness,
+            model,
+        );
         row.parent = Some(Box::new(parent.clone()));
         row.mode = Some("read-only".into());
         row.effort = Some("high".into());
         row.turns = 1;
         row.working |= row.waiting;
+        row.started = now - assigned_ago;
+        row.updated = if row.working { now } else { row.started + secs };
         let state = if row.working { TaskState::Working } else { status.into() };
         ask.tasks.push(TaskSummary {
             independent: false,
@@ -1660,8 +1681,8 @@ fn reviews(name: &str) -> Scene {
                 thread: id.into(),
                 turn: 1,
             }),
-            started: now - 80,
-            ended: (!row.working).then_some(now - 80 + secs),
+            started: row.started,
+            ended: (!row.working).then_some(row.updated),
             error: (status == "failed").then(|| "The connection closed before the review finished.".into()),
         });
         if ((name == "review-child" || evidence) && id == "restart") || (name == "review-question" && id == "tests") {
@@ -1670,7 +1691,7 @@ fn reviews(name: &str) -> Scene {
                 "Check how a restart affects a job with two failed attempts.",
                 "The worker restores the job ID after a restart. I’m checking whether it restores the attempt count too.",
                 TurnState::Working,
-                (80, 0),
+                (assigned_ago, 0),
             );
             if row.waiting {
                 work.message = "Find gaps in the tests for interrupted retries.".into();
@@ -1697,7 +1718,7 @@ fn reviews(name: &str) -> Scene {
                     "Check how a restart affects a job with two failed attempts.",
                     "**A restart resets the retry count.** The worker saves the next retry time in `next_attempt`, but keeps the count in memory. A job that failed twice can get three more attempts.\n\nSave the count with the job and test a restart after the second failure.",
                     TurnState::Done,
-                    (80, 26),
+                    (assigned_ago, assigned_ago - secs),
                 );
                 work.acts = after(
                     "",
@@ -1809,7 +1830,7 @@ fn reviews(name: &str) -> Scene {
                     answer_bytes: 260,
                     source: Some(ReviewSource {
                         access: "read-only+never".into(),
-                        observed: now - 80,
+                        observed: now - assigned_ago,
                         revision,
                         entries: Some(126),
                         folder_changed: Some(!matches!(name, "review-finding" | "review-unknown")),

@@ -63,10 +63,16 @@ directly to Lever over the person socket (`$XDG_RUNTIME_DIR/crowbar-lever/person
   ordinary threads. A saved restriction follows the instance ID across
   removal. OpenCode also has a **Free hosted Models** switch.
 - **Models** lists names and IDs. Choose which Models appear in the picker,
-  star favourites, change their order, or add a Model by ID. **Refresh**
+  star favourites, change their order, or add a Model by ID. Point to a row
+  or focus it with Tab to reach its ordering arrows. Press Space to move the
+  focused Model one place. The arrow stays in view and switches direction
+  at the end of the list. A Model added by ID also has a remove action on
+  that row. **Refresh**
   checks the selected instance. When a harness chooses its own Model,
   **Harness default** lets you clear a saved Model for new threads or titles.
-  The harness can still take work.
+  The harness can still take work. Expand the row below the count to
+  adjust suggestions and, where available, background compaction. The row
+  stays open for that harness until you collapse it or close the window.
 - **Suggest next message** on the **Models** tab starts on for each
   harness. When supported, the harness predicts a follow-up for the empty
   message box. This can use extra tokens even if you ignore the prediction.
@@ -90,8 +96,8 @@ directly to Lever over the person socket (`$XDG_RUNTIME_DIR/crowbar-lever/person
   choice and any plain value. Re-enter a masked value on return. Cancel leaves
   the instance list unchanged.
 - **Antigravity** starts off. Settings and the drawer show the same
-  multicolour mark. With two Antigravity instances, Settings shows an
-  accent bar below each mark. Choose different accents to tell them apart.
+  multicolour mark. With two Antigravity instances, each has a swatch in its
+  accent colour at the corner. Choose different accents to tell them apart.
   If Lever finds `agy` on its `PATH`, switch the instance on. Otherwise
   choose **Install** to get Google's CLI or enter the path to an existing
   copy. If the CLI is already in `~/.local/bin` and the instance's `PATH`
@@ -161,11 +167,16 @@ directly to Lever over the person socket (`$XDG_RUNTIME_DIR/crowbar-lever/person
 The [desktop walkthrough](../../docs/development/lever-settings-2026-12-14.md)
 covers setup, masked input, folder limits and keyboard recovery. The
 [compact gallery check](../../docs/development/lever-settings-entries-2026-12-14.md)
-shows unfinished edits and a harness that chooses its own Model.
+shows unfinished edits and a harness that chooses its own Model. The
+[gallery walkthrough](../../docs/development/lever-workflows-2026-12-15.md)
+shows how to reorder Models and check inherited project limits.
+The [keyboard and pointer checks](../../docs/development/lever-keyboard-2026-12-15.md)
+follow one Model to the bottom of the list and back.
 
 On an existing instance, typing a name, an accent code or a runtime setting
-creates a draft. **Save** and **Discard** stay available across Setup,
-Models and Environment. While connected, switching instances, starting
+creates a draft. In Setup, editing a field enables **Save** and reveals
+**Discard**. Both actions stay available across Setup, Models and
+Environment while you have a draft. While connected, switching instances, starting
 another setup or closing the window asks before discarding those edits.
 Picking an accent swatch, changing a switch or menu, and adding or removing
 a Model or variable take effect separately. **Save secret** replaces a

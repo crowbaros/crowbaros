@@ -209,6 +209,13 @@ pub(crate) fn sync_agent_view(model: &Entity<Model>, cx: &App) {
     }
 }
 
+#[derive(Default)]
+struct PickerHarness {
+    id: Option<String>,
+    provider: Option<String>,
+    show_current_settings: bool,
+}
+
 /// GPUI view for the Agent's drawer surface.
 /// Holds only GPUI handles, inputs, scroll/layout tracking, and subscriptions;
 /// all domain and UI state lives in `Model::agent` (`AgentController`).
@@ -270,9 +277,7 @@ pub(crate) struct AgentSurface {
     /// The picker of Model, effort, and mode is up over the message box.
     pub(crate) picker_open: bool,
     /// The harness the person turned to on the picker's rail.
-    pub(crate) picker_harness: Option<String>,
-    /// The provider whose Models the picker shows.
-    pub(crate) picker_provider: Option<String>,
+    picker_harness: PickerHarness,
     /// What the person typed to find a Model in the picker.
     pub(crate) picker_search: Entity<crowbar_ui::TextInput>,
     _picker_sub: Subscription,
@@ -494,8 +499,7 @@ impl AgentSurface {
             project_search,
             _project_search_sub: project_search_sub,
             picker_open: false,
-            picker_harness: None,
-            picker_provider: None,
+            picker_harness: PickerHarness::default(),
             picker_search,
             _picker_sub: picker_sub,
             picker_closed: None,
@@ -536,8 +540,8 @@ impl AgentSurface {
     }
 
     fn answering_thread(&self, thread: &str, cx: &App) -> bool {
-        let state = self.model.read(cx).agent.state();
-        state.connected() && !state.list_view() && state.thread() == Some(thread)
+        let agent = &self.model.read(cx).agent;
+        agent.composer_visible() && agent.state().connected() && agent.state().thread() == Some(thread)
     }
 
     fn cancel_question_auto_advance(&mut self) {
@@ -545,7 +549,11 @@ impl AgentSurface {
     }
 
     fn focus_composer(&self, window: &mut Window, cx: &mut Context<Self>) {
-        window.focus(&self.input.focus_handle(cx), cx);
+        if self.model.read(cx).agent.composer_visible() {
+            window.focus(&self.input.focus_handle(cx), cx);
+        } else {
+            window.focus(&self.focus, cx);
+        }
     }
 
     pub(crate) fn schedule_question_auto_advance(
@@ -623,6 +631,7 @@ impl AgentSurface {
         };
         if leaving {
             self.remember_place(Some(window), cx);
+            self.close_picker(false, window, cx);
         }
         let effects = self.model.update(cx, |m, _| m.agent.handle_intent(intent));
         let had_effects = !effects.is_empty();
@@ -694,7 +703,7 @@ impl AgentSurface {
                 if let Some(window) = window {
                     match target {
                         FocusTarget::Surface => window.focus(&self.focus, cx),
-                        FocusTarget::Composer => window.focus(&self.input.focus_handle(cx), cx),
+                        FocusTarget::Composer => self.focus_composer(window, cx),
                         // Only focus project_name_input on ProjectStep::Name; earlier steps focus the popup search.
                         FocusTarget::ProjectName if self.project_step == ProjectStep::Name => {
                             window.focus(&self.project_name_input.focus_handle(cx), cx);
@@ -749,7 +758,7 @@ impl AgentSurface {
     /// words, sent as the thread's next message.
     pub(crate) fn send_again(&mut self, message: String, window: &mut Window, cx: &mut Context<Self>) {
         let agent = &self.model.read(cx).agent;
-        if agent.pending_question().is_some() || agent.has_staged_quotes() {
+        if agent.confirm_promotion() || agent.pending_question().is_some() || agent.has_staged_quotes() {
             return;
         }
         self.question_advance_task = None;
@@ -806,15 +815,17 @@ impl AgentSurface {
 
     /// Shows one harness's providers and Models in the picker.
     pub(crate) fn pick_harness(&mut self, harness: String, cx: &mut Context<Self>) {
-        self.picker_harness = Some(harness);
-        self.picker_provider = None;
+        self.picker_harness = PickerHarness {
+            id: Some(harness),
+            ..PickerHarness::default()
+        };
         self.picker_search.update(cx, |input, cx| input.set_text("", cx));
         cx.notify();
     }
 
     /// Shows one provider's Models in the picker.
     pub(crate) fn pick_provider(&mut self, provider: String, cx: &mut Context<Self>) {
-        self.picker_provider = Some(provider);
+        self.picker_harness.provider = Some(provider);
         self.picker_search.update(cx, |input, cx| input.set_text("", cx));
         cx.notify();
     }
@@ -833,8 +844,7 @@ impl AgentSurface {
             return self.close_picker(false, window, cx);
         }
         self.picker_open = true;
-        self.picker_harness = None;
-        self.picker_provider = None;
+        self.picker_harness = PickerHarness::default();
         self.picker_search.update(cx, |input, cx| input.set_text("", cx));
         self.dispatch_intent(AgentIntent::PickerOpened, window, cx);
         window.focus(&self.picker_search.focus_handle(cx), cx);
@@ -2435,6 +2445,8 @@ mod tests {
 
         let secondary = super::render::button_colors(p, false);
         assert_eq!(secondary.text, p.text);
+        assert_eq!(secondary.border, None);
+        assert_eq!(secondary.focus_border, p.focus);
         assert_eq!(secondary.focus_bg, Some(p.surface));
         assert_eq!(secondary.hover_bg, Some(p.surface));
     }

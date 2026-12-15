@@ -76,6 +76,16 @@ fn setup_actions_are_available_at_the_minimum_size(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+fn connecting_to_lever_announces_progress_before_the_harnesses_arrive(cx: &mut TestAppContext) {
+    let (_, window) = open("connecting", cx);
+    let tree = assert_window_tree(window);
+    let status = tree.find(Role::Status, "Connecting to Lever…").unwrap();
+    assert!(!status.hidden && status.bounds.is_some());
+    assert!(tree.find(Role::Button, "Check harnesses").unwrap().disabled);
+    assert!(tree.find(Role::Button, "Add harness").unwrap().disabled);
+}
+
+#[gpui::test]
 fn offline_settings_announce_unavailable_actions_and_keep_navigation(cx: &mut TestAppContext) {
     let (view, window) = open("stopped", cx);
     let tree = assert_window_tree(window);
@@ -378,10 +388,56 @@ fn the_colour_picker_stays_on_the_name_row_and_fits_the_editor(cx: &mut TestAppC
 }
 
 #[gpui::test]
-fn instance_switches_stay_centred_beside_short_and_long_names(cx: &mut TestAppContext) {
+fn the_switch_target_extends_beyond_the_track_without_selecting_the_harness(cx: &mut TestAppContext) {
+    let (view, window) = open("harnesses", cx);
+    let tree = assert_window_tree(window);
+    let toggle = tree.find(Role::Switch, "Enable Work").unwrap();
+    let scale = window.update(|window, _| window.scale_factor());
+    let bounds = toggle.bounds.unwrap();
+    assert!(bounds.height() >= 24. * f64::from(scale), "{bounds:?}");
+    let mut point = toggle.center_logical(scale).unwrap();
+    point.y -= px(11.);
+    window.simulate_click(point, gpui::Modifiers::none());
+    window.run_until_parked();
+    view.read_with(window, |v, _| {
+        assert!(!v.state.instance("opencode-work").unwrap().config.enabled);
+        assert_eq!(v.state.selected_id.as_deref(), Some("opencode"));
+    });
+}
+
+#[gpui::test]
+fn the_harness_list_leaves_room_around_the_first_row_for_keyboard_focus(cx: &mut TestAppContext) {
+    cx.update(crate::bind_settings_keys);
+    let (_, window) = open("many-models", cx);
+    let tree = assert_window_tree(window);
+    let row = tree
+        .controls
+        .iter()
+        .find(|c| c.role == Role::ListItem && c.selected == Some(true))
+        .unwrap();
+    for _ in 0..12 {
+        window.simulate_keystrokes("tab");
+        if focus_name(window) == row.name {
+            break;
+        }
+    }
+    assert_eq!(focus_name(window), row.name);
+    let tree = assert_window_tree(window);
+    let list = tree.find(Role::List, "Harnesses").unwrap().bounds.unwrap();
+    let item = tree.find(Role::ListItem, &row.name).unwrap().bounds.unwrap();
+    let gap = 4. * f64::from(window.update(|w, _| w.scale_factor()));
+    assert!(
+        item.x0 >= list.x0 + gap && item.x1 <= list.x1 - gap && item.y0 >= list.y0 + gap && item.y1 <= list.y1 - gap,
+        "{item:?} in {list:?}"
+    );
+}
+
+#[gpui::test]
+fn instance_switches_align_with_status_below_short_and_long_names(cx: &mut TestAppContext) {
     for scene in ["harnesses", "many-models"] {
         let (_, window) = open(scene, cx);
         let tree = assert_window_tree(window);
+        let scale = f64::from(window.update(|w, _| w.scale_factor()));
         let rows = tree.controls.iter().filter(|c| c.role == Role::ListItem);
         assert_eq!(rows.clone().count(), 3);
         for row in rows {
@@ -393,7 +449,7 @@ fn instance_switches_stay_centred_beside_short_and_long_names(cx: &mut TestAppCo
                 .unwrap();
             let bounds = row.bounds.unwrap();
             assert!(
-                (bounds.y0 + bounds.y1 - switch.y0 - switch.y1).abs() < 3.,
+                (7. ..=11.).contains(&((bounds.y1 - switch.y1) / scale)) && switch.y0 >= bounds.y0 + 28. * scale,
                 "{name} {bounds:?} {switch:?}"
             );
             assert!(switch.x1 < bounds.x1);
@@ -462,14 +518,52 @@ fn models_can_be_reordered_and_shown_without_changing_the_chosen_harness(cx: &mu
 }
 
 #[gpui::test]
+fn empty_project_limits_are_announced_only_when_the_settings_are_known(cx: &mut TestAppContext) {
+    let (view, window) = open("project-limits", cx);
+    click(window, Role::Button, "Manage");
+    let status = "No project limits. All folders follow your delegation and harness settings.";
+    assert!(assert_window_tree(window).find(Role::Status, status).is_none());
+    for (connected, error) in [(true, None), (false, None), (true, Some("Invalid settings"))] {
+        view.update(window, |v, cx| {
+            let mut snapshot = v.state.snapshot().clone();
+            snapshot.project_delegation.clear();
+            snapshot.settings_error = error.map(str::to_owned);
+            v.state.apply_snapshot(snapshot);
+            v.state.connected = connected;
+            cx.notify();
+        });
+        let tree = assert_window_tree(window);
+        assert_eq!(
+            tree.find(Role::Status, status).is_some_and(|item| !item.hidden),
+            connected && error.is_none()
+        );
+    }
+}
+
+#[gpui::test]
 fn manage_keeps_folder_rules_in_view_and_requires_confirmation_to_remove_one(cx: &mut TestAppContext) {
     let (view, window) = open("project-limits", cx);
     click(window, Role::Button, "Manage");
     let tree = assert_window_tree(window);
+    let scale = f64::from(window.update(|w, _| w.scale_factor()));
+    let back = tree.find(Role::Button, "Back to Threads").unwrap().bounds.unwrap();
+    let title = tree.find(Role::Heading, "Project limits").unwrap().bounds.unwrap();
+    assert!(back.height() <= 28. * scale, "{back:?}");
+    assert!(
+        (back.y0 + back.y1 - title.y0 - title.y1).abs() <= 2. * scale,
+        "{back:?} {title:?}"
+    );
     let folder = tree.find(Role::TextInput, "Project folder").unwrap();
     assert!(!folder.hidden);
     let rule = "Allow Work (opencode-work) in /home/crowbar/Projects/tide";
     let allow = tree.find(Role::Switch, rule).unwrap();
+    let accessible = crowbar_ui::capture_window_tree(window).unwrap();
+    let work = accessible
+        .nodes
+        .iter()
+        .find(|(_, n)| n.role() == Role::Switch && n.label() == Some(rule))
+        .unwrap();
+    assert_eq!(work.1.description(), Some("Not signed in"));
     assert!(!allow.hidden && !allow.disabled);
     assert_eq!(allow.toggled, Some(gpui::Toggled::True));
     click(window, Role::Switch, rule);
@@ -479,6 +573,14 @@ fn manage_keeps_folder_rules_in_view_and_requires_confirmation_to_remove_one(cx:
             .is_some()
     };
     assert!(saved(window));
+    let tree = assert_window_tree(window);
+    let notice = tree
+        .find(Role::Status, "Saved project delegation limits.")
+        .unwrap()
+        .bounds
+        .unwrap();
+    let sidebar = tree.find(Role::Tab, "Threads").unwrap().bounds.unwrap();
+    assert!(notice.x0 > sidebar.x1, "{notice:?} beside {sidebar:?}");
     window.update(|_, cx| {
         view.update(cx, |v, cx| {
             v.project_folder_input
@@ -611,6 +713,15 @@ fn a_folder_switch_shows_the_local_rule_and_any_known_broader_block(cx: &mut Tes
     let parent = tree.find(Role::Switch, local).unwrap();
     assert!(!parent.disabled);
     assert_eq!(parent.toggled, Some(gpui::Toggled::True));
+    let folder = tree.find(Role::Heading, "/home/crowbar/Projects/tide/release").unwrap();
+    let reason = tree
+        .find(Role::Label, "Blocked by /home/crowbar/Projects/tide")
+        .unwrap();
+    assert!(!folder.hidden && !reason.hidden);
+    assert!(folder.bounds.unwrap().x1 < reason.bounds.unwrap().x0);
+    assert!(reason.bounds.unwrap().x1 < parent.bounds.unwrap().x0);
+    let track = parent.bounds.unwrap();
+    assert!(f64::midpoint(track.y0, track.y1) < reason.bounds.unwrap().y0);
     assert!(
         tree.find(
             Role::Switch,
@@ -877,7 +988,115 @@ fn a_long_account_name_gets_room_to_wrap_at_the_minimum_width(cx: &mut TestAppCo
     let normal = top("harnesses");
     let long = top("many-models");
     assert!((16. ..=30.).contains(&(long[0] - normal[0])), "{normal:?} {long:?}");
-    assert!((32. ..=50.).contains(&(long[1] - normal[1])), "{normal:?} {long:?}");
+    assert!((16. ..=30.).contains(&(long[1] - normal[1])), "{normal:?} {long:?}");
+}
+
+#[gpui::test]
+fn a_compact_model_list_keeps_the_first_five_choices_and_preferences_in_reach(cx: &mut TestAppContext) {
+    cx.update(crate::bind_settings_keys);
+    let (_, window) = open("many-models", cx);
+    click(window, Role::Tab, "Models");
+    let scale = f64::from(window.update(|w, _| w.scale_factor()));
+    let tree = assert_window_tree(window);
+    let visible = tree
+        .controls
+        .iter()
+        .filter(|c| {
+            c.role == Role::Switch
+                && c.name.starts_with("Show Model ")
+                && c.bounds
+                    .is_some_and(|b| b.height() >= 26. * scale && b.y1 <= 590. * scale)
+        })
+        .count();
+    assert!(visible >= 5, "Only {visible} complete Model switches");
+    let id = "local/research/document-analysis-and-retrieval-01";
+    let label = tree.find(Role::Label, id).unwrap().bounds.unwrap();
+    assert!(
+        label.height() >= 30. * scale && label.y1 <= 590. * scale,
+        "The first long identifier needs two complete lines: {label:?}"
+    );
+    let name = "Suggestions and compaction";
+    assert_eq!(tree.find(Role::Button, name).unwrap().expanded, Some(false));
+    click(window, Role::Button, name);
+    let tree = assert_window_tree(window);
+    assert_eq!(tree.find(Role::Button, name).unwrap().expanded, Some(true));
+    assert!(!tree.find(Role::Switch, "Suggest next message").unwrap().hidden);
+    assert!(!tree.find(Role::Button, "Background compaction Default").unwrap().hidden);
+    window.simulate_keystrokes("enter");
+    assert_eq!(
+        assert_window_tree(window).find(Role::Button, name).unwrap().expanded,
+        Some(false)
+    );
+    assert_eq!(focus_name(window), name);
+}
+
+#[gpui::test]
+fn the_keyboard_reaches_reordering_and_removal_without_a_pointer(cx: &mut TestAppContext) {
+    cx.update(crate::bind_settings_keys);
+    let (view, window) = open("many-models", cx);
+    click(window, Role::Tab, "Models");
+    let target = "Move Model openai/gpt-5 up";
+    for _ in 0..12 {
+        window.simulate_keystrokes("tab");
+        if focus_name(window) == target {
+            break;
+        }
+    }
+    assert_eq!(focus_name(window), target);
+    window.simulate_keystrokes("space");
+    assert_eq!(focus_name(window), "Move Model openai/gpt-5 down");
+    view.read_with(window, |v, _| {
+        assert_eq!(v.state.resolved_models_for("opencode")[0].id, "openai/gpt-5");
+    });
+    let remove = "Remove added Model local/qwen-coder";
+    for _ in 0..16 {
+        window.simulate_keystrokes("tab");
+        if focus_name(window) == remove {
+            break;
+        }
+    }
+    assert_eq!(focus_name(window), remove);
+    window.simulate_keystrokes("enter");
+    assert_eq!(focus_name(window), "Add Model");
+    assert!(assert_window_tree(window).find(Role::Button, remove).is_none());
+}
+
+#[gpui::test]
+fn reordering_a_model_keeps_its_arrow_and_identifier_in_view_at_both_edges(cx: &mut TestAppContext) {
+    cx.update(crate::bind_settings_keys);
+    let (view, window) = open("many-models", cx);
+    click(window, Role::Tab, "Models");
+    let model = "anthropic/claude-sonnet-4";
+    let down = format!("Move Model {model} down");
+    let up = format!("Move Model {model} up");
+    for _ in 0..12 {
+        window.simulate_keystrokes("tab");
+        if focus_name(window) == down {
+            break;
+        }
+    }
+    assert_eq!(focus_name(window), down);
+    let scale = f64::from(window.update(|w, _| w.scale_factor()));
+    let last = view.read_with(window, |v, _| v.state.resolved_models_for("opencode").len() - 1);
+    let moving_down = (1..=last).map(|index| (index, if index == last { &up } else { &down }));
+    let moving_up = (0..last)
+        .rev()
+        .map(|index| (index, if index == 0 { &down } else { &up }));
+    for (index, expected) in moving_down.chain(moving_up) {
+        window.simulate_keystrokes("space");
+        let focus = focus_name(window);
+        assert_eq!(&focus, expected);
+        view.read_with(window, |v, _| {
+            assert_eq!(v.state.resolved_models_for("opencode")[index].id, model);
+        });
+        let tree = assert_window_tree(window);
+        let arrow = tree.find(Role::Button, &focus).unwrap().bounds.unwrap();
+        let id = tree.find(Role::Label, model).unwrap().bounds.unwrap();
+        assert!(
+            arrow.height() >= 27. * scale && id.height() >= 15. * scale,
+            "{index} {arrow:?} {id:?}"
+        );
+    }
 }
 
 #[gpui::test]
@@ -885,10 +1104,17 @@ fn tab_scrolls_both_ways_in_the_model_list(cx: &mut TestAppContext) {
     cx.update(crate::bind_settings_keys);
     let (_, window) = open("many-models", cx);
     click(window, Role::Tab, "Models");
-    for (key, target) in [
-        ("tab", "Show Model local/research/document-analysis-and-retrieval-12"),
-        ("shift-tab", "Refresh"),
-    ] {
+    let model_actions = |window: &mut VisualTestContext| {
+        let tree = assert_window_tree(window);
+        ["Refresh", "Add Model"].map(|title| {
+            let action = tree.find(Role::Button, title).unwrap();
+            assert!(!action.hidden, "{title}");
+            action.bounds.unwrap()
+        })
+    };
+    let toolbar = model_actions(window);
+    let last = "Show Model local/research/document-analysis-and-retrieval-12";
+    for (key, target) in [("tab", last), ("shift-tab", "Refresh"), ("tab", last)] {
         let mut seen = false;
         for _ in 0..74 {
             window.simulate_keystrokes(key);
@@ -898,6 +1124,9 @@ fn tab_scrolls_both_ways_in_the_model_list(cx: &mut TestAppContext) {
                 let tree = assert_window_tree(window);
                 let bounds = tree.find(Role::Switch, &name).unwrap().bounds.unwrap();
                 assert!(bounds.y1 <= (640. - 20. - 12. - 18.) * scale, "{name} {bounds:?}");
+                let id = name.trim_start_matches("Show Model ");
+                let label = tree.find(Role::Label, id).unwrap().bounds.unwrap();
+                assert!(label.y1 <= (640. - 20. - 12. - 16.) * scale, "{id} {label:?}");
             }
             if name == target {
                 seen = true;
@@ -905,7 +1134,16 @@ fn tab_scrolls_both_ways_in_the_model_list(cx: &mut TestAppContext) {
             }
         }
         assert!(seen, "{target}");
+        assert_eq!(model_actions(window), toolbar);
     }
+    click(window, Role::Button, "Add Model");
+    let editor = assert_window_tree(window);
+    let field = editor.find(Role::TextInput, "Model ID").unwrap();
+    assert!(!field.hidden);
+    assert_eq!(focus_name(window), "Model ID");
+    assert!(field.bounds.unwrap().y0 >= toolbar[0].y1);
+    click(window, Role::Button, "Cancel");
+    assert_eq!(focus_name(window), "Add Model");
 }
 
 #[gpui::test]
@@ -1273,6 +1511,26 @@ fn replacing_a_secret_stops_when_the_keyring_locks_lever_stops_or_the_target_cha
 }
 
 #[gpui::test]
+fn plain_and_masked_placeholders_start_with_the_field_text(cx: &mut TestAppContext) {
+    let (_, window) = open("sensitive-set", cx);
+    click(window, Role::Tab, "Environment");
+    click(window, Role::Button, "Add variable");
+    click(window, Role::Switch, "Mark environment variable sensitive");
+    let tree = crowbar_ui::capture_window_tree(window).unwrap();
+    for (role, label, placeholder) in [
+        (Role::TextInput, "Variable name", "VARIABLE_NAME"),
+        (Role::PasswordInput, "Secret value", "Secret value"),
+    ] {
+        let (_, node) = tree
+            .nodes
+            .iter()
+            .find(|(_, n)| n.role() == role && n.label() == Some(label))
+            .unwrap();
+        assert_eq!(node.placeholder(), Some(placeholder));
+    }
+}
+
+#[gpui::test]
 fn secret_values_are_masked_and_cannot_become_plain_text(cx: &mut TestAppContext) {
     cx.update(crate::bind_settings_keys);
     let (view, window) = open("sensitive-set", cx);
@@ -1475,10 +1733,14 @@ fn setup_actions_keep_their_position_when_typing_and_discarding(cx: &mut TestApp
         let (view, window) = open("harnesses", cx);
         window.simulate_resize(size(px(width), px(height)));
         window.run_until_parked();
-        let position = |w: &mut VisualTestContext| {
+        let position = |w: &mut VisualTestContext, dirty: bool| {
             let tree = assert_window_tree(w);
+            let save = tree.find(Role::Button, "Save").unwrap();
+            assert!(!save.hidden);
+            assert_eq!(save.disabled, !dirty);
+            assert_eq!(tree.find(Role::Button, "Discard").is_some(), dirty);
             let hint = tree
-                .find(Role::Status, "Switches save immediately.")
+                .find(Role::Status, "Switches save immediately. Use Save for text.")
                 .unwrap()
                 .bounds
                 .unwrap();
@@ -1494,23 +1756,24 @@ fn setup_actions_keep_their_position_when_typing_and_discarding(cx: &mut TestApp
                 .unwrap();
             let name = tree.find(Role::Button, "Choose accent colour").unwrap().bounds.unwrap();
             assert!(hint.y1 <= delegation.y0 && delegation.y1 <= switches.y0 && switches.y1 <= name.y0);
-            let dirty = tree.find(Role::Button, "Save").is_some();
             assert_eq!(tree.find(Role::Status, "Unsaved fields").is_some(), dirty);
-            tree.find(Role::Button, "Reset OpenCode to defaults")
+            let reset = tree
+                .find(Role::Button, "Reset OpenCode to defaults")
                 .unwrap()
                 .bounds
-                .unwrap()
+                .unwrap();
+            (reset, save.bounds.unwrap())
         };
-        let reset = position(window);
+        let actions = position(window, false);
         window.update(|_, cx| {
             view.update(cx, |v, cx| {
                 v.name_input.update(cx, |i, cx| i.set_text("Working", cx));
             });
         });
         window.run_until_parked();
-        assert_eq!(position(window), reset, "{width} × {height}");
+        assert_eq!(position(window, true), actions, "{width} × {height}");
         click(window, Role::Button, "Discard");
-        assert_eq!(position(window), reset);
+        assert_eq!(position(window, false), actions);
         window.update(|w, _| w.remove_window());
     }
 }
@@ -1562,7 +1825,26 @@ fn an_uninstalled_harness_keeps_its_delegation_preference_separate_from_availabi
         tree.find(Role::Switch, permission).unwrap().toggled,
         Some(gpui::Toggled::True)
     );
-    assert!(tree.find(Role::Status, "This switch saves immediately.").is_some());
+    let hit = tree.find(Role::Switch, permission).unwrap().bounds.unwrap();
+    window.update(|w, _| {
+        let painted = w.painted_quads();
+        let at_switch = |q: &&gpui::Quad| {
+            (f64::from(q.bounds.left().0) - hit.x0).abs() < 1.
+                && (f64::from(q.bounds.size.width.0) - hit.width()).abs() < 1.
+                && (f64::from(q.bounds.center().y.0) - hit.y0.midpoint(hit.y1)).abs() < 1.
+        };
+        let mut tracks = painted
+            .iter()
+            .filter(at_switch)
+            .filter(|q| q.background.as_solid().is_some_and(|fill| fill.a > 0.))
+            .peekable();
+        assert!(tracks.peek().is_some());
+        assert!(tracks.all(|q| f64::from(q.bounds.size.height.0) < hit.height()));
+    });
+    assert!(
+        tree.find(Role::Status, "This switch saves immediately. Use Save for text.")
+            .is_some()
+    );
     assert!(tree.controls.iter().any(|item| item.role == Role::ListItem
         && item.name.starts_with("Claude Work,")
         && item.name.contains("Install needed")));
@@ -1939,6 +2221,7 @@ fn model_refresh_only_marks_the_requested_instance_busy(cx: &mut TestAppContext)
 fn suggestions_start_on_and_can_be_switched_off(cx: &mut TestAppContext) {
     let (_, window) = open("harnesses", cx);
     click(window, Role::Tab, "Models");
+    click(window, Role::Button, "Suggestions and compaction");
     let label = "Suggest next message";
     for expected in [gpui::Toggled::True, gpui::Toggled::False] {
         assert_eq!(
@@ -1953,6 +2236,7 @@ fn suggestions_start_on_and_can_be_switched_off(cx: &mut TestAppContext) {
 fn background_compaction_uses_the_harness_default_until_changed(cx: &mut TestAppContext) {
     let (_, window) = open("harnesses", cx);
     click(window, Role::Tab, "Models");
+    click(window, Role::Button, "Suggestions and compaction");
     let selected = |window: &mut VisualTestContext, name: &str| {
         let tree = assert_window_tree(window);
         tree.find(Role::Button, &format!("Background compaction {name}"))
@@ -1964,5 +2248,8 @@ fn background_compaction_uses_the_harness_default_until_changed(cx: &mut TestApp
     assert_eq!(selected(window, "On"), Some(true));
     assert_eq!(selected(window, "Default"), Some(false));
     click(window, Role::Button, "Background compaction Off");
+    assert_eq!(selected(window, "Off"), Some(true));
+    click(window, Role::Tab, "Setup");
+    click(window, Role::Tab, "Models");
     assert_eq!(selected(window, "Off"), Some(true));
 }

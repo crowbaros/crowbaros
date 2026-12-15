@@ -167,7 +167,8 @@ impl AgentSurface {
             .filter(|_| controller.state.can_stop_parent(parent))
             .map(|child| {
                 self.stop_button(
-                    Some("Stop parent"),
+                    Some("Stop all"),
+                    "Stop all work in the parent and its attached threads",
                     AgentIntent::StopParent {
                         child: child.to_owned(),
                         parent: target.clone(),
@@ -182,6 +183,7 @@ impl AgentSurface {
                 this.focus_composer(w, cx);
             }
         };
+        let reply_ink = if enabled { style::accent_ink(p) } else { p.muted };
         let click = reply.clone();
         div()
             .w(reading.width())
@@ -253,19 +255,20 @@ impl AgentSurface {
             )
             .child(
                 div()
+                    .id("review-parent-controls")
+                    .role(Role::Group)
+                    .aria_label("Parent thread actions")
                     .w(column - px(style::GUTTER * 2.))
                     .mx_auto()
                     .mb(px(12.))
+                    .rounded(px(style::RADIUS_L))
+                    .bg(rgb(style::block_fill(p)))
                     .mt(px(4.))
                     .flex_none()
                     .flex()
                     .items_center()
                     .gap(px(8.))
-                    .rounded(px(style::RADIUS_L))
-                    .bg(rgb(super::turn::field_fill(p)))
-                    .border_1()
-                    .border_color(rgb(style::mix(p.canvas, p.line, 0.2)))
-                    .pr(px(7.))
+                    .when(stop.is_some(), |row| row.pr(px(8.)))
                     .child(
                         div()
                             .id("review-parent-reply")
@@ -276,9 +279,9 @@ impl AgentSurface {
                             .aria_label(format!("{label} · {title}"))
                             .aria_disabled(!enabled)
                             .when(enabled, |b| b.tab_index(0))
-                            .h(px(40.))
+                            .h(px(56.))
                             .rounded(px(style::RADIUS_L))
-                            .px(px(12.))
+                            .px(px(8.))
                             .flex()
                             .items_center()
                             .gap(px(8.))
@@ -287,10 +290,9 @@ impl AgentSurface {
                             .border_1()
                             .border_color(transparent_black())
                             .focus(move |s| s.border_color(rgb(p.focus)))
-                            .when(enabled, |b| {
-                                b.cursor_pointer().hover(move |h| h.bg(rgb(style::hover_fill(p))))
-                            })
-                            .child(icon("reply", p.muted, 16.))
+                            .when(enabled, |b| b.cursor_pointer().hover(move |h| h.bg(rgb(p.elevated()))))
+                            .text_color(rgb(reply_ink))
+                            .child(icon("reply", reply_ink, 16.))
                             .child(div().min_w_0().text_ellipsis().child(label))
                             .child(self.control("review-back".into(), false))
                             .on_mouse_down(MouseButton::Left, |_, w, _| w.prevent_default())

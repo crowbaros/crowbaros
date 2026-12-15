@@ -55,9 +55,9 @@ impl HarnessMarkArt {
         }
     }
 
-    /// The mark at the given size, with an optional accent dot ringed in the background colour.
+    /// The mark at the given size, with an optional accent swatch edged in the background colour.
     pub fn icon(self, size_px: f32, dark: bool, badge: Option<u32>, ground: u32) -> Div {
-        let dot = (size_px * 0.4).max(6.0);
+        let swatch = (size_px * 0.4).max(6.0);
         div()
             .relative()
             .flex_none()
@@ -69,8 +69,8 @@ impl HarnessMarkArt {
                         .absolute()
                         .right(px(-2.0))
                         .bottom(px(-2.0))
-                        .size(px(dot))
-                        .rounded_full()
+                        .size(px(swatch))
+                        .rounded(px(1.5))
                         .bg(rgb(accent))
                         .border_1()
                         .border_color(rgb(ground)),
@@ -209,7 +209,7 @@ pub fn has_twin<'a>(id: &str, kind: HarnessKind, others: impl IntoIterator<Item 
 }
 
 /// Render a harness icon at `size_px`, using its SVG/PNG mark when available (with a
-/// corner accent dot ringed in `ground` when `twin` is `true`) or a contrasting monogram badge.
+/// corner accent swatch edged in `ground` when `twin` is `true`) or a contrasting monogram badge.
 pub fn harness_icon(kind: HarnessKind, accent: &str, twin: bool, size_px: f32, ground: u32, dark: bool) -> Div {
     let Some(mark) = for_kind(kind) else {
         let bg = accent_color_for(kind, accent);

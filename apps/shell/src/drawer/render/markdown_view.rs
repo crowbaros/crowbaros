@@ -320,7 +320,9 @@ fn styled_selectable(spec: StyledLineSpec<'_>, sel: &SelectionRenderCtx<'_>) -> 
             };
         };
         let face = if look.code {
-            font("IBM Plex Mono")
+            let mut face = font("IBM Plex Mono");
+            face.weight = FontWeight::MEDIUM;
+            face
         } else if look.strong {
             plain(FontWeight::BOLD)
         } else if look.emphasis {
@@ -333,7 +335,7 @@ fn styled_selectable(spec: StyledLineSpec<'_>, sel: &SelectionRenderCtx<'_>) -> 
             len,
             font: face,
             color,
-            background_color: look.code.then(|| rgb(style::block_fill(p)).into()),
+            background_color: None,
             underline: look.link.is_some().then_some(UnderlineStyle {
                 color: Some(color),
                 thickness: px(1.),
@@ -523,6 +525,7 @@ fn quote_source(
                 .line_height(px(18.))
                 .font_weight(FontWeight::MEDIUM)
                 .text_color(rgb(p.muted))
+                .when(opens, |row| row.child(disclosure_icon(shown, p.muted)))
                 .child(div().flex_none().child(icon("quote", p.muted, 13.)))
                 .child(div().min_w_0().text_ellipsis().child(label))
                 .when(opens, |row| {
@@ -532,11 +535,6 @@ fn quote_source(
                             cx.new(|_| style::Tip::new("What the Agent was told about where this came from", p))
                                 .into()
                         })
-                        .child(div().flex_none().child(icon(
-                            if shown { "chevron-down" } else { "chevron-right" },
-                            p.muted,
-                            11.,
-                        )))
                         .on_click(move |_, _, cx| {
                             let _ = surface.update(cx, |this, cx| this.toggle_quote_details(block.clone(), cx));
                         })
@@ -785,8 +783,6 @@ pub(super) fn message_bubble_with(
                     .w_full()
                     .rounded(px(style::RADIUS_S))
                     .bg(rgb(style::mix(bubble_fill(p), p.canvas, 0.55)))
-                    .border_1()
-                    .border_color(rgb(style::hairline(within)))
                     .px(px(10.))
                     .py(px(7.))
                     .flex()
@@ -896,6 +892,17 @@ fn code_colour(kind: code::Kind, p: Palette) -> u32 {
     }
 }
 
+fn code_action(button: Stateful<Div>, activate: impl Fn(&mut App) + 'static) -> Stateful<Div> {
+    let enter = std::rc::Rc::new(activate);
+    let click = enter.clone();
+    button
+        .on_click(move |_, _, cx| click(cx))
+        .on_action(move |_: &SendMessage, _, cx| {
+            cx.stop_propagation();
+            enter(cx);
+        })
+}
+
 struct CodeBlockSpec<'a> {
     scope: &'a str,
     id: String,
@@ -939,41 +946,37 @@ fn code_block(spec: CodeBlockSpec<'_>, view: &CodeView, sel: &SelectionRenderCtx
         .child(code_el);
     let wrap = {
         let (surface, block) = (view.view.clone(), id.clone());
-        style::icon_button(
+        let button = style::icon_button(
             SharedString::from(format!("wrap-{id}")),
             "wrap",
             if wraps { "Let long lines run" } else { "Wrap long lines" },
             true,
             p,
         )
-        .when(wraps, |b| {
-            b.border_color(rgb(style::mix(style::block_fill(p), p.text, 0.22)))
-        })
-        .child(tracked(view.frame, format!("wrap:{id}"), true))
-        .on_click(move |_, _, cx| {
+        .when(wraps, |b| b.bg(rgb(style::mix(style::block_fill(p), p.focus, 0.12))))
+        .child(tracked(view.frame, format!("wrap:{id}"), true));
+        code_action(button, move |cx| {
             let _ = surface.update(cx, |this, cx| this.toggle_code_wrap(block.clone(), cx));
         })
     };
     let copy = {
-        let (surface, block, code) = (view.view.clone(), id.clone(), text.clone());
-        style::icon_button(
+        let (surface, block) = (view.view.clone(), id.clone());
+        let button = style::icon_button(
             SharedString::from(format!("copy-{id}")),
             if copied { "check" } else { "copy" },
             if copied { "Copied" } else { "Copy" },
             true,
             p,
         )
-        .child(tracked(view.frame, format!("copy:{id}"), true))
-        .on_click(move |_, _, cx| {
-            let _ = surface.update(cx, |this, cx| this.copy_code(block.clone(), code.clone(), cx));
+        .child(tracked(view.frame, format!("copy:{id}"), true));
+        code_action(button, move |cx| {
+            let _ = surface.update(cx, |this, cx| this.copy_code(block.clone(), text.clone(), cx));
         })
     };
     div()
         .w_full()
         .rounded(px(style::RADIUS_M))
         .bg(rgb(style::block_fill(p)))
-        .border_1()
-        .border_color(rgb(style::hairline(p)))
         .overflow_hidden()
         .flex()
         .flex_col()

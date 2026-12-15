@@ -21,7 +21,8 @@ use gpui::{
     prelude::*, px, rgb,
 };
 use inputs::{Editing, Editor, make_input, make_masked_input};
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
+use std::collections::BTreeSet;
 use std::sync::Arc;
 use widgets::{WidgetCtx, attach_activation_custom_border, ghost_action, subtle_button};
 
@@ -70,6 +71,8 @@ pub(crate) struct LeverSettingsView {
     before_confirm: Option<FocusHandle>,
     sidebar_focus: [FocusHandle; PageId::ALL.len()],
     focus_pool: RefCell<FocusPool<String>>,
+    reveal_moved_model: Cell<bool>,
+    expanded_model_preferences: BTreeSet<String>,
     pub(crate) name_input: Entity<TextInput>,
     pub(crate) accent_input: Entity<TextInput>,
     pub(crate) program_input: Entity<TextInput>,
@@ -334,6 +337,8 @@ impl LeverSettingsView {
             before_confirm: None,
             sidebar_focus,
             focus_pool: RefCell::new(FocusPool::new()),
+            reveal_moved_model: Cell::new(false),
+            expanded_model_preferences: BTreeSet::new(),
             name_input,
             accent_input,
             program_input,
@@ -576,11 +581,8 @@ impl LeverSettingsView {
                 .gap(px(8.))
                 .rounded(px(8.0))
                 .border_1()
-                .border_color(if focused {
-                    rgb(palette.focus)
-                } else {
-                    gpui::transparent_black().into()
-                })
+                .border_color(gpui::transparent_black())
+                .focus_visible(move |s| crowbar_ui::compact::focus_ring(s, palette))
                 .when(active, |d| d.bg(gpui::rgba(palette.selection_bg())))
                 .when(!active, |d| {
                     d.hover(move |s| s.bg(rgb(palette.surface_elevated)).text_color(rgb(palette.text)))
@@ -653,9 +655,7 @@ impl LeverSettingsView {
                 .flex_none()
                 .px(px(20.0))
                 .py(px(8.0))
-                .bg(rgb(palette.surface))
-                .border_t_1()
-                .border_color(rgb(palette.danger))
+                .bg(rgb(palette.danger).opacity(0.1))
                 .flex()
                 .items_center()
                 .justify_between()
@@ -753,8 +753,6 @@ impl LeverSettingsView {
                     .px(px(20.0))
                     .py(px(10.0))
                     .bg(rgb(palette.surface))
-                    .border_t_1()
-                    .border_color(rgb(palette.line))
                     .flex()
                     .items_center()
                     .justify_between()
@@ -814,23 +812,29 @@ impl LeverSettingsView {
             );
         }
 
-        if self.state.harness_notice().is_some() {
+        None
+    }
+
+    fn page_notice(&self, palette: UiPalette) -> Option<gpui::Div> {
+        if self.state.confirm.is_some() || self.state.harness_notice().is_some() {
             return None;
         }
-        self.state.notice.as_deref().map(|notice| {
+        let notice = self.state.notice.as_ref()?;
+        Some(
             div()
                 .w_full()
                 .flex_none()
-                .px(px(20.0))
-                .py(px(8.0))
-                .bg(rgb(palette.canvas))
-                .border_t_1()
-                .border_color(rgb(palette.line))
+                .px(px(20.))
+                .pb(px(12.))
                 .flex()
+                .justify_end()
                 .items_center()
-                .justify_between()
-                .child(widgets::message("notice-detail", notice.to_string(), palette.muted).flex_1())
-        })
+                .gap(px(6.))
+                .when(notice.starts_with("Saved "), |row| {
+                    row.child(icons::Icon::Check.draw(14., palette.success))
+                })
+                .child(widgets::message("notice-detail", notice.clone(), palette.muted)),
+        )
     }
 }
 
@@ -911,32 +915,43 @@ impl Render for LeverSettingsView {
                     .w_full()
                     .flex()
                     .child(self.render_sidebar(palette, window, cx))
-                    .child(if is_harnesses {
+                    .child(
                         div()
-                            .id("lever-settings-harnesses-host")
-                            .flex()
-                            .justify_center()
                             .flex_1()
                             .min_w_0()
                             .h_full()
-                            .p(px(20.0))
-                            .child(page_content)
-                    } else {
-                        widgets::scrollable(
-                            palette,
-                            format!("lever-settings-{page_title}-{}", self.project_limits_open),
-                            window,
-                            cx,
-                        )
-                        .flex_1()
-                        .min_w_0()
-                        .h_full()
-                        .flex()
-                        .flex_col()
-                        .items_center()
-                        .p(px(20.0))
-                        .child(page_content)
-                    }),
+                            .flex()
+                            .flex_col()
+                            .child(if is_harnesses {
+                                div()
+                                    .id("lever-settings-harnesses-host")
+                                    .flex()
+                                    .justify_center()
+                                    .flex_1()
+                                    .min_w_0()
+                                    .min_h_0()
+                                    .w_full()
+                                    .p(px(20.0))
+                                    .child(page_content)
+                            } else {
+                                widgets::scrollable(
+                                    palette,
+                                    format!("lever-settings-{page_title}-{}", self.project_limits_open),
+                                    window,
+                                    cx,
+                                )
+                                .flex_1()
+                                .min_w_0()
+                                .min_h_0()
+                                .w_full()
+                                .flex()
+                                .flex_col()
+                                .items_center()
+                                .p(px(20.0))
+                                .child(page_content)
+                            })
+                            .children(self.page_notice(palette)),
+                    ),
             )
             .when_some(self.render_error_band(palette, window, cx), gpui::ParentElement::child)
             .when_some(self.render_bottom_bar(palette, window, cx), gpui::ParentElement::child)

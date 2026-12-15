@@ -981,6 +981,21 @@ pub(super) fn dirs() -> AgentEvent {
     })
 }
 
+pub(super) fn threads_with_move(thread: &ResumedThread) -> AgentEvent {
+    let AgentEvent::Threads { mut threads, finished } = threads("done") else {
+        unreachable!()
+    };
+    let mut selected = summary(&thread.thread, &thread.title, &thread.cwd, "done", 0, 0);
+    selected.instance.clone_from(&thread.instance);
+    selected.harness_name.clone_from(&thread.harness_name);
+    selected.model.clone_from(&thread.model);
+    selected.effort.clone_from(&thread.effort);
+    selected.mode.clone_from(&thread.mode);
+    selected.turns = thread.turns.len() as u64;
+    threads.insert(0, selected);
+    AgentEvent::Threads { threads, finished }
+}
+
 pub(super) fn moved_thread() -> ResumedThread {
     use crowbar_protocol::lever::{HarnessKind, PendingMoveWire, ThreadMoveWire};
     let mut first = turn(

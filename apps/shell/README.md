@@ -31,7 +31,13 @@ cargo run --release --locked --features gallery -- --drawer-gallery thread \
 Its scenes are `thread`, `thread-more`, `quotes-one`, `quotes-mixed`, `quotes-many`, `quotes-all`, `quotes-clear`, `quotes-undo`, `quote-edit`, `quote-edit-words`, `quote-edit-pictures`, `quotes-sent`, `quotes-sent-details`, `request`, `request-act`, `request-question`, `request-question-multi`, `request-plan`, `share`, `share-menu`, `share-clipboard-menu`, `share-both`, `share-use`, `share-use-menu`, `mark-using`, `list`, `list-menu`, `list-menu-copy`, `list-rename`, `list-delete`, `empty`, `first-run`, `first-run-no-harness`, `commands`,
 `models`, `picker`, `picker-instances`, `picker-claude`, `picker-move`, `thread-moved`, `thread-instance-off`, `thread-instance-removed`, `thread-no-harness`, `trouble`, `subagents`, `subagents-open`, `failed`, `offline`, `project`, `project-name`, `project-folder`, `delete`, `long`,
 `reviews`, `reviews-done`, `reviews-failed`, `review-child`, `review-question`,
-`waits`, `waits-list`, `waits-folded`, and `waits-many`.
+`review-finding`, `review-stale`, `review-proof`, `review-recheck`,
+`review-unknown`, `waits`, `waits-list`, `waits-folded`, and `waits-many`.
+
+The [gallery walkthrough](../../docs/development/lever-workflows-2026-12-15.md)
+shows the Model picker, a pending move, reviews and their evidence.
+The [keyboard and pointer checks](../../docs/development/lever-keyboard-2026-12-15.md)
+cover search results and unfinished answers during Detach.
 
 The bar gallery shows the real bar, a 24-pixel layer across the top, from a
 fixed snapshot of the desktop and fixed threads, built the same way:
@@ -531,37 +537,55 @@ historical behavior evidence, not a current Fedora workflow.
   the empty box. Press Tab or click the Tab hint to edit the suggestion.
   Enter sends only what is in the box. Typing hides the hint and Escape
   dismisses it for that turn. Quotes, attachments, questions and menus
-  take precedence. Turn **Suggest next message** off for a harness in
-  **Lever Settings → Harnesses → Models** to skip predictions.
+  take precedence. To skip predictions, open **Lever Settings → Harnesses
+  → Models**, expand the suggestions row and turn off **Suggest next message**.
 - The message box holds many lines: Enter sends, Shift+Enter begins a new
   line, and pasted text keeps its lines. It grows with what it holds, to
   eight lines, and then scrolls. What the person typed in a thread and did
   not send is there when they come back to that thread, and when the drawer
   is put away and summoned again. In the box, under what is typed, two
-  controls say what the thread runs on: its harness's icon with its Model and
-  effort, and its mode. Either brings up the picker. It starts with the
-  harness, since two harnesses may each have Models of one provider: the
-  person's harnesses that are on, each as its icon on a rail, then the
-  providers of the harness picked, then the Models of the provider picked.
-  A search looks through every harness on the rail and says which harness
-  and provider each Model it finds is of. Each list scrolls under its
-  heading. On an idle existing thread, every enabled harness on the rail is
-  unlocked: clicking another harness browses its Models without moving the
-  thread and shows a subtle footer note ("Picking a Model moves this thread to
-  {Name}", plus `· Mode will change to Ask first` when the target harness lacks
-  the thread's mode, or "Picking a Model keeps this thread on {Name}" when
-  browsing back to the thread's live session during a pending move); picking a
-  Model sends `set-model` with that instance. While a turn works, other
-  harnesses on the rail are dimmed and locked until the turn ends. When a
-  thread moves between harnesses, a quiet centered horizontal divider flanked
-  by 1px rules appears in the timeline (`Moved` directly before the turn that
+  controls show the harness mark with its Model and effort, and the
+  thread's mode. Either opens the picker. Each harness has a name and a
+  mark. The Harness, Provider and Model lists sit side by side. In a
+  narrow drawer the harnesses sit above the providers and Models.
+  **Current** marks the thread’s harness and a check marks the selected
+  Model. During a pending move **Next** marks the new destination.
+  A fill shows the harness and provider being browsed. Keyboard focus
+  has its own outline.
+  A search on an idle thread looks through every enabled harness. Each
+  match names its provider and harness under the Model. When harnesses
+  share a name, their instance IDs distinguish them in the picker and
+  move history. You can search for the ID shown. Point to a result
+  or focus it with Tab to see where a move goes and how access will change.
+  During search, **Current settings** keeps effort and mode in reach.
+  On an idle thread, picking a harness lets
+  the person browse its Models without moving the thread. A note
+  names the destination and says when to choose access or how the mode
+  will change. When browsing a destination, expand **Current settings**
+  to adjust effort and mode. This row reads **Current** in short windows
+  with a setting to show and **Next message** during a pending move.
+  Picking a Model on the original harness during a pending move restores
+  the mode the thread had there. The picker shows any change in access.
+  When you choose another Model before sending, Lever tries the original
+  mode if it tightened access automatically, or the mode you explicitly
+  picked. This also applies on the pending destination. The preview includes
+  changes to network access and review. Some moves require a fresh choice
+  of access before sending.
+  Picking a Model sends `set-model` with that instance. While a turn works, other
+  harnesses are dimmed and locked until the turn ends. When a
+  thread moves between harnesses, a centered heading appears in the
+  timeline (`Moved` directly before the turn that
   committed the move, `Move failed` in danger tone only on move/handoff
   failure, and `Move pending` at the foot of the thread before the next turn
-  runs). A single-colour mark takes the instance's accent. Antigravity
-  keeps its own colours with the accent in a dot. If an instance is
-  gone, the divider uses the accent saved with the move. It shows Model names with
-  `<InstanceName> · <ModelName>` tooltips, and a muted `· Mode: Ask first`
-  suffix only when the mode tightened. When a thread's target harness is off,
+  runs). A clock marks the pending move. It and the composer show the same
+  harness name and mark for the next message. Until the next turn starts,
+  picking a Model on the original harness cancels the move. The timeline
+  explains this choice when that harness offers a Model the person can pick.
+  The history keeps each mark's
+  own colours. A corner swatch distinguishes two instances of the same kind
+  and preserves the saved accent when an instance is gone. The heading
+  includes the mode when it tightened. The harness and Model names stay
+  together below it, with full names in tooltips. When a thread's target harness is off,
   removed, not installed, not signed in, locked, or unsupported, or when no
   harness is on, the composer stays lightweight with no stacked warning banner:
   Send is disabled (drawer slash commands stay usable), the input placeholder
@@ -570,16 +594,18 @@ historical behavior evidence, not a current Fedora workflow.
   **Lever Settings** link when fixable there, or replaces the picker with a
   compact **Open Lever Settings** button when no harness is on. The picker
   includes the effort levels of the thread's Model, the modes and **Lever
-  Settings**. The free hosted Models switch belongs to the OpenCode instance
-  selected on the rail. A harness's icon is the mark of its kind in the mark's own colour,
+  Settings**. With the free hosted Models switch present, narrower windows
+  show **Lever Settings** as a gear. The switch names the OpenCode instance
+  it affects. This applies across threads. Requests for these Models go
+  to OpenCode’s makers. A harness's icon is the mark of its kind in the mark's own colour,
   with the instance's accent colour at its corner where the person has two
   of that kind, and a harness with no mark shows its letters on its accent.
   The thread list shows the same icon on each row. A pick there sets the thread as `/model`, `/effort`, and `/mode` do,
   and leaves what the message box holds. Escape, the control again, or a
   click anywhere else puts the picker away. Tab moves through its
-  harnesses, providers, Models, effort levels, and modes, and Enter picks the one the
-  keyboard is on. Its lists are no taller than the surface has room for,
-  and scroll past that. The picker shows over a list a slash in the
+  harnesses, providers, Models, current settings, the free hosted
+  Models switch when available, and Lever Settings. The focused item
+  scrolls into view. Enter picks it. The picker shows over a list a slash in the
   message box would bring up. A thread in full access, which
   asks nothing for what the person's account can do, shows its mode in the
   warning colour with a mark, in the box and in the picker. While a turn works, a message sent from
@@ -601,7 +627,8 @@ historical behavior evidence, not a current Fedora workflow.
   plain. Its copy control puts the code on the clipboard exactly as written,
   with no line added at its end, so it can be pasted into a terminal and
   read before it runs. Its wrap control lets long lines run, to be scrolled
-  sideways, or wraps them again. A path in a sentence stays on one line
+  sideways, or wraps them again. Tab to either control and press Enter
+  to use it without sending a draft. A path in a sentence stays on one line
   where it fits ([GPUI's line breaking](../../third_party/gpui/patches/README.md#what-became-of-the-patches-the-022-copy-carried)). The person's message sits to
   the right. While a turn works its acts show as lines, with how long the
   turn has worked. What the Agent says before an act shows among the acts,
@@ -659,12 +686,14 @@ historical behavior evidence, not a current Fedora workflow.
   **Back** (`review-back`) returns to the parent. At 760 pixels wide the
   drawer shows the parent conversation beside the child. Read replies as
   they arrive or open a sibling. **Reply in parent** returns to the parent
-  composer. **Hide review** returns without stopping the work. At 1,024
-  pixels the list fits too. If the parent is archived or unavailable,
+  composer. **Hide review** returns without stopping the work. The × beside
+  Pop out puts away the whole drawer. In split view, **Drawer** labels
+  both controls. At 1,024 pixels the list fits too. If the parent is archived or unavailable,
   the child still opens on its own. See the [desktop walkthrough](../../docs/development/lever-drawer-2026-12-14.md).
-- In a child, choose **Make independent…** (`ask-promotion`) even while
-  it works. Read what will continue, then choose **Make independent**
-  (`confirm-promotion`) or **Cancel** (`cancel-promotion`). The
+- In a child, choose **Detach** (`ask-promotion`) even while
+  it works. The confirmation takes the place of the composer while keeping
+  any unfinished answer. Read what will continue, then choose **Make
+  independent** (`confirm-promotion`) or **Cancel** (`cancel-promotion`). The
   [independent thread](../../lever/README.md#promote) gets its own row
   and keeps its read-only access. **Open source** returns to the turn
   that asked. The original task can still return its result once.
@@ -713,10 +742,10 @@ historical behavior evidence, not a current Fedora workflow.
 - **Review results** introduces the parent's answer and names the
   originating turn. Neither the return prompt nor the assignment brief
   has a personal message bubble or **Send again**. **Stop all** in the
-  parent and **Stop parent** alongside a review stop the parent and its
-  attached work, even between parent turns. **Stop review** stops just
-  that child.
-  A person can still message the parent while only the child works.
+  parent, including alongside a review, stops that parent and its
+  attached work, even between parent turns. **Stop review** (**Stop** in
+  a narrow pane) stops just that child. While a child works, the parent’s Send arrow stays beside
+  **Stop all** and lights up when a message is ready.
 - The mark covers every thread, from Lever's `activity` and Fulcrum's
   `shares_changed` and `asks`: `Waiting` while any request waits, or while
   Fulcrum holds a thread's ask to act as root (it draws that ask over the
@@ -789,7 +818,7 @@ historical behavior evidence, not a current Fedora workflow.
   `wrap:<block>` of a block of code, `picker` and `mode`, which bring up the
   picker, and in it `picker-harness:<instance>`, `picker-provider:<id>`,
   `picker-model:<id>` (in a search, `picker-model:<instance>:<id>` for a
-  Model of a harness the rail is not on), `picker-effort:<id>`, and
+  Model on a different harness), `picker-current-settings`, `picker-effort:<id>`, and
   `picker-mode:<id>`, and, of an open list, `command:<name>`, `choice:<value>`, and
   `provider:<id>`. A thread adds `root-allowance`. Model setup controls add
   `open-lever-settings`, `picker-settings` and, on OpenCode, `toggle-free-models`.

@@ -17,7 +17,7 @@ const TITLES_OWN_HARNESS: &str = "The thread's own harness";
 const TITLES_SUPPORTING: &str =
     "Use these choices when a harness skips the first title or you choose Regenerate title.";
 
-fn harness_choice(state: &LeverSettingsState, instance: &HarnessInstanceStatus) -> String {
+fn harness_name(state: &LeverSettingsState, instance: &HarnessInstanceStatus) -> String {
     let config = &instance.config;
     let mut name = config.name.clone();
     if state
@@ -29,7 +29,12 @@ fn harness_choice(state: &LeverSettingsState, instance: &HarnessInstanceStatus) 
         name.push_str(" · ");
         name.push_str(&config.id);
     }
-    if !config.enabled || instance.state == InstanceState::Off {
+    name
+}
+
+fn harness_choice(state: &LeverSettingsState, instance: &HarnessInstanceStatus) -> String {
+    let mut name = harness_name(state, instance);
+    if !instance.config.enabled || instance.state == InstanceState::Off {
         name.push_str(" · Off");
     }
     name
@@ -100,7 +105,7 @@ fn last_pick_note(state: &LeverSettingsState) -> Option<String> {
 }
 
 fn compact(window: &Window) -> bool {
-    window.viewport_size().height < px(760.)
+    window.viewport_size().height < px(680.)
 }
 
 fn thread_row(
@@ -110,7 +115,11 @@ fn thread_row(
     palette: UiPalette,
     window: &Window,
 ) -> gpui::Div {
-    settings_row(title, description, control, palette).when(compact(window), |d| d.py(px(4.)).line_height(px(17.)))
+    settings_row(title, description, control, palette)
+        .when(window.viewport_size().height < px(760.), |d| {
+            d.py(px(6.)).line_height(px(19.))
+        })
+        .when(compact(window), |d| d.py(px(5.)).line_height(px(17.)))
 }
 
 fn manage_limits(
@@ -181,7 +190,6 @@ fn project_limits(
                         cx.notify();
                     }),
                 )
-                .h(px(32.))
                 .text_color(rgb(palette.signal_fg())),
             )
             .child(page_title("Project limits", palette)),
@@ -232,6 +240,16 @@ fn project_limits(
                     .child("Enter a full path. New limits block delegation until you choose a harness."),
             ),
     );
+    if rules.is_empty() && state.connected && snapshot.settings_error.is_none() {
+        let detail = "All folders follow your delegation and harness settings.";
+        rows = rows.child(
+            settings_group(palette)
+                .id("no-project-limits")
+                .role(gpui::Role::Status)
+                .aria_label(format!("No project limits. {detail}"))
+                .child(settings_row("No project limits", Some(detail), div(), palette)),
+        );
+    }
     for (i, project) in rules.iter().enumerate() {
         let remove_id = format!("remove-limit-{i}");
         let remove = view.focus_for(&remove_id, cx);
@@ -252,6 +270,8 @@ fn project_limits(
             .child(
                 div()
                     .id(format!("limit-folder-{i}"))
+                    .role(gpui::Role::Heading)
+                    .aria_label(project.folder.clone())
                     .tooltip(crate::view::widgets::tip(project.folder.clone(), palette))
                     .w_full()
                     .child(
@@ -277,7 +297,7 @@ fn project_limits(
             .child(
                 named_action(
                     remove_id,
-                    "Remove",
+                    "Remove limit",
                     format!("Remove delegation limit on {}", project.folder),
                     true,
                     enabled,
@@ -287,10 +307,11 @@ fn project_limits(
                         cx.notify();
                     }),
                 )
+                .ml(px(-9.))
                 .mt(px(6.)),
             );
         let mut list = div()
-            .w(gpui::relative(0.52))
+            .w(gpui::relative(0.50))
             .max_w(px(340.))
             .flex_none()
             .flex()
@@ -312,18 +333,17 @@ fn project_limits(
                     (!blocked && path != parent && path.starts_with(parent) && !rule.allowed.contains(&id))
                         .then_some(parent)
                 })
-                .max_by_key(|parent| parent.components().count())
-                .map(|parent| format!("Blocked by {}", parent.display()));
+                .max_by_key(|parent| parent.components().count());
             let mut action = format!("Allow {label} ({id}) in {folder}");
-            let detail = if blocked {
+            let scope = "This switch changes only this limit.";
+            let availability = if blocked {
                 let reason = "Delegation off in Setup";
                 action.push_str(". ");
                 action.push_str(reason);
-                Some(reason.to_owned())
-            } else if let Some(reason) = &parent {
-                let scope = "This switch changes only this limit.";
-                action = format!("{action}. {reason}. {scope}");
-                Some(scope.to_owned())
+                None
+            } else if let Some(path) = parent {
+                action = format!("{action}. Blocked by {}. {scope}", path.display());
+                None
             } else if !instance.config.enabled
                 || !instance.installed
                 || matches!(
@@ -336,35 +356,65 @@ fn project_limits(
                 None
             };
             let identity = div()
+                .id(format!("{key}-label"))
                 .w_full()
-                .flex()
-                .flex_wrap()
-                .items_baseline()
-                .gap_x(px(8.))
-                .child(label.clone())
-                .child(
-                    crate::view::widgets::mono_value(id.clone(), palette)
-                        .font_weight(FontWeight::NORMAL)
-                        .min_w_0()
-                        .truncate()
-                        .text_ellipsis_middle(),
-                );
+                .tooltip(crate::view::widgets::tip(format!("{label} · {id}"), palette))
+                .child(harness_name(state, instance));
+            let restriction = |label: &'static str| {
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(px(4.))
+                    .text_size(px(TEXT_SUPPORTING))
+                    .font_weight(FontWeight::NORMAL)
+                    .text_color(rgb(palette.warning))
+                    .child(crate::view::icons::Icon::Lock.draw(12., palette.warning))
+                    .child(label)
+            };
             let identity = div()
                 .flex()
                 .flex_col()
+                .pt(px(3.))
                 .child(identity)
-                .when_some(parent.as_ref(), |d, reason| {
+                .when_some(availability.as_ref(), |d, status| {
+                    d.child(
+                        div()
+                            .mt(px(2.))
+                            .text_size(px(TEXT_SUPPORTING))
+                            .font_weight(FontWeight::NORMAL)
+                            .text_color(rgb(crate::view::widgets::state_tone(instance.state, palette)))
+                            .child(status.clone()),
+                    )
+                })
+                .when(blocked, |d| d.child(restriction("Delegation off in Setup")))
+                .when_some(parent, |d, path| {
+                    let reason = format!("Blocked by {}", path.display());
+                    let path = path
+                        .file_name()
+                        .and_then(|name| name.to_str())
+                        .map_or_else(|| path.display().to_string(), |name| format!("…/{name}"));
                     d.child(
                         div()
                             .id(format!("{key}-parent"))
-                            .tooltip(crate::view::widgets::tip(reason.clone(), palette))
+                            .role(gpui::Role::Label)
+                            .aria_label(reason.clone())
+                            .tooltip(crate::view::widgets::tip(reason, palette))
                             .text_size(px(TEXT_SUPPORTING))
                             .font_weight(FontWeight::NORMAL)
                             .text_color(rgb(palette.warning))
                             .w_full()
-                            .truncate()
-                            .text_ellipsis_middle()
-                            .child(reason.clone()),
+                            .flex()
+                            .flex_wrap()
+                            .gap_x(px(4.))
+                            .items_center()
+                            .child(restriction("Blocked by"))
+                            .child(
+                                crate::view::widgets::mono_value(path, palette)
+                                    .min_w_0()
+                                    .text_color(rgb(palette.warning))
+                                    .truncate()
+                                    .text_ellipsis_middle(),
+                            ),
                     )
                 });
             let toggle = switch(
@@ -378,7 +428,8 @@ fn project_limits(
                         .allow_in_project(&folder, &id, !allowed, this.backend.as_ref());
                     cx.notify();
                 }),
-            );
+            )
+            .when_some(availability, gpui::StatefulInteractiveElement::aria_description);
             list = list.child(
                 div()
                     .id(format!("project-{i}-row-{}", instance.config.id))
@@ -386,35 +437,27 @@ fn project_limits(
                     .aria_label(label.clone())
                     .w_full()
                     .flex()
-                    .items_center()
+                    .items_start()
                     .pl(px(16.))
-                    .child(crate::view::widgets::harness_icon(
-                        instance.config.kind,
-                        &instance.config.accent,
-                        crate::view::widgets::has_twin(instance, &snapshot.instances),
-                        20.,
-                        palette.surface,
-                        palette,
-                    ))
                     .child(
-                        settings_row(
-                            identity,
-                            detail.as_deref(),
-                            div()
-                                .flex()
-                                .items_center()
-                                .gap(px(8.))
-                                .when(blocked || parent.is_some(), |d| {
-                                    d.child(crate::view::icons::Icon::Lock.draw(14., palette.warning))
-                                })
-                                .child(toggle),
+                        crate::view::widgets::harness_icon(
+                            instance.config.kind,
+                            &instance.config.accent,
+                            crate::view::widgets::has_twin(instance, &snapshot.instances),
+                            20.,
+                            palette.surface,
                             palette,
                         )
-                        .flex_1()
-                        .min_w_0()
-                        .pl(px(12.))
-                        .gap(px(6.))
-                        .py(px(8.)),
+                        .mt(px(12.)),
+                    )
+                    .child(
+                        settings_row(identity, parent.map(|_| scope), toggle, palette)
+                            .items_start()
+                            .flex_1()
+                            .min_w_0()
+                            .pl(px(12.))
+                            .gap(px(6.))
+                            .py(px(8.)),
                     ),
             );
         }

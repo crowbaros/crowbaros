@@ -750,10 +750,10 @@ fn the_message_box_keeps_its_settings_dimmed_while_lever_is_out_of_reach() {
 #[test]
 fn the_pickers_lists_fit_a_small_window_and_the_keys_go_round_a_list() {
     use super::{picker_list_room, picker_lists_room, stepped_row};
-    assert_eq!(picker_lists_room(480.), 106.);
+    assert_eq!(picker_lists_room(480.), 120.);
     assert!(picker_lists_room(760.) > picker_lists_room(480.));
     assert_eq!(picker_lists_room(4000.), 420.);
-    assert_eq!(picker_list_room(picker_lists_room(480.)), 70.);
+    assert_eq!(picker_list_room(picker_lists_room(480.)), 84.);
     assert_eq!(picker_list_room(picker_lists_room(4000.)), 384.);
 
     assert_eq!(stepped_row(0, 5, false), 1);
@@ -869,7 +869,7 @@ fn docked_ask_hidden_when_picker_or_share_menu_open() {
 }
 
 #[test]
-fn send_again_is_hidden_while_structured_question_is_pending() {
+fn send_again_is_hidden_while_confirming_or_answering() {
     use super::can_offer_send_again;
     use crate::agent::PendingQuestionSnapshot;
     use crowbar_protocol::lever::{RequestQuestion, RequestQuestionOption};
@@ -909,6 +909,9 @@ fn send_again_is_hidden_while_structured_question_is_pending() {
     assert!(!can_offer_send_again(true, &snap));
 
     snap.pending_question = None;
+    snap.confirm_promotion = true;
+    assert!(!can_offer_send_again(true, &snap));
+    snap.confirm_promotion = false;
     assert!(can_offer_send_again(true, &snap));
     snap.staged_quotes.push(crate::agent::StagedQuote {
         id: 1,
@@ -989,7 +992,7 @@ fn quote_overlay_placement_and_preview_clamp_cleanly() {
 
 #[test]
 fn picker_move_hint_predicts_mode_tightening_and_back_to_session_instance() {
-    use super::picker::picker_move_hint;
+    use super::picker::{harness_position, picker_move_hint};
     use crate::agent::types::{AgentEvent, ModeInfo, Offer, PendingMoveWire, ResumedThread};
     use crowbar_protocol::lever::{
         HarnessInstanceConfig, HarnessInstanceStatus, HarnessKind, InstanceModelsConfig, InstanceState,
@@ -1097,14 +1100,19 @@ fn picker_move_hint_predicts_mode_tightening_and_back_to_session_instance() {
         true,
     );
 
-    assert_eq!(picker_move_hint(&state, Some("claude-code"), Some("Claude Code")), None);
+    assert_eq!(harness_position(&state, "claude-code"), Some("Current"));
+    assert_eq!(harness_position(&state, "opencode"), None);
     assert_eq!(
-        picker_move_hint(&state, Some("opencode"), Some("OpenCode")).as_deref(),
-        Some("Picking a Model moves this thread to OpenCode · Mode will change to Ask first")
+        picker_move_hint(&state, Some("claude-code"), Some("Claude Code"), false),
+        None
     );
     assert_eq!(
-        picker_move_hint(&state, Some("custom-acp"), Some("Custom ACP")).as_deref(),
-        Some("Picking a Model moves this thread to Custom ACP · Mode will change to Ask first")
+        picker_move_hint(&state, Some("opencode"), Some("OpenCode"), false).as_deref(),
+        Some("Pick a Model to move to OpenCode. “Accept edits” becomes “Ask first”.")
+    );
+    assert_eq!(
+        picker_move_hint(&state, Some("custom-acp"), Some("Custom ACP"), false).as_deref(),
+        Some("Pick a Model to move to Custom ACP. “Accept edits” becomes “Ask first”.")
     );
 
     state.apply(
@@ -1135,13 +1143,20 @@ fn picker_move_hint_predicts_mode_tightening_and_back_to_session_instance() {
         },
         true,
     );
+    assert_eq!(harness_position(&state, "claude-code"), Some("Current"));
+    assert_eq!(harness_position(&state, "opencode"), Some("Next"));
     assert_eq!(
-        picker_move_hint(&state, Some("claude-code"), Some("Claude Code")).as_deref(),
-        Some("Picking a Model keeps this thread on Claude Code")
+        picker_move_hint(&state, Some("opencode"), Some("OpenCode"), false),
+        None
+    );
+    assert_eq!(harness_position(&state, "custom-acp"), None);
+    assert_eq!(
+        picker_move_hint(&state, Some("claude-code"), Some("Claude Code"), false).as_deref(),
+        Some("Pick a Model to stay on Claude Code. “Ask first” becomes “Accept edits”.")
     );
     assert_eq!(
-        picker_move_hint(&state, Some("custom-acp"), Some("Custom ACP")).as_deref(),
-        Some("Picking a Model moves this thread to Custom ACP · Mode will change to Ask first")
+        picker_move_hint(&state, Some("custom-acp"), Some("Custom ACP"), false).as_deref(),
+        Some("Pick a Model to move to Custom ACP.")
     );
 
     let mut new_thread_state = agent::AgentState::new(true);
@@ -1205,8 +1220,8 @@ fn picker_move_hint_predicts_mode_tightening_and_back_to_session_instance() {
         true,
     );
     assert_eq!(
-        picker_move_hint(&new_thread_state, Some("claude-code"), Some("Claude Code")).as_deref(),
-        Some("Picking a Model keeps this thread on Claude Code")
+        picker_move_hint(&new_thread_state, Some("claude-code"), Some("Claude Code"), false).as_deref(),
+        Some("Pick a Model to stay on Claude Code. “Ask first” becomes “Accept edits”.")
     );
 
     let mut fallback_only = agent::AgentState::new(true);
@@ -1263,9 +1278,115 @@ fn picker_move_hint_predicts_mode_tightening_and_back_to_session_instance() {
     );
     assert_eq!(fallback_only.session_instance(), Some("claude-code"));
     assert_eq!(
-        picker_move_hint(&fallback_only, Some("claude-code"), Some("Claude Code")).as_deref(),
-        Some("Picking a Model keeps this thread on Claude Code")
+        picker_move_hint(&fallback_only, Some("claude-code"), Some("Claude Code"), false).as_deref(),
+        Some("Pick a Model to stay on Claude Code. “Ask first” becomes “Accept edits”.")
     );
+}
+
+#[test]
+fn a_pending_move_from_configured_access_restores_it_only_on_the_original_harness() {
+    use super::picker::picker_move_hint;
+    use crate::agent::{AgentEvent, wire::parse_agent_event};
+    use serde_json::json;
+    let mut state = agent::AgentState::new(true);
+    state.set_connected_for_test(true);
+    state.apply(
+        AgentEvent::Instances(
+            serde_json::from_value(json!({"instances":[
+                {"id":"home","name":"Home","kind":"codex","program":"codex","enabled":true,"state":"signed-in"},
+                {"id":"work","name":"Work","kind":"opencode","program":"opencode","enabled":true,"state":"signed-in"},
+                {"id":"other","name":"Other","kind":"claude-code","program":"claude","enabled":true,"state":"signed-in"}
+            ]}))
+            .unwrap(),
+        ),
+        true,
+    );
+    state.apply(
+        parse_agent_event(&json!({
+            "reply":"resumed","thread":"thread","instance":"work","session_instance":"home",
+            "mode":"choose-access","pending_move":{"from_instance":"home","to_instance":"work",
+                "mode_changed_to":"choose-access","pre_pending_mode":"unrestricted"}
+        }))
+        .unwrap(),
+        true,
+    );
+    assert_eq!(
+        picker_move_hint(&state, Some("home"), Some("Home"), false).as_deref(),
+        Some("Pick a Model to stay on Home. “Choose access” becomes “Full access”.")
+    );
+    assert_eq!(
+        picker_move_hint(&state, Some("other"), Some("Other"), false).as_deref(),
+        Some("Pick a Model to move to Other. Choose access before sending.")
+    );
+}
+
+#[test]
+fn move_hints_keep_access_qualifiers_and_the_destination_mode_name() {
+    use super::picker::picker_move_hint;
+    use crate::agent::wire::parse_agent_event;
+    use serde_json::json;
+    let mut state = agent::AgentState::new(true);
+    state.set_connected_for_test(true);
+    state.apply(
+        agent::AgentEvent::Instances(
+            serde_json::from_value(json!({"instances":[
+                {"id":"home","name":"Home","kind":"codex","program":"codex","enabled":true,"state":"signed-in"},
+                {"id":"work","name":"Work","kind":"codex","program":"codex","enabled":true,"state":"signed-in"}
+            ]}))
+            .unwrap(),
+        ),
+        true,
+    );
+    for (current, original, change) in [
+        (
+            "workspace-write",
+            "workspace-write+network",
+            "“Workspace write” becomes “Workspace write + network”.",
+        ),
+        (
+            "read-only",
+            "read-only+never",
+            "“Read only” becomes “Read only · no requests”.",
+        ),
+        (
+            "read-only+automatic",
+            "read-only",
+            "“Read only · auto review” becomes “Read only”.",
+        ),
+        (
+            "choose-access",
+            "workspace-write+no-tmp",
+            "“Choose access” becomes “Workspace write · limited temp files”.",
+        ),
+        (
+            "choose-access",
+            "read-only+untrusted",
+            "“Choose access” becomes “Read only · untrusted commands”.",
+        ),
+        ("ask-first", "review", "“Ask first” becomes “Review only”."),
+        ("full-access", "unrestricted", "Access will be “Full access”."),
+    ] {
+        state.apply(
+            parse_agent_event(&json!({
+                "reply":"resumed","thread":"thread","instance":"work","session_instance":"home",
+                "mode":current,"pending_move":{"from_instance":"home","to_instance":"work","pre_pending_mode":original}
+            }))
+            .unwrap(),
+            true,
+        );
+        state.apply(
+            parse_agent_event(&json!({
+                "reply":"models","instance":"home","supported":true,
+                "modes":[{"id":"review","name":"Review only"}],"models":[]
+            }))
+            .unwrap(),
+            true,
+        );
+        assert_eq!(
+            picker_move_hint(&state, Some("home"), Some("Home"), false).unwrap(),
+            format!("Pick a Model to stay on Home. {change}")
+        );
+    }
 }
 
 #[test]
@@ -1303,6 +1424,10 @@ fn move_divider_helpers_format_tips_aria_labels_and_removed_instance_marks() {
         ),
         "Move failed from OpenCode to Claude Code: handoff error"
     );
+    assert_eq!(
+        move_divider_aria_label(false, true, ("Work", None), ("Home", None), Some("Ask first"), None),
+        "Move failed from Work to Home, target mode Ask first"
+    );
 
     let live = HarnessInstanceStatus {
         config: HarnessInstanceConfig {
@@ -1335,6 +1460,7 @@ fn move_divider_helpers_format_tips_aria_labels_and_removed_instance_marks() {
     assert_eq!(live_mark.kind, Some(HarnessKind::OpenCode));
     assert_eq!(live_mark.accent, Some(0x49D7E8));
     assert!(live_mark.asset().is_some());
+    assert_eq!(live_mark.badge(), None);
 
     let removed_svg = move_endpoint_mark(
         "claude-work",
@@ -1346,11 +1472,852 @@ fn move_divider_helpers_format_tips_aria_labels_and_removed_instance_marks() {
     assert_eq!(removed_svg.kind, Some(HarnessKind::ClaudeCode));
     assert_eq!(removed_svg.accent, Some(0x8B7CF6));
     assert!(removed_svg.asset().is_some());
+    assert_eq!(removed_svg.badge(), Some(0x8B7CF6));
 
     let removed_acp = move_endpoint_mark("gemini", "Gemini CLI", Some(HarnessKind::Acp), Some("#4285F4"), &[]);
     assert_eq!(removed_acp.kind, Some(HarnessKind::Acp));
     assert_eq!(removed_acp.accent, Some(0x4285F4));
     assert!(removed_acp.asset().is_none());
+}
+
+fn new_thread_before_inventory(cx: &mut gpui::TestAppContext) -> gpui::Entity<crate::model::Model> {
+    use crate::agent::{AgentEvent, AgentIntent, ThreadAction, types::StatusInfo, wire::parse_agent_event};
+    use serde_json::json;
+
+    let model = drawer_test_model(cx);
+    model.update(cx, |m, _| {
+        let ctrl = &mut m.agent;
+        let mut status = StatusInfo {
+            lever_version: "test".into(),
+            harness_started: true,
+            harnesses: vec!["Work".into(), "OpenCode".into()],
+            harness_ids: vec!["custom".into(), "opencode".into()],
+            free_hosted_models: true,
+            models_chosen: true,
+            default_mode: None,
+            new_thread: Default::default(),
+            last_pick: Default::default(),
+            settings_error: None,
+        };
+        status.new_thread.instance = Some("opencode".into());
+        ctrl.handle_event(AgentEvent::Connected {
+            status,
+            resumed: None,
+            preserved_thread: None,
+            resume_error: None,
+        });
+        ctrl.handle_intent(AgentIntent::DrawerOpened);
+        ctrl.handle_intent(AgentIntent::Action(ThreadAction::New));
+        ctrl.handle_event(
+            parse_agent_event(&json!({"reply":"models","instance":"opencode","supported":true,
+            "models":[{"id":"zen/big-pickle","name":"Big Pickle"}],"default":"zen/big-pickle"}))
+            .unwrap(),
+        );
+    });
+    model
+}
+
+#[gpui::test]
+fn a_new_thread_offers_the_same_share_menus_by_keyboard_and_pointer(cx: &mut gpui::TestAppContext) {
+    use super::{ClipboardShareMode, ShareMenuKind};
+    use gpui::{Role, px, size};
+
+    cx.update(crate::ui::bind_keys);
+    cx.update(crate::composer::bind);
+    for (label, menu) in [
+        ("Share clipboard", ShareMenuKind::Clipboard),
+        ("Share a window or display", ShareMenuKind::Visual),
+    ] {
+        let model = new_thread_before_inventory(cx);
+        let (view, win) = cx
+            .add_window_view(|_, cx| super::AgentSurface::new(model.clone(), "Virtual-1".into(), 0., 1080., false, cx));
+        win.simulate_resize(size(px(360.), px(800.)));
+        win.update(|w, cx| w.focus(&view.read(cx).focus.clone(), cx));
+        win.run_until_parked();
+        let scale = f64::from(win.update(|w, _| w.scale_factor()));
+        let tree = crowbar_ui::capture_window_tree(win).unwrap();
+        let (id, node) = tree
+            .nodes
+            .iter()
+            .find(|(_, node)| {
+                node.role() == Role::Button
+                    && node.label() == Some(label)
+                    && node.bounds().is_some_and(|b| b.width() > 200. * scale)
+            })
+            .unwrap_or_else(|| panic!("Missing {label}"));
+        assert_eq!(node.is_expanded(), Some(false));
+        assert!(
+            tree.nodes.iter().any(|_| {
+                win.simulate_keystrokes("tab");
+                crowbar_ui::capture_window_tree(win).unwrap().focus == *id
+            }),
+            "{label}"
+        );
+        win.simulate_keystrokes("enter");
+        win.run_until_parked();
+        model.read_with(win, |m, _| {
+            let snapshot = m.agent.render_snapshot();
+            assert_eq!(snapshot.share_menu, Some(menu));
+            assert!(snapshot.state.turns().is_empty());
+            assert!(snapshot.draft.is_empty());
+        });
+        let opened = crowbar_ui::capture_window_tree(win).unwrap();
+        assert_eq!(opened.focus, *id);
+        assert_eq!(
+            opened.nodes.iter().find(|(key, _)| key == id).unwrap().1.is_expanded(),
+            Some(true)
+        );
+        win.simulate_keystrokes("escape");
+        win.run_until_parked();
+        assert!(model.read_with(win, |m, _| m.agent.render_snapshot().share_menu.is_none()));
+        if menu == ShareMenuKind::Clipboard {
+            win.simulate_keystrokes("enter down up enter");
+            win.run_until_parked();
+            model.read_with(win, |m, _| {
+                let snapshot = m.agent.render_snapshot();
+                assert!(snapshot.share_menu.is_none());
+                assert_eq!(snapshot.clipboard_share, ClipboardShareMode::Once);
+                assert!(snapshot.state.turns().is_empty());
+                assert!(snapshot.draft.is_empty());
+            });
+        }
+        let b = node.bounds().unwrap();
+        let middle = |a: f64, b: f64| px((a.midpoint(b) / scale) as f32);
+        win.simulate_click(gpui::point(middle(b.x0, b.x1), middle(b.y0, b.y1)), Default::default());
+        win.run_until_parked();
+        assert_eq!(
+            model.read_with(win, |m, _| m.agent.render_snapshot().share_menu),
+            Some(menu)
+        );
+    }
+}
+
+#[gpui::test]
+fn a_new_thread_names_the_selected_harness_before_its_inventory_arrives(cx: &mut gpui::TestAppContext) {
+    use gpui::{Role, px, size};
+    let model = new_thread_before_inventory(cx);
+    let (_, win) =
+        cx.add_window_view(|_, cx| super::AgentSurface::new(model, "Virtual-1".into(), 0., 1080., false, cx));
+    win.simulate_resize(size(px(360.), px(800.)));
+    win.run_until_parked();
+    let tree = crowbar_ui::capture_window_tree(win).unwrap();
+    assert!(
+        tree.nodes
+            .iter()
+            .any(|(_, node)| node.role() == Role::Button && node.label() == Some("OpenCode · Big Pickle"))
+    );
+}
+
+fn picker_for_move(cx: &mut gpui::TestAppContext) -> (gpui::Entity<super::AgentSurface>, &mut gpui::VisualTestContext) {
+    use crate::agent::{AgentEvent, wire::parse_agent_event};
+    use serde_json::json;
+
+    cx.update(crate::ui::bind_keys);
+    let model = review_drawer(cx);
+    model.update(cx, |m, _| {
+        m.agent.handle_event(AgentEvent::Instances(serde_json::from_value(json!({"instances":[
+            {"id":"work","name":"Work","kind":"claude-code","program":"claude","enabled":true,"state":"signed-in"},
+            {"id":"target","name":"OpenCode","kind":"opencode","program":"opencode","enabled":true,"state":"signed-in"}
+        ]})).unwrap()));
+        let models = (1..=18)
+            .map(|i| {
+                json!({
+                    "id":format!("zen/{i}"), "name":format!("Model {i}"),
+                    "provider":"zen", "provider_name":"OpenCode Zen"
+                })
+            })
+            .chain([json!({"id":"local/example", "name":"Local example", "provider":"local", "provider_name":"Local"})])
+            .collect::<Vec<_>>();
+        for message in [
+            json!({"reply":"resumed", "thread":"parent", "instance":"work", "model":"example", "effort":"medium",
+                "mode":"accept-edits","turns":[{"turn":1,"message":"Check the work","state":"done","answer":"Done"}]}),
+            json!({"reply":"models", "instance":"work", "supported":true,
+                "models":[{"id":"example","name":"Example"}],
+                "modes":[{"id":"accept-edits","name":"Accept edits"},{"id":"ask-first","name":"Ask first"}]}),
+            json!({"reply":"models", "instance":"target", "supported":true,
+                "models":models,
+                "modes":[{"id":"ask-first","name":"Ask first"}]}),
+        ] {
+            m.agent.handle_event(parse_agent_event(&message).unwrap());
+        }
+    });
+    let (view, win) =
+        cx.add_window_view(|_, cx| super::AgentSurface::new(model, "Virtual-1".into(), 0., 1080., false, cx));
+    win.update(|w, cx| {
+        view.update(cx, |v, cx| {
+            v.toggle_picker(w, cx);
+            v.pick_harness("target".into(), cx);
+        });
+    });
+    (view, win)
+}
+
+#[gpui::test]
+fn the_provider_and_current_settings_reset_together_when_switching_harnesses(cx: &mut gpui::TestAppContext) {
+    use gpui::{Role, Toggled, px, size};
+
+    let (view, win) = picker_for_move(cx);
+    win.simulate_resize(size(px(880.), px(800.)));
+    win.run_until_parked();
+    let check = |win: &mut gpui::VisualTestContext, provider: &str, expanded| {
+        let tree = crowbar_ui::capture_window_tree(win).unwrap();
+        assert!(tree.nodes.iter().any(|(_, node)| {
+            node.role() == Role::Button && node.label() == Some(provider) && node.toggled() == Some(Toggled::True)
+        }));
+        assert!(tree.nodes.iter().any(|(_, node)| {
+            node.role() == Role::Button
+                && node.label() == Some("Current settings · Medium effort · Accept edits")
+                && node.is_expanded() == Some(expanded)
+        }));
+    };
+    check(win, "OpenCode Zen", false);
+    click_drawer_control(&view, win, "picker-current-settings");
+    click_drawer_control(&view, win, "picker-provider:local");
+    check(win, "Local", true);
+    click_drawer_control(&view, win, "picker-harness:work");
+    click_drawer_control(&view, win, "picker-harness:target");
+    check(win, "OpenCode Zen", false);
+}
+
+#[gpui::test]
+fn a_locked_picker_skips_disabled_choices_and_ignores_clicks(cx: &mut gpui::TestAppContext) {
+    use crate::agent::wire::parse_agent_event;
+    use gpui::{Role, px, size};
+    use serde_json::json;
+    let (view, win) = picker_for_move(cx);
+    win.simulate_resize(size(px(480.), px(800.)));
+    win.update(|w, cx| {
+        view.read(cx).model.clone().update(cx, |m, _| {
+            m.agent.handle_event(
+                parse_agent_event(&json!({"reply":"resumed", "thread":"parent",
+                "instance":"work", "model":"example", "mode":"accept-edits", "working":true,
+                "turns":[{"turn":1,"message":"Check the work","state":"working"}]}))
+                .unwrap(),
+            );
+            assert!(m.agent.state().mode_locked());
+        });
+        w.refresh();
+    });
+    win.run_until_parked();
+    for _ in 0..8 {
+        win.simulate_keystrokes("tab");
+        let tree = crowbar_ui::capture_window_tree(win).unwrap();
+        let (_, node) = tree.nodes.iter().find(|(id, _)| *id == tree.focus).unwrap();
+        assert!(!node.is_disabled(), "Tab landed on {:?}", node.label());
+        if node.label() == Some("Lever Settings") {
+            break;
+        }
+    }
+    let tree = crowbar_ui::capture_window_tree(win).unwrap();
+    assert!(
+        tree.nodes
+            .iter()
+            .any(|(id, n)| *id == tree.focus && n.label() == Some("Lever Settings"))
+    );
+    let scale = f64::from(win.update(|w, _| w.scale_factor()));
+    for label in ["Example", "Ask first"] {
+        let (_, node) = tree
+            .nodes
+            .iter()
+            .find(|(_, n)| n.role() == Role::Button && n.label() == Some(label) && n.is_disabled())
+            .unwrap();
+        let b = node.bounds().unwrap();
+        win.simulate_click(
+            gpui::point(
+                px((b.x0.midpoint(b.x1) / scale) as f32),
+                px((b.y0.midpoint(b.y1) / scale) as f32),
+            ),
+            Default::default(),
+        );
+        win.run_until_parked();
+        view.read_with(win, |v, cx| {
+            assert!(v.picker_open);
+            assert!(v.model.read(cx).agent.state().error().is_none());
+        });
+    }
+}
+
+#[gpui::test]
+fn offline_model_and_mode_labels_stay_out_of_the_tab_order(cx: &mut gpui::TestAppContext) {
+    let (view, win) = picker_for_move(cx);
+    win.update(|w, cx| {
+        view.update(cx, |v, cx| {
+            v.close_picker(false, w, cx);
+            v.model.update(cx, |m, _| {
+                m.agent.handle_event(crate::agent::AgentEvent::Disconnected);
+            });
+        });
+    });
+    win.run_until_parked();
+    let tree = crowbar_ui::capture_window_tree(win).unwrap();
+    assert!(
+        tree.nodes
+            .iter()
+            .any(|(_, n)| n.is_disabled() && n.label() == Some("Accept edits"))
+    );
+    for _ in 0..tree.nodes.len() {
+        win.simulate_keystrokes("tab");
+        let next = crowbar_ui::capture_window_tree(win).unwrap();
+        let (_, node) = next.nodes.iter().find(|(id, _)| *id == next.focus).unwrap();
+        assert!(!node.is_disabled(), "Tab landed on {:?}", node.label());
+        if next.focus == tree.focus {
+            break;
+        }
+    }
+}
+
+#[gpui::test]
+fn search_identifies_each_harness_and_the_access_change_before_a_pick(cx: &mut gpui::TestAppContext) {
+    use crate::agent::wire::parse_agent_event;
+    use gpui::{Focusable, Role, px, size};
+    use serde_json::json;
+    let (view, win) = picker_for_move(cx);
+    win.update(|_, cx| {
+        view.read(cx).model.clone().update(cx, |m, _| {
+            m.agent.handle_event(
+                parse_agent_event(&json!({"reply":"models", "instance":"work", "supported":true,
+                "models":[{"id":"zen/18", "name":"Model 18", "provider":"zen", "provider_name":"OpenCode Zen"}],
+                "modes":[{"id":"accept-edits","name":"Accept edits"}]}))
+                .unwrap(),
+            );
+        });
+        view.read(cx)
+            .picker_search
+            .clone()
+            .update(cx, |input, cx| input.set_text("Model", cx));
+    });
+    let scale = f64::from(win.update(|w, _| w.scale_factor()));
+    for (width, height) in [(360., 480.), (360., 800.), (880., 800.)] {
+        win.simulate_resize(size(px(width), px(height)));
+        win.update(|w, cx| w.focus(&view.read(cx).picker_search.focus_handle(cx), cx));
+        win.run_until_parked();
+        for harness in ["Work", "OpenCode"] {
+            let label = format!("Model 18 · OpenCode Zen · {harness}");
+            let mut reached = false;
+            for _ in 0..26 {
+                win.simulate_keystrokes("tab");
+                win.update(gpui::Window::simulate_next_frame);
+                let tree = crowbar_ui::capture_window_tree(win).unwrap();
+                let (_, node) = tree.nodes.iter().find(|(id, _)| *id == tree.focus).unwrap();
+                if node.label() != Some(label.as_str()) {
+                    continue;
+                }
+                reached = true;
+                assert!(node.bounds().unwrap().height() >= 38. * scale);
+                let hint = tree.nodes.iter().find(|(_, n)| {
+                    n.role() == Role::Status && n.label().is_some_and(|s| s.starts_with("Pick a Model to"))
+                });
+                if harness == "Work" {
+                    assert!(hint.is_none());
+                } else {
+                    let (_, hint) = hint.expect("The move is visible before Enter");
+                    let text = hint.label().unwrap();
+                    assert!(text.contains("move to OpenCode") && text.contains("“Accept edits” becomes “Ask first”"));
+                    assert!(node.description().is_some_and(|s| s.contains("Ask first")));
+                    assert!(
+                        tree.nodes.iter().any(|(_, n)| n.role() == Role::Button
+                            && n.label() == Some("Lever Settings")
+                            && n.bounds().is_some_and(|b| b.height() >= 24. * scale)),
+                        "Hidden settings at {width} × {height}"
+                    );
+                    assert!(
+                        hint.bounds().is_some_and(|b| b.height() >= 34. * scale),
+                        "{width} {:?}",
+                        hint.bounds()
+                    );
+                }
+                break;
+            }
+            assert!(reached, "Missing {label} at {width} × {height}");
+        }
+    }
+}
+
+#[gpui::test]
+fn pending_move_search_shows_when_staying_or_redirecting_restores_full_access(cx: &mut gpui::TestAppContext) {
+    use crate::agent::{AgentEvent, wire::parse_agent_event};
+    use gpui::{Focusable, Role, px, size};
+    use serde_json::json;
+    let (view, win) = picker_for_move(cx);
+    win.simulate_resize(size(px(360.), px(480.)));
+    win.update(|w, cx| {
+        view.read(cx).model.clone().update(cx, |m, _| {
+            m.agent.handle_event(AgentEvent::Instances(serde_json::from_value(json!({"instances":[
+                {"id":"home","name":"Home","kind":"opencode","program":"opencode","enabled":true,"state":"signed-in"},
+                {"id":"narrow","name":"Limited","kind":"acp","program":"limited","enabled":true,"state":"ready"},
+                {"id":"other","name":"Other","kind":"opencode","program":"opencode","enabled":true,"state":"signed-in"}
+            ]})).unwrap()));
+            m.agent.handle_event(
+                parse_agent_event(&json!({
+                    "reply":"resumed","thread":"parent","instance":"narrow","session_instance":"home",
+                    "mode":"ask-first","model":"limited",
+                    "pending_move":{"from_instance":"home","to_instance":"narrow",
+                        "mode_changed_to":"ask-first","pre_pending_mode":"full-access"},
+                    "turns":[{"turn":1,"state":"done","message":"Check","answer":"Done"}]
+                }))
+                .unwrap(),
+            );
+            for instance in ["home", "other"] {
+                m.agent.handle_event(
+                    parse_agent_event(&json!({
+                        "reply":"models","instance":instance,"supported":true,
+                        "models":[{"id":"shared","name":"Shared"}],
+                        "modes":[{"id":"ask-first","name":"Ask first"},{"id":"full-access","name":"Full access"}]
+                    }))
+                    .unwrap(),
+                );
+            }
+        });
+        let search = view.read(cx).picker_search.clone();
+        search.update(cx, |input, cx| input.set_text("shared", cx));
+        w.focus(&search.focus_handle(cx), cx);
+    });
+    win.run_until_parked();
+    for (name, action) in [("Home", "stay on"), ("Other", "move to")] {
+        win.simulate_keystrokes("tab");
+        win.update(gpui::Window::simulate_next_frame);
+        let tree = crowbar_ui::capture_window_tree(win).unwrap();
+        let (_, result) = tree.nodes.iter().find(|(id, _)| *id == tree.focus).unwrap();
+        let hint = format!("Pick a Model to {action} {name}.\n“Ask first” becomes “Full access”.");
+        assert_eq!(result.label(), Some(format!("Shared · {name}").as_str()));
+        assert_eq!(result.description(), Some(hint.as_str()));
+        assert!(tree.nodes.iter().any(|(_, node)| node.role() == Role::Status
+            && node.label() == Some(hint.as_str())
+            && node.bounds().is_some_and(|b| b.height() >= 34.)));
+    }
+}
+
+#[gpui::test]
+fn a_model_on_the_pending_destination_can_restore_access_after_a_redirect(cx: &mut gpui::TestAppContext) {
+    use crate::agent::wire::parse_agent_event;
+    use gpui::{Focusable, Role, px, size};
+    use serde_json::json;
+    let (view, win) = picker_for_move(cx);
+    win.simulate_resize(size(px(360.), px(480.)));
+    win.update(|_, cx| {
+        view.read(cx).model.clone().update(cx, |m, _| {
+            m.agent.handle_event(agent::AgentEvent::Instances(serde_json::from_value(json!({"instances":[
+                {"id":"work","name":"OpenCode","kind":"opencode","program":"opencode","enabled":true,"state":"signed-in"},
+                {"id":"codex","name":"Codex","kind":"codex","program":"codex","enabled":true,"state":"signed-in"},
+                {"id":"target","name":"OpenCode","kind":"opencode","program":"opencode","enabled":true,"state":"signed-in"}
+            ]})).unwrap()));
+            for event in [
+                json!({"reply":"resumed","thread":"parent","instance":"codex","session_instance":"work",
+                    "mode":"choose-access","pending_move":{"from_instance":"work","to_instance":"codex",
+                    "mode_changed_to":"choose-access","pre_pending_mode":"full-access"}}),
+                json!({"event":"thread-updated","thread":"parent","instance":"target","model":"first",
+                    "mode":"choose-access","pending_move":{"from_instance":"work","to_instance":"target",
+                    "mode_changed_to":"choose-access","pre_pending_mode":"full-access"}}),
+                json!({"reply":"models","instance":"target","supported":true,
+                    "models":[{"id":"first","name":"First"},{"id":"second","name":"Second"}],
+                    "modes":[{"id":"full-access","name":"Full access"},{"id":"ask-first","name":"Ask first"}]}),
+            ] {
+                m.agent.handle_event(parse_agent_event(&event).unwrap());
+            }
+        });
+    });
+    let hint = "Pick a Model on OpenCode (target).\n“Choose access” becomes “Full access”.";
+    for query in [None, Some("second"), Some("target")] {
+        if let Some(query) = query {
+            win.update(|w, cx| {
+                let input = view.read(cx).picker_search.clone();
+                input.update(cx, |input, cx| input.set_text(query, cx));
+                w.focus(&input.focus_handle(cx), cx);
+            });
+            win.run_until_parked();
+            win.simulate_keystrokes("tab");
+        }
+        win.run_until_parked();
+        let tree = crowbar_ui::capture_window_tree(win).unwrap();
+        let (_, row) = tree
+            .nodes
+            .iter()
+            .find(|(_, n)| n.role() == Role::Button && n.label().is_some_and(|name| name.starts_with("Second")))
+            .unwrap();
+        assert_eq!(row.description(), Some(hint));
+        if query.is_some() {
+            assert_eq!(row.label(), Some("Second · OpenCode (target)"));
+        } else {
+            assert!(tree.nodes.iter().any(
+                |(_, n)| n.role() == Role::Switch && n.label() == Some("Free hosted Models for OpenCode (target)")
+            ));
+            for name in ["OpenCode (target)", "OpenCode (work)"] {
+                assert!(
+                    tree.nodes
+                        .iter()
+                        .any(|(_, n)| n.role() == Role::Button && n.label() == Some(name))
+                );
+            }
+        }
+        assert!(tree.nodes.iter().any(|(_, n)| n.role() == Role::Status
+            && n.label() == Some(hint)
+            && n.bounds().is_some_and(|b| b.height() >= 34.)));
+    }
+}
+
+#[gpui::test]
+fn a_narrow_search_gives_the_model_and_provider_their_own_lines(cx: &mut gpui::TestAppContext) {
+    use gpui::{Role, px, size};
+    let (view, win) = picker_for_move(cx);
+    for (width, height) in [(360., 480.), (360., 800.), (880., 800.)] {
+        win.simulate_resize(size(px(width), px(height)));
+        win.update(|_, cx| {
+            view.read(cx)
+                .picker_search
+                .clone()
+                .update(cx, |input, cx| input.set_text("Model 12", cx));
+        });
+        win.run_until_parked();
+        let tree = crowbar_ui::capture_window_tree(win).unwrap();
+        let (_, node) = tree
+            .nodes
+            .iter()
+            .find(|(_, node)| node.role() == Role::Button && node.label() == Some("Model 12 · OpenCode Zen · OpenCode"))
+            .expect("The result keeps both names");
+        let scale = f64::from(win.update(|w, _| w.scale_factor()));
+        let rect = node.bounds().unwrap();
+        assert!(rect.height() >= 38. * scale, "{width} {rect:?}");
+        assert!(rect.x1 <= (f64::from(width) - 16.) * scale, "{width} {rect:?}");
+    }
+}
+
+#[gpui::test]
+fn a_narrow_picker_names_the_destination_and_keeps_settings_in_reach(cx: &mut gpui::TestAppContext) {
+    use gpui::{Role, px, size};
+    let (view, win) = picker_for_move(cx);
+    let scale = f64::from(win.update(|w, _| w.scale_factor()));
+    for width in [880., 420., 360.] {
+        win.simulate_resize(size(px(width), px(800.)));
+        win.run_until_parked();
+        let tree = crowbar_ui::capture_window_tree(win).unwrap();
+        let bounds = |role, label| {
+            tree.nodes
+                .iter()
+                .find(|(_, n)| n.role() == role && n.label() == Some(label))
+                .unwrap_or_else(|| panic!("Missing {label}"))
+                .1
+                .bounds()
+                .unwrap()
+        };
+        let harness = bounds(Role::Button, "OpenCode");
+        let provider = bounds(Role::Button, "OpenCode Zen");
+        let source = bounds(Role::Switch, "Free hosted Models for OpenCode");
+        let settings = tree
+            .nodes
+            .iter()
+            .find_map(|(_, node)| {
+                let rect = node.bounds()?;
+                (node.role() == Role::Button
+                    && node.label() == Some("Lever Settings")
+                    && (rect.y0 - source.y0).abs() <= scale)
+                    .then_some(rect)
+            })
+            .expect("Lever Settings should be beside the free Models switch");
+        assert!(source.width() >= 248. * scale, "{width} {source:?}");
+        assert!(settings.x0 >= source.x1 + 6. * scale, "{source:?} {settings:?}");
+        let current = tree
+            .nodes
+            .iter()
+            .find(|(_, n)| n.role() == Role::Button && n.description() == Some("Current harness"))
+            .unwrap();
+        assert_eq!(current.1.label(), Some("Work"));
+        assert_eq!(current.1.toggled(), Some(gpui::Toggled::False));
+        assert!(tree.nodes.iter().any(|(_, n)| {
+            n.role() == Role::Button && n.label() == Some("OpenCode") && n.toggled() == Some(gpui::Toggled::True)
+        }));
+        assert!(harness.width() >= 88. * scale, "{harness:?}");
+        assert!(bounds(Role::Heading, "Harness").x0 <= harness.x0 + 8. * scale);
+        if width < 512. {
+            let search = bounds(Role::TextInput, "Search Models");
+            assert!(
+                (search.x1 - settings.x1).abs() <= 8. * scale,
+                "{width} {search:?} {settings:?}"
+            );
+            assert!(bounds(Role::Heading, "Harness").y1 <= harness.y0);
+            assert!(harness.y1 <= provider.y0);
+        } else {
+            assert!(harness.x1 <= provider.x0);
+        }
+    }
+    let tree = crowbar_ui::capture_window_tree(win).unwrap();
+    let hosted = tree
+        .nodes
+        .iter()
+        .find(|(_, n)| n.role() == Role::Switch && n.label() == Some("Free hosted Models for OpenCode"))
+        .unwrap();
+    assert_eq!(
+        hosted.1.description(),
+        Some("All threads · OpenCode’s makers get requests.")
+    );
+    for (role, label) in [
+        (Role::Button, "OpenCode Zen"),
+        (Role::Button, "Model 1"),
+        (Role::Switch, "Free hosted Models for OpenCode"),
+        (Role::Button, "Lever Settings"),
+        (Role::Button, "Current settings · Medium effort · Accept edits"),
+        (Role::Status, "Pick a Model to move to OpenCode"),
+    ] {
+        let (_, node) = tree
+            .nodes
+            .iter()
+            .find(|(_, n)| n.role() == role && n.label().is_some_and(|name| name.starts_with(label)))
+            .unwrap_or_else(|| panic!("Missing {label}"));
+        let bounds = node.bounds().unwrap_or_else(|| panic!("{label} is out of view"));
+        assert!(
+            bounds.x0 >= 16. * scale && bounds.x1 <= 344. * scale,
+            "{label} {bounds:?}"
+        );
+    }
+    let focused = |win: &mut gpui::VisualTestContext, label: &str| {
+        let tree = crowbar_ui::capture_window_tree(win).unwrap();
+        tree.nodes
+            .iter()
+            .any(|(id, n)| *id == tree.focus && n.label() == Some(label))
+    };
+    assert!(tree.nodes.iter().any(|_| {
+        win.simulate_keystrokes("tab");
+        focused(win, "Model 18")
+    }));
+    win.update(gpui::Window::simulate_next_frame);
+    let tree = crowbar_ui::capture_window_tree(win).unwrap();
+    let last = tree.nodes.iter().find(|(id, _)| *id == tree.focus).unwrap();
+    let bounds = last.1.bounds().expect("The last Model scrolls into view on Tab");
+    assert!(bounds.height() >= 26. * scale, "{bounds:?}");
+    let expanded = |win: &mut gpui::VisualTestContext, open| {
+        let tree = crowbar_ui::capture_window_tree(win).unwrap();
+        assert!(tree.nodes.iter().any(|(_, node)| {
+            node.role() == Role::Button
+                && node.label() == Some("Current settings · Medium effort · Accept edits")
+                && node.is_expanded() == Some(open)
+        }));
+        assert!(
+            !tree
+                .nodes
+                .iter()
+                .any(|(_, node)| { node.role() == Role::Status && node.label() == Some("Current effort, Medium") })
+        );
+        view.read_with(win, |v, _| {
+            let frame = v.frame.borrow();
+            assert_eq!(
+                frame.controls.iter().any(|(id, _, _)| id == "picker-mode:accept-edits"),
+                open
+            );
+        });
+    };
+    expanded(win, false);
+    win.simulate_keystrokes("tab");
+    assert!(focused(win, "Current settings · Medium effort · Accept edits"));
+    win.simulate_keystrokes("enter");
+    expanded(win, true);
+    win.simulate_keystrokes("enter");
+    expanded(win, false);
+    assert!(tree.nodes.iter().any(|_| {
+        win.simulate_keystrokes("tab");
+        focused(win, "Free hosted Models for OpenCode")
+    }));
+    win.simulate_keystrokes("tab");
+    assert!(focused(win, "Lever Settings"));
+    for height in [540., 480.] {
+        win.simulate_resize(size(px(360.), px(height)));
+        for (key, action) in [
+            ("shift-tab", "Free hosted Models for OpenCode"),
+            ("tab", "Lever Settings"),
+        ] {
+            win.simulate_keystrokes(key);
+            win.update(gpui::Window::simulate_next_frame);
+            win.run_until_parked();
+            assert!(focused(win, action));
+            let tree = crowbar_ui::capture_window_tree(win).unwrap();
+            let note = tree
+                .nodes
+                .iter()
+                .find(|(_, node)| node.role() == Role::Label && node.label() == hosted.1.description())
+                .unwrap()
+                .1
+                .bounds()
+                .expect("The free Models explanation stays visible beside its controls");
+            assert!(note.height() >= 15. * scale, "{height} {note:?}");
+        }
+        view.read_with(win, |v, _| {
+            let frame = v.frame.borrow();
+            let control = |name| frame.controls.iter().find(|(id, _, _)| id == name).unwrap().1;
+            let send = control("send");
+            assert!(send.bottom() <= px(height), "{height} {send:?}");
+            let settings = control("picker-settings");
+            assert!(
+                settings.bottom() <= control("picker").top() - px(40.),
+                "{height} {settings:?}"
+            );
+        });
+    }
+    win.simulate_keystrokes("shift-tab shift-tab enter");
+    expanded(win, true);
+    for label in [
+        "Accept edits",
+        "Ask first",
+        "Free hosted Models for OpenCode",
+        "Lever Settings",
+    ] {
+        win.simulate_keystrokes("tab");
+        win.update(gpui::Window::simulate_next_frame);
+        win.run_until_parked();
+        assert!(focused(win, label), "{label}");
+        let tree = crowbar_ui::capture_window_tree(win).unwrap();
+        let (_, node) = tree.nodes.iter().find(|(id, _)| *id == tree.focus).unwrap();
+        let bounds = node.bounds().unwrap_or_else(|| panic!("{label} is out of view"));
+        assert!(bounds.height() >= 24. * scale, "{label} {bounds:?}");
+    }
+    win.simulate_keystrokes("enter");
+    view.read_with(win, |v, _| {
+        assert!(!v.picker_open, "Enter on Lever Settings closes the picker");
+    });
+    win.update(|w, cx| {
+        view.update(cx, |v, cx| {
+            v.toggle_picker(w, cx);
+            v.pick_harness("target".into(), cx);
+        });
+    });
+    win.run_until_parked();
+    let tree = crowbar_ui::capture_window_tree(win).unwrap();
+    let note = tree
+        .nodes
+        .iter()
+        .find(|(_, node)| node.role() == Role::Label && node.label() == hosted.1.description())
+        .unwrap()
+        .1
+        .bounds()
+        .expect("The switch scope is visible on opening the picker");
+    assert!(note.height() >= 15. * scale, "{note:?}");
+    let shortcuts = tree
+        .nodes
+        .iter()
+        .find(|(_, n)| n.role() == Role::Label && n.label().is_some_and(|s| s.starts_with("Esc closes")))
+        .unwrap()
+        .1
+        .bounds()
+        .expect("The keyboard hints fit below the settings");
+    assert!(
+        shortcuts.y0 >= note.y1 && shortcuts.height() >= 15. * scale,
+        "{shortcuts:?} {note:?}"
+    );
+    let second = tree
+        .nodes
+        .iter()
+        .find(|(_, n)| n.role() == Role::Button && n.label() == Some("Local"))
+        .unwrap();
+    let bounds = second.1.bounds().expect("The second provider is visible");
+    assert!(bounds.height() >= 26. * scale, "Second provider {bounds:?}");
+    win.update(|w, cx| {
+        view.update(cx, |v, cx| {
+            v.scroll.active.handle.set_offset(gpui::Point::default());
+            w.refresh();
+            cx.notify();
+        });
+    });
+    win.run_until_parked();
+    view.read_with(win, |v, _| {
+        let frame = v.frame.borrow();
+        let thread = frame.thread_area.unwrap();
+        assert!(!v.near_bottom());
+        for (_, bounds, _) in frame.controls.iter().filter(|(id, _, _)| id == "newest") {
+            assert!(bounds.is_contained_within(&thread), "{thread:?} {bounds:?}");
+        }
+    });
+    win.simulate_keystrokes("escape");
+    view.read_with(win, |v, _| assert!(!v.picker_open));
+}
+
+#[gpui::test]
+fn a_narrow_move_keeps_both_endpoints_together_and_announces_the_mode(cx: &mut gpui::TestAppContext) {
+    use gpui::{px, size};
+    let model = review_drawer(cx);
+    let from = "Research and engineering in the main project folder";
+    let to = "Research and engineering in the other project folder";
+    model.update(cx, |m, _| {
+        m.agent.handle_event(
+            agent::wire::parse_agent_event(&serde_json::json!({
+                "reply":"resumed", "thread":"parent", "instance":"next", "model":"Claude Opus 4.7",
+                "effort":"high", "turns":[
+                    {"turn":1, "message":"Review the work", "state":"done", "answer":"Done"}
+                ],
+                "pending_move":{
+                    "from_instance":"previous", "from_harness_name":from,
+                    "to_instance":"next", "to_harness_name":to, "mode_changed_to":"ask-first"
+                }
+            }))
+            .unwrap(),
+        );
+    });
+    let (_, win) =
+        cx.add_window_view(|_, cx| super::AgentSurface::new(model, "Virtual-1".into(), 0., 1080., false, cx));
+    win.simulate_resize(size(px(360.), px(640.)));
+    win.run_until_parked();
+    let scale = f64::from(win.update(|w, _| w.scale_factor()));
+    let tree = win.activate_a11y().unwrap();
+    let label = format!("Move pending from {from} to {to}, mode will change to Ask first");
+    let (_, divider) = tree.nodes.iter().find(|(_, n)| n.label() == Some(&label)).unwrap();
+    let bounds = divider.bounds().unwrap();
+    assert_eq!(divider.description(), Some("Moves on the next turn."));
+    assert!(bounds.height() <= 66. * scale, "{bounds:?}");
+    let target = format!("Next message to {to} · Claude Opus 4.7 · High");
+    let picker = tree
+        .nodes
+        .iter()
+        .find(|(_, n)| n.role() == gpui::Role::Button && n.label() == Some(&target));
+    let bounds = picker.expect("Named move destination in composer").1.bounds().unwrap();
+    assert!(bounds.x0 >= 16. * scale && bounds.x1 <= 344. * scale, "{bounds:?}");
+}
+
+#[gpui::test]
+fn a_pending_move_explains_how_to_stay_only_while_the_original_models_are_available(cx: &mut gpui::TestAppContext) {
+    use crate::agent::{AgentEvent, wire::parse_agent_event};
+    use serde_json::json;
+    let model = review_drawer(cx);
+    model.update(cx, |m, _| {
+        m.agent.handle_event(AgentEvent::Instances(serde_json::from_value(json!({"instances":[
+            {"id":"home","name":"OpenCode","kind":"opencode","program":"opencode","enabled":true,"state":"signed-in"},
+            {"id":"work","name":"OpenCode","kind":"opencode","program":"opencode","enabled":true,"state":"signed-in"}
+        ]})).unwrap()));
+        m.agent.handle_event(parse_agent_event(&json!({
+            "reply":"resumed","thread":"parent","instance":"work","session_instance":"home",
+            "pending_move":{"from_instance":"home","from_harness_name":"Home","to_instance":"work","to_harness_name":"Work"},
+            "turns":[{"turn":1,"state":"done","message":"Check","answer":"Done"}]
+        })).unwrap());
+    });
+    let (_, win) =
+        cx.add_window_view(|_, cx| super::AgentSurface::new(model.clone(), "Virtual-1".into(), 0., 1080., false, cx));
+    win.simulate_resize(gpui::size(gpui::px(360.), gpui::px(640.)));
+    for available in [true, false] {
+        win.update(|_, cx| {
+            model.update(cx, |m, cx| {
+                let models = if available {
+                    json!([{"id":"local","name":"Local"}])
+                } else {
+                    json!([])
+                };
+                m.agent.handle_event(
+                    parse_agent_event(&json!({
+                        "reply":"models","instance":"home","supported":true,"models":models
+                    }))
+                    .unwrap(),
+                );
+                cx.notify();
+            });
+        });
+        win.run_until_parked();
+        let tree = crowbar_ui::capture_window_tree(win).unwrap();
+        let (_, pending) = tree
+            .nodes
+            .iter()
+            .find(|(_, node)| node.label() == Some("Move pending from OpenCode (home) to OpenCode (work)"))
+            .unwrap();
+        let expected = if available {
+            "Moves on the next turn. Pick a Model on OpenCode (home) to stay."
+        } else {
+            "Moves on the next turn."
+        };
+        assert_eq!(pending.description(), Some(expected));
+    }
 }
 
 fn staged_quote(preview: &str, comment: &str, pictures: usize) -> agent::StagedQuote {
@@ -1677,6 +2644,9 @@ fn a_models_name_drops_its_makers_where_room_is_short_and_another_word_follows()
     assert_eq!(short_model_name("GPT 6.2 Sol"), "GPT 6.2 Sol");
     assert_eq!(short_model_name("claude-sonnet-5-5"), "claude-sonnet-5-5");
     assert_eq!(short_model_name("OpenCode"), "OpenCode");
+    assert_eq!(short_model_name("Big Pickle"), "Big Pickle");
+    assert_eq!(short_model_name("Big Pickle · High"), "Big Pickle · High");
+    assert_eq!(short_model_name("Grok Code Fast"), "Grok Code Fast");
 }
 
 #[test]
@@ -2015,6 +2985,90 @@ fn review_drawer(cx: &mut gpui::TestAppContext) -> gpui::Entity<crate::model::Mo
 }
 
 #[gpui::test]
+fn send_and_stop_stay_in_place_while_a_working_thread_gets_a_draft(cx: &mut gpui::TestAppContext) {
+    use crate::agent::wire::parse_agent_event;
+    use gpui::{Role, px, size};
+    use serde_json::json;
+    let model = review_drawer(cx);
+    model.update(cx, |m, _| {
+        m.agent.handle_event(
+            parse_agent_event(&json!({"event":"threads","threads":[
+                {"thread":"parent","title":"Review the work"},
+                {"thread":"child","title":"Check the tests","working":true,
+                 "parent":{"thread":"parent","turn":1,"group":"check","task":"test"}}
+            ]}))
+            .unwrap(),
+        );
+        assert!(m.agent.state().attached_work());
+    });
+    let (view, win) =
+        cx.add_window_view(|_, cx| super::AgentSurface::new(model, "Virtual-1".into(), 0., 1280., false, cx));
+    for width in [360., 480., 600., 980.] {
+        win.simulate_resize(size(px(width), px(800.)));
+        let mut original = None;
+        for draft in ["", "Please check this too.", ""] {
+            win.update(|_, cx| {
+                view.read(cx)
+                    .input
+                    .clone()
+                    .update(cx, |input, cx| input.set_text(draft, cx));
+            });
+            win.run_until_parked();
+            let bounds = view.read_with(win, |v, _| {
+                let frame = v.frame.borrow();
+                let control = |key| {
+                    frame
+                        .controls
+                        .iter()
+                        .find(|(id, _, _)| id == key)
+                        .unwrap_or_else(|| panic!("Missing {key}"))
+                        .1
+                };
+                (control("stop"), control("send"))
+            });
+            assert!(
+                bounds.0.right() < bounds.1.left() && bounds.1.right() < px(width),
+                "{bounds:?}"
+            );
+            assert_eq!(bounds, *original.get_or_insert(bounds));
+            let tree = crowbar_ui::capture_window_tree(win).unwrap();
+            let send = tree
+                .nodes
+                .iter()
+                .find(|(_, n)| n.role() == Role::Button && n.label() == Some("Send message"))
+                .unwrap();
+            assert_eq!(send.1.is_disabled(), draft.is_empty());
+        }
+    }
+    win.update(|w, cx| {
+        view.read(cx).model.clone().update(cx, |m, _| {
+            m.agent.handle_event(
+                parse_agent_event(&json!({"event":"threads","threads":[
+                    {"thread":"parent","title":"Review the work","working":true}
+                ]}))
+                .unwrap(),
+            );
+            m.agent.handle_event(
+                parse_agent_event(&json!({"reply":"resumed","thread":"parent","working":true,
+                "turns":[{"turn":1,"message":"Check the work","state":"working"}]}))
+                .unwrap(),
+            );
+            assert!(!m.agent.state().attached_work());
+        });
+        w.refresh();
+    });
+    win.run_until_parked();
+    let tree = crowbar_ui::capture_window_tree(win).unwrap();
+    for action in ["Stop", "Send message"] {
+        assert!(
+            tree.nodes
+                .iter()
+                .any(|(_, n)| n.role() == Role::Button && n.label() == Some(action))
+        );
+    }
+}
+
+#[gpui::test]
 fn research_in_a_plain_thread_shows_the_parent_and_opens_the_brief_and_answer(cx: &mut gpui::TestAppContext) {
     use super::reviews::ReviewGroup;
     use crate::agent::wire::parse_agent_event;
@@ -2130,6 +3184,38 @@ fn research_in_a_plain_thread_shows_the_parent_and_opens_the_brief_and_answer(cx
 }
 
 #[gpui::test]
+fn opening_a_review_by_keyboard_leaves_the_parents_picker_behind(cx: &mut gpui::TestAppContext) {
+    use gpui::{px, size};
+    cx.update(crate::ui::bind_keys);
+    let model = review_drawer(cx);
+    let (view, win) =
+        cx.add_window_view(|_, cx| super::AgentSurface::new(model, "Virtual-1".into(), 0., 440., false, cx));
+    win.simulate_resize(size(px(440.), px(950.)));
+    win.run_until_parked();
+    click_drawer_control(&view, win, "reviews:check");
+    win.update(|w, cx| view.update(cx, |v, cx| v.toggle_picker(w, cx)));
+    win.run_until_parked();
+    assert!(view.read_with(win, |v, _| v.picker_open));
+    for _ in 0..24 {
+        win.simulate_keystrokes("shift-tab");
+        let tree = crowbar_ui::capture_window_tree(win).unwrap();
+        if tree
+            .nodes
+            .iter()
+            .any(|(id, n)| *id == tree.focus && n.label().is_some_and(|name| name.starts_with("Check the tests ·")))
+        {
+            win.simulate_keystrokes("enter");
+            break;
+        }
+    }
+    win.run_until_parked();
+    view.read_with(win, |v, cx| {
+        assert_eq!(v.model.read(cx).agent.state().thread(), Some("child"));
+        assert!(!v.picker_open);
+    });
+}
+
+#[gpui::test]
 fn review_group_controls_expand_collapse_and_open_the_selected_child(cx: &mut gpui::TestAppContext) {
     use gpui::{Focusable, px, size};
     let model = review_drawer(cx);
@@ -2215,6 +3301,13 @@ fn send_again_belongs_to_a_persons_follow_up_and_never_to_a_review_brief(cx: &mu
         });
         win.update(|w, _| w.refresh());
         win.run_until_parked();
+        let tree = crowbar_ui::capture_window_tree(win).unwrap();
+        assert_eq!(
+            tree.nodes
+                .iter()
+                .any(|(_, node)| node.role() == gpui::Role::Button && node.label() == Some("Send again")),
+            turn == 2
+        );
         view.read_with(win, |v, _| {
             let frame = v.frame.borrow();
             assert!(!frame.controls.iter().any(|(id, _, _)| id == "send-again:1"));
@@ -2558,6 +3651,47 @@ fn review_with_answer(cx: &mut gpui::TestAppContext, answer: &str) -> gpui::Enti
 }
 
 #[gpui::test]
+fn the_code_controls_wrap_and_copy_from_the_keyboard_without_sending_the_draft(cx: &mut gpui::TestAppContext) {
+    use gpui::{px, size};
+
+    cx.update(crate::ui::bind_keys);
+    let model = review_with_answer(cx, "Here is the value.\n\n```text\nValue 42\n```");
+    let surface = model.clone();
+    let (view, win) =
+        cx.add_window_view(|_, cx| super::AgentSurface::new(surface, "Virtual-1".into(), 0., 900., false, cx));
+    win.simulate_resize(size(px(440.), px(820.)));
+    win.run_until_parked();
+    win.update(|w, cx| w.focus(&view.read(cx).focus.clone(), cx));
+    let tab_to = |win: &mut gpui::VisualTestContext, label: &str| {
+        let tree = crowbar_ui::capture_window_tree(win).unwrap();
+        assert!(
+            tree.nodes.iter().any(|_| {
+                win.simulate_keystrokes("tab");
+                let tree = crowbar_ui::capture_window_tree(win).unwrap();
+                tree.nodes
+                    .iter()
+                    .any(|(id, node)| *id == tree.focus && node.label() == Some(label))
+            }),
+            "{label}"
+        );
+    };
+    tab_to(win, "Let long lines run");
+    win.simulate_keystrokes("enter");
+    assert_eq!(view.read_with(win, |v, _| v.unwrapped_code.len()), 1);
+    tab_to(win, "Copy");
+    win.simulate_keystrokes("enter");
+    assert!(view.read_with(win, |v, _| v.copied_code.is_some()));
+    assert_eq!(
+        win.read_from_clipboard().and_then(|item| item.text()).as_deref(),
+        Some("Value 42")
+    );
+    model.read_with(win, |m, _| {
+        assert_eq!(m.agent.current_draft(), "Note in this review");
+        assert_eq!(m.agent.state().turns().len(), 1);
+    });
+}
+
+#[gpui::test]
 fn review_navigation_keeps_the_child_while_the_drawer_gains_room_for_the_parent_and_list(
     cx: &mut gpui::TestAppContext,
 ) {
@@ -2602,10 +3736,28 @@ fn review_navigation_keeps_the_child_while_the_drawer_gains_room_for_the_parent_
         if beside {
             let hide = control(win, "review-hide").unwrap();
             let pop = control(win, "pop-out").unwrap();
+            let close = control(win, "close").unwrap();
             assert!(hide.right() + px(12.) < pop.left() && hide.top() > pop.top());
+            assert!(pop.right() <= close.left());
+            let tree = win.activate_a11y().unwrap();
+            assert!(
+                tree.nodes
+                    .iter()
+                    .any(|(_, n)| n.label() == Some("Put away the drawer (Super+Space)"))
+            );
+            let actions = tree
+                .nodes
+                .iter()
+                .find(|(_, node)| node.role() == gpui::Role::Group && node.label() == Some("Parent thread actions"))
+                .expect("Reply and Stop all belong to the parent");
+            let scale = f64::from(win.update(|w, _| w.scale_factor()));
+            let area = actions.1.bounds().unwrap();
+            assert!((area.y1 / scale - 888.).abs() <= 1.);
             let sibling = control(win, "task:other").unwrap();
             let reply = control(win, "review-back").unwrap();
             assert!(reply.top() > sibling.bottom());
+            assert!((area.y0 / scale - f64::from(f32::from(reply.top()))).abs() <= 1.);
+            assert!((area.y1 / scale - f64::from(f32::from(reply.bottom()))).abs() <= 1.);
             let stop = control(win, "stop-parent").unwrap();
             assert!((reply.left() - sibling.left()).abs() <= px(1.), "{reply:?} {sibling:?}");
             assert!(reply.right() < stop.left());
@@ -2909,37 +4061,194 @@ fn a_waiting_review_can_be_opened_above_the_conversation_without_scrolling_back(
     model.read_with(win, |m, _| assert_eq!(m.agent.state().thread(), Some("child")));
 }
 
-#[gpui::test]
-fn a_short_review_keeps_its_question_close_to_the_conversation(cx: &mut gpui::TestAppContext) {
+fn waiting_review_window(
+    cx: &mut gpui::TestAppContext,
+) -> (gpui::Entity<super::AgentSurface>, &mut gpui::VisualTestContext) {
     use crate::agent::{AgentIntent, ThreadAction, wire::parse_agent_event};
-    use gpui::{px, size};
     use serde_json::json;
+    cx.update(crate::ui::bind_keys);
+    cx.update(crate::composer::bind);
     let model = review_drawer(cx);
     model.update(cx, |m, _| {
         m.agent
             .handle_intent(AgentIntent::Action(ThreadAction::Open("child".into())));
         m.agent.handle_event(parse_agent_event(&json!({
-            "reply":"resumed","thread":"child","working":true,
+            "reply":"resumed","thread":"child","working":true,"instance":"work","model":"Sonnet 5.5","effort":"high","mode":"read-only",
             "parent":{"thread":"parent","turn":1,"group":"check","task":"test"},
             "turns":[{"turn":1,"state":"working","message":"Inspect the tests","answer":"A check is missing.",
                 "requests":[{"request":"question","kind":"question","state":"waiting","title":"Scope",
                     "questions":[{"id":"which","prompt":"Which files?", "options":[{"id":"first","label":"Tests"}]}]}]}]
         })).unwrap());
     });
-    let (view, win) =
-        cx.add_window_view(|_, cx| super::AgentSurface::new(model, "Virtual-1".into(), 0., 440., false, cx));
-    for height in [960., 480., 720.] {
-        win.simulate_resize(size(px(360.), px(height)));
+    cx.add_window_view(|_, cx| super::AgentSurface::new(model, "Virtual-1".into(), 0., 440., false, cx))
+}
+
+fn click_drawer_control(view: &gpui::Entity<super::AgentSurface>, win: &mut gpui::VisualTestContext, control: &str) {
+    let button = view.read_with(win, |v, _| {
+        v.frame
+            .borrow()
+            .controls
+            .iter()
+            .find(|(id, _, _)| id == control)
+            .unwrap_or_else(|| panic!("Missing {control}"))
+            .1
+    });
+    let viewport = win.update(|w, _| w.viewport_size());
+    assert!(
+        button.bottom() <= viewport.height && button.right() <= viewport.width,
+        "{button:?}"
+    );
+    win.simulate_click(button.center(), Default::default());
+    win.run_until_parked();
+}
+
+#[gpui::test]
+fn asking_to_detach_cancels_a_single_choice_before_auto_submit(cx: &mut gpui::TestAppContext) {
+    use gpui::{Focusable, px, size};
+    let (view, win) = waiting_review_window(cx);
+    win.simulate_resize(size(px(480.), px(720.)));
+    win.update(|w, cx| w.focus(&view.read(cx).input.focus_handle(cx), cx));
+    win.simulate_keystrokes("alt-1");
+    win.run_until_parked();
+    assert!(view.read_with(win, |v, _| v.question_advance_task.is_some()));
+    click_drawer_control(&view, win, "ask-promotion");
+    win.executor().advance_clock(std::time::Duration::from_millis(220));
+    win.run_until_parked();
+    view.read_with(win, |v, cx| {
+        let agent = &v.model.read(cx).agent;
+        assert!(agent.confirm_promotion());
+        let question = agent.pending_question().unwrap();
+        assert!(question.is_complete && !question.sending);
+    });
+}
+
+#[gpui::test]
+fn stop_during_detach_keeps_escape_available(cx: &mut gpui::TestAppContext) {
+    use gpui::{Focusable, px, size};
+    let (view, win) = waiting_review_window(cx);
+    win.simulate_resize(size(px(480.), px(720.)));
+    win.run_until_parked();
+    click_drawer_control(&view, win, "ask-promotion");
+    click_drawer_control(&view, win, "stop");
+    assert!(view.read_with(win, |v, cx| v.model.read(cx).agent.confirm_promotion()));
+    win.simulate_keystrokes("escape");
+    win.run_until_parked();
+    win.update(|w, cx| {
+        let v = view.read(cx);
+        assert!(!v.model.read(cx).agent.confirm_promotion());
+        assert!(v.input.focus_handle(cx).is_focused(w));
+    });
+}
+
+#[gpui::test]
+fn confirming_detach_by_keyboard_returns_to_the_unfinished_answer(cx: &mut gpui::TestAppContext) {
+    use gpui::{Focusable, px, size};
+    let (view, win) = waiting_review_window(cx);
+    win.simulate_resize(size(px(480.), px(720.)));
+    win.update(|w, cx| {
+        let input = view.read(cx).input.clone();
+        w.focus(&input.focus_handle(cx), cx);
+        input.update(cx, |input, cx| input.set_text("Include docs", cx));
+    });
+    win.run_until_parked();
+    click_drawer_control(&view, win, "ask-promotion");
+    for _ in 0..20 {
+        win.simulate_keystrokes("tab");
+        let tree = crowbar_ui::capture_window_tree(win).unwrap();
+        if tree
+            .nodes
+            .iter()
+            .any(|(id, n)| *id == tree.focus && n.label() == Some("Make independent"))
+        {
+            win.simulate_keystrokes("enter");
+            break;
+        }
+    }
+    win.run_until_parked();
+    win.update(|w, cx| {
+        let v = view.read(cx);
+        let controller = &v.model.read(cx).agent;
+        assert!(!controller.confirm_promotion());
+        assert_eq!(controller.pending_question().unwrap().custom_answer, "Include docs");
+        assert!(v.input.focus_handle(cx).is_focused(w));
+    });
+}
+
+#[gpui::test]
+fn a_short_review_keeps_its_question_close_to_the_conversation(cx: &mut gpui::TestAppContext) {
+    use gpui::{px, size};
+    let (view, win) = waiting_review_window(cx);
+    for (width, height) in [(360., 960.), (360., 480.), (360., 720.), (396., 480.), (480., 720.)] {
+        win.simulate_resize(size(px(width), px(height)));
         win.run_until_parked();
         view.read_with(win, |v, _| {
             let frame = v.frame.borrow();
             let bounds = |key| frame.controls.iter().find(|(id, _, _)| id == key).unwrap().1;
             let scroll = frame.thread_area.unwrap();
             let submit = bounds("submit-answer");
-            assert!(bounds("stop").bottom() <= scroll.top());
+            let stop = bounds("stop");
+            let promote = bounds("ask-promotion");
+            assert!(promote.left() >= px(0.) && promote.right() < stop.left() && stop.right() <= px(width));
+            assert!((promote.center().y - stop.center().y).abs() <= px(1.));
+            assert!(stop.bottom() <= scroll.top());
             assert!(scroll.size.height > px(20.) && scroll.bottom() < submit.top());
             assert!(submit.bottom() <= px(height));
             assert!(scroll.size.height < px(260.), "{scroll:?}");
+        });
+        let tree = crowbar_ui::capture_window_tree(win).unwrap();
+        let at = |label: &str| {
+            tree.nodes
+                .iter()
+                .find(|(_, n)| n.label().is_some_and(|s| s.ends_with(label)))
+                .unwrap_or_else(|| panic!("Missing {label}"))
+                .1
+                .bounds()
+                .unwrap()
+        };
+        let identity = at("Sonnet 5.5 · High");
+        let access = tree
+            .nodes
+            .iter()
+            .find(|(_, node)| node.role() == gpui::Role::Label && node.description() == Some("Access to this folder"))
+            .expect("Folder access stays beside the reviewer at every width");
+        assert_eq!(access.1.label(), Some("Read only"));
+        let access = access.1.bounds().unwrap();
+        let stop = at("Stop review");
+        let detach = at("Detach from parent…");
+        assert!(identity.x1 < access.x0 && access.x1 < detach.x0 && detach.x1 < stop.x0);
+        assert!(access.y0 >= stop.y0 && access.y1 <= stop.y1);
+        assert!(
+            identity.y0 >= stop.y0 && identity.y1 <= stop.y1,
+            "{identity:?} {stop:?}"
+        );
+        click_drawer_control(&view, win, "ask-promotion");
+        view.read_with(win, |v, cx| {
+            assert!(v.model.read(cx).agent.confirm_promotion());
+            let frame = v.frame.borrow();
+            assert!(!frame.controls.iter().any(|(id, _, _)| id == "submit-answer"));
+            let explanation = frame
+                .controls
+                .iter()
+                .find(|(id, _, _)| id == "confirm-promotion")
+                .unwrap()
+                .1;
+            let conversation = frame.thread_area.unwrap();
+            assert!(conversation.top() >= explanation.bottom() && conversation.size.height > px(80.));
+        });
+        win.simulate_keystrokes("alt-1 enter");
+        win.run_until_parked();
+        assert!(view.read_with(win, |v, _| v.question_advance_task.is_none()));
+        if height <= 480. {
+            win.simulate_keystrokes("escape");
+            win.run_until_parked();
+        } else {
+            click_drawer_control(&view, win, "cancel-promotion");
+        }
+        view.read_with(win, |v, cx| {
+            let agent = &v.model.read(cx).agent;
+            assert!(!agent.confirm_promotion());
+            assert!(!agent.pending_question().unwrap().sending);
+            assert!(v.frame.borrow().controls.iter().any(|(id, _, _)| id == "submit-answer"));
         });
     }
     let tree = win.activate_a11y().unwrap();
@@ -3405,6 +4714,14 @@ fn review_evidence_keeps_the_actions_in_reach_and_the_recheck_in_the_composer(cx
             .is_some_and(|s| s.contains("Files changed") && s.contains("stale"))
     }));
     assert!(control(win, "review-origin").is_none());
+    let button = control(win, "ask-promotion").unwrap();
+    win.simulate_click(button.center(), Default::default());
+    win.run_until_parked();
+    assert!(control(win, "draft-recheck").is_none());
+    let button = control(win, "cancel-promotion").unwrap();
+    win.simulate_click(button.center(), Default::default());
+    win.run_until_parked();
+    assert!(control(win, "draft-recheck").is_some());
     let show = control(win, "review-evidence").unwrap();
     win.simulate_click(show.center(), Default::default());
     win.run_until_parked();
@@ -3434,6 +4751,7 @@ fn review_evidence_keeps_the_actions_in_reach_and_the_recheck_in_the_composer(cx
             "{id}: {rect:?}"
         );
     }
+    assert!(control(win, "draft-recheck").unwrap().bottom() <= control(win, "copy-revision").unwrap().top());
     let full = control(win, "review-answer").unwrap();
     view.read_with(win, |v, _| {
         let area = v.frame.borrow().thread_area.unwrap();
@@ -3449,14 +4767,26 @@ fn review_evidence_keeps_the_actions_in_reach_and_the_recheck_in_the_composer(cx
         assert_eq!(snapshot.place.unwrap().turn, 1);
     });
     let show = control(win, "review-evidence").unwrap();
+    view.read_with(win, |v, _| {
+        let area = v.frame.borrow().thread_area.unwrap();
+        assert!(show.is_contained_within(&area), "{show:?} in {area:?}");
+    });
     win.simulate_click(show.center(), Default::default());
     win.run_until_parked();
+    assert!(model.read_with(win, |m, _| m.agent.render_snapshot().review_details));
     model.update(win, |m, _| {
         m.agent.handle_event(report(true));
     });
     win.update(|w, _| w.refresh());
     win.run_until_parked();
     let draft = control(win, "draft-recheck").unwrap();
+    view.read_with(win, |v, _| {
+        let area = v.frame.borrow().thread_area.unwrap();
+        assert!(
+            draft.top() >= area.top() && draft.bottom() <= area.bottom(),
+            "{draft:?} in {area:?}"
+        );
+    });
     win.simulate_click(draft.center(), Default::default());
     win.run_until_parked();
     win.update(|w, cx| assert!(view.read(cx).input.focus_handle(cx).is_focused(w)));
@@ -3546,10 +4876,21 @@ fn a_review_brief_keeps_the_send_warning_without_a_saved_observation(cx: &mut gp
     let (_, win) = cx.add_window_view(|_, cx| super::AgentSurface::new(model, "Virtual-1".into(), 0., 1280., true, cx));
     win.run_until_parked();
     let tree = win.activate_a11y().unwrap();
-    assert!(
+    let position = |role, label| {
         tree.nodes
             .iter()
-            .any(|(_, n)| n.label() == Some("Messages and files sent to a Model can’t be recalled."))
+            .find(|(_, n)| n.role() == role && n.label() == Some(label))
+            .and_then(|(_, n)| n.bounds())
+            .unwrap_or_else(|| panic!("Missing {label}"))
+    };
+    let title = position(gpui::Role::Heading, "Review brief");
+    let warning = position(
+        gpui::Role::Label,
+        "You can’t recall the brief or files sent to a Model.",
+    );
+    assert!(
+        warning.y0 > title.y1 + title.height() && warning.x0 < title.x0,
+        "{title:?} {warning:?}"
     );
 }
 

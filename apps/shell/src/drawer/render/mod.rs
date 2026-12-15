@@ -33,6 +33,10 @@ pub(crate) fn docked_ask_visible(picker_open: bool, share_menu_open: bool) -> bo
     !picker_open && !share_menu_open
 }
 
+fn disclosure_icon(expanded: bool, color: u32) -> Svg {
+    icon(if expanded { "chevron-down" } else { "chevron-right" }, color, 12.).flex_none()
+}
+
 mod asks;
 mod beside;
 mod chrome;
@@ -206,7 +210,8 @@ impl Render for AgentSurface {
         }
         // The act's row less its gutters, its rule, its kind, and its state.
         self.act_chars = ((column - 2. * style::GUTTER - 14. - 60. - 16. - 56.) / 7.25).max(12.) as usize;
-        let inline_question = in_thread
+        let composing = in_thread && !controller.confirm_promotion;
+        let inline_question = composing
             && state.task_parent().is_some()
             && controller.pending_question.as_ref().is_some_and(|q| !q.collapsed)
             && docked_ask_visible(self.picker_open, controller.share_menu.is_some());
@@ -215,7 +220,9 @@ impl Render for AgentSurface {
             .mx_auto()
             .px(px(style::GUTTER))
             .pt(px(16.))
-            .pb(px(if controller.review_details {
+            .pb(px(if self.picker_open {
+                8.
+            } else if controller.review_details {
                 12.
             } else if inline_question {
                 14.
@@ -309,8 +316,6 @@ impl Render for AgentSurface {
                         .p(px(18.))
                         .rounded(px(style::RADIUS_L))
                         .bg(rgb(style::block_fill(p)))
-                        .border_1()
-                        .border_color(rgb(style::hairline(p)))
                         .flex()
                         .flex_col()
                         .gap(px(8.))
@@ -459,6 +464,7 @@ impl Render for AgentSurface {
                 && (state.missing_model().is_some() || state.no_models_available());
             let hint = |key: &'static str, says: &'static str| {
                 div()
+                    .min_h(px(style::CONTROL))
                     .flex()
                     .items_center()
                     .gap(px(8.))
@@ -483,40 +489,40 @@ impl Render for AgentSurface {
             let icon_hint = |id: &'static str,
                              glyph: &'static str,
                              says: &'static str,
-                             action: ThreadAction,
+                             menu: ShareMenuKind,
                              cx: &mut Context<Self>| {
-                let click = action.clone();
-                div()
+                let live = state.can_share();
+                let ink = if live { evidence::link_ink(p) } else { p.muted };
+                let button = div()
                     .id(id)
                     .mx(px(-6.))
-                    .px(px(6.))
-                    .py(px(3.))
+                    .px(px(5.))
+                    .min_h(px(style::CONTROL))
+                    .border_1()
+                    .border_color(transparent_black())
+                    .focus(move |s| s.border_color(rgb(p.focus)))
                     .rounded(px(style::RADIUS_S))
                     .flex()
                     .items_center()
                     .gap(px(8.))
-                    .cursor_pointer()
-                    .hover(move |s| s.bg(rgb(style::hover_fill(p))))
+                    .when(live, |d| d.hover(move |s| s.bg(rgb(style::hover_fill(p)))))
                     .child(
                         div()
                             .flex_none()
                             .w(px(64.))
                             .flex()
                             .items_center()
-                            .child(icon(glyph, p.text, 14.)),
+                            .child(icon(glyph, ink, 14.)),
                     )
                     .child(
                         div()
                             .flex_1()
                             .min_w_0()
                             .text_size(px(style::UI))
-                            .text_color(rgb(p.muted))
+                            .text_color(rgb(ink))
                             .child(says),
-                    )
-                    .on_click(cx.listener(move |this, _, w, cx| {
-                        this.close_picker(true, w, cx);
-                        this.action(click.clone(), w, cx);
-                    }))
+                    );
+                Self::share_trigger(button, says, menu, controller.share_menu, live, cx)
             };
             body = body.child(
                 div()
@@ -543,22 +549,22 @@ impl Render for AgentSurface {
                                 .pt(px(8.))
                                 .flex()
                                 .flex_col()
-                                .gap(px(6.))
+                                .gap(px(2.))
                                 .child(hint("/", "Every command"))
                                 .child(hint("/model", "Pick the Model"))
-                                .child(hint("/mode", "How much the Agent asks before it acts"))
+                                .child(hint("/mode", "How much the Agent asks before it acts").mb(px(10.)))
                                 .child(icon_hint(
                                     "empty-hint-clipboard",
                                     "clipboard",
                                     "Share clipboard",
-                                    ThreadAction::ToggleShareMenu,
+                                    ShareMenuKind::Clipboard,
                                     cx,
                                 ))
                                 .child(icon_hint(
                                     "empty-hint-window",
                                     "display",
                                     "Share a window or display",
-                                    ThreadAction::ToggleVisualShareMenu,
+                                    ShareMenuKind::Visual,
                                     cx,
                                 )),
                         )
@@ -597,7 +603,12 @@ impl Render for AgentSurface {
             );
         }
 
-        let show_newest = in_thread && !to_bottom && !state.turns().is_empty() && !self.near_bottom();
+        const NEWEST_HEIGHT: f32 = 68.;
+        let show_newest = in_thread
+            && !to_bottom
+            && !state.turns().is_empty()
+            && !self.near_bottom()
+            && self.scroll.active.handle.bounds().size.height >= px(NEWEST_HEIGHT);
         let error = if showing_project_form {
             None
         } else {
@@ -638,7 +649,7 @@ impl Render for AgentSurface {
                 cx,
             ))
             .when(in_thread && state.task_parent().is_some(), |main| {
-                main.child(self.review_identity(state, column, p, cx))
+                main.child(self.review_identity(&controller, column, p, cx))
                     .children(self.review_ownership(&controller, column, p, cx))
             })
             .when(in_thread, |main| {
@@ -649,6 +660,7 @@ impl Render for AgentSurface {
                 div()
                     .when(!inline_question, gpui::Styled::flex_1)
                     .min_h_0()
+                    .overflow_hidden()
                     .relative()
                     .flex()
                     .flex_col()
@@ -679,19 +691,13 @@ impl Render for AgentSurface {
                         area.child(top_fade(p))
                     })
                     .when(show_newest, |area| {
-                        area.child(
-                            div()
-                                .absolute()
-                                .bottom_0()
-                                .left_0()
-                                .w_full()
-                                .h(px(68.))
-                                .bg(linear_gradient(
-                                    180.,
-                                    linear_color_stop(rgba(p.canvas << 8), 0.),
-                                    linear_color_stop(rgb(p.canvas), 0.35),
-                                )),
-                        )
+                        area.child(div().absolute().bottom_0().left_0().w_full().h(px(NEWEST_HEIGHT)).bg(
+                            linear_gradient(
+                                180.,
+                                linear_color_stop(rgba(p.canvas << 8), 0.),
+                                linear_color_stop(rgb(p.canvas), 0.35),
+                            ),
+                        ))
                         .child(
                             div()
                                 .absolute()
@@ -722,9 +728,11 @@ impl Render for AgentSurface {
                                         .child(icon("chevron-down", p.text, 14.))
                                         .child("Newest")
                                         .child(tracked(&self.frame, "newest".into(), false))
-                                        .on_click(cx.listener(|this, _, w, cx| {
+                                        .on_click(cx.listener(move |this, _, w, cx| {
                                             this.scroll_to_bottom = true;
-                                            this.focus_composer(w, cx);
+                                            if composing {
+                                                this.focus_composer(w, cx);
+                                            }
                                             cx.notify();
                                         })),
                                 ),
@@ -741,8 +749,6 @@ impl Render for AgentSurface {
                             .py(px(8.))
                             .rounded(px(style::RADIUS_M))
                             .bg(rgb(style::block_fill(p)))
-                            .border_1()
-                            .border_color(rgb(style::hairline(p)))
                             .flex()
                             .items_start()
                             .gap(px(8.))
@@ -773,7 +779,7 @@ impl Render for AgentSurface {
             .when(!split && view == View::List, |main| {
                 main.child(self.thread_list_footer("list-settings", p, cx))
             })
-            .when(in_thread, |main| {
+            .when(composing, |main| {
                 main.child(self.composer_area(&controller, column, composer_focused, p, window, cx))
             })
             .when(showing_project_form, |main| {
@@ -1047,6 +1053,7 @@ impl Render for AgentSurface {
                     && !list_view
                     && !confirm_delete
                     && !form_open
+                    && !this.model.read(cx).agent.confirm_promotion()
                     && this.reachable
                     && let Some(digit) = key.chars().next().and_then(|c| c.to_digit(10)).filter(|d| *d >= 1)
                     && let (share_open, Some(ask)) = {
@@ -1104,6 +1111,9 @@ impl Render for AgentSurface {
                 } else if key == "escape" && this.picker_open {
                     cx.stop_propagation();
                     this.close_picker(false, w, cx);
+                } else if key == "escape" && this.model.read(cx).agent.share_menu_open() {
+                    cx.stop_propagation();
+                    this.dispatch_intent(AgentIntent::Dismiss, w, cx);
                 } else if key == "escape" && confirm_delete {
                     this.action(ThreadAction::CancelDelete, w, cx);
                 } else if key == "escape" && this.model.read(cx).agent.confirm_promotion() {

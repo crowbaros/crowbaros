@@ -14,9 +14,12 @@ pub(super) fn render_left_rail(
 ) -> gpui::Stateful<gpui::Div> {
     let connected = state.connected;
     let mut rail = crate::view::widgets::scrollable(palette, "harnesses-list-scroll", window, cx)
-        .w((window.viewport_size().width * 0.235).clamp(px(192.), px(232.)))
+        .role(Role::List)
+        .aria_label("Harnesses")
+        .w((window.viewport_size().width * 0.235).clamp(px(192.), px(232.)) + px(8.))
+        .m(px(-4.))
+        .p(px(4.))
         .flex_none()
-        .h_full()
         .gap(px(4.))
         .flex()
         .flex_col();
@@ -62,21 +65,24 @@ pub(super) fn render_left_rail(
             .flex_none()
             .rounded(px(RADIUS_CONTROL))
             .px(px(8.))
-            .py(px(10.0))
+            .py(px(8.))
             .when(selected, |d| d.bg(gpui::rgba(palette.selection_bg())))
             .when(!selected, |d| d.hover(move |s| s.bg(rgb(palette.surface))))
             .cursor_pointer()
             .flex()
             .items_center()
             .gap(px(6.0))
-            .child(div().pb(px(4.0)).child(harness_icon(
-                inst.config.kind,
-                &inst.config.accent,
-                has_twin(inst, &state.snapshot().instances),
-                20.0,
-                if selected { palette.surface } else { palette.canvas },
-                palette,
-            )))
+            .child(
+                harness_icon(
+                    inst.config.kind,
+                    &inst.config.accent,
+                    has_twin(inst, &state.snapshot().instances),
+                    20.0,
+                    if selected { palette.surface } else { palette.canvas },
+                    palette,
+                )
+                .mb_auto(),
+            )
             .child(
                 div()
                     .flex_1()
@@ -94,13 +100,21 @@ pub(super) fn render_left_rail(
                                 FontWeight::SEMIBOLD
                             })
                             .text_color(rgb(palette.text))
-                            .line_clamp(3)
-                            .overflow_hidden()
+                            .line_clamp(2)
+                            .text_ellipsis()
                             .child(inst.config.name.clone()),
                     )
-                    .child(status.line(true, palette)),
-            )
-            .child(toggle);
+                    .child(
+                        div()
+                            .w_full()
+                            .flex()
+                            .items_center()
+                            .justify_between()
+                            .gap(px(6.))
+                            .child(status.line(true, palette))
+                            .child(toggle),
+                    ),
+            );
 
         rail = rail.child(attach_activation(
             row,

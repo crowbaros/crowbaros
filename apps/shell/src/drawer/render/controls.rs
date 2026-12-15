@@ -8,7 +8,7 @@ use super::*;
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(crate) struct ButtonColors {
     pub(crate) bg: Option<u32>,
-    pub(crate) border: u32,
+    pub(crate) border: Option<u32>,
     pub(crate) text: u32,
     pub(crate) focus_bg: Option<u32>,
     pub(crate) focus_border: u32,
@@ -20,7 +20,7 @@ pub(crate) fn button_colors(p: Palette, primary: bool) -> ButtonColors {
     if primary {
         ButtonColors {
             bg: Some(p.accent),
-            border: p.accent,
+            border: Some(p.accent),
             text: p.on_accent,
             focus_bg: Some(p.accent),
             focus_border: p.text,
@@ -30,7 +30,7 @@ pub(crate) fn button_colors(p: Palette, primary: bool) -> ButtonColors {
     } else {
         ButtonColors {
             bg: None,
-            border: p.line,
+            border: None,
             text: p.text,
             focus_bg: Some(p.surface),
             focus_border: p.focus,
@@ -147,7 +147,7 @@ pub(super) fn control_id(action: &ThreadAction) -> String {
 pub(crate) fn danger_colors(p: Palette) -> ButtonColors {
     ButtonColors {
         bg: None,
-        border: p.danger(),
+        border: Some(p.danger()),
         text: p.danger(),
         focus_bg: Some(style::mix(p.canvas, p.danger(), 0.14)),
         focus_border: p.text,
@@ -269,8 +269,11 @@ impl AgentSurface {
         let control = control_id(&action);
         div()
             .id(id)
+            .role(Role::Button)
+            .aria_label(label.clone())
+            .aria_disabled(!enabled)
             .relative()
-            .tab_index(0)
+            .when(enabled, |d| d.tab_index(0))
             .min_h(px(style::CONTROL))
             .px(px(12.))
             .py(px(3.))
@@ -278,7 +281,7 @@ impl AgentSurface {
             .items_center()
             .rounded(px(style::RADIUS_S))
             .border_1()
-            .border_color(rgb(colors.border))
+            .border_color(colors.border.map_or_else(transparent_black, |color| rgb(color).into()))
             .text_size(px(style::UI))
             .text_color(rgb(colors.text))
             .when_some(colors.bg, |s, bg| s.bg(rgb(bg)))
@@ -439,12 +442,8 @@ impl AgentSurface {
             .text_color(rgb(color))
             .cursor_pointer()
             .hover(move |s| s.text_color(rgb(p.text)))
+            .child(disclosure_icon(open, color))
             .child(div().min_w_0().overflow_hidden().text_ellipsis().child(label))
-            .child(
-                div()
-                    .flex_none()
-                    .child(icon(if open { "chevron-down" } else { "chevron-right" }, color, 12.)),
-            )
             .child(self.thread_control(control))
             .on_click(cx.listener(move |this, _, w, cx| {
                 this.action(action.clone(), w, cx);
@@ -477,11 +476,7 @@ impl AgentSurface {
             .text_color(rgb(color))
             .cursor_pointer()
             .hover(move |s| s.text_color(rgb(p.text)))
-            .child(
-                div()
-                    .flex_none()
-                    .child(icon(if open { "chevron-down" } else { "chevron-right" }, color, 14.)),
-            )
+            .child(disclosure_icon(open, color))
             .child(text)
             .child(self.thread_control(control))
             .on_click(cx.listener(move |this, _, w, cx| {

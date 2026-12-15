@@ -49,15 +49,12 @@ pub(super) fn render_add_wizard(
         .h(px(40.))
         .flex()
         .items_center()
-        .gap(px(12.));
+        .gap(px(28.));
     let mut complete = true;
     for (step, num, label) in steps {
         let active = wizard.step == step;
         if active {
             stepper = stepper.aria_label(format!("Step {num} of 3 · {label}"));
-        }
-        if step != AddStep::Kind {
-            stepper = stepper.child(div().flex_1().h(px(1.)).bg(gpui::rgba((palette.line << 8) | 0x78)));
         }
         complete &= !active;
         stepper = stepper.child(
@@ -70,13 +67,7 @@ pub(super) fn render_add_wizard(
                     div()
                         .size(px(20.0))
                         .rounded_full()
-                        .border_1()
-                        .border_color(rgb(if active || complete {
-                            palette.accent
-                        } else {
-                            palette.line
-                        }))
-                        .when(active, |d| d.bg(rgb(palette.accent)))
+                        .bg(rgb(if active { palette.accent } else { palette.surface }))
                         .flex()
                         .items_center()
                         .justify_center()
@@ -174,7 +165,6 @@ pub(super) fn render_add_wizard(
                     .px(px(14.0))
                     .py(px(10.0))
                     .rounded(px(RADIUS_CONTROL))
-                    .bg(rgb(palette.surface))
                     .when(active, |d| d.bg(gpui::rgba(palette.selection_bg())))
                     .border_1()
                     .border_color(if kind_focused {
@@ -183,7 +173,7 @@ pub(super) fn render_add_wizard(
                         gpui::transparent_black().into()
                     })
                     .cursor_pointer()
-                    .when(!active, |d| d.hover(move |s| s.bg(rgb(palette.surface_elevated))))
+                    .when(!active, |d| d.hover(move |s| s.bg(rgb(palette.surface))))
                     .flex()
                     .items_center()
                     .gap(px(12.0))

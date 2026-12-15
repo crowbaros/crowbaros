@@ -2,11 +2,11 @@
 use crate::state::LeverSettingsState;
 use crate::view::icons::Icon;
 use crate::view::widgets::{
-    WidgetCtx, attach_activation, ghost_action, ghost_icon_action, settings_row, subtle_button, switch,
+    DISABLED_TEXT, WidgetCtx, attach_activation, ghost_action, ghost_icon_action, settings_row, subtle_button, switch,
 };
 use crate::view::{Editor, LeverSettingsView};
 use crowbar_protocol::lever::HarnessInstanceStatus;
-use crowbar_ui::{FONT_MONO, TEXT_BODY, TEXT_SECTION, TEXT_SUPPORTING, TEXT_TECHNICAL, UiPalette};
+use crowbar_ui::{FONT_MONO, TEXT_BODY, TEXT_SECTION, TEXT_SUPPORTING, UiPalette};
 use gpui::{Context, Div, FontWeight, Role, Window, div, prelude::*, px, rgb};
 
 pub(super) fn render_models_section(
@@ -14,9 +14,9 @@ pub(super) fn render_models_section(
     state: &LeverSettingsState,
     inst: &HarnessInstanceStatus,
     palette: UiPalette,
-    window: &Window,
+    window: &mut Window,
     cx: &mut Context<LeverSettingsView>,
-) -> Div {
+) -> (Div, Div) {
     let connected = state.connected;
     let id = inst.config.id.clone();
     let rows = state.resolved_models_for(&id);
@@ -51,87 +51,60 @@ pub(super) fn render_models_section(
         )
     };
 
-    let mut section = div().w_full().pt(px(4.)).flex().flex_col();
-    let suggestion_id = id.clone();
-    let key = format!("harness-suggestions-{id}");
-    let focus = view.focus_for(&key, cx);
-    section = section.child(
-        settings_row(
-            "Suggest next message",
-            Some("Show a prediction after a reply when supported. May use extra tokens."),
-            switch(
-                key,
-                "Suggest next message",
-                inst.config.prompt_suggestions,
-                connected && state.snapshot().settings_error.is_none(),
-                WidgetCtx::new(&focus, focus.is_focused(window), palette),
-                view.action_cb(cx, move |this, _, cx| {
-                    this.state.toggle_suggestions(&suggestion_id, this.backend.as_ref());
-                    cx.notify();
+    let actions = div()
+        .w_full()
+        .pt(px(4.))
+        .px(px(16.))
+        .flex()
+        .items_center()
+        .justify_between()
+        .gap(px(8.0))
+        .child(
+            div()
+                .flex_1()
+                .min_w_0()
+                .text_size(px(TEXT_SECTION))
+                .font_weight(FontWeight::SEMIBOLD)
+                .text_color(rgb(palette.text))
+                .child(if automatic {
+                    "Harness default".into()
+                } else if total == 0 {
+                    "No Models listed".into()
+                } else if hidden_count > 0 {
+                    format!("{} shown · {hidden_count} hidden", total - hidden_count)
+                } else {
+                    format!("{total} shown")
                 }),
-            ),
-            palette,
         )
-        .pb(px(12.)),
-    );
-    if inst.config.kind.native_background_compaction() || inst.config.kind.idle_compaction() {
-        section = section.child(compaction_row(
-            view,
-            inst,
-            connected && state.snapshot().settings_error.is_none(),
-            palette,
-            window,
-            cx,
-        ));
-    }
-    section = section.child(
-        div()
-            .px(px(16.))
-            .pb(px(6.0))
-            .flex()
-            .items_center()
-            .justify_between()
-            .gap(px(8.0))
-            .child(
-                div()
-                    .flex_1()
-                    .min_w_0()
-                    .text_size(px(TEXT_SECTION))
-                    .font_weight(FontWeight::SEMIBOLD)
-                    .text_color(rgb(palette.text))
-                    .child(if automatic {
-                        "Harness default".into()
-                    } else if total == 0 {
-                        "No Models listed".into()
-                    } else if hidden_count > 0 {
-                        format!("{} shown · {hidden_count} hidden", total - hidden_count)
-                    } else {
-                        format!("{total} shown")
+        .child(
+            div()
+                .flex()
+                .items_center()
+                .gap(px(4.0))
+                .child(ghost_action(
+                    refresh_id,
+                    if refreshing { "Refreshing…" } else { "Refresh" },
+                    false,
+                    can_refresh,
+                    WidgetCtx::new(&refresh_focus, refresh_focused, palette),
+                    view.action_cb(cx, move |this, _, cx| {
+                        this.spawn_refresh_models(id_refresh.clone(), true, cx);
                     }),
-            )
-            .child(
-                div()
-                    .flex()
-                    .items_center()
-                    .gap(px(4.0))
-                    .child(ghost_action(
-                        refresh_id,
-                        if refreshing { "Refreshing…" } else { "Refresh" },
-                        false,
-                        can_refresh,
-                        WidgetCtx::new(&refresh_focus, refresh_focused, palette),
-                        view.action_cb(cx, move |this, _, cx| {
-                            this.spawn_refresh_models(id_refresh.clone(), true, cx);
-                        }),
-                    ))
-                    .when(!adding && !automatic, |row| row.child(edit_action(cx))),
-            ),
-    );
+                ))
+                .when(!adding && !automatic, |row| row.child(edit_action(cx))),
+        );
 
+    let mut toolbar = div()
+        .w_full()
+        .flex_none()
+        .flex()
+        .flex_col()
+        .child(actions)
+        .when(!adding, |d| d.pb(px(8.)));
     if adding {
         let submit_focus = view.focus_for("models-add-submit", cx);
         let submit_focused = submit_focus.is_focused(window);
-        section = section.child(
+        toolbar = toolbar.child(
             div()
                 .w_full()
                 .px(px(16.))
@@ -161,10 +134,16 @@ pub(super) fn render_models_section(
         );
     }
 
+    let mut section = div()
+        .w_full()
+        .pt(px(4.))
+        .flex()
+        .flex_col()
+        .child(model_preferences(view, state, inst, palette, window, cx));
     if total == 0 {
         let hint = state.empty_models_hint(inst);
         let setup = view.focus_for("models-open-setup", cx);
-        return section.child(
+        let empty = section.child(
             div()
                 .mx(px(16.))
                 .mt(px(8.))
@@ -193,19 +172,20 @@ pub(super) fn render_models_section(
                     ))
                 }),
         );
+        return (toolbar, empty);
     }
 
     section = section.child(
         div()
             .w_full()
             .px(px(16.))
-            .pb(px(8.))
+            .pb(px(4.))
             .text_size(px(TEXT_SUPPORTING))
             .text_color(rgb(palette.muted))
             .child(if automatic {
                 "This harness chooses its own Model. You can remove saved entries here."
             } else {
-                "Star favourites and choose which Models appear in the picker."
+                "Point or Tab to the arrows. Click or press Space to reorder."
             }),
     );
     for (idx, row) in rows.into_iter().enumerate() {
@@ -274,11 +254,133 @@ pub(super) fn render_models_section(
             }),
         );
 
+        let remove = row.added.then(|| {
+            let key = format!("model-rm-{mid}");
+            let focus = view.focus_for(&key, cx);
+            (key, focus)
+        });
+        let focused = star_focused
+            || up_focused
+            || down_focused
+            || vis_focused
+            || remove.as_ref().is_some_and(|(_, focus)| focus.is_focused(window));
+        let tools = div()
+            .flex()
+            .items_center()
+            .gap(px(10.))
+            .when(!focused && !automatic, |d| {
+                d.opacity(0.).group_hover("model-row", |s| s.opacity(1.))
+            })
+            .when_some(remove, |d, (rm_id, rm_focus)| {
+                let after_removal = if !automatic {
+                    toggle_add_focus.clone()
+                } else if can_refresh {
+                    refresh_focus.clone()
+                } else {
+                    view.focus_for(&view.detail.tab_key(), cx)
+                };
+                let rm_focused = rm_focus.is_focused(window);
+                d.child(
+                    ghost_icon_action(
+                        rm_id,
+                        Icon::Close
+                            .draw(16., if rm_focused { palette.danger } else { palette.muted })
+                            .when(connected, |icon| {
+                                icon.group_hover("remove-model", |s| s.text_color(rgb(palette.danger)))
+                            }),
+                        format!("Remove added Model {mid}"),
+                        true,
+                        connected,
+                        WidgetCtx::new(&rm_focus, rm_focused, palette),
+                        view.action_cb(cx, move |this, window, cx| {
+                            if this.state.remove_custom_model(&inst_rm, &mid_rm, this.backend.as_ref()) {
+                                window.focus(&after_removal, cx);
+                            }
+                            cx.notify();
+                        }),
+                    )
+                    .size(px(28.))
+                    .px_0()
+                    .mr(px(2.))
+                    .group("remove-model"),
+                )
+            })
+            .child(
+                div()
+                    .flex()
+                    .gap(px(2.))
+                    .child(
+                        ghost_icon_action(
+                            up_id,
+                            Icon::Earlier
+                                .draw(15., if up_focused { palette.text } else { palette.muted })
+                                .when(can_choose && idx > 0, |icon| {
+                                    icon.group_hover("earlier", |s| s.text_color(rgb(palette.text)))
+                                }),
+                            format!("Move Model {mid} up"),
+                            false,
+                            can_choose && idx > 0,
+                            WidgetCtx::new(&up_focus, up_focused, palette),
+                            view.action_cb(cx, move |this, window, cx| {
+                                if this.state.move_model(&inst_up, &mid_up, -1, this.backend.as_ref()) {
+                                    this.reveal_moved_model.set(true);
+                                    if idx == 1 {
+                                        window.focus(&this.focus_for(&format!("model-down-{mid_up}"), cx), cx);
+                                    }
+                                }
+                                cx.notify();
+                            }),
+                        )
+                        .size(px(28.))
+                        .px_0()
+                        .group("earlier"),
+                    )
+                    .child(
+                        ghost_icon_action(
+                            down_id,
+                            Icon::Later
+                                .draw(15., if down_focused { palette.text } else { palette.muted })
+                                .when(can_choose && idx + 1 < total, |icon| {
+                                    icon.group_hover("later", |s| s.text_color(rgb(palette.text)))
+                                }),
+                            format!("Move Model {mid} down"),
+                            false,
+                            can_choose && idx + 1 < total,
+                            WidgetCtx::new(&down_focus, down_focused, palette),
+                            view.action_cb(cx, move |this, window, cx| {
+                                if this.state.move_model(&inst_down, &mid_down, 1, this.backend.as_ref()) {
+                                    this.reveal_moved_model.set(true);
+                                    if idx + 2 == total {
+                                        window.focus(&this.focus_for(&format!("model-up-{mid_down}"), cx), cx);
+                                    }
+                                }
+                                cx.notify();
+                            }),
+                        )
+                        .size(px(28.))
+                        .px_0()
+                        .group("later"),
+                    ),
+            );
+
         section = section.child(
             div()
                 .w_full()
                 .px(px(16.))
-                .py(px(6.0))
+                .py(px(if window.viewport_size().height < px(700.) {
+                    5.
+                } else {
+                    8.
+                }))
+                .group("model-row")
+                .when(focused, |d| {
+                    d.on_children_prepainted(|children, window, _| {
+                        if let Some(name) = children.first() {
+                            crate::view::widgets::reveal_on_focus(*name, window);
+                        }
+                    })
+                })
+                .line_height(px(18.))
                 .rounded(px(8.))
                 .hover(move |s| s.bg(rgb(palette.surface_elevated)))
                 .flex()
@@ -309,16 +411,20 @@ pub(super) fn render_models_section(
                                         .font_weight(FontWeight::SEMIBOLD)
                                         .text_color(rgb(if row.hidden { palette.muted } else { palette.text }))
                                         .line_clamp(2)
-                                        .overflow_hidden()
+                                        .text_ellipsis()
                                         .child(row.name),
                                 )
                                 .child(
                                     div()
                                         .w_full()
-                                        .truncate()
-                                        .text_ellipsis_middle()
+                                        .id(format!("model-id-{mid}"))
+                                        .role(Role::Label)
+                                        .aria_label(row.id.clone())
+                                        .line_clamp(2)
+                                        .text_ellipsis()
+                                        .line_height(px(16.))
                                         .font_family(FONT_MONO)
-                                        .text_size(px(TEXT_TECHNICAL))
+                                        .text_size(px(TEXT_SUPPORTING))
                                         .text_color(rgb(palette.muted))
                                         .child(row.id),
                                 ),
@@ -330,99 +436,7 @@ pub(super) fn render_models_section(
                         .flex()
                         .items_center()
                         .gap(px(10.))
-                        .when(row.added, |d| {
-                            let after_removal = if !automatic {
-                                toggle_add_focus.clone()
-                            } else if can_refresh {
-                                refresh_focus.clone()
-                            } else {
-                                view.focus_for(&view.detail.tab_key(), cx)
-                            };
-                            let rm_id = format!("model-rm-{mid}");
-                            let rm_focus = view.focus_for(&rm_id, cx);
-                            let rm_focused = rm_focus.is_focused(window);
-                            d.child(
-                                ghost_icon_action(
-                                    rm_id,
-                                    Icon::Close
-                                        .draw(16., if rm_focused { palette.danger } else { palette.muted })
-                                        .when(connected, |icon| {
-                                            icon.group_hover("remove-model", |s| s.text_color(rgb(palette.danger)))
-                                        }),
-                                    format!("Remove added Model {mid}"),
-                                    true,
-                                    connected,
-                                    WidgetCtx::new(&rm_focus, rm_focused, palette),
-                                    view.action_cb(cx, move |this, window, cx| {
-                                        if this.state.remove_custom_model(&inst_rm, &mid_rm, this.backend.as_ref()) {
-                                            window.focus(&after_removal, cx);
-                                        }
-                                        cx.notify();
-                                    }),
-                                )
-                                .size(px(28.))
-                                .px_0()
-                                .mr(px(2.))
-                                .group("remove-model"),
-                            )
-                        })
-                        .child(
-                            div()
-                                .flex()
-                                .gap(px(2.))
-                                .bg(rgb(palette.canvas).opacity(0.55))
-                                .rounded(px(7.))
-                                .child(
-                                    ghost_icon_action(
-                                        up_id,
-                                        Icon::Earlier
-                                            .draw(15., if up_focused { palette.text } else { palette.muted })
-                                            .when(can_choose && idx > 0, |icon| {
-                                                icon.group_hover("earlier", |s| s.text_color(rgb(palette.text)))
-                                            }),
-                                        format!("Move Model {mid} up"),
-                                        false,
-                                        can_choose && idx > 0,
-                                        WidgetCtx::new(&up_focus, up_focused, palette),
-                                        view.action_cb(cx, move |this, window, cx| {
-                                            if this.state.move_model(&inst_up, &mid_up, -1, this.backend.as_ref())
-                                                && idx == 1
-                                            {
-                                                window.focus(&this.focus_for(&format!("model-down-{mid_up}"), cx), cx);
-                                            }
-                                            cx.notify();
-                                        }),
-                                    )
-                                    .size(px(28.))
-                                    .px_0()
-                                    .group("earlier"),
-                                )
-                                .child(
-                                    ghost_icon_action(
-                                        down_id,
-                                        Icon::Later
-                                            .draw(15., if down_focused { palette.text } else { palette.muted })
-                                            .when(can_choose && idx + 1 < total, |icon| {
-                                                icon.group_hover("later", |s| s.text_color(rgb(palette.text)))
-                                            }),
-                                        format!("Move Model {mid} down"),
-                                        false,
-                                        can_choose && idx + 1 < total,
-                                        WidgetCtx::new(&down_focus, down_focused, palette),
-                                        view.action_cb(cx, move |this, window, cx| {
-                                            if this.state.move_model(&inst_down, &mid_down, 1, this.backend.as_ref())
-                                                && idx + 2 == total
-                                            {
-                                                window.focus(&this.focus_for(&format!("model-up-{mid_down}"), cx), cx);
-                                            }
-                                            cx.notify();
-                                        }),
-                                    )
-                                    .size(px(28.))
-                                    .px_0()
-                                    .group("later"),
-                                ),
-                        )
+                        .child(tools)
                         .child(switch(
                             vis_id,
                             format!("Show Model {mid_hide}"),
@@ -439,7 +453,105 @@ pub(super) fn render_models_section(
         );
     }
 
+    (toolbar, section.pb(px(12.)))
+}
+
+fn model_preferences(
+    view: &LeverSettingsView,
+    state: &LeverSettingsState,
+    inst: &HarnessInstanceStatus,
+    palette: UiPalette,
+    window: &mut Window,
+    cx: &mut Context<LeverSettingsView>,
+) -> Div {
+    let config = &inst.config;
+    let id = &config.id;
+    let has_compaction = config.kind.native_background_compaction() || config.kind.idle_compaction();
+    let label = if has_compaction {
+        "Suggestions and compaction"
+    } else {
+        "Suggestions"
+    };
+    let on_off = |on| if on { "on" } else { "off" };
+    let mut summary = format!("Suggestions {}", on_off(config.prompt_suggestions));
+    if has_compaction {
+        let mode = compaction_setting(inst).map_or("default", on_off);
+        summary = format!("{summary} · Compaction {mode}");
+    }
+    let key = format!("model-preferences-{id}");
+    let expanded = view.expanded_model_preferences.contains(id);
+    let instance = id.clone();
+    let focus = view.focus_for(&key, cx);
+    let button = attach_activation(
+        div()
+            .id(key)
+            .role(Role::Button)
+            .aria_label(label)
+            .aria_value(summary.clone())
+            .aria_expanded(expanded)
+            .h(px(28.))
+            .px(px(6.))
+            .mx(px(10.))
+            .rounded(px(6.))
+            .flex()
+            .items_center()
+            .gap(px(6.))
+            .text_size(px(TEXT_SUPPORTING))
+            .text_color(rgb(palette.muted))
+            .cursor_pointer()
+            .hover(move |s| s.bg(rgb(palette.surface_elevated)).text_color(rgb(palette.text)))
+            .child(Icon::Disclosure(expanded).draw(12., palette.muted))
+            .child(summary),
+        &focus,
+        focus.is_focused(window),
+        true,
+        false,
+        palette,
+        view.action_cb(cx, move |this, _, cx| {
+            if !this.expanded_model_preferences.remove(&instance) {
+                this.expanded_model_preferences.insert(instance.clone());
+            }
+            cx.notify();
+        }),
+    );
+    let mut section = div().w_full().flex().flex_col().mb(px(4.)).child(button);
+    if !expanded {
+        return section;
+    }
+    let enabled = state.connected && state.snapshot().settings_error.is_none();
+    let suggestion_id = id.clone();
+    let key = format!("harness-suggestions-{id}");
+    let focus = view.focus_for(&key, cx);
+    section = section.child(
+        settings_row(
+            "Suggest next message",
+            Some("Show a prediction after a reply when supported. May use extra tokens."),
+            switch(
+                key,
+                "Suggest next message",
+                inst.config.prompt_suggestions,
+                enabled,
+                WidgetCtx::new(&focus, focus.is_focused(window), palette),
+                view.action_cb(cx, move |this, _, cx| {
+                    this.state.toggle_suggestions(&suggestion_id, this.backend.as_ref());
+                    cx.notify();
+                }),
+            ),
+            palette,
+        )
+        .pb(px(12.)),
+    );
+    if has_compaction {
+        section = section.child(compaction_row(view, inst, enabled, palette, window, cx));
+    }
     section
+}
+
+fn compaction_setting(inst: &HarnessInstanceStatus) -> Option<bool> {
+    let config = &inst.config;
+    config
+        .background_compaction
+        .or(config.kind.idle_compaction().then_some(false))
 }
 
 fn compaction_row(
@@ -452,32 +564,33 @@ fn compaction_row(
 ) -> Div {
     let config = &inst.config;
     let idle = config.kind.idle_compaction();
-    let mut choices = div().flex().flex_none().gap(px(4.));
+    let mut choices = div()
+        .flex()
+        .flex_none()
+        .gap(px(2.))
+        .p(px(2.))
+        .rounded(px(8.))
+        .bg(rgb(palette.canvas));
     for (label, value) in [("Default", None), ("On", Some(true)), ("Off", Some(false))] {
         if idle && value.is_none() {
             continue;
         }
-        let selected = config.background_compaction.or(idle.then_some(false)) == value;
+        let selected = compaction_setting(inst) == value;
         let id = config.id.clone();
         let key = format!("harness-compaction-{id}-{label}");
         let focus = view.focus_for(&key, cx);
-        choices = choices.child(
-            subtle_button(
-                key,
-                label,
-                selected,
-                false,
-                enabled,
-                WidgetCtx::new(&focus, focus.is_focused(window), palette),
-                view.action_cb(cx, move |this, _, cx| {
-                    this.state.set_compaction(&id, value, this.backend.as_ref());
-                    cx.notify();
-                }),
-            )
-            .aria_label(format!("Background compaction {label}"))
-            .aria_selected(selected)
-            .px(px(8.)),
-        );
+        choices = choices.child(attach_activation(
+            compaction_choice(key, label, selected, enabled, palette),
+            &focus,
+            focus.is_focused(window),
+            enabled,
+            false,
+            palette,
+            view.action_cb(cx, move |this, _, cx| {
+                this.state.set_compaction(&id, value, this.backend.as_ref());
+                cx.notify();
+            }),
+        ));
     }
     settings_row(
         "Background compaction",
@@ -487,4 +600,51 @@ fn compaction_row(
     )
     .pt(px(4.))
     .pb(px(12.))
+}
+
+fn compaction_choice(
+    key: String,
+    label: &'static str,
+    selected: bool,
+    enabled: bool,
+    palette: UiPalette,
+) -> gpui::Stateful<Div> {
+    div()
+        .id(key)
+        .role(Role::Button)
+        .aria_label(format!("Background compaction {label}"))
+        .aria_selected(selected)
+        .h(px(28.))
+        .px(px(8.))
+        .rounded(px(6.))
+        .flex()
+        .items_center()
+        .text_size(px(TEXT_SUPPORTING))
+        .text_color(rgb(if selected { palette.text } else { palette.muted }))
+        .when(selected, |d| {
+            d.bg(gpui::rgba(palette.selection_bg()))
+                .font_weight(FontWeight::SEMIBOLD)
+        })
+        .when(enabled, gpui::Styled::cursor_pointer)
+        .when(enabled && !selected, |d| d.hover(move |s| s.bg(rgb(palette.surface))))
+        .when(!enabled, |d| d.opacity(DISABLED_TEXT))
+        .child(label)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn disabled_compaction_choices_remain_readable_on_the_segment_track() {
+        use crowbar_ui::crowbar_theme::{builtin::builtin_themes, contrast_ratio};
+        for theme in builtin_themes() {
+            let p = UiPalette::from_theme(&theme);
+            let mut button = compaction_choice("compaction-off".into(), "Off", false, false, p);
+            let opacity = button.style().opacity.unwrap_or(1.);
+            let text = u32::from(rgb(p.canvas).blend(rgb(p.muted).opacity(opacity))) >> 8;
+            let ratio = contrast_ratio(text, p.canvas);
+            assert!(ratio >= 4., "{} {ratio}", theme.id);
+        }
+    }
 }

@@ -5,7 +5,7 @@ use crate::state::LeverSettingsState;
 use crowbar_protocol::lever::{HarnessInstanceStatus, HarnessKind, InstanceState};
 use crowbar_ui::{
     FONT_MONO, RADIUS_CARD, RADIUS_CONTROL, TEXT_BODY, TEXT_LABEL, TEXT_SUPPORTING, TEXT_TECHNICAL, UiPalette,
-    harness_marks,
+    compact::focus_ring, harness_marks,
 };
 use gpui::{
     Div, FocusHandle, Focusable, FontWeight, Role, SharedString, Stateful, Toggled, Window, div, prelude::*, px, rgb,
@@ -15,7 +15,7 @@ use std::cell::Cell;
 
 const SCROLL_EDGE: f32 = 18.;
 
-fn reveal_on_focus(bounds: gpui::Bounds<gpui::Pixels>, window: &mut Window) {
+pub(super) fn reveal_on_focus(bounds: gpui::Bounds<gpui::Pixels>, window: &mut Window) {
     let clip = window.content_mask().bounds;
     if !bounds.is_contained_within(&clip) || bounds.bottom() + px(SCROLL_EDGE) > clip.bottom() {
         window.request_autoscroll(bounds);
@@ -28,12 +28,13 @@ pub(super) fn scrollable(
     window: &mut Window,
     cx: &mut gpui::App,
 ) -> Stateful<Div> {
-    scroll_region(palette, id.into(), window, cx).0
+    scroll_region(palette, id.into(), false, window, cx).0
 }
 
 fn scroll_region(
     palette: UiPalette,
     id: String,
+    reveal_focus: bool,
     window: &mut Window,
     cx: &mut gpui::App,
 ) -> (Stateful<Div>, ScrollHandle) {
@@ -48,7 +49,7 @@ fn scroll_region(
     let indicator = handle.clone();
     let region = div()
         .on_children_prepainted(move |_, window, _| {
-            let Some(target) = window.take_autoscroll().filter(|_| moved) else {
+            let Some(target) = window.take_autoscroll().filter(|_| moved || reveal_focus) else {
                 return;
             };
             let clip = scroll.bounds();
@@ -94,10 +95,11 @@ pub(super) fn detail_scroll(
     palette: UiPalette,
     id: String,
     body: Div,
+    reveal_focus: bool,
     window: &mut Window,
     cx: &mut gpui::App,
 ) -> Stateful<Div> {
-    let (region, scroll) = scroll_region(palette, id, window, cx);
+    let (region, scroll) = scroll_region(palette, id, reveal_focus, window, cx);
     region.flex_shrink(1.).min_h_0().child(body).child(
         canvas(
             |_, _, _| (),
@@ -107,7 +109,7 @@ pub(super) fn detail_scroll(
                 if remaining <= px(1.) || clip.size.height < px(40.) {
                     return;
                 }
-                let edge = px(SCROLL_EDGE).min(remaining);
+                let edge = px(16.).min(remaining);
                 let bounds = gpui::Bounds::new(
                     point(clip.left(), clip.bottom() - edge),
                     gpui::size(clip.size.width - px(8.), edge),
@@ -221,9 +223,6 @@ impl<'a> WidgetCtx<'a> {
     }
 }
 
-/// Attaches mouse click + `Enter`/`Space` keyboard activation and a visible
-/// 1px focus border (reserving a transparent 1px border when unfocused so focus
-/// causes no layout shift).
 pub(crate) fn attach_activation(
     el: Stateful<Div>,
     focus: &FocusHandle,
@@ -233,11 +232,10 @@ pub(crate) fn attach_activation(
     palette: UiPalette,
     on_activate: impl Fn(&mut Window, &mut gpui::App) + 'static,
 ) -> Stateful<Div> {
-    let el = el.border_1().border_color(if focused && enabled {
-        rgb(palette.focus)
-    } else {
-        gpui::transparent_black().into()
-    });
+    let el = el
+        .border_1()
+        .border_color(gpui::transparent_black())
+        .focus_visible(move |s| focus_ring(s, palette));
     attach_activation_custom_border(el, focus, focused, enabled, stop_prop, on_activate)
 }
 
@@ -287,21 +285,7 @@ pub(crate) fn harness_icon(
     ground: u32,
     palette: UiPalette,
 ) -> Div {
-    harness_marks::harness_icon(kind, accent, false, size_px, ground, palette.is_dark).when(
-        twin && harness_marks::for_kind(kind).is_some(),
-        |mark| {
-            mark.child(
-                div()
-                    .absolute()
-                    .bottom(px(-6.))
-                    .left(px(2.))
-                    .right(px(2.))
-                    .h(px(3.))
-                    .rounded_full()
-                    .bg(rgb(accent_u32(accent, kind))),
-            )
-        },
-    )
+    harness_marks::harness_icon(kind, accent, twin, size_px, ground, palette.is_dark)
 }
 
 /// Whether another of `instances` is of the same kind as `inst`, so its icon
@@ -382,20 +366,14 @@ impl HarnessStatus {
                 gpui::HighlightStyle::color(rgb(palette.muted).into()),
             )]);
         }
-        div()
-            .min_w_0()
-            .flex()
-            .items_center()
-            .gap(px(5.))
-            .child(div().flex_none().size(px(8.)).rounded_full().bg(rgb(self.tone)))
-            .child(
-                div()
-                    .min_w_0()
-                    .truncate()
-                    .text_size(px(TEXT_SUPPORTING))
-                    .text_color(rgb(ink))
-                    .child(label),
-            )
+        div().min_w_0().flex().items_center().gap(px(5.)).child(
+            div()
+                .min_w_0()
+                .truncate()
+                .text_size(px(TEXT_SUPPORTING))
+                .text_color(rgb(ink))
+                .child(label),
+        )
     }
 }
 
@@ -497,22 +475,11 @@ pub(crate) fn switch(
     let label = label.into();
     let track_bg = if on { palette.accent } else { palette.canvas };
     let thumb_bg = if on { palette.on_accent } else { palette.muted };
-    let border = if ctx.focused && enabled {
-        palette.focus
-    } else if on {
-        palette.accent
-    } else {
-        palette.line
-    };
+    let border = if on { palette.accent } else { palette.line };
     let toggled = if on { Toggled::True } else { Toggled::False };
 
-    let el = div()
-        .id(id)
-        .flex_none()
-        .role(Role::Switch)
-        .aria_label(label.clone())
-        .tooltip(tip(label, palette))
-        .aria_toggled(toggled)
+    let track = div()
+        .relative()
         .w(px(34.0))
         .h(px(20.0))
         .rounded_full()
@@ -522,22 +489,24 @@ pub(crate) fn switch(
         .px(px(2.0))
         .flex()
         .items_center()
-        .when(ctx.focused && enabled, |d| {
-            d.child(
-                div()
-                    .absolute()
-                    .inset(px(-4.))
-                    .rounded_full()
-                    .border_1()
-                    .border_color(rgb(palette.focus)),
-            )
-        })
+        .when(ctx.focused && enabled, |d| focus_ring(d, palette))
         .when(on, gpui::Styled::justify_end)
         .when(!on, gpui::Styled::justify_start)
+        .child(div().w(px(14.0)).h(px(14.0)).rounded_full().bg(rgb(thumb_bg)));
+    let el = div()
+        .id(id)
+        .flex_none()
+        .role(Role::Switch)
+        .aria_label(label.clone())
+        .tooltip(tip(label, palette))
+        .aria_toggled(toggled)
+        .h(px(28.))
+        .flex()
+        .items_center()
         .when(enabled, |d| d.cursor_pointer().hover(|s| s.opacity(0.88)))
         .when(!enabled, |d| d.opacity(0.45))
         .on_mouse_down(gpui::MouseButton::Left, |_, _, cx| cx.stop_propagation())
-        .child(div().w(px(14.0)).h(px(14.0)).rounded_full().bg(rgb(thumb_bg)));
+        .child(track);
     attach_activation_custom_border(el, ctx.focus, ctx.focused, enabled, true, on_toggle)
 }
 
@@ -562,17 +531,20 @@ pub(super) fn named_action(
     ctx: WidgetCtx<'_>,
     on_click: impl Fn(&mut Window, &mut gpui::App) + 'static,
 ) -> Stateful<Div> {
+    let palette = ctx.palette;
+    let ink = if !enabled {
+        palette.muted
+    } else if danger {
+        palette.danger
+    } else {
+        crowbar_ui::crowbar_theme::ensure_contrast(palette.accent, palette.surface, 4.5)
+    };
     ghost_icon_action(id, text.into(), label, danger, enabled, ctx, on_click)
         .h(px(32.))
         .rounded(px(8.))
-        .text_color(rgb(if danger { ctx.palette.danger } else { ctx.palette.text }))
-        .when(!enabled, |button| disabled_button(button, ctx.palette))
+        .when(!enabled, |d| d.opacity(DISABLED_TEXT))
+        .text_color(rgb(ink))
         .font_weight(FontWeight::SEMIBOLD)
-        .border_color(rgb(if ctx.focused && enabled {
-            ctx.palette.focus
-        } else {
-            ctx.palette.line
-        }))
 }
 
 /// Quiet borderless ghost action with an explicit AccessKit `aria_label` (used
@@ -599,11 +571,8 @@ pub(crate) fn ghost_icon_action(
         .px(px(8.0))
         .rounded(px(6.0))
         .border_1()
-        .border_color(if ctx.focused && enabled {
-            rgb(palette.focus)
-        } else {
-            gpui::transparent_black().into()
-        })
+        .border_color(gpui::transparent_black())
+        .focus_visible(move |s| focus_ring(s, palette))
         .flex()
         .items_center()
         .justify_center()
@@ -669,15 +638,16 @@ pub(crate) fn dropdown_wrap(
         )
 }
 
+pub(super) const DISABLED_TEXT: f32 = 0.86;
+
 fn disabled_button(button: Stateful<Div>, palette: UiPalette) -> Stateful<Div> {
     button
-        .bg(rgb(palette.surface_elevated))
-        .border_color(rgb(palette.line))
+        .bg(rgb(palette.muted).opacity(0.08))
+        .border_color(gpui::transparent_black())
         .text_color(rgb(palette.muted))
-        .opacity(if palette.is_dark { 0.58 } else { 0.72 })
+        .opacity(DISABLED_TEXT)
 }
 
-/// Subtle bordered control reserved for primary or explicit confirmation actions.
 pub(crate) fn subtle_button(
     id: impl Into<SharedString>,
     label: impl Into<SharedString>,
@@ -689,12 +659,12 @@ pub(crate) fn subtle_button(
 ) -> Stateful<Div> {
     let palette = ctx.palette;
     let label = label.into();
-    let (bg, fg, border) = if primary {
-        (palette.accent, palette.on_accent, palette.accent)
+    let (bg, fg) = if primary {
+        (rgb(palette.accent), palette.on_accent)
     } else if danger {
-        (palette.danger, palette.on_danger(), palette.danger)
+        (rgb(palette.danger), palette.on_danger())
     } else {
-        (palette.canvas, palette.text, palette.line)
+        (rgb(palette.focus).opacity(0.09), palette.text)
     };
     let el = div()
         .id(id.into())
@@ -704,25 +674,16 @@ pub(crate) fn subtle_button(
         .flex_none()
         .px(px(12.0))
         .rounded(px(8.0))
-        .bg(rgb(bg))
+        .bg(bg)
         .border_1()
-        .border_color(rgb(if ctx.focused && enabled { palette.focus } else { border }))
+        .border_color(gpui::transparent_black())
+        .focus_visible(move |s| focus_ring(s, palette))
         .flex()
         .items_center()
         .justify_center()
         .text_size(px(TEXT_SUPPORTING))
         .font_weight(FontWeight::SEMIBOLD)
         .text_color(rgb(fg))
-        .when(ctx.focused && enabled && (primary || danger), |d| {
-            d.child(
-                div()
-                    .absolute()
-                    .inset(px(-4.))
-                    .rounded(px(10.))
-                    .border_1()
-                    .border_color(rgb(palette.focus)),
-            )
-        })
         .when(enabled, |d| d.cursor_pointer().hover(|s| s.opacity(0.86)))
         .when(!enabled, |button| disabled_button(button, palette))
         .child(label);
@@ -782,11 +743,9 @@ pub(crate) fn select_trigger(
         .rounded(px(8.0))
         .bg(rgb(palette.canvas))
         .border_1()
-        .border_color(rgb(if open || (ctx.focused && enabled) {
-            palette.focus
-        } else {
-            palette.line
-        }))
+        .border_color(gpui::transparent_black())
+        .when(open, |d| d.border_color(rgb(palette.focus)))
+        .focus_visible(move |s| focus_ring(s, palette))
         .flex()
         .items_center()
         .justify_between()
@@ -900,9 +859,21 @@ pub(super) fn status_text(id: &'static str, text: &str, color: u32) -> Stateful<
 pub(crate) fn disconnected_notice(detail: Option<&str>, palette: UiPalette) -> Div {
     let Some(detail) = detail else {
         return div()
-            .text_size(px(TEXT_BODY))
-            .text_color(rgb(palette.muted))
-            .child("Connecting to Lever…");
+            .w_full()
+            .flex_none()
+            .px(px(16.))
+            .py(px(12.))
+            .rounded(px(RADIUS_CONTROL))
+            .bg(rgb(palette.surface))
+            .flex()
+            .items_center()
+            .gap(px(8.))
+            .child(Icon::progress(16., palette.signal_fg()))
+            .child(
+                message("connection-status", "Connecting to Lever…".into(), palette.text)
+                    .text_size(px(TEXT_LABEL))
+                    .font_weight(FontWeight::SEMIBOLD),
+            );
     };
     div()
         .w_full()
@@ -910,7 +881,7 @@ pub(crate) fn disconnected_notice(detail: Option<&str>, palette: UiPalette) -> D
         .px(px(16.))
         .py(px(12.))
         .rounded(px(RADIUS_CONTROL))
-        .bg(rgb(palette.warning).opacity(0.08))
+        .bg(rgb(palette.surface))
         .flex()
         .items_start()
         .gap(px(8.))
@@ -953,6 +924,22 @@ mod tests {
             "id": id, "kind": kind, "name": id, "program": id, "state": "ready", "enabled": true,
         }))
         .unwrap()
+    }
+
+    #[test]
+    fn disabled_actions_remain_legible_on_both_backgrounds() {
+        use crowbar_ui::crowbar_theme::{builtin::builtin_themes, contrast_ratio};
+
+        for theme in builtin_themes() {
+            let palette = UiPalette::from_theme(&theme);
+            for ground in [palette.canvas, palette.surface] {
+                let tint = |opacity| u32::from(rgb(ground).blend(rgb(palette.muted).opacity(opacity))) >> 8;
+                let text = tint(DISABLED_TEXT);
+                let ratio = contrast_ratio(text, tint(DISABLED_TEXT * 0.08));
+                assert!(ratio >= 4., "{} {ratio}", theme.id);
+                assert!(contrast_ratio(text, ground) < contrast_ratio(palette.muted, ground));
+            }
+        }
     }
 
     #[test]

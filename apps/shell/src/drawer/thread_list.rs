@@ -23,7 +23,7 @@ const COPY_WIDTH: f32 = 168.;
 const MENU_ITEM: f32 = 30.;
 const MENU_PAD: f32 = 6.;
 /// A rule between two groups of items, with the room around it.
-const MENU_RULE: f32 = 9.;
+const MENU_GROUP_GAP: f32 = 8.;
 /// The room kept between a menu and the surface's edge.
 const MENU_EDGE: f32 = 8.;
 
@@ -61,7 +61,7 @@ pub(crate) fn step_row(entries: &[MenuEntry], from: Option<usize>, down: bool) -
 /// How tall the menu is, for `groups` of items.
 fn menu_height(groups: &[Vec<MenuEntry>]) -> f32 {
     let items: usize = groups.iter().map(Vec::len).sum();
-    2. * MENU_PAD + items as f32 * MENU_ITEM + groups.len().saturating_sub(1) as f32 * MENU_RULE
+    2. * MENU_PAD + items as f32 * MENU_ITEM + groups.len().saturating_sub(1) as f32 * MENU_GROUP_GAP
 }
 
 /// Where a menu of `size` goes so that it opens at `at` and stays inside a
@@ -109,6 +109,16 @@ pub(crate) fn title_was_typed(opened_with: &str, now: &str) -> bool {
     words(opened_with) != words(now)
 }
 
+fn monogram_colors(mark: &HarnessMark, ground: u32, p: Palette) -> (u32, u32) {
+    let tile = mark.accent.unwrap_or_else(|| style::mix(p.surface, p.muted, 0.5));
+    let (tile, ink) = if mark.dimmed.is_some() {
+        (style::mix(ground, tile, 0.48), p.muted)
+    } else {
+        (tile, crowbar_theme::contrast_fg(tile))
+    };
+    (tile, crowbar_theme::ensure_contrast(ink, tile, 4.5))
+}
+
 /// A harness's icon, `size` high: its kind's mark in the mark's own colour,
 /// with the instance's accent at its corner where the person has two of the
 /// kind; or, for a harness with no mark, its letters on the accent. Dimmed
@@ -116,7 +126,7 @@ pub(crate) fn title_was_typed(opened_with: &str, now: &str) -> bool {
 /// which rings the accent so it reads over the mark.
 pub(crate) fn harness_icon(mark: &HarnessMark, size: f32, ground: u32, p: Palette) -> Div {
     let Some(art) = mark.art() else {
-        let tile = mark.accent.unwrap_or_else(|| style::mix(p.surface, p.muted, 0.5));
+        let (tile, ink) = monogram_colors(mark, ground, p);
         return div()
             .flex_none()
             .h(px(size))
@@ -124,55 +134,17 @@ pub(crate) fn harness_icon(mark: &HarnessMark, size: f32, ground: u32, p: Palett
             .px(px(3.))
             .rounded(px(5.))
             .bg(rgb(tile))
-            .text_color(rgb(crowbar_theme::contrast_fg(tile)))
+            .text_color(rgb(ink))
             .font_family("IBM Plex Mono")
-            .text_size(px((size * 0.56).clamp(8., 10.)))
-            .font_weight(FontWeight::BOLD)
-            .flex()
-            .items_center()
-            .justify_center()
-            .child(mark.letters.clone())
-            .when(mark.dimmed.is_some(), |icon| icon.opacity(0.38));
-    };
-    art.icon(size, p.is_dark(), mark.badge(), ground)
-        .when(
-            art == crowbar_ui::harness_marks::OPENCODE && mark.dimmed.is_none(),
-            |icon| icon.opacity(0.78),
-        )
-        .when(mark.dimmed.is_some(), |icon| icon.opacity(0.38))
-}
-
-pub(crate) fn move_harness_icon(mark: &HarnessMark, size: f32, p: Palette) -> Div {
-    let Some(art) = mark.art() else {
-        let tile = mark.accent.unwrap_or_else(|| style::mix(p.surface, p.muted, 0.5));
-        return div()
-            .flex_none()
-            .h(px(size))
-            .min_w(px(size + 2.))
-            .px(px(3.))
-            .rounded(px(4.))
-            .bg(rgb(tile))
-            .text_color(rgb(crowbar_theme::contrast_fg(tile)))
-            .font_family("IBM Plex Mono")
-            .text_size(px((size * 0.58).clamp(8., 9.5)))
+            .text_size(px((size * 0.60).clamp(9., 11.)))
             .font_weight(FontWeight::BOLD)
             .flex()
             .items_center()
             .justify_center()
             .child(mark.letters.clone());
     };
-    let Some(fill) = art.fill(p.is_dark()) else {
-        return art.icon(size, p.is_dark(), mark.accent, p.canvas);
-    };
-    let raw_accent = mark.accent.unwrap_or(fill);
-    let tint = crowbar_theme::ensure_contrast(raw_accent, p.canvas, 3.0);
-    div()
-        .flex_none()
-        .size(px(size))
-        .flex()
-        .items_center()
-        .justify_center()
-        .child(icon(art.path, tint, size))
+    art.icon(size, p.is_dark(), mark.badge(), ground)
+        .when(mark.dimmed.is_some(), |icon| icon.opacity(0.38))
 }
 
 /// What the pointer is told of a harness's icon.
@@ -993,7 +965,6 @@ impl AgentSurface {
             within,
         );
 
-        let rule = style::hairline(p);
         let mut panel = self
             .menu_panel("thread-menu", "Thread", MENU_WIDTH, p)
             .left(px(left))
@@ -1002,19 +973,12 @@ impl AgentSurface {
         let mut copy_row_top = top;
         for (group_ix, group) in groups.iter().enumerate() {
             if group_ix > 0 {
-                panel = panel.child(
-                    div()
-                        .w_full()
-                        .h(px(MENU_RULE))
-                        .flex()
-                        .items_center()
-                        .child(div().w_full().h(px(1.)).bg(rgb(rule))),
-                );
+                panel = panel.child(div().flex_none().h(px(MENU_GROUP_GAP)));
             }
             for entry in group {
                 let opens = entry.item == MenuItem::Copy;
                 if opens {
-                    copy_row_top = top + MENU_PAD + index as f32 * MENU_ITEM + group_ix as f32 * MENU_RULE;
+                    copy_row_top = top + MENU_PAD + index as f32 * MENU_ITEM + group_ix as f32 * MENU_GROUP_GAP;
                 }
                 let on = menu.row == Some(index) || (opens && menu.copy_open);
                 panel = panel.child(self.menu_item(entry, on, opens, p, cx));
@@ -1185,9 +1149,23 @@ mod tests {
             letters: "CC".into(),
             name: "Claude Work".into(),
             accent: None,
-            twin: false,
+            show_badge: false,
             dimmed,
         };
+        for theme in crowbar_theme::builtin_themes() {
+            let p = super::Palette::from_colors(&theme.colors);
+            for state in [Some(Dimmed::Off), Some(Dimmed::Removed), None] {
+                for accent in [None, Some(0xd97757), Some(0x637693)] {
+                    let icon = HarnessMark { accent, ..mark(state) };
+                    let (tile, ink) = super::monogram_colors(&icon, p.canvas, p);
+                    assert!(
+                        crowbar_theme::contrast_ratio(tile, ink) >= 4.5,
+                        "{} {state:?} {accent:?}",
+                        theme.id
+                    );
+                }
+            }
+        }
         assert_eq!(harness_tip(&mark(None)), "Claude Work");
         assert_eq!(harness_tip(&mark(Some(Dimmed::Off))), "Claude Work is off");
         assert_eq!(harness_tip(&mark(Some(Dimmed::Removed))), "Claude Work was removed");
@@ -1204,7 +1182,8 @@ mod tests {
         impl gpui::Render for Divider {
             fn render(&mut self, _: &mut gpui::Window, _: &mut gpui::Context<Self>) -> impl gpui::IntoElement {
                 let measured = self.1.clone();
-                super::move_harness_icon(&self.0, 13., super::Palette::default()).on_children_prepainted(
+                let palette = super::Palette::default();
+                super::harness_icon(&self.0, 13., palette.canvas, palette).on_children_prepainted(
                     move |bounds, _, _| {
                         assert_eq!(bounds.len(), 2);
                         assert_eq!(bounds[0].size, size(px(13.), px(13.)));

@@ -60,9 +60,7 @@ pub(crate) struct HarnessMark {
     pub(crate) name: String,
     /// The instance's accent colour, where it has one that can be read.
     pub(crate) accent: Option<u32>,
-    /// Another of the person's harnesses is of the same kind, so a mark
-    /// carries the accent to tell the two apart.
-    pub(crate) twin: bool,
+    pub(crate) show_badge: bool,
     pub(crate) dimmed: Option<Dimmed>,
 }
 
@@ -77,10 +75,8 @@ impl HarnessMark {
         crowbar_ui::harness_marks::for_kind(self.kind?)
     }
 
-    /// The accent to show beside a mark: only where a mark alone would not
-    /// say which of two instances this is.
     pub(crate) fn badge(&self) -> Option<u32> {
-        self.accent.filter(|_| self.twin && self.asset().is_some())
+        self.accent.filter(|_| self.show_badge && self.asset().is_some())
     }
 }
 
@@ -153,15 +149,27 @@ fn is_home(cwd: &str, home: Option<&str>) -> bool {
     }
 }
 
+pub(crate) fn instance_name(inst: &HarnessInstanceStatus, instances: &[HarnessInstanceStatus]) -> String {
+    let name = &inst.config.name;
+    if instances
+        .iter()
+        .any(|other| other.config.id != inst.config.id && other.config.name == *name)
+    {
+        format!("{name} ({})", inst.config.id)
+    } else {
+        name.clone()
+    }
+}
+
 /// An instance of the person's as its icon. `instances` is every harness
 /// they have, on or off.
 pub(crate) fn instance_mark(inst: &HarnessInstanceStatus, instances: &[HarnessInstanceStatus]) -> HarnessMark {
     HarnessMark {
         kind: Some(inst.config.kind),
         letters: crowbar_ui::harness_marks::monogram(inst.config.kind).into(),
-        name: inst.config.name.clone(),
+        name: instance_name(inst, instances),
         accent: parse_hex_accent(&inst.config.accent),
-        twin: crowbar_ui::harness_marks::has_twin(
+        show_badge: crowbar_ui::harness_marks::has_twin(
             &inst.config.id,
             inst.config.kind,
             instances
@@ -195,15 +203,15 @@ pub(crate) fn move_endpoint_mark(
         || name_letters(&name),
         |k| crowbar_ui::harness_marks::monogram(k).to_string(),
     );
-    let accent = accent
-        .and_then(parse_hex_accent)
-        .or_else(|| kind.and_then(|k| parse_hex_accent(crowbar_ui::harness_marks::default_accent_for(k))));
+    let saved = accent.and_then(parse_hex_accent);
+    let accent =
+        saved.or_else(|| kind.and_then(|k| parse_hex_accent(crowbar_ui::harness_marks::default_accent_for(k))));
     HarnessMark {
         kind,
         letters,
         name,
         accent,
-        twin: false,
+        show_badge: saved.is_some(),
         dimmed: None,
     }
 }
@@ -221,7 +229,7 @@ pub(crate) fn removed_mark(name: &str) -> HarnessMark {
         letters: name_letters(&display),
         name: display,
         accent: None,
-        twin: false,
+        show_badge: false,
         dimmed: Some(Dimmed::Removed),
     }
 }
@@ -248,7 +256,7 @@ fn harness_mark(thread: &ThreadSummary, instances: &[HarnessInstanceStatus]) -> 
                 kind: None,
                 letters: name_letters(&name),
                 accent: None,
-                twin: false,
+                show_badge: false,
                 // Only mark Removed after Lever reports instances so startup does not dim every thread.
                 dimmed: (thread.instance.is_some() && !instances.is_empty()).then_some(Dimmed::Removed),
                 name,
@@ -340,7 +348,7 @@ pub(crate) fn draft_row(
                 letters: "?".into(),
                 name: "Unknown harness".into(),
                 accent: None,
-                twin: false,
+                show_badge: false,
                 dimmed: None,
             },
             |inst| instance_mark(inst, instances),
@@ -773,7 +781,7 @@ mod tests {
                 letters: "CC".into(),
                 name: "Claude Work".into(),
                 accent: Some(0xd97757),
-                twin: false,
+                show_badge: false,
                 dimmed: None,
             }
         );
@@ -982,6 +990,9 @@ mod tests {
         let row = thread_row(&t, &list, None, Some("/home/crowbar"), None, false, NOW);
         assert_eq!(row.harness.badge(), Some(0x6e9cd8));
         assert_eq!(row.harness.dimmed, Some(Dimmed::Off));
+        assert_eq!(row.harness.name, "Claude Home");
+        list[1].config.name = "Claude Home".into();
+        assert_eq!(instance_mark(&list[2], &list).name, "Claude Home (claude-home)");
     }
 
     #[test]

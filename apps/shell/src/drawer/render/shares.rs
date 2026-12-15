@@ -149,11 +149,6 @@ impl AgentSurface {
         } else {
             p.line
         };
-        let divider = if accent {
-            style::mix(bg, border, 0.45)
-        } else {
-            style::hairline(p)
-        };
         let allowance = accent;
         let open_click = open_action.clone();
         let open_enter = open_action;
@@ -173,6 +168,9 @@ impl AgentSurface {
                 div()
                     .id(chip_id)
                     .relative()
+                    .border_1()
+                    .border_color(transparent_black())
+                    .focus(move |s| s.border_color(rgb(p.focus)))
                     .h_full()
                     .pl(px(8.))
                     .pr(px(7.))
@@ -235,8 +233,9 @@ impl AgentSurface {
                     .flex_none()
                     .w(px(26.))
                     .h_full()
-                    .border_l_1()
-                    .border_color(rgb(divider))
+                    .border_1()
+                    .border_color(transparent_black())
+                    .focus(move |s| s.border_color(rgb(p.focus)))
                     .flex()
                     .items_center()
                     .justify_center()
@@ -540,14 +539,57 @@ impl AgentSurface {
                 .px(px(12.))
                 .pt(px(8.))
                 .pb(px(7.))
-                .border_b_1()
-                .border_color(rgb(style::hairline(p)))
                 .flex()
                 .items_center()
                 .flex_wrap()
                 .gap(px(6.))
                 .children(chips),
         )
+    }
+
+    pub(super) fn share_trigger(
+        button: Stateful<Div>,
+        label: &'static str,
+        menu: ShareMenuKind,
+        open_menu: Option<ShareMenuKind>,
+        live: bool,
+        cx: &mut Context<Self>,
+    ) -> Stateful<Div> {
+        let open = open_menu == Some(menu);
+        let activate = move |this: &mut Self, w: &mut Window, cx: &mut Context<Self>| {
+            let action = match menu {
+                ShareMenuKind::Clipboard => ThreadAction::ToggleShareMenu,
+                ShareMenuKind::Visual => ThreadAction::ToggleVisualShareMenu,
+                ShareMenuKind::Use => ThreadAction::ToggleUseShareMenu,
+            };
+            this.close_picker(true, w, cx);
+            this.action(action, w, cx);
+        };
+        button
+            .role(Role::Button)
+            .aria_label(label)
+            .aria_disabled(!live)
+            .aria_expanded(open)
+            .when(!live, |d| d.opacity(0.5))
+            .when(live, |d| {
+                d.tab_index(0)
+                    .cursor_pointer()
+                    .on_click(cx.listener(move |this, _, w, cx| activate(this, w, cx)))
+                    .on_key_down(cx.listener(move |this, event: &KeyDownEvent, w, cx| {
+                        if event.keystroke.key != "enter" || event.keystroke.modifiers != Modifiers::default() {
+                            return;
+                        }
+                        cx.stop_propagation();
+                        if event.is_held {
+                            return;
+                        }
+                        if open {
+                            this.activate_share_menu_row(false, w, cx);
+                        } else {
+                            activate(this, w, cx);
+                        }
+                    }))
+            })
     }
 
     /// Quiet icon-only Share triggers sitting inline on the composer's single
@@ -567,15 +609,12 @@ impl AgentSurface {
             SettingsLine::Nothing | SettingsLine::Status => return None,
         };
         let ink = style::accent_ink(p);
-        let clip_open = controller.share_menu == Some(ShareMenuKind::Clipboard);
         let clip_active = controller.clipboard_share != ClipboardShareMode::Off;
         let clip_allowed = controller.clipboard_share == ClipboardShareMode::Allowance;
 
-        let win_open = controller.share_menu == Some(ShareMenuKind::Visual);
         let win_active = controller.visual_share != VisualShareMode::Off || !controller.visual_allowances.is_empty();
         let win_allowed = controller.visual_share.is_allowance() || !controller.visual_allowances.is_empty();
 
-        let use_open = controller.share_menu == Some(ShareMenuKind::Use);
         let use_active = controller.use_share != VisualShareMode::Off
             || controller.staged_once_use.is_some()
             || !controller.use_allowances.is_empty()
@@ -588,11 +627,11 @@ impl AgentSurface {
                        icon_name: &'static str,
                        tip: &'static str,
                        control: &'static str,
-                       open: bool,
+                       menu: ShareMenuKind,
                        active: bool,
                        allowed: bool,
-                       action: ThreadAction,
                        cx: &mut Context<Self>| {
+            let open = controller.share_menu == Some(menu);
             let icon_color = if allowed {
                 ink
             } else if open {
@@ -626,9 +665,7 @@ impl AgentSurface {
             } else {
                 transparent_black()
             };
-            let action_click = action.clone();
-            let action_enter = action;
-            div()
+            let button = div()
                 .id(id)
                 .relative()
                 .flex_none()
@@ -640,28 +677,12 @@ impl AgentSurface {
                 .flex()
                 .items_center()
                 .justify_center()
-                .tab_index(0)
-                .when(live, |d| {
-                    d.cursor_pointer().hover(move |s| s.bg(rgb(style::hover_fill(p))))
-                })
-                .when(!live, |d| d.opacity(0.5))
+                .when(live, |d| d.hover(move |s| s.bg(rgb(style::hover_fill(p)))))
                 .focus(move |s| s.border_color(rgb(p.focus)))
                 .child(icon(icon_name, icon_color, 16.))
                 .child(tracked(&self.frame, control.into(), false))
-                .tooltip(move |_, cx| cx.new(|_| style::Tip::new(tip, p)).into())
-                .on_click(cx.listener(move |this, _, w, cx| {
-                    if live {
-                        this.close_picker(true, w, cx);
-                        this.action(action_click.clone(), w, cx);
-                    }
-                }))
-                .on_action(cx.listener(move |this, _: &SendMessage, w, cx| {
-                    cx.stop_propagation();
-                    if live {
-                        this.close_picker(true, w, cx);
-                        this.action(action_enter.clone(), w, cx);
-                    }
-                }))
+                .tooltip(move |_, cx| cx.new(|_| style::Tip::new(tip, p)).into());
+            Self::share_trigger(button, tip, menu, controller.share_menu, live, cx)
         };
 
         Some(
@@ -675,10 +696,9 @@ impl AgentSurface {
                     "clipboard",
                     "Share clipboard",
                     "share-clipboard",
-                    clip_open,
+                    ShareMenuKind::Clipboard,
                     clip_active,
                     clip_allowed,
-                    ThreadAction::ToggleShareMenu,
                     cx,
                 ))
                 .child(trigger(
@@ -686,10 +706,9 @@ impl AgentSurface {
                     "display",
                     "Share window or display",
                     "share-window",
-                    win_open,
+                    ShareMenuKind::Visual,
                     win_active,
                     win_allowed,
-                    ThreadAction::ToggleVisualShareMenu,
                     cx,
                 ))
                 .child(trigger(
@@ -697,10 +716,9 @@ impl AgentSurface {
                     "pointer",
                     "Use window or display",
                     "share-use",
-                    use_open,
+                    ShareMenuKind::Use,
                     use_active,
                     use_allowed,
-                    ThreadAction::ToggleUseShareMenu,
                     cx,
                 )),
         )
@@ -734,8 +752,6 @@ impl AgentSurface {
             .px(px(6.))
             .pt(px(9.))
             .pb(px(4.))
-            .border_t_1()
-            .border_color(rgb(style::hairline(p)))
             .flex()
             .items_center()
             .flex_wrap()
@@ -1308,7 +1324,7 @@ impl AgentSurface {
                                         .px(px(8.))
                                         .rounded(px(style::RADIUS_S))
                                         .border_1()
-                                        .border_color(rgb(style::hairline(p)))
+                                        .border_color(transparent_black())
                                         .flex()
                                         .items_center()
                                         .cursor_pointer()
@@ -1365,7 +1381,7 @@ impl AgentSurface {
                                         .rounded(px(style::RADIUS_S))
                                         .bg(rgb(style::popover_primary_fill(p, is_highlighted)))
                                         .border_1()
-                                        .border_color(rgb(style::popover_primary_border(p, is_highlighted)))
+                                        .border_color(transparent_black())
                                         .flex()
                                         .items_center()
                                         .cursor_pointer()
@@ -1394,13 +1410,13 @@ impl AgentSurface {
                                         .px(px(8.))
                                         .rounded(px(style::RADIUS_S))
                                         .border_1()
-                                        .border_color(rgb(p.line))
+                                        .border_color(transparent_black())
                                         .flex()
                                         .items_center()
                                         .cursor_pointer()
                                         .text_size(px(style::META))
                                         .font_weight(FontWeight::MEDIUM)
-                                        .text_color(rgb(p.text))
+                                        .text_color(rgb(style::accent_ink(p)))
                                         .hover(move |s| s.bg(rgb(p.surface)))
                                         .focus(move |s| s.border_color(rgb(p.focus)))
                                         .child("Allow")
@@ -1481,11 +1497,7 @@ impl AgentSurface {
                 .text_color(rgb(p.muted))
                 .child("Displays");
             if !active_windows.is_empty() {
-                displays_header = displays_header
-                    .mt(px(4.))
-                    .pt(px(6.))
-                    .border_t_1()
-                    .border_color(rgb(style::hairline(p)));
+                displays_header = displays_header.mt(px(8.)).pt(px(6.));
             }
             scroll_rows = scroll_rows.child(displays_header);
             for (idx, display) in controller.shareable_displays.iter().enumerate() {
@@ -1524,23 +1536,15 @@ impl AgentSurface {
 
         if !other_windows.is_empty() {
             let caption_ink = style::mix(p.elevated(), p.muted, 0.72);
-            let mut section = div()
-                .mt(px(4.))
-                .pt(px(6.))
-                .border_t_1()
-                .border_color(rgb(style::hairline(p)))
-                .flex()
-                .flex_col()
-                .gap(px(2.))
-                .child(
-                    div()
-                        .px(px(8.))
-                        .pb(px(1.))
-                        .text_size(px(style::META))
-                        .font_weight(FontWeight::SEMIBOLD)
-                        .text_color(rgb(p.muted))
-                        .child("Other workspaces"),
-                );
+            let mut section = div().mt(px(8.)).pt(px(6.)).flex().flex_col().gap(px(2.)).child(
+                div()
+                    .px(px(8.))
+                    .pb(px(1.))
+                    .text_size(px(style::META))
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .text_color(rgb(p.muted))
+                    .child("Other workspaces"),
+            );
             for (idx, w) in other_windows.iter().enumerate() {
                 let target = VisualShareTarget::Window(w.id.clone());
                 let is_allowed = active_allowances.contains(&target);

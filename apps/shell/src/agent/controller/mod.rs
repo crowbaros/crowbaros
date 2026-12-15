@@ -339,6 +339,7 @@ impl AgentController {
             || self.state.needs_first_run_card()
             || self.state.list_view()
             || self.in_hand.confirm_delete()
+            || self.confirm_promotion()
             || self.project_form_open()
         {
             return None;

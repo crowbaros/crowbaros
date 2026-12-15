@@ -48,14 +48,17 @@ pub(super) fn render_instance_detail(
         .flex()
         .items_center()
         .gap(px(8.))
-        .child(harness_icon(
-            inst.config.kind,
-            accent,
-            has_twin(inst, &state.snapshot().instances),
-            28.,
-            palette.surface,
-            palette,
-        ))
+        .child(
+            harness_icon(
+                inst.config.kind,
+                accent,
+                has_twin(inst, &state.snapshot().instances),
+                28.,
+                palette.surface,
+                palette,
+            )
+            .mb_auto(),
+        )
         .child(
             div()
                 .id("instance-heading")
@@ -198,10 +201,13 @@ pub(super) fn render_instance_detail(
         ));
     }
 
-    let body = match view.detail {
-        Detail::Setup => render_setup(view, state, inst, palette, roomy, window, cx),
-        Detail::Environment => render_environment(view, state, inst, palette, window, cx),
-        Detail::Models => render_models_section(view, state, inst, palette, window, cx),
+    let (toolbar, body) = match view.detail {
+        Detail::Setup => (None, render_setup(view, state, inst, palette, roomy, window, cx)),
+        Detail::Environment => (None, render_environment(view, state, inst, palette, window, cx)),
+        Detail::Models => {
+            let (header, list) = render_models_section(view, state, inst, palette, window, cx);
+            (Some(header), list)
+        }
     };
     let note = if let Some(run) = installing {
         run.latest.as_deref()
@@ -215,7 +221,7 @@ pub(super) fn render_instance_detail(
         .bg(rgb(palette.surface))
         .overflow_hidden()
         .pt(px(if roomy { 16. } else { 12. }))
-        .pb(px(12.))
+        .pb(px(if view.detail == Detail::Models { 24. } else { 12. }))
         .flex()
         .flex_col()
         .child(title)
@@ -250,10 +256,12 @@ pub(super) fn render_instance_detail(
             )
         })
         .child(tabs)
+        .children(toolbar)
         .child(crate::view::widgets::detail_scroll(
             palette,
             format!("instance-{}-{:?}", id, view.detail),
             body,
+            view.reveal_moved_model.take(),
             window,
             cx,
         ))
@@ -268,11 +276,10 @@ pub(super) fn render_instance_detail(
                     .px(px(16.))
                     .pt(px(if roomy { 20. } else { 8. }))
                     .when(view.detail == Detail::Setup, |footer| {
-                        footer.child(setup_action(view, inst, palette, window, cx))
+                        footer.child(setup_action(view, inst, palette, window, cx).ml(px(-9.)))
                     })
                     .when(dirty && connected, |footer| {
                         let discard_focus = view.focus_for("detail-discard", cx);
-                        let save_focus = view.focus_for("detail-save", cx);
                         footer.child(
                             div()
                                 .flex_1()
@@ -308,24 +315,28 @@ pub(super) fn render_instance_detail(
                                         this.focus_detail(window, cx);
                                         cx.notify();
                                     }),
-                                ))
-                                .child(subtle_button(
-                                    "detail-save",
-                                    "Save",
-                                    true,
-                                    false,
-                                    true,
-                                    WidgetCtx::new(&save_focus, save_focus.is_focused(window), palette),
-                                    view.action_cb(cx, |this, window, cx| {
-                                        this.pull_detail_inputs(cx);
-                                        if this.state.save_draft(this.backend.as_ref()) {
-                                            this.focus_detail(window, cx);
-                                        }
-                                        this.sync_detail_inputs(cx);
-                                        cx.notify();
-                                    }),
                                 )),
                         )
+                    })
+                    .justify_between()
+                    .when(connected, |footer| {
+                        let save_focus = view.focus_for("detail-save", cx);
+                        footer.child(subtle_button(
+                            "detail-save",
+                            "Save",
+                            true,
+                            false,
+                            dirty,
+                            WidgetCtx::new(&save_focus, save_focus.is_focused(window), palette),
+                            view.action_cb(cx, |this, window, cx| {
+                                this.pull_detail_inputs(cx);
+                                if this.state.save_draft(this.backend.as_ref()) {
+                                    this.focus_detail(window, cx);
+                                }
+                                this.sync_detail_inputs(cx);
+                                cx.notify();
+                            }),
+                        ))
                     }),
             )
         })
@@ -386,14 +397,14 @@ fn render_setup(
     let has_hosted = inst.config.kind.supports_free_hosted_models();
     if delegation_enabled || (connected && has_hosted) {
         let caption = if delegation_enabled && has_hosted {
-            "Switches save immediately."
+            "Switches save immediately. Use Save for text."
         } else {
-            "This switch saves immediately."
+            "This switch saves immediately. Use Save for text."
         };
         pane = pane.child(
             crate::view::widgets::message("switch-saving", caption.into(), palette.muted)
                 .mx(px(16.))
-                .mt(px(if roomy { 8. } else { 0. })),
+                .my(px(if roomy { 8. } else { 0. })),
         );
     }
     pane = pane.child(
@@ -413,12 +424,7 @@ fn render_setup(
                     this.state.allow_delegation(&target, !allowed, this.backend.as_ref());
                     cx.notify();
                 }),
-            )
-            .when(requirement.is_some(), |d| {
-                d.bg(rgb(palette.muted))
-                    .border_color(rgb(palette.muted))
-                    .when(!delegation_focus.is_focused(window), |d| d.opacity(0.46))
-            }),
+            ),
             palette,
         )
         .py(px(4.0)),
@@ -456,14 +462,6 @@ fn render_setup(
         );
     }
 
-    pane = pane.child(
-        div()
-            .mx(px(16.))
-            .mt(px(if roomy { 10. } else { 2. }))
-            .h(px(1.))
-            .bg(gpui::rgba((palette.line << 8) | 0x50)),
-    );
-
     let accent_trig_focus = view.focus_for("detail-accent-trigger", cx);
     let accent_trig_focused = accent_trig_focus.is_focused(window);
     let accent_trigger = attach_activation_custom_border(
@@ -490,13 +488,11 @@ fn render_setup(
             )
             .child(Icon::Expand(view.editor() == Some(&Editor::Accent)).draw(14., palette.muted))
             .border_1()
-            .border_color(rgb(
-                if view.editor() == Some(&Editor::Accent) || (accent_trig_focused && connected) {
-                    palette.focus
-                } else {
-                    palette.line
-                },
-            ))
+            .border_color(gpui::transparent_black())
+            .when(view.editor() == Some(&Editor::Accent), |d| {
+                d.border_color(rgb(palette.focus))
+            })
+            .focus_visible(move |s| crowbar_ui::compact::focus_ring(s, palette))
             .when(connected, |d| d.cursor_pointer().hover(|s| s.opacity(0.85))),
         &accent_trig_focus,
         accent_trig_focused,
@@ -512,7 +508,7 @@ fn render_setup(
             div()
                 .w_full()
                 .px(px(16.0))
-                .pt(px(if roomy { 10. } else { 4. }))
+                .pt(px(if roomy { 20. } else { 8. }))
                 .pb(px(if roomy { 8. } else { 0. }))
                 .flex()
                 .flex_col()

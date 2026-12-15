@@ -605,23 +605,48 @@ impl AgentState {
             .any(|i| i.config.id == active && i.config.enabled && i.state != InstanceState::Off)
     }
 
-    /// Whether moving the active thread to `target_instance` would tighten the
-    /// thread's mode to `ask-first`, based on `target_instance`'s cached offer.
-    pub(crate) fn move_tightens_mode(&self, target_instance: &str) -> bool {
-        let effective_mode = self
-            .thread_instance
-            .pending_move
-            .as_ref()
-            .filter(|pm| pm.mode_changed_to.is_some())
-            .and_then(|pm| pm.pre_pending_mode.as_deref())
-            .or(self.mode.as_deref());
-        let Some(mode) = effective_mode else {
-            return false;
-        };
-        if mode == "ask-first" {
-            return false;
+    pub(crate) fn cancels_pending_move(&self, target: &str) -> bool {
+        self.pending_move()
+            .is_some_and(|pending| pending.from_instance == target || self.session_instance() == Some(target))
+    }
+
+    pub(crate) fn mode_after_move(&self, target: &str) -> Option<&str> {
+        use crowbar_protocol::lever::{AccessMode, CHOOSE_ACCESS, CONFIGURED_ACCESS};
+
+        let pending = self.pending_move();
+        let original = pending.and_then(|pm| pm.pre_pending_mode.as_deref());
+        if self.cancels_pending_move(target) {
+            return original.or(self.mode.as_deref());
         }
-        self.instance_offer_lacks_mode(target_instance, mode)
+        let current = self.thread_instance();
+        if pending.is_none() && current == Some(target) {
+            return self.mode.as_deref();
+        }
+        let configured = self.configured_access(Some(target));
+        if current.is_some_and(|id| id != target) && (configured || self.configured_access(current)) {
+            return Some(CHOOSE_ACCESS);
+        }
+        let mode = if pending.is_some_and(|pm| pm.mode_changed_to.is_some()) {
+            original.or(self.mode.as_deref())?
+        } else {
+            self.mode.as_deref()?
+        };
+        let access = AccessMode::parse(mode).is_some();
+        if configured {
+            return Some(if access { mode } else { CHOOSE_ACCESS });
+        }
+        if matches!(mode, CHOOSE_ACCESS | CONFIGURED_ACCESS) || access {
+            return Some(CHOOSE_ACCESS);
+        }
+        if mode == "ask-first" {
+            return Some(mode);
+        }
+        let modes = self.offer_modes(target)?;
+        Some(if modes.iter().any(|m| m.id == mode) {
+            mode
+        } else {
+            "ask-first"
+        })
     }
 
     pub(super) fn set_session_instance(&mut self, session_instance: String) -> bool {
@@ -1125,6 +1150,11 @@ impl AgentState {
 
     pub(crate) fn harnesses(&self) -> &[String] {
         &self.harnesses
+    }
+
+    pub(crate) fn enabled_harness_name(&self, instance: &str) -> Option<&str> {
+        let index = self.enabled_instance_ids.iter().position(|id| id == instance)?;
+        self.harnesses.get(index).map(String::as_str).filter(|s| !s.is_empty())
     }
 
     pub(crate) fn task_parent(&self) -> Option<&TaskParent> {

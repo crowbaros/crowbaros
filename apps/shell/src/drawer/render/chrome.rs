@@ -466,10 +466,9 @@ impl AgentSurface {
                             row = row
                                 .flex()
                                 .items_center()
-                                .gap(px(4.))
+                                .gap(px(6.))
                                 .mb(px(-3.))
                                 .child(div().min_w_0().text_ellipsis().child(turn))
-                                .child("·")
                                 .child(self.hide_review(parent, state.connected() && !state.is_busy(), p, cx));
                         } else {
                             let name = state
@@ -612,22 +611,35 @@ impl AgentSurface {
         ))
         .on_click(cx.listener(move |this, _, w, cx| this.move_to(!popped, w, cx)));
 
-        if !popped && state.task_parent().is_none() {
-            bar = bar.child(
-                div()
-                    .flex_none()
-                    .mx(px(4.))
-                    .w(px(1.))
-                    .h(px(16.))
-                    .bg(rgb(style::mix(p.canvas, p.line, 0.45))),
-            );
-        }
+        let dock_button = dock_button.when(!popped && state.task_parent().is_none(), |d| d.ml(px(8.)));
         if !popped {
-            return bar.child(dock_button).child(
-                style::icon_button("close-agent-surface", "close", "Put away (Super+Space)", true, p)
-                    .child(tracked(&self.frame, "close".into(), false))
-                    .on_mouse_down(MouseButton::Left, |_, w, _| w.prevent_default())
-                    .on_click(cx.listener(|this, _, w, cx| this.put_away(w, cx))),
+            let close = style::icon_button(
+                "close-agent-surface",
+                "close",
+                "Put away the drawer (Super+Space)",
+                true,
+                p,
+            )
+            .child(tracked(&self.frame, "close".into(), false))
+            .on_mouse_down(MouseButton::Left, |_, w, _| w.prevent_default())
+            .on_click(cx.listener(|this, _, w, cx| this.put_away(w, cx)));
+            return bar.child(
+                div()
+                    .id("drawer-controls")
+                    .role(Role::Group)
+                    .aria_label("Drawer controls")
+                    .flex_none()
+                    .flex()
+                    .gap(px(4.))
+                    .when(beside, |d| {
+                        d.items_center()
+                            .pl(px(8.))
+                            .text_size(px(style::META))
+                            .text_color(rgb(p.muted))
+                            .child("Drawer")
+                    })
+                    .child(dock_button)
+                    .child(close),
             );
         }
 
@@ -647,9 +659,7 @@ impl AgentSurface {
         .id_prefix("agent-window")
         .focus(&controls_focus);
 
-        bar.child(dock_button)
-            .child(div().flex_none().mx(px(4.)).w(px(1.)).h(px(16.)).bg(rgb(p.line)))
-            .child(controls)
+        bar.child(dock_button.mr(px(8.))).child(controls)
     }
 
     /// The further actions of a thread, under its header where the drawer is
@@ -937,7 +947,6 @@ impl AgentSurface {
         let home = proj.browse_home.as_deref();
         let step = self.project_step;
         let query = self.project_search.read(cx).text().trim().to_lowercase();
-        let rule = style::hairline(p);
         let busy = state.loading();
         let label = |text: &'static str| {
             div()
@@ -979,9 +988,7 @@ impl AgentSurface {
             .pr(px(6.))
             .flex()
             .items_center()
-            .gap(px(4.))
-            .border_b_1()
-            .border_color(rgb(rule));
+            .gap(px(4.));
         if step != ProjectStep::Sources {
             bar = bar.child(
                 style::icon_button("agent-project-back", "chevron-left", "Back (Esc)", true, p)
@@ -1213,8 +1220,6 @@ impl AgentSurface {
                                 .px(px(12.))
                                 .py(px(10.))
                                 .mt(px(6.))
-                                .border_t_1()
-                                .border_color(rgb(rule))
                                 .flex()
                                 .items_center()
                                 .gap(px(10.))
@@ -1292,8 +1297,6 @@ impl AgentSurface {
                 .w_full()
                 .px(px(14.))
                 .py(px(8.))
-                .border_t_1()
-                .border_color(rgb(rule))
                 .font_family("IBM Plex Mono")
                 .text_size(px(style::META))
                 .text_color(rgb(p.muted))
@@ -1344,8 +1347,7 @@ impl AgentSurface {
         };
         let rows = waits
             .into_iter()
-            .enumerate()
-            .map(|(place, wait)| {
+            .map(|wait| {
                 let (line, tone) = wait_line(wait, today);
                 let title = wait_title(wait, today);
                 let color = match tone {
@@ -1357,7 +1359,6 @@ impl AgentSurface {
                     .w_full()
                     .px(px(12.))
                     .py(px(7.))
-                    .when(place > 0, |row| row.border_t_1().border_color(rgb(style::hairline(p))))
                     .flex()
                     .items_center()
                     .gap(px(10.))
@@ -1405,8 +1406,6 @@ impl AgentSurface {
                 .w_full()
                 .rounded(px(style::RADIUS_L))
                 .bg(rgb(field_fill(p)))
-                .border_1()
-                .border_color(rgb(p.line))
                 .py(px(4.))
                 .flex()
                 .flex_col()
@@ -1420,12 +1419,12 @@ impl AgentSurface {
                         .flex()
                         .items_center()
                         .gap(px(6.))
-                        .when(!folded, |row| row.border_b_1().border_color(rgb(style::hairline(p))))
                         .cursor_pointer()
                         .text_size(px(style::SMALL))
                         .font_weight(FontWeight::SEMIBOLD)
                         .text_color(rgb(p.muted))
                         .hover(move |s| s.text_color(rgb(p.text)))
+                        .child(disclosure_icon(!folded, p.muted))
                         .child(div().flex_none().child(heading))
                         .when(held > 0, |row| {
                             row.child(div().flex_none().child("·")).child(
@@ -1435,12 +1434,6 @@ impl AgentSurface {
                                     .child(format!("{held} held")),
                             )
                         })
-                        .child(div().flex_1())
-                        .child(div().flex_none().child(icon(
-                            if folded { "chevron-right" } else { "chevron-down" },
-                            p.muted,
-                            13.,
-                        )))
                         .child(tracked(&self.frame, "waits".into(), true))
                         .on_click(cx.listener(|this, _, w, cx| {
                             this.action(ThreadAction::Waits, w, cx);
@@ -1461,30 +1454,38 @@ impl AgentSurface {
         )
     }
 
-    pub(super) fn stop_control(&self, state: &agent::AgentState, p: Palette, cx: &mut Context<Self>) -> Stateful<Div> {
-        let label = state.task_parent().map(|task| match task.kind {
+    pub(super) fn stop_control(
+        &self,
+        state: &agent::AgentState,
+        narrow: bool,
+        p: Palette,
+        cx: &mut Context<Self>,
+    ) -> Stateful<Div> {
+        let label = state.task_parent().map_or("Stop", |task| match task.kind {
             _ if task.independent => "Stop thread",
             crowbar_protocol::lever::TaskKind::Review => "Stop review",
             crowbar_protocol::lever::TaskKind::Research => "Stop research",
             crowbar_protocol::lever::TaskKind::Other(_) => "Stop task",
         });
-        self.stop_button(label, AgentIntent::StopTurn, p, cx)
+        self.stop_button(
+            Some(if narrow { "Stop" } else { label }),
+            label,
+            AgentIntent::StopTurn,
+            p,
+            cx,
+        )
     }
 
     pub(super) fn stop_button(
         &self,
         label: Option<&'static str>,
+        tip: &'static str,
         intent: AgentIntent,
         p: Palette,
         cx: &mut Context<Self>,
     ) -> Stateful<Div> {
         let parent = matches!(intent, AgentIntent::StopParent { .. });
         let id = if parent { "stop-parent" } else { "stop" };
-        let tip = if parent {
-            "Stop the parent and its attached work"
-        } else {
-            label.unwrap_or("Stop")
-        };
         let click = intent.clone();
         div()
             .id(if parent {
@@ -1499,19 +1500,19 @@ impl AgentSurface {
             .tab_index(0)
             .focus(move |s| s.border_color(rgb(p.focus)))
             .h(px(style::CONTROL))
-            .when(label.is_none(), |b| b.w(px(style::CONTROL)))
+            .when(label.is_none(), |b| {
+                b.w(px(style::CONTROL))
+                    .rounded_full()
+                    .bg(rgb(style::mix(field_fill(p), p.danger(), 0.13)))
+            })
             .when(label.is_some(), |b| {
                 b.px(px(9.))
                     .gap(px(6.))
                     .text_size(px(style::SMALL))
                     .font_weight(FontWeight::MEDIUM)
+                    .rounded(px(style::RADIUS_M))
+                    .bg(rgb(style::mix(p.canvas, p.text, 0.065)))
             })
-            .rounded_full()
-            .bg(rgb(if label.is_some() {
-                style::mix(p.canvas, p.text, 0.065)
-            } else {
-                style::mix(field_fill(p), p.danger(), 0.13)
-            }))
             .border_1()
             .border_color(transparent_black())
             .flex()
@@ -1583,7 +1584,7 @@ impl AgentSurface {
             .child(tracked(&self.frame, id.into(), false))
             .h(px(28.))
             .px(px(if advance { 11. } else { 9. }))
-            .rounded_full()
+            .rounded(px(style::RADIUS_M))
             .border_1()
             .border_color(transparent_black())
             .flex()
@@ -1629,7 +1630,7 @@ impl AgentSurface {
         column: f32,
         focused: bool,
         p: Palette,
-        window: &Window,
+        window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Div {
         let state = &controller.state;
@@ -1642,8 +1643,14 @@ impl AgentSurface {
                 || !controller.staged_documents.is_empty())
             && controller.menu.is_none();
         let with_children = !review && state.attached_work() && controller.pending_question.is_none();
-        let stop_control = (state.can_stop() && !review)
-            .then(|| self.stop_button(with_children.then_some("Stop all"), AgentIntent::StopTurn, p, cx));
+        let stop_control = (state.can_stop() && !review).then(|| {
+            let tip = if state.attached_work() {
+                "Stop all work in this thread and its attached threads"
+            } else {
+                "Stop"
+            };
+            self.stop_button(with_children.then_some("Stop all"), tip, AgentIntent::StopTurn, p, cx)
+        });
         let send = if let Some(ref pq) = controller.pending_question {
             let compact = column < 520.;
             let primary_label = if pq.sending {
@@ -1666,14 +1673,24 @@ impl AgentSurface {
                 actions = actions.child(stop_btn);
             }
             actions.into_any_element()
-        } else if !can_send && let Some(stop_btn) = stop_control {
-            stop_btn.into_any_element()
         } else {
             let quote_count = controller.staged_quotes.len();
             let sends_quotes = matches!(agent::slash::typed(controller.draft.trim()), agent::slash::Typed::Words);
             let show_quote_pill = can_send && quote_count > 0 && sends_quotes && column >= 520.;
+            let send_message = |this: &mut Self, w: &mut Window, cx: &mut Context<Self>| {
+                if this.quote_editing_id().is_some() {
+                    this.confirm_quote_popover(w, cx);
+                }
+                this.dispatch_intent(AgentIntent::Enter, w, cx);
+                this.focus_composer(w, cx);
+            };
             let send_btn = div()
                 .id("send-agent-message")
+                .role(Role::Button)
+                .aria_label("Send message")
+                .aria_disabled(!can_send)
+                .border_1()
+                .border_color(transparent_black())
                 .relative()
                 .flex_none()
                 .h(px(style::CONTROL))
@@ -1685,8 +1702,15 @@ impl AgentSurface {
                 .justify_center()
                 .when(can_send, |btn| {
                     btn.bg(rgb(p.accent))
+                        .tab_index(0)
+                        .focus(move |s| s.border_color(rgb(style::primary_focus(p))))
                         .cursor_pointer()
                         .hover(|s| s.opacity(0.9))
+                        .on_click(cx.listener(move |this, _, w, cx| send_message(this, w, cx)))
+                        .on_action(cx.listener(move |this, _: &SendMessage, w, cx| {
+                            cx.stop_propagation();
+                            send_message(this, w, cx);
+                        }))
                         .when(show_quote_pill, |btn| {
                             btn.text_size(px(style::SMALL))
                                 .font_weight(FontWeight::SEMIBOLD)
@@ -1696,25 +1720,18 @@ impl AgentSurface {
                         .child(icon("arrow-up", p.on_accent, if show_quote_pill { 14. } else { 16. }))
                 })
                 .when(!can_send, |btn| {
-                    btn.bg(rgb(style::mix(field_fill(p), p.line, 0.5)))
-                        .child(div().opacity(0.45).child(icon("arrow-up", p.muted, 16.)))
+                    btn.bg(rgb(style::mix(field_fill(p), p.line, 0.28)))
+                        .child(icon("arrow-up", p.muted, 16.))
                 })
-                .child(tracked(&self.frame, "send".into(), false))
-                .on_click(cx.listener(|this, _, w, cx| {
-                    if this.quote_editing_id().is_some() {
-                        this.confirm_quote_popover(w, cx);
-                    }
-                    this.dispatch_intent(AgentIntent::Enter, w, cx);
-                    this.focus_composer(w, cx);
-                }));
+                .child(tracked(&self.frame, "send".into(), false));
             if let Some(stop_btn) = stop_control {
                 div()
                     .flex_none()
                     .flex()
                     .items_center()
                     .gap(px(6.))
-                    .child(send_btn)
                     .child(stop_btn)
+                    .child(send_btn)
                     .into_any_element()
             } else {
                 send_btn.into_any_element()
@@ -1724,7 +1741,7 @@ impl AgentSurface {
         let stacked = compact || controller.pending_question.is_some() || (with_children && column < 600.);
         let settings = state
             .thread_options_available()
-            .then(|| self.settings(state, compact, p, cx));
+            .then(|| self.settings(state, column, p, cx));
         let buttons = self.composer_action_buttons(controller, p, cx);
         let mut toolbar = div().w_full().pl(px(12.)).pr(px(8.)).pb(px(8.)).flex();
         toolbar = if review && let Some(q) = &controller.pending_question {
@@ -1777,16 +1794,7 @@ impl AgentSurface {
                 .items_center()
                 .gap(px(4.))
                 .children(settings)
-                .when_some(buttons, |row, btns| {
-                    row.child(btns).child(
-                        div()
-                            .flex_none()
-                            .w(px(1.))
-                            .h(px(14.))
-                            .mx(px(2.))
-                            .bg(rgb(style::hairline(p))),
-                    )
-                })
+                .when_some(buttons, |row, btns| row.child(btns.mr(px(8.))))
                 .child(send)
         };
         let ask = controller
@@ -1797,8 +1805,15 @@ impl AgentSurface {
             agent::PendingAskKind::Question(pq) => Some(pq),
             _ => None,
         });
-        div().flex_none().w_full().pt(px(4.)).pb(px(12.)).child(
+        let area = div()
+            .when(self.picker_open, |d| d.flex().flex_col().min_h_0())
+            .when(!self.picker_open, gpui::Styled::flex_none)
+            .w_full()
+            .pt(px(4.))
+            .pb(px(12.));
+        area.child(
             div()
+                .min_h_0()
                 .w(px(column - 2. * style::GUTTER))
                 .mx_auto()
                 .flex()
@@ -1811,7 +1826,7 @@ impl AgentSurface {
                         self.picker_open || controller.share_menu.is_some(),
                         controller.menu.as_ref(),
                     ),
-                    |d, menu| d.child(self.list_panel(controller, menu, p, cx)),
+                    |d, menu| d.child(self.list_panel(controller, menu, column, p, cx)),
                 )
                 .when(self.picker_open, |d| {
                     d.child(self.picker_panel(controller, column, p, window, cx))
@@ -1832,6 +1847,7 @@ impl AgentSurface {
                 .child(
                     div()
                         .w_full()
+                        .when(self.picker_open, gpui::Styled::flex_none)
                         .flex()
                         .flex_col()
                         .gap(px(if question.is_some() { 0. } else { 8. }))
@@ -2055,8 +2071,6 @@ impl AgentSurface {
             .px(px(10.))
             .pt(px(8.))
             .pb(px(6.))
-            .border_b_1()
-            .border_color(rgb(style::hairline(p)))
             .flex()
             .flex_col()
             .gap(px(6.));
@@ -2083,7 +2097,7 @@ impl AgentSurface {
                         .rounded(px(style::RADIUS_S))
                         .bg(rgb(p.surface))
                         .border_1()
-                        .border_color(rgb(style::hairline(p)))
+                        .border_color(transparent_black())
                         .flex()
                         .items_center()
                         .gap(px(5.))
@@ -2134,7 +2148,7 @@ impl AgentSurface {
                         .rounded(px(style::RADIUS_S))
                         .bg(rgb(p.surface))
                         .border_1()
-                        .border_color(rgb(style::hairline(p)))
+                        .border_color(transparent_black())
                         .flex()
                         .items_center()
                         .gap(px(5.))
