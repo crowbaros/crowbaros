@@ -8,6 +8,9 @@ use std::{
 use unicode_properties::{GeneralCategoryGroup, UnicodeEmoji, UnicodeGeneralCategory};
 
 mod english;
+mod ignored;
+
+pub use ignored::IgnoredWords;
 mod load;
 pub mod prose;
 mod suggest;
@@ -113,6 +116,19 @@ pub struct Checker {
 }
 
 impl Checker {
+    /// Construct a small dictionary without reading the installation.
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn for_tests(words: &[&str]) -> Result<Self, Unavailable> {
+        let mut shipped = Words::new();
+        for word in words {
+            insert(&mut shipped, word, Source::Stem)?;
+        }
+        Ok(Self {
+            shipped: Arc::new(shipped),
+            personal: Arc::default(),
+        })
+    }
+
     /// Load Base's verified vocabulary on demand. Only a successful load is cached.
     pub fn load() -> Result<Self, Unavailable> {
         static CACHE: Mutex<Option<Arc<Words>>> = Mutex::new(None);

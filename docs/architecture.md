@@ -1327,7 +1327,8 @@ that way.
   install at, and the `crowbar` command's turns that on. No dev-dependency
   turns the command's on, so the tests that need it run with every feature
   on, as CI runs them. `crowbar-ui`'s turns on GPUI's and its window-tree
-  checks. `crowbar-theme` shares saved appearance cases and a revision
+  checks. The tests of writing fields enable `crowbar-spelling`'s
+  `test-support` for small in-memory dictionaries. `crowbar-theme` shares saved appearance cases and a revision
   comparison helper with the readers' tests. No crate's default features
   turn on `test-support`, its own or a
   dependency's, and no dependency outside `[dev-dependencies]` does; the

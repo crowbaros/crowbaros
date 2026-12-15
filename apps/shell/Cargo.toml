@@ -12,6 +12,7 @@ description = "CrowbarOS desktop bar, dock and application launcher"
 gallery = []
 
 [dependencies]
+crowbar-spelling = { path = "../../libs/crowbar-spelling" }
 crowbar-actions = { path = "../../libs/crowbar-actions" }
 crowbar-calc = { path = "../../libs/crowbar-calc" }
 crowbar-fs = { path = "../../libs/crowbar-fs" }
@@ -38,6 +39,7 @@ image = { workspace = true, features = ["png", "jpeg", "webp", "gif"] }
 syntect = { version = "=5.3.0", default-features = false, features = ["default-syntaxes", "parsing", "regex-fancy"] }
 
 [dev-dependencies]
+crowbar-spelling = { path = "../../libs/crowbar-spelling", features = ["test-support"] }
 crowbar-ui = { path = "../../libs/crowbar-ui", features = ["test-support"] }
 tempfile = { workspace = true }
 crowbar-theme = { path = "../../libs/crowbar-theme", features = ["test-support"] }

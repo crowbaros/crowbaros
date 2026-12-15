@@ -1767,6 +1767,7 @@ dependencies = [
  "crowbar-fs",
  "crowbar-ipc",
  "crowbar-protocol",
+ "crowbar-spelling",
  "crowbar-theme",
  "crowbar-ui",
  "env_logger",
