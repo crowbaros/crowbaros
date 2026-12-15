@@ -6,9 +6,10 @@ use super::common::{PageAction, fresh_click, message_card, page_action_button, p
 use super::{SettingsPage, StorageCollector, choices};
 use crate::Settings;
 use crate::async_state::AsyncState;
+use crate::layout::{self, Layout};
 use crate::storage::{Action, StorageReport, valid_label};
 use crate::theme::Palette;
-use crowbar_ui::{TEXT_BODY, TextInput};
+use crowbar_ui::{TEXT_BODY, TextInput, TextInputStyle, compact::search_field};
 use gpui::{Context, Div, Entity, FocusHandle, Focusable, Role, Stateful, Window, div, prelude::*, px, rgb};
 use std::sync::Arc;
 
@@ -31,13 +32,19 @@ impl StoragePage {
         Self {
             state: AsyncState::new(),
             collect,
-            name: cx.new(|cx| TextInput::new("Snapshot name", 48, cx).with_aria_label("Snapshot name")),
+            name: cx.new(|cx| {
+                TextInput::new("Snapshot name", 48, cx)
+                    .with_style(TextInputStyle::Bare)
+                    .with_text_size(13.)
+                    .with_line_height(20.)
+                    .with_aria_label("Snapshot name")
+            }),
             create_focus: tab_focus(cx),
             restore: Vec::new(),
         }
     }
 
-    pub(crate) fn compact_notice(&self) -> Option<&'static str> {
+    pub(crate) fn compact_notice(&self, window: &Window) -> Option<&str> {
         if self.state.is_loading() {
             Some("Reading…")
         } else if self.state.busy {
@@ -46,6 +53,8 @@ impl StoragePage {
             None
         } else if self.pending().is_some() {
             Some("Restore pending")
+        } else if let Some(target) = self.restore.iter().find(|entry| entry.focus.is_focused(window)) {
+            Some(&target.label)
         } else if !self.state.status.is_empty() {
             Some("Snapshot created")
         } else {
@@ -244,12 +253,18 @@ impl SettingsPage for StoragePage {
             );
         }
         let stacked = choices::stacked(window);
-        let input = div()
+        let compact = Layout::fit(window) == Layout::Compact;
+        let space = Layout::height(window) - Layout::PAGE_BAR - Layout::ACTIONS;
+        let separate = stacked && space < 56.;
+        let naming = self.name.focus_handle(cx).is_focused(window);
+        let creating = self.create_focus.is_focused(window);
+        let input = search_field(&self.name, None, p, window, cx)
             .debug_selector(|| "Snapshot input".into())
-            .min_w_0()
+            .pr_2()
+            .when(compact, |d| d.h(px(28_f32.min(space))))
             .when(stacked, gpui::Styled::w_full)
             .when(!stacked, gpui::Styled::flex_1)
-            .child(self.name.clone());
+            .map(|d| crate::scroll::target(d, separate && naming));
         let create = page_action_button(
             PageAction {
                 id: "snapshot-create".into(),
@@ -267,8 +282,9 @@ impl SettingsPage for StoragePage {
             },
         )
         .debug_selector(|| "Create snapshot".into())
-        .map(snapshot_button);
-        let focused = self.name.focus_handle(cx).is_focused(window) || self.create_focus.is_focused(window);
+        .map(snapshot_button)
+        .when(compact, layout::small)
+        .map(|d| crate::scroll::target(d, separate && creating));
         let form = div()
             .debug_selector(|| "Snapshot form".into())
             .flex()
@@ -278,7 +294,7 @@ impl SettingsPage for StoragePage {
             .when(stacked, |d| d.flex_col().items_start().gap_1())
             .child(input)
             .child(create);
-        snapshots = snapshots.child(crate::scroll::target(form, focused));
+        snapshots = snapshots.child(crate::scroll::target(form, !separate && (naming || creating)));
         if inventory.snapshots.is_empty() {
             snapshots = snapshots.child(details::message("No system snapshots yet.", "no-snapshots", p));
         }
@@ -299,6 +315,7 @@ impl SettingsPage for StoragePage {
                 move |this, _, cx| this.pages.storage.start(Action::Rollback, name.clone(), cx),
             )
             .map(snapshot_button)
+            .when(compact, layout::small)
             .map(|button| crate::scroll::target(button, focus.is_focused(window)))
             .aria_label(format!("Restore snapshot {}", entry.label));
             snapshots = snapshots.child(details::snapshot(entry, restore, stacked, p));
