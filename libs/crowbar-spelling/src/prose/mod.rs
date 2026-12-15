@@ -24,7 +24,10 @@ pub enum Prose {
 
 /// State entering a physical line. Matching states at an unchanged suffix end a rescan.
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
-pub struct Context(Region);
+pub struct Context {
+    region: Region,
+    list_indent: usize,
+}
 
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
 enum Region {
@@ -70,13 +73,13 @@ impl Prose {
 
     /// Visit ranges relative to one line and return the next line's context.
     /// A trailing LF or CRLF is optional.
-    pub fn scan_line(self, context: Context, line: &str, mut word: impl FnMut(Range<usize>)) -> Context {
+    pub fn scan_line(self, mut context: Context, line: &str, mut word: impl FnMut(Range<usize>)) -> Context {
         let line = line.trim_end_matches(['\r', '\n']);
         let markdown = self != Self::Plain;
-        let mut region = context.0;
-        if block::line(self, &mut region, line) {
-            return Context(region);
+        if block::line(self, &mut context, line) {
+            return context;
         }
+        let mut region = context.region;
 
         let mut rest = line;
         let mut may_close_tag = true;
@@ -152,7 +155,7 @@ impl Prose {
         if self == Self::Markdown && region == Region::Text {
             region = Region::Paragraph;
         }
-        Context(region)
+        Context { region, ..context }
     }
 }
 

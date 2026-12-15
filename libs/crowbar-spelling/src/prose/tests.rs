@@ -181,3 +181,17 @@ fn a_colon_after_another_link_does_not_start_a_definition() {
         ["link", "check", "this", "See", "docs", "and", "note", "here"]
     );
 }
+
+#[test]
+fn list_continuations_keep_their_own_fence_margin_and_literal_quote_markers() {
+    for text in [
+        "- item\n    ~~~rust\n    code\n    ~~~\n\nVisible",
+        "- item\n\n    ~~~rust\n    code\n    ~~~\n\nVisible",
+        "1. item\n   ~~~\n   > output\n   hidden\n   ~~~\nVisible",
+        "> - item\n>     ~~~sh\n>     > output\n>     ~~~\nVisible",
+    ] {
+        assert_eq!(words(Prose::Markdown, text), ["item", "Visible"], "{text}");
+    }
+    let text = "- ~~~sh\n  > output\n  hidden\n  ~~~\nVisible";
+    assert_eq!(words(Prose::Markdown, text), ["Visible"]);
+}

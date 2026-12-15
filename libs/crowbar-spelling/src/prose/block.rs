@@ -1,18 +1,19 @@
 // SPDX-License-Identifier: MIT
 
-use super::{Prose, Region};
+use super::{Context, Prose, Region};
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(super) struct Fence {
     marker: char,
     width: usize,
-    indent: usize,
     quotes: usize,
 }
 
-fn unquote(mut line: &str) -> (usize, &str) {
+fn unquote(mut line: &str, limit: usize) -> (usize, &str) {
     let mut quotes = 0;
-    while let Some(rest) = line.trim_start_matches(' ').strip_prefix('>') {
+    while quotes < limit
+        && let Some(rest) = line.trim_start_matches(' ').strip_prefix('>')
+    {
         line = rest.strip_prefix(' ').unwrap_or(rest);
         quotes += 1;
     }
@@ -39,30 +40,34 @@ fn reference_tail(body: &str) -> Region {
     }
 }
 
-pub(super) fn line(format: Prose, region: &mut Region, text: &str) -> bool {
+pub(super) fn line(format: Prose, context: &mut Context, text: &str) -> bool {
     let markdown = format != Prose::Plain;
-    let (quotes, base) = if markdown { unquote(text) } else { (0, text) };
-    let mut start = base.trim_start_matches(' ');
-    let spaces = base.len() - start.len();
+    let Context { region, list_indent } = context;
     if let Region::Fence(fence) = *region {
-        if quotes >= fence.quotes && (text.trim().is_empty() || spaces >= fence.indent) {
+        let (quotes, body) = unquote(text, fence.quotes);
+        let start = body.trim_start_matches(' ');
+        let spaces = body.len() - start.len();
+        if quotes == fence.quotes && (body.trim().is_empty() || spaces >= *list_indent) {
             let tail = start.trim_start_matches(fence.marker);
-            if quotes == fence.quotes
-                && spaces <= fence.indent + 3
-                && start.len() - tail.len() >= fence.width
-                && tail.trim().is_empty()
-            {
+            if spaces <= *list_indent + 3 && start.len() - tail.len() >= fence.width && tail.trim().is_empty() {
                 *region = Region::Text;
             }
             return true;
         }
         *region = Region::Text;
+        *list_indent = 0;
     }
+    let (quotes, base) = if markdown { unquote(text, usize::MAX) } else { (0, text) };
+    let mut start = base.trim_start_matches(' ');
+    let spaces = base.len() - start.len();
     if text.trim().is_empty() {
         if format == Prose::Drawer || !matches!(region, Region::Until(_)) {
             *region = Region::Text;
         }
         return true;
+    }
+    if spaces < *list_indent {
+        *list_indent = 0;
     }
     if *region == Region::Reference {
         *region = reference_tail(start);
@@ -81,13 +86,12 @@ pub(super) fn line(format: Prose, region: &mut Region, text: &str) -> bool {
     if *region != Region::Text {
         return false;
     }
-    if format == Prose::Markdown && !continued && (spaces >= 4 || start.starts_with('\t')) {
-        return true;
+    if format == Prose::Markdown && (spaces >= *list_indent + 4 || start.starts_with('\t')) {
+        return !continued;
     }
-    let mut indent = 0;
     if markdown {
         while let Some(body) = list_body(start) {
-            indent = base.len() - body.len();
+            *list_indent = base.len() - body.len();
             start = body.trim_start_matches(' ');
         }
         if !start.starts_with("[^")
@@ -103,12 +107,7 @@ pub(super) fn line(format: Prose, region: &mut Region, text: &str) -> bool {
         let tail = start.trim_start_matches(marker);
         let width = start.len() - tail.len();
         if width >= 3 && (marker == '~' || !tail.contains(marker)) {
-            *region = Region::Fence(Fence {
-                marker,
-                width,
-                indent,
-                quotes,
-            });
+            *region = Region::Fence(Fence { marker, width, quotes });
             return true;
         }
     }

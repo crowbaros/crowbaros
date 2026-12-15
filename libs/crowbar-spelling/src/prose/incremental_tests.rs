@@ -114,3 +114,25 @@ fn removing_a_blank_line_can_turn_code_into_a_paragraph_continuation() {
     assert_eq!(doc.words[1][0], 4..9);
     doc.check(&text);
 }
+
+#[test]
+fn changing_a_list_margin_rechecks_the_fence_continuation() {
+    let mut doc = Document::default();
+    let mut text = [
+        "- item",
+        "    ~~~",
+        "    > output",
+        "    hidden",
+        "    ~~~",
+        "",
+        "Visible",
+    ];
+    doc.edit(0..0, text.len(), &text);
+    for first in ["Title", "1. item", "- item"] {
+        text[0] = first;
+        doc.edit(0..1, 1, &text);
+        doc.check(&text);
+    }
+    assert!(doc.words[2].is_empty() && doc.words[3].is_empty());
+    assert_eq!(doc.words[6][0], 0..7);
+}
