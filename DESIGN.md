@@ -199,7 +199,7 @@ The sidecar's tonal ramps are generated swatch illustrations, not additional app
 
 **Interface:** Manrope Regular, Semibold and Bold, bundled as local static fonts. **Technical text:** bundled IBM Plex Mono Regular. The native application loads these fonts directly through GPUI. Browser-side component samples name the same families with generic fallbacks; they illustrate native styling, not a web implementation.
 
-Page headings use the title role, setting names use section, and explanations and status use supporting. Appearance names the current choice in 23px bold type. Theme and wallpaper names use 13px and 12px semibold type. About uses a regular-weight section-sized introduction and reserves the technical role for its stack line.
+Page headings use the title role, setting names use section, and explanations and status use supporting. Appearance names the current choice in 23px bold type. Theme and wallpaper names use 13px and 12px semibold type. On [About](apps/studio-settings/README.md#about), align each muted label with its value in technical type. Stack the value under the label in narrow windows. Let long values wrap and use spacing between rows. Give the Studio Settings version and software one row each.
 
 **The Human Type Rule.** Use Manrope for the interface and IBM Plex Mono for technical information. Use the supplied outlined logo master when a wordmark is required; typed UI text is not a substitute for that asset.
 
