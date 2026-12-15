@@ -16,8 +16,9 @@ Use the members the person chose for this review or named in their
 standing instructions. A personal council skill takes precedence.
 
 Call the Crowbar tool `review_targets` in the parent thread.
-If fewer than three places are free, keep the council together and
-explain the wait. A free place does not guarantee a launch.
+If fewer than three places are free, tell the person the council cannot
+start yet. Lever does not queue the group. Check again when a task
+finishes, without polling.
 For each reviewer, match an `available` instance and a Model ID with an
 effort listed for that Model in this project. If the person hasn't chosen
 a council, show the choices and ask whom to use. Ask about any ambiguous

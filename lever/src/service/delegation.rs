@@ -31,8 +31,13 @@ pub(super) struct ReviewCapacity {
 impl ReviewCapacity {
     fn require(&self, count: usize) -> Result<(), RequestOutcome> {
         if count > self.available {
+            let need = if count == 1 {
+                "A new task needs a free place.".to_owned()
+            } else {
+                format!("This group needs {count} places.")
+            };
             return Err(refused(&format!(
-                "This parent has {} of {} places free for attached tasks. Wait for a task or a follow-up to finish.",
+                "{need} This parent has {} of {} places free. Wait for a task or a follow-up to finish.",
                 self.available, self.limit
             )));
         }

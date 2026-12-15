@@ -139,6 +139,7 @@ fn review_targets_reserve_no_places_while_a_group_waits_for_confirmation() {
     let replies = &results["replies"];
     assert_eq!(replies[0]["capacity"]["available"], 3);
     let error = replies[1]["error"].as_str().unwrap();
+    assert!(error.contains("needs 3 places"), "{error}");
     assert!(error.contains("2 of 3") && error.contains("follow-up"), "{error}");
     assert_eq!(replies[2]["capacity"]["available"], 2);
     let db = store(&lever);
