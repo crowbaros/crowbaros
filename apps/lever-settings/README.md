@@ -91,8 +91,8 @@ directly to Lever over the person socket (`$XDG_RUNTIME_DIR/crowbar-lever/person
   choice and any plain value. Re-enter a masked value on return. Cancel leaves
   the instance list unchanged.
 - **Antigravity** starts off. Settings and the drawer show the same
-  multicolour mark. With two Antigravity instances, Settings shows an
-  accent bar below each mark. Choose different accents to tell them apart.
+  multicolour mark. With two Antigravity instances, each has a dot in its
+  accent colour at the corner. Choose different accents to tell them apart.
   If Lever finds `agy` on its `PATH`, switch the instance on. Otherwise
   choose **Install** to get Google's CLI or enter the path to an existing
   copy. If the CLI is already in `~/.local/bin` and the instance's `PATH`

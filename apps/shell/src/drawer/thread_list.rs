@@ -135,44 +135,7 @@ pub(crate) fn harness_icon(mark: &HarnessMark, size: f32, ground: u32, p: Palett
             .when(mark.dimmed.is_some(), |icon| icon.opacity(0.38));
     };
     art.icon(size, p.is_dark(), mark.badge(), ground)
-        .when(
-            art == crowbar_ui::harness_marks::OPENCODE && mark.dimmed.is_none(),
-            |icon| icon.opacity(0.78),
-        )
         .when(mark.dimmed.is_some(), |icon| icon.opacity(0.38))
-}
-
-pub(crate) fn move_harness_icon(mark: &HarnessMark, size: f32, p: Palette) -> Div {
-    let Some(art) = mark.art() else {
-        let tile = mark.accent.unwrap_or_else(|| style::mix(p.surface, p.muted, 0.5));
-        return div()
-            .flex_none()
-            .h(px(size))
-            .min_w(px(size + 2.))
-            .px(px(3.))
-            .rounded(px(4.))
-            .bg(rgb(tile))
-            .text_color(rgb(crowbar_theme::contrast_fg(tile)))
-            .font_family("IBM Plex Mono")
-            .text_size(px((size * 0.58).clamp(8., 9.5)))
-            .font_weight(FontWeight::BOLD)
-            .flex()
-            .items_center()
-            .justify_center()
-            .child(mark.letters.clone());
-    };
-    let Some(fill) = art.fill(p.is_dark()) else {
-        return art.icon(size, p.is_dark(), mark.accent, p.canvas);
-    };
-    let raw_accent = mark.accent.unwrap_or(fill);
-    let tint = crowbar_theme::ensure_contrast(raw_accent, p.canvas, 3.0);
-    div()
-        .flex_none()
-        .size(px(size))
-        .flex()
-        .items_center()
-        .justify_center()
-        .child(icon(art.path, tint, size))
 }
 
 /// What the pointer is told of a harness's icon.
@@ -1177,7 +1140,7 @@ mod tests {
             letters: "CC".into(),
             name: "Claude Work".into(),
             accent: None,
-            twin: false,
+            show_badge: false,
             dimmed,
         };
         assert_eq!(harness_tip(&mark(None)), "Claude Work");
@@ -1196,7 +1159,8 @@ mod tests {
         impl gpui::Render for Divider {
             fn render(&mut self, _: &mut gpui::Window, _: &mut gpui::Context<Self>) -> impl gpui::IntoElement {
                 let measured = self.1.clone();
-                super::move_harness_icon(&self.0, 13., super::Palette::default()).on_children_prepainted(
+                let palette = super::Palette::default();
+                super::harness_icon(&self.0, 13., palette.canvas, palette).on_children_prepainted(
                     move |bounds, _, _| {
                         assert_eq!(bounds.len(), 2);
                         assert_eq!(bounds[0].size, size(px(13.), px(13.)));

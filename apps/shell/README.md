@@ -556,10 +556,9 @@ historical behavior evidence, not a current Fedora workflow.
   committed the move, `Move failed` in danger tone only on move/handoff
   failure, and `Move pending` at the foot of the thread before the next turn
   runs). A clock marks the pending move. It and the composer show the same
-  harness name and mark for the next message. In the history, a single-colour mark
-  takes the instance's accent. Antigravity
-  keeps its own colours with the accent in a dot. If an instance is
-  gone, the heading uses the accent saved with the move. It
+  harness name and mark for the next message. The history keeps each mark's
+  own colours. A corner dot distinguishes two instances of the same kind
+  and preserves the saved accent when an instance is gone. The heading
   includes the mode when it tightened. The harness and Model names stay
   together below it, with full names in tooltips. When a thread's target harness is off,
   removed, not installed, not signed in, locked, or unsupported, or when no

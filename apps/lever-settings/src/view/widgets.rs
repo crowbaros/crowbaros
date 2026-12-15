@@ -287,21 +287,7 @@ pub(crate) fn harness_icon(
     ground: u32,
     palette: UiPalette,
 ) -> Div {
-    harness_marks::harness_icon(kind, accent, false, size_px, ground, palette.is_dark).when(
-        twin && harness_marks::for_kind(kind).is_some(),
-        |mark| {
-            mark.child(
-                div()
-                    .absolute()
-                    .bottom(px(-6.))
-                    .left(px(2.))
-                    .right(px(2.))
-                    .h(px(3.))
-                    .rounded_full()
-                    .bg(rgb(accent_u32(accent, kind))),
-            )
-        },
-    )
+    harness_marks::harness_icon(kind, accent, twin, size_px, ground, palette.is_dark)
 }
 
 /// Whether another of `instances` is of the same kind as `inst`, so its icon

@@ -1335,6 +1335,7 @@ fn move_divider_helpers_format_tips_aria_labels_and_removed_instance_marks() {
     assert_eq!(live_mark.kind, Some(HarnessKind::OpenCode));
     assert_eq!(live_mark.accent, Some(0x49D7E8));
     assert!(live_mark.asset().is_some());
+    assert_eq!(live_mark.badge(), None);
 
     let removed_svg = move_endpoint_mark(
         "claude-work",
@@ -1346,6 +1347,7 @@ fn move_divider_helpers_format_tips_aria_labels_and_removed_instance_marks() {
     assert_eq!(removed_svg.kind, Some(HarnessKind::ClaudeCode));
     assert_eq!(removed_svg.accent, Some(0x8B7CF6));
     assert!(removed_svg.asset().is_some());
+    assert_eq!(removed_svg.badge(), Some(0x8B7CF6));
 
     let removed_acp = move_endpoint_mark("gemini", "Gemini CLI", Some(HarnessKind::Acp), Some("#4285F4"), &[]);
     assert_eq!(removed_acp.kind, Some(HarnessKind::Acp));

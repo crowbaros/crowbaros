@@ -1852,11 +1852,7 @@ fn move_divider(spec: MoveDividerSpec<'_>, p: Palette) -> Stateful<Div> {
             .items_center()
             .gap(px(4.))
             .text_color(rgb(text_color))
-            .child(div().flex_none().child(if spec.pending {
-                thread_list::harness_icon(mark, 14., p.canvas, p)
-            } else {
-                thread_list::move_harness_icon(mark, 14., p)
-            }))
+            .child(thread_list::harness_icon(mark, 14., p.canvas, p))
             .child(div().min_w_0().truncate().text_ellipsis_middle().child(label))
             .tooltip(move |_, cx| cx.new(|_| style::Tip::new(tip.clone(), p)).into())
     };
