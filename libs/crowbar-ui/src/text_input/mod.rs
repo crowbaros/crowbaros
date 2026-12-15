@@ -9,6 +9,7 @@ mod element;
 pub mod ime;
 #[cfg(test)]
 mod tests;
+mod writing;
 
 use std::ops::Range;
 
@@ -17,7 +18,10 @@ use gpui::{
     MouseUpEvent, Pixels, Point, ShapedLine, SharedString, Window, actions, px,
 };
 
-use crate::{TextBuffer, UiPalette};
+use crate::{
+    TextBuffer, UiPalette,
+    spelling::{Input, Writing},
+};
 
 actions!(
     crowbar_text_input,
@@ -36,6 +40,9 @@ actions!(
         Copy,
         Submit,
         Cancel,
+        OpenEditing,
+        UndoCorrection,
+        RedoCorrection,
     ]
 );
 
@@ -65,6 +72,7 @@ pub struct TextInput {
     pub palette: UiPalette,
     pub(super) focus_handle: FocusHandle,
     pub(super) state: TextBuffer,
+    writing: Option<Box<Writing>>,
     pub(super) last_layout: Option<ShapedLine>,
     pub(super) last_bounds: Option<Bounds<Pixels>>,
     pub(super) is_selecting: bool,
@@ -88,6 +96,7 @@ impl TextInput {
             palette: UiPalette::default(),
             focus_handle: cx.focus_handle().tab_stop(true),
             state: TextBuffer::new(placeholder, max_len),
+            writing: None,
             last_layout: None,
             last_bounds: None,
             is_selecting: false,
@@ -109,6 +118,7 @@ impl TextInput {
             palette: UiPalette::default(),
             focus_handle: cx.focus_handle().tab_stop(true),
             state: TextBuffer::new_masked(placeholder, max_len),
+            writing: None,
             last_layout: None,
             last_bounds: None,
             is_selecting: false,
@@ -169,6 +179,9 @@ impl TextInput {
 
     pub fn set_disabled(&mut self, disabled: bool) {
         self.disabled = disabled;
+        if disabled {
+            self.writing = None;
+        }
     }
 
     pub fn set_monospace(&mut self, monospace: bool) {
@@ -210,6 +223,9 @@ impl TextInput {
 
     pub fn set_masked(&mut self, masked: bool, cx: &mut Context<Self>) {
         self.state.set_masked(masked);
+        if masked {
+            self.writing = None;
+        }
         self.drop_cached_layout();
         self.scroll_x = px(0.);
         cx.notify();
@@ -218,6 +234,7 @@ impl TextInput {
     pub fn clear(&mut self, cx: &mut Context<Self>) {
         let was_empty = self.state.is_empty();
         self.state.clear();
+        self.recheck(Input::Finished, cx);
         self.is_selecting = false;
         self.drop_cached_layout();
         self.scroll_x = px(0.);
@@ -231,8 +248,7 @@ impl TextInput {
         let taken = self.state.take_text();
         self.drop_cached_layout();
         self.scroll_x = px(0.);
-        cx.emit(TextInputEvent::Changed);
-        cx.notify();
+        self.edited(Input::Finished, cx);
         taken
     }
 
@@ -240,51 +256,49 @@ impl TextInput {
         self.state.set_text(text);
         self.drop_cached_layout();
         self.scroll_x = px(0.);
-        cx.emit(TextInputEvent::Changed);
-        cx.notify();
+        self.edited(Input::Finished, cx);
     }
 
     pub fn set_text_selected(&mut self, text: impl Into<String>, select_range: Range<usize>, cx: &mut Context<Self>) {
         self.state.set_text_selected(text, select_range);
         self.drop_cached_layout();
         self.scroll_x = px(0.);
-        cx.emit(TextInputEvent::Changed);
-        cx.notify();
+        self.edited(Input::Finished, cx);
     }
 
     pub(super) fn left(&mut self, _: &Left, _: &mut Window, cx: &mut Context<Self>) {
         self.state.left();
-        cx.notify();
+        self.moved(cx);
     }
 
     pub(super) fn right(&mut self, _: &Right, _: &mut Window, cx: &mut Context<Self>) {
         self.state.right();
-        cx.notify();
+        self.moved(cx);
     }
 
     pub(super) fn select_left(&mut self, _: &SelectLeft, _: &mut Window, cx: &mut Context<Self>) {
         self.state.select_left();
-        cx.notify();
+        self.moved(cx);
     }
 
     pub(super) fn select_right(&mut self, _: &SelectRight, _: &mut Window, cx: &mut Context<Self>) {
         self.state.select_right();
-        cx.notify();
+        self.moved(cx);
     }
 
     pub(super) fn select_all(&mut self, _: &SelectAll, _: &mut Window, cx: &mut Context<Self>) {
         self.state.select_all();
-        cx.notify();
+        self.moved(cx);
     }
 
     pub(super) fn home(&mut self, _: &Home, _: &mut Window, cx: &mut Context<Self>) {
         self.state.home();
-        cx.notify();
+        self.moved(cx);
     }
 
     pub(super) fn end(&mut self, _: &End, _: &mut Window, cx: &mut Context<Self>) {
         self.state.end();
-        cx.notify();
+        self.moved(cx);
     }
 
     pub(super) fn backspace(&mut self, _: &Backspace, _: &mut Window, cx: &mut Context<Self>) {
@@ -292,8 +306,7 @@ impl TextInput {
             return;
         }
         if self.state.backspace() {
-            cx.emit(TextInputEvent::Changed);
-            cx.notify();
+            self.edited(Input::Typing, cx);
         }
     }
 
@@ -302,8 +315,7 @@ impl TextInput {
             return;
         }
         if self.state.delete() {
-            cx.emit(TextInputEvent::Changed);
-            cx.notify();
+            self.edited(Input::Typing, cx);
         }
     }
 
@@ -314,8 +326,7 @@ impl TextInput {
         if let Some(text) = cx.read_from_clipboard().and_then(|item| item.text())
             && self.state.paste_text(&text)
         {
-            cx.emit(TextInputEvent::Changed);
-            cx.notify();
+            self.edited(Input::Finished, cx);
         }
     }
 
@@ -331,8 +342,7 @@ impl TextInput {
         }
         if let Some(text) = self.state.cut_selection() {
             cx.write_to_clipboard(ClipboardItem::new_string(text));
-            cx.emit(TextInputEvent::Changed);
-            cx.notify();
+            self.edited(Input::Typing, cx);
         }
     }
 
@@ -359,7 +369,7 @@ impl TextInput {
         } else {
             self.state.move_to(offset);
         }
-        cx.notify();
+        self.moved(cx);
     }
 
     pub(super) fn on_mouse_up(&mut self, _: &MouseUpEvent, _: &mut Window, _: &mut Context<Self>) {
@@ -373,7 +383,7 @@ impl TextInput {
         if self.is_selecting {
             let offset = self.index_for_mouse_position(event.position);
             self.state.select_to(offset);
-            cx.notify();
+            self.moved(cx);
         }
     }
 
@@ -404,6 +414,10 @@ impl Focusable for TextInput {
 /// Bind standard editing, clipboard, submit, and cancel keys for [`TextInput`].
 pub fn bind_text_input_keys(cx: &mut App) {
     cx.bind_keys([
+        KeyBinding::new("shift-f10", OpenEditing, Some("WritingInput")),
+        KeyBinding::new("menu", OpenEditing, Some("WritingInput")),
+        KeyBinding::new("ctrl-z", UndoCorrection, Some("WritingInput")),
+        KeyBinding::new("ctrl-shift-z", RedoCorrection, Some("WritingInput")),
         KeyBinding::new("backspace", Backspace, Some("CrowbarTextInput")),
         KeyBinding::new("delete", Delete, Some("CrowbarTextInput")),
         KeyBinding::new("left", Left, Some("CrowbarTextInput")),

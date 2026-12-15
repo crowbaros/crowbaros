@@ -100,6 +100,8 @@ impl Element for TextElement {
             .into_iter()
             .filter(|run| run.len > 0)
             .collect()
+        } else if let Some(writing) = &input.writing {
+            writing.runs(run, input.palette)
         } else {
             vec![run]
         };
@@ -213,11 +215,21 @@ impl Render for TextInput {
         let p = self.palette;
         let face = if self.monospace { p.mono } else { p.interface };
         let focused = self.focus_handle.is_focused(window);
-        let key_ctx = if self.emit_submit_cancel {
-            "CrowbarTextInput CrowbarTextInputSubmit"
-        } else {
-            "CrowbarTextInput"
-        };
+        let mut key_ctx = gpui::KeyContext::default();
+        key_ctx.add("CrowbarTextInput");
+        if self.emit_submit_cancel {
+            key_ctx.add("CrowbarTextInputSubmit");
+        }
+        let writing = self.writing.as_mut().filter(|state| state.enabled());
+        let participating = writing.is_some();
+        let description = writing.and_then(|writing| {
+            writing.track_focus(&self.focus_handle, window, cx);
+            key_ctx.add("WritingInput");
+            if writing.menu.is_some() {
+                key_ctx.add("WritingMenu");
+            }
+            writing.description(&self.state)
+        });
 
         // Keep ever-masked inputs as PasswordInput with no exposed AccessKit value even when visually revealed.
         let secret = self.state.is_sensitive() || self.is_masked();
@@ -234,6 +246,7 @@ impl Render for TextInput {
             .role(if secret { Role::PasswordInput } else { Role::TextInput })
             .when_some(accessible_name, gpui::StatefulInteractiveElement::aria_label)
             .aria_disabled(self.disabled)
+            .when_some(description, gpui::StatefulInteractiveElement::aria_description)
             .when(!placeholder.is_empty(), |d| d.aria_placeholder(placeholder))
             .when_some(exposed_text, |d, text| {
                 let run_text = text.clone();
@@ -279,6 +292,13 @@ impl Render for TextInput {
 
         root.when(self.disabled, |d| d.opacity(0.6))
             .key_context(key_ctx)
+            .when(participating, |d| {
+                d.on_action(cx.listener(Self::open_editing))
+                    .on_action(cx.listener(|this, _: &super::UndoCorrection, _, cx| this.history(false, cx)))
+                    .on_action(cx.listener(|this, _: &super::RedoCorrection, _, cx| this.history(true, cx)))
+                    .on_mouse_down(MouseButton::Right, cx.listener(Self::on_right_click))
+            })
+            .when(self.has_edit_menu(), |d| crate::spelling::menu_keys(d, cx))
             .track_focus(&self.focus_handle)
             .cursor(CursorStyle::IBeam)
             .font(face.font())

@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: MIT AND Apache-2.0
 
-use super::{TextInput, TextInputEvent};
+use super::{Input, TextInput};
 use crate::TextBuffer;
 use gpui::{Bounds, Context, EntityInputHandler, Pixels, UTF16Selection, Window, point};
 use std::ops::Range;
@@ -60,8 +60,7 @@ impl EntityInputHandler for TextInput {
     fn unmark_text(&mut self, _window: &mut Window, cx: &mut Context<Self>) {
         if self.state.is_composing() {
             self.state.unmark_text();
-            cx.emit(TextInputEvent::Changed);
-            cx.notify();
+            self.edited(Input::Finished, cx);
         }
     }
 
@@ -76,8 +75,14 @@ impl EntityInputHandler for TextInput {
             return;
         }
         if self.state.replace_text_in_range(range_utf16, new_text) {
-            cx.emit(TextInputEvent::Changed);
-            cx.notify();
+            self.edited(
+                if new_text.chars().nth(1).is_some() {
+                    Input::Finished
+                } else {
+                    Input::Typing
+                },
+                cx,
+            );
         }
     }
 
@@ -96,8 +101,7 @@ impl EntityInputHandler for TextInput {
             .state
             .replace_and_mark_text_in_range(range_utf16, new_text, new_selected_range_utf16)
         {
-            cx.emit(TextInputEvent::Changed);
-            cx.notify();
+            self.edited(Input::Typing, cx);
         }
     }
 

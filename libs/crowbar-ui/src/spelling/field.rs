@@ -35,6 +35,7 @@ pub struct Writing {
     marks: Vec<Range<usize>>,
     text: Option<Arc<str>>,
     blur: Option<Subscription>,
+    settings: Option<Subscription>,
     active: Option<usize>,
     scan: Option<Task<()>>,
     undo: Vec<Correction>,
@@ -53,17 +54,21 @@ impl Writing {
         if buffer.is_sensitive() || self.format.is_some() && self.ignored.same_scope(&ignored) {
             return;
         }
-        if self.format.is_none() {
-            Dictionary::observe(cx, |host: &mut T, cx| {
+        if self.settings.is_none() {
+            self.settings = Some(cx.observe_global::<super::Settings>(|host: &mut T, cx| {
                 let (writing, buffer) = host.writing();
                 writing.refresh(buffer, cx);
                 cx.notify();
-            });
+            }));
         }
         self.format = Some(format);
         self.ignored = ignored;
         self.changed(buffer, Input::Finished, cx);
         cx.notify();
+    }
+
+    pub(crate) fn enabled(&self) -> bool {
+        self.format.is_some()
     }
 
     /// Stop offering choices for a field as soon as the person leaves it.
