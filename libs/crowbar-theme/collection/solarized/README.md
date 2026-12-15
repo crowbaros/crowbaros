@@ -141,14 +141,14 @@ uv run --offline --no-project --with pillow==12.3.0 --with numpy==2.5.5 --python
   python "$family/source/solarized.py" target/solarized/rebuild
 diff -qr "$family/wallpapers" target/solarized/rebuild
 wc -c "$family/theme.json" "$family/NOTICES" "$family"/wallpapers/*.webp
-cargo test --locked --all-features -p crowbar-theme --test solarized
+cargo test --locked --all-features -p crowbar-theme --test families bundles::solarized::
 ```
 
 Two renders matched byte for byte with Python 3.14.10, Pillow 12.3.0,
 NumPy 2.5.5 and libwebp 1.6.0 at quality 89, method 6. Other versions
 may produce different bytes.
 
-The [offline tests](../../tests/solarized.rs) resolve both tones with an
+The [offline tests](../../tests/families/bundles/solarized.rs) resolve both tones with an
 empty catalog and reopen each separately with its matching wallpaper and
 with no art. Both pass all 76 [review checks](../../src/review/mod.rs)
 without warnings. Minimum ratios below round down to three decimals.

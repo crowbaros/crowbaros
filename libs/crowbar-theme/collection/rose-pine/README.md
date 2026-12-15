@@ -108,14 +108,14 @@ family=libs/crowbar-theme/collection/rose-pine
 uv run --offline --no-project --with pillow==12.3.0 --with numpy==2.5.5 --python 3.14 \
   python "$family/source/rose_pine.py" target/rose-pine/rebuild
 diff -r "$family/wallpapers" target/rose-pine/rebuild
-cargo test --locked --all-features -p crowbar-theme --test rose_pine
+cargo test --locked --all-features -p crowbar-theme --test families bundles::rose_pine::
 ```
 
 Two renders with Python 3.14.10, Pillow 12.3.0, NumPy 2.5.5 and libwebp
 1.6.0 at quality 84, method 6 matched the bundled files byte for byte.
 Other library versions may produce different bytes.
 
-The [offline tests](../../tests/rose_pine.rs) resolve all three variants
+The [offline tests](../../tests/families/bundles/rose_pine.rs) resolve all three variants
 in an empty catalog without warnings. Each passes all 76
 [review pairs](../../src/review/mod.rs), including overlays and fallbacks.
 These minima round down to three decimals.

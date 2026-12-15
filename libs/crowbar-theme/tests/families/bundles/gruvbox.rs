@@ -1,7 +1,5 @@
 // SPDX-License-Identifier: MIT
 
-#![cfg(feature = "validation")]
-
 use crowbar_theme::{
     Appearance, ThemeStore, builtin_theme, contrast_ratio, mix, parse_hex,
     review::{self, Syntax},
@@ -11,7 +9,7 @@ use serde::Deserialize;
 use std::{collections::BTreeMap, fs, io::Cursor, path::Path, sync::LazyLock};
 
 const PRINTS: [&str; 2] = ["hearth", "bracken"];
-const NOTICES: &str = include_str!("../collection/gruvbox/NOTICES.txt");
+const NOTICES: &str = include_str!("../../../collection/gruvbox/NOTICES.txt");
 
 static GRUVBOX: LazyLock<Result<ResolvedBundle, ValidationError>> = LazyLock::new(|| {
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("collection/gruvbox");
@@ -42,7 +40,8 @@ fn both_modes_keep_the_three_authored_backgrounds_and_map_the_terminal_inks() {
     assert!(family.report.extends.is_none());
     assert!(family.report.warnings.is_empty(), "{:?}", family.report.warnings);
     assert_eq!(family.variants.len(), 6);
-    let source: Source = serde_json::from_str(include_str!("../collection/gruvbox/source/upstream.json")).unwrap();
+    let source: Source =
+        serde_json::from_str(include_str!("../../../collection/gruvbox/source/upstream.json")).unwrap();
     assert_eq!(source.swatches.len(), 39);
     let swatch = |name: &str| parse_hex(&source.swatches[name].0).unwrap();
 
@@ -166,7 +165,7 @@ fn a_standalone_copy_keeps_credits_and_works_with_or_without_the_prints() {
     assert!(credits.contains("morhetz/gruvbox v3.0.1-rc.0") && credits.contains("NOTICES.txt"));
     assert!(NOTICES.contains("Pavel Pertsev") && NOTICES.contains("[MIT/X11]"));
     assert!(NOTICES.contains("a7f043a00c3b4e667560ffa618568eb99e711bbf/colors/gruvbox.vim"));
-    assert!(NOTICES.contains(include_str!("../../../LICENSE")));
+    assert!(NOTICES.contains(include_str!("../../../../../LICENSE")));
     assert_eq!(family.wallpapers.len(), PRINTS.len());
 
     for included in [&PRINTS[..], &[]] {

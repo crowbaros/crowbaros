@@ -105,10 +105,10 @@ family=libs/crowbar-theme/collection/one-dark
 uv run --offline --no-project --with pillow==12.3.0 --with numpy==2.5.5 --python 3.14 \
   python "$family/source/one_dark.py" target/one-dark/rebuild
 diff -qr "$family/wallpapers" target/one-dark/rebuild
-cargo test --locked --all-features -p crowbar-theme --test one_dark
+cargo test --locked --all-features -p crowbar-theme --test families bundles::one_dark::
 ```
 
-The [family tests](../../tests/one_dark.rs) resolve both variants with an
+The [family tests](../../tests/families/bundles/one_dark.rs) resolve both variants with an
 empty catalog, verify every mapped color and reopen flattened copies
 with and without art. Both variants pass all 76 shared checks, including
 focus, status, terminal and overlay fallbacks. Validation reports no warnings.

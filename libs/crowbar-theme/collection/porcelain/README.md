@@ -56,8 +56,8 @@ Rust draws the curves and ovals directly. Edge coverage, floating-point
 rounding and WebP compression can change individual color values. The
 painter needs neither Python nor Cairo.
 
-Run the [painter tests](../../tests/procedural_porcelain.rs) with
-`cargo test --locked -p crowbar-theme --features procedural --test procedural_porcelain`.
+Run the [painter tests](../../tests/families/procedural/porcelain.rs) with
+`cargo test --locked -p crowbar-theme --features procedural --test families procedural::porcelain::`.
 
 ## Reproduce offline
 
@@ -73,7 +73,7 @@ family=libs/crowbar-theme/collection/porcelain
 python3 "$family/source/porcelain.py" target/porcelain/reproduction
 diff -qr "$family/wallpapers" target/porcelain/reproduction
 wc -c "$family/theme.json" "$family"/wallpapers/*.webp
-cargo test --locked --all-features -p crowbar-theme --test porcelain
+cargo test --locked --all-features -p crowbar-theme --test families bundles::porcelain::
 ```
 
 Two renders matched byte for byte with Python 3.14.10, NumPy 2.5.5,
@@ -82,7 +82,7 @@ Other numerical libraries or encoder versions may change the bytes.
 
 ## Static review
 
-The [offline tests](../../tests/porcelain.rs) resolve both variants with
+The [offline tests](../../tests/families/bundles/porcelain.rs) resolve both variants with
 an empty catalog and reopen flattened copies with all five wallpapers
 and with palettes alone. Both variants passed all 76 [shared contrast
 checks](../../src/review/mod.rs). These are the lowest ratios in each

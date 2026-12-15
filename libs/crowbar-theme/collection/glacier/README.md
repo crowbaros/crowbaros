@@ -63,8 +63,8 @@ Slope and reflection offsets round to display pixels. Blur stops at the
 frame edges. Sampling, floating-point rounding and WebP compression can
 change individual color values.
 
-Run the [painter tests](../../tests/procedural_glacier.rs) with
-`cargo test --locked -p crowbar-theme --features procedural --test procedural_glacier`.
+Run the [painter tests](../../tests/families/procedural/glacier.rs) with
+`cargo test --locked -p crowbar-theme --features procedural --test families procedural::glacier::`.
 
 ## Reproduce offline
 
@@ -80,12 +80,12 @@ python3 "$family/source/glacier.py" target/glacier/rebuild
 (cd "$family/wallpapers" && sha256sum *.webp) > target/glacier/wallpapers.sha256
 (cd target/glacier/rebuild && sha256sum --check ../wallpapers.sha256)
 wc -c "$family/theme.json" "$family"/wallpapers/*.webp
-cargo test --locked --all-features -p crowbar-theme --test glacier
+cargo test --locked --all-features -p crowbar-theme --test families bundles::glacier::
 ```
 
 ## Static review
 
-The [Glacier tests](../../tests/glacier.rs) resolve the family with an empty
+The [Glacier tests](../../tests/families/bundles/glacier.rs) resolve the family with an empty
 catalog and reload flat copies with and without art. Both variants pass
 all 76 [shared checks](../../src/review/mod.rs) with no validation warnings
 or export restrictions. These are the lowest measured ratios in each group.

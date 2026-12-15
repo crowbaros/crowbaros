@@ -674,6 +674,16 @@ pub(crate) fn read_whole_text(peer: &mut UnixStream, thread: &str, turn: u64, na
     }
 }
 
+pub(crate) fn read_pid_file(path: &Path) -> u32 {
+    wait_until(&format!("pid file {}", path.display()), || {
+        std::fs::read_to_string(path)
+            .ok()
+            .and_then(|s| s.trim().parse::<u32>().ok())
+            .is_some()
+    });
+    std::fs::read_to_string(path).unwrap().trim().parse().unwrap()
+}
+
 pub(crate) fn wait_until(what: &str, mut met: impl FnMut() -> bool) {
     let deadline = Instant::now() + Duration::from_secs(5);
     while !met() {

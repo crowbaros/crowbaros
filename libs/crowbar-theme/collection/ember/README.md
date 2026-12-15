@@ -59,8 +59,8 @@ method 6. Different library versions may change the bytes.
 
 ## Review
 
-Run `cargo test --locked --all-features -p crowbar-theme --test ember`.
-The [test](../../tests/ember.rs) resolves Ember against an empty catalog,
+Run `cargo test --locked --all-features -p crowbar-theme --test families bundles::ember::`.
+The [test](../../tests/families/bundles/ember.rs) resolves Ember against an empty catalog,
 checks both wallpaper orders and defaults, verifies the credits and terms
 and compares the flattened manifest and images with the originals.
 

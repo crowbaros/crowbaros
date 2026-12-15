@@ -48,7 +48,7 @@ Numbers below are Nord swatch indices. “Toward” mixes sRGB channels by
 the stated amount. White is `#ffffff`.
 Lightness percentages are fractions of each swatch’s original HSL
 lightness with hue and saturation held fixed. Round channels to the nearest
-byte. The [tests](../../tests/nord.rs) reconstruct each role from the reference.
+byte. The [tests](../../tests/families/bundles/nord.rs) reconstruct each role from the reference.
 
 | Role | Dark | Light |
 | --- | --- | --- |
@@ -121,7 +121,7 @@ uv run --offline --no-project --with pillow==12.3.0 --with numpy==2.5.5 \
   --python 3.14 python "$family/source/nord.py" target/nord/rebuild
 diff -qr "$family/wallpapers" target/nord/rebuild
 wc -c "$family/theme.json" "$family/NOTICES" "$family"/wallpapers/*.webp
-cargo test --locked --all-features -p crowbar-theme --test nord
+cargo test --locked --all-features -p crowbar-theme --test families bundles::nord::
 ```
 
 ## Static review
