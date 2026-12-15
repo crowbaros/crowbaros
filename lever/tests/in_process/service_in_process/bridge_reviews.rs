@@ -329,6 +329,12 @@ fn review_tools_require_a_verified_adapter_owner_and_live_main_turn() {
         let reply = ask(&mut svc, &mut log, &targets);
         assert_eq!(reply["ok"], eligible, "{reply}");
         if eligible {
+            let delegate = tools.iter().find(|t| t["name"] == "delegate").unwrap();
+            let item = &delegate["inputSchema"]["properties"]["assignments"]["items"];
+            assert_eq!(item["required"], json!(["instance", "model", "effort", "brief"]));
+            for field in ["done_when", "stop_when"] {
+                assert_eq!(item["properties"][field]["type"], "string");
+            }
             let mut fallback = targets.clone();
             fallback["meta_session"] = json!(null);
             fallback["session"] = json!(token);

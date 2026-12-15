@@ -7,6 +7,13 @@ const MAX_DETAIL_LINES: usize = 400;
 /// Lines of a file shown around a change, as a diff has them.
 const DIFF_CONTEXT: usize = 3;
 
+pub(crate) fn escape_prompt_json(json: &str) -> String {
+    json.replace('$', "\\u0024")
+        .replace('@', "\\u0040")
+        .replace('<', "\\u003c")
+        .replace('>', "\\u003e")
+}
+
 /// The change from `old` to `new` as lines that begin `-` and `+`, with a few
 /// unchanged lines around it that begin with a space.
 pub(crate) fn line_diff(old: Option<&str>, new: &str) -> String {

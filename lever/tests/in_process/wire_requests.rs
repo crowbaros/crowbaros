@@ -219,6 +219,8 @@ fn one_request_of_each_kind(folder: &Path) -> Vec<ClientRequest> {
             model: "chosen".into(),
             effort: "high".into(),
             brief: "Check.".into(),
+            done_when: Some("Report missing tests.".into()),
+            stop_when: None,
         }),
         ClientRequest::Research(crowbar_protocol::lever::ResearchRequest {
             thread: thread(),
@@ -228,6 +230,8 @@ fn one_request_of_each_kind(folder: &Path) -> Vec<ClientRequest> {
             model: "chosen".into(),
             effort: "high".into(),
             brief: "Check.".into(),
+            done_when: None,
+            stop_when: Some("Stop at a missing file.".into()),
             context: Some("Example context".into()),
             reuse_child: None,
         }),

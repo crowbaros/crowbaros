@@ -419,6 +419,10 @@ thread. Keep the independent review path closed to nested calls.
 
 [#1189](https://github.com/crowbaros/crowbaros/issues/1189) · **Needs** [L08](#l08-give-an-idle-child-another-assignment), [L10](#l10-move-a-parent-while-its-children-keep-working)
 
+The [scripted assignment checks](lever-assignment-goals-2026-12-15.md)
+follow a brief with completion and stopping conditions through a verified
+move, a correction and a restart.
+
 Keep an ordinary brief sufficient. Let an assignment include what counts
 as done and where to stop when the brief needs it. Separate these words
 from facts Lever can verify about the folder, access and pending decisions.

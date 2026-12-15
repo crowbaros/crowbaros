@@ -192,7 +192,7 @@ pub(crate) fn review_tool_definitions() -> Vec<Value> {
                 "key":{"type":"string","minLength":1,"maxLength":128},
                 "purpose":purpose,
                 "research":{"type":"object","additionalProperties":false,
-                    "description":"Include this object only for one read-only research task. Omit reuse_child to start fresh. An empty object sends only the brief. Keep working or finish the turn to wait. The result returns to the original request.",
+                    "description":"Include this object only for one read-only research task. Omit reuse_child to start fresh. An empty object sends the assignment without extra context. Keep working or finish the turn to wait. The result returns to the original request.",
                     "properties":{
                         "reuse_child":{"type":"string","minLength":1,"maxLength":128,"description":"Continue this parent’s idle child by thread ID, keeping its conversation. Match its folder, instance, Model and effort. Never reuse a child for an independent review."},
                         "context":{"type":"string","minLength":1,"description":"Only the text explicitly selected to accompany the brief. No parent history or shares are inherited."}
@@ -200,7 +200,14 @@ pub(crate) fn review_tool_definitions() -> Vec<Value> {
                 "assignments":{
                     "type":"array","minItems":1,"maxItems":crowbar_protocol::lever::MAX_ACTIVE_REVIEWS,
                     "items":{
-                        "type":"object","properties":{"instance":name,"model":name,"effort":name,"brief":name,"purpose":purpose},
+                        "type":"object","properties":{
+                            "instance":name,"model":name,"effort":name,"purpose":purpose,
+                            "brief":{"type":"string","minLength":1,"description":"The goal for this child. A plain brief is enough. Keep the whole message, including conditions, selected context and formatting, within 64 KiB."},
+                            "done_when":{"type":"string","minLength":1,"maxLength":crowbar_protocol::lever::MAX_CONDITION_BYTES,
+                                "description":"What observable result would satisfy this assignment, up to 4 KiB. The parent request can remain open when the child finishes."},
+                            "stop_when":{"type":"string","minLength":1,"maxLength":crowbar_protocol::lever::MAX_CONDITION_BYTES,
+                                "description":"Where the child should stop, up to 4 KiB. Conditions grant no access and cannot answer requests."}
+                        },
                         "required":["instance","model","effort","brief"],"additionalProperties":false
                     }
                 }

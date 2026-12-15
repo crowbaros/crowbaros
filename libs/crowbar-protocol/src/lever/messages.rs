@@ -20,6 +20,13 @@ use serde::{Deserialize, Deserializer, Serialize};
 use serde_json::Value;
 use std::collections::BTreeMap;
 
+pub const MAX_ASSIGNMENT_BYTES: usize = 64 * 1024;
+pub const MAX_CONDITION_BYTES: usize = 4096;
+
+fn condition<'de, D: Deserializer<'de>>(value: D) -> Result<Option<String>, D::Error> {
+    String::deserialize(value).map(Some)
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct ReviewRequest {
@@ -30,6 +37,10 @@ pub struct ReviewRequest {
     pub model: String,
     pub effort: String,
     pub brief: String,
+    #[serde(default, deserialize_with = "condition", skip_serializing_if = "Option::is_none")]
+    pub done_when: Option<String>,
+    #[serde(default, deserialize_with = "condition", skip_serializing_if = "Option::is_none")]
+    pub stop_when: Option<String>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -42,6 +53,10 @@ pub struct ResearchRequest {
     pub model: String,
     pub effort: String,
     pub brief: String,
+    #[serde(default, deserialize_with = "condition", skip_serializing_if = "Option::is_none")]
+    pub done_when: Option<String>,
+    #[serde(default, deserialize_with = "condition", skip_serializing_if = "Option::is_none")]
+    pub stop_when: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub context: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -86,6 +101,16 @@ pub struct ReviewAssignment {
     pub model: String,
     pub effort: String,
     pub brief: String,
+    #[serde(default, deserialize_with = "condition")]
+    pub done_when: Option<String>,
+    #[serde(default, deserialize_with = "condition")]
+    pub stop_when: Option<String>,
+}
+
+impl ReviewAssignment {
+    pub fn has_conditions(&self) -> bool {
+        self.done_when.is_some() || self.stop_when.is_some()
+    }
 }
 
 /// Every client-to-Lever request frame.

@@ -482,6 +482,8 @@ pub(crate) fn assign(lever: &mut Connection, mut request: ReviewRequest, task: &
                 model: request.model,
                 effort: request.effort,
                 brief: request.brief,
+                done_when: request.done_when,
+                stop_when: request.stop_when,
                 context: context.clone(),
                 reuse_child: reuse_child.clone(),
             })

@@ -3107,6 +3107,8 @@ fn an_interrupted_group_keeps_its_ordered_receipt_and_never_starts_a_return_on_r
                 model: "selected".into(),
                 effort: "high".into(),
                 brief: format!("Read {instance}"),
+                done_when: None,
+                stop_when: None,
             })
             .collect(),
     };
@@ -3136,12 +3138,22 @@ fn an_interrupted_group_keeps_its_ordered_receipt_and_never_starts_a_return_on_r
         .unwrap()
         .execute_batch(
             "ALTER TABLE task_groups DROP COLUMN kind;
+             ALTER TABLE turns DROP COLUMN done_when;
+             ALTER TABLE turns DROP COLUMN stop_when;
              UPDATE meta SET value='19' WHERE key='schema_version';",
         )
         .unwrap();
     for now in [14, 15] {
         let store = Store::open(&path, now).unwrap();
         assert_eq!(store.prior_review(&request).unwrap().unwrap(), (receipt.clone(), true));
+        assert!(
+            store
+                .task_result("parent", &tasks[0].id)
+                .unwrap()
+                .unwrap()
+                .conditions
+                .is_none()
+        );
         let link = store.task_parent("one").unwrap().unwrap();
         assert!(link.kind.is_review());
         assert!(serde_json::to_value(&link).unwrap().get("kind").is_none());
