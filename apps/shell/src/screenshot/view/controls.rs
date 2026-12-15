@@ -16,7 +16,7 @@ pub(super) fn fresh(event: &ClickEvent) -> bool {
 pub(super) fn help_button(p: Palette, cx: &mut Context<Overlay>) -> Stateful<Div> {
     button("screenshot-help", "Shortcuts", p, false)
         .aria_keyshortcuts("?")
-        .child("?")
+        .child(p.icon(Icon::Help, p.text, 15.))
         .on_click(cx.listener(|s, event, _, cx| {
             if fresh(event) {
                 s.shortcuts(cx);

@@ -76,7 +76,8 @@ impl Choice {
                 let name = if up { "Increase size" } else { "Decrease size" };
                 button(name, name, p, false)
                     .bg(rgb(p.surface))
-                    .child(if up { "+" } else { "−" })
+                    .aria_keyshortcuts(if up { "+" } else { "-" })
+                    .child(p.icon(if up { Icon::Plus } else { Icon::Minus }, p.text, 15.))
             }
             Self::Fit => button("fit", "Fit to screen", p, false)
                 .aria_keyshortcuts("0")
