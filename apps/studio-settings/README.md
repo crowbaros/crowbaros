@@ -460,6 +460,13 @@ Open **Input** to choose a keyboard layout, repeat rate, repeat delay or
 pointer speed. Turn on **Natural scrolling** to move the contents in the
 same direction as your fingers.
 
+**Check spelling as I type** starts on. Click the switch or Tab to it
+and press Space or Enter. The switch applies immediately to writing
+fields, even when Fulcrum is offline. Turning it off keeps your learned
+words. If the offline US English dictionary is unavailable, the row
+explains why checking has stopped. **Refresh** tries again without
+changing your choice.
+
 On **Power**, **Screen lock** sets the idle time before the screen locks.
 Media playback can delay locking. **Suspend** saves your preferred idle
 time. Automatic suspend is unavailable.
@@ -476,7 +483,7 @@ to the next or previous control. In a compact window, Ctrl+L closes the
 choices and opens the page list. Escape returns focus to the page
 selector and brings the original row back into view.
 
-With **Live via Fulcrum**, Input and screen lock changes take effect
+With **Live via Fulcrum**, keyboard, pointer and screen lock changes take effect
 immediately. With **Saved locally**, the desktop reads them the next
 time it starts. In a small window, look for this status beside **Refresh**.
 

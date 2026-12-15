@@ -251,7 +251,32 @@ const COVERED_SURFACES: &[ParityRule] = &[
     ParityRule {
         surface: "Spelling",
         actions: &["SpellingGet", "SpellingSet", "SpellingAdd", "SpellingRemove"],
-        required_calls: &[],
+        required_calls: &[
+            (
+                "apps/studio-settings/src/pages/input/spelling.rs",
+                &[
+                    "crowbar_actions::spelling::get",
+                    "crowbar_actions::spelling::set",
+                    "crowbar_actions::watch::SpellingWatcher::spawn_with",
+                ],
+            ),
+            (
+                "apps/editor/src/spelling.rs",
+                &[
+                    "crowbar_actions::watch::SpellingWatcher::spawn_with",
+                    "crowbar_actions::spelling::add",
+                    "crowbar_actions::spelling::remove",
+                ],
+            ),
+            (
+                "base/launcher/src/spelling.rs",
+                &[
+                    "crowbar_actions::watch::SpellingWatcher::spawn_with",
+                    "crowbar_actions::spelling::add",
+                    "crowbar_actions::spelling::remove",
+                ],
+            ),
+        ],
         forbidden_writes: &[(Scan::EveryDesktopSurface, &["spelling.json", "spelling.lock"])],
         forbidden_files: &[],
         only_options: &[],

@@ -1048,3 +1048,61 @@ fn losing_the_browser_while_closing_returns_to_keep_editing(cx: &mut TestAppCont
 fn losing_a_snapshot_while_closing_returns_to_keep_editing(cx: &mut TestAppContext) {
     lose_control_while_closing(cx, PageId::Storage, Role::Button, "Restore snapshot pre-upgrade");
 }
+
+#[gpui::test]
+fn spelling_keeps_saved_words_and_reports_unavailability_and_failed_writes_beside_the_switch(cx: &mut TestAppContext) {
+    use crowbar_actions::spelling::{self, SpellingPaths, SpellingWordArgs};
+    use gpui::Toggled;
+
+    const LABEL: &str = "Check spelling as I type";
+    let dir = tempfile::tempdir().unwrap();
+    let (paths, mut backends) = fake_backends(&dir);
+    let prefs = SpellingPaths::in_dir(paths.config_dir().to_owned());
+    let lock = paths.config_dir().join("spelling.lock");
+    backends.spelling_available = || false;
+    cx.update(crate::bind_settings_keys);
+    let (_, cx) = cx.add_window_view(|w, cx| Settings::new(paths, backends, w, cx));
+    resize(cx, 980., 720.);
+    click_control(cx, Role::Tab, "Input");
+    resize(cx, 640., 240.);
+    tab_to_natural_scrolling(cx);
+    keypress(cx, "tab");
+    let check = |cx: &mut VisualTestContext, on: bool, description: &str| {
+        focused(cx, Role::Switch, LABEL);
+        let report = assert_window_tree(cx);
+        assert_eq!(
+            report
+                .controls
+                .iter()
+                .filter(|c| c.name == LABEL && c.role == Role::Switch)
+                .count(),
+            1
+        );
+        let control = report.find(Role::Switch, LABEL).unwrap();
+        assert_eq!(control.toggled, Some(if on { Toggled::True } else { Toggled::False }));
+        assert!(!control.disabled);
+        let tree = capture_window_tree(cx).unwrap();
+        let node = tree.nodes.iter().find(|(id, _)| *id == control.id).unwrap();
+        assert_eq!(node.1.description(), Some(description));
+        assert_eq!(spelling::get(&prefs).unwrap().enabled, on);
+    };
+    let unavailable = "The US English dictionary is unavailable. Choose Refresh to try again.";
+    check(cx, true, unavailable);
+    std::fs::create_dir(&lock).unwrap();
+    keypress(cx, "space");
+    check(cx, true, "Could not save the spelling setting. Try again.");
+    std::fs::remove_dir(lock).unwrap();
+    spelling::add(
+        &prefs,
+        &SpellingWordArgs {
+            word: "Northwind".into(),
+        },
+    )
+    .unwrap();
+    keypress(cx, "space");
+    check(cx, false, unavailable);
+    assert_eq!(spelling::snapshot(&prefs).unwrap().words, ["Northwind"]);
+    keypress(cx, "enter");
+    check(cx, true, unavailable);
+    assert_eq!(spelling::snapshot(&prefs).unwrap().words, ["Northwind"]);
+}

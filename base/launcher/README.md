@@ -8,11 +8,11 @@ helpers are in [`../helpers/`](../helpers/README.md).
 It runs as root, then as the person. It binds the shell's launcher socket (`/run/crowbar-launch/socket`), becomes the person's account with its groups, starts the person's session bus at `/run/user/1003/bus` and starts it again whenever it exits or stops answering, keeps the person's accessibility bus running beside it (AT-SPI's `at-spi-bus-launcher --launch-immediately`, which runs a bus at `/run/user/1003/at-spi/bus`, started again whenever it ends, and left alone while one that D-Bus activation started answers, setting `org.a11y.Status.IsEnabled` to true on the session bus so AccessKit apps wake without setting `ScreenReaderEnabled`), binds the person's private launch socket at `/run/user/1003/crowbar-launcher/socket`, and starts desktop entries with `gio launch` (with optional file or link arguments). On the shell's socket, it takes requests from the shell's user ID alone: launching apps, reading the person's saved appearance and their Input and Power preferences with size and ownership checks, reading and saving where the person left the Agent's surface (`drawer.json`, described below), quick controls (the power words `suspend`, `reboot`, and `poweroff` become `power sleep`, `power restart`, and `power off`, which it asks the root helper for as the person, on a thread of its own, so the shell stays off the root helper's socket), and the person's launcher entries with the icons launcher entries name, drawn into bounded pixels. On the person's socket (`0700` directory, `0600` socket), it accepts requests only from the person's user ID. It serves `launch`, so `crowbar apps start` starts an app as the person's app outside any Lever thread's control group (the person's own start, or a thread's with `for: "person"`; a thread's own app starts on its own socket instead), and `save_drawer_place`, the same request as the shell's with the same checks and the same writer, so Lever Settings saves where the Agent's surface shows without writing the file itself. That socket offers no read of the place. It also serves [desktop previews](#desktop-previews) and native palette subscriptions. `crowbar-launcher as-app PROGRAM [ARGS]` runs a program as the launcher starts an app, with the same environment and in the person's home; it changes no account, and only the person's may run it. `crowbar-launcher pick-files BUS-ADDRESS single|multiple` asks the file chooser portal on that bus and prints the chosen paths as a JSON array. The launcher runs it for the shell's `pick_files`: the launcher dropped from root without starting a new program, so the kernel keeps its `/proc` entries root's, and the portal, which identifies a caller by them, refuses it. Every app, and the bus itself, gets the bus's address, and what tells Qt and Chromium to offer the tree of their controls (`QT_LINUX_ACCESSIBILITY_ALWAYS_ON=1`, `ACCESSIBILITY_ENABLED=1`; GTK 4 needs nothing). On a machine with no NVIDIA display device, it also gets what keeps NVIDIA's Vulkan and EGL drivers out of it (`VK_LOADER_DRIVERS_DISABLE`, `__EGL_VENDOR_LIBRARY_FILENAMES`; [`../person/`](../person/README.md)), read again at each start.
 
 It checks peers with `SO_PEERCRED`. Each connection starts with a JSON
-line (`crowbar_ipc::line`). The shell's [appearance watch](#what-it-serves-the-shell)
-and native palette watches stream notifications. Other requests receive
-one reply. Each listener handles up to 16 concurrent requests. After
-decoding, watches move to separate slots for one shell watch and up to
-64 native watches. Excess connections are refused. A connected trial
+line (`crowbar_ipc::line`). The shell's [appearance watch](#what-it-serves-the-shell),
+[spelling watch](#spelling) and native palette watches stream updates.
+Other requests receive one reply. Each listener handles up to 16 concurrent
+requests. After decoding, each shell watch has a separate slot and up to
+64 native watches have their own slots. Excess connections are refused. A connected trial
 owner keeps an ordinary request slot until its trial ends.
 Writes to the person's state or controls serialize per resource.
 The environment it gives
@@ -67,6 +67,24 @@ launcher [repairs application settings](../../libs/crowbar-actions/README.md#ret
 for the latest saved appearance. It creates no settings for an empty
 account. Failure in one app leaves the desktop usable. The person can run
 `crowbar appearance sync` for a report and another attempt.
+
+## Spelling
+
+Only the shell socket accepts `{"op":"watch_spelling"}`. The launcher
+subscribes to the [person's settings](../../libs/crowbar-actions/README.md#spelling)
+before the first read. It sends a complete `SpellingSnapshot` on connection
+and after each change, such as `{"ok":true,"enabled":true,"words":["Northwind"]}`.
+While checking is off, `words` is empty. A read failure sends a refusal.
+The watch stays open for recovery. Each line is bounded by
+`crowbar_protocol::launcher::MAX_SPELLING_REPLY_BYTES`.
+
+On a separate connection `{"op":"change_spelling","edit":{"add":"Northwind"}}`
+or the same request with `remove` asks for one personal word change. The
+launcher calls the corresponding action as the person and returns success
+or a refusal without echoing the word. The shell clears its local checker
+on a refusal from the watch or a lost connection. It reconnects with
+increasing delays and resumes with the latest snapshot. Drafts, checks,
+suggestions and temporary ignores stay in the shell.
 
 ## The Agent’s surface
 

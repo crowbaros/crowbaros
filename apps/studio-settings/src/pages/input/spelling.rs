@@ -2,6 +2,7 @@
 
 use crate::{
     Settings,
+    async_state::AsyncState,
     pages::{
         PageId, choices,
         common::{tab_focus, toggled},
@@ -9,7 +10,7 @@ use crate::{
     theme::Palette,
 };
 use crowbar_actions::{
-    spelling::{self, SpellingPaths, SpellingSetArgs},
+    spelling::{self, Spelling, SpellingPaths, SpellingSetArgs},
     watch::SpellingWatcher,
 };
 use crowbar_ui::{TEXT_SUPPORTING, card, toggle_pill};
@@ -21,11 +22,8 @@ pub(super) struct SpellingControl {
     paths: SpellingPaths,
     focus: FocusHandle,
     probe: fn() -> bool,
-    enabled: Option<bool>,
+    pub(super) state: AsyncState<Spelling>,
     available: bool,
-    busy: bool,
-    pub(super) saving: bool,
-    save_failed: bool,
     refresh_again: bool,
 }
 
@@ -38,11 +36,8 @@ impl SpellingControl {
             paths,
             focus: tab_focus(cx),
             probe,
-            enabled: None,
+            state: AsyncState::new(),
             available: false,
-            busy: false,
-            saving: false,
-            save_failed: false,
             refresh_again: false,
         }
     }
@@ -77,7 +72,7 @@ impl SpellingControl {
     }
 
     pub(super) fn refresh(&mut self, cx: &mut Context<Settings>) {
-        if self.busy {
+        if !self.state.begin_refresh() {
             self.refresh_again = true;
         } else {
             self.run(None, cx);
@@ -85,25 +80,35 @@ impl SpellingControl {
     }
 
     fn run(&mut self, change: Option<bool>, cx: &mut Context<Settings>) {
-        self.busy = true;
-        self.saving = change.is_some();
-        self.save_failed = false;
         let paths = self.paths.clone();
         let probe = self.probe;
         let task = cx.background_executor().spawn(async move {
             let failed = change.is_some_and(|enabled| spelling::set(&paths, &SpellingSetArgs { enabled }).is_err());
-            let saved = spelling::get(&paths).ok().map(|s| s.enabled);
+            let saved = spelling::get(&paths).ok();
             (saved, failed, probe())
         });
         cx.spawn(async move |this, cx| {
-            let (enabled, failed, available) = task.await;
+            let (saved, failed, available) = task.await;
             let _ = this.update(cx, |this, cx| {
                 let control = &mut this.pages.input.spelling;
-                control.busy = false;
-                control.saving = false;
-                control.enabled = enabled;
+                let state = &mut control.state;
                 control.available = available;
-                control.save_failed = failed;
+                if state.busy {
+                    if let Some(value) = saved
+                        && !failed
+                    {
+                        state.finish_mutation_ok(value, "");
+                    } else {
+                        if let Some(value) = saved {
+                            state.sync_value(value);
+                        }
+                        state.finish_mutation_err("Could not save the spelling setting. Try again.", "");
+                    }
+                } else if let Some(value) = saved {
+                    state.finish_ready(value);
+                } else {
+                    state.finish_unavailable("Spelling settings unavailable. Choose Refresh to try again.");
+                }
                 if std::mem::take(&mut control.refresh_again) {
                     control.refresh(cx);
                 }
@@ -115,28 +120,29 @@ impl SpellingControl {
     }
 
     pub(super) fn render(&self, p: Palette, window: &Window, cx: &Context<Settings>) -> Div {
-        let Some(on) = self.enabled else {
+        let Some(&Spelling { enabled: on }) = self.state.value() else {
             return super::message_card(
                 p,
-                if self.busy {
-                    "Reading spelling settings…"
-                } else {
-                    "Spelling settings unavailable. Choose Refresh to try again."
-                },
+                self.state
+                    .unavailable()
+                    .unwrap_or("Reading spelling settings…")
+                    .to_owned(),
             );
         };
-        let detail = if self.save_failed {
-            "Could not save the spelling setting. Try again."
-        } else if !self.available {
-            "The US English dictionary is unavailable. Choose Refresh to try again."
-        } else {
-            "Check US English offline in writing fields. Your saved words stay when checking is off."
-        };
-        let row = choices::control(&self.focus, p, window, !self.busy)
+        let detail = self
+            .state
+            .error()
+            .unwrap_or(if !self.available {
+                "The US English dictionary is unavailable. Choose Refresh to try again."
+            } else {
+                "Check US English offline in writing fields. Your saved words stay when checking is off."
+            })
+            .to_owned();
+        let row = choices::control(&self.focus, p, window, self.state.can_refresh())
             .role(Role::Switch)
             .aria_label(LABEL)
             .aria_toggled(toggled(on))
-            .aria_description(detail)
+            .aria_description(detail.clone())
             .child(div().flex_1().min_w_0().font_weight(FontWeight::SEMIBOLD).child(LABEL))
             .when(!choices::stacked(window), |d| {
                 d.child(div().text_color(rgb(p.muted)).child(if on { "On" } else { "Off" }))
@@ -145,11 +151,11 @@ impl SpellingControl {
         card(p)
             .p_2()
             .gap(px(2.))
-            .child(choices::activate(row, !self.busy, cx, |this, w, cx| {
+            .child(choices::activate(row, self.state.can_refresh(), cx, |this, w, cx| {
                 let page = &mut this.pages.input;
                 let control = &mut page.spelling;
-                if !control.busy
-                    && let Some(on) = control.enabled
+                if let Some(&Spelling { enabled: on }) = control.state.value()
+                    && control.state.begin_mutation("")
                 {
                     page.choices.hide();
                     w.focus(&control.focus, cx);

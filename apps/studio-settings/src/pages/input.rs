@@ -298,7 +298,7 @@ impl SettingsPage for InputPage {
     }
 
     fn blocks_close(&self) -> bool {
-        self.state.async_state.busy || self.spelling.saving
+        self.state.async_state.busy || self.spelling.state.busy
     }
 
     fn footer_status(&self) -> String {

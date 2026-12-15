@@ -61,19 +61,22 @@ impl Dictionary {
     }
 }
 
-#[derive(Default)]
 struct Settings {
     dictionary: Option<Dictionary>,
-    _watch: Option<Box<dyn std::any::Any>>,
+    _subscription: gpui::Task<()>,
 }
 
 impl Global for Settings {}
 
 impl Settings {
-    fn replace(&mut self, snapshot: Option<SpellingSnapshot>, save: &Save) {
+    fn retire(&mut self) {
         if let Some(old) = self.dictionary.take() {
             old.0.current.store(false, Ordering::Release);
         }
+    }
+
+    fn replace(&mut self, snapshot: Option<SpellingSnapshot>, save: &Save) {
+        self.retire();
         self.dictionary = snapshot.filter(|s| s.enabled).map(|snapshot| {
             Dictionary(Arc::new(Vocabulary {
                 words: snapshot.words,
@@ -87,9 +90,7 @@ impl Settings {
 
 impl Drop for Settings {
     fn drop(&mut self) {
-        if let Some(old) = self.dictionary.take() {
-            old.0.current.store(false, Ordering::Release);
-        }
+        self.retire();
     }
 }
 
@@ -102,13 +103,10 @@ pub fn install<W: 'static>(
     cx: &mut App,
 ) {
     let save: Save = Arc::new(save);
-    let mut settings = Settings {
-        dictionary: None,
-        _watch: Some(Box::new(watch)),
-    };
-    settings.replace(updates.try_recv().ok().flatten(), &save);
-    cx.set_global(settings);
-    cx.spawn(async move |cx| {
+    let initial = updates.try_recv().ok().flatten();
+    let write = save.clone();
+    let subscription = cx.spawn(async move |cx| {
+        let _watch = watch;
         loop {
             let next = updates.recv().await;
             let disconnected = next.is_err();
@@ -117,13 +115,41 @@ pub fn install<W: 'static>(
                 break;
             }
         }
-    })
-    .detach();
+    });
+    let mut settings = Settings {
+        dictionary: None,
+        _subscription: subscription,
+    };
+    settings.replace(initial, &write);
+    cx.set_global(settings);
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use gpui::AppContext as _;
+
+    #[gpui::test]
+    fn a_field_open_before_the_subscription_receives_every_change(cx: &mut gpui::TestAppContext) {
+        let field = cx.new(|cx| {
+            Dictionary::observe(cx, |states: &mut Vec<bool>, cx| {
+                states.push(Dictionary::current(cx).is_some());
+            });
+            Vec::new()
+        });
+        let (tx, rx) = async_channel::bounded(1);
+        let state = |enabled| Some(SpellingSnapshot { enabled, words: vec![] });
+        tx.try_send(state(true)).unwrap();
+        cx.update(|cx| install((), rx, |_| {}, cx));
+        cx.run_until_parked();
+        for enabled in [true, false, true] {
+            tx.try_send(state(enabled)).unwrap();
+            cx.run_until_parked();
+        }
+        drop(tx);
+        cx.run_until_parked();
+        assert_eq!(cx.read(|cx| field.read(cx).clone()), [true, true, false, true, false]);
+    }
 
     #[gpui::test]
     fn vocabulary_changes_cancel_old_results_and_only_published_edits_take_effect(cx: &mut gpui::TestAppContext) {
@@ -132,7 +158,7 @@ mod tests {
         let state = |enabled, words: &[&str]| {
             Some(SpellingSnapshot {
                 enabled,
-                words: words.iter().map(|word| word.to_string()).collect(),
+                words: words.iter().map(ToString::to_string).collect(),
             })
         };
         tx.try_send(state(true, &[])).unwrap();

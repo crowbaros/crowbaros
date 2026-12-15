@@ -2994,7 +2994,7 @@ mod tests {
         use crowbar_protocol::launcher::MAX_SPELLING_REPLY_BYTES;
         let home = Home::new();
         std::fs::remove_dir(home.folder()).unwrap();
-        let paths = SpellingPaths::in_dir(home.folder().to_path_buf());
+        let paths = SpellingPaths::in_dir(home.folder());
         let backlight = TempDir::new().unwrap();
         let socket = backlight.path().join("shell.sock");
         let listener = UnixListener::bind(&socket).unwrap();
@@ -3004,7 +3004,7 @@ mod tests {
             wait_until(
                 || server.in_flight.active.load(Ordering::Acquire) == 0,
                 Duration::from_secs(2),
-            )
+            );
         };
         let connect = || {
             idle();

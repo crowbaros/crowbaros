@@ -1717,6 +1717,26 @@ mod tests {
     }
 
     #[test]
+    fn spelling_changes_carry_one_private_edit_and_never_a_draft() {
+        let edit = Request::ChangeSpelling {
+            edit: SpellingEdit::Remove("Northwind".into()),
+        };
+        let mut wire = serde_json::to_value(&edit).unwrap();
+        assert_eq!(wire, json!({"op":"change_spelling","edit":{"remove":"Northwind"}}));
+        assert!(!format!("{edit:?}").contains("Northwind"));
+        assert!(serde_json::from_value::<PersonRequest>(wire.clone()).is_err());
+        wire["draft"] = json!("Text");
+        assert!(serde_json::from_value::<Request>(wire).is_err());
+        let both = json!({"op":"change_spelling","edit":{"add":"First","remove":"Second"}});
+        assert!(serde_json::from_value::<Request>(both).is_err());
+        let saved = SpellingSnapshot {
+            enabled: true,
+            words: vec!["a".repeat(64 * 1024)],
+        };
+        assert!(serde_json::to_vec(&Reply::Accepted(saved)).unwrap().len() < MAX_SPELLING_REPLY_BYTES);
+    }
+
+    #[test]
     fn zero_arg_requests_use_struct_variants_and_reject_extra_fields() {
         for op in [
             "cycle_background",
