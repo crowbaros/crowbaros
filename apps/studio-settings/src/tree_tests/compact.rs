@@ -8,7 +8,7 @@ fn resize(cx: &mut VisualTestContext, width: f32, height: f32) {
     cx.run_until_parked();
 }
 
-fn visible(cx: &mut VisualTestContext, role: Role, name: &str) {
+pub(super) fn visible(cx: &mut VisualTestContext, role: Role, name: &str) {
     let report = assert_window_tree(cx);
     let element = report.find(role, name).unwrap_or_else(|| panic!("missing {name}"));
     let bounds = element.bounds.unwrap_or_else(|| panic!("no bounds for {name}"));
@@ -344,7 +344,19 @@ fn a_long_settings_error_leaves_the_draft_and_recovery_controls_reachable(cx: &m
         visible(cx, Role::Button, "Error details");
         click_control(cx, Role::Button, "Error details");
         focused(cx, Role::Button, "Back");
-        assert!(assert_window_tree(cx).find(Role::Alert, message).is_some());
+        let top = |cx: &mut VisualTestContext| {
+            assert_window_tree(cx)
+                .find(Role::Alert, message)
+                .unwrap()
+                .bounds
+                .unwrap()
+                .y0
+        };
+        let start = top(cx);
+        keypress(cx, "end");
+        assert!(top(cx) < start);
+        keypress(cx, "home");
+        assert!((top(cx) - start).abs() < 1.);
         keypress(cx, "tab");
         focused(cx, Role::Button, "Reload saved");
         keypress(cx, "escape");
