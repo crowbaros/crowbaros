@@ -559,9 +559,9 @@ historical behavior evidence, not a current Fedora workflow.
   failure, and `Move pending` at the foot of the thread before the next turn
   runs). A single-colour mark takes the instance's accent. Antigravity
   keeps its own colours with the accent in a dot. If an instance is
-  gone, the divider uses the accent saved with the move. It shows Model names with
-  `<InstanceName> · <ModelName>` tooltips, and a muted `· Mode: Ask first`
-  suffix only when the mode tightened. When a thread's target harness is off,
+  gone, the divider uses the accent saved with the move. The heading
+  includes the mode when it tightened. The Model names stay together
+  below it, with `<InstanceName> · <ModelName>` tooltips. When a thread's target harness is off,
   removed, not installed, not signed in, locked, or unsupported, or when no
   harness is on, the composer stays lightweight with no stacked warning banner:
   Send is disabled (drawer slash commands stay usable), the input placeholder

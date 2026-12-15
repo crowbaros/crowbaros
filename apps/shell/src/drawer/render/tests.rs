@@ -1353,6 +1353,38 @@ fn move_divider_helpers_format_tips_aria_labels_and_removed_instance_marks() {
     assert!(removed_acp.asset().is_none());
 }
 
+#[gpui::test]
+fn a_narrow_move_keeps_both_endpoints_together_and_announces_the_mode(cx: &mut gpui::TestAppContext) {
+    use gpui::{px, size};
+    let model = review_drawer(cx);
+    let from = "Research and engineering in the main project folder";
+    let to = "Research and engineering in the other project folder";
+    model.update(cx, |m, _| {
+        m.agent.handle_event(
+            agent::wire::parse_agent_event(&serde_json::json!({
+                "reply":"resumed", "thread":"parent", "instance":"next", "turns":[
+                    {"turn":1, "message":"Review the work", "state":"done", "answer":"Done"}
+                ],
+                "pending_move":{
+                    "from_instance":"previous", "from_harness_name":from,
+                    "to_instance":"next", "to_harness_name":to, "mode_changed_to":"ask-first"
+                }
+            }))
+            .unwrap(),
+        );
+    });
+    let (_, win) =
+        cx.add_window_view(|_, cx| super::AgentSurface::new(model, "Virtual-1".into(), 0., 1080., false, cx));
+    win.simulate_resize(size(px(360.), px(640.)));
+    win.run_until_parked();
+    let scale = f64::from(win.update(|w, _| w.scale_factor()));
+    let tree = win.activate_a11y().unwrap();
+    let label = format!("Move pending from {from} to {to}, mode will change to Ask first");
+    let (_, divider) = tree.nodes.iter().find(|(_, n)| n.label() == Some(&label)).unwrap();
+    let bounds = divider.bounds().unwrap();
+    assert!(bounds.height() <= 44. * scale, "{bounds:?}");
+}
+
 fn staged_quote(preview: &str, comment: &str, pictures: usize) -> agent::StagedQuote {
     agent::StagedQuote {
         id: 1,
