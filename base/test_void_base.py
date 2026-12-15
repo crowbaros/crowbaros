@@ -914,14 +914,15 @@ class Desktop(BuildFixture):
         guide = shipped / 'crowbaros'
         entry = (guide / 'SKILL.md').read_text()
         self.assertIn('name: crowbaros', entry)
-        self.assertEqual(set(re.findall(r'\]\(([^)]+)\)', entry)),
-                         {'system.md', 'software.md', 'github.md', 'delegation.md'})
-        self.assertIn('crowbar describe', (guide / 'system.md').read_text())
-        github = (guide / 'github.md').read_text()
+        topics = {label: guide / target for label, target in re.findall(r'\[([^]]+)\]\(([^)]+)\)', entry)}
+        self.assertEqual(set(topics), {'System', 'Software', 'GitHub', 'Delegation'})
+        self.assertEqual({'SKILL.md', *(path.name for path in topics.values())}, set(boot_checks.CROWBAROS_GUIDES))
+        self.assertIn('crowbar describe', topics['System'].read_text())
+        github = topics['GitHub'].read_text()
         for term in ('gh auth status', 'CROWBAR_THREAD_ID', 'gh auth login'):
             self.assertIn(term, github)
-        software = (guide / 'software.md').read_text()
-        delegation = (guide / 'delegation.md').read_text()
+        software = topics['Software'].read_text()
+        delegation = topics['Delegation'].read_text()
         self.assertIn('crowbar software', software)
         self.assertNotIn('xbps-install', entry + software)
         self.assertNotIn('crowbar software', entry + delegation)
@@ -1647,13 +1648,15 @@ class LeverChecks(unittest.TestCase):
         self.assertFalse(boot_checks.agent_cli_tools_and_git_gh_ready(cli_ok.replace('user-name-rc 1', 'user-name-rc 0')))
 
         skill_ok = '\n'.join([
-            'skill-md root root 644',
-            'github-md root root 644',
+            *(f'{guide} root root 644' for guide in boot_checks.CROWBAROS_GUIDES),
             f'agents-link {boot_checks.SYSTEM_SKILLS_DIR}/crowbaros',
             f'opencode-link {boot_checks.SYSTEM_SKILLS_DIR}/crowbaros',
         ]) + '\n'
         self.assertTrue(boot_checks.crowbaros_skill_installed(skill_ok))
-        self.assertFalse(boot_checks.crowbaros_skill_installed(skill_ok.replace('skill-md root root 644', 'skill-md crowbar crowbar 644')))
+        for guide in boot_checks.CROWBAROS_GUIDES:
+            line = f'{guide} root root 644'
+            self.assertFalse(boot_checks.crowbaros_skill_installed(skill_ok.replace(line, '')))
+            self.assertFalse(boot_checks.crowbaros_skill_installed(skill_ok.replace(line, f'{guide} crowbar crowbar 644')))
         self.assertFalse(boot_checks.crowbaros_skill_installed(skill_ok.replace('agents-link ', 'agents-link /wrong')))
         self.assertFalse(boot_checks.crowbaros_skill_installed(skill_ok.replace('opencode-link ', 'opencode-link /wrong')))
 

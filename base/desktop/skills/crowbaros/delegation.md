@@ -13,9 +13,10 @@ to choose and confirm a compatible mode. Never widen access or substitute
 a target to work around a refusal.
 
 Use the `delegate` schema for the arguments. Give a self-contained brief.
-Keep private details out of public purpose labels. A confirmation covers
-all arguments together, up to 16 KiB of JSON. Wait for any required
-confirmation. Reuse a key only for an identical retry in the same turn.
+Keep private details out of public purpose labels. When confirmation is
+required, all arguments together must fit in 16 KiB of JSON so the person
+can inspect them. Wait for their decision. Reuse a key only for an
+identical retry in the same turn.
 
 - **Read-only research.** Give one assignment with `research`. Include
   only explicitly selected context. The formatted message must fit in
