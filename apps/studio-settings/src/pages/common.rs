@@ -44,6 +44,7 @@ pub(crate) fn page_button(
         },
         enabled,
     )
+    .map(|button| crate::scroll::target(button, focus.is_focused(window)))
 }
 
 pub(crate) struct PageAction<'a> {
@@ -90,74 +91,52 @@ pub(crate) fn fresh_click(button: Stateful<Div>) -> Stateful<Div> {
     })
 }
 
-pub(crate) struct PageHeader<'a> {
-    pub(crate) title: &'static str,
-    pub(crate) subtitle: &'static str,
-    pub(crate) refresh_id: &'static str,
-    pub(crate) refresh_focus: &'a FocusHandle,
-    pub(crate) loading: bool,
-    pub(crate) disabled: bool,
-    pub(crate) status_badge: Option<(&'static str, bool)>,
-    pub(crate) p: Palette,
-}
-
-/// Standard page header with title, subtitle, optional status badge, and Refresh button.
 pub(crate) fn page_header(
-    header: PageHeader<'_>,
+    title: &'static str,
+    subtitle: &'static str,
+    live: Option<bool>,
+    p: Palette,
     window: &Window,
-    cx: &Context<Settings>,
-    on_refresh: impl Fn(&mut Settings, &mut Window, &mut Context<Settings>) + 'static,
-) -> Div {
-    let focus_click = header.refresh_focus.clone();
-    let refresh_btn = page_action_button(
-        PageAction {
-            id: header.refresh_id.into(),
-            focus: header.refresh_focus,
-            label: if header.loading { "Refreshing…" } else { "Refresh" }.into(),
-            p: header.p,
-            primary: false,
-            enabled: !header.loading && !header.disabled,
-        },
-        window,
-        cx,
-        move |this, w, cx| {
-            w.focus(&focus_click, cx);
-            on_refresh(this, w, cx);
-        },
-    )
-    .h(px(34.))
-    .px_3();
-
-    let mut right = div().flex().items_center().gap_2();
-    if let Some((label, accent)) = header.status_badge {
-        right = right.child(badge(label, header.p, accent));
+) -> Option<Div> {
+    let compact = crate::layout::Layout::fit(window) == crate::layout::Layout::Compact;
+    if compact && live.is_none() {
+        return None;
     }
-    right = right.child(refresh_btn);
-
-    div()
-        .flex()
-        .items_start()
-        .justify_between()
-        .gap_4()
-        .child(
-            div()
-                .flex()
-                .flex_col()
-                .gap_1()
-                .child(
+    Some(
+        div()
+            .flex()
+            .items_start()
+            .gap_4()
+            .when(!compact, |row| {
+                row.child(
                     div()
-                        .text_size(px(TEXT_TITLE))
-                        .font_weight(FontWeight::BOLD)
-                        .child(header.title),
+                        .flex_1()
+                        .min_w_0()
+                        .flex()
+                        .flex_col()
+                        .gap_1()
+                        .child(
+                            div()
+                                .id("settings-page-title")
+                                .role(gpui::Role::Heading)
+                                .aria_label(title)
+                                .text_size(px(TEXT_TITLE))
+                                .font_weight(FontWeight::BOLD)
+                                .child(title),
+                        )
+                        .child(div().text_size(px(TEXT_BODY)).text_color(rgb(p.muted)).child(subtitle)),
                 )
-                .child(
-                    div()
-                        .text_size(px(TEXT_BODY))
-                        .text_color(rgb(header.p.muted))
-                        .child(header.subtitle),
-                ),
-        )
-        .child(right)
+            })
+            .when_some(live, |row, live| {
+                let label = if live { "Live via Fulcrum" } else { "Saved locally" };
+                row.child(
+                    badge(label, p, live)
+                        .id("settings-scope")
+                        .role(gpui::Role::Status)
+                        .aria_label(label),
+                )
+            }),
+    )
 }
 
 /// Calm single-message loading/empty card.

@@ -240,6 +240,43 @@ before it. A newer save cancels a pending confirmation. The
 [history commands](../../libs/crowbar-actions/README.md#history-and-undo)
 work from a terminal too.
 
+## System pages
+
+On pages such as Sound and About, choose **Refresh** or press **F5**
+to read the current settings again. The footer shows progress.
+Pressing F5 from a control inside the page moves focus to **Refresh**.
+If no Bluetooth or Wi-Fi adapter remains available, focus moves from
+its controls to **Refresh**. The same applies to a Restore button when
+the snapshot list changes. If the window is asking whether to discard
+changes, focus moves to **Keep editing**. In a small window, choose
+**Error details** to read a message and **Back** to return to the page.
+Retrying from **Error details** returns focus to the page selector.
+
+Input and Power show controls once they have read the settings. If the
+first read fails, use **Refresh** to try again. A later read failure
+leaves the last known settings in view.
+
+Use the wheel, drag the scrollbar or press **Page Up** and **Page Down**.
+**Up** and **Down** move a line at a time, including in single-line
+text fields. **Home** and **End** go to the top and bottom. In a text
+field, Home and End move the cursor. Tab reveals the focused control.
+Scrolling a control out of view moves focus to the page so Enter
+cannot activate it. Choosing a Wi-Fi network that needs a passphrase
+brings its field into view. Cancel or submit the form to return to Scan.
+
+On **Displays**, **Undo** and **Apply changes** take the place of
+**Refresh** while you have a draft. In a small window, **Not applied**
+means the display still uses its current settings. Choose **Apply**
+to use the draft or **Undo** to discard it. F5 leaves the draft alone.
+If Settings cannot read the displays, editing or undoing a draft keeps
+the warning visible. In a small window, **Error details** takes the place
+of the status and includes the result of the last display operation.
+Use **Refresh** after Undo to check the displays again.
+
+| Current display settings | Pending display change |
+| --- | --- |
+| ![Refresh in One Light](docs/assets/displays-refresh.webp) | ![Undo and Apply in One Dark](docs/assets/displays-draft.webp) |
+
 ## Storage & Snapshots
 
 Open **Storage** to see mounted disks, free space, the Btrfs root and its
@@ -269,6 +306,7 @@ Older shared-home images can display storage usage but cannot stage a restore.
 | Tab / Shift+Tab | Move visible focus without choosing a card |
 | Ctrl+L | Focus the sidebar or open and close the compact page list |
 | F11 | Enter or leave full screen |
+| F5 | Refresh a [system page](#system-pages) or the History comparison |
 | Ctrl+H | Open or close [Appearance history](#appearance-history) |
 | Ctrl+F | Search the theme gallery |
 | Ctrl+I | Show or hide the theme details |

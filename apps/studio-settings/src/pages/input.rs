@@ -7,7 +7,7 @@
 use crate::Settings;
 use crate::async_state::{AsyncData, AsyncState};
 use crate::pages::SettingsPage;
-use crate::pages::common::{PageHeader, message_card, page_header, tab_focus, toggled};
+use crate::pages::common::{message_card, page_header, tab_focus, toggled};
 use crate::theme::Palette;
 use crowbar_actions::fulcrum::FulcrumBridge;
 use crowbar_actions::input::{
@@ -53,8 +53,8 @@ impl InputState {
         self.async_state.value().map_or_default(|d| d.settings.clone())
     }
 
-    pub(crate) fn is_live(&self) -> bool {
-        self.async_state.value().is_some_and(|d| d.live)
+    fn live(&self) -> Option<bool> {
+        self.async_state.value().map(|data| data.live)
     }
 
     pub(crate) fn begin_refresh(&mut self) -> bool {
@@ -153,6 +153,8 @@ impl InputState {
             self.async_state.status.clone()
         } else if self.async_state.is_loading() {
             "Reading input configuration…".into()
+        } else if self.async_state.value().is_none() {
+            "Input settings unavailable".into()
         } else {
             let cur = self.current();
             format!(
@@ -169,7 +171,6 @@ pub(crate) struct InputPage {
     pub(crate) state: InputState,
     paths: InputPaths,
     bridge: Arc<dyn FulcrumBridge>,
-    refresh_focus: FocusHandle,
     natural_scroll_focus: FocusHandle,
 }
 
@@ -179,7 +180,6 @@ impl InputPage {
             state: InputState::new(),
             paths,
             bridge,
-            refresh_focus: tab_focus(cx),
             natural_scroll_focus: tab_focus(cx),
         }
     }
@@ -283,30 +283,22 @@ impl SettingsPage for InputPage {
     }
 
     fn render(&self, p: Palette, window: &Window, cx: &Context<Settings>) -> Div {
-        let live = self.state.is_live();
-        let page = div().flex().flex_col().gap_4().child(page_header(
-            PageHeader {
-                title: "Input",
-                subtitle: "Keyboard layout, key repeat, and pointer feel.",
-                refresh_id: "input-refresh",
-                refresh_focus: &self.refresh_focus,
-                loading: self.state.async_state.is_loading(),
-                disabled: self.state.async_state.busy,
-                status_badge: Some((if live { "Live via Fulcrum" } else { "Saved locally" }, live)),
-                p,
-            },
+        let page = div().flex().flex_col().gap_4().children(page_header(
+            "Input",
+            "Keyboard layout, key repeat, and pointer feel.",
+            self.state.live(),
+            p,
             window,
-            cx,
-            |this, _, cx| {
-                this.pages.input.refresh(cx);
-            },
         ));
 
         if self.state.async_state.is_initial_loading() {
             return page.child(message_card(p, "Reading keyboard and pointer settings…"));
         }
 
-        let current = self.state.current();
+        let Some(data) = self.state.async_state.value() else {
+            return page.child(message_card(p, "Choose Refresh to read input settings again."));
+        };
+        let current = &data.settings;
 
         let keyboard_card = card(p)
             .p_4()
@@ -529,6 +521,7 @@ impl SettingsPage for InputPage {
                     .aria_description("Content tracks finger movement instead of scrollbar direction.")
                     .aria_toggled(toggled(nat))
                     .track_focus(&self.natural_scroll_focus)
+                    .map(|row| crate::scroll::target(row, nat_focus))
                     .flex()
                     .items_center()
                     .gap_4()
@@ -636,7 +629,7 @@ mod tests {
         assert!(!state.begin_apply(), "apply must be blocked while refresh is in flight");
         let loaded = input::get_with(&paths, &offline).map_err(|e| e.message);
         state.finish_refresh(loaded);
-        assert!(!state.is_live());
+        assert_eq!(state.live(), Some(false));
 
         let (watch_handle, rx) = InputWatcher::spawn(paths.clone()).unwrap();
 
@@ -715,7 +708,7 @@ mod tests {
         assert!(state.begin_refresh());
         let refreshed = input::get_with(&paths, &offline).map_err(|e| e.message);
         state.finish_refresh(refreshed);
-        assert!(!state.is_live());
+        assert_eq!(state.live(), Some(false));
         assert_eq!(state.current().layout, "gb");
         assert_eq!(state.current().pointer_speed, 4);
         assert!(state.async_state.error().is_none());
@@ -734,7 +727,7 @@ mod tests {
         assert!(state.begin_refresh());
         let live_loaded = input::get_with(&paths, &live_bridge).map_err(|e| e.message);
         state.finish_refresh(live_loaded);
-        assert!(state.is_live());
+        assert_eq!(state.live(), Some(true));
         assert_eq!(state.current().layout, "de");
 
         fs::remove_file(paths.input_path()).unwrap();
@@ -751,7 +744,7 @@ mod tests {
         assert!(state.begin_refresh());
         let live_after_delete = input::get_with(&paths, &live_bridge).map_err(|e| e.message);
         state.finish_refresh(live_after_delete);
-        assert!(state.is_live());
+        assert_eq!(state.live(), Some(true));
         assert_eq!(state.current().layout, "de");
         assert_eq!(state.current().repeat_rate, 50);
         assert!(state.current().natural_scroll);

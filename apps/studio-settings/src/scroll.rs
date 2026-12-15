@@ -10,7 +10,7 @@ pub(crate) fn bar(handle: &ScrollHandle, p: Palette) -> impl IntoElement {
     let read = handle.clone();
     let write = handle.clone();
     track(
-        "appearance-scroll",
+        "page-scroll",
         p,
         move || (read.bounds().size.height, read.max_offset().y, -read.offset().y),
         move |offset, _, _| write.set_offset(point(write.offset().x, -offset)),
@@ -33,10 +33,11 @@ pub(crate) fn rows(
 }
 
 fn thumb_height(length: Pixels, visible: Pixels, hidden: Pixels) -> Option<Pixels> {
-    if hidden <= px(0.) || length <= px(24.) {
+    if hidden <= px(0.) {
         return None;
     }
-    let thumb = (length * (visible / (visible + hidden))).max(px(24.));
+    let minimum = (length * (2. / 3.)).clamp(px(8.), px(24.));
+    let thumb = (length * (visible / (visible + hidden))).max(minimum);
     (thumb < length).then_some(thumb)
 }
 

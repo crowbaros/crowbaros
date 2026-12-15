@@ -4,13 +4,13 @@
 use crate::Settings;
 use crate::async_state::AsyncState;
 use crate::pages::SettingsPage;
-use crate::pages::common::{PageHeader, message_card, page_header, tab_focus, toggled, unavailable_card};
+use crate::pages::common::{message_card, page_header, toggled, unavailable_card};
 use crate::sound::{AudioBackend, AudioEndpoint, SoundError, SoundSnapshot};
 use crate::theme::Palette;
 use crowbar_ui::{
     FONT_MONO, TEXT_BODY, TEXT_LABEL, TEXT_SUPPORTING, action_chip, badge, card, divider, section_header,
 };
-use gpui::{Context, Div, FocusHandle, FontWeight, Role, Window, div, prelude::*, px, rgb};
+use gpui::{Context, Div, FontWeight, Role, Window, div, prelude::*, px, rgb};
 use std::sync::{Arc, mpsc};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -166,7 +166,6 @@ impl SoundState {
 pub(crate) struct SoundPage {
     pub(crate) state: SoundState,
     backend: Arc<dyn AudioBackend>,
-    refresh_focus: FocusHandle,
 }
 
 fn run_audio_mutation(
@@ -178,11 +177,10 @@ fn run_audio_mutation(
 }
 
 impl SoundPage {
-    pub(crate) fn new(backend: Arc<dyn AudioBackend>, cx: &mut Context<Settings>) -> Self {
+    pub(crate) fn new(backend: Arc<dyn AudioBackend>) -> Self {
         Self {
             state: SoundState::new(),
             backend,
-            refresh_focus: tab_focus(cx),
         }
     }
 
@@ -464,22 +462,12 @@ impl SettingsPage for SoundPage {
     }
 
     fn render(&self, p: Palette, window: &Window, cx: &Context<Settings>) -> Div {
-        let mut page = div().flex().flex_col().gap_5().child(page_header(
-            PageHeader {
-                title: "Sound",
-                subtitle: "PipeWire output devices, microphones, and volume levels.",
-                refresh_id: "sound-refresh",
-                refresh_focus: &self.refresh_focus,
-                loading: self.state.async_state.is_loading(),
-                disabled: self.state.async_state.busy,
-                status_badge: None,
-                p,
-            },
+        let mut page = div().flex().flex_col().gap_5().children(page_header(
+            "Sound",
+            "PipeWire output devices, microphones, and volume levels.",
+            None,
+            p,
             window,
-            cx,
-            |this, _, cx| {
-                this.pages.sound.refresh(cx);
-            },
         ));
 
         if self.state.async_state.is_initial_loading() {

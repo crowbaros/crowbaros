@@ -6,7 +6,7 @@ use crate::Settings;
 use crate::async_state::AsyncState;
 use crate::network::{LinkState, NetworkBackend, NetworkError, NetworkSnapshot, WifiNetwork, WifiState, WifiStation};
 use crate::pages::SettingsPage;
-use crate::pages::common::{PageHeader, message_card, page_button, page_header, tab_focus, toggled, unavailable_card};
+use crate::pages::common::{message_card, page_button, page_header, tab_focus, toggled, unavailable_card};
 use crate::theme::Palette;
 use crowbar_ui::{
     FONT_MONO, TEXT_BODY, TEXT_LABEL, TEXT_SECTION, TEXT_SUPPORTING, TEXT_TECHNICAL, TextInput, TextInputEvent,
@@ -127,7 +127,6 @@ struct NetworkMutation {
 pub(crate) struct NetworkPage {
     pub(crate) state: NetworkState,
     backend: Arc<dyn NetworkBackend>,
-    refresh_focus: FocusHandle,
     scan_focus: FocusHandle,
     passphrase_input: Entity<TextInput>,
     _passphrase_sub: Subscription,
@@ -156,7 +155,6 @@ impl NetworkPage {
         Self {
             state: NetworkState::new(),
             backend,
-            refresh_focus: tab_focus(cx),
             scan_focus: tab_focus(cx),
             passphrase_input,
             _passphrase_sub: passphrase_sub,
@@ -213,16 +211,17 @@ impl NetworkPage {
         cx.notify();
     }
 
-    fn submit_passphrase(&mut self, window: Option<&mut Window>, cx: &mut Context<Settings>) {
+    fn submit_passphrase(&mut self, window: Option<&mut Window>, cx: &mut Context<Settings>) -> bool {
         let input = self.passphrase_input.read(cx);
         if !self.state.can_submit_passphrase(input.is_empty(), input.is_composing()) {
-            return;
+            return false;
         }
         let Some(prompt) = self.state.wifi_prompt.clone() else {
-            return;
+            return false;
         };
         let secret = self.passphrase_input.update(cx, crowbar_ui::TextInput::take_text);
         self.connect_wifi_network(prompt.network_path, prompt.ssid, Some(secret), window, cx);
+        true
     }
 
     fn mutate_network(
@@ -447,7 +446,10 @@ impl NetworkPage {
                             .flex()
                             .items_center()
                             .gap_2()
-                            .child(self.passphrase_input.clone())
+                            .child(crate::scroll::target(
+                                div().flex_1().child(self.passphrase_input.clone()),
+                                self.passphrase_input.focus_handle(cx).is_focused(window),
+                            ))
                             .child(
                                 action_chip(
                                     "wifi-passphrase-reveal",
@@ -477,7 +479,7 @@ impl NetworkPage {
                             .child(
                                 action_chip("wifi-prompt-cancel", "Cancel", p, false).on_click(cx.listener(
                                     |this, _, w, cx| {
-                                        this.pages.network.clear_prompt(Some(w), cx);
+                                        this.navigation.reveal = this.pages.network.clear_prompt(Some(w), cx);
                                         cx.notify();
                                     },
                                 )),
@@ -487,7 +489,7 @@ impl NetworkPage {
                                     .aria_label(format!("Submit passphrase for {}", prompt.ssid))
                                     .aria_disabled(!can_submit)
                                     .on_click(cx.listener(|this, _, w, cx| {
-                                        this.pages.network.submit_passphrase(Some(w), cx);
+                                        this.navigation.reveal = this.pages.network.submit_passphrase(Some(w), cx);
                                     })),
                             ),
                     ),
@@ -594,6 +596,7 @@ impl NetworkPage {
                                 if this.pages.network.state.async_state.is_in_flight() {
                                     return;
                                 }
+                                this.navigation.reveal = needs_pass || this.pages.network.state.wifi_prompt.is_some();
                                 if needs_pass {
                                     this.pages
                                         .network
@@ -624,7 +627,16 @@ impl SettingsPage for NetworkPage {
         self.clear_prompt(None, cx);
     }
 
-    fn prepare_render(&mut self, p: Palette, cx: &mut Context<Settings>) {
+    fn prepare_render(&mut self, p: Palette, window: &mut Window, fallback: &FocusHandle, cx: &mut Context<Settings>) {
+        let wifi = self.state.async_state.value().map(|snapshot| &snapshot.wifi);
+        if !matches!(wifi, Some(WifiState::Available(_))) {
+            if self.scan_focus.is_focused(window) || self.passphrase_input.focus_handle(cx).is_focused(window) {
+                window.focus(fallback, cx);
+            }
+            if self.state.wifi_prompt.is_some() {
+                self.clear_prompt(None, cx);
+            }
+        }
         self.sync_input(p, cx);
     }
 
@@ -676,22 +688,12 @@ impl SettingsPage for NetworkPage {
     }
 
     fn render(&self, p: Palette, window: &Window, cx: &Context<Settings>) -> Div {
-        let mut page = div().flex().flex_col().gap_5().child(page_header(
-            PageHeader {
-                title: "Network",
-                subtitle: "Wired Ethernet and Wi-Fi connections through iwd.",
-                refresh_id: "network-refresh",
-                refresh_focus: &self.refresh_focus,
-                loading: self.state.async_state.is_loading(),
-                disabled: self.state.async_state.busy,
-                status_badge: None,
-                p,
-            },
+        let mut page = div().flex().flex_col().gap_5().children(page_header(
+            "Network",
+            "Wired Ethernet and Wi-Fi connections through iwd.",
+            None,
+            p,
             window,
-            cx,
-            |this, _, cx| {
-                this.pages.network.refresh(cx);
-            },
         ));
 
         if self.state.async_state.is_initial_loading() {

@@ -3,7 +3,7 @@ use crate::{Settings, pages::PageId};
 use crowbar_ui::{assert_window_tree, bind_text_input_keys, capture_window_tree};
 use gpui::{Role, TestAppContext, VisualTestContext, px, size};
 
-fn resize(cx: &mut VisualTestContext, width: f32, height: f32) {
+pub(super) fn resize(cx: &mut VisualTestContext, width: f32, height: f32) {
     cx.simulate_resize(size(px(width), px(height)));
     cx.run_until_parked();
 }
@@ -32,7 +32,7 @@ pub(super) fn visible(cx: &mut VisualTestContext, role: Role, name: &str) {
     );
 }
 
-fn focused(cx: &mut VisualTestContext, role: Role, name: &str) {
+pub(super) fn focused(cx: &mut VisualTestContext, role: Role, name: &str) {
     visible(cx, role, name);
     let tree = capture_window_tree(cx).unwrap();
     let report = crowbar_ui::audit_tree(Some(&tree)).unwrap();
@@ -255,7 +255,7 @@ fn accented_choices_leave_space_for_their_labels_in_a_small_window(cx: &mut Test
     }
 }
 
-fn wheel(cx: &mut VisualTestContext, lines: f32) {
+pub(super) fn wheel(cx: &mut VisualTestContext, lines: f32) {
     use gpui::{ScrollDelta, ScrollEvent, ScrollSource, TouchPhase, point};
     cx.simulate_event(ScrollEvent {
         position: point(px(60.), px(46.)),

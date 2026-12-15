@@ -8,14 +8,14 @@ use crate::displays::{
     format_scale, logical_size, project_diagram,
 };
 use crate::fulcrum::FulcrumControl;
-use crate::pages::common::{PageHeader, message_card, page_header, tab_focus, toggled, unavailable_card};
+use crate::pages::common::{message_card, page_header, toggled, unavailable_card};
 use crate::pages::{FooterMode, SettingsPage};
 use crate::theme::Palette;
 use crowbar_actions::displays::{DisplayMode, OutputDraft, OutputInfo};
 use crowbar_ui::{
     FONT_MONO, TEXT_SECTION, TEXT_SELECTION_LABEL, TEXT_SUPPORTING, TEXT_TECHNICAL, action_chip, badge, card,
 };
-use gpui::{Context, Div, FocusHandle, FontWeight, Role, Window, div, prelude::*, px, rgb};
+use gpui::{Context, Div, FontWeight, Role, Window, div, prelude::*, px, rgb};
 use std::sync::Arc;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -23,6 +23,7 @@ pub(crate) struct DisplaysData {
     pub(crate) outputs: Vec<OutputInfo>,
     pub(crate) drafts: Vec<OutputDraft>,
     pub(crate) selected: usize,
+    needs_refresh: bool,
 }
 
 impl DisplaysData {
@@ -35,6 +36,7 @@ impl DisplaysData {
             outputs,
             drafts,
             selected,
+            needs_refresh: false,
         }
     }
 
@@ -113,6 +115,7 @@ impl DisplaysData {
     }
 
     fn settle_after_unread_apply(&mut self, applied: &[String]) -> String {
+        self.needs_refresh = true;
         if applied.is_empty() {
             return "Display settings applied, but the displays could not be read again.".into();
         }
@@ -124,6 +127,7 @@ impl DisplaysData {
     }
 
     fn settle_after_unread_failure(&mut self, applied: &[String], error: &DisplayError) -> String {
+        self.needs_refresh = true;
         if !applied.is_empty() {
             self.keep_acknowledged(applied);
             return format!(
@@ -205,6 +209,9 @@ impl DisplaysState {
                 self.async_state.finish_unavailable(msg);
             }
             Err(DisplayError::Failed(msg)) => {
+                if let Some(data) = self.async_state.value_mut() {
+                    data.needs_refresh = true;
+                }
                 self.async_state.finish_load_failed(msg);
             }
         }
@@ -227,8 +234,7 @@ impl DisplaysState {
         };
         if let Some(draft) = data.drafts.get_mut(selected) {
             draft.scale = scale;
-            self.async_state.status.clear();
-            self.async_state.error = None;
+            self.draft_feedback("");
             return true;
         }
         false
@@ -245,8 +251,7 @@ impl DisplaysState {
             draft.width = mode.width;
             draft.height = mode.height;
             draft.refresh = mode.refresh;
-            self.async_state.status.clear();
-            self.async_state.error = None;
+            self.draft_feedback("");
             return true;
         }
         false
@@ -264,8 +269,7 @@ impl DisplaysState {
         }
         let idx = data.selected.min(data.drafts.len().saturating_sub(1));
         arrange_relative(&mut data.drafts, idx, side);
-        self.async_state.status.clear();
-        self.async_state.error = None;
+        self.draft_feedback("");
         true
     }
 
@@ -338,20 +342,38 @@ impl DisplaysState {
         if let Some(data) = self.async_state.value_mut() {
             data.drafts = data.outputs.iter().map(OutputDraft::from_output).collect();
         }
-        self.async_state.status = "Display changes reset.".into();
-        self.async_state.error = None;
+        self.draft_feedback("Display changes reset.");
         true
+    }
+
+    fn draft_feedback(&mut self, status: &str) {
+        self.async_state.status.clear();
+        if !self.async_state.value().is_some_and(|data| data.needs_refresh) {
+            self.async_state.status.push_str(status);
+            self.async_state.error = None;
+        }
+    }
+
+    pub(crate) fn compact_notice(&self) -> Option<&'static str> {
+        let state = &self.async_state;
+        if state.is_in_flight() || state.error().is_some() || !state.status.is_empty() {
+            return None;
+        }
+        let data = state.value()?;
+        Some(if data.dirty() { "Not applied" } else { "Up to date" })
     }
 
     pub(crate) fn footer_status(&self) -> String {
         if !self.async_state.status.is_empty() {
             self.async_state.status.clone()
+        } else if self.async_state.is_loading() {
+            "Reading displays…".into()
+        } else if self.async_state.error().is_some() {
+            "Could not read display settings.".into()
         } else if self.async_state.unavailable().is_some() {
             "Display controls unavailable".into()
         } else if self.dirty() {
             "Pending display changes · not applied".into()
-        } else if self.async_state.is_loading() {
-            "Reading displays…".into()
         } else {
             "Display settings up to date".into()
         }
@@ -361,15 +383,13 @@ impl DisplaysState {
 pub(crate) struct DisplaysPage {
     pub(crate) state: DisplaysState,
     fulcrum: Arc<dyn FulcrumControl>,
-    refresh_focus: FocusHandle,
 }
 
 impl DisplaysPage {
-    pub(crate) fn new(fulcrum: Arc<dyn FulcrumControl>, cx: &mut Context<Settings>) -> Self {
+    pub(crate) fn new(fulcrum: Arc<dyn FulcrumControl>) -> Self {
         Self {
             state: DisplaysState::new(),
             fulcrum,
-            refresh_focus: tab_focus(cx),
         }
     }
 }
@@ -472,7 +492,11 @@ impl SettingsPage for DisplaysPage {
     }
 
     fn footer_mode(&self) -> FooterMode {
-        FooterMode::SaveUndo
+        if self.dirty() || self.blocks_close() {
+            FooterMode::SaveUndo
+        } else {
+            FooterMode::Refresh
+        }
     }
 
     fn primary_label(&self) -> &'static str {
@@ -488,7 +512,7 @@ impl SettingsPage for DisplaysPage {
     }
 
     fn can_refresh(&self) -> bool {
-        self.state.async_state.can_refresh()
+        !self.dirty() && self.state.async_state.can_refresh()
     }
 
     fn blocks_close(&self) -> bool {
@@ -505,22 +529,12 @@ impl SettingsPage for DisplaysPage {
 
     fn render(&self, p: Palette, window: &Window, cx: &Context<Settings>) -> Div {
         let in_flight = self.state.async_state.is_in_flight();
-        let mut page = div().flex().flex_col().gap_4().child(page_header(
-            PageHeader {
-                title: "Displays",
-                subtitle: "Resolution, scale, and layout for connected monitors.",
-                refresh_id: "displays-refresh",
-                refresh_focus: &self.refresh_focus,
-                loading: self.state.async_state.is_loading(),
-                disabled: self.state.async_state.busy,
-                status_badge: None,
-                p,
-            },
+        let mut page = div().flex().flex_col().gap_4().children(page_header(
+            "Displays",
+            "Resolution, scale, and layout for connected monitors.",
+            None,
+            p,
             window,
-            cx,
-            |this, _, cx| {
-                this.pages.displays.refresh(cx);
-            },
         ));
 
         if self.state.async_state.is_initial_loading() {
@@ -537,7 +551,13 @@ impl SettingsPage for DisplaysPage {
         }
 
         let Some(data) = self.state.async_state.value() else {
-            return page.child(message_card(p, "No displays reported by Fulcrum."));
+            let retry = "Choose Refresh to read display settings again.";
+            return page.child(
+                message_card(p, retry)
+                    .id("display-retry")
+                    .role(Role::Status)
+                    .aria_label(retry),
+            );
         };
 
         if data.outputs.is_empty() {
@@ -616,6 +636,9 @@ impl SettingsPage for DisplaysPage {
                     .flex()
                     .items_center()
                     .justify_between()
+                    .flex_wrap()
+                    .gap_x_3()
+                    .gap_y_1()
                     .child(
                         div()
                             .text_size(px(14.))
@@ -626,6 +649,8 @@ impl SettingsPage for DisplaysPage {
                         div()
                             .text_size(px(11.))
                             .text_color(rgb(p.muted))
+                            .max_w_full()
+                            .debug_selector(|| "Display count".into())
                             .child(if data.outputs.len() == 1 {
                                 "1 display connected".to_string()
                             } else {
@@ -1142,6 +1167,11 @@ mod tests {
             !data.drafts[1].matches_output(&data.outputs[1]),
             "HDMI-1 is still pending"
         );
+        assert!(state.undo());
+        assert_eq!(state.footer_status(), "Could not read display settings.");
+        assert_eq!(state.compact_notice(), None);
+        assert_eq!(state.async_state.error(), Some("mode rejected"));
+        assert!(!state.dirty());
     }
 
     #[test]
@@ -1356,6 +1386,115 @@ mod tests {
         );
         assert!(!state.dirty());
         assert_eq!(state.async_state.value().unwrap().outputs[1].scale, 180);
+    }
+
+    #[test]
+    fn a_failed_display_read_does_not_claim_the_settings_are_up_to_date() {
+        let mut state = DisplaysState::new();
+        for ready in [false, true] {
+            if ready {
+                let prev = state.begin_refresh().unwrap();
+                state.finish_refresh(Ok(vec![output("DP-1", 120)]), prev.as_deref());
+                assert_eq!(state.compact_notice(), Some("Up to date"));
+            }
+            let prev = state.begin_refresh().unwrap();
+            state.finish_refresh(Err(DisplayError::Failed("No reply".into())), prev.as_deref());
+            assert_eq!(state.footer_status(), "Could not read display settings.");
+            assert_eq!(state.compact_notice(), None);
+            assert_eq!(state.async_state.value().is_some(), ready);
+        }
+        let prev = state.begin_refresh().unwrap();
+        state.finish_refresh(Ok(vec![output("DP-1", 120)]), prev.as_deref());
+        assert_eq!(state.footer_status(), "Display settings up to date");
+    }
+
+    fn after_failed_refresh() -> DisplaysState {
+        let mut state = loaded(&FakeFulcrum {
+            outputs: Mutex::new(Ok(vec![output("DP-1", 120), at(output("HDMI-1", 120), 1920)])),
+            refuses: None,
+        });
+        let prev = state.begin_refresh().unwrap();
+        state.finish_refresh(Err(DisplayError::Failed("No reply".into())), prev.as_deref());
+        state
+    }
+
+    fn needs_display_read(state: &DisplaysState) {
+        assert_eq!(state.footer_status(), "Could not read display settings.");
+        assert_eq!(state.compact_notice(), None);
+        assert_eq!(state.async_state.error(), Some("No reply"));
+    }
+
+    #[test]
+    fn a_failed_display_read_survives_selecting_the_current_scale() {
+        let mut state = after_failed_refresh();
+        state.set_scale(0, 120);
+        needs_display_read(&state);
+        assert!(!state.dirty());
+    }
+
+    #[test]
+    fn a_failed_display_read_survives_selecting_the_current_mode() {
+        let mut state = after_failed_refresh();
+        let mode = state.async_state.value().unwrap().drafts[0].mode();
+        state.set_mode(0, mode);
+        needs_display_read(&state);
+        assert!(!state.dirty());
+    }
+
+    #[test]
+    fn a_failed_display_read_survives_placing_a_display_where_it_already_is() {
+        let mut state = after_failed_refresh();
+        state.arrange_selected(RelativeSide::Left);
+        needs_display_read(&state);
+        assert!(!state.dirty());
+    }
+
+    #[test]
+    fn a_failed_display_read_survives_editing_and_resetting_a_draft() {
+        let mut state = after_failed_refresh();
+        assert!(state.set_scale(0, 180));
+        assert!(state.dirty());
+        needs_display_read(&state);
+        assert!(state.undo());
+        needs_display_read(&state);
+        assert!(state.arrange_selected(RelativeSide::Above));
+        assert!(state.arrange_selected(RelativeSide::Left));
+        assert!(!state.dirty());
+        needs_display_read(&state);
+        let prev = state.begin_refresh().unwrap();
+        state.finish_refresh(Ok(vec![output("DP-1", 120)]), prev.as_deref());
+        assert_eq!(state.async_state.error(), None);
+        assert_eq!(state.compact_notice(), Some("Up to date"));
+        assert_eq!(state.footer_status(), "Display settings up to date");
+    }
+
+    #[test]
+    fn a_failed_display_read_after_apply_needs_a_verified_result() {
+        let mut state = loaded(&FakeFulcrum {
+            outputs: Mutex::new(Ok(vec![output("DP-1", 120)])),
+            refuses: None,
+        });
+        assert!(state.set_scale(0, 180));
+        let (_, _, selected) = state.begin_apply().unwrap();
+        let failure = ApplyFailure::Reread {
+            applied: vec!["DP-1".into()],
+            error: DisplayError::Failed("No reply".into()),
+        };
+        assert!(state.finish_apply(Err(failure), selected.as_deref()).is_err());
+        assert!(state.set_scale(0, 150));
+        assert!(state.undo());
+        needs_display_read(&state);
+        assert!(state.set_scale(0, 240));
+        let (_, _, selected) = state.begin_apply().unwrap();
+        state
+            .finish_apply(
+                Ok((vec!["DP-1".into()], vec![output("DP-1", 240)])),
+                selected.as_deref(),
+            )
+            .unwrap();
+        assert_eq!(state.async_state.error(), None);
+        assert!(state.set_scale(0, 180));
+        assert_eq!(state.compact_notice(), Some("Not applied"));
     }
 
     #[test]

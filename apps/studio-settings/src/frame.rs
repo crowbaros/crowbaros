@@ -24,7 +24,10 @@ pub(crate) struct Navigation {
     fullscreen: FocusHandle,
     list: FocusHandle,
     scroll: ScrollHandle,
+    pub(crate) content: ScrollHandle,
+    pub(crate) reader: FocusHandle,
     pub(crate) browsing: bool,
+    pub(crate) reveal: bool,
 }
 
 impl Navigation {
@@ -37,7 +40,10 @@ impl Navigation {
             fullscreen: tab_focus(cx),
             list: cx.focus_handle(),
             scroll: ScrollHandle::new(),
+            content: ScrollHandle::new(),
+            reader: cx.focus_handle(),
             browsing: false,
+            reveal: false,
         }
     }
 }
@@ -376,10 +382,10 @@ impl Settings {
 
     pub(crate) fn compact_status(&self, status: String, p: Palette) -> Div {
         let scope = self.draft_scope();
-        let notice = if self.page == PageId::Appearance {
-            self.pages.appearance.state.compact_notice()
-        } else {
-            None
+        let notice = match self.page {
+            PageId::Appearance => self.pages.appearance.state.compact_notice(),
+            PageId::Displays => self.pages.displays.state.compact_notice(),
+            _ => None,
         };
         let label = match (scope, notice) {
             (Some(scope), None) => scope_label(scope, false, p).aria_description(status),
@@ -406,7 +412,11 @@ impl Settings {
         page_action_button(
             PageAction {
                 id: "error-reload".into(),
-                focus: &self.reload_focus,
+                focus: if self.page == PageId::Appearance {
+                    &self.reload_focus
+                } else {
+                    &self.footer_refresh_focus
+                },
                 label: active.reload_label().into(),
                 p,
                 primary: false,
@@ -417,6 +427,16 @@ impl Settings {
             |this, w, cx| this.reload(&crate::Reload, w, cx),
         )
         .map(crate::pages::common::fresh_click)
+    }
+
+    pub(crate) fn page_error(&self, layout: Layout) -> Option<String> {
+        let page = self.pages.active(self.page);
+        let message = page.error()?;
+        if layout == Layout::Compact && self.page == PageId::Displays {
+            Some(format!("{}\n{message}", page.footer_status()))
+        } else {
+            Some(message)
+        }
     }
 
     pub(crate) fn error_action(&self, message: String, p: Palette, w: &Window, cx: &Context<Self>) -> Div {
@@ -469,6 +489,9 @@ impl Settings {
         );
         let handle = &self.navigation.message;
         div()
+            .when(self.page != PageId::Appearance, |panel| {
+                panel.on_action(cx.listener(Self::reload))
+            })
             .flex()
             .flex_col()
             .flex_1()
@@ -488,7 +511,11 @@ impl Settings {
                     .flex_none()
                     .bg(rgb(p.surface))
                     .child(small(back))
-                    .child(small(self.reload_button(p, w, cx))),
+                    .when(
+                        self.pages.active(self.page).footer_mode() == crate::pages::FooterMode::Refresh
+                            || self.page == PageId::Appearance,
+                        |row| row.child(small(self.reload_button(p, w, cx))),
+                    ),
             )
             .child(
                 div()

@@ -3,12 +3,12 @@
 
 use crate::Settings;
 use crate::async_state::AsyncState;
-use crate::pages::common::{PageHeader, message_card, page_header, tab_focus};
+use crate::pages::common::{message_card, page_header};
 use crate::pages::{SettingsPage, SystemInfoCollector};
 use crate::system_info::SystemSummary;
 use crate::theme::Palette;
 use crowbar_ui::{FONT_MONO, TEXT_BODY, TEXT_LABEL, TEXT_TECHNICAL, card, divider, section_header};
-use gpui::{Context, Div, FocusHandle, Window, div, prelude::*, px, rgb};
+use gpui::{Context, Div, Window, div, prelude::*, px, rgb};
 use std::sync::Arc;
 
 /// Pure, GPUI-independent state machine for the About / System page.
@@ -45,15 +45,13 @@ impl AboutState {
 pub(crate) struct AboutPage {
     pub(crate) state: AboutState,
     collect_system_info: SystemInfoCollector,
-    refresh_focus: FocusHandle,
 }
 
 impl AboutPage {
-    pub(crate) fn new(collect_system_info: SystemInfoCollector, cx: &mut Context<Settings>) -> Self {
+    pub(crate) fn new(collect_system_info: SystemInfoCollector) -> Self {
         Self {
             state: AboutState::new(),
             collect_system_info,
-            refresh_focus: tab_focus(cx),
         }
     }
 }
@@ -96,23 +94,13 @@ impl SettingsPage for AboutPage {
         self.state.async_state.error().map(str::to_string)
     }
 
-    fn render(&self, p: Palette, window: &Window, cx: &Context<Settings>) -> Div {
-        let page = div().flex().flex_col().gap_4().child(page_header(
-            PageHeader {
-                title: "About CrowbarOS",
-                subtitle: "System summary and Studio Settings details.",
-                refresh_id: "about-refresh",
-                refresh_focus: &self.refresh_focus,
-                loading: self.state.async_state.is_loading(),
-                disabled: false,
-                status_badge: None,
-                p,
-            },
+    fn render(&self, p: Palette, window: &Window, _cx: &Context<Settings>) -> Div {
+        let page = div().flex().flex_col().gap_4().children(page_header(
+            "About CrowbarOS",
+            "System summary and Studio Settings details.",
+            None,
+            p,
             window,
-            cx,
-            |this, _, cx| {
-                this.pages.about.refresh(cx);
-            },
         ));
 
         let sys_card = if let Some(info) = self.state.async_state.value() {
