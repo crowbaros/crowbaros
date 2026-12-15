@@ -14,6 +14,7 @@ struct TextElement {
 
 struct PrepaintState {
     line: Option<ShapedLine>,
+    line_origin: gpui::Point<Pixels>,
     scroll_x: Pixels,
     cursor: Option<PaintQuad>,
     selection: Option<PaintQuad>,
@@ -155,6 +156,11 @@ impl Element for TextElement {
         };
         PrepaintState {
             line: Some(line),
+            line_origin: if is_empty && input.focus_handle.is_focused(window) {
+                point(bounds.left() + px(4.), bounds.top())
+            } else {
+                point(bounds.left() - scroll_x, bounds.top())
+            },
             scroll_x,
             cursor,
             selection,
@@ -180,7 +186,7 @@ impl Element for TextElement {
             return;
         };
         let _ = line.paint(
-            point(bounds.left() - prepaint.scroll_x, bounds.top()),
+            prepaint.line_origin,
             window.line_height(),
             gpui::TextAlign::Left,
             None,
@@ -298,4 +304,22 @@ impl Render for TextInput {
             .on_mouse_move(cx.listener(Self::on_mouse_move))
             .child(inner)
     }
+}
+
+#[cfg(test)]
+#[gpui::test]
+fn the_caret_clears_the_placeholder_and_typing_starts_at_the_caret(cx: &mut gpui::TestAppContext) {
+    let (input, cx) = cx.add_window_view(|_, cx| TextInput::new("Search Models", 64, cx));
+    cx.update(|window, cx| {
+        let mut field = TextElement { input: input.clone() };
+        let bounds = Bounds::new(point(px(12.), px(8.)), size(px(220.), px(20.)));
+        let mut layout = |window: &mut Window, cx: &mut App| field.prepaint(None, None, bounds, &mut (), window, cx);
+        assert_eq!(layout(window, cx).line_origin, bounds.origin);
+        window.focus(&input.read(cx).focus_handle.clone(), cx);
+        let empty = layout(window, cx);
+        let caret = empty.cursor.unwrap().bounds;
+        assert!(empty.line_origin.x >= caret.right() + px(2.));
+        input.update(cx, |field, cx| field.set_text("Model", cx));
+        assert_eq!(layout(window, cx).line_origin, caret.origin);
+    });
 }
