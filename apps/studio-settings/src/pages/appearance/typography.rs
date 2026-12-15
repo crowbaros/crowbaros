@@ -220,7 +220,7 @@ fn preview<F: std::fmt::Display>(
         (Kind::Monospace, false) => (TEXT_TECHNICAL, "0O  1lI  { 42 }  ~/src"),
         (Kind::Monospace, true) => (TEXT_TECHNICAL, "0O 1lI {42} ~/src"),
     };
-    let source = match font.choice_source {
+    let mut source = match font.choice_source {
         Source::Locked => format!(
             "{:?} · {:?} · {}",
             font.value.size,
@@ -229,6 +229,10 @@ fn preview<F: std::fmt::Display>(
         ),
         source => source.label().to_owned(),
     };
+    if let Some(note) = FontBook::current(tools.cx).weight_note(face.family) {
+        source.push_str(" · ");
+        source.push_str(note);
+    }
     let missing = font.source == Source::Fallback;
     let detail = if missing {
         format!(

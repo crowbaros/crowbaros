@@ -58,6 +58,9 @@ impl PlatformTextSystem for OfflineFonts {
                     && (name != self.family || !matches!(self.defect, Defect::Unreadable))
             })
             .map(|index| {
+                if index == 1 && self.family == "Space Mono" && descriptor.weight != gpui::FontWeight::NORMAL {
+                    return FontId(2);
+                }
                 if index == 1
                     && matches!(self.defect, Defect::TallSemibold)
                     && descriptor.weight == gpui::FontWeight::SEMIBOLD
@@ -188,6 +191,16 @@ fn source_sans_3_and_space_mono_pass_the_line_height_check() {
         (p.interface.family, p.mono.family)
     });
     assert_eq!(pairs, [("Source Sans 3", FONT_MONO), (FONT_UI, "Space Mono")]);
+}
+
+#[test]
+fn the_font_book_identifies_weight_choices_that_draw_the_same_face() {
+    let book = scan("Space Mono", Defect::None);
+    assert_eq!(book.weight_note("Space Mono"), Some("Semibold and Bold share a face"));
+    assert_eq!(book.weight_note(FONT_MONO), None);
+    assert_eq!(book.weight_note("Inter"), None);
+    let single = scan("JetBrains Mono", Defect::None);
+    assert_eq!(single.weight_note("JetBrains Mono"), Some("All weights share one face"));
 }
 
 #[test]

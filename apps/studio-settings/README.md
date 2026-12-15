@@ -213,7 +213,8 @@ cannot draw the sample text reliably, the app uses the corresponding
 Crowbar face and remembers your choice. Both Crowbar families work
 offline. The app checks all three weights, including the ones it
 uses for emphasis. When an exact weight is missing, it checks the
-closest match. After installing a font, reopen the app to check it
+closest match. The sample tells you when two or more weights use
+the same face. After installing a font, reopen the app to check it
 again. The shell checks for installed fonts when it starts.
 
 | Inter missing | Inter installed |
