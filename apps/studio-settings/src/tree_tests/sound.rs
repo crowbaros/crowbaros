@@ -719,7 +719,10 @@ fn a_reorder_reveals_the_whole_device_after_a_click_but_a_volume_update_keeps_th
     focused(cx, Role::Switch, "Mute HDMI Output");
     let area = scroll.bounds();
     let title = cx.debug_bounds("Default output name").unwrap();
-    assert!(title.top() >= area.top(), "{title:?} in {area:?}");
+    assert!(
+        title.top() >= area.top() && title.bottom() <= area.bottom(),
+        "{title:?} in {area:?}"
+    );
     wheel(cx, -1.);
     focused(cx, Role::Switch, "Mute HDMI Output");
     let offset = scroll.offset();
@@ -728,6 +731,9 @@ fn a_reorder_reveals_the_whole_device_after_a_click_but_a_volume_update_keeps_th
     devices.sync(&view, cx);
     assert_eq!(scroll.offset(), offset);
     assert_eq!(volume(cx, "HDMI Output"), 45.);
+    devices.update(2, |ep| ep.muted = true);
+    devices.sync(&view, cx);
+    assert_eq!(scroll.offset(), offset);
     assert_eq!(devices.changes(), vec![Change::Mute(2, false)]);
 }
 

@@ -80,14 +80,31 @@ impl Controls {
         let bounds = Rc::new(Cell::new(None));
         let area = bounds.clone();
         let color = if endpoint.muted { p.muted } else { signal(p) };
+        let settings = cx.weak_entity();
+        let volume = self.volume.clone();
         let rail = canvas(
-            move |bounds, _, _| {
+            move |bounds, window, cx| {
                 let width = (bounds.size.width - px(14.)).max(px(1.));
                 let rail = Bounds::new(
                     point(bounds.left() + px(7.), bounds.center().y - px(2.)),
                     size(width, px(4.)),
                 );
                 area.set(Some(rail));
+                if volume.is_focused(window)
+                    && let Some(settings) = settings.upgrade()
+                    && settings
+                        .read(cx)
+                        .pages
+                        .sound
+                        .drag
+                        .as_ref()
+                        .is_some_and(|drag| drag.rail != rail)
+                {
+                    settings.update(cx, |settings, cx| {
+                        settings.pages.sound.drag = None;
+                        cx.notify();
+                    });
+                }
                 rail
             },
             move |_, rail, window, _| {
