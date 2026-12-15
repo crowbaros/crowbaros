@@ -9,7 +9,9 @@ use crate::common;
 
 use common::fake_root_helper::{FakeRootHelper, result_of};
 use common::four_kind_crowbar::write_four_kind_crowbar;
-use common::{BIN, RunningLever, TempDir, handshake, read_frame, read_until, stub_bin, write_frame, write_script};
+use common::{
+    BIN, RunningLever, Stub, TempDir, handshake, read_frame, read_until, stub_bin, write_frame, write_script,
+};
 use serde_json::{Value, json};
 use std::fs;
 use std::io::Write;
@@ -204,23 +206,8 @@ fn lever_makes_os_action_tools_from_description_and_enforces_mode_rules() {
     );
 
     let uid = unsafe { libc::geteuid() };
-    let extra = vec![
-        "--harness".into(),
-        stub_bin().into(),
-        "--harness-name".into(),
-        "Stub".into(),
-        "--harness-arg".into(),
-        "--script".into(),
-        "--harness-arg".into(),
-        script.to_str().unwrap().into(),
-    ];
-    let mut lever = RunningLever::start_with_env(
-        &dir.0,
-        uid,
-        uid,
-        &extra,
-        &[("CROWBAR_BIN", crowbar_bin.to_str().unwrap())],
-    );
+    let stub = Stub::new(&script);
+    let mut lever = stub.start_with_env(&dir.0, uid, &[("CROWBAR_BIN", crowbar_bin.to_str().unwrap())]);
     let mut client = handshake(&lever.person);
     client.set_read_timeout(Some(Duration::from_secs(10))).unwrap();
 
@@ -370,23 +357,8 @@ fn lever_reloads_tools_and_permissions_when_crowbar_command_changes() {
     );
 
     let uid = unsafe { libc::geteuid() };
-    let extra = vec![
-        "--harness".into(),
-        stub_bin().into(),
-        "--harness-name".into(),
-        "Stub".into(),
-        "--harness-arg".into(),
-        "--script".into(),
-        "--harness-arg".into(),
-        script.to_str().unwrap().into(),
-    ];
-    let mut lever = RunningLever::start_with_env(
-        &dir.0,
-        uid,
-        uid,
-        &extra,
-        &[("CROWBAR_BIN", crowbar_bin.to_str().unwrap())],
-    );
+    let stub = Stub::new(&script);
+    let mut lever = stub.start_with_env(&dir.0, uid, &[("CROWBAR_BIN", crowbar_bin.to_str().unwrap())]);
     let mut client = handshake(&lever.person);
     client.set_read_timeout(Some(Duration::from_secs(10))).unwrap();
 
@@ -494,26 +466,11 @@ fn four_kind_actions_avoid_double_prompt_and_pass_thread_id_end_to_end() {
     );
 
     let uid = unsafe { libc::geteuid() };
-    let extra = vec![
-        "--harness".into(),
-        stub_bin().into(),
-        "--harness-name".into(),
-        "Stub".into(),
-        "--harness-arg".into(),
-        "--script".into(),
-        "--harness-arg".into(),
-        script.to_str().unwrap().into(),
-        "--harness-arg".into(),
-        "--env-out".into(),
-        "--harness-arg".into(),
-        env_out.to_str().unwrap().into(),
-    ];
+    let stub = Stub::new(&script).capture_env(&env_out);
     let root = FakeRootHelper::always_yes(&dir.0.join("root-helper.sock"));
-    let mut lever = RunningLever::start_with_env(
+    let mut lever = stub.start_with_env(
         &dir.0,
         uid,
-        uid,
-        &extra,
         &[
             ("CROWBAR_BIN", crowbar_bin.to_str().unwrap()),
             ("CROWBAR_THREAD_ID", "stale-outer-thread"),
@@ -682,22 +639,11 @@ fn person_opencode_rules_override_default_allow_on_root_actions() {
     );
 
     let uid = unsafe { libc::geteuid() };
-    let extra = vec![
-        "--harness".into(),
-        stub_bin().into(),
-        "--harness-name".into(),
-        "Stub".into(),
-        "--harness-arg".into(),
-        "--script".into(),
-        "--harness-arg".into(),
-        script.to_str().unwrap().into(),
-    ];
+    let stub = Stub::new(&script);
     let root = FakeRootHelper::always_yes(&dir.0.join("root-helper.sock"));
-    let mut lever = RunningLever::start_with_env(
+    let mut lever = stub.start_with_env(
         &dir.0,
         uid,
-        uid,
-        &extra,
         &[
             ("CROWBAR_BIN", crowbar_bin.to_str().unwrap()),
             (
@@ -1052,23 +998,8 @@ printf '{"done":true}\n'
     );
 
     let uid = unsafe { libc::geteuid() };
-    let extra = vec![
-        "--harness".into(),
-        stub_bin().into(),
-        "--harness-name".into(),
-        "Stub".into(),
-        "--harness-arg".into(),
-        "--script".into(),
-        "--harness-arg".into(),
-        script.to_str().unwrap().into(),
-    ];
-    let lever = RunningLever::start_with_env(
-        &dir.0,
-        uid,
-        uid,
-        &extra,
-        &[("CROWBAR_BIN", crowbar_bin.to_str().unwrap())],
-    );
+    let stub = Stub::new(&script);
+    let lever = stub.start_with_env(&dir.0, uid, &[("CROWBAR_BIN", crowbar_bin.to_str().unwrap())]);
     let mut client = handshake(&lever.person);
     client.set_read_timeout(Some(Duration::from_secs(10))).unwrap();
     write_frame(&mut client, &json!({ "op": "send", "text": "go slow" })).unwrap();
@@ -1153,23 +1084,8 @@ exec sleep 30
     );
 
     let uid = unsafe { libc::geteuid() };
-    let extra = vec![
-        "--harness".into(),
-        stub_bin().into(),
-        "--harness-name".into(),
-        "Stub".into(),
-        "--harness-arg".into(),
-        "--script".into(),
-        "--harness-arg".into(),
-        script.to_str().unwrap().into(),
-    ];
-    let lever = RunningLever::start_with_env(
-        &dir.0,
-        uid,
-        uid,
-        &extra,
-        &[("CROWBAR_BIN", crowbar_bin.to_str().unwrap())],
-    );
+    let stub = Stub::new(&script);
+    let lever = stub.start_with_env(&dir.0, uid, &[("CROWBAR_BIN", crowbar_bin.to_str().unwrap())]);
     let mut client = handshake(&lever.person);
     client.set_read_timeout(Some(Duration::from_secs(10))).unwrap();
     write_frame(&mut client, &json!({ "op": "send", "text": "hang now" })).unwrap();

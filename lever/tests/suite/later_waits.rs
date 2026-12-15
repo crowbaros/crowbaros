@@ -20,23 +20,11 @@ fn now_secs() -> i64 {
 /// Lever with the stub harness, and with no control groups, so each
 /// thread's processes are known by their process group.
 fn start_lever(dir: &Path, script: &Path, fulcrum: Option<&Path>) -> RunningLever {
-    let mut extra: Vec<String> = vec![
-        "--harness".into(),
-        stub_bin().into(),
-        "--harness-name".into(),
-        "OpenCode".into(),
-        "--harness-arg".into(),
-        "--script".into(),
-        "--harness-arg".into(),
-        script.to_str().unwrap().into(),
-        "--cgroup-dir".into(),
-        dir.join("no-cgroups").to_str().unwrap().into(),
-    ];
+    let mut stub = Stub::opencode(script).lever_args(&["--cgroup-dir", dir.join("no-cgroups").to_str().unwrap()]);
     if let Some(sock) = fulcrum {
-        extra.push("--fulcrum-wayland-socket".into());
-        extra.push(sock.to_str().unwrap().into());
+        stub = stub.lever_args(&["--fulcrum-wayland-socket", sock.to_str().unwrap()]);
     }
-    RunningLever::start_with_extra(dir, my_uid(), my_uid(), &extra)
+    stub.start(dir, my_uid())
 }
 
 /// Sends a message in a mode, and returns the thread and the turn.

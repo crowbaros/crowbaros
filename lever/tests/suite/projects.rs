@@ -555,8 +555,8 @@ fn moving_a_thread_respects_outliving_subagents_and_stopped_quiet_turns() {
     );
 
     let uid = unsafe { libc::geteuid() };
-    let extra = stub_extra(&script, &["--wake-quiet-ms", "60000", "--stop-timeout-ms", "300"]);
-    let mut lever = RunningLever::start_with_extra(&dir.0, uid, uid, &extra);
+    let stub = Stub::new(&script).lever_args(&["--wake-quiet-ms", "60000", "--stop-timeout-ms", "300"]);
+    let mut lever = stub.start(&dir.0, uid);
     let mut client = handshake(&lever.person);
     client.set_read_timeout(Some(Duration::from_secs(10))).unwrap();
 

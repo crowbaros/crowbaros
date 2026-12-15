@@ -8,27 +8,13 @@ use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
 fn start_lever_with_discovery(dir: &Path, script: &Path, log: Option<&Path>, watch_dir: &Path) -> RunningLever {
-    let mut extra: Vec<String> = vec![
-        "--harness".into(),
-        stub_bin().into(),
-        "--harness-name".into(),
-        "Stub".into(),
-        "--harness-arg".into(),
-        "--script".into(),
-        "--harness-arg".into(),
-        script.to_str().unwrap().into(),
-        "--harness-watch".into(),
-        watch_dir.to_str().unwrap().into(),
-        "--discovery-debounce-ms".into(),
-        "40".into(),
-    ];
+    let mut stub = Stub::new(script)
+        .watch(watch_dir)
+        .lever_args(&["--discovery-debounce-ms", "40"]);
     if let Some(log) = log {
-        extra.push("--harness-arg".into());
-        extra.push("--log".into());
-        extra.push("--harness-arg".into());
-        extra.push(log.to_str().unwrap().into());
+        stub = stub.log(log);
     }
-    RunningLever::start_with_extra(dir, my_uid(), my_uid(), &extra)
+    stub.start(dir, my_uid())
 }
 
 fn write_sessions_file(path: &Path, sessions: &Value) {
@@ -1163,30 +1149,11 @@ fn a_session_lever_opened_to_read_the_models_is_never_a_thread() {
             "models": [{ "id": "stub/stub-1", "name": "Stub 1" }],
         }),
     );
-    let mut extra: Vec<String> = [
-        "--harness",
-        stub_bin(),
-        "--harness-name",
-        "Stub",
-        "--harness-arg",
-        "--script",
-        "--harness-arg",
-    ]
-    .iter()
-    .map(|s| (*s).to_string())
-    .collect();
-    extra.push(script.to_str().unwrap().into());
-    for arg in [
-        "--harness-watch",
-        store_dir.to_str().unwrap(),
-        "--discovery-debounce-ms",
-        "40",
-        "--idle-timeout-ms",
-        "300",
-    ] {
-        extra.push(arg.into());
-    }
-    let mut lever = RunningLever::start_with_extra(&dir.0, my_uid(), my_uid(), &extra);
+    let stub =
+        Stub::new(&script)
+            .watch(&store_dir)
+            .lever_args(&["--discovery-debounce-ms", "40", "--idle-timeout-ms", "300"]);
+    let mut lever = stub.start(&dir.0, my_uid());
     let mut peer = handshake(&lever.person);
     peer.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
     write_frame(&mut peer, &json!({ "op": "models" })).unwrap();
@@ -1329,30 +1296,13 @@ fn a_running_harness_that_never_answers_a_listing_does_not_stall_discovery() {
             "turns": [{ "match": "hello", "steps": [{ "kind": "text", "text": "Hi." }] }]
         }),
     );
-    let mut extra: Vec<String> = [
-        "--harness",
-        stub_bin(),
-        "--harness-name",
-        "Stub",
-        "--harness-arg",
-        "--script",
-        "--harness-arg",
-    ]
-    .iter()
-    .map(|s| (*s).to_string())
-    .collect();
-    extra.push(script.to_str().unwrap().into());
-    for arg in [
-        "--harness-watch",
-        store_dir.to_str().unwrap(),
+    let stub = Stub::new(&script).watch(&store_dir).lever_args(&[
         "--discovery-debounce-ms",
         "40",
         "--discovery-timeout-ms",
         "300",
-    ] {
-        extra.push(arg.into());
-    }
-    let mut lever = RunningLever::start_with_extra(&dir.0, my_uid(), my_uid(), &extra);
+    ]);
+    let mut lever = stub.start(&dir.0, my_uid());
     let mut peer = handshake(&lever.person);
     peer.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
     let (thread, turn) = send(&mut peer, None, "hello");
@@ -1842,28 +1792,12 @@ fn exports_while_lever_cannot_write(export: &str, refuse: &str) -> usize {
             "touch_on_start": wal.to_str().unwrap(),
         }),
     );
-    let extra: Vec<String> = [
-        "--harness",
-        stub_bin(),
-        "--harness-name",
-        "OpenCode",
-        "--harness-arg",
-        "--script",
-        "--harness-arg",
-        script.to_str().unwrap(),
-        "--harness-env",
-        &format!("XDG_DATA_HOME={}", dir.0.join("data").display()),
-        "--harness-env",
-        &format!("STUB_EXPORT_DIR={}", exports.display()),
-        "--harness-env",
-        &format!("STUB_TOUCH={}", wal.display()),
-        "--discovery-debounce-ms",
-        "40",
-    ]
-    .into_iter()
-    .map(str::to_string)
-    .collect();
-    let mut lever = RunningLever::start_with_extra(&dir.0, my_uid(), my_uid(), &extra);
+    let stub = Stub::opencode(&script)
+        .env("XDG_DATA_HOME", dir.0.join("data").to_str().unwrap())
+        .env("STUB_EXPORT_DIR", exports.to_str().unwrap())
+        .env("STUB_TOUCH", wal.to_str().unwrap())
+        .lever_args(&["--discovery-debounce-ms", "40"]);
+    let mut lever = stub.start(&dir.0, my_uid());
     lever.signal(libc::SIGTERM);
     assert_eq!(lever.wait().code(), Some(0));
     rusqlite::Connection::open(dir.0.join("state").join("lever.sqlite"))
@@ -1882,7 +1816,7 @@ fn exports_while_lever_cannot_write(export: &str, refuse: &str) -> usize {
         .unwrap(),
     )
     .unwrap();
-    let mut lever = RunningLever::start_with_extra(&dir.0, my_uid(), my_uid(), &extra);
+    let mut lever = stub.start(&dir.0, my_uid());
     std::thread::sleep(Duration::from_millis(6500));
     let exported = count_lines(&exports.join("exports.log"));
 
@@ -1960,26 +1894,11 @@ fn an_opencode_database_link_pointed_elsewhere_is_watched_where_it_leads_now() {
             "sessions_file": link.to_str().unwrap(),
         }),
     );
-    let extra: Vec<String> = [
-        "--harness",
-        stub_bin(),
-        "--harness-name",
-        "OpenCode",
-        "--harness-arg",
-        "--script",
-        "--harness-arg",
-        script.to_str().unwrap(),
-        "--harness-env",
-        &format!("XDG_DATA_HOME={}", dir.0.join("data").display()),
-        "--harness-env",
-        &format!("STUB_EXPORT_DIR={}", exports.display()),
-        "--discovery-debounce-ms",
-        "40",
-    ]
-    .into_iter()
-    .map(str::to_string)
-    .collect();
-    let mut lever = RunningLever::start_with_extra(&dir.0, my_uid(), my_uid(), &extra);
+    let stub = Stub::opencode(&script)
+        .env("XDG_DATA_HOME", dir.0.join("data").to_str().unwrap())
+        .env("STUB_EXPORT_DIR", exports.to_str().unwrap())
+        .lever_args(&["--discovery-debounce-ms", "40"]);
+    let mut lever = stub.start(&dir.0, my_uid());
     let mut watcher = handshake(&lever.surface);
     watcher.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
     write_frame(&mut watcher, &json!({ "op": "list", "watch": true })).unwrap();

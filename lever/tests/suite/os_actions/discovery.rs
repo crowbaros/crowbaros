@@ -1,7 +1,5 @@
 use crate::common::fake_root_helper::{Answer, FakeRootHelper};
-use crate::common::{
-    RunningLever, TempDir, handshake, my_uid, read_until, resume, send, stub_bin, text_of, turn_events, write_script,
-};
+use crate::common::{Stub, TempDir, handshake, my_uid, read_until, resume, send, text_of, turn_events, write_script};
 use crowbar_protocol::describe::CatalogDescription;
 use crowbar_protocol::lever::action_tool_name;
 use serde_json::{Value, json};
@@ -110,22 +108,9 @@ fn a_large_catalog_keeps_the_first_and_last_actions_callable_with_their_own_perm
             ]}]
         }),
     );
-    let lever = RunningLever::start_with_env(
+    let lever = Stub::new(&script).capture_env(&env).start_with_env(
         &dir.0,
         my_uid(),
-        my_uid(),
-        &[
-            "--harness".into(),
-            stub_bin().into(),
-            "--harness-arg".into(),
-            "--script".into(),
-            "--harness-arg".into(),
-            script.display().to_string(),
-            "--harness-arg".into(),
-            "--env-out".into(),
-            "--harness-arg".into(),
-            env.display().to_string(),
-        ],
         &[
             ("CROWBAR_BIN", bin.to_str().unwrap()),
             ("CROWBAR_ROOT_HELPER_SOCKET", helper.path.to_str().unwrap()),

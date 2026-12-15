@@ -437,8 +437,8 @@ fn what_the_harness_says_after_a_subagent_reports_is_a_turn_of_its_own_that_ends
             }]
         }),
     );
-    let extra = stub_extra(&script, &["--wake-quiet-ms", "300"]);
-    let mut lever = RunningLever::start_with_extra(&dir.0, uid, uid, &extra);
+    let stub = Stub::new(&script).lever_args(&["--wake-quiet-ms", "300"]);
+    let mut lever = stub.start(&dir.0, uid);
     let mut peer = handshake(&lever.person);
     let (thread, turn) = send(&mut peer, None, "Look around");
     read_until(&mut peer, |v| v["event"] == "done" && v["turn"] == turn);
@@ -504,8 +504,8 @@ fn a_message_is_sent_while_a_subagent_works_and_takes_over_a_turn_the_harness_be
             ]
         }),
     );
-    let extra = stub_extra(&script, &["--wake-quiet-ms", "60000"]);
-    let mut lever = RunningLever::start_with_extra(&dir.0, uid, uid, &extra);
+    let stub = Stub::new(&script).lever_args(&["--wake-quiet-ms", "60000"]);
+    let mut lever = stub.start(&dir.0, uid);
     let mut peer = handshake(&lever.person);
     let (thread, turn) = send(&mut peer, None, "first");
     read_until(&mut peer, |v| v["event"] == "done" && v["turn"] == turn);
@@ -567,8 +567,8 @@ fn a_subagent_first_heard_of_after_its_turn_was_stopped_is_stopped() {
             }]
         }),
     );
-    let extra = stub_extra(&script, &["--stop-timeout-ms", "3000"]);
-    let mut lever = RunningLever::start_with_extra(&dir.0, uid, uid, &extra);
+    let stub = Stub::new(&script).lever_args(&["--stop-timeout-ms", "3000"]);
+    let mut lever = stub.start(&dir.0, uid);
     let mut peer = handshake(&lever.person);
     let (thread, turn) = send(&mut peer, None, "Work");
     read_until(&mut peer, |v| v["event"] == "text");
@@ -871,8 +871,8 @@ fn a_stop_of_a_quiet_turn_the_harness_began_ends_it_and_no_message_takes_it_over
             }]
         }),
     );
-    let extra = stub_extra(&script, &["--wake-quiet-ms", "60000", "--stop-timeout-ms", "300"]);
-    let mut lever = RunningLever::start_with_extra(&dir.0, uid, uid, &extra);
+    let stub = Stub::new(&script).lever_args(&["--wake-quiet-ms", "60000", "--stop-timeout-ms", "300"]);
+    let mut lever = stub.start(&dir.0, uid);
     let mut peer = handshake(&lever.person);
     let (thread, turn) = send(&mut peer, None, "Look");
     let woke = read_until(&mut peer, |v| v["event"] == "message" && v["origin"] == "harness");
@@ -930,8 +930,8 @@ fn what_a_subagent_first_asks_after_its_work_was_stopped_is_asked_of_nobody() {
             }]
         }),
     );
-    let extra = stub_extra(&script, &["--stop-timeout-ms", "800"]);
-    let mut lever = RunningLever::start_with_extra(&dir.0, uid, uid, &extra);
+    let stub = Stub::new(&script).lever_args(&["--stop-timeout-ms", "800"]);
+    let mut lever = stub.start(&dir.0, uid);
     let mut peer = handshake(&lever.person);
     let (thread, turn) = send(&mut peer, None, "Work");
     read_until(&mut peer, |v| v["event"] == "text");
@@ -1098,8 +1098,8 @@ fn a_stop_of_a_turn_the_harness_began_spares_an_older_turns_subagent_and_the_har
             }]
         }),
     );
-    let extra = stub_extra(&script, &["--stop-timeout-ms", "1200", "--wake-quiet-ms", "5000"]);
-    let mut lever = RunningLever::start_with_extra(&dir.0, uid, uid, &extra);
+    let stub = Stub::new(&script).lever_args(&["--stop-timeout-ms", "1200", "--wake-quiet-ms", "5000"]);
+    let mut lever = stub.start(&dir.0, uid);
     let mut peer = handshake(&lever.person);
     let (thread, first) = send(&mut peer, None, "Go");
     read_until(&mut peer, |v| v["event"] == "done" && v["turn"] == first);
@@ -1219,8 +1219,8 @@ fn a_stop_holds_against_a_turn_the_harness_begins_on_a_stopped_subagents_report(
             }]
         }),
     );
-    let extra = stub_extra(&script, &["--stop-timeout-ms", "400", "--wake-quiet-ms", "60000"]);
-    let mut lever = RunningLever::start_with_extra(&dir.0, uid, uid, &extra);
+    let stub = Stub::new(&script).lever_args(&["--stop-timeout-ms", "400", "--wake-quiet-ms", "60000"]);
+    let mut lever = stub.start(&dir.0, uid);
     let mut peer = handshake(&lever.person);
     let (thread, first) = send(&mut peer, None, "Go");
     read_until(&mut peer, |v| v["event"] == "done" && v["turn"] == first);
@@ -1273,8 +1273,8 @@ fn a_stop_of_a_newer_turn_is_not_taken_on_by_an_older_turns_subagent_that_says_m
             }]
         }),
     );
-    let extra = stub_extra(&script, &["--stop-timeout-ms", "600", "--wake-quiet-ms", "60000"]);
-    let mut lever = RunningLever::start_with_extra(&dir.0, uid, uid, &extra);
+    let stub = Stub::new(&script).lever_args(&["--stop-timeout-ms", "600", "--wake-quiet-ms", "60000"]);
+    let mut lever = stub.start(&dir.0, uid);
     let mut peer = handshake(&lever.person);
     let (thread, first) = send(&mut peer, None, "Go");
     read_until(&mut peer, |v| v["event"] == "done" && v["turn"] == first);
@@ -1319,8 +1319,8 @@ fn an_act_a_request_is_the_first_word_of_holds_a_turn_the_harness_began_while_it
             }]
         }),
     );
-    let extra = stub_extra(&script, &["--wake-quiet-ms", "300"]);
-    let mut lever = RunningLever::start_with_extra(&dir.0, uid, uid, &extra);
+    let stub = Stub::new(&script).lever_args(&["--wake-quiet-ms", "300"]);
+    let mut lever = stub.start(&dir.0, uid);
     let mut peer = handshake(&lever.person);
     let (thread, first) = send(&mut peer, None, "Go");
     read_until(&mut peer, |v| v["event"] == "done" && v["turn"] == first);
@@ -1368,8 +1368,8 @@ fn a_turn_the_harness_began_waits_its_quiet_from_when_its_subagent_ended() {
             }]
         }),
     );
-    let extra = stub_extra(&script, &["--wake-quiet-ms", "500"]);
-    let mut lever = RunningLever::start_with_extra(&dir.0, uid, uid, &extra);
+    let stub = Stub::new(&script).lever_args(&["--wake-quiet-ms", "500"]);
+    let mut lever = stub.start(&dir.0, uid);
     let mut peer = handshake(&lever.person);
     let (thread, turn) = send(&mut peer, None, "Go");
     read_until(&mut peer, |v| v["event"] == "message" && v["origin"] == "harness");
@@ -1424,8 +1424,8 @@ fn a_subagent_stopped_with_a_quiet_harness_turn_spares_the_harness() {
             { "kind": "subagent_stall", "subagent": "ses_lingers" }
         ]),
     );
-    let extra = stub_extra(&script, &["--wake-quiet-ms", "60000", "--stop-timeout-ms", "300"]);
-    let mut lever = RunningLever::start_with_extra(&dir.0, uid, uid, &extra);
+    let stub = Stub::new(&script).lever_args(&["--wake-quiet-ms", "60000", "--stop-timeout-ms", "300"]);
+    let mut lever = stub.start(&dir.0, uid);
     let mut peer = handshake(&lever.person);
     let (thread, turn) = send(&mut peer, None, "Look");
     read_until(&mut peer, |v| {
@@ -1461,8 +1461,8 @@ fn a_pending_act_of_a_harness_turn_holds_it_open() {
             { "kind": "text", "text": " Done." }
         ]),
     );
-    let extra = stub_extra(&script, &["--wake-quiet-ms", "400"]);
-    let mut lever = RunningLever::start_with_extra(&dir.0, uid, uid, &extra);
+    let stub = Stub::new(&script).lever_args(&["--wake-quiet-ms", "400"]);
+    let mut lever = stub.start(&dir.0, uid);
     let mut peer = handshake(&lever.person);
     let (_, turn) = send(&mut peer, None, "Look");
     read_until(&mut peer, |v| v["event"] == "message" && v["origin"] == "harness");
@@ -1483,8 +1483,8 @@ fn a_harness_turn_whose_end_or_answer_the_database_refuses_begins_no_turn_after_
     let dir = TempDir::new();
     let uid = my_uid();
     let script = wake_script(&dir.0, json!([{ "kind": "text", "text": "Reported." }]));
-    let extra = stub_extra(&script, &["--wake-quiet-ms", "60000"]);
-    let mut lever = RunningLever::start_with_extra(&dir.0, uid, uid, &extra);
+    let stub = Stub::new(&script).lever_args(&["--wake-quiet-ms", "60000"]);
+    let mut lever = stub.start(&dir.0, uid);
     let mut peer = handshake(&lever.person);
     let (thread, turn) = send(&mut peer, None, "Look");
     read_until(&mut peer, |v| v["event"] == "text" && v["turn"] == turn + 1);
@@ -1523,8 +1523,8 @@ fn a_harness_turn_whose_answer_the_database_refuses_ends_failed() {
     let dir = TempDir::new();
     let uid = my_uid();
     let script = wake_script(&dir.0, json!([{ "kind": "text", "text": "Reported." }]));
-    let extra = stub_extra(&script, &["--wake-quiet-ms", "300"]);
-    let mut lever = RunningLever::start_with_extra(&dir.0, uid, uid, &extra);
+    let stub = Stub::new(&script).lever_args(&["--wake-quiet-ms", "300"]);
+    let mut lever = stub.start(&dir.0, uid);
     let db = rusqlite::Connection::open(lever.state.join("lever.sqlite")).unwrap();
     db.execute_batch(
         "CREATE TRIGGER refuse_answer BEFORE UPDATE OF answer ON turns WHEN OLD.origin = 'harness' \
@@ -1568,8 +1568,8 @@ fn what_a_new_harness_says_after_a_turn_opens_no_harness_turn_for_an_old_harness
             ]
         }),
     );
-    let extra = stub_extra(&script, &["--idle-timeout-ms", "200", "--wake-quiet-ms", "60000"]);
-    let mut lever = RunningLever::start_with_extra(&dir.0, uid, uid, &extra);
+    let stub = Stub::new(&script).lever_args(&["--idle-timeout-ms", "200", "--wake-quiet-ms", "60000"]);
+    let mut lever = stub.start(&dir.0, uid);
     let mut peer = handshake(&lever.person);
     let (thread, first) = send(&mut peer, None, "first");
     read_until(&mut peer, |v| v["event"] == "done" && v["turn"] == first);
@@ -1606,8 +1606,8 @@ fn an_act_a_stopped_harness_turn_closes_spares_the_harness() {
             { "kind": "act_update", "id": "call_cut", "status": "failed", "content": "Cancelled" }
         ]),
     );
-    let extra = stub_extra(&script, &["--wake-quiet-ms", "60000", "--stop-timeout-ms", "900"]);
-    let mut lever = RunningLever::start_with_extra(&dir.0, uid, uid, &extra);
+    let stub = Stub::new(&script).lever_args(&["--wake-quiet-ms", "60000", "--stop-timeout-ms", "900"]);
+    let mut lever = stub.start(&dir.0, uid);
     let mut peer = handshake(&lever.person);
     let (thread, turn) = send(&mut peer, None, "Look");
     read_until(&mut peer, |v| {
@@ -1639,9 +1639,9 @@ fn a_request_that_begins_a_turn_under_a_held_stop_asks_nothing() {
     let mut config: Value = serde_json::from_slice(&std::fs::read(&script).unwrap()).unwrap();
     config["modes"] = json!(true);
     let script = write_script(&dir.0, &config);
-    let extra = stub_extra(&script, &["--stop-timeout-ms", "1000"]);
+    let stub = Stub::new(&script).lever_args(&["--stop-timeout-ms", "1000"]);
     let uid = my_uid();
-    let mut lever = RunningLever::start_with_extra(&dir.0, uid, uid, &extra);
+    let mut lever = stub.start(&dir.0, uid);
     let mut peer = handshake(&lever.person);
     let (thread, turn) = send(&mut peer, None, "Look");
     read_until(&mut peer, |v| v["event"] == "done" && v["turn"] == turn);
@@ -1678,9 +1678,9 @@ fn a_subagent_the_harness_launches_under_a_held_stop_before_it_says_anything_is_
             }]
         }),
     );
-    let extra = stub_extra(&script, &["--stop-timeout-ms", "1000"]);
+    let stub = Stub::new(&script).lever_args(&["--stop-timeout-ms", "1000"]);
     let uid = my_uid();
-    let mut lever = RunningLever::start_with_extra(&dir.0, uid, uid, &extra);
+    let mut lever = stub.start(&dir.0, uid);
     let mut peer = handshake(&lever.person);
     let (thread, turn) = send(&mut peer, None, "Go");
     read_until(&mut peer, |v| v["event"] == "done" && v["turn"] == turn);
@@ -1722,9 +1722,9 @@ fn a_nested_subagent_of_an_older_turns_subagent_is_not_stopped_with_a_newer_turn
             }]
         }),
     );
-    let extra = stub_extra(&script, &["--stop-timeout-ms", "1000", "--wake-quiet-ms", "5000"]);
+    let stub = Stub::new(&script).lever_args(&["--stop-timeout-ms", "1000", "--wake-quiet-ms", "5000"]);
     let uid = my_uid();
-    let mut lever = RunningLever::start_with_extra(&dir.0, uid, uid, &extra);
+    let mut lever = stub.start(&dir.0, uid);
     let mut peer = handshake(&lever.person);
     let (thread, turn) = send(&mut peer, None, "Go");
     let woke = read_until(&mut peer, |v| v["event"] == "message" && v["origin"] == "harness");
@@ -1773,9 +1773,9 @@ fn a_nested_subagent_told_of_before_its_launcher_names_it_keeps_its_launchers_tu
             }]
         }),
     );
-    let extra = stub_extra(&script, &["--stop-timeout-ms", "1500", "--wake-quiet-ms", "5000"]);
+    let stub = Stub::new(&script).lever_args(&["--stop-timeout-ms", "1500", "--wake-quiet-ms", "5000"]);
     let uid = my_uid();
-    let mut lever = RunningLever::start_with_extra(&dir.0, uid, uid, &extra);
+    let mut lever = stub.start(&dir.0, uid);
     let mut peer = handshake(&lever.person);
     let (thread, turn) = send(&mut peer, None, "Go");
     let woke = read_until(&mut peer, |v| v["event"] == "message" && v["origin"] == "harness");
@@ -1819,9 +1819,9 @@ fn a_stop_of_each_turn_in_turn_holds_as_a_stop_of_the_thread_does() {
             }]
         }),
     );
-    let extra = stub_extra(&script, &["--stop-timeout-ms", "600", "--wake-quiet-ms", "400"]);
+    let stub = Stub::new(&script).lever_args(&["--stop-timeout-ms", "600", "--wake-quiet-ms", "400"]);
     let uid = my_uid();
-    let mut lever = RunningLever::start_with_extra(&dir.0, uid, uid, &extra);
+    let mut lever = stub.start(&dir.0, uid);
     let mut peer = handshake(&lever.person);
     let (thread, first) = send(&mut peer, None, "Go");
     let woke = read_until(&mut peer, |v| v["event"] == "message" && v["origin"] == "harness");
@@ -1865,9 +1865,9 @@ fn a_quiet_stopped_turn_ends_without_waiting_on_an_older_turns_subagent_stopped_
             }]
         }),
     );
-    let extra = stub_extra(&script, &["--stop-timeout-ms", "1000", "--wake-quiet-ms", "60000"]);
+    let stub = Stub::new(&script).lever_args(&["--stop-timeout-ms", "1000", "--wake-quiet-ms", "60000"]);
     let uid = my_uid();
-    let mut lever = RunningLever::start_with_extra(&dir.0, uid, uid, &extra);
+    let mut lever = stub.start(&dir.0, uid);
     let mut peer = handshake(&lever.person);
     let (thread, first) = send(&mut peer, None, "Go");
     let woke = read_until(&mut peer, |v| v["event"] == "message" && v["origin"] == "harness");
@@ -1914,9 +1914,9 @@ fn a_request_of_a_subagent_that_has_ended_is_put_to_nobody() {
             }]
         }),
     );
-    let extra = stub_extra(&script, &["--wake-quiet-ms", "60000"]);
+    let stub = Stub::new(&script).lever_args(&["--wake-quiet-ms", "60000"]);
     let uid = my_uid();
-    let mut lever = RunningLever::start_with_extra(&dir.0, uid, uid, &extra);
+    let mut lever = stub.start(&dir.0, uid);
     let mut peer = handshake(&lever.person);
     send(&mut peer, None, "Go");
     read_until(&mut peer, |v| {
@@ -1952,9 +1952,9 @@ fn a_mode_set_while_a_subagent_works_is_the_sessions_before_the_harness_goes_on(
             }]
         }),
     );
-    let extra = stub_extra(&script, &["--wake-quiet-ms", "60000"]);
+    let stub = Stub::new(&script).lever_args(&["--wake-quiet-ms", "60000"]);
     let uid = my_uid();
-    let mut lever = RunningLever::start_with_extra(&dir.0, uid, uid, &extra);
+    let mut lever = stub.start(&dir.0, uid);
     let mut peer = handshake(&lever.person);
     write_frame(
         &mut peer,
@@ -2022,19 +2022,16 @@ fn a_subagent_taken_up_again_after_its_harness_restarted_is_not_shown_working_on
             ]
         }),
     );
-    let extra = stub_extra(
-        &script,
-        &[
-            "--idle-timeout-ms",
-            "300",
-            "--wake-quiet-ms",
-            "60000",
-            "--stop-timeout-ms",
-            "400",
-        ],
-    );
+    let stub = Stub::new(&script).lever_args(&[
+        "--idle-timeout-ms",
+        "300",
+        "--wake-quiet-ms",
+        "60000",
+        "--stop-timeout-ms",
+        "400",
+    ]);
     let uid = my_uid();
-    let mut lever = RunningLever::start_with_extra(&dir.0, uid, uid, &extra);
+    let mut lever = stub.start(&dir.0, uid);
     let mut peer = handshake(&lever.person);
     let (thread, first) = send(&mut peer, None, "first");
     read_until(&mut peer, |v| v["event"] == "done" && v["turn"] == first);
@@ -2098,9 +2095,9 @@ fn what_a_held_stop_catches_after_a_turn_the_harness_began_ended_is_a_turn_of_it
             }]
         }),
     );
-    let extra = stub_extra(&script, &["--wake-quiet-ms", "300", "--stop-timeout-ms", "400"]);
+    let stub = Stub::new(&script).lever_args(&["--wake-quiet-ms", "300", "--stop-timeout-ms", "400"]);
     let uid = my_uid();
-    let mut lever = RunningLever::start_with_extra(&dir.0, uid, uid, &extra);
+    let mut lever = stub.start(&dir.0, uid);
     let mut peer = handshake(&lever.person);
     let (thread, first) = send(&mut peer, None, "Go");
     read_until(&mut peer, |v| v["event"] == "done" && v["turn"] == first);
@@ -2136,9 +2133,9 @@ fn a_request_after_a_stop_of_a_thread_at_rest_is_put_to_nobody() {
             }]
         }),
     );
-    let extra = stub_extra(&script, &[]);
+    let stub = Stub::new(&script);
     let uid = my_uid();
-    let mut lever = RunningLever::start_with_extra(&dir.0, uid, uid, &extra);
+    let mut lever = stub.start(&dir.0, uid);
     let mut peer = handshake(&lever.person);
     let (thread, turn) = send(&mut peer, None, "Go");
     read_until(&mut peer, |v| v["event"] == "done" && v["turn"] == turn);
@@ -2185,9 +2182,11 @@ fn a_mode_the_record_does_not_take_is_taken_back_from_the_session() {
         }),
     );
     let stub_log = dir.0.join("stub.log");
-    let extra = stub_args(&script, &stub_log, &["--wake-quiet-ms", "60000"]);
+    let stub = Stub::opencode(&script)
+        .log(&stub_log)
+        .lever_args(&["--wake-quiet-ms", "60000"]);
     let uid = my_uid();
-    let mut lever = RunningLever::start_with_extra(&dir.0, uid, uid, &extra);
+    let mut lever = stub.start(&dir.0, uid);
     let mut peer = handshake(&lever.person);
     let (thread, turn) = send(&mut peer, None, "Go");
     read_until(&mut peer, |v| v["event"] == "done" && v["turn"] == turn);
@@ -2278,9 +2277,9 @@ fn a_turn_the_record_cannot_take_under_a_held_stop_stops_the_harness() {
             }]
         }),
     );
-    let extra = stub_extra(&script, &["--wake-quiet-ms", "60000"]);
+    let stub = Stub::new(&script).lever_args(&["--wake-quiet-ms", "60000"]);
     let uid = my_uid();
-    let mut lever = RunningLever::start_with_extra(&dir.0, uid, uid, &extra);
+    let mut lever = stub.start(&dir.0, uid);
     let mut peer = handshake(&lever.person);
     let (thread, turn) = send(&mut peer, None, "Go");
     read_until(&mut peer, |v| v["event"] == "done" && v["turn"] == turn);
@@ -2322,9 +2321,9 @@ fn what_comes_in_one_read_after_the_harness_is_stopped_is_not_taken() {
             }]
         }),
     );
-    let extra = stub_extra(&script, &[]);
+    let stub = Stub::new(&script);
     let uid = my_uid();
-    let mut lever = RunningLever::start_with_extra(&dir.0, uid, uid, &extra);
+    let mut lever = stub.start(&dir.0, uid);
     let mut peer = handshake(&lever.person);
     let (thread, turn) = send(&mut peer, None, "Go");
     let mut working = false;
@@ -2416,9 +2415,9 @@ fn what_the_harness_begins_under_a_held_stop_while_the_last_end_is_unsaved_stops
             { "kind": "text", "text": "Again." }
         ]),
     );
-    let extra = stub_extra(&script, &["--wake-quiet-ms", "60000", "--stop-timeout-ms", "300"]);
+    let stub = Stub::new(&script).lever_args(&["--wake-quiet-ms", "60000", "--stop-timeout-ms", "300"]);
     let uid = my_uid();
-    let mut lever = RunningLever::start_with_extra(&dir.0, uid, uid, &extra);
+    let mut lever = stub.start(&dir.0, uid);
     let mut peer = handshake(&lever.person);
     let (thread, turn) = send(&mut peer, None, "Look");
     read_until(&mut peer, |v| {
@@ -2464,9 +2463,9 @@ fn a_subagent_under_a_held_stop_that_the_record_cannot_take_stops_the_harness() 
             }]
         }),
     );
-    let extra = stub_extra(&script, &["--wake-quiet-ms", "60000"]);
+    let stub = Stub::new(&script).lever_args(&["--wake-quiet-ms", "60000"]);
     let uid = my_uid();
-    let mut lever = RunningLever::start_with_extra(&dir.0, uid, uid, &extra);
+    let mut lever = stub.start(&dir.0, uid);
     let mut peer = handshake(&lever.person);
     let (thread, turn) = send(&mut peer, None, "Go");
     read_until(&mut peer, |v| v["event"] == "done" && v["turn"] == turn);
@@ -2507,9 +2506,9 @@ fn what_the_harness_begins_under_a_held_stop_when_its_thread_cannot_be_read_stop
             }]
         }),
     );
-    let extra = stub_extra(&script, &["--wake-quiet-ms", "60000"]);
+    let stub = Stub::new(&script).lever_args(&["--wake-quiet-ms", "60000"]);
     let uid = my_uid();
-    let mut lever = RunningLever::start_with_extra(&dir.0, uid, uid, &extra);
+    let mut lever = stub.start(&dir.0, uid);
     let mut peer = handshake(&lever.person);
     let (thread, turn) = send(&mut peer, None, "Go");
     read_until(&mut peer, |v| v["event"] == "done" && v["turn"] == turn);
@@ -2556,9 +2555,9 @@ fn a_message_waits_while_a_subagent_of_its_thread_asks() {
             ]
         }),
     );
-    let extra = stub_extra(&script, &["--wake-quiet-ms", "300"]);
+    let stub = Stub::new(&script).lever_args(&["--wake-quiet-ms", "300"]);
     let uid = my_uid();
-    let mut lever = RunningLever::start_with_extra(&dir.0, uid, uid, &extra);
+    let mut lever = stub.start(&dir.0, uid);
     let mut peer = handshake(&lever.person);
     let (thread, turn) = send(&mut peer, None, "Go");
     read_until(&mut peer, |v| v["event"] == "done" && v["turn"] == turn);
@@ -2610,9 +2609,11 @@ fn a_prompt_that_waited_on_a_mode_waits_too_while_a_subagent_asks() {
         }),
     );
     let stub_log = dir.0.join("stub.log");
-    let extra = stub_args(&script, &stub_log, &["--wake-quiet-ms", "300"]);
+    let stub = Stub::opencode(&script)
+        .log(&stub_log)
+        .lever_args(&["--wake-quiet-ms", "300"]);
     let uid = my_uid();
-    let mut lever = RunningLever::start_with_extra(&dir.0, uid, uid, &extra);
+    let mut lever = stub.start(&dir.0, uid);
     let mut peer = handshake(&lever.person);
     let (thread, turn) = send(&mut peer, None, "Go");
     read_until(&mut peer, |v| v["event"] == "done" && v["turn"] == turn);
@@ -2661,9 +2662,11 @@ fn a_prompt_whose_mode_comes_with_a_subagents_request_waits_on_it() {
         }),
     );
     let stub_log = dir.0.join("stub.log");
-    let extra = stub_args(&script, &stub_log, &["--wake-quiet-ms", "300"]);
+    let stub = Stub::opencode(&script)
+        .log(&stub_log)
+        .lever_args(&["--wake-quiet-ms", "300"]);
     let uid = my_uid();
-    let mut lever = RunningLever::start_with_extra(&dir.0, uid, uid, &extra);
+    let mut lever = stub.start(&dir.0, uid);
     let mut peer = handshake(&lever.person);
     let (thread, turn) = send(&mut peer, None, "Go");
     read_until(&mut peer, |v| v["event"] == "done" && v["turn"] == turn);
@@ -2719,9 +2722,11 @@ fn a_message_held_for_a_subagent_ends_unsent_when_the_harness_goes_on_by_itself(
         }),
     );
     let stub_log = dir.0.join("stub.log");
-    let extra = stub_args(&script, &stub_log, &["--wake-quiet-ms", "60000"]);
+    let stub = Stub::opencode(&script)
+        .log(&stub_log)
+        .lever_args(&["--wake-quiet-ms", "60000"]);
     let uid = my_uid();
-    let mut lever = RunningLever::start_with_extra(&dir.0, uid, uid, &extra);
+    let mut lever = stub.start(&dir.0, uid);
     let mut peer = handshake(&lever.person);
     let (thread, turn) = send(&mut peer, None, "Go");
     read_until(&mut peer, |v| v["event"] == "done" && v["turn"] == turn);
@@ -2783,9 +2788,11 @@ fn a_message_waiting_on_its_mode_ends_unsent_when_the_harness_goes_on_by_itself(
         }),
     );
     let stub_log = dir.0.join("stub.log");
-    let extra = stub_args(&script, &stub_log, &["--wake-quiet-ms", "60000"]);
+    let stub = Stub::opencode(&script)
+        .log(&stub_log)
+        .lever_args(&["--wake-quiet-ms", "60000"]);
     let uid = my_uid();
-    let mut lever = RunningLever::start_with_extra(&dir.0, uid, uid, &extra);
+    let mut lever = stub.start(&dir.0, uid);
     let mut peer = handshake(&lever.person);
     let (thread, turn) = send(&mut peer, None, "Go");
     read_until(&mut peer, |v| v["event"] == "done" && v["turn"] == turn);
@@ -2841,8 +2848,10 @@ fn a_message_that_takes_over_with_a_mode_keeps_what_the_harness_says_as_its_mode
         }),
     );
     let stub_log = dir.0.join("stub.log");
-    let extra = stub_args(&script, &stub_log, &["--wake-quiet-ms", "60000"]);
-    let mut lever = RunningLever::start_with_extra(&dir.0, uid, uid, &extra);
+    let stub = Stub::opencode(&script)
+        .log(&stub_log)
+        .lever_args(&["--wake-quiet-ms", "60000"]);
+    let mut lever = stub.start(&dir.0, uid);
     let mut peer = handshake(&lever.person);
     let (thread, turn) = send(&mut peer, None, "first");
     read_until(&mut peer, |v| v["event"] == "done" && v["turn"] == turn);
@@ -2901,9 +2910,11 @@ fn a_report_the_persons_message_took_over_stays_whole_when_a_subagent_asks_after
         }),
     );
     let stub_log = dir.0.join("stub.log");
-    let extra = stub_args(&script, &stub_log, &["--wake-quiet-ms", "60000"]);
+    let stub = Stub::opencode(&script)
+        .log(&stub_log)
+        .lever_args(&["--wake-quiet-ms", "60000"]);
     let uid = my_uid();
-    let mut lever = RunningLever::start_with_extra(&dir.0, uid, uid, &extra);
+    let mut lever = stub.start(&dir.0, uid);
     let mut peer = handshake(&lever.person);
     let (thread, turn) = send(&mut peer, None, "Go");
     read_until(&mut peer, |v| v["event"] == "done" && v["turn"] == turn);

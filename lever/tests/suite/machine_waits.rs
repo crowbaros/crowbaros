@@ -17,21 +17,13 @@ const CAME: &str = "A wait you set came";
 
 /// Lever with the stub harness and a service report at `report`.
 fn start_lever(dir: &Path, script: &Path, report: &Path) -> RunningLever {
-    let extra: Vec<String> = vec![
-        "--harness".into(),
-        stub_bin().into(),
-        "--harness-name".into(),
-        "OpenCode".into(),
-        "--harness-arg".into(),
-        "--script".into(),
-        "--harness-arg".into(),
-        script.to_str().unwrap().into(),
-        "--cgroup-dir".into(),
-        dir.join("no-cgroups").to_str().unwrap().into(),
-        "--services-report".into(),
-        report.to_str().unwrap().into(),
-    ];
-    RunningLever::start_with_extra(dir, my_uid(), my_uid(), &extra)
+    let stub = Stub::opencode(script).lever_args(&[
+        "--cgroup-dir",
+        dir.join("no-cgroups").to_str().unwrap(),
+        "--services-report",
+        report.to_str().unwrap(),
+    ]);
+    stub.start(dir, my_uid())
 }
 
 /// Puts a report in place as `crowbar-monitor-status` does: whole, with a rename.

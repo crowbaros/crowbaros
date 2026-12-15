@@ -452,21 +452,10 @@ fn external_session_started_by_hand_is_listed_and_its_process_is_not_moved_or_en
             "sessions_file": sessions_file.to_str().unwrap()
         }),
     );
-    let extra: Vec<String> = vec![
-        "--harness".into(),
-        stub_bin().into(),
-        "--harness-name".into(),
-        "Stub".into(),
-        "--harness-arg".into(),
-        "--script".into(),
-        "--harness-arg".into(),
-        script.to_str().unwrap().into(),
-        "--harness-watch".into(),
-        store_dir.to_str().unwrap().into(),
-        "--discovery-debounce-ms".into(),
-        "40".into(),
-    ];
-    let mut lever = RunningLever::start_with_extra(&dir.0, my_uid(), my_uid(), &extra);
+    let stub = Stub::new(&script)
+        .watch(&store_dir)
+        .lever_args(&["--discovery-debounce-ms", "40"]);
+    let mut lever = stub.start(&dir.0, my_uid());
     let mut watcher = handshake(&lever.surface);
     write_frame(&mut watcher, &json!({ "op": "list", "watch": true })).unwrap();
     let initial = read_frame(&mut watcher).unwrap();
@@ -528,8 +517,10 @@ fn unavailable_cgroup_logs_reason_and_still_runs_each_thread_on_its_own_harness(
         }),
     );
     let stub_log = dir.0.join("stub.log");
-    let extra = stub_args(&script, &stub_log, &["--cgroup-dir", missing_cg.to_str().unwrap()]);
-    let mut lever = RunningLever::start_with_extra(&dir.0, my_uid(), my_uid(), &extra);
+    let stub = Stub::opencode(&script)
+        .log(&stub_log)
+        .lever_args(&["--cgroup-dir", missing_cg.to_str().unwrap()]);
+    let mut lever = stub.start(&dir.0, my_uid());
 
     // Polled because Lever logs the cgroup fallback after binding sockets.
     let missing = missing_cg.display().to_string();
@@ -978,19 +969,8 @@ fn a_deleted_threads_own_files_go_with_it_and_an_archived_ones_stay() {
         &dir.0,
         &json!({ "turns": [ { "match": "", "steps": [ { "kind": "text", "text": "ok" } ] } ] }),
     );
-    let extra: Vec<String> = vec![
-        "--harness".into(),
-        stub_bin().into(),
-        "--harness-name".into(),
-        "Stub".into(),
-        "--harness-arg".into(),
-        "--script".into(),
-        "--harness-arg".into(),
-        script.to_str().unwrap().into(),
-        "--thread-files".into(),
-        files.to_str().unwrap().into(),
-    ];
-    let lever = RunningLever::start_with_extra(&dir.0, my_uid(), my_uid(), &extra);
+    let stub = Stub::new(&script).lever_args(&["--thread-files", files.to_str().unwrap()]);
+    let lever = stub.start(&dir.0, my_uid());
     let mut peer = handshake(&lever.person);
 
     let (gone, gone_turn) = send(&mut peer, None, "first");
@@ -1025,7 +1005,7 @@ fn a_deleted_threads_own_files_go_with_it_and_an_archived_ones_stay() {
     assert_eq!(std::fs::read(files.join("not-a-thread")).unwrap(), b"left alone");
 }
 
-fn lingering_harness(dir: &Path) -> (Vec<String>, PathBuf) {
+fn lingering_harness(dir: &Path) -> (Stub, PathBuf) {
     let pid_file = dir.join("harness.pid");
     let script = write_script(
         dir,
@@ -1035,8 +1015,10 @@ fn lingering_harness(dir: &Path) -> (Vec<String>, PathBuf) {
             "turns": [{ "match": "hello", "steps": [{ "kind": "text", "text": "Hi" }] }]
         }),
     );
-    let extra = stub_args(&script, &dir.join("stub.log"), &["--idle-timeout-ms", "200"]);
-    (extra, pid_file)
+    let stub = Stub::opencode(&script)
+        .log(&dir.join("stub.log"))
+        .lever_args(&["--idle-timeout-ms", "200"]);
+    (stub, pid_file)
 }
 
 fn logged_ending(log: &str, harness: u32, how: &str) -> bool {
@@ -1052,8 +1034,8 @@ fn harness_pid(pid_file: &Path) -> u32 {
 fn a_stopped_harness_that_lingers_holds_back_no_peer_and_is_gone_within_its_deadline() {
     let dir = TempDir::new();
     let uid = my_uid();
-    let (extra, pid_file) = lingering_harness(&dir.0);
-    let lever = RunningLever::start_with_extra(&dir.0, uid, uid, &extra);
+    let (stub, pid_file) = lingering_harness(&dir.0);
+    let lever = stub.start(&dir.0, uid);
     let mut peer = handshake(&lever.person);
 
     send(&mut peer, None, "hello");
@@ -1086,8 +1068,8 @@ fn a_stopped_harness_that_lingers_holds_back_no_peer_and_is_gone_within_its_dead
 fn lever_told_to_stop_leaves_only_once_its_lingering_harness_is_gone() {
     let dir = TempDir::new();
     let uid = my_uid();
-    let (extra, pid_file) = lingering_harness(&dir.0);
-    let mut lever = RunningLever::start_with_extra(&dir.0, uid, uid, &extra);
+    let (stub, pid_file) = lingering_harness(&dir.0);
+    let mut lever = stub.start(&dir.0, uid);
     let mut peer = handshake(&lever.person);
 
     send(&mut peer, None, "hello");
@@ -1107,8 +1089,8 @@ fn lever_told_to_stop_leaves_only_once_its_lingering_harness_is_gone() {
 fn deleting_a_thread_kills_its_stopped_harness_that_lingers() {
     let dir = TempDir::new();
     let uid = my_uid();
-    let (extra, pid_file) = lingering_harness(&dir.0);
-    let lever = RunningLever::start_with_extra(&dir.0, uid, uid, &extra);
+    let (stub, pid_file) = lingering_harness(&dir.0);
+    let lever = stub.start(&dir.0, uid);
     let mut peer = handshake(&lever.person);
 
     let (thread, _) = send(&mut peer, None, "hello");
@@ -1130,8 +1112,8 @@ fn line_of(log: &str, found: impl Fn(&str) -> bool) -> Option<usize> {
 fn a_message_sent_as_a_harness_lingers_after_its_stop_waits_for_it_to_end_and_holds_back_no_peer() {
     let dir = TempDir::new();
     let uid = my_uid();
-    let (extra, pid_file) = lingering_harness(&dir.0);
-    let lever = RunningLever::start_with_extra(&dir.0, uid, uid, &extra);
+    let (stub, pid_file) = lingering_harness(&dir.0);
+    let lever = stub.start(&dir.0, uid);
     let mut peer = handshake(&lever.person);
 
     let (thread, _) = send(&mut peer, None, "hello");
@@ -1179,8 +1161,8 @@ fn a_message_sent_as_a_harness_lingers_after_its_stop_waits_for_it_to_end_and_ho
 fn archiving_a_thread_whose_message_waits_for_its_lingering_harness_ends_the_turn_and_starts_no_harness() {
     let dir = TempDir::new();
     let uid = my_uid();
-    let (extra, pid_file) = lingering_harness(&dir.0);
-    let lever = RunningLever::start_with_extra(&dir.0, uid, uid, &extra);
+    let (stub, pid_file) = lingering_harness(&dir.0);
+    let lever = stub.start(&dir.0, uid);
     let mut peer = handshake(&lever.person);
 
     let (thread, _) = send(&mut peer, None, "hello");
