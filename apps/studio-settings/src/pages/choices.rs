@@ -6,15 +6,17 @@ use gpui::{
 };
 use std::rc::Rc;
 
-pub(super) fn notice<T>(state: &crate::async_state::AsyncState<T>, live: bool) -> &'static str {
+pub(super) fn notice<T>(state: &crate::async_state::AsyncState<T>, live: Option<bool>) -> Option<&'static str> {
     if state.is_loading() {
-        "Reading…"
+        Some("Reading…")
     } else if state.busy {
-        "Saving…"
-    } else if live && !state.status.is_empty() {
-        "Applied live"
+        Some("Saving…")
+    } else if state.error().is_some() {
+        None
+    } else if live == Some(true) && !state.status.is_empty() {
+        Some("Applied live")
     } else {
-        super::common::scope_label(live)
+        live.map(super::common::scope_label)
     }
 }
 
@@ -186,15 +188,13 @@ impl Rows<'_> {
                 .role(gpui::Role::RadioButton)
                 .aria_label(format!("{name}: {label}"))
                 .aria_toggled(toggled(chosen))
-                .child(div().flex_1().min_w_0().child(label))
-                .when(chosen, |d| {
-                    d.font_weight(FontWeight::SEMIBOLD).child(
-                        div()
-                            .debug_selector(|| "Selected option mark".into())
-                            .text_color(rgb(signal(p)))
-                            .child("✓"),
-                    )
-                });
+                .when(chosen, |d| d.font_weight(FontWeight::SEMIBOLD))
+                .child(div().w(px(14.)).flex_shrink_0().when(chosen, |mark| {
+                    mark.debug_selector(|| "Selected option mark".into())
+                        .text_color(rgb(signal(p)))
+                        .child("✓")
+                }))
+                .child(div().flex_1().min_w_0().child(label));
             let apply = apply.clone();
             activate(row, enabled, cx, move |this, w, cx| {
                 if owner(this).close(w, cx) {

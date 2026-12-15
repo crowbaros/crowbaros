@@ -147,8 +147,8 @@ impl InputState {
         }
     }
 
-    pub(crate) fn compact_notice(&self) -> &'static str {
-        choices::notice(&self.async_state, self.live() == Some(true))
+    pub(crate) fn compact_notice(&self) -> Option<&'static str> {
+        choices::notice(&self.async_state, self.live())
     }
 
     pub(crate) fn footer_status(&self) -> String {
@@ -406,6 +406,9 @@ impl SettingsPage for InputPage {
                     .font_weight(FontWeight::SEMIBOLD)
                     .child("Natural scrolling"),
             )
+            .when(window.viewport_size().width >= px(356.), |d| {
+                d.child(div().text_color(rgb(p.muted)).child(if natural { "On" } else { "Off" }))
+            })
             .child(toggle_pill(natural, p));
         let pointer = card(p)
             .p_2()

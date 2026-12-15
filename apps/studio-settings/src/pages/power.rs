@@ -147,8 +147,8 @@ impl PowerState {
         }
     }
 
-    pub(crate) fn compact_notice(&self) -> &'static str {
-        choices::notice(&self.async_state, self.live() == Some(true))
+    pub(crate) fn compact_notice(&self) -> Option<&'static str> {
+        choices::notice(&self.async_state, self.live())
     }
 
     pub(crate) fn footer_status(&self) -> String {
