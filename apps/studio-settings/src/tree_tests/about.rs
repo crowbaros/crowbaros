@@ -52,7 +52,8 @@ fn long_system_details_stay_inside_the_page_and_wrap_at_high_scale() {
                 "{label} at {width}px: {value:?} in {area:?}"
             );
             if width < 300. && matches!(label, "Operating system" | "Kernel" | "Processor") {
-                assert!(value.size.height > px(32.), "{label} on one line: {value:?}");
+                let line = cx.debug_bounds("Version").unwrap().size.height;
+                assert!(value.size.height >= line * 2., "{label} on one line: {value:?}");
             }
         }
         keypress(cx, "end");
