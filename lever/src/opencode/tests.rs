@@ -1279,6 +1279,83 @@ fn an_unresolved_file_cannot_decide_an_ask_first_rule_for_the_project() {
 }
 
 #[test]
+fn a_configured_wildcard_resource_matches_the_literal_for_both_permission_formats() {
+    let dir = std::env::temp_dir().join(format!("lever-pattern-{}", sys::random_hex(6)));
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(dir.join("resource"), "*\n").unwrap();
+    let extra = [
+        ("HOME".into(), dir.display().to_string()),
+        ("PATTERN".into(), "*".into()),
+        ("POLICY".into(), "allow".into()),
+    ];
+    for pattern in ["{env:PATTERN}", "{file:~/resource}"] {
+        let person = [json!({
+            "permission":{"crowbar_*":{pattern:"{env:POLICY}"}},
+            "agent":{ASK_FIRST_GENERAL_SUBAGENT:{"permissions":[
+                {"action":"crowbar_sensor_read_0001", "resource":pattern, "effect":"deny"},
+                {"action":"crowbar_sensor_read_0002", "resource":pattern, "effect":"allow"}
+            ]}}
+        })];
+        for count in [3, 2048] {
+            let spec = sensor_catalog(count);
+            let (env, _) = build_harness_env_with_mcp(&extra, None, &person, false, None, Some(&spec)).unwrap();
+            let config: Value = serde_json::from_str(&expanded_config(&env)).unwrap();
+            for agent in [ASK_FIRST_AGENT, ASK_FIRST_GENERAL_SUBAGENT] {
+                let rules = &config["agent"][agent]["permission"];
+                assert_eq!(rules["crowbar_sensor_read_0002"], json!({"*":"ask"}));
+                assert_eq!(rules["crowbar_sensor_read_0000"], json!({"*":"allow"}));
+                assert_eq!(
+                    rules["crowbar_sensor_read_0001"]["*"],
+                    if agent == ASK_FIRST_AGENT { "allow" } else { "deny" }
+                );
+            }
+        }
+    }
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn expanding_a_resource_keeps_rule_order_and_specific_exceptions() {
+    let person = [json!({
+        "permission":{"bash":{"*":"deny", "first":"deny", "{env:STAR}":"allow", "ls":"allow","{env:FOLDER}/run":"allow", "rm *":"deny"}},
+        "permissions":[{"action":"edit","resource":"{env:STAR}*","effect":"allow"}]
+    })];
+    let extra = [("STAR".into(), "*".into()), ("FOLDER".into(), "project".into())];
+    let (env, _) = build_harness_env_with_mcp(&extra, None, &person, false, None, None).unwrap();
+    let config: Value = serde_json::from_str(&expanded_config(&env)).unwrap();
+    let rules = &config["agent"][ASK_FIRST_AGENT]["permission"];
+    assert_eq!(
+        rules["bash"].to_string(),
+        json!({"first":"deny","*":"ask","ls":"allow","project/run":"allow","rm *":"deny"}).to_string()
+    );
+    assert_eq!(rules["edit"], json!({"*":"ask"}));
+}
+
+#[test]
+fn an_empty_or_unresolved_resource_cannot_grant_blanket_access() {
+    let extra = [
+        ("EMPTY".into(), String::new()),
+        ("SPECIFIC".into(), "project/file".into()),
+    ];
+    let person = [json!({
+        "permission":{"crowbar_sensor_read_0001":{"*":"deny","{env:EMPTY}":"allow"}},
+        "permissions":[
+            {"action":"shell","resource":"{file:relative}","effect":"allow"},
+            {"action":"edit","resource":"{env:SPECIFIC}","effect":"allow"}
+        ]
+    })];
+    let spec = sensor_catalog(3);
+    let (env, _) = build_harness_env_with_mcp(&extra, None, &person, false, None, Some(&spec)).unwrap();
+    let raw = env.iter().find(|(k, _)| k == "OPENCODE_CONFIG_CONTENT").unwrap();
+    assert!(!raw.1.contains("project/file"));
+    let config: Value = serde_json::from_str(&expanded_config(&env)).unwrap();
+    let rules = &config["agent"][ASK_FIRST_AGENT]["permission"];
+    assert_eq!(rules["crowbar_sensor_read_0001"]["*"], "deny");
+    assert_eq!(rules["bash"]["{file:relative}"], "deny");
+    assert_eq!(rules["edit"]["project/file"], "allow");
+}
+
+#[test]
 fn a_large_personal_permission_map_with_an_unfinished_reference_stays_intact() {
     let existing = json!({
         "permission":{"edit":{"{file:unfinished":"ask"}, "read":{"*":"deny","long/path/".repeat(13500):"ask"}}

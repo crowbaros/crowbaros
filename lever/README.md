@@ -1470,6 +1470,11 @@ Lever resolves `allow`, `ask` and `deny` from the instance environment
 or a [permission file](../docs/development/lever-action-policy-files-2026-12-15.md)
 when building Ask first rules. A [blanket allowance](../docs/development/lever-action-ask-first-2026-12-15.md)
 still requires a decision for a change that needs no root ask.
+A [resource pattern](../docs/development/lever-action-resource-patterns-2026-12-15.md)
+supplied by an environment variable or file can also give `*`.
+Lever checks for that wildcard before applying the rules in order.
+Specific names and paths stay in OpenCode's references.
+
 Use an absolute path or `~/` in inline settings. In a settings file,
 a relative path starts in that file's directory. Lever reads regular
 files up to 4 KiB. Ask first denies a rule it cannot resolve, including

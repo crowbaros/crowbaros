@@ -286,7 +286,9 @@ pub(super) fn config_for_spawn(
     if content.len() <= MAX_CONFIG_BYTES {
         return Ok(content);
     }
-    resolve_permission_effects(&mut config, &|effect| environment_effect(effect, env));
+    resolve_permission_effects(&mut config, &|effect| {
+        environment_reference(effect, env).filter(|value| matches!(value.as_str(), ALLOW | ASK | DENY))
+    });
     let mut replacements = Vec::new();
     let mut split = |rules: &mut Value| {
         let references = permission_references(&rules.to_string(), env);
@@ -457,16 +459,16 @@ pub(crate) fn opencode_config_content_with_mcp(
     opencode_config(existing, person, &[], mcp_server, background_compaction).to_string()
 }
 
-fn environment_effect(effect: &str, env: &[(String, String)]) -> Option<String> {
-    let name = effect.strip_prefix("{env:")?.strip_suffix('}')?;
+fn environment_reference(reference: &str, env: &[(String, String)]) -> Option<String> {
+    let name = reference.strip_prefix("{env:")?.strip_suffix('}')?;
     if name.is_empty() || !name.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_') {
         return None;
     }
-    configured_var(env, name).filter(|value| matches!(value.as_str(), ALLOW | ASK | DENY))
+    configured_var(env, name)
 }
 
-fn file_effect(effect: &str, env: &[(String, String)], directory: Option<&Path>) -> Option<String> {
-    let file = effect.strip_prefix("{file:")?.strip_suffix('}')?;
+fn file_reference(reference: &str, env: &[(String, String)], directory: Option<&Path>) -> Option<String> {
+    let file = reference.strip_prefix("{file:")?.strip_suffix('}')?;
     let path = if let Some(relative) = file.strip_prefix("~/") {
         PathBuf::from(env_var(env, "HOME")?).join(relative)
     } else if Path::new(file).is_absolute() {
@@ -475,8 +477,7 @@ fn file_effect(effect: &str, env: &[(String, String)], directory: Option<&Path>)
         directory?.join(file)
     };
     let bytes = crowbar_fs::read_regular_bounded(&path, 4096).ok()?;
-    let value = std::str::from_utf8(&bytes).ok()?.trim();
-    matches!(value, ALLOW | ASK | DENY).then(|| value.to_string())
+    Some(std::str::from_utf8(&bytes).ok()?.trim().to_string())
 }
 
 fn resolve_permission_effects(section: &mut Value, lookup: &impl Fn(&str) -> Option<String>) {
@@ -507,19 +508,77 @@ fn resolve_permission_effects(section: &mut Value, lookup: &impl Fn(&str) -> Opt
     }
 }
 
-fn ask_first_settings(mut doc: Value, env: &[(String, String)], directory: Option<&Path>) -> Value {
-    let resolve = |effect: &str| {
+fn wildcard_resource(mut pattern: &str, lookup: &impl Fn(&str) -> Option<String>) -> Option<bool> {
+    let mut resolved = true;
+    let mut wildcard = false;
+    while !pattern.is_empty() {
+        if pattern.starts_with('*') {
+            wildcard = true;
+            pattern = pattern.trim_start_matches('*');
+            continue;
+        }
+        if !pattern.starts_with("{env:") && !pattern.starts_with("{file:") {
+            return Some(false);
+        }
+        let Some(end) = pattern.find('}') else {
+            return Some(false);
+        };
+        match lookup(&pattern[..=end]) {
+            Some(value) if !value.trim_matches('*').is_empty() => return Some(false),
+            Some(value) => wildcard |= !value.is_empty(),
+            None => resolved = false,
+        }
+        pattern = &pattern[end + 1..];
+    }
+    resolved.then_some(wildcard)
+}
+
+fn resolve_ask_first_rules(section: &mut Value, lookup: &impl Fn(&str) -> Option<String>) {
+    resolve_permission_effects(section, &|effect| {
         if !effect.contains("{env:") && !effect.contains("{file:") {
             return None;
         }
-        environment_effect(effect, env)
-            .or_else(|| file_effect(effect, env, directory))
-            .or_else(|| Some(DENY.to_owned()))
+        Some(
+            lookup(effect)
+                .filter(|value| matches!(value.as_str(), ALLOW | ASK | DENY))
+                .unwrap_or_else(|| DENY.to_owned()),
+        )
+    });
+    let resource = |mut pattern: String, effect: &mut Value| {
+        match wildcard_resource(&pattern, lookup) {
+            Some(true) => "*".clone_into(&mut pattern),
+            Some(false) => {}
+            None => *effect = Value::from(DENY),
+        }
+        pattern
     };
-    resolve_permission_effects(&mut doc, &resolve);
+    if let Some(actions) = section.get_mut("permission").and_then(Value::as_object_mut) {
+        for rules in actions.values_mut().filter_map(Value::as_object_mut) {
+            for (pattern, mut effect) in std::mem::take(rules) {
+                let pattern = resource(pattern, &mut effect);
+                rules.shift_remove(&pattern);
+                rules.insert(pattern, effect);
+            }
+        }
+    }
+    if let Some(rules) = section.get_mut("permissions").and_then(Value::as_array_mut) {
+        for rule in rules {
+            if let Some(pattern) = rule.get("resource").and_then(Value::as_str).map(str::to_owned)
+                && let Some(effect) = rule.get_mut("effect")
+            {
+                rule["resource"] = Value::from(resource(pattern, effect));
+            }
+        }
+    }
+}
+
+fn ask_first_settings(mut doc: Value, env: &[(String, String)], directory: Option<&Path>) -> Value {
+    let lookup =
+        |reference: &str| environment_reference(reference, env).or_else(|| file_reference(reference, env, directory));
+    resolve_ask_first_rules(&mut doc, &lookup);
     for name in [ASK_FIRST_AGENT, ASK_FIRST_GENERAL_SUBAGENT, ASK_FIRST_EXPLORE_SUBAGENT] {
         if let Some(agent) = doc.get_mut("agent").and_then(|a| a.get_mut(name)) {
-            resolve_permission_effects(agent, &resolve);
+            resolve_ask_first_rules(agent, &lookup);
         }
     }
     doc
