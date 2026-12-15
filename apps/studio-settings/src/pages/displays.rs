@@ -728,13 +728,15 @@ fn overview(data: &DisplaysData, p: Palette, compact: bool) -> Div {
     let value = format_scale(draft.scale);
     let mode = mode_label(draft.mode());
     let title = format!("{}, {value}, {mode}", output.name);
+    let status = comparison(data);
+    let tight = compact && status.is_some();
     let summary = div()
         .debug_selector(|| "Display summary".into())
         .flex()
         .flex_col()
         .min_w_0()
         .gap(px(1.))
-        .line_height(px(17.))
+        .line_height(px(if tight { 15. } else { 17. }))
         .child(
             div()
                 .flex()
@@ -757,18 +759,18 @@ fn overview(data: &DisplaysData, p: Palette, compact: bool) -> Div {
     let overview = div()
         .flex()
         .flex_col()
-        .gap_1()
+        .gap(px(if tight { 1. } else { 4. }))
         .min_w_0()
         .child(summary)
         .id("display-overview")
         .role(Role::Group)
         .aria_label(title)
-        .when_some(comparison(data), |d, status| {
+        .when_some(status, |d, status| {
             d.aria_description(status.clone()).child(
                 div()
                     .debug_selector(|| "Display comparison".into())
                     .text_size(px(TEXT_SUPPORTING))
-                    .line_height(px(16.))
+                    .line_height(px(if tight { 14. } else { 16. }))
                     .child(status),
             )
         });
