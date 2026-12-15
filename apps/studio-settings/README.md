@@ -315,9 +315,9 @@ Open **About** to see the computer name, operating system, kernel,
 processor, memory use, graphics and root storage. Choose **Refresh** or
 press **F5** to read the details again.
 
-Press **End** to reach the Studio Settings version and the software it
-uses. In narrow windows, each value appears below its label. Scroll down
-to read long values.
+Press **End** to see the software Studio Settings uses. The version
+appears just above it. If only **Software** fits, press **Page Up** to
+see **Version**. In narrow windows, values wrap below their labels.
 
 | Studio Settings in One Light | Software at 300% in One Dark |
 | --- | --- |
