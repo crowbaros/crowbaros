@@ -322,6 +322,36 @@ mod tests {
     }
 
     #[test]
+    fn keeping_a_relative_position_preserves_the_origin_on_both_axes() {
+        for (x, y, side) in [
+            (680, 480, RelativeSide::Left),
+            (1320, 480, RelativeSide::Right),
+            (1000, 240, RelativeSide::Above),
+            (1000, 720, RelativeSide::Below),
+        ] {
+            let first = sample_output("DP-1", 640, 480, 1000, 480, 240);
+            let other = sample_output("DP-2", 320, 240, x, y, 120);
+            let mut drafts = [OutputDraft::from_output(&first), OutputDraft::from_output(&other)];
+            let before = drafts.clone();
+            arrange_relative(&mut drafts, 1, side);
+            assert_eq!(drafts, before);
+        }
+    }
+
+    #[test]
+    fn changing_position_and_back_returns_to_the_same_offset_desktop() {
+        let first = sample_output("DP-1", 2560, 1440, 1920, 80, 180);
+        let second = sample_output("DP-2", 1920, 1080, 3627, 80, 120);
+        let mut drafts = [OutputDraft::from_output(&first), OutputDraft::from_output(&second)];
+        let original = drafts.clone();
+        arrange_relative(&mut drafts, 1, RelativeSide::Below);
+        assert_eq!((drafts[1].x, drafts[1].y), (1920, 1040));
+        assert_eq!(drafts[0], original[0]);
+        arrange_relative(&mut drafts, 1, RelativeSide::Right);
+        assert_eq!(drafts, original);
+    }
+
+    #[test]
     fn a_small_diagram_keeps_each_screen_in_proportion_inside_the_stage() {
         let drafts = [
             sample_output("DP-1", 3840, 2160, 0, 0, 120),

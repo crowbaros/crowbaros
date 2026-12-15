@@ -602,3 +602,48 @@ fn fractional_scale_keeps_adjacent_displays_checked_without_moving_them(cx: &mut
         );
     });
 }
+
+#[gpui::test]
+fn disconnecting_the_leftmost_screen_keeps_the_other_two_adjacent(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let (paths, mut backends) = fake_backends(&dir);
+    let mut outputs = backends.fulcrum.fetch_outputs().unwrap();
+    let mut third = outputs[1].clone();
+    third.name = "DP-2".into();
+    third.identity = "Right Display".into();
+    third.x = 3840;
+    outputs.push(third);
+    let monitors = Arc::new(Monitors(Mutex::new(outputs)));
+    backends.fulcrum = monitors.clone();
+    cx.update(crate::bind_settings_keys);
+    let (view, cx) = cx.add_window_view(|w, cx| Settings::new(paths, backends, w, cx));
+    resize(cx, 980., 720.);
+    click_control(cx, Role::Tab, "Displays");
+    visible(cx, Role::RadioButton, "Display DP-1");
+    monitors.0.lock().unwrap().remove(0);
+    keypress(cx, "f5");
+    for (screen, position) in [
+        ("Display DP-2", "Position: Right of HDMI-A-1"),
+        ("Display HDMI-A-1", "Position: Left of DP-2"),
+    ] {
+        click_control(cx, Role::RadioButton, screen);
+        visible(cx, Role::Button, position);
+        click_control(cx, Role::Button, position);
+        focused(cx, Role::RadioButton, position);
+        assert_eq!(
+            assert_window_tree(cx)
+                .find(Role::RadioButton, position)
+                .unwrap()
+                .toggled,
+            Some(Toggled::True)
+        );
+        keypress(cx, "enter");
+        visible(cx, Role::Button, "Refresh");
+        cx.read(|cx| {
+            let state = &view.read(cx).pages.displays.state;
+            assert!(!state.dirty());
+            let data = state.async_state.value().unwrap();
+            assert_eq!((data.drafts[0].x, data.drafts[1].x), (1920, 3840));
+        });
+    }
+}
