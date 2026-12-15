@@ -742,12 +742,26 @@ class Changes(unittest.TestCase):
         self.assertIn('          PACKAGES_KEY: ${{ needs.boot.outputs.packages-key }}\n', text)
         self.assertIn('      actions: write\n      contents: read\n', text)
 
-        builds = [{'id': 10 + n, 'key': f'base-build-x-{n}', 'created_at': str(n)} for n in range(5)]
-        ran, deleted = self.run_prune(caches[:2] + builds, {**keys, 'TIP': 'newer'})
-        self.assertEqual(deleted, [10, 11, 12], 'a run that is no longer the tip still prunes old builds')
-        ran, deleted = self.run_prune(caches[:2] + builds, keys)
-        self.assertNotEqual(ran.returncode, 0, 'more than three builds left fails the step')
-        self.assertIn(2, deleted, 'the Void caches are pruned before the build count fails the step')
+    def test_prune_keeps_the_verified_build_even_when_a_newer_one_exists(self):
+        builds = [{'id': 10 + n, 'key': f'base-build-x-{n}', 'created_at': str(n)} for n in range(3)]
+        keys = {'BUILD_KEY': 'base-build-x-1', 'ROOT_KEY': '', 'PACKAGES_KEY': ''}
+        ran, deleted = self.run_prune(builds, keys)
+        self.assertEqual(ran.returncode, 0, ran.stdout + ran.stderr)
+        self.assertEqual(deleted, [10, 12])
+        for unusable in ({'BUILD_KEY': ''}, {'BUILD_KEY': 'base-build-'},
+                         {'BUILD_KEY': 'base-build-x-missing'}, {'TIP': 'newer'}, {'TIP': ''}):
+            ran, deleted = self.run_prune(builds, {**keys, **unusable})
+            self.assertEqual(ran.returncode, 0, ran.stdout + ran.stderr)
+            self.assertEqual(deleted, [], unusable)
+        text = WORKFLOW.read_text()
+        self.assertIn('BUILD_KEY: ${{ needs.boot.outputs.build-key }}', text)
+        self.assertIn('build-key: ${{ steps.align.outputs.reuse || steps.build.outputs.cache-primary-key }}', text)
+
+    def test_a_failed_prune_still_reports_too_many_builds(self):
+        builds = [{'id': n, 'key': f'base-build-x-{n}', 'created_at': str(n)} for n in range(5)]
+        ran, deleted = self.run_prune(builds, {'BUILD_KEY': 'base-build-x-1'})
+        self.assertNotEqual(ran.returncode, 0)
+        self.assertEqual(deleted, [0, 2, 3, 4])
 
     def test_compositor_nested_test_runs_nested_module_only_and_caches(self):
         text = COMPOSITOR_WORKFLOW.read_text()
@@ -919,9 +933,13 @@ class CachedBuildTimes(unittest.TestCase):
         """Checks out main's head as the runner does, then runs the step."""
         self.git(self.origin.parent, 'clone', '-q', '--depth=1', f'file://{self.origin}', str(self.repo))
         self.git(self.repo, 'remote', 'set-url', 'origin', f'file://{self.origin}')
+        self.output = self.origin.parent / 'outputs'
+        self.output.touch()
+        primary = 'base-build-0123abcd-' + self.git(self.repo, 'rev-parse', 'HEAD')
         return subprocess.run(
             ['bash', '-e', '-c', step_script('Give the files the cached build was made from an old time')],
-            cwd=self.repo, env=dict(self.env, RESTORED=restored), check=True,
+            cwd=self.repo, env=dict(self.env, RESTORED=restored, PRIMARY=primary, GITHUB_OUTPUT=str(self.output)),
+            check=True,
             capture_output=True, text=True).stdout
 
     def mtime(self, path):
@@ -932,14 +950,24 @@ class CachedBuildTimes(unittest.TestCase):
                     removed=['base/helpers/src/old.rs'])
         out = self.run_step(f'base-build-0123abcd-{self.built}')
         self.assertIn('Files changed since', out)
+        self.assertEqual(self.output.read_text().strip(), f'reuse=base-build-0123abcd-{self.built}')
+        self.assertIn("if: steps.build.outputs.cache-hit != 'true' && steps.align.outputs.reuse == ''",
+                      WORKFLOW.read_text())
         self.assertEqual(self.mtime('compositor/src/wire.rs'), OLD)
         self.assertEqual(self.mtime('third_party/gpui/gpui-source/lib.rs'), OLD)
         self.assertGreater(self.mtime('compositor/src/main.rs'), OLD)
         self.assertFalse((self.repo / 'base/helpers/src/old.rs').exists())
 
+    def test_other_build_inputs_can_seed_the_build_but_need_a_new_archive(self):
+        self.commit({'Cargo.lock': 'a different lockfile'})
+        self.run_step(f'base-build-other-{self.built}')
+        self.assertEqual(self.mtime('compositor/src/wire.rs'), OLD)
+        self.assertEqual(self.output.read_text(), '')
+
     def test_a_changed_patch_leaves_gpui_looking_new(self):
         self.commit({'third_party/gpui/patches/still.patch': 'another patch\n'})
         self.run_step(f'base-build-0123abcd-{self.built}')
+        self.assertEqual(self.output.read_text(), '')
         self.assertGreater(self.mtime('third_party/gpui/gpui-source/lib.rs'), OLD)
         self.assertGreater(self.mtime('third_party/gpui/patches/still.patch'), OLD)
         self.assertEqual(self.mtime('compositor/src/main.rs'), OLD)
@@ -947,12 +975,14 @@ class CachedBuildTimes(unittest.TestCase):
     def test_no_cached_build_leaves_every_file_new(self):
         self.commit({'compositor/src/main.rs': 'fn main() { loop {} }\n'})
         out = self.run_step('')
+        self.assertEqual(self.output.read_text(), '')
         self.assertIn('builds from the start', out)
         self.assertGreater(self.mtime('compositor/src/wire.rs'), OLD)
 
     def test_a_cached_build_from_a_commit_out_of_reach_leaves_every_file_new(self):
         self.commit({'compositor/src/main.rs': 'fn main() { loop {} }\n'})
         out = self.run_step('base-build-0123abcd-' + 'f' * 40)
+        self.assertEqual(self.output.read_text(), '')
         self.assertIn('builds from the start', out)
         self.assertGreater(self.mtime('compositor/src/wire.rs'), OLD)
 
