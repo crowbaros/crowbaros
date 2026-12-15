@@ -1045,7 +1045,9 @@ fn read_theme_sources_by_keyboard_without_changing_the_draft(cx: &mut TestAppCon
     assert_eq!(scroll.offset().y, offset);
     keypress(cx, "shift-pageup");
     assert!(scroll.offset().y > offset);
+    assert_eq!(focused_control(cx), (Role::Group, "Theme details".into()));
     keypress(cx, "tab");
+    assert_eq!(focused_control(cx), (Role::Button, "Reset theme".into()));
     focused(cx, Role::Button, "Reset theme");
     let tree = assert_window_tree(cx);
     assert_eq!(
@@ -1064,4 +1066,26 @@ fn read_theme_sources_by_keyboard_without_changing_the_draft(cx: &mut TestAppCon
     focused(cx, Role::Button, "Accent & details");
     assert!(cx.read(|cx| view.read(cx).pages.appearance.state.has_unsaved_edits()));
     assert_eq!(store.display_appearance().unwrap(), saved);
+}
+
+#[gpui::test]
+fn keyboard_shortcuts_reveal_their_targets_after_scrolling_with_the_pointer(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let (paths, backends) = fake_backends(&dir);
+    cx.update(crate::bind_settings_keys);
+    cx.update(bind_text_input_keys);
+    let (_, cx) = cx.add_window_view(|w, cx| Settings::new(paths, backends, w, cx));
+    resize(cx, 213., 133.);
+    keypress(cx, "right");
+    keypress(cx, "ctrl-i");
+    wheel(cx, -40.);
+    visible(cx, Role::Switch, "Reduced motion preference");
+    keypress(cx, "tab");
+    focused(cx, Role::Button, "History");
+    wheel(cx, -40.);
+    keypress(cx, "shift-tab");
+    focused(cx, Role::Button, "Accent & details");
+    wheel(cx, 40.);
+    keypress(cx, "ctrl-f");
+    focused(cx, Role::TextInput, "Search themes");
 }
