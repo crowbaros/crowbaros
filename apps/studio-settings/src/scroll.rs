@@ -121,6 +121,24 @@ fn track(
     .w(px(16.))
 }
 
+pub(crate) fn page(handle: &ScrollHandle, event: &gpui::KeyDownEvent) -> bool {
+    if event.keystroke.modifiers != gpui::Modifiers::shift() {
+        return false;
+    }
+    let step = (handle.bounds().size.height - px(16.)).max(px(1.));
+    let delta = match event.keystroke.key.as_str() {
+        "pageup" => step,
+        "pagedown" => -step,
+        _ => return false,
+    };
+    let offset = handle.offset();
+    handle.set_offset(point(
+        offset.x,
+        (offset.y + delta).clamp(-handle.max_offset().y, px(0.)),
+    ));
+    true
+}
+
 pub(crate) fn target<E: Styled + ParentElement>(element: E, focused: bool, window: &Window) -> E {
     if !focused || crate::layout::Layout::fit(window) != crate::layout::Layout::Compact {
         return element;

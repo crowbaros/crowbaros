@@ -193,6 +193,7 @@ entries from oldest to newest. Revision numbers stay the same after removal.
 | Right / Down, Left / Up | Browse older or newer choices |
 | Home / End | First or last entry on this page |
 | Page Down / Page Up | Older or newer page |
+| Shift+Page Down / Shift+Page Up | Scroll the comparison without changing the selected revision |
 | A | Cycle through changes to other themes' accents |
 | P | Pin the selection or ask to unpin it |
 | Delete | Ask to remove a prior unpinned entry |

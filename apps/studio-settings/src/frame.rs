@@ -217,12 +217,12 @@ impl Settings {
         );
         let select = small(crowbar_ui::compact::quiet_action(select, p))
             .aria_keyshortcuts("Control+L")
+            .aria_expanded(open)
             .when(self.navigation.pages.is_focused(w), |b| {
                 b.border_color(rgb(crowbar_ui::compact::signal(p)))
             })
             .when(!open, |b| {
-                b.aria_expanded(false)
-                    .aria_label(format!("Settings pages: {label}"))
+                b.aria_label(format!("Settings pages: {label}"))
                     .gap_2()
                     .child(disclosure(false))
             });

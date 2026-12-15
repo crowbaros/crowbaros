@@ -386,7 +386,14 @@ impl Browser {
                 if this.close_guard.confirming_close || this.pages.any_save_busy() {
                     return;
                 }
-                if let Some(command) = this.pages.appearance.history.as_ref().and_then(|h| h.command(event, w)) {
+                let page = &this.pages.appearance;
+                if page.history.as_ref().is_some_and(|h| h.controls.compare.is_focused(w))
+                    && crate::scroll::page(&page.scroll, event)
+                {
+                    this.navigation.browsing = true;
+                    cx.stop_propagation();
+                    cx.notify();
+                } else if let Some(command) = page.history.as_ref().and_then(|h| h.command(event, w)) {
                     cx.stop_propagation();
                     this.pages.appearance.history_command(command, w, cx);
                 }
@@ -432,6 +439,7 @@ impl Browser {
             .aria_label("Compare appearances")
             .aria_description(
                 "Arrow keys browse. Home and End jump within a page. Page Up and Page Down change pages. \
+                Hold Shift with Page Up or Page Down to scroll the comparison. \
                 A cycles through other accents. Enter reviews a restore. P pins or unpins. \
                 Delete removes an entry. U reviews Undo restore.",
             )
