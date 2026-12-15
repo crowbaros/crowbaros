@@ -6,7 +6,7 @@ use rustix::event::{PollFd, PollFlags, Timespec, poll};
 use std::{
     io::Write,
     os::unix::net::UnixStream,
-    sync::{Mutex, OnceLock},
+    sync::{Mutex, MutexGuard, OnceLock},
     time::Duration,
 };
 
@@ -98,14 +98,22 @@ impl Compositor {
         Self::new(stream, events)
     }
 
-    pub(super) fn frame_capabilities(&self) -> Result<FrameCapabilities> {
-        match self
-            .request(&ControlRequest::FrameCapabilities)?
-            .decode::<FrameReply>()?
-        {
-            FrameReply::FrameCapabilities(caps) if caps.version == 1 => Ok(caps),
-            _ => bail!("Unsupported frame capabilities"),
+    pub(super) fn frame_capabilities(&self) -> Result<&FrameCapabilities> {
+        let mut channel = self.lock_channel()?;
+        if self.frame_capabilities.get().is_none() {
+            let reply = self.exchange(&mut channel, &ControlRequest::FrameCapabilities)?;
+            self.frame_capabilities.get_or_init(|| {
+                let IncomingReply::Taken(body) = reply else { return None };
+                match body.decode::<FrameReply>() {
+                    Ok(FrameReply::FrameCapabilities(caps)) if caps.version == 1 => Some(caps),
+                    _ => None,
+                }
+            });
         }
+        self.frame_capabilities
+            .get()
+            .and_then(Option::as_ref)
+            .context("Unsupported frame capabilities")
     }
 
     pub(super) fn set_theme(&self, colors: &crowbar_theme::ThemeColors) -> Result<()> {
@@ -139,16 +147,26 @@ impl Compositor {
     /// that far behind is stuck.
     const MAX_OWED: usize = 8;
 
+    fn lock_channel(&self) -> Result<MutexGuard<'_, Option<Channel>>> {
+        self.channel
+            .lock()
+            .map_err(|_| anyhow::anyhow!("Compositor channel failed"))
+    }
+
     /// Sends one request and returns its reply. Events that arrive first are
     /// delivered and skipped.
     fn request(&self, request: &ControlRequest<'_>) -> Result<ReplyBody> {
-        let mut guard = self
-            .channel
-            .lock()
-            .map_err(|_| anyhow::anyhow!("Compositor channel failed"))?;
+        let mut guard = self.lock_channel()?;
+        match self.exchange(&mut guard, request)? {
+            IncomingReply::Error { message: why } => bail!("The compositor refused: {why}"),
+            IncomingReply::Taken(body) => Ok(body),
+        }
+    }
+
+    fn exchange(&self, guard: &mut Option<Channel>, request: &ControlRequest<'_>) -> Result<IncomingReply> {
         let channel = guard.as_mut().context("The compositor channel is closed")?;
-        let reply = match channel.exchange(request, self.events.as_ref()) {
-            Ok(reply) => reply,
+        match channel.exchange(request, self.events.as_ref()) {
+            Ok(reply) => Ok(reply),
             Err(Failure::Late) if channel.owed < Self::MAX_OWED => {
                 channel.owed += 1;
                 bail!("The compositor's reply is late")
@@ -159,12 +177,8 @@ impl Compositor {
             }
             Err(Failure::Broken(error)) => {
                 *guard = None;
-                return Err(error);
+                Err(error)
             }
-        };
-        match reply {
-            IncomingReply::Error { message: why } => bail!("The compositor refused: {why}"),
-            IncomingReply::Taken(body) => Ok(body),
         }
     }
 }
@@ -223,7 +237,7 @@ impl Adapter for Compositor {
     }
 
     fn set_frames(&self, theme: &crowbar_theme::ActiveTheme) -> Result<()> {
-        if let Some(caps) = self.frame_capabilities.get_or_init(|| self.frame_capabilities().ok()) {
+        if let Ok(caps) = self.frame_capabilities() {
             let mut style = theme.visuals.resolve(caps.blur);
             if !caps.shadows {
                 style.shadow = 0;

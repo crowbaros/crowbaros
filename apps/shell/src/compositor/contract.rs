@@ -388,6 +388,33 @@ fn the_shell_asks_once_per_connection_and_falls_back_to_colors_on_old_or_unknown
 }
 
 #[test]
+fn a_late_capability_reply_only_delays_materials_until_the_next_update() {
+    let colors = contract!("set_theme", ".request");
+    let probe = contract!("frame_capabilities", ".request");
+    let apply = (
+        contract!("set_frame_style", ".request"),
+        &[contract!("set_frame_style", ".reply")] as &'static [&'static str],
+    );
+    let (compositor, peer) = scripted(vec![
+        (probe, &[]),
+        (
+            colors,
+            &[
+                contract!("frame_capabilities", ".reply"),
+                contract!("set_theme", ".reply"),
+            ],
+        ),
+        (probe, &[contract!("frame_capabilities", ".reply")]),
+        apply,
+        apply,
+    ]);
+    for _ in 0..3 {
+        compositor.set_frames(&glass()).unwrap();
+    }
+    peer.join().unwrap();
+}
+
+#[test]
 fn a_refused_style_retries_just_colors_and_reports_a_failed_fallback() {
     let refused = &[r#"{"reply":"error","message":"unsupported"}"#];
     let (compositor, peer) = scripted(vec![
