@@ -357,38 +357,32 @@ impl Controls {
             .as_ref()
             .filter(|d| d.target == self.target)
             .map_or_else(|| endpoint.volume_percent(), |d| d.level);
-        let info = div()
-            .flex()
-            .flex_col()
+        let title = div()
+            .debug_selector(move || format!("{label} name"))
             .min_w_0()
+            .flex_1()
+            .text_size(px(TEXT_SECTION))
             .line_height(px(if compact { 16. } else { 20. }))
-            .child(
-                div()
-                    .debug_selector(move || format!("{label} name"))
-                    .min_w_0()
-                    .w_full()
-                    .text_size(px(TEXT_SECTION))
-                    .font_weight(FontWeight::SEMIBOLD)
-                    .child(endpoint.name.clone()),
-            )
-            .child(
-                div()
-                    .flex()
-                    .justify_between()
-                    .items_center()
-                    .gap_1()
-                    .text_size(px(TEXT_SUPPORTING))
-                    .line_height(px(if compact { 15. } else { 18. }))
-                    .child(div().min_w_0().text_color(rgb(p.muted)).child(label))
-                    .child(div().flex_shrink_0().font_family(FONT_MONO).child(format!("{level}%"))),
-            );
+            .font_weight(FontWeight::SEMIBOLD)
+            .child(endpoint.name.clone());
+        let kind = div()
+            .text_size(px(TEXT_SUPPORTING))
+            .text_color(rgb(p.muted))
+            .line_height(px(if compact { 15. } else { 18. }))
+            .child(label);
+        let percent = div()
+            .flex_shrink_0()
+            .font_family(FONT_MONO)
+            .text_size(px(TEXT_SUPPORTING))
+            .line_height(px(if compact { 15. } else { 18. }))
+            .child(format!("{level}%"));
         let switch = choices::control(&self.mute, p, window, enabled)
             .role(Role::Switch)
             .aria_label(format!("Mute {}", endpoint.name))
             .aria_description(label)
             .aria_toggled(toggled(muted))
             .flex_shrink_0()
-            .min_h(px(26.))
+            .min_h(px(24.))
             .py_0()
             .px(px(3.))
             .gap(px(4.))
@@ -411,8 +405,10 @@ impl Controls {
                 .aria_description(label)
                 .text_color(rgb(signal(p)))
                 .flex_shrink_0()
-                .min_h(px(26.))
+                .min_h(px(24.))
+                .px(px(3.))
                 .py_0()
+                .text_size(px(TEXT_SUPPORTING))
                 .child("Set default");
             choices::activate(button, enabled, cx, move |this, w, cx| {
                 w.focus(&focus, cx);
@@ -420,28 +416,42 @@ impl Controls {
                 this.pages.sound.mutate_sound(target.clone(), AudioOp::Default, cx);
             })
         });
-        let row = div()
-            .flex()
-            .items_center()
-            .gap_1()
-            .min_w_0()
-            .child(self.slider(endpoint, level, enabled, p, window, cx))
-            .child(mute);
-        let mut device = div()
+        let slider = self.slider(endpoint, level, enabled, p, window, cx);
+        let row = || div().flex().items_center().justify_between().gap_1().min_w_0();
+        let device = div()
             .id(("sound-device", endpoint.id as usize))
             .role(Role::Group)
             .aria_label(format!("{label}: {}", endpoint.name))
             .flex()
             .flex_col()
-            .min_w_0()
-            .gap(px(if compact { 1. } else { 5. }))
-            .child(info);
-        if stacked {
-            device = device.child(row).children(set_default);
+            .min_w_0();
+        let device = if stacked && set_default.is_some() {
+            device
+                .child(row().child(title).child(kind.flex_shrink_0()))
+                .child(row().child(slider).child(percent))
+                .child(row().child(mute).children(set_default))
         } else {
-            device = device.child(row.children(set_default));
-        }
-        div().child(device)
+            device
+                .child(row().child(title))
+                .child(row().child(kind.min_w_0()).child(percent))
+                .child(
+                    row()
+                        .mt(px(if compact { 1. } else { 5. }))
+                        .child(slider)
+                        .child(mute)
+                        .children(set_default),
+                )
+        };
+        let settings = cx.weak_entity();
+        div().child(device).when(self.focused(window), |container| {
+            container.on_children_prepainted(move |children, window, cx| {
+                let Some(settings) = settings.upgrade() else { return };
+                let navigation = &settings.read(cx).navigation;
+                if !navigation.browsing && children[0].size.height <= navigation.content.bounds().size.height {
+                    window.request_autoscroll(children[0]);
+                }
+            })
+        })
     }
 }
 
