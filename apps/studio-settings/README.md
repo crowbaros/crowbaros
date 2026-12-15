@@ -214,8 +214,12 @@ Crowbar face and remembers your choice. Both Crowbar families work
 offline. The app checks all three weights, including the ones it
 uses for emphasis. When an exact weight is missing, it checks the
 closest match. The sample tells you when two or more weights use
-the same face. After installing a font, reopen the app to check it
-again. The shell checks for installed fonts when it starts.
+the same face. Some variable fonts expose only one face to the
+desktop. For distinct weights, install the separate Regular, Semibold
+and Bold faces. Reopen the app to check them again. The shell checks
+for installed fonts when it starts.
+
+![Space Grotesk uses one face for all weights. Space Mono uses the same face for Semibold and Bold.](docs/assets/font-weights.webp)
 
 | Inter missing | Inter installed |
 | --- | --- |
