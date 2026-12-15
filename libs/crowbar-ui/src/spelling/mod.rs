@@ -1,9 +1,12 @@
 // SPDX-License-Identifier: MIT
 //! A process-local dictionary for writing fields. Apps supply snapshots and own persistence.
 
+mod field;
 mod menu;
 
-pub use menu::{EditAction, EditMenu, Editing, MenuHost, Word, menu_keys};
+pub use field::{Input, Writing, WritingField, underline};
+
+pub use menu::{EditAction, EditMenu, Editing, MenuHost, Word, WordAt, menu_keys};
 
 use crowbar_protocol::launcher::{SpellingEdit, SpellingSnapshot};
 use crowbar_spelling::{Checker, Unavailable};

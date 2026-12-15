@@ -52,6 +52,30 @@ before applying a result. A new snapshot retires every outstanding copy.
 published change updates vocabulary, so a failed save leaves the
 previous checker intact.
 
+### Opting in to corrections
+
+A bounded control keeps a default `spelling::Writing` alongside its
+`TextBuffer` and implements `WritingField` and `MenuHost`. Call `enable`
+only for editable prose. Return the appropriate `Prose` format or `None`
+for structured input. A sensitive buffer stays excluded even when revealed.
+Keep one `IgnoredWords` per draft, answer or edit and pass a fresh one for
+the next edit, even if the text is identical.
+
+Call `changed` after each edit, including pasted, restored and composing
+text, and `moved` on caret motion. Use `runs` for the unmarked text style
+and `description` for accessibility. The control keeps input method
+composition styling. Route keyboard and pointer requests to `open` with
+a caret or a hit on a character, keep the field focused, and attach
+`menu_keys` with the `WritingMenu` key context while the menu is open.
+Render `EditMenu::overlay` at the window root. A view that owns the
+control observes it so asynchronous choices repaint the overlay.
+
+Suggestions run on demand. Dispatch the chosen `EditAction` to the field,
+using `correct` for a replacement, `refresh` after Ignore and `undo` for
+correction undo or redo. An ordinary edit or a new scope ends that history.
+For a document with its own edit history and background scanner, share
+`EditMenu` and use its `lookup` callback to locate the requested word.
+
 ## Choosing a file
 
 Call `choose_file` from an Open or Choose action and await its answer.

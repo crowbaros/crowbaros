@@ -30,6 +30,22 @@ impl Editing {
     }
 }
 
+/// A pointer must hit a glyph. A caret may also follow the last letter.
+#[derive(Clone, Copy)]
+pub enum WordAt {
+    Caret(usize),
+    Character(usize),
+}
+
+impl WordAt {
+    pub fn matches(self, range: &Range<usize>) -> bool {
+        match self {
+            Self::Caret(at) => range.start <= at && at <= range.end,
+            Self::Character(at) => range.contains(&at),
+        }
+    }
+}
+
 /// A complete eligible word and its byte range in the field.
 pub struct Word {
     pub range: Range<usize>,
@@ -100,7 +116,8 @@ pub struct EditMenu {
 }
 
 impl EditMenu {
-    pub fn new(anchor: Point<Pixels>, editing: Editing) -> Self {
+    pub fn new(anchor: Point<Pixels>, editing: Editing, cx: &mut App) -> Self {
+        bind(cx);
         let items: Vec<_> = [
             (Choice::Cut, editing.can_cut),
             (Choice::Copy, editing.can_copy),
@@ -280,8 +297,7 @@ actions!(writing_menu, [Next, Previous, Choose, Dismiss]);
 struct Bound;
 impl Global for Bound {}
 
-/// Route keys to an open menu before the field or its containing form.
-pub fn menu_keys<T: MenuHost, E: InteractiveElement>(element: E, cx: &mut Context<T>) -> E {
+fn bind(cx: &mut App) {
     if !cx.has_global::<Bound>() {
         cx.set_global(Bound);
         cx.bind_keys([
@@ -294,8 +310,11 @@ pub fn menu_keys<T: MenuHost, E: InteractiveElement>(element: E, cx: &mut Contex
             KeyBinding::new("tab", Dismiss, Some("WritingMenu")),
         ]);
     }
+}
+
+/// Route keys in the `WritingMenu` context before the field or its containing form.
+pub fn menu_keys<T: MenuHost, E: InteractiveElement>(element: E, cx: &mut Context<T>) -> E {
     element
-        .key_context("WritingMenu")
         .on_action(cx.listener(|host, _: &Previous, _, cx| {
             if let Some(menu) = host.edit_menu() {
                 menu.step(false);

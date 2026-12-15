@@ -17,7 +17,11 @@ use std::io::Read as _;
 use std::ops::Range;
 use std::rc::Rc;
 
-use crowbar_ui::TextBuffer;
+use crowbar_spelling::{IgnoredWords, prose::Prose};
+use crowbar_ui::{
+    TextBuffer,
+    spelling::{EditAction, EditMenu, Input, MenuHost, WordAt, Writing, WritingField, menu_keys},
+};
 use gpui::{prelude::*, *};
 
 actions!(
@@ -42,6 +46,9 @@ actions!(
         Copy,
         Take,
         Dismiss,
+        OpenEditing,
+        UndoCorrection,
+        RedoCorrection,
     ]
 );
 
@@ -51,12 +58,6 @@ const LINE_HEIGHT: f32 = 22.;
 /// The most lines the box grows to before it scrolls.
 pub(crate) const MAX_LINES: usize = 8;
 const MAX_PASTE_TEXT_BYTES: usize = 256 * 1024;
-const MENU_WIDTH: f32 = 172.;
-const MENU_ITEM_HEIGHT: f32 = 28.;
-const MENU_PAD: f32 = 5.;
-const MENU_EDGE: f32 = 8.;
-const MENU_ITEM_COUNT: usize = 4;
-
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) enum ComposerEvent {
     AcceptSuggestion(String),
@@ -64,45 +65,6 @@ pub(crate) enum ComposerEvent {
 }
 
 impl EventEmitter<ComposerEvent> for Composer {}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-struct ContextMenuItems {
-    can_cut: bool,
-    can_copy: bool,
-    can_paste: bool,
-    can_select_all: bool,
-}
-
-impl ContextMenuItems {
-    fn for_buffer(state: &TextBuffer, can_paste: bool) -> Self {
-        let has_selection = !state.selected_range().is_empty();
-        Self {
-            can_cut: has_selection,
-            can_copy: has_selection,
-            can_paste,
-            can_select_all: !state.is_empty(),
-        }
-    }
-}
-
-#[derive(Clone, Copy, Debug)]
-struct ContextMenuState {
-    position: Point<Pixels>,
-    items: ContextMenuItems,
-}
-
-fn place_context_menu(anchor: (f32, f32), viewport: (f32, f32)) -> (f32, f32) {
-    let menu_h = MENU_PAD * 2. + MENU_ITEM_COUNT as f32 * MENU_ITEM_HEIGHT;
-    let max_x = (viewport.0 - MENU_WIDTH - MENU_EDGE).max(MENU_EDGE);
-    let max_y = (viewport.1 - menu_h - MENU_EDGE).max(MENU_EDGE);
-    let x = anchor.0.clamp(MENU_EDGE, max_x);
-    let y = if anchor.1 + menu_h + MENU_EDGE <= viewport.1 {
-        anchor.1.max(MENU_EDGE)
-    } else {
-        (anchor.1 - menu_h).clamp(MENU_EDGE, max_y)
-    };
-    (x, y)
-}
 
 fn clipboard_has_pasteable_content(accepts_attachments: bool, cx: &App) -> bool {
     if let Some(offered) = cx.clipboard_mime_types() {
@@ -235,7 +197,7 @@ pub(crate) struct Composer {
     /// Where Up and Down keep the caret, across rows of other lengths.
     goal_x: Option<Pixels>,
     is_selecting: bool,
-    context_menu: Option<ContextMenuState>,
+    writing: Writing,
 }
 
 impl Composer {
@@ -255,24 +217,42 @@ impl Composer {
             manual_scroll: false,
             goal_x: None,
             is_selecting: false,
-            context_menu: None,
+            writing: Writing::default(),
         }
+    }
+
+    pub(crate) fn check_spelling(&mut self, ignored: IgnoredWords, cx: &mut Context<Self>) {
+        self.writing.enable(
+            &self.state,
+            |text| (!crate::agent::slash::is_drawer_command(text)).then_some(Prose::Drawer),
+            ignored,
+            cx,
+        );
+    }
+
+    fn edited(&mut self, source: Input, cx: &mut Context<Self>) {
+        self.writing.changed(&self.state, source, cx);
+        self.after_edit(cx);
+    }
+
+    fn after_edit(&mut self, cx: &mut Context<Self>) {
+        self.goal_x = None;
+        self.manual_scroll = false;
+        cx.notify();
     }
 
     pub(crate) fn paste_text(&mut self, text: &str, cx: &mut Context<Self>) {
         if self.state.paste_text(text) {
-            self.goal_x = None;
-            self.manual_scroll = false;
-            cx.notify();
+            self.edited(Input::Finished, cx);
         }
     }
 
     pub(crate) fn has_context_menu(&self) -> bool {
-        self.context_menu.is_some()
+        self.writing.menu.is_some()
     }
 
     pub(crate) fn close_context_menu(&mut self, cx: &mut Context<Self>) {
-        if self.context_menu.take().is_some() {
+        if self.writing.menu.take().is_some() {
             cx.notify();
         }
     }
@@ -288,10 +268,8 @@ impl Composer {
             return;
         }
         self.state.set_text(text);
-        self.goal_x = None;
         self.scroll_y = px(0.);
-        self.manual_scroll = false;
-        cx.notify();
+        self.edited(Input::Finished, cx);
     }
 
     /// Updates the placeholder text displayed when the box is empty.
@@ -316,18 +294,20 @@ impl Composer {
             self.state.is_empty()
                 && self.state.marked_range().is_none()
                 && !self.list_open
-                && self.context_menu.is_none()
+                && self.writing.menu.is_none()
         })
     }
 
     fn move_to(&mut self, offset: usize, cx: &mut Context<Self>) {
         self.state.move_to(offset);
+        self.writing.moved();
         self.manual_scroll = false;
         cx.notify();
     }
 
     fn select_to(&mut self, offset: usize, cx: &mut Context<Self>) {
         self.state.select_to(offset);
+        self.writing.moved();
         self.manual_scroll = false;
         cx.notify();
     }
@@ -356,6 +336,7 @@ impl Composer {
         self.goal_x = None;
         self.manual_scroll = false;
         self.state.left();
+        self.writing.moved();
         cx.notify();
     }
 
@@ -366,6 +347,7 @@ impl Composer {
         self.goal_x = None;
         self.manual_scroll = false;
         self.state.right();
+        self.writing.moved();
         cx.notify();
     }
 
@@ -399,6 +381,7 @@ impl Composer {
         self.goal_x = None;
         self.manual_scroll = false;
         self.state.select_left();
+        self.writing.moved();
         cx.notify();
     }
 
@@ -406,12 +389,14 @@ impl Composer {
         self.goal_x = None;
         self.manual_scroll = false;
         self.state.select_right();
+        self.writing.moved();
         cx.notify();
     }
 
     fn select_all(&mut self, _: &SelectAll, _: &mut Window, cx: &mut Context<Self>) {
         self.manual_scroll = false;
         self.state.select_all();
+        self.writing.moved();
         cx.notify();
     }
 
@@ -438,25 +423,19 @@ impl Composer {
 
     fn backspace(&mut self, _: &Backspace, _: &mut Window, cx: &mut Context<Self>) {
         if self.state.backspace() {
-            self.goal_x = None;
-            self.manual_scroll = false;
-            cx.notify();
+            self.edited(Input::Typing, cx);
         }
     }
 
     fn delete(&mut self, _: &Delete, _: &mut Window, cx: &mut Context<Self>) {
         if self.state.delete() {
-            self.goal_x = None;
-            self.manual_scroll = false;
-            cx.notify();
+            self.edited(Input::Typing, cx);
         }
     }
 
     fn newline(&mut self, _: &Newline, _: &mut Window, cx: &mut Context<Self>) {
         if self.state.insert_newline() {
-            self.goal_x = None;
-            self.manual_scroll = false;
-            cx.notify();
+            self.edited(Input::Typing, cx);
         }
     }
 
@@ -471,7 +450,7 @@ impl Composer {
     }
 
     fn dismiss(&mut self, _: &Dismiss, _: &mut Window, cx: &mut Context<Self>) {
-        if self.context_menu.take().is_some() {
+        if self.writing.menu.take().is_some() {
             cx.notify();
             return;
         }
@@ -512,14 +491,14 @@ impl Composer {
     }
 
     fn paste(&mut self, _: &Paste, _: &mut Window, cx: &mut Context<Self>) {
-        if self.context_menu.take().is_some() {
+        if self.writing.menu.take().is_some() {
             cx.notify();
         }
         self.trigger_paste(cx);
     }
 
     fn copy(&mut self, _: &Copy, _: &mut Window, cx: &mut Context<Self>) {
-        if self.context_menu.take().is_some() {
+        if self.writing.menu.take().is_some() {
             cx.notify();
         }
         if let Some(text) = self.state.copy_selection() {
@@ -528,12 +507,10 @@ impl Composer {
     }
 
     fn cut(&mut self, _: &Cut, _: &mut Window, cx: &mut Context<Self>) {
-        let closed = self.context_menu.take().is_some();
+        let closed = self.writing.menu.take().is_some();
         if let Some(text) = self.state.cut_selection() {
             cx.write_to_clipboard(ClipboardItem::new_string(text));
-            self.goal_x = None;
-            self.manual_scroll = false;
-            cx.notify();
+            self.edited(Input::Typing, cx);
         } else if closed {
             cx.notify();
         }
@@ -542,157 +519,48 @@ impl Composer {
     fn on_right_mouse_down(&mut self, event: &MouseDownEvent, window: &mut Window, cx: &mut Context<Self>) {
         cx.stop_propagation();
         window.focus(&self.focus_handle, cx);
-        let can_paste = clipboard_has_pasteable_content(self.is_thread_input, cx);
-        self.context_menu = Some(ContextMenuState {
-            position: event.position,
-            items: ContextMenuItems::for_buffer(&self.state, can_paste),
-        });
-        cx.notify();
+        let hit = self.character_at(event.position).map(WordAt::Character);
+        self.open_at(hit, event.position, cx);
     }
 
-    /// Renders the composer's right-click menu and full-window dismiss backdrop when open.
-    /// Must be attached at the window root so coordinates and backdrop span the full viewport.
+    fn character_at(&self, point: Point<Pixels>) -> Option<usize> {
+        let bounds = self.laid.bounds?;
+        let local = bounds.localize(&point)?;
+        let index = (f32::from(local.y + self.scroll_y) / LINE_HEIGHT).floor() as usize;
+        let row = *self.laid.rows().get(index)?;
+        let layout = &self.laid.lines.get(row.line)?.unwrapped_layout;
+        let byte = layout.index_for_x(local.x + layout.x_for_index(row.start))?;
+        (byte < row.end).then_some(self.laid.starts[row.line] + byte)
+    }
+
+    fn open_at(&mut self, offset: Option<WordAt>, position: Point<Pixels>, cx: &mut Context<Self>) {
+        let can_paste = clipboard_has_pasteable_content(self.is_thread_input, cx);
+        self.writing.open(&self.state, offset, position, can_paste, cx);
+    }
+
+    fn open_editing(&mut self, _: &OpenEditing, _: &mut Window, cx: &mut Context<Self>) {
+        let offset = self.state.cursor_offset();
+        let Some(bounds) = self.laid.bounds else { return };
+        let (row, x) = self.laid.place(offset).unwrap_or_default();
+        let y = bounds.top() + px((row + 1) as f32 * LINE_HEIGHT) - self.scroll_y;
+        self.open_at(
+            Some(WordAt::Caret(offset)),
+            point(bounds.left() + x, y.clamp(bounds.top(), bounds.bottom())),
+            cx,
+        );
+    }
+
+    fn history(&mut self, redo: bool, cx: &mut Context<Self>) {
+        if self.writing.undo(&mut self.state, redo, cx) {
+            self.after_edit(cx);
+        } else {
+            cx.propagate();
+        }
+    }
+
     pub(crate) fn context_menu_overlay(entity: &Entity<Self>, window: &Window, cx: &App) -> Option<Deferred> {
         let state = entity.read(cx);
-        let menu = state.context_menu?;
-        let p = state.palette;
-        let viewport = window.viewport_size();
-        let (left, top) = place_context_menu(
-            (menu.position.x.into(), menu.position.y.into()),
-            (viewport.width.into(), viewport.height.into()),
-        );
-        let hover_bg = if p.is_dark() {
-            crowbar_theme::mix(p.canvas, p.surface, 0.7)
-        } else {
-            p.surface
-        };
-        let shadow = vec![BoxShadow {
-            color: hsla(0., 0., 0., if p.is_dark() { 0.44 } else { 0.14 }),
-            offset: point(px(0.), px(6.)),
-            blur_radius: px(18.),
-            spread_radius: px(-2.),
-            inset: false,
-        }];
-
-        #[derive(Clone, Copy)]
-        enum MenuAction {
-            Cut,
-            Copy,
-            Paste,
-            SelectAll,
-        }
-
-        let row = |id: &'static str, label: &'static str, shortcut: &'static str, enabled: bool, action: MenuAction| {
-            let mut item = div()
-                .id(id)
-                .role(Role::MenuItem)
-                .w_full()
-                .h(px(MENU_ITEM_HEIGHT))
-                .px(px(10.))
-                .rounded(px(6.))
-                .flex()
-                .items_center()
-                .justify_between()
-                .text_size(px(13.))
-                .child(div().child(label))
-                .child(div().text_size(px(11.)).text_color(rgb(p.muted)).child(shortcut));
-            if enabled {
-                let target = entity.clone();
-                item = item
-                    .text_color(rgb(p.text))
-                    .cursor_pointer()
-                    .hover(move |s| s.bg(rgb(hover_bg)))
-                    .on_mouse_down(MouseButton::Left, move |_, window, cx| {
-                        cx.stop_propagation();
-                        target.update(cx, |this, cx| {
-                            this.context_menu = None;
-                            window.focus(&this.focus_handle, cx);
-                            match action {
-                                MenuAction::Cut => this.cut(&Cut, window, cx),
-                                MenuAction::Copy => this.copy(&Copy, window, cx),
-                                MenuAction::Paste => this.paste(&Paste, window, cx),
-                                MenuAction::SelectAll => this.select_all(&SelectAll, window, cx),
-                            }
-                            cx.notify();
-                        });
-                    });
-            } else {
-                item = item
-                    .text_color(rgb(p.muted))
-                    .opacity(0.55)
-                    .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation());
-            }
-            item
-        };
-
-        let panel = div()
-            .id("composer-context-menu")
-            .role(Role::Menu)
-            .aria_label("Text editing")
-            .absolute()
-            .left(px(left))
-            .top(px(top))
-            .w(px(MENU_WIDTH))
-            .p(px(MENU_PAD))
-            .rounded(px(10.))
-            .bg(rgb(p.elevated()))
-            .border_1()
-            .border_color(rgb(p.line))
-            .shadow(shadow)
-            .flex()
-            .flex_col()
-            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-            .on_mouse_down(MouseButton::Right, |_, _, cx| cx.stop_propagation())
-            .child(row(
-                "composer-menu-cut",
-                "Cut",
-                "Ctrl+X",
-                menu.items.can_cut,
-                MenuAction::Cut,
-            ))
-            .child(row(
-                "composer-menu-copy",
-                "Copy",
-                "Ctrl+C",
-                menu.items.can_copy,
-                MenuAction::Copy,
-            ))
-            .child(row(
-                "composer-menu-paste",
-                "Paste",
-                "Ctrl+V",
-                menu.items.can_paste,
-                MenuAction::Paste,
-            ))
-            .child(row(
-                "composer-menu-select-all",
-                "Select All",
-                "Ctrl+A",
-                menu.items.can_select_all,
-                MenuAction::SelectAll,
-            ));
-
-        let dismiss_left = entity.clone();
-        let dismiss_right = entity.clone();
-        Some(
-            deferred(
-                div()
-                    .id("composer-context-menu-backdrop")
-                    .absolute()
-                    .inset_0()
-                    .occlude()
-                    .on_mouse_down(MouseButton::Left, move |_, _, cx| {
-                        cx.stop_propagation();
-                        dismiss_left.update(cx, Self::close_context_menu);
-                    })
-                    .on_mouse_down(MouseButton::Right, move |_, _, cx| {
-                        cx.stop_propagation();
-                        dismiss_right.update(cx, Self::close_context_menu);
-                    })
-                    .child(panel),
-            )
-            .with_priority(4),
-        )
+        Some(state.writing.menu.as_ref()?.overlay(entity, state.palette.ui, window))
     }
 
     fn index_for_mouse_position(&self, position: Point<Pixels>) -> usize {
@@ -708,7 +576,7 @@ impl Composer {
     }
 
     fn on_mouse_down(&mut self, event: &MouseDownEvent, _window: &mut Window, cx: &mut Context<Self>) {
-        self.context_menu = None;
+        self.writing.menu = None;
         self.is_selecting = true;
         self.goal_x = None;
         if event.modifiers.shift {
@@ -755,6 +623,33 @@ impl Composer {
     }
 }
 
+impl MenuHost for Composer {
+    fn edit_menu(&mut self) -> &mut Option<EditMenu> {
+        &mut self.writing.menu
+    }
+
+    fn apply_edit(&mut self, action: EditAction, window: &mut Window, cx: &mut Context<Self>) {
+        match action {
+            EditAction::Replace(word, text) => {
+                if self.writing.correct(&mut self.state, word, text, cx) {
+                    self.after_edit(cx);
+                }
+            }
+            EditAction::Ignore => self.writing.refresh(&self.state, cx),
+            EditAction::Cut => self.cut(&Cut, window, cx),
+            EditAction::Copy => self.copy(&Copy, window, cx),
+            EditAction::Paste => self.paste(&Paste, window, cx),
+            EditAction::SelectAll => self.select_all(&SelectAll, window, cx),
+        }
+    }
+}
+
+impl WritingField for Composer {
+    fn writing(&mut self) -> (&mut Writing, &mut TextBuffer) {
+        (&mut self.writing, &mut self.state)
+    }
+}
+
 impl EntityInputHandler for Composer {
     fn text_for_range(
         &mut self,
@@ -779,8 +674,9 @@ impl EntityInputHandler for Composer {
         crowbar_ui::text_input::ime::marked_text_range(&self.state)
     }
 
-    fn unmark_text(&mut self, _window: &mut Window, _cx: &mut Context<Self>) {
+    fn unmark_text(&mut self, _window: &mut Window, cx: &mut Context<Self>) {
         self.state.unmark_text();
+        self.edited(Input::Finished, cx);
     }
 
     fn replace_text_in_range(
@@ -791,9 +687,14 @@ impl EntityInputHandler for Composer {
         cx: &mut Context<Self>,
     ) {
         if self.state.replace_text_in_range(range_utf16, new_text) {
-            self.goal_x = None;
-            self.manual_scroll = false;
-            cx.notify();
+            self.edited(
+                if new_text.chars().nth(1).is_some() {
+                    Input::Finished
+                } else {
+                    Input::Typing
+                },
+                cx,
+            );
         }
     }
 
@@ -809,9 +710,7 @@ impl EntityInputHandler for Composer {
             .state
             .replace_and_mark_text_in_range(range_utf16, new_text, new_selected_range_utf16)
         {
-            self.goal_x = None;
-            self.manual_scroll = false;
-            cx.notify();
+            self.edited(Input::Typing, cx);
         }
     }
 
@@ -901,7 +800,7 @@ impl ComposerText {
             .into_iter()
             .filter(|run| run.len > 0)
             .collect(),
-            None => vec![run],
+            None => input.writing.runs(run, input.palette.ui),
         };
         Self {
             text: display_text,
@@ -1123,9 +1022,28 @@ impl Element for ComposerElement {
 impl Render for Composer {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         div()
+            .id("writing-field")
+            .role(Role::MultilineTextInput)
+            .aria_label(if self.is_thread_input {
+                "Message or custom answer"
+            } else {
+                "Quote comment"
+            })
+            .aria_value(self.state.text().to_owned())
+            .when_some(self.writing.description(&self.state), |row, detail| {
+                row.aria_description(detail)
+            })
             .flex()
             .w_full()
-            .key_context("Composer")
+            .key_context(if self.has_context_menu() {
+                "Composer WritingMenu"
+            } else {
+                "Composer"
+            })
+            .when(self.has_context_menu(), |row| menu_keys(row, cx))
+            .on_action(cx.listener(Self::open_editing))
+            .on_action(cx.listener(|this, _: &UndoCorrection, _, cx| this.history(false, cx)))
+            .on_action(cx.listener(|this, _: &RedoCorrection, _, cx| this.history(true, cx)))
             .track_focus(&self.focus_handle(cx))
             .cursor(CursorStyle::IBeam)
             .on_action(cx.listener(Self::backspace))
@@ -1205,6 +1123,10 @@ impl Focusable for Composer {
 
 pub(crate) fn bind(cx: &mut App) {
     cx.bind_keys([
+        KeyBinding::new("shift-f10", OpenEditing, Some("Composer")),
+        KeyBinding::new("menu", OpenEditing, Some("Composer")),
+        KeyBinding::new("ctrl-z", UndoCorrection, Some("Composer")),
+        KeyBinding::new("ctrl-shift-z", RedoCorrection, Some("Composer")),
         KeyBinding::new("backspace", Backspace, Some("Composer")),
         KeyBinding::new("delete", Delete, Some("Composer")),
         KeyBinding::new("left", Left, Some("Composer")),
@@ -1229,10 +1151,8 @@ pub(crate) fn bind(cx: &mut App) {
 
 #[cfg(test)]
 mod tests {
-    use super::{
-        ContextMenuItems, MENU_EDGE, MENU_ITEM_COUNT, MENU_ITEM_HEIGHT, MENU_PAD, MENU_WIDTH, place_context_menu,
-    };
     use crowbar_ui::TextBuffer;
+    use crowbar_ui::spelling::Editing as ContextMenuItems;
     use crowbar_ui::text_input::ime;
 
     #[gpui::test]
@@ -1333,17 +1253,6 @@ mod tests {
     }
 
     #[test]
-    fn context_menu_clamps_within_viewport() {
-        let menu_h = MENU_PAD * 2. + MENU_ITEM_COUNT as f32 * MENU_ITEM_HEIGHT;
-        let (x, y) = place_context_menu((390., 290.), (400., 300.));
-        assert!(x + MENU_WIDTH + MENU_EDGE <= 400.1);
-        assert!(y >= MENU_EDGE && y + menu_h + MENU_EDGE <= 300.1);
-
-        let (x2, y2) = place_context_menu((20., 40.), (400., 300.));
-        assert_eq!((x2, y2), (20., 40.));
-    }
-
-    #[test]
     fn oversized_paste_truncates_on_utf8_boundary_and_reports_inserted_bytes() {
         let mut buf = TextBuffer::new_multiline("", 5);
         buf.set_text("ab");
@@ -1405,3 +1314,6 @@ mod tests {
         assert_eq!(ime::marked_text_range(&state), Some(1..4));
     }
 }
+
+#[cfg(test)]
+mod spelling_tests;

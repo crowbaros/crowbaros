@@ -229,6 +229,7 @@ impl AgentController {
             let submitted_documents = self.composer.submitted_documents.take();
             if let Some((key, submitted_text)) = self.composer.submitted.take() {
                 self.composer.rechecks.remove(&key);
+                self.composer.ignored.remove(&key);
                 let sent_quote_ids = submitted_quotes
                     .as_ref()
                     .filter(|(q_key, _)| q_key == &key)
@@ -412,7 +413,11 @@ impl AgentController {
                         .map(|q| q.id.clone());
                     self.composer.current_draft.clone_from(&text);
                     if let Some(qid) = active_qid {
-                        pq.drafts.entry(qid).or_default().custom = text;
+                        let answer = pq.drafts.entry(qid).or_default();
+                        if text.trim().is_empty() {
+                            answer.ignored = Default::default();
+                        }
+                        answer.custom = text;
                     }
                     effects.push(AgentEffect::SyncAgentView);
                     effects.push(AgentEffect::NotifyDrawer);
@@ -881,6 +886,7 @@ impl AgentController {
         self.in_hand.forget_place(thread);
         self.asks.forget_thread(thread);
         self.composer.drafts.remove(thread);
+        self.composer.ignored.remove(thread);
         self.composer.rechecks.remove(thread);
         self.composer.quotes.remove(thread);
         self.composer.attached_images.remove(thread);

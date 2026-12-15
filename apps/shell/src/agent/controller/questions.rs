@@ -149,6 +149,7 @@ impl AgentController {
         }
         let entry = pq.drafts.entry(question_id).or_default();
         entry.custom.clear();
+        entry.ignored = Default::default();
         if multi {
             if let Some(pos) = entry.selected.iter().position(|v| v == &option_label) {
                 entry.selected.remove(pos);
