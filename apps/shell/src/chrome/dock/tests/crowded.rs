@@ -478,3 +478,25 @@ fn double_click(cx: &mut TestAppContext, count: usize, index: usize, replacement
     model.update(win, |m, _| m.compositor = CompositorClient::disconnected());
     assert_eq!(peer.read(&mut [0; 4]).unwrap(), 0, "unexpected second request");
 }
+
+#[gpui::test]
+fn a_lost_menu_window_releases_its_dock_target(cx: &mut TestAppContext) {
+    let (model, mut menu) = super::shelf_menu(cx);
+    assert!(model.read_with(cx, |m, _| m.dock_menu_for.is_some()));
+    menu.update(|window, _| window.remove_window());
+    cx.run_until_parked();
+    cx.update(|cx| crate::model::close_active_popover(&model, cx));
+    model.read_with(cx, |m, _| {
+        assert!(m.active_popover.is_none());
+        assert!(m.dock_menu_for.is_none());
+    });
+}
+
+#[test]
+fn adding_a_window_does_not_enlarge_the_icons_as_paging_starts() {
+    use super::super::DockFit;
+    let before = DockFit::new(4, 3, Some(213.));
+    let after = DockFit::new(4, 4, Some(213.));
+    assert!(!before.paged() && after.paged());
+    assert!(before.icon() >= after.icon());
+}
