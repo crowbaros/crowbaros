@@ -596,3 +596,24 @@ fn the_compact_scroll_thumb_clears_the_focused_theme(cx: &mut TestAppContext) {
         });
     }
 }
+
+#[gpui::test]
+fn the_small_saved_notice_keeps_the_instruction_to_reopen_apps(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let (paths, backends) = fake_backends(&dir);
+    cx.update(crate::bind_settings_keys);
+    let (_, cx) = cx.add_window_view(|w, cx| Settings::new(paths, backends, w, cx));
+    resize(cx, 213., 133.);
+    keypress(cx, "right");
+    keypress(cx, "ctrl-s");
+    let short = "Saved. Reopen affected apps.";
+    let full = "Nullkeel Light saved. Reopen affected apps to see the new colors.";
+    visible(cx, Role::Status, short);
+    let tree = capture_window_tree(cx).unwrap();
+    let report = crowbar_ui::audit_tree(Some(&tree)).unwrap();
+    let notice = report.find(Role::Status, short).unwrap();
+    let (_, node) = tree.nodes.iter().find(|(id, _)| *id == notice.id).unwrap();
+    assert_eq!(node.description(), Some(full));
+    resize(cx, 980., 720.);
+    visible(cx, Role::Status, full);
+}
