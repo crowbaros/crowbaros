@@ -2,7 +2,7 @@
 
 use super::Tools;
 use super::{AppearancePage, AppearanceState, Palette, ReadState, Settings, accents, catalog, desktop, tab_focus};
-use crate::pages::AppStarter;
+use crate::{layout::Layout, pages::AppStarter};
 use crowbar_actions::apps::AppsStartArgs;
 use gpui::{Context, Div, FocusHandle, FontWeight, Role, Window, div, prelude::*, px, rgb};
 
@@ -405,12 +405,21 @@ impl AppearancePage {
             ..
         } = super::HeaderLayout::new(window);
         let compact = super::content_width(window) < 456.;
+        let footer = if state.needs_footer() || state.error.is_some() {
+            Layout::ACTIONS
+        } else {
+            0.
+        };
+        let height = Layout::height(window) - Layout::PAGE_BAR - footer;
+        let tight = compact && height < 96.;
+        let width = if tight { width.min(56.) } else { width };
         let summary = div()
             .min_w_0()
             .flex_1()
             .flex()
             .flex_col()
             .gap_1()
+            .when(tight, |d| d.gap_0().line_height(px(16.)))
             .child(
                 div()
                     .flex()
@@ -433,7 +442,7 @@ impl AppearancePage {
                     .flex()
                     .items_center()
                     .gap_2()
-                    .min_h(px(22.))
+                    .min_h(px(if tight { 16. } else { 22. }))
                     .when(stack, |d| d.flex_col().items_start().gap_1())
                     .when_some(state.preview_scope().filter(|_| !compact), |d, preview| {
                         let scope = preview.label();
@@ -473,7 +482,7 @@ impl AppearancePage {
                                     .when(!compact && changed && ready && !state.load_error, |item| {
                                         item.flex_shrink_0().max_w(gpui::relative(0.52))
                                     })
-                                    .text_size(px(13.))
+                                    .text_size(px(if tight { 12. } else { 13. }))
                                     .aria_label(saved)
                                     .aria_description(detail.clone())
                                     .tooltip(move |_, cx| cx.new(|_| super::Hint(detail.clone().into(), p)).into()),
@@ -488,6 +497,7 @@ impl AppearancePage {
             .flex()
             .flex_col()
             .gap_2()
+            .when(tight, |d| d.gap_1())
             .child(
                 div()
                     .flex()
