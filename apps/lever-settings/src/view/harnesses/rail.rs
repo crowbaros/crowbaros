@@ -98,7 +98,7 @@ pub(super) fn render_left_rail(
                             })
                             .text_color(rgb(palette.text))
                             .line_clamp(2)
-                            .overflow_hidden()
+                            .text_ellipsis()
                             .child(inst.config.name.clone()),
                     )
                     .child(

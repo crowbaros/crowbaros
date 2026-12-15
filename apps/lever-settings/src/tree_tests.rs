@@ -967,6 +967,12 @@ fn a_compact_model_list_keeps_the_first_five_choices_and_preferences_in_reach(cx
         })
         .count();
     assert!(visible >= 5, "Only {visible} complete Model switches");
+    let id = "local/research/document-analysis-and-retrieval-01";
+    let label = tree.find(Role::Label, id).unwrap().bounds.unwrap();
+    assert!(
+        label.height() >= 30. * scale && label.y1 <= 590. * scale,
+        "The first long identifier needs two complete lines: {label:?}"
+    );
     let name = "Suggestions and compaction";
     assert_eq!(tree.find(Role::Button, name).unwrap().expanded, Some(false));
     click(window, Role::Button, name);
