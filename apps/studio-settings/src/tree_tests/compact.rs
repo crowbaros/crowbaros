@@ -232,9 +232,20 @@ fn accented_choices_leave_space_for_their_labels_in_a_small_window(cx: &mut Test
     }
 }
 
+fn wheel(cx: &mut VisualTestContext, lines: f32) {
+    use gpui::{ScrollDelta, ScrollEvent, ScrollSource, TouchPhase, point};
+    cx.simulate_event(ScrollEvent {
+        position: point(px(60.), px(46.)),
+        delta: ScrollDelta::Lines(point(0., lines)),
+        modifiers: Default::default(),
+        touch_phase: TouchPhase::Moved,
+        source: ScrollSource::Pointer,
+    });
+    cx.run_until_parked();
+}
+
 #[gpui::test]
 fn a_wheel_can_reach_the_last_page_without_moving_the_selection(cx: &mut TestAppContext) {
-    use gpui::{ScrollDelta, ScrollEvent, ScrollSource, TouchPhase, point};
     let dir = tempfile::tempdir().unwrap();
     let (paths, backends) = fake_backends(&dir);
     cx.update(crate::bind_settings_keys);
@@ -242,14 +253,7 @@ fn a_wheel_can_reach_the_last_page_without_moving_the_selection(cx: &mut TestApp
     resize(cx, 213., 133.);
     keypress(cx, "ctrl-l");
     focused(cx, Role::Tab, "Appearance");
-    cx.simulate_event(ScrollEvent {
-        position: point(px(60.), px(80.)),
-        delta: ScrollDelta::Lines(point(0., -30.)),
-        modifiers: Default::default(),
-        touch_phase: TouchPhase::Moved,
-        source: ScrollSource::Pointer,
-    });
-    cx.run_until_parked();
+    wheel(cx, -30.);
     visible(cx, Role::Tab, "Storage");
     assert_eq!(cx.read(|cx| view.read(cx).page), PageId::Appearance);
     click_control(cx, Role::Tab, "Storage");
@@ -258,12 +262,8 @@ fn a_wheel_can_reach_the_last_page_without_moving_the_selection(cx: &mut TestApp
 
 #[gpui::test]
 fn compact_history_reveals_the_selected_design_and_the_restore_prompt(cx: &mut TestAppContext) {
-    use crowbar_actions::appearance;
     let dir = tempfile::tempdir().unwrap();
-    let (paths, backends) = fake_backends(&dir);
-    super::add_harbor(&paths);
-    appearance::apply_theme(&paths, "harbor", Some("harbor-west.png")).unwrap();
-    appearance::reset(&paths).unwrap();
+    let (paths, backends) = super::history::setup(&dir);
     let store = paths.theme_store();
     let before = store.display_appearance().unwrap();
     cx.update(crate::bind_settings_keys);
@@ -372,13 +372,9 @@ fn a_long_settings_error_leaves_the_draft_and_recovery_controls_reachable(cx: &m
 
 #[gpui::test]
 fn a_repeated_click_cannot_confirm_the_restore_under_the_pointer(cx: &mut TestAppContext) {
-    use crowbar_actions::appearance;
     use gpui::{MouseButton, MouseDownEvent, MouseUpEvent};
     let dir = tempfile::tempdir().unwrap();
-    let (paths, backends) = fake_backends(&dir);
-    super::add_harbor(&paths);
-    appearance::apply_theme(&paths, "harbor", Some("harbor-west.png")).unwrap();
-    appearance::reset(&paths).unwrap();
+    let (paths, backends) = super::history::setup(&dir);
     let store = paths.theme_store();
     let before = store.display_appearance().unwrap();
     cx.update(crate::bind_settings_keys);
@@ -481,4 +477,47 @@ fn the_search_result_in_view_is_the_one_enter_will_try(cx: &mut TestAppContext) 
     keypress(cx, "enter");
     focused(cx, Role::RadioButton, "Theme: Nullkeel Dark");
     assert!(!cx.read(|cx| view.read(cx).pages.appearance.state.has_unsaved_edits()));
+}
+
+#[gpui::test]
+fn a_pointer_can_review_then_cancel_a_restore_after_scrolling(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let (paths, backends) = super::history::setup(&dir);
+    let store = paths.theme_store();
+    let before = store.display_appearance().unwrap();
+    cx.update(crate::bind_settings_keys);
+    let (_, cx) = cx.add_window_view(|w, cx| Settings::new(paths, backends, w, cx));
+    resize(cx, 213., 133.);
+    keypress(cx, "ctrl-h");
+    for (width, height) in [(213., 133.), (316., 94.)] {
+        resize(cx, width, height);
+        wheel(cx, -40.);
+        let tree = assert_window_tree(cx);
+        let scale = cx.update(|w, _| f64::from(w.scale_factor()));
+        let review = tree.find(Role::Button, "Review restore…").unwrap();
+        assert!(
+            review.bounds.is_some_and(|b| b.height() >= 24. * scale),
+            "{width}×{height} {:?}",
+            review.bounds
+        );
+        click_control(cx, Role::Button, "Review restore…");
+        focused(cx, Role::Button, "Cancel");
+        visible(cx, Role::Button, "Confirm restore");
+        let tree = assert_window_tree(cx);
+        assert!(tree.find(Role::Button, "Review restore…").is_none());
+        let question = tree
+            .controls
+            .iter()
+            .find(|c| c.name.starts_with("Restore Harbor with"))
+            .unwrap();
+        let cancel = tree.find(Role::Button, "Cancel").unwrap().bounds.unwrap();
+        assert!(
+            question
+                .bounds
+                .is_some_and(|b| b.y1 <= cancel.y0 && b.height() >= 16. * scale)
+        );
+        click_control(cx, Role::Button, "Cancel");
+        assert!(assert_window_tree(cx).find(Role::Button, "Confirm restore").is_none());
+        assert_eq!(store.display_appearance().unwrap(), before);
+    }
 }
