@@ -13,7 +13,16 @@ fn display(cx: &mut TestAppContext, width: i32) {
 }
 
 fn crowded(cx: &mut TestAppContext, apps: usize, minimized_count: usize) -> (Entity<Dock>, &mut VisualTestContext) {
-    display(cx, 213);
+    with_display(cx, apps, minimized_count, 213)
+}
+
+fn with_display(
+    cx: &mut TestAppContext,
+    apps: usize,
+    minimized_count: usize,
+    width: i32,
+) -> (Entity<Dock>, &mut VisualTestContext) {
+    display(cx, width);
     let model = test_model(LauncherClient::default(), cx);
     model.update(cx, |m, _| {
         m.apps = (0..apps)
@@ -37,14 +46,19 @@ fn crowded(cx: &mut TestAppContext, apps: usize, minimized_count: usize) -> (Ent
             .collect();
         crate::model::reconcile_dock(m);
     });
+    let layer = super::super::dock_layer_width_with_shelf(
+        apps,
+        crate::dock::shelf_slot_count(minimized_count),
+        Some(width as f32),
+    );
     let (dock, win) = cx.add_window_view(|_, _| Dock {
         model,
         hovered: None,
-        width: 213.,
+        width: layer,
         drawn: true,
         pulse_redraw: None,
     });
-    win.simulate_resize(size(px(213.), px(DOCK_LAYER_HEIGHT)));
+    win.simulate_resize(size(px(layer), px(DOCK_LAYER_HEIGHT)));
     win.run_until_parked();
     (dock, win)
 }
@@ -113,4 +127,23 @@ fn every_pin_is_reachable_without_a_wheel(cx: &mut TestAppContext) {
         win.run_until_parked();
     }
     assert_eq!(visited, (0..MAX_PINS).collect::<Vec<_>>());
+}
+
+#[gpui::test]
+fn a_late_resize_for_a_closed_window_does_not_leave_the_dock_off_center(cx: &mut TestAppContext) {
+    let (dock, win) = with_display(cx, 4, 7, 1280);
+    let remaining = super::super::dock_layer_width_with_shelf(4, 1, Some(1280.));
+    let empty = super::super::dock_layer_width(4, Some(1280.));
+    win.update(|_, cx| {
+        dock.read(cx).model.clone().update(cx, |m, _| {
+            m.snapshot.clients.clear();
+            crate::model::reconcile_dock(m);
+        });
+        cx.refresh_windows();
+    });
+    win.run_until_parked();
+    assert_eq!(win.update(|w, _| w.bounds().size.width), px(empty));
+    win.simulate_resize(size(px(remaining), px(DOCK_LAYER_HEIGHT)));
+    win.run_until_parked();
+    assert_eq!(win.update(|w, _| w.bounds().size.width), px(empty));
 }
