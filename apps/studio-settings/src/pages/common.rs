@@ -83,6 +83,20 @@ pub(crate) fn page_action_button(
     )
 }
 
+pub(super) fn reveal_group(group: Div, focused: bool, cx: &Context<Settings>) -> Div {
+    div().child(group).when(focused, |d| {
+        let settings = cx.weak_entity();
+        d.on_children_prepainted(move |children, window, cx| {
+            let Some(settings) = settings.upgrade() else { return };
+            let navigation = &settings.read(cx).navigation;
+            let bounds = children[0];
+            if !navigation.browsing && bounds.size.height <= navigation.content.bounds().size.height {
+                window.request_autoscroll(bounds);
+            }
+        })
+    })
+}
+
 pub(crate) fn fresh_click(button: Stateful<Div>) -> Stateful<Div> {
     button.capture_any_mouse_down(|event, _, cx| {
         if event.button == gpui::MouseButton::Left && event.click_count > 1 {

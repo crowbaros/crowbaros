@@ -2,7 +2,7 @@
 
 mod details;
 
-use super::common::{PageAction, fresh_click, message_card, page_action_button, page_header, tab_focus};
+use super::common::{PageAction, fresh_click, message_card, page_action_button, page_header, reveal_group, tab_focus};
 use super::{SettingsPage, SnapshotAction, StorageCollector, choices};
 use crate::Settings;
 use crate::async_state::AsyncState;
@@ -267,7 +267,6 @@ impl SettingsPage for StoragePage {
         let enabled = !self.state.is_in_flight() && self.staged.is_none();
         let compact = Layout::fit(window) == Layout::Compact;
         let space = Layout::height(window) - Layout::PAGE_BAR - Layout::ACTIONS;
-        let separate = stacked && space < 56.;
         let naming = self.name.focus_handle(cx).is_focused(window);
         let creating = self.create_focus.is_focused(window);
         let input = search_field(&self.name, None, p, window, cx)
@@ -284,7 +283,7 @@ impl SettingsPage for StoragePage {
             .when(compact, |d| d.h(px(28_f32.min(space))))
             .when(stacked, gpui::Styled::w_full)
             .when(!stacked, gpui::Styled::flex_1)
-            .map(|d| crate::scroll::target(d, separate && naming));
+            .map(|d| crate::scroll::target(d, naming));
         let create = page_action_button(
             PageAction {
                 id: "snapshot-create".into(),
@@ -304,7 +303,7 @@ impl SettingsPage for StoragePage {
         .debug_selector(|| "Create snapshot".into())
         .map(snapshot_button)
         .when(compact, layout::small)
-        .map(|d| crate::scroll::target(d, separate && creating));
+        .map(|d| crate::scroll::target(d, creating));
         let form = div()
             .debug_selector(|| "Snapshot form".into())
             .flex()
@@ -314,7 +313,7 @@ impl SettingsPage for StoragePage {
             .when(stacked, |d| d.flex_col().items_start().gap_1())
             .child(input)
             .child(create);
-        snapshots = snapshots.child(crate::scroll::target(form, !separate && (naming || creating)));
+        snapshots = snapshots.child(reveal_group(form, naming || creating, cx));
         if inventory.snapshots.is_empty() {
             snapshots = snapshots.child(details::message("No system snapshots yet.", "no-snapshots", p));
         }
@@ -332,13 +331,24 @@ impl SettingsPage for StoragePage {
                 },
                 window,
                 cx,
-                move |this, _, cx| this.pages.storage.start(Action::Rollback, name.clone(), cx),
+                move |this, _, cx| {
+                    this.navigation.browsing = false;
+                    this.navigation.reveal = true;
+                    this.pages.storage.start(Action::Rollback, name.clone(), cx);
+                },
             )
             .map(snapshot_button)
             .when(compact, layout::small)
-            .map(|button| crate::scroll::target(button, focus.is_focused(window) && compact && space < 67.))
+            .map(|button| crate::scroll::target(button, focus.is_focused(window)))
             .aria_label(format!("Restore snapshot {}", entry.label));
-            snapshots = snapshots.child(details::snapshot(entry, restore, focus.is_focused(window), window, p));
+            snapshots = snapshots.child(details::snapshot(
+                entry,
+                restore,
+                focus.is_focused(window),
+                stacked,
+                p,
+                cx,
+            ));
         }
         page.child(snapshots)
     }

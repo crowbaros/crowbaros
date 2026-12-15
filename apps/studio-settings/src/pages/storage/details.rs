@@ -134,8 +134,9 @@ pub(super) fn snapshot(
     entry: &Snapshot,
     action: impl IntoElement,
     focused: bool,
-    window: &Window,
+    stacked: bool,
     p: Palette,
+    cx: &gpui::Context<crate::Settings>,
 ) -> impl IntoElement {
     let created = entry.created.clone();
     let label = entry.label.clone();
@@ -144,9 +145,6 @@ pub(super) fn snapshot(
         || "Exclusive size unknown".to_owned(),
         |n| format!("Exclusive size {}", space(n)),
     );
-    let stacked = super::choices::stacked(window);
-    let compact = Layout::fit(window) == Layout::Compact;
-    let together = !compact || Layout::height(window) - Layout::PAGE_BAR - Layout::ACTIONS >= 67.;
     let title = div()
         .debug_selector(move || label)
         .min_w_0()
@@ -167,8 +165,7 @@ pub(super) fn snapshot(
         .items_center()
         .when(stacked, |d| d.flex_col().items_start().gap(px(1.)))
         .child(title)
-        .child(action)
-        .map(|d| crate::scroll::target(d, focused && together));
+        .child(action);
     div()
         .id(format!("snapshot-{}", entry.label))
         .role(Role::Group)
@@ -178,7 +175,7 @@ pub(super) fn snapshot(
         .flex_col()
         .min_w_0()
         .text_size(px(TEXT_SUPPORTING))
-        .child(target)
+        .child(super::reveal_group(target, focused, cx))
         .child(
             div()
                 .debug_selector(move || created)
