@@ -176,6 +176,12 @@ fn every_style_control_fits_above_save_with_desktop_fonts_and_an_open_list_keeps
     app.update(crate::bind_settings_keys);
     let root = tempfile::tempdir().unwrap();
     let (paths, backends) = fake_backends(&root);
+    let nord = crowbar_theme::builtin::nord();
+    let theme = paths
+        .theme_store()
+        .save_custom_theme(&"W".repeat(128), nord.colors, nord.appearance, &[])
+        .unwrap();
+    appearance::apply_theme(&paths, &theme.id, None).unwrap();
     let (view, cx) = app.add_window_view(|w, cx| Settings::new(paths, backends, w, cx));
     let in_view = |cx: &mut VisualTestContext, name: &'static str| {
         let viewport = cx.read(|cx| view.read(cx).pages.appearance.scroll.bounds());
@@ -202,6 +208,12 @@ fn every_style_control_fits_above_save_with_desktop_fonts_and_an_open_list_keeps
         super::compact::resize(cx, width, height);
         keypress(cx, "ctrl-shift-i");
         focused(cx, Role::Button, "Style: Crowbar");
+        let report = assert_window_tree(cx);
+        assert!(
+            report
+                .find(Role::Status, &format!("Active theme: {}", theme.name))
+                .is_some()
+        );
         in_view(cx, "Style");
         for key in ["enter", "end", "enter", "space", "tab"] {
             keypress(cx, key);
@@ -235,9 +247,10 @@ fn every_style_control_fits_above_save_with_desktop_fonts_and_an_open_list_keeps
         keypress(cx, "escape");
         focused(cx, Role::Button, "Fine-tune style");
         keypress(cx, "escape");
-        focused(cx, Role::Button, "Style…");
+        super::compact::focused(cx, Role::Button, "Style…");
         keypress(cx, "escape");
-        focused(cx, Role::Button, "Customize");
+        super::compact::focused(cx, Role::Button, "Customize");
+        super::compact::visible(cx, Role::Button, "History");
         keypress(cx, "ctrl-z");
     }
 }

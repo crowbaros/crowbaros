@@ -422,6 +422,39 @@ mod tests {
     }
 
     #[test]
+    fn desktop_fills_keep_the_installed_palettes_and_studio_readable_over_wallpaper() {
+        use crowbar_theme::style::Opacity;
+
+        let temp = TempStore::new("materials");
+        let system = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../crowbar-theme");
+        let themes = ThemeStore::new(temp.root.join("config"), system).list_themes();
+        assert!(themes.len() > crowbar_theme::BUILTIN_THEME_IDS.len());
+        let installed = themes.iter().map(|t| (t.id.as_str(), UiPalette::from_theme(t)));
+        for (id, palette) in installed.chain([("studio", UiPalette::studio_neutral())]) {
+            for (opacity, requested) in [(Opacity::Glass, 90), (Opacity::Tinted, 96), (Opacity::Opaque, 100)] {
+                let style = palette.surface_style(StyleSettings {
+                    opacity,
+                    ..Default::default()
+                });
+                assert_eq!(style.opacity.choice, requested);
+                assert!(style.opacity.value == requested || style.opacity.value == 100);
+                let fill = palette.surface_fill(style);
+                assert!((fill.a - f32::from(style.opacity.value) / 100.).abs() < 0.001);
+                for backdrop in [0, 0xffffff] {
+                    let surface = mix(backdrop, palette.canvas, f64::from(style.opacity.value) / 100.);
+                    for (ink, minimum) in [(palette.text, 4.5), (palette.muted, 4.5), (palette.focus, 3.)] {
+                        let ratio = contrast_ratio(ink, surface);
+                        assert!(
+                            ratio >= minimum,
+                            "{id}: {opacity:?} {ink:06x} on {surface:06x} is {ratio}"
+                        );
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
     fn palette_on_danger_maintains_wcag_contrast_across_builtins() {
         for theme in builtin::builtin_themes() {
             let p = UiPalette::from_theme(&theme);
