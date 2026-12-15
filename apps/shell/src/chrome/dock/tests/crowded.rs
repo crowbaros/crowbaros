@@ -52,11 +52,8 @@ fn with_display(
         Some(width as f32),
     );
     let (dock, win) = cx.add_window_view(|_, _| Dock {
-        model,
-        hovered: None,
-        width: layer,
         drawn: true,
-        pulse_redraw: None,
+        ..Dock::new(model, layer)
     });
     win.simulate_resize(size(px(layer), px(DOCK_LAYER_HEIGHT)));
     win.run_until_parked();

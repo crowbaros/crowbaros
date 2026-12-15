@@ -21,11 +21,8 @@ fn a_restored_window_loses_its_dock_label_without_another_mouse_event(cx: &mut T
     let model = test_model(LauncherClient::default(), cx);
     model.update(cx, |m, _| m.snapshot.clients.push(minimized("studio")));
     let (dock, win) = cx.add_window_view(|_, _| Dock {
-        model: model.clone(),
-        hovered: None,
-        width: DOCK_WIDTH,
         drawn: true,
-        pulse_redraw: None,
+        ..Dock::new(model.clone(), DOCK_WIDTH)
     });
     win.run_until_parked();
     let center = win.update(|w, _| {

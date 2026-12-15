@@ -42,13 +42,7 @@ fn open_switcher(
 #[gpui::test]
 fn quick_themes_replaces_the_dock_until_dismissal(cx: &mut TestAppContext) {
     let model = test_model(LauncherClient::default(), cx);
-    let (dock, window) = cx.add_window_view(|_, _| crate::chrome::Dock {
-        model: model.clone(),
-        hovered: None,
-        width: crate::ui::DOCK_WIDTH,
-        drawn: false,
-        pulse_redraw: None,
-    });
+    let (dock, window) = cx.add_window_view(|_, _| crate::chrome::Dock::new(model.clone(), crate::ui::DOCK_WIDTH));
     window.run_until_parked();
     let at = window.update(|w, _| gpui::point(w.viewport_size().width / 2., w.viewport_size().height - gpui::px(24.)));
     window.simulate_mouse_move(at, None, Default::default());

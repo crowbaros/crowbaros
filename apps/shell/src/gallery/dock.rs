@@ -205,15 +205,7 @@ pub(crate) fn run_dock(args: Vec<String>) -> anyhow::Result<()> {
                 Some(DOCK_HEIGHT),
                 KeyboardInteractivity::None,
             ),
-            move |_, cx| {
-                cx.new(|_| chrome::Dock {
-                    model: dock_model,
-                    hovered: None,
-                    width: dock_width,
-                    drawn: false,
-                    pulse_redraw: None,
-                })
-            },
+            move |_, cx| cx.new(|_| chrome::Dock::new(dock_model, dock_width)),
         );
         if scene == "overflow" {
             chrome::toggle_minimized_overflow(model.clone(), cx);

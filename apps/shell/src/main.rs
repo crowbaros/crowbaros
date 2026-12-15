@@ -655,15 +655,7 @@ fn run() -> anyhow::Result<()> {
                 Some(DOCK_HEIGHT),
                 KeyboardInteractivity::None,
             ),
-            |_, cx| {
-                cx.new(|_| chrome::Dock {
-                    model: model.clone(),
-                    hovered: None,
-                    width: dock_width,
-                    drawn: false,
-                    pulse_redraw: None,
-                })
-            },
+            |_, cx| cx.new(|_| chrome::Dock::new(model.clone(), dock_width)),
         )
         .expect("Dock layer");
 

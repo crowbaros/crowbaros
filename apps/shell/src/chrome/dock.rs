@@ -127,15 +127,16 @@ impl Hover {
 }
 
 pub(crate) struct Dock {
-    pub(crate) model: Entity<Model>,
+    model: Entity<Model>,
     pub(crate) hovered: Option<Hover>,
+    paging: paging::Paging,
     /// The width the dock's layer was last asked to take.
-    pub(crate) width: f32,
+    width: f32,
     /// Whether the dock has drawn a frame, so the compositor has configured
     /// its layer. A layer resized before then is placed at its first size.
-    pub(crate) drawn: bool,
+    drawn: bool,
     /// The redraw that steps the pulses of apps started from the dock.
-    pub(crate) pulse_redraw: Option<Task<()>>,
+    pulse_redraw: Option<Task<()>>,
 }
 
 const PULSE_LOOP: std::time::Duration = std::time::Duration::from_millis(1200);
@@ -418,6 +419,9 @@ impl Render for Dock {
             }
             hover.label(m, &shelf_entries, fit)
         });
+        if changed || self.paging.pressed.is_some_and(|at| at != fit) {
+            self.paging.pressed = None;
+        }
         if m.dock_first != fit.first {
             self.model.update(cx, |m, _| m.dock_first = fit.first);
         }
@@ -483,7 +487,7 @@ impl Render for Dock {
             )
             .drag_over::<DockDrag>(move |s, _, _, _| s.bg(rgb(p.surface)))
             .on_drop(cx.listener(|this, drag: &DockDrag, _, cx| move_app(&this.model, &drag.id, 0, cx)))
-            .on_click(cx.listener(|this, _, _, cx| launcher::toggle(this.model.clone(), cx)));
+            .on_click(self.click(cx, |this, _, cx| launcher::toggle(this.model.clone(), cx)));
 
         let shown = slots.into_iter().enumerate().skip(fit.first).take(fit.visible);
         let app_slots = shown.filter_map(|(index, id)| {
@@ -565,8 +569,8 @@ impl Render for Dock {
                     .on_drop(
                         cx.listener(move |this, drag: &DockDrag, _, cx| move_app(&this.model, &drag.id, index, cx)),
                     )
-                    .on_click(cx.listener(move |this, _, _, cx| activate_app(&this.model, &click_id, cx)))
-                    .on_aux_click(cx.listener(move |this, event: &ClickEvent, _, cx| {
+                    .on_click(self.click(cx, move |this, _, cx| activate_app(&this.model, &click_id, cx)))
+                    .on_aux_click(self.click(cx, move |this, event, cx| {
                         if event.is_middle_click() {
                             launch_app(&this.model, &aux_id, cx);
                         } else if event.is_right_click() {
@@ -626,12 +630,12 @@ impl Render for Dock {
                         .on_hover(cx.listener(move |this, entered: &bool, _, cx| {
                             this.hover(target.clone(), offset, *entered, cx);
                         }))
-                        .on_click(cx.listener(move |this, _, _, cx| {
+                        .on_click(self.click(cx, move |this, _, cx| {
                             this.hovered = None;
                             cx.notify();
                             focus_window(&this.model, &focus_addr, cx);
                         }))
-                        .on_aux_click(cx.listener(move |this, event: &ClickEvent, _, cx| {
+                        .on_aux_click(self.click(cx, move |this, event, cx| {
                             if event.is_right_click() {
                                 this.hovered = None;
                                 toggle_shelf_menu(this.model.clone(), menu_address.clone(), cx);
@@ -669,7 +673,7 @@ impl Render for Dock {
                         .on_hover(cx.listener(move |this, entered: &bool, _, cx| {
                             this.hover(Target::Overflow, overflow_offset, *entered, cx);
                         }))
-                        .on_click(cx.listener(move |this, _, _, cx| {
+                        .on_click(self.click(cx, move |this, _, cx| {
                             this.hovered = None;
                             toggle_minimized_overflow(this.model.clone(), cx);
                         }))
@@ -720,6 +724,14 @@ impl Render for Dock {
             .child(
                 div()
                     .id("dock")
+                    .capture_any_mouse_down(cx.listener(move |this, _, _, cx| {
+                        this.paging.pressed = (this.model.read(cx).dock_first == fit.first).then_some(fit);
+                    }))
+                    .when(fit.paged(), |d| {
+                        d.on_scroll(cx.listener(move |this, event, _, cx| {
+                            this.scroll(event, fit, cx);
+                        }))
+                    })
                     .flex()
                     .items_center()
                     .gap(px(fit.gap))
@@ -741,6 +753,17 @@ impl Render for Dock {
 }
 
 impl Dock {
+    pub(crate) fn new(model: Entity<Model>, width: f32) -> Self {
+        Self {
+            model,
+            width,
+            hovered: None,
+            paging: Default::default(),
+            drawn: false,
+            pulse_redraw: None,
+        }
+    }
+
     fn hover(&mut self, target: Target, offset: f32, entered: bool, cx: &mut Context<Self>) {
         let hover = Hover { target, offset };
         let next = if entered && self.model.read(cx).active_popover.is_none() {
