@@ -131,11 +131,13 @@ impl Prose {
                         && rest.starts_with('<')
                         && rest[1..].starts_with(|c: char| c.is_ascii_alphabetic() || matches!(c, '/' | '!' | '?')) =>
                 {
-                    if let Some(end) = rest.find('>') {
-                        end + 1
-                    } else {
-                        may_close_tag = false;
-                        1
+                    match rest[1..].find(['<', '>', '`']) {
+                        Some(end) if rest.as_bytes()[end + 1] == b'>' => end + 2,
+                        Some(_) => 1,
+                        None => {
+                            may_close_tag = false;
+                            1
+                        }
                     }
                 }
                 Region::Text if self == Self::Drawer && rest.starts_with("@\"") => 1 + tokens::quoted(&rest[1..]),

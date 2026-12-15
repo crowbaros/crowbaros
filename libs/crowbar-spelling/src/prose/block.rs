@@ -92,7 +92,8 @@ pub(super) fn line(format: Prose, region: &mut Region, text: &str) -> bool {
         }
         if !start.starts_with("[^")
             && let Some((label, tail)) = start.strip_prefix('[').and_then(|s| s.split_once("]:"))
-            && !label.contains(']')
+            && !label.is_empty()
+            && !label.contains(['[', ']'])
         {
             *region = reference_tail(tail);
             return true;

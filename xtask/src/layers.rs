@@ -84,10 +84,8 @@ const ROOT_HELPER_CLOSURE: &[&str] = &[
 /// Classifies a CrowbarOS workspace crate name into its architectural [`Layer`].
 pub fn classify_crate(name: &str) -> Option<Layer> {
     match name {
-        "crowbar-calc" | "crowbar-fs" | "crowbar-ipc" | "crowbar-protocol" | "crowbar-spelling" => {
-            Some(Layer::Foundation)
-        }
-        "crowbar-theme" | "crowbar-actions" | "crowbar-vendor-apps" => Some(Layer::Domain),
+        "crowbar-calc" | "crowbar-fs" | "crowbar-ipc" | "crowbar-protocol" => Some(Layer::Foundation),
+        "crowbar-spelling" | "crowbar-theme" | "crowbar-actions" | "crowbar-vendor-apps" => Some(Layer::Domain),
         "crowbar-ui" => Some(Layer::Ui),
         "crowbaros-calc"
         | "crowbaros-editor"
@@ -134,7 +132,7 @@ fn edge_allowed(src_name: &str, src_layer: Layer, dep_name: &str, dep_kind: DepK
         Layer::Foundation => src_name == "crowbar-protocol" && dep_name == "crowbar-ipc",
         Layer::Tooling | Layer::CompositorCodegen | Layer::CompositorLowLevel => false,
         Layer::Domain => match src_name {
-            "crowbar-theme" => matches!(dst_layer, Layer::Foundation),
+            "crowbar-spelling" | "crowbar-theme" => matches!(dst_layer, Layer::Foundation),
             "crowbar-actions" => {
                 matches!(dst_layer, Layer::Foundation) || matches!(dep_name, "crowbar-theme" | "fulcrum-wire")
             }
@@ -613,6 +611,7 @@ mod tests {
                 "crowbar-protocol",
                 vec![("crowbar-ipc", DepKind::Normal), ("serde", DepKind::Normal)],
             ),
+            ("crowbar-spelling", vec![]),
             ("crowbar-theme", vec![("crowbar-fs", DepKind::Normal)]),
             (
                 "crowbar-actions",
@@ -786,6 +785,8 @@ mod tests {
         assert_edge_rejected("crowbar-lever", "crowbar-actions", DepKind::Normal);
         assert_edge_rejected("crowbar-agent", "crowbar-lever", DepKind::Normal);
         assert_edge_rejected("crowbaros-calc", "crowbaros-editor", DepKind::Normal);
+        assert_edge_rejected("crowbar-spelling", "gpui-pre", DepKind::Normal);
+        assert_edge_rejected("crowbar-spelling", "crowbar-actions", DepKind::Normal);
         assert_edge_rejected("crowbar-theme", "gpui-pre", DepKind::Normal);
         assert_edge_rejected("crowbar-theme", "gpui-pre", DepKind::Dev);
         assert_edge_rejected("fulcrum-wire", "gpui-pre", DepKind::Normal);

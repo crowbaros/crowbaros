@@ -159,3 +159,25 @@ fn markdown_footnotes_preserve_their_prose_and_skip_the_reference_key() {
     let text = "A note[^source].\n\n[^source]: The note wrods";
     assert_eq!(words(Prose::Markdown, text), ["A", "note", "The", "note", "wrods"]);
 }
+
+#[test]
+fn comparisons_and_backslash_escapes_cannot_swallow_text_or_open_code() {
+    let text = "Check x < 10 and `a > b` for mistakes.\nUse \\` then \\*fix\\* this.";
+    for format in [Prose::Drawer, Prose::Markdown] {
+        assert_eq!(
+            words(format, text),
+            ["Check", "x", "and", "for", "mistakes", "Use", "then", "fix", "this"]
+        );
+        assert_eq!(words(format, "See x<word `a > b` after"), ["See", "x", "word", "after"]);
+        assert_eq!(words(format, "Check C:\\folder\\notes here"), ["Check", "here"]);
+    }
+}
+
+#[test]
+fn a_colon_after_another_link_does_not_start_a_definition() {
+    let text = "[link][id]: check this\n[See docs](https://example.org) and [note]: here";
+    assert_eq!(
+        words(Prose::Markdown, text),
+        ["link", "check", "this", "See", "docs", "and", "note", "here"]
+    );
+}

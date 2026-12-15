@@ -102,3 +102,15 @@ fn a_new_list_opener_changes_the_meaning_of_the_old_closer() {
     assert_eq!(doc.words[3][0], 0..5);
     doc.check(&text);
 }
+
+#[test]
+fn removing_a_blank_line_can_turn_code_into_a_paragraph_continuation() {
+    let mut doc = Document::default();
+    let mut text = vec!["Introduction", "", "    words", "Next", "End"];
+    doc.edit(0..0, text.len(), &text);
+    assert!(doc.words[2].is_empty());
+    text.remove(1);
+    doc.edit(1..2, 0, &text);
+    assert_eq!(doc.words[1][0], 4..9);
+    doc.check(&text);
+}

@@ -50,6 +50,10 @@ pub(super) fn word_end(text: &str, offset: usize) -> usize {
     }
 }
 
+fn escape(text: &str) -> bool {
+    text.starts_with('\\') && text.as_bytes().get(1).is_some_and(u8::is_ascii_punctuation)
+}
+
 fn in_token(ch: char) -> bool {
     ch.is_alphanumeric()
         || mark(ch)
@@ -96,7 +100,13 @@ pub(super) fn next(rest: &str, markdown: bool, word: impl FnOnce(Range<usize>)) 
             return rest.len() - name.len() + 1;
         }
     }
-    let end = rest.find(|ch| !in_token(ch)).unwrap_or(rest.len());
+    if markdown && escape(rest) {
+        return 2;
+    }
+    let end = rest
+        .char_indices()
+        .find(|&(offset, ch)| !in_token(ch) || (markdown && ch == '\\' && escape(&rest[offset..])))
+        .map_or(rest.len(), |(offset, _)| offset);
     if end == 0 {
         return rest.chars().next().map_or(0, char::len_utf8);
     }
