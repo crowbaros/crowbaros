@@ -738,3 +738,57 @@ fn compact_input_and_power_explain_saved_choices_when_offline(cx: &mut TestAppCo
         600
     );
 }
+
+#[gpui::test]
+fn returning_from_navigation_or_a_close_prompt_leaves_the_choices_ready_to_open(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let (paths, backends) = fake_backends(&dir);
+    let bridge = backends.settings_bridge.clone();
+    let input = bridge.load_input_config().unwrap();
+    let power = bridge.load_power_config().unwrap();
+    cx.update(crate::bind_settings_keys);
+    let (_, cx) = cx.add_window_view(|w, cx| Settings::new(paths, backends, w, cx));
+    resize(cx, 980., 720.);
+    click_control(cx, Role::Tab, "Displays");
+    click_control(cx, Role::RadioButton, "Scale 150%");
+    for (page, field) in [
+        ("Input", "Keyboard layout: English (US)"),
+        ("Power", "Screen lock: 5 minutes"),
+    ] {
+        resize(cx, 980., 720.);
+        click_control(cx, Role::Tab, page);
+        resize(cx, 213., 133.);
+        for key in ["ctrl-l", "ctrl-q"] {
+            keypress(cx, "tab");
+            keypress(cx, "tab");
+            focused(cx, Role::Button, field);
+            keypress(cx, "enter");
+            focused(cx, Role::RadioButton, field);
+            keypress(cx, "end");
+            keypress(cx, key);
+            if key == "ctrl-l" {
+                focused(cx, Role::Tab, page);
+            } else {
+                focused(cx, Role::Button, "Keep editing");
+            }
+            keypress(cx, "escape");
+            focused(cx, Role::Button, &format!("Settings pages: {page}"));
+            let tree = assert_window_tree(cx);
+            assert_eq!(
+                tree.find(Role::Button, field).unwrap().expanded,
+                Some(false),
+                "{page} after {key}"
+            );
+            keypress(cx, "tab");
+            keypress(cx, "tab");
+            focused(cx, Role::Button, field);
+            keypress(cx, "enter");
+            focused(cx, Role::RadioButton, field);
+            keypress(cx, "escape");
+            keypress(cx, "shift-tab");
+            keypress(cx, "shift-tab");
+        }
+    }
+    assert_eq!(bridge.load_input_config().unwrap(), input);
+    assert_eq!(bridge.load_power_config().unwrap(), power);
+}
