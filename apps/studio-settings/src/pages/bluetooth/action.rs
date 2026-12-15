@@ -10,11 +10,18 @@ pub(super) fn same_adapter(a: &BluetoothAdapter, b: &BluetoothAdapter) -> bool {
 }
 
 pub(super) fn same_device(a: &BluetoothDevice, b: &BluetoothDevice) -> bool {
-    a.path == b.path && a.adapter_path == b.adapter_path && a.address == b.address && a.name == b.name
+    a.path == b.path
+        && a.adapter_path == b.adapter_path
+        && a.address == b.address
+        && (!a.address.is_empty() || a.name == b.name)
 }
 
-pub(super) fn same_target(a: &BluetoothDevice, b: &BluetoothDevice) -> bool {
-    same_device(a, b) && a.paired == b.paired && a.connected == b.connected
+pub(super) fn same_actions(a: &BluetoothDevice, b: &BluetoothDevice) -> bool {
+    a.paired == b.paired && a.connected == b.connected
+}
+
+fn same_target(a: &BluetoothDevice, b: &BluetoothDevice) -> bool {
+    same_device(a, b) && a.name == b.name && same_actions(a, b)
 }
 
 #[derive(Clone)]

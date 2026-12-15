@@ -1,6 +1,6 @@
 use super::{
     BluetoothPage,
-    action::{Action, same_adapter, same_device, same_target},
+    action::{Action, same_actions, same_adapter, same_device},
     section,
 };
 use crate::{
@@ -38,7 +38,7 @@ impl Row {
     }
 
     fn update(&mut self, device: &BluetoothDevice, w: &mut Window, cx: &mut Context<Settings>) {
-        if !same_target(&self.device, device) {
+        if !same_actions(&self.device, device) {
             if self.focused(w) {
                 w.focus(&self.trigger, cx);
             }
