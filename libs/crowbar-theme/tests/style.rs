@@ -60,6 +60,7 @@ fn individual_controls_override_the_starting_style_and_stay_within_the_bar_and_d
         corners: Corners::Square,
         shadow: Shadow::None,
         opacity: Opacity::Tinted,
+        effects: Default::default(),
     };
     for style in [Style::Soft, Style::Classic, Style::Glass] {
         settings.style = style;
@@ -180,7 +181,7 @@ fn history_undoes_only_uncontested_style_fields_and_restores_the_whole_style() {
     use crowbar_theme::{
         ThemeStore,
         store::{AppearanceField::Visual, WallpaperEdit},
-        style::{Size, StyleField},
+        style::{Effects, Size, StyleField},
     };
     let root = tempfile::tempdir().unwrap();
     let store = ThemeStore::new(root.path().join("config"), root.path().join("themes"));
@@ -188,6 +189,7 @@ fn history_undoes_only_uncontested_style_fields_and_restores_the_whole_style() {
     let first = StyleSettings {
         style: Style::Glass,
         density: Density::Spacious,
+        effects: Effects::Minimal,
         ..Default::default()
     };
     let later = StyleSettings {
@@ -216,12 +218,13 @@ fn history_undoes_only_uncontested_style_fields_and_restores_the_whole_style() {
     );
     let undo = writer.prepare_undo(1).unwrap();
     assert_eq!(undo.conflicts(), [Visual(StyleField::Density)]);
-    assert_eq!(undo.fields(), [Visual(StyleField::Style)]);
+    assert_eq!(undo.fields(), [Visual(StyleField::Style), Visual(StyleField::Effects)]);
     writer.apply_history(undo).unwrap();
     assert_eq!(
         writer.current().personalization().visuals,
         StyleSettings {
             style: Style::Crowbar,
+            effects: Effects::Automatic,
             ..later
         }
     );
@@ -253,4 +256,35 @@ fn glass_resolves_to_the_shell_control_fixture_on_a_display_without_blur() {
     assert_eq!(request["opacity"], frame.opacity.value);
     assert_eq!(frame.opacity.source, Source::Fallback);
     assert_eq!(frame.opacity.choice, 90);
+}
+
+#[test]
+fn effects_default_on_existing_styles_and_reduce_only_the_rendered_materials() {
+    let original = serde_json::json!({
+        "style":"glass", "density":"compact", "bar_height":"small", "dock_icons":"large",
+        "frame_border":"bold", "corners":"soft", "shadow":"deep", "opacity":"glass"
+    });
+    let old: StyleSettings = serde_json::from_value(original.clone()).unwrap();
+    assert_eq!(serde_json::to_value(old).unwrap()["effects"], "automatic");
+    for effects in ["automatic", "full", "minimal"] {
+        let mut value = original.clone();
+        value["effects"] = effects.into();
+        let saved: StyleSettings = serde_json::from_value(value.clone()).unwrap();
+        for blur in [false, true] {
+            let rendered = saved.resolve(blur);
+            assert_eq!(rendered.frame_border, 2);
+            assert_eq!(rendered.corners, 14);
+            assert_eq!(rendered.shadow, if effects == "minimal" { 0 } else { 12 });
+            let fallback = effects == "minimal" || !blur;
+            assert_eq!(rendered.opacity.choice, 90);
+            assert_eq!(rendered.opacity.value, if fallback { 100 } else { 90 });
+            assert_eq!(rendered.opacity.source == Source::Fallback, fallback);
+            assert_eq!(serde_json::to_value(saved).unwrap(), value);
+        }
+    }
+    for invalid in [serde_json::json!(null), serde_json::json!("blur"), serde_json::json!(1)] {
+        let mut value = original.clone();
+        value["effects"] = invalid;
+        assert!(serde_json::from_value::<StyleSettings>(value).is_err());
+    }
 }

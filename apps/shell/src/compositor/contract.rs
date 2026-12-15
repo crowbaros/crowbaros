@@ -406,6 +406,37 @@ fn a_refused_style_retries_just_colors_and_reports_a_failed_fallback() {
 }
 
 #[test]
+fn changing_glass_effects_reuses_the_connection_and_restores_shadows_without_blur() {
+    use crowbar_theme::style::Effects;
+    let (compositor, peer) = scripted(vec![
+        (
+            contract!("frame_capabilities", ".request"),
+            &[contract!("frame_capabilities", ".reply")],
+        ),
+        (
+            contract!("set_frame_style", ".request"),
+            &[contract!("set_frame_style", ".reply")],
+        ),
+        (
+            r##"{"op":"set_frame_style","version":1,"focused":"#49d7e8","unfocused":"#3b4a58",
+              "background":"#11161c","border":1,"radius":10,"shadow":0,"opacity":100}"##,
+            &[contract!("set_frame_style", ".reply")],
+        ),
+        (
+            contract!("set_frame_style", ".request"),
+            &[contract!("set_frame_style", ".reply")],
+        ),
+    ]);
+    let mut theme = glass();
+    for effects in [Effects::Automatic, Effects::Minimal, Effects::Full] {
+        theme.visuals.effects = effects;
+        compositor.set_frames(&theme).unwrap();
+        assert_eq!(theme.visuals.resolve(true).opacity.choice, 90);
+    }
+    peer.join().unwrap();
+}
+
+#[test]
 fn the_shell_negotiates_translucency_and_shadows_independently() {
     let (compositor, peer) = scripted(vec![
         (

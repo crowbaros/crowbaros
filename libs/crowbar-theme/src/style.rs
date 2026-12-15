@@ -77,6 +77,15 @@ pub enum Opacity {
     Glass,
 }
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Effects {
+    #[default]
+    Automatic,
+    Full,
+    Minimal,
+}
+
 impl Size {
     fn pixels(self, inherited: u8, sizes: [u8; 3]) -> u8 {
         match self {
@@ -100,6 +109,8 @@ pub struct StyleSettings {
     pub corners: Corners,
     pub shadow: Shadow,
     pub opacity: Opacity,
+    #[serde(default)]
+    pub effects: Effects,
 }
 
 /// Logical pixels for ordinary desktop surfaces. Opacity is a percentage of the background fill.
@@ -121,6 +132,7 @@ impl StyleSettings {
     }
 
     pub fn resolve(self, translucent: bool) -> SurfaceStyle {
+        let effects = self.effects != Effects::Minimal;
         let (frame_border, corners, shadow, opacity) = match self.style {
             Style::Crowbar => (1, 8, 0, 100),
             Style::Minimal => (0, 4, 0, 100),
@@ -154,6 +166,7 @@ impl StyleSettings {
                 Corners::Soft => 14,
             },
             shadow: match self.shadow {
+                _ if !effects => 0,
                 Shadow::Inherit => shadow,
                 Shadow::None => 0,
                 Shadow::Soft => 8,
@@ -162,7 +175,7 @@ impl StyleSettings {
             opacity: Field {
                 locked,
                 style: Some(opacity),
-                fallback: (!translucent && locked.unwrap_or(opacity) < 100).then_some(100),
+                fallback: (!(translucent && effects) && locked.unwrap_or(opacity) < 100).then_some(100),
                 ..Field::default()
             }
             .resolve(100),
