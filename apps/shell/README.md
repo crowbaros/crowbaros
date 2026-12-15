@@ -129,6 +129,8 @@ historical behavior evidence, not a current Fedora workflow.
   also offers Keep in Dock or Remove from Dock where available. An unpinned
   app stays until its last window closes. Drag an app to another slot to move
   and pin it. The slots and their icons shrink on narrow displays.
+  The dock reserves the bottom 48 logical pixels. Hover labels can extend
+  above that space. Clicks and scrolling there reach the window underneath.
 - The minimized shelf follows the apps after a small gap. It lists each
   minimized window on person workspaces in minimize order, even when several
   belong to one app. A generic window icon stands for a missing launcher entry.

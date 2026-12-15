@@ -623,3 +623,67 @@ fn a_late_resize_cancels_a_press_even_when_the_dock_returns_to_the_same_width(cx
         );
     });
 }
+
+#[gpui::test]
+fn the_input_region_leaves_the_label_strip_to_the_window_above_the_dock(cx: &mut TestAppContext) {
+    use crate::ui::DOCK_HEIGHT;
+    let (dock, win) = with_display(cx, 4, 7, 1280);
+    for (width, scale) in [(1280, 1.), (213, 3.), (284, 2.25), (1280, 1.)] {
+        win.simulate_display_geometry_change(
+            DisplayId::new(1),
+            Bounds::new(point(px(0.), px(0.)), size(px(width as f32), px(400.))),
+            Some(size(
+                DevicePixels(if width == 1280 { 1280 } else { 640 }),
+                DevicePixels(400),
+            )),
+        );
+        win.simulate_scale_factor_change(scale);
+        let layer = super::super::dock_layer_width(4, 7, Some(width as f32));
+        win.simulate_resize(size(px(layer), px(DOCK_LAYER_HEIGHT)));
+        win.run_until_parked();
+        let position = button(win, "2 more minimized");
+        win.simulate_mouse_move(position, None, Default::default());
+        win.run_until_parked();
+        win.update(gpui::Window::simulate_next_frame);
+        win.run_until_parked();
+        let region = win.update(|w, cx| {
+            let dock = dock.read(cx);
+            assert!(dock.hovered.is_some());
+            dock.input_region
+                .unwrap_or_else(|| Bounds::new(point(px(0.), px(0.)), w.viewport_size()))
+        });
+        let top = px(DOCK_LAYER_HEIGHT - DOCK_HEIGHT);
+        assert!(!region.contains(&point(position.x, top - px(1.))));
+        assert_eq!(region.origin, point(px(0.), top));
+        assert_eq!(region.size, size(px(layer), px(DOCK_HEIGHT)));
+        for control in crowbar_ui::assert_window_tree(win).controls {
+            let b = control.bounds.unwrap();
+            assert!(b.y0 >= f64::from(f32::from(top) * scale));
+            assert!(b.y1 <= f64::from(DOCK_LAYER_HEIGHT * scale));
+            assert!(b.x0 >= 0. && b.x1 <= f64::from(layer * scale));
+        }
+        win.simulate_event(gpui::MouseExitEvent {
+            position,
+            ..Default::default()
+        });
+        win.run_until_parked();
+        win.update(|_, cx| assert!(dock.read(cx).hovered.is_none()));
+    }
+}
+
+#[gpui::test]
+fn the_dock_waits_for_the_first_frame_before_committing_its_input_region(cx: &mut TestAppContext) {
+    let model = test_model(LauncherClient::default(), cx);
+    let (dock, win) = cx.add_window_view(|_, _| Dock::new(model, crate::ui::DOCK_WIDTH));
+    win.run_until_parked();
+    win.update(|_, cx| assert!(dock.read(cx).input_region.is_none()));
+    win.update(gpui::Window::simulate_next_frame);
+    win.run_until_parked();
+    win.update(|_, cx| {
+        assert!(dock.read(cx).drawn);
+        assert!(dock.read(cx).input_region.is_none());
+    });
+    win.update(gpui::Window::simulate_next_frame);
+    win.run_until_parked();
+    win.update(|_, cx| assert!(dock.read(cx).input_region.is_some()));
+}
