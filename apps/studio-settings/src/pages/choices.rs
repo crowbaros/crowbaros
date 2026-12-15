@@ -2,7 +2,8 @@ use super::common::{fresh_click, tab_focus, toggled};
 use crate::{Next, Previous, Settings, layout, scroll, theme::Palette};
 use crowbar_ui::{TEXT_LABEL, bind_activate, compact::signal};
 use gpui::{
-    Context, Div, FocusHandle, FontWeight, KeyDownEvent, Stateful, Window, div, prelude::*, px, rgb, transparent_black,
+    Context, Div, FocusHandle, FontWeight, KeyDownEvent, Pixels, Point, ScrollHandle, Stateful, Window, div,
+    prelude::*, px, rgb, transparent_black,
 };
 use std::rc::Rc;
 
@@ -35,6 +36,8 @@ impl Field {
 }
 
 struct List {
+    scroll: ScrollHandle,
+    origin: Point<Pixels>,
     reader: FocusHandle,
     trigger: FocusHandle,
     items: Vec<FocusHandle>,
@@ -47,14 +50,17 @@ type Owner = fn(&mut Settings) -> &mut Choices;
 
 impl Choices {
     pub(super) fn close(&mut self, window: &mut Window, cx: &mut Context<Settings>) -> bool {
-        let Some(list) = self.0.take() else { return false };
+        let Some(list) = &self.0 else { return false };
         window.focus(&list.trigger, cx);
+        self.hide();
         cx.notify();
         true
     }
 
     pub(super) fn hide(&mut self) {
-        self.0 = None;
+        if let Some(list) = self.0.take() {
+            list.scroll.set_offset(list.origin);
+        }
     }
 
     pub(super) fn prepare(&mut self, window: &Window, cx: &Context<Settings>) {
@@ -181,6 +187,8 @@ impl Rows<'_> {
                 let items: Vec<_> = (0..count).map(|_| cx.focus_handle()).collect();
                 w.focus(&items[selected.unwrap_or(0)], cx);
                 owner(this).0 = Some(List {
+                    scroll: this.navigation.content.clone(),
+                    origin: this.navigation.content.offset(),
                     reader: this.navigation.reader.clone(),
                     trigger: focus.clone(),
                     items,
