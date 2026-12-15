@@ -2,9 +2,10 @@ use super::common::{fresh_click, tab_focus, toggled};
 use crate::{Settings, layout, scroll, theme::Palette};
 use crowbar_ui::{TEXT_LABEL, TEXT_SUPPORTING, bind_activate, compact::signal};
 use gpui::{
-    Context, Div, FocusHandle, FontWeight, KeyDownEvent, Pixels, Point, ScrollHandle, Stateful, Window, div,
-    prelude::*, px, rgb, transparent_black,
+    Context, Div, FocusHandle, FontWeight, KeyDownEvent, Pixels, ScrollHandle, Stateful, Window, div, prelude::*, px,
+    rgb, transparent_black,
 };
+use std::cell::Cell;
 use std::rc::Rc;
 
 pub(super) fn notice<T>(
@@ -48,7 +49,8 @@ impl Field {
 
 struct List {
     scroll: ScrollHandle,
-    origin: Point<Pixels>,
+    original_top: Pixels,
+    top: Rc<Cell<Pixels>>,
     reader: FocusHandle,
     trigger: FocusHandle,
     items: Vec<FocusHandle>,
@@ -70,7 +72,9 @@ impl Choices {
 
     pub(super) fn hide(&mut self) {
         if let Some(list) = self.0.take() {
-            list.scroll.set_offset(list.origin);
+            let mut offset = list.scroll.offset();
+            offset.y += list.original_top - list.top.get();
+            list.scroll.set_offset(offset);
         }
     }
 
@@ -118,6 +122,7 @@ pub(super) fn activate(
     action: impl Fn(&mut Settings, &mut Window, &mut Context<Settings>) + 'static,
 ) -> Stateful<Div> {
     let weak = cx.weak_entity();
+    let row = row.on_mouse_down(gpui::MouseButton::Left, |_, w, _| w.prevent_default());
     bind_activate(fresh_click(row), enabled, move |w, cx| {
         let _ = weak.update(cx, |this, cx| action(this, w, cx));
     })
@@ -192,6 +197,8 @@ impl Rows<'_> {
                     }),
             )
             .child(layout::disclosure(open));
+        let top: Rc<Cell<Pixels>> = list.map(|l| l.top.clone()).unwrap_or_default();
+        let position = top.clone();
         let trigger = activate(main, enabled, cx, move |this, w, cx| {
             if open {
                 owner(this).close(w, cx);
@@ -200,7 +207,8 @@ impl Rows<'_> {
                 w.focus(&items[selected.unwrap_or(0)], cx);
                 owner(this).0 = Some(List {
                     scroll: this.navigation.content.clone(),
-                    origin: this.navigation.content.offset(),
+                    original_top: top.get(),
+                    top: top.clone(),
                     reader: this.navigation.reader.clone(),
                     trigger: focus.clone(),
                     items,
@@ -209,7 +217,12 @@ impl Rows<'_> {
             this.navigation.reveal = true;
             cx.notify();
         });
-        let group = div().flex().flex_col().min_w_0().child(trigger);
+        let group = div()
+            .flex()
+            .flex_col()
+            .min_w_0()
+            .child(trigger)
+            .on_children_prepainted(move |children, _, _| position.set(children[0].top()));
         let with_note = |group: Div| {
             group.when_some(field.description, |d, description| {
                 d.child(
