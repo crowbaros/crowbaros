@@ -272,8 +272,13 @@ impl Settings {
         if self.pages.any_save_busy() || !self.pages.active(self.page).can_refresh() {
             return;
         }
-        if self.pages.active_mut(self.page).refresh(cx) && self.close_guard.confirming_close {
+        if !self.pages.active_mut(self.page).refresh(cx) {
+            return;
+        }
+        if self.close_guard.confirming_close {
             self.dismiss_close_confirmation(window, cx);
+        } else if self.page != PageId::Appearance && self.navigation.reader.contains_focused(window, cx) {
+            window.focus(&self.footer_refresh_focus, cx);
         }
     }
 

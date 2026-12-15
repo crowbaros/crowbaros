@@ -244,8 +244,10 @@ work from a terminal too.
 
 On pages such as Sound and About, choose **Refresh** or press **F5**
 to read the current settings again. The footer shows progress while
-Settings reads. In a small window, choose **Error details** to read
-a message and **Back** to return to the page.
+Settings reads. Pressing F5 from a control inside the page moves
+focus to **Refresh** so a new item cannot take over that control’s
+focus. In a small window, choose **Error details** to read a message
+and **Back** to return to the page.
 
 Use the wheel, drag the scrollbar or press **Page Up** and **Page Down**.
 **Home** and **End** go to the top and bottom. In a text field, Home
