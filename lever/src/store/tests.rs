@@ -3089,6 +3089,11 @@ fn a_saved_review_cancellation_keeps_the_queue_unless_the_person_also_stops_the_
 
 #[test]
 fn an_interrupted_group_keeps_its_ordered_receipt_and_never_starts_a_return_on_recovery() {
+    check_interrupted_group_recovery(19);
+    check_interrupted_group_recovery(25);
+}
+
+fn check_interrupted_group_recovery(version: u32) {
     let store = store_in_temp("group-recovery");
     let path = store.path().to_owned();
     begin_thread(&store, "parent", "Check a change");
@@ -3134,15 +3139,25 @@ fn an_interrupted_group_keeps_its_ordered_receipt_and_never_starts_a_return_on_r
     store.finish_turn("three", 1, &TurnState::Done, None, 13).unwrap();
     assert!(store.finish_task("three", 1, 13).unwrap().unwrap().ready.is_none());
     store.close().unwrap();
-    Connection::open(&path)
-        .unwrap()
+    let legacy = Connection::open(&path).unwrap();
+    if version == 19 {
+        legacy
+            .execute_batch("ALTER TABLE task_groups DROP COLUMN kind;")
+            .unwrap();
+    }
+    legacy
         .execute_batch(
-            "ALTER TABLE task_groups DROP COLUMN kind;
-             ALTER TABLE turns DROP COLUMN done_when;
-             ALTER TABLE turns DROP COLUMN stop_when;
-             UPDATE meta SET value='19' WHERE key='schema_version';",
+            "ALTER TABLE turns DROP COLUMN done_when;
+             ALTER TABLE turns DROP COLUMN stop_when;",
         )
         .unwrap();
+    legacy
+        .execute(
+            "UPDATE meta SET value=?1 WHERE key='schema_version'",
+            [version.to_string()],
+        )
+        .unwrap();
+    drop(legacy);
     let first = TaskResultPage {
         task: tasks[0].id.clone(),
         offset: 0,

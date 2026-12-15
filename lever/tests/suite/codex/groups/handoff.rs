@@ -140,6 +140,49 @@ fn a_verified_destination_receives_live_assignments_then_one_group_report() {
 }
 
 #[test]
+fn a_move_keeps_full_assignment_conditions_separate_from_the_history_budget() {
+    let dir = TempDir::new();
+    let other = TempDir::new();
+    let (lever, mut peer, parent) = setup(&dir.0, &other.0);
+    let mut request = give("handoff", &["wait", "Read one", "Read two"]);
+    let assignments = &mut request["arguments"]["assignments"];
+    for (index, marker) in [(1, "@"), (2, "$")] {
+        assignments[index]["done_when"] = json!(marker.repeat(4096));
+        assignments[index]["stop_when"] = json!("<é>".repeat(1024));
+    }
+    let n = send_calls(&dir.0, &mut peer, &parent, json!([request]));
+    let receipt = tool_results(&mut peer, &parent, n);
+    let tasks = &receipt["replies"][0]["tasks"];
+    let busy = tasks[0]["child"].as_str().unwrap();
+    let db = store(&lever);
+    wait_until("two finished assignments", || {
+        db.query_row("SELECT COUNT(*) FROM tasks WHERE state='done'", [], |r| {
+            r.get::<_, i64>(0)
+        })
+        .unwrap()
+            == 2
+    });
+    let moved = open(&mut peer, &parent);
+    assert_eq!(text_of(&turn_events(&mut peer, &parent, moved)), "answered");
+    let input = &prompts(&other.0)[0];
+    assert!(input.ends_with("Continue here"));
+    let snapshot = input.lines().find(|line| line.starts_with("[{")).unwrap();
+    assert!(snapshot.len() > crowbar_lever::handoff::MAX_HANDOFF_BYTES);
+    let live: Vec<Value> = serde_json::from_str(snapshot).unwrap();
+    assert_eq!(live.len(), 3);
+    assert_eq!(call(&mut peer, json!({"op":"stop","thread":busy}))["reply"], "ok");
+    let results = report(&mut peer, &parent, moved);
+    for index in [1, 2] {
+        assert_eq!(live[index]["id"], tasks[index]["task"]);
+        for field in ["done_when", "stop_when"] {
+            let expected = &request["arguments"]["assignments"][index][field];
+            assert_eq!(live[index]["conditions"][field], *expected);
+            assert_eq!(results[index]["conditions"][field], *expected);
+        }
+    }
+}
+
+#[test]
 fn a_handoff_tracks_the_reassigned_turn_and_leaves_a_promoted_decision_in_its_child() {
     let dir = TempDir::new();
     let other = TempDir::new();

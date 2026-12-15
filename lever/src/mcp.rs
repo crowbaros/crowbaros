@@ -204,9 +204,9 @@ pub(crate) fn review_tool_definitions() -> Vec<Value> {
                             "instance":name,"model":name,"effort":name,"purpose":purpose,
                             "brief":{"type":"string","minLength":1,"description":"The goal for this child. A plain brief is enough. Keep the whole message, including conditions, selected context and formatting, within 64 KiB."},
                             "done_when":{"type":"string","minLength":1,"maxLength":crowbar_protocol::lever::MAX_CONDITION_BYTES,
-                                "description":"What observable result would satisfy this assignment, up to 4 KiB. The parent request can remain open when the child finishes."},
+                                "description":"Observable result for this assignment, up to 4096 UTF-8 bytes. The parent request can remain open when the child finishes."},
                             "stop_when":{"type":"string","minLength":1,"maxLength":crowbar_protocol::lever::MAX_CONDITION_BYTES,
-                                "description":"Where the child should stop, up to 4 KiB. Conditions grant no access and cannot answer requests."}
+                                "description":"Where the child should stop, up to 4096 UTF-8 bytes. Conditions grant no access and cannot answer requests."}
                         },
                         "required":["instance","model","effort","brief"],"additionalProperties":false
                     }
