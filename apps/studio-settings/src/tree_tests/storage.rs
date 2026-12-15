@@ -567,3 +567,84 @@ fn a_new_validation_error_does_not_repeat_the_last_snapshot_success(cx: &mut Tes
     click_control(cx, Role::Button, "Error details");
     visible(cx, Role::Alert, "A snapshot already has this name.");
 }
+
+fn visible_target(view: &Entity<Settings>, cx: &mut VisualTestContext, label: &'static str) {
+    let scroll = cx.read(|cx| view.read(cx).navigation.content.clone());
+    let area = scroll.bounds();
+    let name = cx.debug_bounds(label).expect("snapshot name");
+    let action = format!("Restore snapshot {label}");
+    focused(cx, Role::Button, &action);
+    let restore = assert_window_tree(cx)
+        .find(Role::Button, &action)
+        .unwrap()
+        .bounds
+        .unwrap();
+    let scale = cx.update(|w, _| f64::from(w.scale_factor()));
+    assert!(
+        name.top() >= area.top() && name.bottom() <= area.bottom(),
+        "{label} at {name:?} outside {area:?}"
+    );
+    assert!(
+        restore.y0 >= f64::from(f32::from(area.top())) * scale
+            && restore.y1 <= f64::from(f32::from(area.bottom())) * scale,
+        "{restore:?} outside {area:?}"
+    );
+}
+
+#[gpui::test]
+fn a_name_error_and_a_cancelled_restore_leave_the_target_visible(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let (data, view, cx) = actions(cx, &dir);
+    resize(cx, 213., 133.);
+    for _ in 0..3 {
+        keypress(cx, "tab");
+    }
+    focused(cx, Role::Button, "Create snapshot…");
+    keypress(cx, "enter");
+    keypress(cx, "tab");
+    visible(cx, Role::Button, "Error details");
+    visible_target(&view, cx, "pre-upgrade");
+    data.lock().unwrap().refuse = true;
+    keypress(cx, "enter");
+    assert_eq!(data.lock().unwrap().requests, ["restore pre-upgrade"]);
+    visible(cx, Role::Button, "Error details");
+    visible_target(&view, cx, "pre-upgrade");
+    click_control(cx, Role::Button, "Error details");
+    visible(cx, Role::Alert, "Cancelled.");
+}
+
+#[test]
+fn switching_between_similar_snapshot_names_reveals_the_whole_target() {
+    let platform = gpui_platform::current_platform(true);
+    let mut app = TestAppContext::build_with_text_system(gpui::TestDispatcher::new(0), None, platform.text_system());
+    app.update(crowbar_ui::load_fonts);
+    let dir = tempfile::tempdir().unwrap();
+    let first = "WWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWW1";
+    let second = "WWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWW2";
+    let third = "before-an-update-with-many-long-words-and-a-date";
+    let names = [first, second, third];
+    let (view, cx) = open(&mut app, &dir, move |report| {
+        let snapshots = &mut report.inventory.as_mut().unwrap().snapshots;
+        let base = snapshots[0].clone();
+        *snapshots = names
+            .into_iter()
+            .map(|label| Snapshot {
+                label: label.into(),
+                ..base.clone()
+            })
+            .collect();
+    });
+    for (width, height) in [(209., 129.), (213., 133.), (355., 133.), (356., 133.), (640., 133.)] {
+        resize(cx, width, height);
+        click_control(cx, Role::Button, "Refresh");
+        focused(cx, Role::Button, "Refresh");
+        for label in [third, second, first] {
+            keypress(cx, "shift-tab");
+            visible_target(&view, cx, label);
+        }
+        for label in [second, third] {
+            keypress(cx, "tab");
+            visible_target(&view, cx, label);
+        }
+    }
+}
