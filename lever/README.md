@@ -2020,13 +2020,23 @@ Model and mode with [`send`](#send).
 Children keep their threads, access and original assignments. You can
 still open a child to steer it or answer its question. Finished groups
 wait, and Lever refuses new assignments until the choice settles. If the
-new session cannot open or prove its access, retry or select the original
-instance. An unsuccessful check sends no assignment text to that session.
+new session cannot open or prove its access, send another message to
+retry or select the original instance. On a retry, earlier queued messages
+still go first. An unsuccessful check sends no assignment text to that
+session. Only the person can change the pending destination, Model or
+effort while results are due.
 
 Lever checks the receiving harness’s main session, the actual project
-folder and access that covers the children. Each session confirms its own
-access. After upgrading an older store, send the parent a message so its
-session can confirm access before you give it another assignment.
+folder and access that covers the children. Replacing the directory at
+the same path prevents the new session from receiving the assignments
+or their results. The parent keeps its folder until the last report is
+settled, even when only an independent child still owes a result.
+
+Each session confirms its own access. After upgrading an older store,
+send the parent a message so its session can confirm access before you
+give it another assignment. You can still read earlier answers in their
+child threads. The bridge withholds results from assignments saved
+without a verifiable folder identity.
 
 The first ordinary message carries the attached assignments in groups
 where at least one attached child is still working. Each entry shows
