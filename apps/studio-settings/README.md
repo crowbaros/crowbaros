@@ -374,9 +374,10 @@ If the page says **No Bluetooth adapter**, connect an adapter and
 choose **Refresh**. If Bluetooth is unavailable, the page explains why.
 
 Turn Bluetooth on and choose **Scan** to look for nearby devices.
-Choose **Refresh** to see the results. **Stop scan** ends the search.
-In a short window, scroll past the devices for the adapter’s name
-and address.
+**Stop scan** asks the adapter to stop searching. Choose **Refresh**
+to see the latest results and check whether the adapter is still
+scanning. In a short window, scroll past the devices for the
+adapter’s name and address.
 
 Connected devices come first, followed by paired devices and then
 other available devices. Each row shows the battery level when known.
@@ -388,10 +389,11 @@ shows its actions at a time. Tab to **Pair**, **Connect** or **Disconnect**.
 return to the device. In a small window, closing the actions also
 reveals the full name if it was shortened.
 
-**Refresh** and F5 keep focus on the device or action while the list
-changes order. If the pairing or connection changes, focus returns to
-the device. If it disappears, focus moves to **Refresh** or, during a
-close confirmation, **Keep editing**.
+**Refresh** and F5 keep focus on the device or action when the list
+changes order or a device at the same address reports a new name.
+If the pairing or connection changes, focus returns to the device.
+If it disappears, focus moves to **Refresh** or, during a close
+confirmation, **Keep editing**.
 
 ![One Light showing the Bluetooth switch, Scan and four example devices with their connection and battery details](docs/assets/bluetooth-devices.webp)
 
