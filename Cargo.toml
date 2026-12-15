@@ -72,6 +72,12 @@ gpui-pre-wgpu = { path = "third_party/gpui/gpui-source/gpui_wgpu" }
 # Line tables keep backtraces while cutting debug info size and link time (overridden in CI).
 debug = "line-tables-only"
 
+[profile.test.package.image-webp]
+opt-level = 2
+
+[profile.test.package.xtask]
+opt-level = 1
+
 [profile.release]
 opt-level = 2
 debug = 0
