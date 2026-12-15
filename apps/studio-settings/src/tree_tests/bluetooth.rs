@@ -669,7 +669,7 @@ fn a_short_window_opens_on_controls_and_the_first_device_before_adapter_details(
         radio.change(|adapter, devices| {
             adapter.alias = "Studio Workshop and Conference Room Adapter".into();
             devices[0].connected = true;
-        })
+        });
     });
     let scroll = cx.read(|cx| view.read(cx).navigation.content.clone());
     for (width, height) in [(209., 129.), (213., 133.), (356., 133.), (456., 133.), (640., 133.)] {
