@@ -170,10 +170,8 @@ pub(crate) fn build_discovery_env(config: &HarnessConfig) -> (Vec<(String, Strin
         .and_then(|val| val.as_object().cloned())
         .unwrap_or_default();
     cfg_map.insert("update".to_string(), json!("disable"));
-    env_set.push((
-        "OPENCODE_CONFIG_CONTENT".to_string(),
-        Value::Object(cfg_map).to_string(),
-    ));
+    let content = super::permissions::config_for_spawn(Value::Object(cfg_map), &mut env_set);
+    env_set.push(("OPENCODE_CONFIG_CONTENT".to_string(), content));
     env_set.push(("OPENCODE_DISABLE_FREE_MODELS".to_string(), "1".to_string()));
     env_set.push(("OPENCODE_DISABLE_MODELS_FETCH".to_string(), "1".to_string()));
     (env_set, vec!["PWD", crate::actions::ENV_THREAD_ID])

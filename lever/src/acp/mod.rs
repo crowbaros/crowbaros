@@ -29,8 +29,8 @@ mod workers;
 mod tests;
 
 pub(crate) use dialect::{
-    AcpDialect, ChildUpdateBody, ChildUpdateEnvelope, GenericAcpDialect, QuestionForms, ReadLaunch, Worker,
-    WorkerBatch, WorkerLinks,
+    AcpDialect, ChildUpdateBody, ChildUpdateEnvelope, GenericAcpDialect, QuestionForms, ReadLaunch, SpawnEnvResult,
+    Worker, WorkerBatch, WorkerLinks,
 };
 pub(crate) use discovery::AcpSessionDiscoverer;
 pub(crate) use review::{AcpReview, ReviewProbe};
@@ -438,7 +438,7 @@ impl AcpHarness {
         let thread_id = options.thread_id.clone().filter(|_| !options.unsaved);
         let wayland_display = options.wayland_display.clone();
         let suggestions = options.prompt_suggestions && thread_id.is_some();
-        let (mut env_set, mut env_remove) = dialect.prepare_spawn_env(config, options);
+        let (mut env_set, mut env_remove) = dialect.prepare_spawn_env(config, options)?;
         env_set.retain(|(k, _)| k != crate::actions::ENV_THREAD_ID);
         if let Some(tid) = thread_id.filter(|s| !s.is_empty()) {
             env_set.push((crate::actions::ENV_THREAD_ID.to_string(), tid));

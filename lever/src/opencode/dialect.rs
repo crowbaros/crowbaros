@@ -77,11 +77,7 @@ impl AcpDialect for OpenCodeAcpDialect {
             && !self.is_launcher_placeholder_title(update["title"].as_str().unwrap_or_default().trim())
     }
 
-    fn prepare_spawn_env(
-        &self,
-        config: &HarnessConfig,
-        options: HarnessLaunchOptions,
-    ) -> (Vec<(String, String)>, Vec<&'static str>) {
+    fn prepare_spawn_env(&self, config: &HarnessConfig, options: HarnessLaunchOptions) -> crate::acp::SpawnEnvResult {
         self.has_config_mcp.store(
             options
                 .mcp_server

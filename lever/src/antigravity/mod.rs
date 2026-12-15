@@ -149,12 +149,8 @@ impl AcpDialect for AntigravityDialect {
             && update["name"] == "read_file"
     }
 
-    fn prepare_spawn_env(
-        &self,
-        config: &HarnessConfig,
-        _options: HarnessLaunchOptions,
-    ) -> (Vec<(String, String)>, Vec<&'static str>) {
-        (config.env.clone(), ANTIGRAVITY_INHERITED_ENV.to_vec())
+    fn prepare_spawn_env(&self, config: &HarnessConfig, _options: HarnessLaunchOptions) -> acp::SpawnEnvResult {
+        Ok((config.env.clone(), ANTIGRAVITY_INHERITED_ENV.to_vec()))
     }
 
     fn prepare_discovery_env(&self, config: &HarnessConfig) -> (Vec<(String, String)>, Vec<&'static str>) {

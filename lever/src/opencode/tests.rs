@@ -10,6 +10,7 @@ use crowbar_fs::dir_watcher::Target;
 use crowbar_protocol::lever::HarnessKind;
 use serde_json::{Value, json};
 use std::collections::HashMap;
+use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
@@ -1083,23 +1084,27 @@ fn opencode_ask_first_allows_readonly_and_root_os_actions_and_asks_for_non_root_
     );
 }
 
-#[test]
-fn large_action_permissions_fit_the_spawn_environment_without_changing_a_rule() {
-    let spec = McpServerSpec::crowbar(
+fn sensor_catalog(count: usize) -> McpServerSpec {
+    McpServerSpec::crowbar(
         PathBuf::from("/usr/local/bin/crowbar-lever"),
         Path::new("/tmp/tools.sock"),
         "fixture",
         "",
     )
     .with_action_permissions(
-        (0..4096)
+        (0..count)
             .map(|i| crate::actions::ActionPermission {
                 tool_name: format!("sensor_read_{i:04}"),
                 mutates: i % 2 == 0,
                 needs_root: i % 3 == 0,
             })
             .collect(),
-    );
+    )
+}
+
+#[test]
+fn large_action_permissions_fit_the_spawn_environment_without_changing_a_rule() {
+    let spec = sensor_catalog(4096);
     let existing = json!({
         "model":"{env:MY_MODEL}",
         "permission":{"crowbar_sensor_read_4095":"deny","edit":{"{env:MY_FOLDER}/résumé":"ask"}},
@@ -1108,23 +1113,85 @@ fn large_action_permissions_fit_the_spawn_environment_without_changing_a_rule() 
     .to_string();
     let expected = opencode_config_content_with_mcp(Some(&existing), &[], Some(&spec), None);
     assert!(expected.len() > 2 * 128 * 1024);
-    let (env, _) = build_harness_env_with_mcp(&[], Some(&existing), &[], false, None, Some(&spec));
-    let mut content = env
-        .iter()
-        .find(|(k, _)| k == "OPENCODE_CONFIG_CONTENT")
-        .unwrap()
-        .1
-        .clone();
+    let (env, _) = build_harness_env_with_mcp(&[], Some(&existing), &[], false, None, Some(&spec)).unwrap();
+    let content = expanded_config(&env);
     assert!(content.contains("{env:MY_MODEL}"));
     assert_eq!(content.matches("{env:MY_FOLDER}").count(), 3);
+    assert_eq!(content, expected);
+}
+
+#[test]
+fn a_personal_wildcard_effect_expands_once_for_every_action() {
+    let spec = sensor_catalog(2048);
+    let existing = json!({
+        "permission":{"crowbar_*":"{env:SENSOR_POLICY}", "crowbar_sensor_read_0000":"ask"},
+        "agent":{ASK_FIRST_GENERAL_SUBAGENT:{"permission":{"crowbar_sensor_read_0001":"allow"}}}
+    })
+    .to_string();
+    let extra = [("SENSOR_POLICY".to_string(), "deny".to_string())];
+    let expected = opencode_config_content_with_mcp(Some(&existing), &[], Some(&spec), None)
+        .replace("{env:SENSOR_POLICY}", "deny");
+    let (env, _) = build_harness_env_with_mcp(&extra, Some(&existing), &[], false, None, Some(&spec)).unwrap();
+    let content = expanded_config(&env);
+    assert_eq!(content, expected);
+    let config: Value = serde_json::from_str(&content).unwrap();
+    let primary = &config["agent"][ASK_FIRST_AGENT]["permission"];
+    assert_eq!(primary["crowbar_sensor_read_0000"]["*"], "ask");
+    assert_eq!(primary["crowbar_sensor_read_2047"]["*"], "deny");
+}
+
+#[test]
+fn a_large_personal_permission_map_with_an_unfinished_reference_stays_intact() {
+    let existing = json!({
+        "permission":{"edit":{"{file:unfinished":"ask"}, "read":{"*":"deny","long/path/".repeat(13500):"ask"}}
+    })
+    .to_string();
+    let expected = opencode_config_content_with_mcp(Some(&existing), &[], None, None);
+    let (env, _) = build_harness_env_with_mcp(&[], Some(&existing), &[], false, None, None).unwrap();
+    assert_eq!(expanded_config(&env), expected);
+    let config = opencode_config_with_env(vec![("OPENCODE_CONFIG_CONTENT".into(), existing.clone())]);
+    let (discovery, _) = build_discovery_env(&config);
+    let mut expected: Value = serde_json::from_str(&existing).unwrap();
+    expected["update"] = "disable".into();
+    assert_eq!(expanded_config(&discovery), expected.to_string());
+}
+
+#[test]
+fn opencode_refuses_oversized_settings_without_exposing_their_contents() {
+    let existing = json!({"instructions":["fixture".repeat(20_000)]}).to_string();
+    let error = build_harness_env_with_mcp(&[], Some(&existing), &[], false, None, None)
+        .unwrap_err()
+        .to_string();
+    assert!(error.contains("128 KiB"));
+    assert!(!error.contains("fixture"));
+}
+
+fn expanded_config(env: &[(String, String)]) -> String {
     for (key, value) in env {
         assert!(key.len() + value.len() + 2 <= 128 * 1024, "{key}");
         if key.starts_with("CROWBAR_OPENCODE_RULES_") {
             assert!(!value.contains("CROWBAR_MCP_AUTH"));
         }
-        content = content.replace(&format!("{{env:{key}}}"), &value);
     }
-    assert_eq!(content, expected);
+    let mut rest = env
+        .iter()
+        .find(|(k, _)| k == "OPENCODE_CONFIG_CONTENT")
+        .unwrap()
+        .1
+        .as_str();
+    let mut expanded = String::new();
+    while let Some((before, after)) = rest.split_once("{env:") {
+        expanded.push_str(before);
+        let (key, tail) = after.split_once('}').unwrap();
+        if let Some((_, value)) = env.iter().find(|(k, _)| k == key) {
+            expanded.push_str(value);
+        } else {
+            write!(expanded, "{{env:{key}}}").unwrap();
+        }
+        rest = tail;
+    }
+    expanded.push_str(rest);
+    expanded
 }
 
 #[test]
@@ -1767,7 +1834,9 @@ fn settings_named_twice() -> Vec<(String, String)> {
 #[test]
 fn a_harness_is_started_with_the_settings_its_instance_names_last() {
     let config = opencode_config_with_env(settings_named_twice());
-    let (env_set, _) = OpenCodeAcpDialect::default().prepare_spawn_env(&config, HarnessLaunchOptions::default());
+    let (env_set, _) = OpenCodeAcpDialect::default()
+        .prepare_spawn_env(&config, HarnessLaunchOptions::default())
+        .unwrap();
     let contents = config_contents(&env_set);
     assert_eq!(contents.len(), 1);
     assert_eq!(contents[0]["theme"], "last");
@@ -1776,7 +1845,9 @@ fn a_harness_is_started_with_the_settings_its_instance_names_last() {
 #[test]
 fn a_harness_is_started_with_settings_of_levers_own_where_its_instance_names_none_that_parse() {
     let config = opencode_config_with_env(vec![("OPENCODE_CONFIG_CONTENT".into(), String::new())]);
-    let (env_set, _) = OpenCodeAcpDialect::default().prepare_spawn_env(&config, HarnessLaunchOptions::default());
+    let (env_set, _) = OpenCodeAcpDialect::default()
+        .prepare_spawn_env(&config, HarnessLaunchOptions::default())
+        .unwrap();
     let contents = config_contents(&env_set);
     assert_eq!(contents.len(), 1);
     assert_eq!(contents[0]["update"], "disable");

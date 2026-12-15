@@ -762,7 +762,7 @@ pub fn tool_definitions() -> Value {
         },
         {
             "name": TOOL_SET_WAIT,
-            "description": "Start a future turn on an event or schedule. Each thread can keep eight waits. Stop holds them until the person's next message. Returns a wait ID.",
+            "description": "Start a future turn on an event or schedule. A thread can keep eight waits. Each can start one turn a minute and 12 an hour. Stop holds them until the person's next message. Returns a wait ID.",
             "inputSchema": {
                 "type": "object",
                 "properties": {

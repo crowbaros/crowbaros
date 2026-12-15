@@ -115,10 +115,11 @@ pub(crate) fn parse_description(bytes: &[u8]) -> Result<Vec<ActionTool>, String>
                 "OS action '{tool_name}' input_schema must be a JSON Schema object."
             ));
         }
+        let command = format!("{} {}", action.thing, action.act);
         let summary = [action.summary.trim(), action.description.trim()]
             .into_iter()
             .find(|s| !s.is_empty())
-            .unwrap_or(&tool_name);
+            .unwrap_or(&command);
         let description = match (action.needs_root, action.mutates) {
             (true, true) => format!("{summary} Runs as root and may require the person's yes."),
             (true, false) => format!("{summary} Reads as root."),
@@ -142,6 +143,9 @@ pub(crate) fn parse_description(bytes: &[u8]) -> Result<Vec<ActionTool>, String>
 struct BinaryFingerprint {
     dev: u64,
     ino: u64,
+    mode: u32,
+    uid: u32,
+    gid: u32,
     len: u64,
     mtime_sec: i64,
     mtime_nsec: i64,
@@ -155,6 +159,9 @@ fn binary_fingerprint(path: &Path) -> Option<BinaryFingerprint> {
     Some(BinaryFingerprint {
         dev: meta.dev(),
         ino: meta.ino(),
+        mode: meta.mode(),
+        uid: meta.uid(),
+        gid: meta.gid(),
         len: meta.len(),
         mtime_sec: meta.mtime(),
         mtime_nsec: meta.mtime_nsec(),
@@ -657,7 +664,7 @@ mod tests {
             tools[1].to_mcp_tool_json()["description"],
             "List snapshots. Reads as root."
         );
-        assert_eq!(tools[2].to_mcp_tool_json()["description"], "night_light_set");
+        assert_eq!(tools[2].to_mcp_tool_json()["description"], "night-light set");
     }
 
     #[test]
@@ -775,7 +782,7 @@ mod tests {
             "#!/bin/sh\nif [ ! -f \"{}\" ]; then\n  echo 'busy' >&2\n  exit 1\nfi\ncat <<'EOF'\n{{\"schema_version\":1,\"actions\":[{{\"thing\":\"appearance\",\"act\":\"get\",\"summary\":\"Read\",\"description\":\"Read\",\"mutates\":false,\"needs_root\":false,\"input_schema\":{{\"type\":\"object\",\"properties\":{{}}}}}}]}}\nEOF\n",
             flag.display()
         );
-        fs::write(&bin, &body).unwrap();
+        fs::write(&bin, body).unwrap();
         fs::set_permissions(&bin, fs::Permissions::from_mode(0o755)).unwrap();
 
         let mut catalog = ActionCatalog::new(Some(bin.clone()));
@@ -787,7 +794,7 @@ mod tests {
         assert_eq!(catalog.tools()[0].tool_name, "appearance_get");
 
         fs::remove_file(&flag).unwrap();
-        fs::write(&bin, format!("{body}\n")).unwrap();
+        fs::set_permissions(&bin, fs::Permissions::from_mode(0o700)).unwrap();
         assert!(catalog.refresh().is_err());
         assert!(catalog.mcp_tool_definitions().is_empty());
         assert!(catalog.permission_specs().is_empty());

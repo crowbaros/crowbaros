@@ -1453,8 +1453,8 @@ ACP today:
 The `crowbar` MCP server describes its scope at initialization. Its
 `tools/list` includes every available OS action by name with the full
 input schema from `crowbar describe`. The tool description uses the
-action's summary, falling back to the longer description or the tool
-name, and says when it needs root. The command still gives the longer
+action's summary, falling back to the longer description or the two
+command words, and says when it needs root. The command gives the longer
 descriptions and output schemas. Lever accepts up to 4 MiB from
 `crowbar describe` on stdout. Action results and stderr each keep their
 256 KiB limit.
@@ -1462,21 +1462,26 @@ descriptions and output schemas. Lever accepts up to 4 MiB from
 A harness can index the list and look up tools as needed. Codex and
 Claude Code support this. Clients without search can use the list
 directly. Lever sets `codemode: false` for OpenCode because Code Mode
-can omit every Crowbar action from the initial catalog. If the config
-would exceed 128 KiB in a single environment entry, Lever gives OpenCode
-the two sets of Ask first rules in bounded entries. OpenCode expands
-their `{env:…}` references before reading the config. Each action keeps
-its own rules, including the person's overrides. The
+can omit every Crowbar action from the initial catalog. The
 [installed CLI checks](../docs/development/lever-action-discovery-2026-12-15.md)
 show which names and schema fields reached a scripted provider.
+
+If OpenCode's settings exceed 128 KiB in one environment entry, Lever
+splits the Ask first and top-level permissions across bounded entries.
+OpenCode expands environment references once. Lever can include
+`allow`, `ask` and `deny` directly in the split rules when a variable
+gives that value. Other references stay in the main configuration for
+OpenCode to expand. If it still cannot fit, Lever reports the limit
+before launching the harness. The [permission checks](../docs/development/lever-action-permissions-2026-12-15.md)
+cover a wildcard and the person's exceptions.
 
 Either way the harness calls the same named tool. A lookup grants no
 access. Lever uses one catalog for the permission check and the call.
 The thread's permissions, Fulcrum's protected asks and the record of
-the act still apply. When the command changes, Lever drops the old
-catalog. If the command disappears, loses all execute bits or fails to
-describe its actions, cached names are unavailable until a later refresh
-succeeds.
+the act still apply. Lever reloads the catalog when the command changes,
+including its owner, group or permissions. If the command disappears
+or fails to describe its actions, cached names are unavailable until a
+later refresh succeeds.
 
 ### The tree of a window's controls
 

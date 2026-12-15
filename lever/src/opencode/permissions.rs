@@ -1,6 +1,6 @@
 //! OpenCode Ask-first agent rules, config merging, and MCP server registration.
 
-use super::discoverer::env_var;
+use super::discoverer::{configured_var, env_var};
 use super::jsonc::parse_jsonc;
 use crate::mcp::{self, McpServerSpec};
 use crowbar_protocol::lever::{OPENCODE_CONFIG_DIR_ENV, prefixed_tool_name};
@@ -228,7 +228,7 @@ pub(crate) fn build_harness_env(
     person: &[Value],
     free_hosted_models: bool,
 ) -> (Vec<(String, String)>, Vec<&'static str>) {
-    build_harness_env_with_mcp(extra, existing_config_content, person, free_hosted_models, None, None)
+    build_harness_env_with_mcp(extra, existing_config_content, person, free_hosted_models, None, None).unwrap()
 }
 
 /// Like `build_harness_env`, also registering Lever's `crowbar` MCP server
@@ -242,7 +242,7 @@ pub(crate) fn build_harness_env_with_mcp(
     free_hosted_models: bool,
     background_compaction: Option<bool>,
     mcp_server: Option<&McpServerSpec>,
-) -> (Vec<(String, String)>, Vec<&'static str>) {
+) -> crate::acp::SpawnEnvResult {
     let mut env_set: Vec<(String, String)> = extra
         .iter()
         .filter(|(k, _)| {
@@ -254,6 +254,11 @@ pub(crate) fn build_harness_env_with_mcp(
         .collect();
     let config = opencode_config(existing_config_content, person, mcp_server, background_compaction);
     let content = config_for_spawn(config, &mut env_set);
+    if content.len() > MAX_CONFIG_BYTES {
+        return Err(crate::harness::HarnessSpawnError::Harness(
+            "OpenCode settings still exceed 128 KiB after splitting permissions. Shorten the inline configuration or repeated references.".into(),
+        ));
+    }
     env_set.push(("OPENCODE_CONFIG_CONTENT".to_string(), content));
     let mut env_remove = Vec::new();
     if free_hosted_models {
@@ -262,42 +267,89 @@ pub(crate) fn build_harness_env_with_mcp(
         env_set.push(("OPENCODE_DISABLE_FREE_MODELS".to_string(), "1".to_string()));
         env_set.push(("OPENCODE_DISABLE_MODELS_FETCH".to_string(), "1".to_string()));
     }
-    (env_set, env_remove)
+    Ok((env_set, env_remove))
 }
 
 const MAX_ENV_ENTRY: usize = 128 * 1024;
+const MAX_CONFIG_BYTES: usize = MAX_ENV_ENTRY - "OPENCODE_CONFIG_CONTENT=\0".len();
 
-fn config_for_spawn(config: Value, env: &mut Vec<(String, String)>) -> String {
-    let mut content = config.to_string();
-    if content.len() + "OPENCODE_CONFIG_CONTENT=\0".len() <= MAX_ENV_ENTRY {
+pub(super) fn config_for_spawn(mut config: Value, env: &mut Vec<(String, String)>) -> String {
+    let content = config.to_string();
+    if content.len() <= MAX_CONFIG_BYTES {
         return content;
     }
+    let mut replacements = Vec::new();
+    let mut split = |rules: &mut Value| {
+        let references = permission_references(&rules.to_string(), env);
+        *rules = Value::String(crate::sys::random_hex(16));
+        replacements.push((rules.to_string(), references));
+    };
     for agent in [ASK_FIRST_AGENT, ASK_FIRST_GENERAL_SUBAGENT] {
-        let rules = config["agent"][agent]["permission"].to_string();
-        let references = permission_references(&rules, env);
-        content = content.replacen(&rules, &references, 1);
+        if let Some(rules) = config
+            .get_mut("agent")
+            .and_then(|a| a.get_mut(agent))
+            .and_then(|a| a.get_mut("permission"))
+        {
+            split(rules);
+        }
+    }
+    for key in ["permission", "permissions"] {
+        if let Some(rules) = config.get_mut(key) {
+            split(rules);
+        }
+    }
+    let mut content = config.to_string();
+    for (marker, references) in replacements {
+        content = content.replacen(&marker, &references, 1);
     }
     content
 }
 
-fn permission_references(mut rules: &str, env: &mut Vec<(String, String)>) -> String {
+fn permission_references(rules: &str, env: &mut Vec<(String, String)>) -> String {
     let mut references = String::new();
-    while !rules.is_empty() {
-        let substitution = ["{env:", "{file:"].into_iter().filter_map(|s| rules.find(s)).min();
-        if substitution == Some(0) {
-            let end = rules.find('}').map_or(rules.len(), |i| i + 1);
-            references.push_str(&rules[..end]);
-            rules = &rules[end..];
+    let mut literal = String::new();
+    let mut start = 0;
+    for (at, _) in rules.match_indices('{') {
+        if at < start {
             continue;
         }
+        let rest = &rules[at..];
+        if !rest.starts_with("{env:") && !rest.starts_with("{file:") {
+            continue;
+        }
+        let bounded = &rest[..rest.floor_char_boundary(MAX_ENV_ENTRY.min(rest.len()))];
+        let Some(end) = bounded.find(['}', '"']).filter(|&i| bounded.as_bytes()[i] == b'}') else {
+            continue;
+        };
+        let token = &rest[..=end];
+        literal.push_str(&rules[start..at]);
+        if let Some(name) = token.strip_prefix("{env:").and_then(|s| s.strip_suffix('}'))
+            && name.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_')
+            && let Some(effect) = configured_var(env, name)
+            && matches!(effect.as_str(), ALLOW | ASK | DENY)
+        {
+            literal.push_str(&effect);
+        } else {
+            append_permission_chunks(&mut references, &literal, env);
+            literal.clear();
+            references.push_str(token);
+        }
+        start = at + token.len();
+    }
+    literal.push_str(&rules[start..]);
+    append_permission_chunks(&mut references, &literal, env);
+    references
+}
+
+fn append_permission_chunks(references: &mut String, mut text: &str, env: &mut Vec<(String, String)>) {
+    while !text.is_empty() {
         let key = format!("CROWBAR_OPENCODE_RULES_{}", crate::sys::random_hex(8));
         let limit = MAX_ENV_ENTRY - key.len() - 2;
-        let end = rules.floor_char_boundary(substitution.unwrap_or(rules.len()).min(limit));
+        let end = text.floor_char_boundary(text.len().min(limit));
         let _ = write!(references, "{{env:{key}}}");
-        env.push((key, rules[..end].to_owned()));
-        rules = &rules[end..];
+        env.push((key, text[..end].to_owned()));
+        text = &text[end..];
     }
-    references
 }
 
 fn ask_first_primary_permission(person: &[Value], actions: &[crate::actions::ActionPermission]) -> Value {
