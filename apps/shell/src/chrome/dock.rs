@@ -468,14 +468,12 @@ impl Render for Dock {
                             this.hover(target.clone(), offset, *entered, cx);
                         }))
                         .on_click(self.click(cx, move |this, event, cx| {
-                            if event.is_keyboard() || event.click_count() == 1 {
-                                if !event.is_keyboard() {
-                                    this.paging.restored();
-                                }
-                                this.hovered = None;
-                                cx.notify();
-                                focus_window(&this.model, &focus_addr, cx);
+                            if !event.is_keyboard() {
+                                this.paging.restored();
                             }
+                            this.hovered = None;
+                            cx.notify();
+                            focus_window(&this.model, &focus_addr, cx);
                         }))
                         .on_aux_click(self.click(cx, move |this, event, cx| {
                             if event.is_right_click() {

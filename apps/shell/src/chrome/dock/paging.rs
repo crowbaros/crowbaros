@@ -39,10 +39,7 @@ impl Paging {
             at: cx.background_executor().now(),
             from_center: event.position - point(w.viewport_size().width * 0.5, px(0.)),
         };
-        let repeated = event.button == MouseButton::Left
-            && self
-                .restored
-                .is_some_and(|last| event.click_count > 1 || press.repeats(last));
+        let repeated = event.button == MouseButton::Left && self.restored.is_some_and(|last| press.repeats(last));
         self.restored = repeated.then_some(press);
         self.pressed = (!repeated).then_some(press);
     }
