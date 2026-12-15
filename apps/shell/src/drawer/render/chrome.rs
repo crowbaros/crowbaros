@@ -1629,7 +1629,7 @@ impl AgentSurface {
         column: f32,
         focused: bool,
         p: Palette,
-        window: &Window,
+        window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Div {
         let state = &controller.state;
@@ -1724,7 +1724,7 @@ impl AgentSurface {
         let stacked = compact || controller.pending_question.is_some() || (with_children && column < 600.);
         let settings = state
             .thread_options_available()
-            .then(|| self.settings(state, compact, p, cx));
+            .then(|| self.settings(state, column, p, cx));
         let buttons = self.composer_action_buttons(controller, p, cx);
         let mut toolbar = div().w_full().pl(px(12.)).pr(px(8.)).pb(px(8.)).flex();
         toolbar = if review && let Some(q) = &controller.pending_question {
@@ -1797,8 +1797,15 @@ impl AgentSurface {
             agent::PendingAskKind::Question(pq) => Some(pq),
             _ => None,
         });
-        div().flex_none().w_full().pt(px(4.)).pb(px(12.)).child(
+        let area = div()
+            .when(self.picker_open, |d| d.flex().flex_col().min_h_0())
+            .when(!self.picker_open, gpui::Styled::flex_none)
+            .w_full()
+            .pt(px(4.))
+            .pb(px(12.));
+        area.child(
             div()
+                .min_h_0()
                 .w(px(column - 2. * style::GUTTER))
                 .mx_auto()
                 .flex()
@@ -1832,6 +1839,7 @@ impl AgentSurface {
                 .child(
                     div()
                         .w_full()
+                        .when(self.picker_open, gpui::Styled::flex_none)
                         .flex()
                         .flex_col()
                         .gap(px(if question.is_some() { 0. } else { 8. }))

@@ -1100,11 +1100,11 @@ fn picker_move_hint_predicts_mode_tightening_and_back_to_session_instance() {
     assert_eq!(picker_move_hint(&state, Some("claude-code"), Some("Claude Code")), None);
     assert_eq!(
         picker_move_hint(&state, Some("opencode"), Some("OpenCode")).as_deref(),
-        Some("Picking a Model moves this thread to OpenCode. Mode will change to Ask first.")
+        Some("Picking a Model moves this thread to OpenCode. “Accept edits” becomes “Ask first”.")
     );
     assert_eq!(
         picker_move_hint(&state, Some("custom-acp"), Some("Custom ACP")).as_deref(),
-        Some("Picking a Model moves this thread to Custom ACP. Mode will change to Ask first.")
+        Some("Picking a Model moves this thread to Custom ACP. “Accept edits” becomes “Ask first”.")
     );
 
     state.apply(
@@ -1141,7 +1141,7 @@ fn picker_move_hint_predicts_mode_tightening_and_back_to_session_instance() {
     );
     assert_eq!(
         picker_move_hint(&state, Some("custom-acp"), Some("Custom ACP")).as_deref(),
-        Some("Picking a Model moves this thread to Custom ACP. Mode will change to Ask first.")
+        Some("Picking a Model moves this thread to Custom ACP. Mode will be Ask first.")
     );
 
     let mut new_thread_state = agent::AgentState::new(true);
@@ -1366,11 +1366,19 @@ fn a_narrow_picker_names_the_destination_and_keeps_settings_in_reach(cx: &mut gp
             {"id":"work","name":"Work","kind":"claude-code","program":"claude","enabled":true,"state":"signed-in"},
             {"id":"target","name":"OpenCode","kind":"opencode","program":"opencode","enabled":true,"state":"signed-in"}
         ]})).unwrap()));
+        let models = (1..=18)
+            .map(|i| {
+                json!({
+                    "id":format!("zen/{i}"), "name":format!("Model {i}"),
+                    "provider":"zen", "provider_name":"OpenCode Zen"
+                })
+            })
+            .collect::<Vec<_>>();
         for message in [
             json!({"reply":"resumed", "thread":"parent", "instance":"work", "model":"example", "effort":"medium",
                 "mode":"accept-edits","turns":[{"turn":1,"message":"Check the work","state":"done","answer":"Done"}]}),
             json!({"reply":"models", "instance":"target", "supported":true,
-                "models":[{"id":"zen/one","name":"Model One","provider":"zen","provider_name":"OpenCode Zen"}],
+                "models":models,
                 "modes":[{"id":"ask-first","name":"Ask first"}]}),
         ] {
             m.agent.handle_event(parse_agent_event(&message).unwrap());
@@ -1378,19 +1386,40 @@ fn a_narrow_picker_names_the_destination_and_keeps_settings_in_reach(cx: &mut gp
     });
     let (view, win) =
         cx.add_window_view(|_, cx| super::AgentSurface::new(model, "Virtual-1".into(), 0., 1080., false, cx));
-    win.simulate_resize(size(px(360.), px(800.)));
     win.update(|w, cx| {
         view.update(cx, |v, cx| {
             v.toggle_picker(w, cx);
             v.pick_harness("target".into(), cx);
         });
     });
-    win.run_until_parked();
     let scale = f64::from(win.update(|w, _| w.scale_factor()));
+    for width in [880., 360.] {
+        win.simulate_resize(size(px(width), px(800.)));
+        win.run_until_parked();
+        let tree = crowbar_ui::capture_window_tree(win).unwrap();
+        let bounds = |role, label| {
+            tree.nodes
+                .iter()
+                .find(|(_, n)| n.role() == role && n.label() == Some(label))
+                .unwrap_or_else(|| panic!("Missing {label}"))
+                .1
+                .bounds()
+                .unwrap()
+        };
+        let harness = bounds(Role::Button, "OpenCode");
+        let provider = bounds(Role::Button, "OpenCode Zen");
+        assert!(harness.width() >= 88. * scale, "{harness:?}");
+        assert!(bounds(Role::Heading, "Harness").x0 <= harness.x0 + 8. * scale);
+        if width < 400. {
+            assert!(harness.y1 <= provider.y0);
+        } else {
+            assert!(harness.x1 <= provider.x0);
+        }
+    }
     let tree = crowbar_ui::capture_window_tree(win).unwrap();
     for (role, label) in [
         (Role::Button, "OpenCode Zen"),
-        (Role::Button, "Model One"),
+        (Role::Button, "Model 1"),
         (Role::Switch, "Free hosted Models"),
         (Role::Button, "Lever Settings"),
         (Role::Status, "Current effort, Medium"),
@@ -1401,7 +1430,7 @@ fn a_narrow_picker_names_the_destination_and_keeps_settings_in_reach(cx: &mut gp
             .iter()
             .find(|(_, n)| n.role() == role && n.label().is_some_and(|name| name.starts_with(label)))
             .unwrap_or_else(|| panic!("Missing {label}"));
-        let bounds = node.bounds().unwrap();
+        let bounds = node.bounds().unwrap_or_else(|| panic!("{label} is out of view"));
         assert!(
             bounds.x0 >= 16. * scale && bounds.x1 <= 344. * scale,
             "{label} {bounds:?}"
@@ -1415,10 +1444,37 @@ fn a_narrow_picker_names_the_destination_and_keeps_settings_in_reach(cx: &mut gp
     };
     assert!(tree.nodes.iter().any(|_| {
         win.simulate_keystrokes("tab");
+        focused(win, "Model 18")
+    }));
+    win.update(gpui::Window::simulate_next_frame);
+    let tree = crowbar_ui::capture_window_tree(win).unwrap();
+    let last = tree.nodes.iter().find(|(id, _)| *id == tree.focus).unwrap();
+    let bounds = last.1.bounds().expect("The last Model scrolls into view on Tab");
+    assert!(bounds.height() >= 26. * scale, "{bounds:?}");
+    assert!(tree.nodes.iter().any(|_| {
+        win.simulate_keystrokes("tab");
         focused(win, "Free hosted Models")
     }));
     win.simulate_keystrokes("tab");
     assert!(focused(win, "Lever Settings"));
+    for height in [540., 480.] {
+        win.simulate_resize(size(px(360.), px(height)));
+        win.simulate_keystrokes("shift-tab tab");
+        win.update(gpui::Window::simulate_next_frame);
+        win.run_until_parked();
+        assert!(focused(win, "Lever Settings"));
+        view.read_with(win, |v, _| {
+            let frame = v.frame.borrow();
+            let control = |name| frame.controls.iter().find(|(id, _, _)| id == name).unwrap().1;
+            let send = control("send");
+            assert!(send.bottom() <= px(height), "{height} {send:?}");
+            let settings = control("picker-settings");
+            assert!(
+                settings.bottom() <= control("picker").top() - px(40.),
+                "{height} {settings:?}"
+            );
+        });
+    }
     win.simulate_keystrokes("escape");
     view.read_with(win, |v, _| assert!(!v.picker_open));
 }

@@ -538,21 +538,19 @@ historical behavior evidence, not a current Fedora workflow.
   eight lines, and then scrolls. What the person typed in a thread and did
   not send is there when they come back to that thread, and when the drawer
   is put away and summoned again. In the box, under what is typed, two
-  controls say what the thread runs on: its harness's icon with its Model and
-  effort, and its mode. Either brings up the picker. It starts with the
-  harness, since two harnesses may each have Models of one provider: the
-  person's harnesses that are on, each as its icon on a rail, then the
-  providers of the harness picked, then the Models of the provider picked.
-  A search looks through every harness on the rail and says which harness
-  and provider each Model it finds is of. Each list scrolls under its
-  heading. On an idle existing thread, every enabled harness on the rail is
-  unlocked: clicking another harness browses its Models without moving the
-  thread. A note names the destination and says when to choose access or
-  when the mode will change to Ask first. The effort and mode controls
-  still refer to the current harness. Browsing back to the live session
+  controls show the harness mark with its Model and effort, and the
+  thread's mode. Either opens the picker. Each harness has a name and a
+  mark. The Harness, Provider and Model lists sit side by side. In a
+  narrow drawer the harnesses sit above the providers and Models.
+  A search looks through every enabled harness and shows the harness and
+  provider for each match. On an idle thread, picking a harness lets
+  the person browse its Models without moving the thread. A note
+  names the destination and says when to choose access or how the mode
+  will change. Effort and mode still refer to the current harness.
+  Browsing back to the live session
   during a pending move shows which harness the thread will stay on.
   Picking a Model sends `set-model` with that instance. While a turn works, other
-  harnesses on the rail are dimmed and locked until the turn ends. When a
+  harnesses are dimmed and locked until the turn ends. When a
   thread moves between harnesses, a centered heading appears in the
   timeline (`Moved` directly before the turn that
   committed the move, `Move failed` in danger tone only on move/handoff
@@ -573,15 +571,15 @@ historical behavior evidence, not a current Fedora workflow.
   compact **Open Lever Settings** button when no harness is on. The picker
   includes the effort levels of the thread's Model, the modes and **Lever
   Settings**. The free hosted Models switch belongs to the OpenCode instance
-  selected on the rail. A harness's icon is the mark of its kind in the mark's own colour,
+  selected in the picker. A harness's icon is the mark of its kind in the mark's own colour,
   with the instance's accent colour at its corner where the person has two
   of that kind, and a harness with no mark shows its letters on its accent.
   The thread list shows the same icon on each row. A pick there sets the thread as `/model`, `/effort`, and `/mode` do,
   and leaves what the message box holds. Escape, the control again, or a
   click anywhere else puts the picker away. Tab moves through its
-  harnesses, providers, Models, effort levels, and modes, and Enter picks the one the
-  keyboard is on. Its lists are no taller than the surface has room for,
-  and scroll past that. The picker shows over a list a slash in the
+  harnesses, providers, Models, effort levels, modes, the free hosted
+  Models switch when available, and Lever Settings. The focused item
+  scrolls into view. Enter picks it. The picker shows over a list a slash in the
   message box would bring up. A thread in full access, which
   asks nothing for what the person's account can do, shows its mode in the
   warning colour with a mark, in the box and in the picker. While a turn works, a message sent from
@@ -791,7 +789,7 @@ historical behavior evidence, not a current Fedora workflow.
   `wrap:<block>` of a block of code, `picker` and `mode`, which bring up the
   picker, and in it `picker-harness:<instance>`, `picker-provider:<id>`,
   `picker-model:<id>` (in a search, `picker-model:<instance>:<id>` for a
-  Model of a harness the rail is not on), `picker-effort:<id>`, and
+  Model on a different harness), `picker-effort:<id>`, and
   `picker-mode:<id>`, and, of an open list, `command:<name>`, `choice:<value>`, and
   `provider:<id>`. A thread adds `root-allowance`. Model setup controls add
   `open-lever-settings`, `picker-settings` and, on OpenCode, `toggle-free-models`.

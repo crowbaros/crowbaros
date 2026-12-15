@@ -113,11 +113,12 @@ pub(crate) fn short_model_name(name: &str) -> &str {
 /// a small window. Never less than three rows.
 pub(crate) fn picker_lists_room(surface_height: f32) -> f32 {
     const AROUND: f32 = 390.;
-    (surface_height - AROUND).clamp(3. * 30. + 16., 420.)
+    (surface_height - AROUND).clamp(MIN_LISTS_ROOM, 420.)
 }
 
 /// The height of a line of a heading over one of the picker's lists.
 const PICKER_HEADING: f32 = 16.;
+const MIN_LISTS_ROOM: f32 = 3. * 30. + 16.;
 
 /// The room one of the picker's lists has under its heading, of the room
 /// they have together. Past it that list scrolls, and its heading stays.
@@ -184,7 +185,12 @@ pub(crate) fn picker_move_hint(
     if state.configured_access(Some(target_id)) || state.configured_access(state.thread_instance()) {
         text.push_str(". Choose access before sending.");
     } else if state.move_tightens_mode(target_id) {
-        text.push_str(". Mode will change to Ask first.");
+        if let Some(mode) = state.shown_mode().filter(|mode| mode != "ask-first") {
+            let current = agent::mode_name(&mode, state.modes());
+            return Some(format!("{text}. “{current}” becomes “Ask first”."));
+        } else {
+            text.push_str(". Mode will be Ask first.");
+        }
     }
     Some(text)
 }
@@ -266,8 +272,50 @@ pub(super) fn settings_control(id: &'static str, p: Palette) -> Stateful<Div> {
         .child("Lever Settings")
 }
 
-/// What a folded desktop context says of itself in the turn's work header:
-/// how many windows a baseline named, or how many changes a delta carried.
+fn picker_tab(button: Stateful<Div>, scrolls: &[&ScrollHandle], window: &mut Window, cx: &mut App) -> Stateful<Div> {
+    let Some(id) = Element::id(&button) else {
+        return button;
+    };
+    let state = window.use_keyed_state(id, cx, |_, cx| {
+        (cx.focus_handle().tab_stop(true), std::cell::Cell::new(None))
+    });
+    let (focus, previous) = state.read(cx);
+    let size = focus.is_focused(window).then(|| window.viewport_size());
+    let button = button.track_focus(focus);
+    if previous.replace(size) == size || size.is_none() {
+        return button;
+    }
+    let scrolls = scrolls.iter().copied().cloned().collect::<Vec<_>>();
+    button.child(
+        canvas(
+            move |mut target, window, _| {
+                for scroll in scrolls {
+                    let clip = scroll.bounds();
+                    let top = clip.top() + px(2.);
+                    let bottom = clip.bottom() - px(2.);
+                    let dy = if target.top() < top {
+                        top - target.top()
+                    } else if target.bottom() > bottom {
+                        bottom - target.bottom()
+                    } else {
+                        continue;
+                    };
+                    let old = scroll.offset().y;
+                    let y = (old + dy).clamp(-scroll.max_offset().y, px(0.));
+                    if y != old {
+                        scroll.set_offset(point(px(0.), y));
+                        target.origin.y += y - old;
+                        window.request_animation_frame();
+                    }
+                }
+            },
+            |_, (), _, _| {},
+        )
+        .absolute()
+        .inset_0(),
+    )
+}
+
 impl AgentSurface {
     pub(super) fn list_panel(
         &self,
@@ -377,14 +425,7 @@ impl AgentSurface {
         }
         let mut body = div().w_full().flex().gap(px(6.));
         if !menu.rail.is_empty() {
-            let mut rail = div()
-                .flex_none()
-                .w(px(108.))
-                .pr(px(6.))
-                .border_r_1()
-                .border_color(rgb(p.line))
-                .flex()
-                .flex_col();
+            let mut rail = div().flex_none().w(px(108.)).pr(px(6.)).flex().flex_col();
             for provider in &menu.rail {
                 let on = Some(&provider.id) == menu.provider.as_ref();
                 let id = format!("provider:{}", provider.id);
@@ -457,8 +498,6 @@ impl AgentSurface {
                         .w_full()
                         .px(px(2.))
                         .pt(px(4.))
-                        .border_t_1()
-                        .border_color(rgb(style::hairline(p)))
                         .flex()
                         .items_center()
                         .flex_wrap()
@@ -496,8 +535,6 @@ impl AgentSurface {
                     .px(px(6.))
                     .pt(px(6.))
                     .pb(px(1.))
-                    .border_t_1()
-                    .border_color(rgb(style::hairline(p)))
                     .font_family("IBM Plex Mono")
                     .text_size(px(style::META))
                     .text_color(rgb(p.muted))
@@ -537,7 +574,8 @@ impl AgentSurface {
     /// and its mode, each a control that brings up the picker. When the target
     /// harness instance is off, removed, or unusable, renders a lightweight
     /// muted harness chip and settings link instead of a stacked banner.
-    pub(super) fn settings(&self, state: &agent::AgentState, compact: bool, p: Palette, cx: &mut Context<Self>) -> Div {
+    pub(super) fn settings(&self, state: &agent::AgentState, column: f32, p: Palette, cx: &mut Context<Self>) -> Div {
+        let compact = column < 520.;
         let fill = if p.is_dark() {
             style::mix(field_fill(p), p.text, 0.08)
         } else {
@@ -725,7 +763,8 @@ impl AgentSurface {
         {
             let name = harness.as_ref().map_or(&pending.to_harness_name, |mark| &mark.name);
             description = format!("Next message to {name} · {description}");
-            runs_on = format!("Next · {name} · {runs_on}");
+            let next = if column < 400. { "" } else { "Next · " };
+            runs_on = format!("{next}{name} · {runs_on}");
         } else if let Some(mark) = &harness {
             description = format!("{} · {description}", mark.name);
         }
@@ -815,17 +854,18 @@ impl AgentSurface {
             })
     }
 
-    /// Concise display name for a visual share target (`Editor`, `Virtual-1`),
-    /// without a redundant `Window:` / `Display:` prefix because the chip's icon
-    /// already communicates the kind.
     pub(super) fn picker_panel(
         &self,
         controller: &AgentRenderSnapshot,
         column: f32,
         p: Palette,
-        window: &Window,
+        window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Stateful<Div> {
+        let [panel_scroll, lists_scroll, providers_scroll, models_scroll] = window
+            .use_state(cx, |_, _| std::array::from_fn(|_| ScrollHandle::new()))
+            .read(cx)
+            .clone();
         let state = &controller.state;
         let locked = state.mode_locked();
         let current = state.shown_model();
@@ -868,11 +908,15 @@ impl AgentSurface {
             },
             None => Run::PickModel(model.to_string()),
         };
+        let selected = style::mix(p.elevated(), p.focus, if p.is_dark() { 0.14 } else { 0.1 });
         let heading = |text: &'static str| {
             div()
+                .id(text)
+                .role(Role::Heading)
+                .aria_label(text)
                 .px(px(8.))
                 .pb(px(4.))
-                .text_size(px(style::META))
+                .text_size(px(style::SMALL))
                 .line_height(px(PICKER_HEADING))
                 .font_weight(FontWeight::SEMIBOLD)
                 .text_color(rgb(p.muted))
@@ -894,6 +938,7 @@ impl AgentSurface {
                    detail: Option<String>,
                    on: bool,
                    run: Run,
+                   window: &mut Window,
                    cx: &mut Context<Self>| {
             let name = detail
                 .as_ref()
@@ -916,9 +961,10 @@ impl AgentSurface {
                 .gap(px(8.))
                 .text_size(px(style::UI))
                 .text_color(rgb(p.text))
-                .when(on, |r| r.bg(rgb(p.surface)).font_weight(FontWeight::SEMIBOLD))
-                .when(!locked, |r| r.cursor_pointer().hover(move |s| s.bg(rgb(p.surface))))
-                .tab_index(0)
+                .when(on, |r| r.bg(rgb(selected)).font_weight(FontWeight::SEMIBOLD))
+                .when(!locked, |r| r.cursor_pointer())
+                .when(!locked && !on, |r| r.hover(move |s| s.bg(rgb(p.surface))))
+                .map(|b| picker_tab(b, &[&models_scroll, &lists_scroll, &panel_scroll], window, cx))
                 .border_1()
                 .border_color(transparent_black())
                 .focus(move |s| s.border_color(rgb(p.focus)))
@@ -949,18 +995,18 @@ impl AgentSurface {
                 }))
         };
 
-        let lists_room = picker_lists_room(window.viewport_size().height.into());
+        let height = f32::from(window.viewport_size().height);
+        let short = height < 580.;
+        let lists_room = picker_lists_room(height);
         let list_room = picker_list_room(lists_room);
-        // Harness rail comes first because multiple harnesses can expose the same provider.
+        let stacked = column < 512.;
         let mut harness_rail = div()
             .flex_none()
-            .pr(px(6.))
             .flex()
-            .flex_col()
-            .items_center()
             .gap(px(2.))
-            // Level with the first row of the lists beside it.
-            .child(div().h(px(PICKER_HEADING + 4.)));
+            .when(stacked, |d| d.w_full().items_center().flex_wrap())
+            .when(!stacked, |d| d.w(px((column * 0.25).clamp(130., 160.))).flex_col())
+            .child(heading("Harness").when(stacked, |h| h.pb(px(0.))));
         let stays_on = state
             .thread_harness_name()
             .filter(|name| !name.trim().is_empty())
@@ -997,17 +1043,26 @@ impl AgentSurface {
                     .aria_disabled(!offers)
                     .relative()
                     .flex_none()
-                    .size(px(style::CONTROL))
+                    .h(px(style::CONTROL))
+                    .when(stacked, |r| r.max_w(px(168.)))
+                    .when(!stacked, |r| r.w_full())
+                    .px(px(8.))
                     .rounded(px(style::RADIUS_S))
                     .flex()
                     .items_center()
-                    .justify_center()
+                    .gap(px(6.))
+                    .text_size(px(style::UI))
+                    .text_color(rgb(p.muted))
                     .border_1()
                     .border_color(transparent_black())
-                    .when(on, |r| r.bg(rgb(p.surface)))
+                    .when(on, |r| {
+                        r.bg(rgb(selected))
+                            .text_color(rgb(p.text))
+                            .font_weight(FontWeight::SEMIBOLD)
+                    })
                     .when(offers, |r| {
                         r.cursor_pointer()
-                            .tab_index(0)
+                            .map(|b| picker_tab(b, &[&lists_scroll, &panel_scroll], window, cx))
                             .focus(move |s| s.border_color(rgb(p.focus)))
                     })
                     .when(offers && !on, |r| r.hover(move |s| s.bg(rgb(p.surface))))
@@ -1015,10 +1070,17 @@ impl AgentSurface {
                     .when(!offers, |r| r.opacity(0.38))
                     .child(thread_list::harness_icon(
                         &rows::instance_mark(inst, state.instances()),
-                        18.,
-                        if on { p.surface } else { p.elevated() },
+                        16.,
+                        if on { selected } else { p.elevated() },
                         p,
                     ))
+                    .child(
+                        div()
+                            .min_w_0()
+                            .truncate()
+                            .text_ellipsis_middle()
+                            .child(inst.config.name.clone()),
+                    )
                     .child(tracked(&self.frame, format!("picker-harness:{id}"), false))
                     .tooltip(move |_, cx| cx.new(|_| style::Tip::new(tip.clone(), p)).into())
                     .on_click({
@@ -1041,15 +1103,14 @@ impl AgentSurface {
         let show_providers = !(providers.len() == 1 && providers[0].id.is_empty());
         let rail = div()
             .flex_none()
-            .w(px((column * 0.25).clamp(132., 160.)))
-            .pr(px(6.))
-            .when(!harnesses.is_empty(), |rail| rail.pl(px(6.)))
+            .w(px((column * 0.24).clamp(122., 148.)))
             .flex()
             .flex_col()
             .gap(px(2.))
             .child(heading("Provider"));
         let mut provider_list = div()
             .id("agent-picker-providers")
+            .track_scroll(&providers_scroll)
             .w_full()
             .max_h(px(list_room))
             .overflow_y_scroll()
@@ -1078,14 +1139,14 @@ impl AgentSurface {
                     .cursor_pointer()
                     .text_size(px(style::UI))
                     .when(on, |r| {
-                        r.bg(rgb(p.surface))
+                        r.bg(rgb(selected))
                             .font_weight(FontWeight::SEMIBOLD)
                             .text_color(rgb(p.text))
                     })
                     .when(!on, |r| {
                         r.text_color(rgb(p.muted)).hover(move |s| s.text_color(rgb(p.text)))
                     })
-                    .tab_index(0)
+                    .map(|b| picker_tab(b, &[&providers_scroll, &lists_scroll, &panel_scroll], window, cx))
                     .border_1()
                     .border_color(transparent_black())
                     .focus(move |s| s.border_color(rgb(p.focus)))
@@ -1104,8 +1165,14 @@ impl AgentSurface {
         let rail = rail.child(provider_list);
 
         let search_focused = self.picker_search.focus_handle(cx).is_focused(window);
+        let had_search_focus = window.use_state(cx, |_, _| std::cell::Cell::new(false));
+        if !had_search_focus.read(cx).replace(search_focused) && search_focused {
+            panel_scroll.set_offset(Point::default());
+            lists_scroll.set_offset(Point::default());
+        }
         let mut models = div()
             .id("agent-picker-models")
+            .track_scroll(&models_scroll)
             .w_full()
             .max_h(px(list_room))
             .overflow_y_scroll()
@@ -1201,6 +1268,7 @@ impl AgentSurface {
                         model.provider_name.clone().filter(|name| !name.trim().is_empty()),
                         (of.is_none() || of == active) && current.as_deref() == Some(model.id.as_str()),
                         pick(of, &model.id),
+                        window,
                         cx,
                     ));
                 }
@@ -1222,6 +1290,7 @@ impl AgentSurface {
                     None,
                     on_active && current.as_deref() == Some(model.id.as_str()),
                     pick(harness_id, &model.id),
+                    window,
                     cx,
                 ));
             }
@@ -1241,7 +1310,7 @@ impl AgentSurface {
             }
         }
 
-        let choice =
+        let mut choice =
             |id: String, control: String, label: String, on: bool, caution: bool, run: Run, cx: &mut Context<Self>| {
                 let ink = if on && caution { p.warning() } else { p.text };
                 div()
@@ -1263,13 +1332,13 @@ impl AgentSurface {
                         c.bg(rgb(style::mix(p.canvas, p.warning(), 0.18)))
                             .child(icon("shield-off", p.warning(), 13.))
                     })
-                    .when(on && !caution, |c| c.bg(rgb(p.surface)))
+                    .when(on && !caution, |c| c.bg(rgb(selected)))
                     .when(on, |c| c.font_weight(FontWeight::SEMIBOLD).text_color(rgb(ink)))
                     .when(!on, |c| c.text_color(rgb(p.muted)))
                     .when(!locked, |c| {
                         c.cursor_pointer().hover(move |s| s.text_color(rgb(p.text)))
                     })
-                    .tab_index(0)
+                    .map(|b| picker_tab(b, &[&panel_scroll], window, cx))
                     .border_1()
                     .border_color(transparent_black())
                     .focus(move |s| s.border_color(rgb(p.focus)))
@@ -1296,23 +1365,13 @@ impl AgentSurface {
             .and_then(|model| state.efforts_for(model))
             .map_or_default(<[_]>::to_vec);
         let effort_heading = if on_active { "Effort" } else { "Current effort" };
-        let wide = column >= 600.;
-        let mut efforts = div().flex().gap(px(2.));
-        efforts = if wide {
-            efforts
-                .flex_none()
-                .w(px(132.))
-                .pl(px(6.))
-                .flex_col()
-                .items_start()
-                .child(heading(effort_heading))
-        } else {
-            efforts
-                .w_full()
-                .flex_wrap()
-                .items_center()
-                .child(heading(effort_heading).pb(px(0.)))
-        };
+        let mut efforts = div()
+            .w_full()
+            .flex()
+            .gap(px(2.))
+            .flex_wrap()
+            .items_center()
+            .child(heading(effort_heading).pb(px(0.)));
         for level in &levels {
             let label = if level.name.trim().is_empty() {
                 state.effort_label(current.as_deref(), &level.id)
@@ -1380,6 +1439,7 @@ impl AgentSurface {
                 let free = inst.config.free_hosted_models;
                 row.child(
                     free_models_switch("picker-free-models", free, p)
+                        .map(|b| picker_tab(b, &[&panel_scroll], window, cx))
                         .child(tracked(&self.frame, "toggle-free-models".into(), false))
                         .on_click(cx.listener(move |this, _, w, cx| {
                             this.dispatch_intent(
@@ -1396,6 +1456,7 @@ impl AgentSurface {
             .child(div().flex_1())
             .child(
                 settings_control("picker-settings", p)
+                    .map(|b| picker_tab(b, &[&panel_scroll], window, cx))
                     .child(tracked(&self.frame, "picker-settings".into(), false))
                     .on_click(cx.listener(|this, _, w, cx| {
                         this.close_picker(false, w, cx);
@@ -1407,15 +1468,31 @@ impl AgentSurface {
         } else {
             picker_move_hint(state, harness_id, harness.map(|h| h.config.name.as_str()))
         };
-        let rule = style::hairline(p);
-        let (beside, below) = if wide {
-            (Some(efforts), None)
-        } else {
-            (None, Some(efforts))
-        };
+        let harnesses = (!harnesses.is_empty()).then_some(harness_rail);
+        let (above, beside) = if stacked { (harnesses, None) } else { (None, harnesses) };
+        let columns = div()
+            .w_full()
+            .flex_none()
+            .flex()
+            .gap(px(8.))
+            .children(beside)
+            .when(show_providers, |d| d.child(rail))
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .flex()
+                    .flex_col()
+                    .gap(px(2.))
+                    .child(heading("Model"))
+                    .child(models),
+            );
         div()
             .id("agent-picker")
+            .track_scroll(&panel_scroll)
             .w_full()
+            .min_h_0()
+            .overflow_y_scroll()
             .rounded(px(style::RADIUS_L))
             .bg(rgb(p.elevated()))
             .border_1()
@@ -1424,55 +1501,56 @@ impl AgentSurface {
             .flex()
             .flex_col()
             .on_mouse_down_out(cx.listener(|this, _, w, cx| this.close_picker(true, w, cx)))
-            .child(search)
+            .child(search.flex_none())
             .child(
                 div()
                     .id("agent-picker-lists")
+                    .track_scroll(&lists_scroll)
+                    .min_h(px(MIN_LISTS_ROOM))
                     .w_full()
                     .max_h(px(lists_room))
                     .overflow_y_scroll()
-                    .p(px(8.))
+                    .px(px(8.))
+                    .py(px(if short { 4. } else { 12. }))
                     .flex()
+                    .flex_col()
+                    .gap(px(if short { 4. } else { 8. }))
                     .when(locked, |d| d.opacity(0.55))
-                    .when(!harnesses.is_empty(), |d| {
-                        d.child(harness_rail.border_r_1().border_color(rgb(rule)))
-                    })
-                    .when(show_providers, |d| d.child(rail.border_r_1().border_color(rgb(rule))))
-                    .child(
-                        div()
-                            .flex_1()
-                            .min_w_0()
-                            .px(px(6.))
-                            .flex()
-                            .flex_col()
-                            .gap(px(2.))
-                            .child(heading("Model"))
-                            .child(models),
-                    )
-                    .when_some(beside, |d, efforts| {
-                        d.child(efforts.border_l_1().border_color(rgb(rule)))
-                    }),
+                    .children(above)
+                    .child(columns),
             )
-            .when_some(below, |d, efforts| {
+            .when_some(move_hint, |d, hint| {
                 d.child(
                     div()
+                        .id("picker-move-hint")
+                        .flex_none()
+                        .role(Role::Status)
+                        .aria_label(hint.clone())
                         .w_full()
-                        .px(px(8.))
-                        .py(px(6.))
-                        .border_t_1()
-                        .border_color(rgb(rule))
-                        .when(locked, |d| d.opacity(0.55))
-                        .child(efforts),
+                        .px(px(14.))
+                        .py(px(if short { 4. } else { 8. }))
+                        .bg(rgb(style::mix(p.elevated(), p.accent, 0.07)))
+                        .flex()
+                        .items_center()
+                        .gap(px(8.))
+                        .text_size(px(style::SMALL))
+                        .line_height(px(18.))
+                        .text_color(rgb(p.text))
+                        .child(div().flex_none().child(icon("swap", p.muted, 14.)))
+                        .child(div().flex_1().min_w_0().child(hint)),
                 )
             })
             .child(
                 div()
+                    .flex_none()
                     .w_full()
                     .px(px(8.))
-                    .py(px(6.))
-                    .border_t_1()
-                    .border_color(rgb(rule))
+                    .py(px(if short { 4. } else { 8. }))
+                    .flex()
+                    .flex_col()
+                    .gap(px(4.))
                     .when(locked, |d| d.opacity(0.55))
+                    .child(efforts)
                     .child(modes)
                     .when_some(
                         mode.as_deref().and_then(crowbar_protocol::lever::AccessMode::parse),
@@ -1489,6 +1567,7 @@ impl AgentSurface {
             .when(locked, |d| {
                 d.child(
                     div()
+                        .flex_none()
                         .w_full()
                         .px(px(16.))
                         .pb(px(6.))
@@ -1497,48 +1576,24 @@ impl AgentSurface {
                         .child("The Agent is working on this thread. These can change once it stops."),
                 )
             })
-            .when_some(move_hint, |d, hint| {
-                d.child(
-                    div()
-                        .id("picker-move-hint")
-                        .role(Role::Status)
-                        .aria_label(hint.clone())
-                        .w_full()
-                        .px(px(14.))
-                        .py(px(8.))
-                        .border_t_1()
-                        .border_color(rgb(rule))
-                        .bg(rgb(style::mix(p.elevated(), p.accent, 0.06)))
-                        .flex()
-                        .items_center()
-                        .gap(px(8.))
-                        .text_size(px(style::SMALL))
-                        .line_height(px(18.))
-                        .text_color(rgb(p.text))
-                        .child(div().flex_none().child(icon("swap", p.muted, 14.)))
-                        .child(div().flex_1().min_w_0().child(hint)),
-                )
-            })
             .child(
                 div()
+                    .flex_none()
                     .w_full()
                     .px(px(8.))
-                    .py(px(6.))
-                    .border_t_1()
-                    .border_color(rgb(rule))
+                    .py(px(if short { 2. } else { 6. }))
                     .child(sources),
             )
             .child(
                 div()
+                    .flex_none()
                     .w_full()
                     .px(px(16.))
-                    .py(px(6.))
-                    .border_t_1()
-                    .border_color(rgb(rule))
+                    .py(px(if short { 2. } else { 6. }))
                     .font_family("IBM Plex Mono")
                     .text_size(px(style::META))
                     .text_color(rgb(p.muted))
-                    .child("Esc close   Type /model, /effort, /mode"),
+                    .child("Esc to close    /model   /effort   /mode"),
             )
     }
 }
