@@ -40,7 +40,7 @@ impl AppCategory {
         match self {
             Self::Browser => "Opens links and HTML",
             Self::Terminal => {
-                "Opens with Super+Enter. The Agent reads text in foot. In other terminals it sees pictures."
+                "Super+Enter opens this app, or foot if none is set. The Agent reads text in foot. In other terminals it sees pictures."
             }
             Self::FileManager => "Opens folders",
             Self::TextEditor => "Opens text and Markdown",

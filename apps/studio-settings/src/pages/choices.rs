@@ -225,7 +225,8 @@ impl Rows<'_> {
                         .flex()
                         .min_w_0()
                         .min_h(px(32.))
-                        .px(px(9.))
+                        .pl(px(9.))
+                        .pr(px(if stacked { 9. } else { 27. }))
                         .py(px(if stacked { 0. } else { 6. }))
                         .text_size(px(TEXT_LABEL))
                         .child(pair),
