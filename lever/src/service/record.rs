@@ -620,12 +620,15 @@ impl<'a> Recorder<'a> {
         self.store.set_waits_stopped(thread, true)
     }
 
-    pub(super) fn promote(&mut self, thread: &str, task: &str) -> Result<Option<Broadcast>, String> {
-        let Some((parent, summary)) = self.store.promote(thread, task)? else {
-            return Ok(None);
-        };
-        self.turns.remember_parent(thread, None);
-        Ok(Some(task_event(parent, summary)))
+    pub(super) fn promote(&mut self, thread: &str, task: &str) -> Result<Vec<Broadcast>, String> {
+        let assignments = self.store.promote(thread, task)?;
+        if !assignments.is_empty() {
+            self.turns.remember_parent(thread, None);
+        }
+        Ok(assignments
+            .into_iter()
+            .map(|(parent, summary)| task_event(parent, summary))
+            .collect())
     }
 
     pub(super) fn cancel_task(&mut self, child: &TaskChild) -> Result<(), String> {

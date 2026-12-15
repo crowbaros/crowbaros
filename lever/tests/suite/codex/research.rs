@@ -674,6 +674,53 @@ fn only_an_idle_matching_child_of_this_parent_can_take_more_research() {
 }
 
 #[test]
+fn promoting_a_reused_child_requires_its_latest_task_and_updates_every_live_link() {
+    let dir = TempDir::new();
+    let (mut lever, mut peer, parent) = review_parent(&dir.0);
+    let mut watcher = handshake(&lever.surface);
+    resume(&mut watcher, &parent);
+    let first = call(&mut peer, research(&parent, "one"));
+    let child = first["child"].as_str().unwrap();
+    let mut original = review_ended(&mut watcher, &first);
+    turn_events(&mut watcher, &parent, 2);
+    let next = another_assignment(&parent, child, "two", "part 2");
+    let second = call(&mut peer, next.clone());
+    assert_eq!(second["child"], child);
+    crate::common::wait_until("second task starts", || dir.0.join("ready-2").exists());
+    let promote = |receipt: &Value| json!({"op":"promote","thread":child,"task":receipt["task"]});
+    assert_eq!(call(&mut peer, promote(&first))["code"], "refused");
+    assert_eq!(call(&mut peer, promote(&second))["reply"], "ok");
+    original["independent"] = json!(true);
+    let update = |watcher: &mut UnixStream| {
+        read_until(watcher, |e| e["event"] == "task" && e["task"]["independent"] == true)["task"].clone()
+    };
+    assert_eq!(update(&mut watcher), original);
+    assert_eq!(update(&mut watcher)["id"], second["task"]);
+    assert_eq!(call(&mut peer, next.clone()), second);
+    std::fs::write(dir.0.join("release-2"), "").unwrap();
+    let latest = review_ended(&mut watcher, &second);
+    assert_eq!(latest["child"]["turn"], 2);
+    assert_eq!(latest["state"], "done");
+    turn_events(&mut watcher, &parent, 3);
+    let third = another_assignment(&parent, child, "three", "Do not send");
+    assert_eq!(call(&mut peer, third.clone())["code"], "refused");
+    lever.kill_and_wait();
+    let lever = start(&dir.0);
+    let mut peer = handshake(&lever.person);
+    call(&mut peer, json!({"op":"instances"}));
+    call(&mut peer, json!({"op":"models","instance":"fixture","cwd":"/tmp"}));
+    let source = resume(&mut peer, child)["parent"].clone();
+    assert_eq!(source["task"], second["task"]);
+    assert_eq!(source["independent"], true);
+    assert_eq!(call(&mut peer, next), second);
+    assert_eq!(call(&mut peer, third)["code"], "refused");
+    let record = resume(&mut peer, &parent);
+    assert_eq!(record["turns"][0]["tasks"], json!([original, latest]));
+    assert_eq!(record["turns"].as_array().unwrap().len(), 3);
+    assert_eq!(resume(&mut peer, child)["turns"].as_array().unwrap().len(), 2);
+}
+
+#[test]
 fn the_bridge_reads_each_assigned_answer_by_task_and_deletion_clears_every_link() {
     let dir = TempDir::new();
     let (lever, mut peer, parent) = review_parent(&dir.0);

@@ -62,10 +62,10 @@ fn stop_follows_the_promoted_root_through_descendants_until_the_next_independent
     expect_branch(&store, "parent", &["branch", "child", "independent", "leaf", "sibling"]);
     let origin = store.task_parent("branch").unwrap().unwrap();
     for id in ["independent", "branch"] {
-        let (_, task) = store.promote(id, id).unwrap().unwrap();
+        let (_, task) = store.promote(id, id).unwrap().pop().unwrap();
         assert!(task.independent);
         assert_eq!(task.state.as_str(), "working");
-        assert!(store.promote(id, id).unwrap().is_none());
+        assert!(store.promote(id, id).unwrap().is_empty());
     }
     expect_branch(&store, "parent", &["sibling"]);
     expect_branch(&store, "branch", &["child", "leaf"]);
@@ -83,7 +83,7 @@ fn stop_follows_the_promoted_root_through_descendants_until_the_next_independent
         expect_scope(&store, id, Some("thread"), "suppressed");
     }
     expect_scope(&store, "independent", None, "suppressed");
-    assert!(store.promote("leaf", "leaf").unwrap().is_none());
+    assert!(store.promote("leaf", "leaf").unwrap().is_empty());
     store.close().unwrap();
     let store = Store::open(&path, 30).unwrap();
     expect_branch(&store, "parent", &["sibling"]);
@@ -106,7 +106,7 @@ fn stop_follows_the_promoted_root_through_descendants_until_the_next_independent
 #[test]
 fn archive_holds_only_attached_waits_and_global_stop_reaches_every_root() {
     let store = branch();
-    store.promote("branch", "branch").unwrap().unwrap();
+    store.promote("branch", "branch").unwrap().pop().unwrap();
     let held = |id| {
         store
             .conn
@@ -118,7 +118,7 @@ fn archive_holds_only_attached_waits_and_global_stop_reaches_every_root() {
     store.archive_thread("parent", true).unwrap();
     assert!(held("sibling"));
     assert!(!held("branch") && !held("child") && !held("leaf"));
-    store.promote("independent", "independent").unwrap().unwrap();
+    store.promote("independent", "independent").unwrap().pop().unwrap();
     store.archive_thread("branch", true).unwrap();
     assert!(held("child") && held("leaf"));
     assert!(!held("independent"));
@@ -141,7 +141,7 @@ fn promotion_rechecks_the_target_and_never_claims_a_ready_return() {
             .conn
             .execute(&format!("UPDATE threads SET {update} WHERE id='branch'"), [])
             .unwrap();
-        assert!(store.promote("branch", "branch").unwrap().is_none(), "{update}");
+        assert!(store.promote("branch", "branch").unwrap().is_empty(), "{update}");
         store.conn.execute("UPDATE threads SET mode=?1,harness_instance='claude-code',model='example',cwd='/tmp',effort='high',archived=0 WHERE id='branch'",[REVIEW_ACCESS.id()]).unwrap();
     }
     store.finish_turn("branch", 1, &TurnState::Done, None, 19).unwrap();
@@ -149,8 +149,8 @@ fn promotion_rechecks_the_target_and_never_claims_a_ready_return() {
     let mut task = result.assignment.1;
     assert!(result.ready.is_some());
     expect_scope(&store, "branch", None, "ready");
-    assert!(store.promote("branch", "sibling").unwrap().is_none());
-    let (_, promoted) = store.promote("branch", "branch").unwrap().unwrap();
+    assert!(store.promote("branch", "sibling").unwrap().is_empty());
+    let (_, promoted) = store.promote("branch", "branch").unwrap().pop().unwrap();
     assert!(promoted.supersedes(&task));
     assert!(!task.supersedes(&promoted));
     task.independent = true;

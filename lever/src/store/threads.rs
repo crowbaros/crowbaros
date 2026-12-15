@@ -178,7 +178,7 @@ impl Store {
         Ok(self.review_thread(thread)?.map(|(parent, _)| parent))
     }
 
-    pub(crate) fn promote(&self, thread: &str, task: &str) -> Result<Option<(String, TaskSummary)>, String> {
+    pub(crate) fn promote(&self, thread: &str, task: &str) -> Result<Vec<(String, TaskSummary)>, String> {
         self.all_or_none("make the thread independent", || {
             let changed = self.conn.execute(
                 &format!("{REVIEW_THREADS}
@@ -192,9 +192,9 @@ impl Store {
                 params![thread,task,crate::harness::REVIEW_ACCESS.id()],
             ).map_err(|e| format!("could not make the thread independent: {e}"))?;
             if changed == 0 {
-                return Ok(None);
+                return Ok(Vec::new());
             }
-            self.task_for_child(thread)?.map(Some).ok_or_else(|| "The promoted thread lost its task.".into())
+            self.assignments_for_child(thread)
         })
     }
 

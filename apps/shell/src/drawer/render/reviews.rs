@@ -618,7 +618,8 @@ impl AgentSurface {
         let choice = controller.review_groups.get(id).copied().or_else(|| {
             (state.task_parent().is_some_and(|link| link.group == *id)
                 || tasks.iter().any(|task| {
-                    !task.independent && linked(task, state.threads()).is_some_and(|c| controller.draft_threads.contains(&c.thread))
+                    !task.independent
+                        && linked(task, state.threads()).is_some_and(|c| controller.draft_threads.contains(&c.thread))
                 }))
             .then_some(true)
         });

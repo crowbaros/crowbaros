@@ -112,12 +112,14 @@ impl Service {
             }
         }
         match self.record().promote(child, expected) {
-            Ok(Some(event)) => RequestOutcome {
+            Ok(broadcasts) if broadcasts.is_empty() => {
+                refused("Check the assignment, access and Stop status before making this thread independent.")
+            }
+            Ok(broadcasts) => RequestOutcome {
                 reply: Some(Reply::Ok.into()),
                 subscribe: None,
-                broadcasts: vec![event],
+                broadcasts,
             },
-            Ok(None) => refused("Check the assignment, access and Stop status before making this thread independent."),
             Err(err) => storage(err),
         }
     }

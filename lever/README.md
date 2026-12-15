@@ -1752,8 +1752,9 @@ link. A stale confirmation cannot promote another assignment.
 ```
 
 Lever replies `ok` after saving the change. It publishes a `task` event
-on the original parent and refreshes watched thread lists. Both the task
-summary and the child's `parent` link carry `"independent":true`. Omission
+for every assignment of this child on the original parent and refreshes
+watched thread lists. The former parent cannot reuse this child. Each
+task summary and the child's `parent` link carry `"independent":true`. Omission
 means an existing child is attached. A second promotion is refused.
 
 The original task keeps its assigned turn and outcome. A pending result
