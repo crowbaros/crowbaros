@@ -1381,13 +1381,28 @@ impl Service {
                 .recorded()
                 .needs_task_handoff(tid)
                 .map_err(|e| error_outcome(ErrorCode::StorageError, &e))?
-            && (!origin.can_choose_access()
-                || !super::delegation::access_covers_review(inst.kind, parsed.requested_mode.unwrap_or(&meta.mode)))
         {
-            return Err(error_outcome(
-                ErrorCode::Refused,
-                "Choose a destination whose access covers the active tasks.",
-            ));
+            if !origin.can_choose_access()
+                || !super::delegation::access_covers_review(inst.kind, parsed.requested_mode.unwrap_or(&meta.mode))
+            {
+                return Err(error_outcome(
+                    ErrorCode::Refused,
+                    "Choose a destination whose access covers the active tasks.",
+                ));
+            }
+            if !busy
+                && matches!(origin, SendOrigin::Client(_))
+                && self
+                    .recorded()
+                    .next_queued(tid)
+                    .map_err(|err| error_outcome(ErrorCode::StorageError, &err))?
+                    .is_some_and(|(_, next)| !next.from_person)
+            {
+                return Err(error_outcome(
+                    ErrorCode::Refused,
+                    "A message from another thread is first in line. Remove it or choose the original harness.",
+                ));
+            }
         }
 
         if let SendOrigin::Client(client) = origin

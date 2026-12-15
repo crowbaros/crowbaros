@@ -232,6 +232,42 @@ fn a_thread_cannot_change_the_model_or_effort_of_a_pending_parent_move() {
 }
 
 #[test]
+fn a_parent_move_cannot_authorize_a_queued_message_from_another_thread() {
+    let dir = TempDir::new();
+    let (mut svc, handle, mut log, db, _) = collecting(&dir);
+    db.execute_batch(
+        "UPDATE threads SET session_instance='source' WHERE id='parent';
+         INSERT INTO queued (id,thread_id,turn_number,text,state,created_at,from_person)
+          VALUES ('earlier','parent',1,'Other thread','queued',5,0);",
+    )
+    .unwrap();
+    let message = json!({"op":"send","thread":"parent","text":"Retry here"});
+    let agent = crowbar_lever::channel::PeerProcess {
+        pid: std::process::id(),
+        start_time: None,
+    };
+    let refused = svc
+        .handle_request_from(2, true, false, Some(agent), &message, &mut log)
+        .reply
+        .unwrap();
+    assert_eq!(refused["code"], "refused", "{refused}");
+    let person = svc.handle_request(1, true, false, &message, &mut log).reply.unwrap();
+    assert_eq!(person["code"], "refused", "{person}");
+    assert!(
+        person["message"].as_str().unwrap().contains("another thread"),
+        "{person}"
+    );
+    assert_eq!(
+        db.query_row("SELECT count(*) FROM queued WHERE state='queued'", [], |row| row
+            .get::<_, i64>(0))
+            .unwrap(),
+        1
+    );
+    assert!(handle.take_calls().is_empty());
+    svc.shutdown(&mut log).unwrap();
+}
+
+#[test]
 fn a_thread_cannot_choose_the_destination_or_answer_a_relayed_child_request() {
     let dir = TempDir::new();
     let (mut svc, handle, mut log, _db, child) = collecting(&dir);
