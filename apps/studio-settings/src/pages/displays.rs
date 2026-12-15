@@ -1150,6 +1150,11 @@ mod tests {
             !data.drafts[1].matches_output(&data.outputs[1]),
             "HDMI-1 is still pending"
         );
+        assert!(state.undo());
+        assert_eq!(state.footer_status(), "Could not read display settings.");
+        assert_eq!(state.compact_notice(), None);
+        assert_eq!(state.async_state.error(), Some("mode rejected"));
+        assert!(!state.dirty());
     }
 
     #[test]
@@ -1384,6 +1389,95 @@ mod tests {
         let prev = state.begin_refresh().unwrap();
         state.finish_refresh(Ok(vec![output("DP-1", 120)]), prev.as_deref());
         assert_eq!(state.footer_status(), "Display settings up to date");
+    }
+
+    fn after_failed_refresh() -> DisplaysState {
+        let mut state = loaded(&FakeFulcrum {
+            outputs: Mutex::new(Ok(vec![output("DP-1", 120), at(output("HDMI-1", 120), 1920)])),
+            refuses: None,
+        });
+        let prev = state.begin_refresh().unwrap();
+        state.finish_refresh(Err(DisplayError::Failed("No reply".into())), prev.as_deref());
+        state
+    }
+
+    fn needs_display_read(state: &DisplaysState) {
+        assert_eq!(state.footer_status(), "Could not read display settings.");
+        assert_eq!(state.compact_notice(), None);
+        assert_eq!(state.async_state.error(), Some("No reply"));
+    }
+
+    #[test]
+    fn a_failed_display_read_survives_selecting_the_current_scale() {
+        let mut state = after_failed_refresh();
+        state.set_scale(0, 120);
+        needs_display_read(&state);
+        assert!(!state.dirty());
+    }
+
+    #[test]
+    fn a_failed_display_read_survives_selecting_the_current_mode() {
+        let mut state = after_failed_refresh();
+        let mode = state.async_state.value().unwrap().drafts[0].mode();
+        state.set_mode(0, mode);
+        needs_display_read(&state);
+        assert!(!state.dirty());
+    }
+
+    #[test]
+    fn a_failed_display_read_survives_placing_a_display_where_it_already_is() {
+        let mut state = after_failed_refresh();
+        state.arrange_selected(RelativeSide::Left);
+        needs_display_read(&state);
+        assert!(!state.dirty());
+    }
+
+    #[test]
+    fn a_failed_display_read_survives_editing_and_resetting_a_draft() {
+        let mut state = after_failed_refresh();
+        assert!(state.set_scale(0, 180));
+        assert!(state.dirty());
+        needs_display_read(&state);
+        assert!(state.undo());
+        needs_display_read(&state);
+        assert!(state.arrange_selected(RelativeSide::Above));
+        assert!(state.arrange_selected(RelativeSide::Left));
+        assert!(!state.dirty());
+        needs_display_read(&state);
+        let prev = state.begin_refresh().unwrap();
+        state.finish_refresh(Ok(vec![output("DP-1", 120)]), prev.as_deref());
+        assert_eq!(state.async_state.error(), None);
+        assert_eq!(state.compact_notice(), Some("Up to date"));
+        assert_eq!(state.footer_status(), "Display settings up to date");
+    }
+
+    #[test]
+    fn a_failed_display_read_after_apply_needs_a_verified_result() {
+        let mut state = loaded(&FakeFulcrum {
+            outputs: Mutex::new(Ok(vec![output("DP-1", 120)])),
+            refuses: None,
+        });
+        assert!(state.set_scale(0, 180));
+        let (_, _, selected) = state.begin_apply().unwrap();
+        let failure = ApplyFailure::Reread {
+            applied: vec!["DP-1".into()],
+            error: DisplayError::Failed("No reply".into()),
+        };
+        assert!(state.finish_apply(Err(failure), selected.as_deref()).is_err());
+        assert!(state.set_scale(0, 150));
+        assert!(state.undo());
+        needs_display_read(&state);
+        assert!(state.set_scale(0, 240));
+        let (_, _, selected) = state.begin_apply().unwrap();
+        state
+            .finish_apply(
+                Ok((vec!["DP-1".into()], vec![output("DP-1", 240)])),
+                selected.as_deref(),
+            )
+            .unwrap();
+        assert_eq!(state.async_state.error(), None);
+        assert!(state.set_scale(0, 180));
+        assert_eq!(state.compact_notice(), Some("Not applied"));
     }
 
     #[test]
