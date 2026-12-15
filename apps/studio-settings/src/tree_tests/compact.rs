@@ -288,3 +288,116 @@ fn compact_history_reveals_the_selected_design_and_the_restore_prompt(cx: &mut T
     focused(cx, Role::Button, "History");
     assert_eq!(store.display_appearance().unwrap(), before);
 }
+
+#[gpui::test]
+fn blocked_draft_actions_explain_what_to_do_without_hiding_the_preview_scope(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let (paths, backends) = fake_backends(&dir);
+    cx.update(crate::bind_settings_keys);
+    let (_, cx) = cx.add_window_view(|w, cx| Settings::new(paths, backends, w, cx));
+    resize(cx, 213., 133.);
+    keypress(cx, "right");
+    for key in ["ctrl-h", "ctrl-shift-w", "ctrl-alt-w"] {
+        keypress(cx, key);
+        let tree = assert_window_tree(cx);
+        let save = tree.find(Role::Button, "Save changes").unwrap().bounds.unwrap();
+        let notice = tree
+            .controls
+            .iter()
+            .find(|c| {
+                c.role == Role::Status
+                    && c.name == "Save or undo first"
+                    && c.bounds.is_some_and(|b| b.y0 >= save.y0 && b.y1 <= save.y1)
+            })
+            .expect("a visible explanation beside the draft actions");
+        let tree = capture_window_tree(cx).unwrap();
+        let (_, node) = tree.nodes.iter().find(|(id, _)| *id == notice.id).unwrap();
+        assert!(node.description().unwrap().contains("before"));
+        visible(cx, Role::Status, "Settings preview");
+        focused(cx, Role::RadioButton, "Theme: Nullkeel Light");
+        keypress(cx, "tab");
+        keypress(cx, "shift-tab");
+    }
+    keypress(cx, "ctrl-z");
+    assert!(assert_window_tree(cx).find(Role::Button, "Save changes").is_none());
+}
+
+#[gpui::test]
+fn a_long_settings_error_leaves_the_draft_and_recovery_controls_reachable(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let (paths, backends) = fake_backends(&dir);
+    cx.update(crate::bind_settings_keys);
+    let (view, cx) = cx.add_window_view(|w, cx| Settings::new(paths, backends, w, cx));
+    resize(cx, 213., 133.);
+    keypress(cx, "right");
+    let message = "Cannot write the appearance settings. Restore write permission for the settings directory and try Save changes again. Your draft is still available in Settings.";
+    view.update(cx, |this, cx| {
+        this.pages.appearance.state.error = Some(message.into());
+        cx.notify();
+    });
+    cx.run_until_parked();
+    for (width, height) in [(213., 133.), (316., 94.)] {
+        resize(cx, width, height);
+        visible(cx, Role::Button, "Undo");
+        visible(cx, Role::Button, "Save changes");
+        visible(cx, Role::Status, "Settings preview");
+        visible(cx, Role::Button, "Error details");
+        click_control(cx, Role::Button, "Error details");
+        focused(cx, Role::Button, "Back");
+        assert!(assert_window_tree(cx).find(Role::Alert, message).is_some());
+        keypress(cx, "tab");
+        focused(cx, Role::Button, "Reload saved");
+        keypress(cx, "escape");
+        focused(cx, Role::Button, "Error details");
+        assert!(cx.read(|cx| view.read(cx).pages.appearance.state.has_unsaved_edits()));
+    }
+    click_control(cx, Role::Button, "Error details");
+    keypress(cx, "tab");
+    keypress(cx, "enter");
+    assert!(!cx.read(|cx| view.read(cx).pages.appearance.state.has_unsaved_edits()));
+    assert!(assert_window_tree(cx).find(Role::Button, "Error details").is_none());
+}
+
+#[gpui::test]
+fn a_repeated_click_cannot_confirm_the_restore_under_the_pointer(cx: &mut TestAppContext) {
+    use crowbar_actions::appearance;
+    use gpui::{MouseButton, MouseDownEvent, MouseUpEvent};
+    let dir = tempfile::tempdir().unwrap();
+    let (paths, backends) = fake_backends(&dir);
+    super::add_harbor(&paths);
+    appearance::apply_theme(&paths, "harbor", Some("harbor-west.png")).unwrap();
+    appearance::reset(&paths).unwrap();
+    let store = paths.theme_store();
+    let before = store.display_appearance().unwrap();
+    cx.update(crate::bind_settings_keys);
+    let (_, cx) = cx.add_window_view(|w, cx| Settings::new(paths, backends, w, cx));
+    resize(cx, 213., 133.);
+    keypress(cx, "ctrl-h");
+    keypress(cx, "enter");
+    focused(cx, Role::Button, "Cancel");
+    let scale = cx.update(|w, _| w.scale_factor());
+    let position = assert_window_tree(cx)
+        .find(Role::Button, "Confirm restore")
+        .unwrap()
+        .center_logical(scale)
+        .unwrap();
+    cx.simulate_mouse_move(position, None, Default::default());
+    cx.simulate_event(MouseDownEvent {
+        position,
+        button: MouseButton::Left,
+        modifiers: Default::default(),
+        click_count: 2,
+        first_mouse: false,
+    });
+    cx.simulate_event(MouseUpEvent {
+        position,
+        button: MouseButton::Left,
+        modifiers: Default::default(),
+        click_count: 2,
+    });
+    cx.run_until_parked();
+    assert_eq!(store.display_appearance().unwrap().revision(), before.revision());
+    focused(cx, Role::Button, "Cancel");
+    click_control(cx, Role::Button, "Confirm restore");
+    assert_eq!(store.display_appearance().unwrap().revision(), before.revision() + 1);
+}
