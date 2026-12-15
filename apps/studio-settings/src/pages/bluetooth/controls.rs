@@ -113,11 +113,14 @@ impl BluetoothPage {
         cx: &Context<Settings>,
     ) -> Div {
         let section = section(p, w);
+        let compact = Layout::fit(w) == Layout::Compact;
         if self.rows.is_empty() {
             let message = if !adapter.powered {
                 "Turn on Bluetooth to see devices."
+            } else if adapter.discovering && compact {
+                "Choose Refresh to see nearby devices."
             } else if adapter.discovering {
-                "Scanning… Choose Refresh to see nearby devices."
+                "No devices found yet."
             } else {
                 "No devices found. Choose Scan to look nearby."
             };
@@ -138,7 +141,7 @@ impl BluetoothPage {
             enabled: !self.state.async_state.is_in_flight(),
         };
         section
-            .when(adapter.discovering && !Layout::short(w), |d| {
+            .when(adapter.discovering && compact && !Layout::short(w), |d| {
                 d.child(
                     div()
                         .text_size(px(TEXT_BODY))
