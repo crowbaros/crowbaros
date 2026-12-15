@@ -2,7 +2,7 @@
 
 use super::Tools;
 use super::{AppearancePage, AppearanceState, Palette, ReadState, Settings, accents, catalog, desktop, tab_focus};
-use crate::{layout::Layout, pages::AppStarter};
+use crate::pages::AppStarter;
 use crowbar_actions::apps::AppsStartArgs;
 use gpui::{Context, Div, FocusHandle, FontWeight, Role, Window, div, prelude::*, px, rgb};
 
@@ -405,13 +405,7 @@ impl AppearancePage {
             ..
         } = super::HeaderLayout::new(window);
         let compact = super::content_width(window) < 456.;
-        let footer = if state.needs_footer() || state.error.is_some() {
-            Layout::ACTIONS
-        } else {
-            0.
-        };
-        let height = Layout::height(window) - Layout::PAGE_BAR - footer;
-        let tight = compact && height < 96.;
+        let tight = compact && self.compact_content_height(window) < 96.;
         let width = if tight { width.min(56.) } else { width };
         let summary = div()
             .min_w_0()

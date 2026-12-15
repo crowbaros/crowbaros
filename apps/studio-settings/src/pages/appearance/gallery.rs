@@ -738,17 +738,12 @@ impl AppearancePage {
         if super::content_width(window) >= 336. && height >= 194. {
             return None;
         }
-        let footer = if self.state.needs_footer() || self.state.error.is_some() {
-            Layout::ACTIONS
-        } else {
-            0.
-        };
         let search = if row == Row::Theme {
             SEARCH_HEIGHT + ROW_GAP + FOCUS_OUTSET
         } else {
             0.
         };
-        Some((height - Layout::PAGE_BAR - footer - search).clamp(26., 46.))
+        Some((self.compact_content_height(window) - search).clamp(26., 46.))
     }
 
     fn radio(&self, row: Row, index: usize, p: Palette, window: &Window, cx: &Context<Settings>) -> Stateful<Div> {
