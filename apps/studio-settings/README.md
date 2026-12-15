@@ -110,8 +110,9 @@ unreadable files and a newer selection leave the saved choice alone.
 choice and the personal accent. The accessible label for **Variant**
 includes the theme ID. Press **Ctrl+I** to open the details and move
 focus there. While focus is in the open panel, **Shift+Page Down** and
-**Shift+Page Up** scroll the text without changing the draft. After
-scrolling, Tab continues to **Reset theme**.
+**Shift+Page Up** scroll the text without changing the draft. When a
+page moves, the focus ring surrounds the panel. Tab continues to
+**Reset theme**.
 
 **Reset theme** clears the selected design's local accent and tries its
 first wallpaper. It keeps a locked accent, a pinned picture, Studio Mode
@@ -209,10 +210,16 @@ entries from oldest to newest. Revision numbers stay the same after removal.
 the list. Press Tab to move to another control. In a narrow window, the
 selected design appears above the current one. The arrow next to
 **History** takes you back to Appearance while you compare. Scroll to
-the bottom for the actions. **Review restore…** shows the design and picture you are
-about to bring back. In a compact window the question takes the place of
-the comparison. Focus starts on **Cancel**. Press Tab and then Enter to
-**Confirm restore**. The current appearance stays in history.
+the bottom for the actions. **Review restore…** shows the design and
+picture you are about to bring back. Focus starts on **Cancel**. Press
+Tab and then Enter to **Confirm restore**. The current appearance stays
+in history.
+
+In a compact window the question takes the place of the comparison.
+For a long question, scroll the text with the wheel, the scrollbar or
+Page Up and Page Down. Shift+Page Up and Shift+Page Down also work.
+Home and End take you to the first and last lines. Both actions stay in
+view.
 
 This account keeps a rolling history of 30 changes. A pin keeps an
 older entry until you unpin it. Removing an entry is permanent.
