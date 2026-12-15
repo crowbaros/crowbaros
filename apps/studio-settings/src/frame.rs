@@ -10,8 +10,16 @@ use crate::{
 };
 use gpui::{Context, Div, FocusHandle, KeyDownEvent, Role, ScrollHandle, Stateful, Window, div, prelude::*, px, rgb};
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Panel {
+    Pages,
+    Error,
+}
+
 pub(crate) struct Navigation {
-    pub(crate) open: bool,
+    pub(crate) panel: Option<Panel>,
+    details: FocusHandle,
+    message: ScrollHandle,
     pages: FocusHandle,
     fullscreen: FocusHandle,
     list: FocusHandle,
@@ -22,7 +30,9 @@ pub(crate) struct Navigation {
 impl Navigation {
     pub(crate) fn new(cx: &mut Context<Settings>) -> Self {
         Self {
-            open: false,
+            panel: None,
+            details: tab_focus(cx),
+            message: ScrollHandle::new(),
             pages: tab_focus(cx),
             fullscreen: tab_focus(cx),
             list: cx.focus_handle(),
@@ -43,14 +53,21 @@ impl Settings {
 
     pub(crate) fn prepare_frame(&mut self, layout: Layout, window: &mut Window, cx: &mut Context<Self>) {
         if self.close_guard.confirming_close {
-            self.navigation.open = false;
+            self.navigation.panel = None;
             return;
         }
         let focused = self.sidebar_focus.iter().position(|f| f.is_focused(window));
         if layout != Layout::Compact {
-            self.navigation.open = false;
+            self.navigation.panel = None;
         }
-        if self.navigation.open {
+        let had_details = self.navigation.details.is_focused(window) || self.reload_focus.is_focused(window);
+        if (had_details || self.navigation.panel == Some(Panel::Error))
+            && self.pages.active(self.page).error().is_none()
+        {
+            self.navigation.panel = None;
+            window.focus(self.page_focus(window), cx);
+        }
+        if self.navigation.panel == Some(Panel::Pages) {
             if let Some(index) = focused {
                 let scroll = &self.navigation.scroll;
                 if window.last_input_was_keyboard() {
@@ -62,7 +79,10 @@ impl Settings {
         } else if layout == Layout::SingleRow
             || (layout == Layout::Compact && focused.is_some())
             || (layout == Layout::Sidebar
-                && (self.navigation.pages.is_focused(window) || self.navigation.list.is_focused(window)))
+                && (self.navigation.pages.is_focused(window)
+                    || self.navigation.list.is_focused(window)
+                    || self.navigation.details.is_focused(window)))
+            || (layout == Layout::Compact && self.navigation.panel.is_none() && self.reload_focus.is_focused(window))
             || (self.navigation.fullscreen.is_focused(window) && !window.is_fullscreen())
         {
             window.focus(self.page_focus(window), cx);
@@ -73,11 +93,12 @@ impl Settings {
         if self.close_guard.confirming_close {
             return;
         }
-        self.navigation.open = !self.navigation.open && Layout::fit(window) == Layout::Compact;
-        if self.navigation.open {
+        if self.navigation.panel != Some(Panel::Pages) && Layout::fit(window) == Layout::Compact {
+            self.navigation.panel = Some(Panel::Pages);
             self.navigation.scroll.scroll_to_item(self.page.index());
             window.focus(&self.sidebar_focus[self.page.index()], cx);
         } else {
+            self.navigation.panel = None;
             window.focus(self.page_focus(window), cx);
         }
         cx.notify();
@@ -158,7 +179,7 @@ impl Settings {
                 .when_some(self.draft_scope(), |row, scope| row.child(scope_label(scope, true, p)))
                 .child(self.screen_button(p, w, cx));
         }
-        let open = self.navigation.open;
+        let open = self.navigation.panel == Some(Panel::Pages);
         let select = page_action_button(
             PageAction {
                 id: "settings-pages".into(),
@@ -349,5 +370,139 @@ impl Settings {
             }
         };
         div().flex().flex_none().items_center().gap_1().child(label.flex_1())
+    }
+}
+
+impl Settings {
+    pub(crate) fn reload_button(&self, p: Palette, w: &Window, cx: &Context<Self>) -> Stateful<Div> {
+        let active = self.pages.active(self.page);
+        page_action_button(
+            PageAction {
+                id: "error-reload".into(),
+                focus: &self.reload_focus,
+                label: active.reload_label().into(),
+                p,
+                primary: false,
+                enabled: !self.pages.any_save_busy() && active.can_refresh(),
+            },
+            w,
+            cx,
+            |this, w, cx| this.reload(&crate::Reload, w, cx),
+        )
+        .map(crate::pages::common::fresh_click)
+    }
+
+    pub(crate) fn error_action(&self, message: String, p: Palette, w: &Window, cx: &Context<Self>) -> Div {
+        let button = page_action_button(
+            PageAction {
+                id: "settings-details".into(),
+                focus: &self.navigation.details,
+                label: "Error details".into(),
+                p,
+                primary: false,
+                enabled: true,
+            },
+            w,
+            cx,
+            |this, w, cx| {
+                this.navigation.panel = Some(Panel::Error);
+                this.navigation.message.set_offset(Default::default());
+                w.focus(&this.navigation.pages, cx);
+                cx.notify();
+            },
+        );
+        div()
+            .flex()
+            .flex_none()
+            .items_center()
+            .gap_1()
+            .child(small(button).aria_description(message))
+            .child(div().flex_1())
+    }
+
+    pub(crate) fn dismiss_error(&mut self, w: &mut Window, cx: &mut Context<Self>) {
+        self.navigation.panel = None;
+        w.focus(&self.navigation.details, cx);
+        cx.notify();
+    }
+
+    pub(crate) fn error_details(&self, message: String, p: Palette, w: &Window, cx: &Context<Self>) -> Div {
+        let back = page_action_button(
+            PageAction {
+                id: "error-back".into(),
+                focus: &self.navigation.pages,
+                label: "Back".into(),
+                p,
+                primary: false,
+                enabled: true,
+            },
+            w,
+            cx,
+            Self::dismiss_error,
+        );
+        let handle = &self.navigation.message;
+        div()
+            .flex()
+            .flex_col()
+            .flex_1()
+            .min_h_0()
+            .on_key_down(cx.listener(|this, event: &KeyDownEvent, _, cx| {
+                if event.keystroke.modifiers.modified() {
+                    return;
+                }
+                let scroll = &this.navigation.message;
+                let height = scroll.bounds().size.height;
+                let last = -scroll.max_offset().y;
+                let y = scroll.offset().y;
+                let top = match event.keystroke.key.as_str() {
+                    "up" => y + px(18.),
+                    "down" => y - px(18.),
+                    "pageup" => y + height,
+                    "pagedown" => y - height,
+                    "home" => px(0.),
+                    "end" => last,
+                    _ => return,
+                };
+                scroll.set_offset(gpui::point(px(0.), top.clamp(last, px(0.))));
+                cx.stop_propagation();
+                cx.notify();
+            }))
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .p_1()
+                    .flex_none()
+                    .bg(rgb(p.surface))
+                    .child(small(back))
+                    .child(small(self.reload_button(p, w, cx))),
+            )
+            .child(
+                div()
+                    .relative()
+                    .flex_1()
+                    .min_h_0()
+                    .child(
+                        div()
+                            .id("error-scroller")
+                            .track_scroll(handle)
+                            .overflow_y_scroll()
+                            .size_full()
+                            .py_1()
+                            .pl_2()
+                            .pr(px(18.))
+                            .child(
+                                div()
+                                    .id("settings-error")
+                                    .role(Role::Alert)
+                                    .aria_label(message.clone())
+                                    .text_size(px(13.))
+                                    .line_height(px(18.))
+                                    .child(message),
+                            ),
+                    )
+                    .child(crate::scroll::bar(handle, p)),
+            )
     }
 }

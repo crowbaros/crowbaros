@@ -25,13 +25,13 @@ use crowbar_ui::{
     DraftGuard, FONT_UI, SIDEBAR_WIDTH, WindowControlFocus, bind_text_input_keys, bootstrap_app, confirm_bar, sidebar,
     status_footer, titlebar, window_controls,
 };
-use frame::Navigation;
+use frame::{Navigation, Panel};
 use gpui::{
     App, Bounds, Context, FocusHandle, KeyBinding, Role, TitlebarOptions, Window, WindowBounds, WindowOptions, actions,
     div, prelude::*, px, rgb, size,
 };
 use layout::Layout;
-use pages::common::{PageAction, page_action_button, page_button, tab_focus};
+use pages::common::{PageAction, page_action_button, tab_focus};
 use pages::{Backends, FooterMode, PageId, Pages, SettingsPage};
 
 actions!(
@@ -217,7 +217,7 @@ impl Settings {
             self.pages.active_mut(self.page).on_leave(cx);
         }
         self.page = next;
-        self.navigation.open = false;
+        self.navigation.panel = None;
         window.focus(self.page_focus(window), cx);
         self.pages.active_mut(next).on_enter(cx);
         cx.notify();
@@ -317,7 +317,7 @@ impl Settings {
                 cx.notify();
             }))
             .when(
-                !self.navigation.open
+                self.navigation.panel.is_none()
                     && layout != Layout::SingleRow
                     && !(self.close_guard.confirming_close && layout == Layout::Compact),
                 |d| {
@@ -378,7 +378,9 @@ impl Settings {
             .on_action(cx.listener(|this, _: &CancelClose, window, cx| {
                 if this.close_guard.confirming_close {
                     this.dismiss_close_confirmation(window, cx);
-                } else if this.navigation.open {
+                } else if this.navigation.panel == Some(Panel::Error) {
+                    this.dismiss_error(window, cx);
+                } else if this.navigation.panel == Some(Panel::Pages) {
                     this.toggle_pages(window, cx);
                 } else {
                     this.pages.active_mut(this.page).cancel_escape(window, cx);
@@ -423,7 +425,12 @@ impl Render for Settings {
         if layout == Layout::SingleRow {
             return frame.child(self.frame_top(p, window, cx));
         }
-        if self.navigation.open {
+        if self.navigation.panel == Some(Panel::Error)
+            && let Some(message) = self.pages.active(self.page).error()
+        {
+            return frame.child(self.error_details(message, p, window, cx));
+        }
+        if self.navigation.panel == Some(Panel::Pages) {
             return frame
                 .child(self.frame_top(p, window, cx))
                 .child(self.page_list(p, window, cx));
@@ -458,10 +465,10 @@ impl Render for Settings {
         let can_primary = active.can_primary();
         let primary_label = active.primary_label();
         let can_refresh = active.can_refresh();
-        let reload_label = active.reload_label();
         let active_error = active.error();
         let status = active.footer_status();
-        let show_footer = self.page != PageId::Appearance
+        let show_footer = (compact && active_error.is_some())
+            || self.page != PageId::Appearance
             || self.close_guard.confirming_close
             || if compact && self.pages.appearance.browsing_history() {
                 save_busy || (footer_mode == FooterMode::Refresh && live_comparison.is_none())
@@ -618,7 +625,9 @@ impl Render for Settings {
                 .flatten();
             hints
                 .unwrap_or_else(|| {
-                    if compact {
+                    if compact && let Some(message) = &active_error {
+                        self.error_action(message.clone(), p, window, cx)
+                    } else if compact {
                         self.compact_status(status, p)
                     } else if self.page == PageId::Appearance {
                         pages::appearance::AppearancePage::status_line(status, p)
@@ -721,7 +730,7 @@ impl Render for Settings {
                         .flex()
                         .flex_col()
                         .child(viewport)
-                        .when_some(active_error, |d, error_msg| {
+                        .when_some(active_error.filter(|_| !compact), |d, error_msg| {
                             d.child(
                                 div()
                                     .px(px(inset))
@@ -742,19 +751,7 @@ impl Render for Settings {
                                             .text_size(px(12.))
                                             .child(error_msg),
                                     )
-                                    .child(
-                                        page_button(
-                                            "error-reload",
-                                            &self.reload_focus,
-                                            reload_label,
-                                            p,
-                                            window,
-                                            false,
-                                            !save_busy && can_refresh,
-                                        )
-                                        .flex_shrink_0()
-                                        .on_click(cx.listener(|this, _, w, cx| this.reload(&Reload, w, cx))),
-                                    ),
+                                    .child(self.reload_button(p, window, cx).flex_shrink_0()),
                             )
                         })
                         .when(show_footer, |d| {
