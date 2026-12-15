@@ -336,7 +336,7 @@ impl SettingsPage for InputPage {
             .iter()
             .find(|(offset, _)| *offset == current.pointer_speed)
             .map_or_else(
-                || format!("{:+}", current.pointer_speed),
+                || format!("Custom ({:+})", current.pointer_speed),
                 |(_, label)| (*label).to_owned(),
             );
         let keyboard = card(p)
@@ -398,7 +398,7 @@ impl SettingsPage for InputPage {
                     .font_weight(FontWeight::SEMIBOLD)
                     .child("Natural scrolling"),
             )
-            .when(window.viewport_size().width >= px(356.), |d| {
+            .when(!choices::stacked(window), |d| {
                 d.child(div().text_color(rgb(p.muted)).child(if natural { "On" } else { "Off" }))
             })
             .child(toggle_pill(natural, p));

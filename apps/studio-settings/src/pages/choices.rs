@@ -8,6 +8,10 @@ use gpui::{
 use std::cell::Cell;
 use std::rc::Rc;
 
+pub(super) fn stacked(window: &Window) -> bool {
+    window.viewport_size().width < px(356.)
+}
+
 pub(super) fn notice<T>(
     state: &crate::async_state::AsyncState<T>,
     live: Option<bool>,
@@ -176,7 +180,7 @@ impl Rows<'_> {
         let count = options.len();
         let selected = options.iter().position(|option| option == &value);
         let focus = field.focus.clone();
-        let stacked = w.viewport_size().width < px(356.);
+        let stacked = stacked(w);
         let main = control(&focus, p, w, enabled)
             .debug_selector(move || name.into())
             .role(gpui::Role::Button)

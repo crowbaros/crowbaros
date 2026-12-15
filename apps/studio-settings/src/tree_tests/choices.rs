@@ -206,7 +206,7 @@ fn values_between_presets_are_shown_without_selecting_a_neighbor(cx: &mut TestAp
                 ("Keyboard layout: pt", 8),
                 ("Repeat rate: 41 keys/s", 5),
                 ("Repeat delay: 375 ms", 5),
-                ("Pointer speed: -2", 5),
+                ("Pointer speed: Custom (-2)", 5),
             ][..],
         ),
         (
