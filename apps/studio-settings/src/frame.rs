@@ -387,7 +387,7 @@ impl Settings {
             PageId::Displays => self.pages.displays.state.compact_notice(),
             PageId::Sound => {
                 if let Some(name) = self.pages.sound.clipped_name(window) {
-                    status = name.to_owned();
+                    name.clone_into(&mut status);
                     None
                 } else {
                     self.pages.sound.state.compact_notice()
