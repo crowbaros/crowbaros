@@ -210,6 +210,9 @@ impl Rows<'_> {
         };
         let group = div().flex().flex_col().min_w_0();
         if options.iter().all(|(_, chosen)| *chosen) {
+            let group = group.when(layout::Layout::fit(w) == layout::Layout::Compact, |group| {
+                group.line_height(px(16.))
+            });
             return with_note(
                 group.child(
                     div()
@@ -222,7 +225,7 @@ impl Rows<'_> {
                         .min_w_0()
                         .min_h(px(32.))
                         .px(px(9.))
-                        .py(px(6.))
+                        .py(px(if stacked { 0. } else { 6. }))
                         .text_size(px(TEXT_LABEL))
                         .child(pair),
                 ),

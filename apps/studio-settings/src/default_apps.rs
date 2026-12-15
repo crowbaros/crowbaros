@@ -40,12 +40,12 @@ impl AppCategory {
         match self {
             Self::Browser => "Opens web links and HTML documents",
             Self::Terminal => {
-                "Opens with Super+Enter. The Agent reads text only in foot; in other terminals it sees pictures"
+                "Opens with Super+Enter. The Agent reads text in foot. In other terminals it sees pictures."
             }
             Self::FileManager => "Opens folders and directories",
             Self::TextEditor => "Opens plain text and Markdown files",
             Self::Viewer => "Opens images and PDF documents",
-            Self::MediaPlayer => "Plays video and audio files",
+            Self::MediaPlayer => "Plays audio and video",
         }
     }
 
