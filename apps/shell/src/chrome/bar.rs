@@ -151,10 +151,10 @@ impl Workspace {
             .justify_center()
             .rounded(px(5.))
             .cursor_pointer()
-            .text_size(px(11.))
+            .text_size(p.interface.px(11.))
             .line_height(px(14.))
             .text_color(rgb(ink))
-            .when(selected, |d| d.bg(rgb(p.accent)).font_weight(FontWeight::SEMIBOLD))
+            .when(selected, |d| d.bg(rgb(p.accent)).font_weight(p.interface.emphasis()))
             .when(!selected, |d| d.hover(move |s| s.bg(rgb(p.surface))))
             .child(div().pb(px(2.)).child(self.id.to_string()))
             .child(self.cue(p))
@@ -281,6 +281,7 @@ fn timer_button(timer: QuickTimer, fit: Layout, p: Palette, opacity: u8) -> Opti
     };
     let finished = timer.phase == Phase::Finished;
     let paused = timer.phase == Phase::Paused;
+    let face = if finished { p.interface } else { p.mono };
     let color = timer_ink(p, opacity);
     let name = if finished {
         label.to_owned()
@@ -297,15 +298,22 @@ fn timer_button(timer: QuickTimer, fit: Layout, p: Palette, opacity: u8) -> Opti
         .justify_center()
         .h(px(if fit.timer == 0. { 11. } else { 19. }))
         .gap(px(4.))
+        .font(face.font())
+        .text_size(if fit.timer == 0. {
+            px(10.)
+        } else if compact {
+            face.px(10.)
+        } else {
+            face.px(11.5)
+        })
         .when(compact, |d| {
-            d.text_size(px(10.))
-                .w(px(if fit.timer == 0. { fit.clock } else { fit.timer }))
+            d.w(px(if fit.timer == 0. { fit.clock } else { fit.timer }))
         })
         .when(!compact, |d| d.px(px(5.)))
         .rounded(px(5.))
         .cursor_pointer()
         .text_color(rgb(color))
-        .font_weight(FontWeight::SEMIBOLD)
+        .font_weight(face.emphasis())
         .when(finished || paused && fit.timer == 0., |d| d.bg(rgb(p.surface)))
         .hover(move |s| s.bg(rgb(p.surface_elevated)))
         .when(paused && fit.timer > 0., |d| {
@@ -322,12 +330,7 @@ fn timer_button(timer: QuickTimer, fit: Layout, p: Palette, opacity: u8) -> Opti
         .when(!compact && !paused, |d| {
             d.child(icon(if finished { "check" } else { "clock" }, color, 13.))
         })
-        .child(
-            div()
-                .whitespace_nowrap()
-                .when(!finished, |d| d.font_family(crowbar_ui::FONT_MONO))
-                .child(value),
-        );
+        .child(div().whitespace_nowrap().child(value));
     Some(button)
 }
 
@@ -376,8 +379,8 @@ fn agent_button(m: &Model, fit: Layout, p: Palette) -> Stateful<Div> {
     .when(staged, |d| {
         d.aria_label(format!("Agent, {quotes} quotes ready")).child(
             div()
-                .text_size(px(10.5))
-                .font_weight(FontWeight::SEMIBOLD)
+                .text_size(p.interface.px(10.5))
+                .font_weight(p.interface.emphasis())
                 .text_color(rgb(p.on_accent))
                 .child(if quotes > 99 {
                     "99+".to_string()
@@ -544,7 +547,7 @@ impl Render for Bar {
                 .gap(px(2.))
                 .text_color(rgb(p.on_accent))
                 .bg(rgb(p.accent))
-                .font_weight(FontWeight::SEMIBOLD)
+                .font_weight(p.interface.emphasis())
                 .when_else(
                     visiting.is_some(),
                     |d| d.child(img(mark.clone()).size(px(11.))),
@@ -587,8 +590,8 @@ impl Render for Bar {
             .items_center()
             .px(px(fit.pad))
             .gap(px(fit.gap))
-            .font_family(crowbar_ui::FONT_UI)
-            .text_size(px(11.5))
+            .font(p.interface.font())
+            .text_size(p.interface.px(11.5))
             .line_height(px(15.))
             .text_color(rgb(p.text))
             .bg(p.surface_fill(style))
@@ -634,8 +637,11 @@ impl Render for Bar {
                     .child(
                         button("clock", "Calendar", fit.clock, p.surface, Some(calendar))
                             .aria_label(format!("Calendar, {}", m.clock))
-                            .font_weight(FontWeight::SEMIBOLD)
+                            .font_weight(p.interface.emphasis())
                             .whitespace_nowrap()
+                            .when(fit.clock <= 42., |d| {
+                                d.text_size(p.interface.px(11.5).min(px(fit.clock / 3.4)))
+                            })
                             .when(stacked, |d| d.h(half).line_height(half).text_size(px(10.)))
                             .child(time)
                             .on_click(cx.listener(|this, _, _, cx| calendar::toggle(this.model.clone(), cx))),

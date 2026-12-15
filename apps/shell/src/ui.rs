@@ -85,7 +85,8 @@ impl Render for Tip {
             .border_color(rgb(p.line))
             .rounded(px(6.))
             .text_color(rgb(p.text))
-            .text_size(px(12.))
+            .font(p.interface.font())
+            .text_size(p.interface.px(12.))
             .child(self.0.clone())
     }
 }
@@ -194,8 +195,9 @@ pub(crate) fn palette_keycap(label: &'static str, p: theme::Palette) -> Div {
         .bg(rgb(p.surface))
         .border_1()
         .border_color(rgb(p.line))
-        .text_size(px(10.5))
-        .font_weight(FontWeight::SEMIBOLD)
+        .font(p.interface.font())
+        .text_size(p.interface.px(10.5))
+        .font_weight(p.interface.emphasis())
         .text_color(rgb(p.text))
         .child(label)
 }

@@ -210,7 +210,7 @@ impl Render for OsdOverlay {
             .flex()
             .items_center()
             .justify_center()
-            .font_family(crowbar_ui::FONT_UI)
+            .font(p.interface.font())
             .child(
                 div()
                     .h(px(38.))
@@ -222,10 +222,10 @@ impl Render for OsdOverlay {
                     .flex()
                     .items_center()
                     .gap(px(8.))
-                    .text_size(px(12.))
+                    .text_size(p.interface.px(12.))
                     .text_color(rgb(p.text))
                     .child(crate::ui::icon(glyph, p.text, 16.))
-                    .child(div().font_weight(FontWeight::SEMIBOLD).child(osd.kind.label()))
+                    .child(div().font_weight(p.interface.emphasis()).child(osd.kind.label()))
                     .when_some(osd.level(), |d, percent| {
                         d.child(
                             div()

@@ -127,6 +127,7 @@ pub(crate) struct Model {
     pub(crate) displays: Vec<String>,
     pub(crate) preferences: theme::Preferences,
     pub(crate) themes: Option<theme::ThemeCatalog>,
+    pub(crate) fonts: crowbar_ui::FontBook,
     pub(crate) appearance_revision: u64,
     pub(crate) trial_sequence: Option<u64>,
     pub(crate) cancellable_preview: bool,
@@ -224,6 +225,7 @@ impl Model {
             motion: motion::Motion::default(),
             preferences: init.preferences,
             themes: None,
+            fonts: crowbar_ui::FontBook::default(),
             appearance_revision: 0,
             trial_sequence: None,
             cancellable_preview: false,
@@ -300,7 +302,11 @@ impl Model {
     pub(crate) fn palette(&self) -> theme::Palette {
         self.themes.as_ref().map_or_else(
             || theme::Palette::for_preferences(&self.preferences),
-            |t| theme::Palette::from_colors(&t.active.colors),
+            |t| {
+                let mut palette = theme::Palette::from_colors(&t.active.colors);
+                palette.ui = palette.ui.with_fonts(self.fonts.resolve(t.active.typography));
+                palette
+            },
         )
     }
 

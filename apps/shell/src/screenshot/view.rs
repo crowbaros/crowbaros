@@ -68,7 +68,7 @@ fn button(id: impl Into<ElementId>, label: impl Into<SharedString>, p: Palette, 
         .justify_center()
         .gap(px(6.))
         .rounded(px(6.))
-        .font_weight(FontWeight::SEMIBOLD)
+        .font_weight(p.interface.emphasis())
         .cursor_pointer()
         .when(primary, |d| d.bg(rgb(p.accent)).text_color(rgb(p.on_accent)))
         .when(!primary, |d| d.hover(move |d| d.bg(rgb(p.surface_elevated))))
@@ -88,8 +88,8 @@ impl Render for Overlay {
             .size_full()
             .relative()
             .overflow_hidden()
-            .font_family(crowbar_ui::FONT_UI)
-            .text_size(px(13.))
+            .font(p.interface.font())
+            .text_size(p.interface.px(13.))
             .text_color(rgb(p.text))
             .when(
                 !matches!(self.sheet, Some(Sheet::Modes(_) | Sheet::Edit { cursor: Some(_), .. })),
@@ -230,8 +230,8 @@ impl Overlay {
                             .text_color(rgb(p.text))
                             .border_1()
                             .border_color(rgb(p.line))
-                            .font_family(crowbar_ui::FONT_MONO)
-                            .text_size(px(12.))
+                            .font(p.mono.font())
+                            .text_size(p.mono.px(12.))
                             .child(label),
                     )
                 },

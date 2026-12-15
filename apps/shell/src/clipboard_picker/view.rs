@@ -90,7 +90,7 @@ impl Picker {
         }
     }
 
-    fn history_summary(&self, w: &Window, cx: &App) -> Stateful<Div> {
+    fn history_summary(&self, p: Palette, w: &Window, cx: &App) -> Stateful<Div> {
         let (text, spoken) = if self.input.read(cx).is_composing() {
             ("Finish typing".into(), "Finish typing to choose".into())
         } else if self.action_focus.is_focused(w) && self.history.pending.is_none() {
@@ -121,9 +121,9 @@ impl Picker {
             .role(Role::Status)
             .aria_label(spoken)
             .h(px(15.))
-            .text_size(px(12.))
+            .text_size(p.interface.px(12.))
             .line_height(px(15.))
-            .font_weight(FontWeight::SEMIBOLD)
+            .font_weight(p.interface.emphasis())
             .text_ellipsis()
             .child(text)
     }
@@ -131,15 +131,15 @@ impl Picker {
     fn header(&self, layout: &Layout, p: Palette, w: &Window, cx: &mut Context<Self>) -> Div {
         let revision = self.revision;
         let heading = if layout.compact {
-            self.history_summary(w, cx)
+            self.history_summary(p, w, cx)
         } else {
             div()
                 .id("picker-title")
                 .role(Role::Heading)
                 .aria_label(self.title())
-                .text_size(px(if layout.width < 350. { 15. } else { 16. }))
+                .text_size(p.interface.px(if layout.width < 350. { 15. } else { 16. }))
                 .line_height(px(21.))
-                .font_weight(FontWeight::SEMIBOLD)
+                .font_weight(p.interface.emphasis())
                 .text_ellipsis()
                 .child(self.title())
         };
@@ -164,7 +164,7 @@ impl Picker {
                                 .aria_label("Clears on lock")
                                 .whitespace_nowrap()
                                 .text_color(rgb(p.muted))
-                                .text_size(px(11.5))
+                                .text_size(p.interface.px(11.5))
                                 .line_height(px(15.))
                                 .child("Clears on lock"),
                         )
@@ -190,8 +190,8 @@ impl Picker {
                         .items_center()
                         .rounded(px(7.))
                         .px(px(if layout.compact { 5. } else { 9. }))
-                        .text_size(px(12.5))
-                        .font_weight(FontWeight::SEMIBOLD)
+                        .text_size(p.interface.px(12.5))
+                        .font_weight(p.interface.emphasis())
                         .border_2()
                         .border_color(if focused {
                             rgb(signal(p.ui)).into()
@@ -331,15 +331,15 @@ impl Picker {
                     .flex_1()
                     .min_w_0()
                     .text_ellipsis()
-                    .text_size(px(13.5))
-                    .when(selected, |d| d.font_weight(FontWeight::SEMIBOLD))
+                    .text_size(p.interface.px(13.5))
+                    .when(selected, |d| d.font_weight(p.interface.emphasis()))
                     .child(label),
             )
             .when(show_detail, |d| {
                 d.child(
                     div()
                         .flex_none()
-                        .text_size(px(11.5))
+                        .text_size(p.interface.px(11.5))
                         .text_color(rgb(p.muted))
                         .child(detail),
                 )
@@ -372,7 +372,7 @@ impl Picker {
             .bg(rgb(p.surface))
             .flex()
             .items_center()
-            .font_weight(FontWeight::SEMIBOLD)
+            .font_weight(p.interface.emphasis())
             .child(div().debug_selector(|| "Picker message".into()).child(label))
     }
 
@@ -385,7 +385,7 @@ impl Picker {
             .items_center()
             .justify_between()
             .gap(px(8.))
-            .text_size(px(12.))
+            .text_size(p.interface.px(12.))
             .text_color(rgb(p.muted));
         if self.input.read(cx).is_composing() {
             let hint = "Finish typing to choose";
@@ -539,8 +539,8 @@ impl Render for Picker {
             .justify_center()
             .pt(px(layout.top))
             .bg(rgba(0x080d1270))
-            .font_family("Manrope")
-            .text_size(px(13.))
+            .font(p.interface.font())
+            .text_size(p.interface.px(13.))
             .text_color(rgb(p.text))
             .key_context("ClipboardPicker")
             .on_action(cx.listener(|this, _: &Next, w, cx| this.step(1, w, cx)))

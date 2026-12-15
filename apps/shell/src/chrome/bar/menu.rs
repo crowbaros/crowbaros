@@ -257,7 +257,10 @@ fn shortcut(
         })
         .when(!focused, |d| d.hover(move |s| s.bg(rgb(p.surface))));
     if labeled {
-        item.px(px(5.)).whitespace_nowrap().text_size(px(11.5)).child(title)
+        item.px(px(5.))
+            .whitespace_nowrap()
+            .text_size(p.interface.px(11.5))
+            .child(title)
     } else {
         crate::ui::hint(item.w(px(30.)), title, p)
     }
@@ -312,7 +315,7 @@ impl Render for Menu {
                     .chip(p, Role::MenuItemRadio)
                     .w(px(30.))
                     .h(px(28.))
-                    .text_size(px(12.5))
+                    .text_size(p.interface.px(12.5))
                     .when(focused, |d| {
                         d.border_1()
                             .border_dashed()
@@ -339,7 +342,7 @@ impl Render for Menu {
                     .border_color(transparent_black())
                     .cursor_pointer()
                     .text_color(rgb(ink))
-                    .when(row.selected, |d| d.font_weight(FontWeight::SEMIBOLD))
+                    .when(row.selected, |d| d.font_weight(p.interface.emphasis()))
                     .when(focused, |d| {
                         d.border_dashed()
                             .border_color(rgb(accent))
@@ -415,8 +418,8 @@ impl Render for Menu {
             .pl(px(6.))
             .flex()
             .items_start()
-            .font_family(crowbar_ui::FONT_UI)
-            .text_size(px(12.5))
+            .font(p.interface.font())
+            .text_size(p.interface.px(12.5))
             .line_height(px(17.))
             .on_key_down(cx.listener(Self::key))
             .on_action(cx.listener(|this, _: &Close, w, cx| this.close(w, cx)))

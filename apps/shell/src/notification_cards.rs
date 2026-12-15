@@ -50,8 +50,8 @@ fn source(card: &Card, layout: &Layout, p: Palette) -> Div {
         .debug_selector(|| format!("notification-source-{}", card.id))
         .min_w_0()
         .truncate()
-        .text_size(px(12.))
-        .font_weight(FontWeight::SEMIBOLD)
+        .text_size(p.interface.px(12.))
+        .font_weight(p.interface.emphasis())
         .text_color(rgb(signal(p.ui)))
         .child(name.to_owned());
     let source = if let Some(message) = message {
@@ -68,7 +68,7 @@ fn source(card: &Card, layout: &Layout, p: Palette) -> Div {
                     .flex_1()
                     .min_w_0()
                     .truncate()
-                    .text_size(px(12.))
+                    .text_size(p.interface.px(12.))
                     .text_color(rgb(p.text))
                     .child(message.to_owned()),
             )
@@ -76,12 +76,12 @@ fn source(card: &Card, layout: &Layout, p: Palette) -> Div {
         label.flex_1()
     };
     div()
-        .h(px(APP_LINE))
+        .h(p.interface.px(APP_LINE))
         .flex_none()
         .flex()
         .items_center()
         .gap(px(if compact { 4. } else { 8. }))
-        .line_height(px(APP_LINE))
+        .line_height(p.interface.px(APP_LINE))
         .child(source)
         .when(card.timeout.is_none(), |d| {
             let hint = div()
@@ -90,7 +90,7 @@ fn source(card: &Card, layout: &Layout, p: Palette) -> Div {
             d.child(if compact {
                 hint.size(px(14.)).child(icon("close", p.muted, 14.))
             } else {
-                hint.text_size(px(11.5))
+                hint.text_size(p.interface.px(11.5))
                     .text_color(rgb(p.muted))
                     .child("Click to dismiss")
             })
@@ -117,7 +117,7 @@ impl CardsView {
         div()
             .id(("notification", seq))
             .w_full()
-            .h(px(lines.height(spacing)))
+            .h(px(lines.height(spacing, p.interface)))
             .flex_none()
             .overflow_hidden()
             .px(px(self.layout.pad_x))
@@ -141,11 +141,11 @@ impl CardsView {
             .when(lines.summary > 0, |d| {
                 d.child(
                     div()
-                        .h(px(lines.summary as f32 * SUMMARY_LINE))
+                        .h(p.interface.px(SUMMARY_LINE) * lines.summary as f32)
                         .flex_none()
-                        .text_size(px(SUMMARY_SIZE))
-                        .line_height(px(SUMMARY_LINE))
-                        .font_weight(FontWeight::SEMIBOLD)
+                        .text_size(p.interface.px(SUMMARY_SIZE))
+                        .line_height(p.interface.px(SUMMARY_LINE))
+                        .font_weight(p.interface.emphasis())
                         .text_color(rgb(p.text))
                         .when(lines.more_summary, Styled::text_ellipsis)
                         .line_clamp(lines.summary)
@@ -155,10 +155,10 @@ impl CardsView {
             .when(lines.body > 0, |d| {
                 d.child(
                     div()
-                        .h(px(lines.body as f32 * BODY_LINE))
+                        .h(p.interface.px(BODY_LINE) * lines.body as f32)
                         .flex_none()
-                        .text_size(px(BODY_SIZE))
-                        .line_height(px(BODY_LINE))
+                        .text_size(p.interface.px(BODY_SIZE))
+                        .line_height(p.interface.px(BODY_LINE))
                         .text_color(rgb(p.muted))
                         .when(lines.more_body, Styled::text_ellipsis)
                         .line_clamp(lines.body)
@@ -177,7 +177,7 @@ impl Render for CardsView {
             .flex()
             .flex_col()
             .gap(px(self.layout.spacing.gap))
-            .font_family(crowbar_ui::FONT_UI)
+            .font(p.interface.font())
             .children(
                 m.notifications
                     .shown()
@@ -367,11 +367,15 @@ fn sync_with(model: &Entity<Model>, redraw: bool, cx: &mut App) {
     let have = model.read(cx).notify_window.map(|(_, place)| place);
     if !redraw
         && have.is_some_and(|place| (place.right - layout::right(agent)).abs() < 0.5)
-        && window.is_some_and(|w| w.read(cx).is_ok_and(|v| v.layout.display == display))
+        && window.is_some_and(|w| {
+            w.read(cx)
+                .is_ok_and(|v| v.layout.display == display && v.layout.face == model.read(cx).palette().interface)
+        })
     {
         return;
     }
-    let layout = Layout::fit(model.read(cx).notifications.shown(), display, cx);
+    let m = model.read(cx);
+    let layout = Layout::fit(m.notifications.shown(), display, m.palette().interface, cx);
     let want = layout.place(agent);
     if let (Some(w), Some(place), Some(previous)) = (window, want, have)
         && (place.top - previous.top).abs() < 0.5

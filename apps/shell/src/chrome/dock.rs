@@ -515,8 +515,8 @@ impl Render for Dock {
                         .border_color(rgb(p.line))
                         .cursor_pointer()
                         .hover(|s| s.opacity(0.85))
-                        .text_size(px(11.5))
-                        .font_weight(FontWeight::SEMIBOLD)
+                        .text_size(p.interface.px(11.5))
+                        .font_weight(p.interface.emphasis())
                         .text_color(rgb(p.text))
                         .child(format!("+{overflow_count}"))
                         .on_hover(cx.listener(move |this, entered: &bool, _, cx| {
@@ -540,7 +540,7 @@ impl Render for Dock {
             .justify_end()
             .gap(px(5.))
             .pb(px(5.))
-            .font_family("Manrope")
+            .font(p.interface.font())
             .text_color(rgb(p.text))
             .when_some(tip, |d, label| {
                 d.child(
@@ -558,7 +558,7 @@ impl Render for Dock {
                                 .bg(rgb(p.canvas))
                                 .border_1()
                                 .border_color(rgb(p.line))
-                                .text_size(px(12.))
+                                .text_size(p.interface.px(12.))
                                 .line_height(px(16.))
                                 .flex()
                                 .items_center()

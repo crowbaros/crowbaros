@@ -217,7 +217,7 @@ impl Render for Notice {
                     .min_w_0()
                     .flex_1()
                     .text_ellipsis()
-                    .font_weight(FontWeight::SEMIBOLD)
+                    .font_weight(p.interface.emphasis())
                     .child(status),
             )
             .child(
@@ -237,9 +237,9 @@ impl Render for Notice {
             .border_1()
             .border_color(rgb(p.line))
             .bg(rgb(p.canvas))
-            .font_family(crowbar_ui::FONT_UI)
+            .font(p.interface.font())
             .text_color(rgb(p.text))
-            .text_size(px(if small { 12. } else { 13. }))
+            .text_size(p.interface.px(if small { 12. } else { 13. }))
             .line_height(row)
             .on_hover(cx.listener(|s, hover, w, cx| {
                 s.hovering = *hover;

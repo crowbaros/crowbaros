@@ -322,7 +322,7 @@ impl QuickSettingsPopover {
                             .min_w_0()
                             .truncate()
                             .text_right()
-                            .text_size(px(12.))
+                            .text_size(p.interface.px(12.))
                             .text_color(rgb(p.muted))
                             .child(caption),
                     )
@@ -364,7 +364,12 @@ impl QuickSettingsPopover {
                     .px(px(if layout.compact { 2. } else { 7. }))
                     .gap(px(if layout.compact { 5. } else { 10. }))
                     .when(!feedback, |d| {
-                        d.child(div().flex_none().font_weight(FontWeight::SEMIBOLD).child(level.name()))
+                        d.child(
+                            div()
+                                .flex_none()
+                                .font_weight(p.interface.emphasis())
+                                .child(level.name()),
+                        )
                     })
                     .child(
                         div()
@@ -372,7 +377,7 @@ impl QuickSettingsPopover {
                             .flex_1()
                             .min_w_0()
                             .truncate()
-                            .text_size(px(12.))
+                            .text_size(p.interface.px(12.))
                             .text_color(rgb(p.muted))
                             .map(|d| match (pending, failed) {
                                 (Some(request), _) => d
@@ -464,7 +469,7 @@ impl QuickSettingsPopover {
             div()
                 .px(px(if layout.compact { 3. } else { 7. }))
                 .when(!layout.compact, |d| d.py(px(3.)))
-                .text_size(px(12.))
+                .text_size(p.interface.px(12.))
                 .text_color(rgb(p.muted))
                 .child(
                     div()
@@ -518,7 +523,7 @@ impl QuickSettingsPopover {
                             rows.push(
                                 div()
                                     .px(px(if layout.compact { 3. } else { 7. }))
-                                    .text_size(px(12.))
+                                    .text_size(p.interface.px(12.))
                                     .text_color(rgb(ink))
                                     .child(div().id("quick-reading").role(role).aria_label(message).child(text)),
                             );
@@ -558,7 +563,7 @@ impl QuickSettingsPopover {
                                 .role(Role::Alert)
                                 .aria_label(message)
                                 .px(px(7.))
-                                .text_size(px(12.))
+                                .text_size(p.interface.px(12.))
                                 .text_color(rgb(p.danger()))
                                 .child(if layout.compact {
                                     request.short_failure()
@@ -606,7 +611,7 @@ impl Render for QuickSettingsPopover {
                 .pl(px(if layout.compact { 4. } else { 7. }))
                 .debug_selector(|| "Quick Settings heading".into())
                 .font_weight(FontWeight::BOLD)
-                .text_size(px(if layout.compact { 13. } else { 15. }))
+                .text_size(p.interface.px(if layout.compact { 13. } else { 15. }))
                 .child(title),
         );
         if self.power {
@@ -657,7 +662,7 @@ impl Render for QuickSettingsPopover {
             .border_1()
             .border_color(rgb(crowbar_theme::mix(p.canvas, p.text, 0.22)))
             .text_color(rgb(p.text))
-            .text_size(px(13.))
+            .text_size(p.interface.px(13.))
             .line_height(px(layout.line))
             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
             .child(div().flex_none().p(px(layout.inset)).child(header))
@@ -672,7 +677,7 @@ impl Render for QuickSettingsPopover {
             .flex()
             .items_start()
             .justify_end()
-            .font_family(crowbar_ui::FONT_UI)
+            .font(p.interface.font())
             .on_action(cx.listener(Self::escape))
             .on_key_down(cx.listener(Self::key))
             .on_mouse_move(cx.listener(Self::move_drag))

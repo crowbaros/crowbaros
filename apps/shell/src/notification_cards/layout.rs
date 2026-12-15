@@ -5,7 +5,8 @@ use crate::{
     notifications::MAX_CARDS,
     ui::{BAR_HEIGHT, LayerArea},
 };
-use gpui::{App, FontWeight, Pixels, Size, TextRun, WindowTextSystem, font, px};
+use crowbar_ui::Typeface;
+use gpui::{App, Font, Pixels, Size, TextRun, WindowTextSystem, px};
 
 pub(super) const WIDTH: f32 = 320.;
 pub(super) const EDGE: f32 = 12.;
@@ -47,13 +48,13 @@ pub(super) struct Lines {
 }
 
 impl Lines {
-    pub(super) fn height(self, spacing: Spacing) -> f32 {
-        let mut height = 2. * (spacing.pad + BORDER) + APP_LINE;
+    pub(super) fn height(self, spacing: Spacing, face: Typeface) -> f32 {
+        let mut height = 2. * (spacing.pad + BORDER) + f32::from(face.px(APP_LINE));
         if self.summary > 0 {
-            height += spacing.row_gap + self.summary as f32 * SUMMARY_LINE;
+            height += spacing.row_gap + self.summary as f32 * f32::from(face.px(SUMMARY_LINE));
         }
         if self.body > 0 {
-            height += spacing.row_gap + self.body as f32 * BODY_LINE;
+            height += spacing.row_gap + self.body as f32 * f32::from(face.px(BODY_LINE));
         }
         height
     }
@@ -69,26 +70,17 @@ impl Lines {
     }
 }
 
-fn line_count(
-    system: &WindowTextSystem,
-    text: &str,
-    size: f32,
-    weight: FontWeight,
-    width: Pixels,
-    max: usize,
-) -> usize {
+fn line_count(system: &WindowTextSystem, text: &str, size: Pixels, font: Font, width: Pixels, max: usize) -> usize {
     if text.is_empty() {
         return 0;
     }
-    let mut face = font(crowbar_ui::FONT_UI);
-    face.weight = weight;
     let run = TextRun {
         len: text.len(),
-        font: face,
+        font,
         ..Default::default()
     };
     system
-        .shape_text(text.to_owned().into(), px(size), &[run], Some(width), Some(max + 1))
+        .shape_text(text.to_owned().into(), size, &[run], Some(width), Some(max + 1))
         .map_or(max + 1, |lines| {
             lines.iter().map(|line| line.wrap_boundaries().len() + 1).sum()
         })
@@ -96,6 +88,7 @@ fn line_count(
 
 pub(super) struct Layout {
     pub display: Size<Pixels>,
+    pub face: Typeface,
     width: f32,
     pub spacing: Spacing,
     pub pad_x: f32,
@@ -111,7 +104,7 @@ pub(super) fn right(agent: Option<Beside>) -> f32 {
 }
 
 impl Layout {
-    pub(super) fn fit(cards: &[Card], display: Size<Pixels>, cx: &App) -> Self {
+    pub(super) fn fit(cards: &[Card], display: Size<Pixels>, face: Typeface, cx: &App) -> Self {
         let system = WindowTextSystem::new(cx.text_system().clone());
         let area = LayerArea::new(display);
         let width = area.width_inside(EDGE, WIDTH);
@@ -119,7 +112,7 @@ impl Layout {
         let text_width = px((width - 2. * (pad_x + BORDER)).max(1.));
         let space = area.usable_height();
         let count = MAX_CARDS as f32;
-        let spare = space - count * (APP_LINE + 2. * BORDER);
+        let spare = space - count * (f32::from(face.px(APP_LINE)) + 2. * BORDER);
         let edge = (spare / (count + 1.)).floor().clamp(1., EDGE);
         let rows = cards
             .iter()
@@ -127,16 +120,19 @@ impl Layout {
                 let summary = line_count(
                     &system,
                     &card.summary,
-                    SUMMARY_SIZE,
-                    FontWeight::SEMIBOLD,
+                    face.px(SUMMARY_SIZE),
+                    Font {
+                        weight: face.emphasis(),
+                        ..face.font()
+                    },
                     text_width,
                     SUMMARY_LINES,
                 );
                 let body = line_count(
                     &system,
                     &card.body,
-                    BODY_SIZE,
-                    FontWeight::NORMAL,
+                    face.px(BODY_SIZE),
+                    face.font(),
                     text_width,
                     BODY_LINES,
                 );
@@ -150,6 +146,7 @@ impl Layout {
             .collect();
         let mut layout = Self {
             display,
+            face,
             width,
             rows,
             edge,
@@ -162,7 +159,10 @@ impl Layout {
     }
 
     fn height(&self) -> f32 {
-        self.rows.iter().map(|row| row.height(self.spacing)).sum::<f32>()
+        self.rows
+            .iter()
+            .map(|row| row.height(self.spacing, self.face))
+            .sum::<f32>()
             + self.spacing.gap * self.rows.len().saturating_sub(1) as f32
     }
 
@@ -181,9 +181,9 @@ impl Layout {
                     break 'shorten;
                 }
                 if row.summary + row.body > limit {
-                    let height = row.height(self.spacing);
+                    let height = row.height(self.spacing, self.face);
                     row.shorten();
-                    excess -= height - row.height(self.spacing);
+                    excess -= height - row.height(self.spacing, self.face);
                 }
             }
         }
