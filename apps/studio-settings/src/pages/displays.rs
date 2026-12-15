@@ -23,6 +23,7 @@ pub(crate) struct DisplaysData {
     pub(crate) outputs: Vec<OutputInfo>,
     pub(crate) drafts: Vec<OutputDraft>,
     pub(crate) selected: usize,
+    needs_refresh: bool,
 }
 
 impl DisplaysData {
@@ -35,6 +36,7 @@ impl DisplaysData {
             outputs,
             drafts,
             selected,
+            needs_refresh: false,
         }
     }
 
@@ -113,6 +115,7 @@ impl DisplaysData {
     }
 
     fn settle_after_unread_apply(&mut self, applied: &[String]) -> String {
+        self.needs_refresh = true;
         if applied.is_empty() {
             return "Display settings applied, but the displays could not be read again.".into();
         }
@@ -124,6 +127,7 @@ impl DisplaysData {
     }
 
     fn settle_after_unread_failure(&mut self, applied: &[String], error: &DisplayError) -> String {
+        self.needs_refresh = true;
         if !applied.is_empty() {
             self.keep_acknowledged(applied);
             return format!(
@@ -205,6 +209,9 @@ impl DisplaysState {
                 self.async_state.finish_unavailable(msg);
             }
             Err(DisplayError::Failed(msg)) => {
+                if let Some(data) = self.async_state.value_mut() {
+                    data.needs_refresh = true;
+                }
                 self.async_state.finish_load_failed(msg);
             }
         }
@@ -227,8 +234,7 @@ impl DisplaysState {
         };
         if let Some(draft) = data.drafts.get_mut(selected) {
             draft.scale = scale;
-            self.async_state.status.clear();
-            self.async_state.error = None;
+            self.draft_feedback("");
             return true;
         }
         false
@@ -245,8 +251,7 @@ impl DisplaysState {
             draft.width = mode.width;
             draft.height = mode.height;
             draft.refresh = mode.refresh;
-            self.async_state.status.clear();
-            self.async_state.error = None;
+            self.draft_feedback("");
             return true;
         }
         false
@@ -264,8 +269,7 @@ impl DisplaysState {
         }
         let idx = data.selected.min(data.drafts.len().saturating_sub(1));
         arrange_relative(&mut data.drafts, idx, side);
-        self.async_state.status.clear();
-        self.async_state.error = None;
+        self.draft_feedback("");
         true
     }
 
@@ -338,9 +342,16 @@ impl DisplaysState {
         if let Some(data) = self.async_state.value_mut() {
             data.drafts = data.outputs.iter().map(OutputDraft::from_output).collect();
         }
-        self.async_state.status = "Display changes reset.".into();
-        self.async_state.error = None;
+        self.draft_feedback("Display changes reset.");
         true
+    }
+
+    fn draft_feedback(&mut self, status: &str) {
+        self.async_state.status.clear();
+        if !self.async_state.value().is_some_and(|data| data.needs_refresh) {
+            self.async_state.status.push_str(status);
+            self.async_state.error = None;
+        }
     }
 
     pub(crate) fn compact_notice(&self) -> Option<&'static str> {

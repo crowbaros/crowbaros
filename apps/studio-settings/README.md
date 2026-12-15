@@ -250,6 +250,7 @@ its controls to **Refresh**. The same applies to a Restore button when
 the snapshot list changes. If the window is asking whether to discard
 changes, focus moves to **Keep editing**. In a small window, choose
 **Error details** to read a message and **Back** to return to the page.
+Retrying from **Error details** returns focus to the page selector.
 
 Input and Power show controls once they have read the settings. If the
 first read fails, use **Refresh** to try again. A later read failure
@@ -267,6 +268,8 @@ On **Displays**, **Undo** and **Apply changes** take the place of
 **Refresh** while you have a draft. In a small window, **Not applied**
 means the display still uses its current settings. Choose **Apply**
 to use the draft or **Undo** to discard it. F5 leaves the draft alone.
+If Settings cannot read the displays, editing or undoing a draft keeps
+the warning visible. Use **Refresh** after Undo to check the displays again.
 
 | Current display settings | Pending display change |
 | --- | --- |
