@@ -245,3 +245,90 @@ fn global_stop_retries_unreadable_queues_before_allowing_more_input() {
     assert_eq!(claims(&db), 0);
     expect_delivery(&db, "suppressed");
 }
+
+#[test]
+fn a_suppressed_report_leaves_its_working_assignments_in_the_handoff() {
+    let dir = TempDir::new();
+    let other = TempDir::new();
+    let (lever, mut peer, parent) = setup(&dir.0, &other.0);
+    let (n, receipt) = group(&mut peer, &dir.0, &parent, &["wait", "Which change?", "Private review"]);
+    let tasks = &receipt["tasks"];
+    let busy = tasks[0]["child"].as_str().unwrap();
+    let waiting = tasks[1]["child"].as_str().unwrap();
+    let db = store(&lever);
+    wait_until("the two live assignments and one answer", || {
+        resume(&mut peer, waiting)["turns"][0]["requests"][0]["state"] == "waiting"
+            && resume(&mut peer, busy)["turns"][0]["answer"] == "waiting"
+            && db
+                .query_row("SELECT count(*) FROM tasks WHERE state='done'", [], |row| {
+                    row.get::<_, i64>(0)
+                })
+                .unwrap()
+                == 1
+    });
+    let (_, newer) = send(&mut peer, Some(&parent), "Another topic");
+    assert_eq!(newer, n + 1);
+    assert_eq!(text_of(&turn_events(&mut peer, &parent, newer)), "answered");
+    assert_eq!(
+        call(&mut peer, json!({"op":"stop","thread":parent,"turn":newer}))["reply"],
+        "ok"
+    );
+    expect_delivery(&db, "suppressed");
+    let moved = open(&mut peer, &parent);
+    assert_eq!(text_of(&turn_events(&mut peer, &parent, moved)), "answered");
+    let received = prompts(&other.0);
+    for part in [
+        busy,
+        waiting,
+        "waiting",
+        "Which change should I check?",
+        "Independent answer",
+        "\"report_suppressed\":true",
+    ] {
+        assert!(received[0].contains(part), "missing {part} in {received:?}");
+    }
+    let req = resume(&mut peer, waiting)["turns"][0]["requests"][0]["request"].clone();
+    let answer = json!({"op":"answer","thread":waiting,"request":req,"answer":"reply","responses":{"part":"Recovery"}});
+    assert_eq!(call(&mut peer, answer)["reply"], "ok");
+    assert_eq!(call(&mut peer, json!({"op":"stop","thread":busy}))["reply"], "ok");
+    wait_until("the suppressed group to finish", || {
+        db.query_row("SELECT count(*) FROM tasks WHERE ended_at IS NULL", [], |row| {
+            row.get::<_, i64>(0)
+        })
+        .unwrap()
+            == 0
+    });
+    expect_delivery(&db, "suppressed");
+    assert_eq!(
+        resume(&mut peer, &parent)["turns"].as_array().unwrap().len(),
+        moved as usize
+    );
+    assert_eq!(prompts(&other.0).len(), 1);
+}
+
+#[test]
+fn a_suppressed_report_still_requires_the_live_childs_original_folder() {
+    let dir = TempDir::new();
+    let other = TempDir::new();
+    let (lever, mut peer, parent) = setup(&dir.0, &other.0);
+    let task = working(&mut peer, &parent);
+    let (_, newer) = send(&mut peer, Some(&parent), "Another topic");
+    assert_eq!(text_of(&turn_events(&mut peer, &parent, newer)), "answered");
+    assert_eq!(
+        call(&mut peer, json!({"op":"stop","thread":parent,"turn":newer}))["reply"],
+        "ok"
+    );
+    let db = store(&lever);
+    expect_delivery(&db, "suppressed");
+    db.execute("UPDATE task_groups SET folder_id='another folder'", [])
+        .unwrap();
+    let moved = open(&mut peer, &parent);
+    let events = turn_events(&mut peer, &parent, moved);
+    assert_eq!(events.last().unwrap()["event"], "failed", "{events:?}");
+    assert!(!other.0.join("parent-prompts").exists());
+    assert_eq!(
+        resume(&mut peer, task["child"].as_str().unwrap())["turns"][0]["state"],
+        "working"
+    );
+    assert_eq!(call(&mut peer, json!({"op":"stop","thread":parent}))["reply"], "ok");
+}

@@ -13,6 +13,10 @@ use rusqlite::{OptionalExtension, params};
 use sha2::{Digest, Sha256};
 use std::collections::HashSet;
 
+const HAS_WORKING_ASSIGNMENT: &str = "EXISTS (
+    SELECT 1 FROM tasks live WHERE live.group_id=g.id AND live.ended_at IS NULL
+      AND live.stop_scope IS NULL AND live.child_thread NOT IN (SELECT child_thread FROM promotions))";
+
 fn request_hash(request: &ReviewGroup) -> String {
     let mut hash = Sha256::new();
     if let Some(research) = &request.research {
@@ -151,8 +155,11 @@ impl Store {
                 |row| row.get(0),
             ),
             TaskEvidence::Handoff(turn) => self.conn.query_row(
-                "SELECT NOT EXISTS(SELECT 1 FROM task_groups WHERE parent_thread=?1
-                 AND (delivery IN ('collecting','ready') OR return_turn=?3) AND folder_id IS NOT ?2)",
+                &format!(
+                    "SELECT NOT EXISTS(SELECT 1 FROM task_groups g WHERE g.parent_thread=?1
+                 AND (g.delivery IN ('collecting','ready') OR g.return_turn=?3 OR {HAS_WORKING_ASSIGNMENT})
+                 AND g.folder_id IS NOT ?2)"
+                ),
                 params![thread, identity, turn as i64],
                 |row| row.get(0),
             ),
@@ -507,7 +514,7 @@ impl Store {
         let mut statement = self
             .conn
             .prepare(&format!(
-                "SELECT g.parent_thread,{TASK_COLUMNS},t.cwd AS folder,
+                "SELECT g.parent_thread,{TASK_COLUMNS},t.cwd AS folder,g.delivery='suppressed' AS report_suppressed,
                 CASE WHEN t.state='done' AND c.state='done' THEN substr(CAST(c.answer AS BLOB),1,?2)
                      WHEN t.ended_at IS NULL AND c.state='working' THEN substr(CAST(c.answer AS BLOB),-?2)
                      END AS excerpt,
@@ -516,10 +523,9 @@ impl Store {
                      AND a.turn_number=t.child_turn ORDER BY a.seq DESC LIMIT 1) END AS activity
              FROM task_groups g JOIN tasks t ON t.group_id=g.id
              LEFT JOIN turns c ON c.thread_id=t.child_thread AND c.turn_number=t.child_turn
-             WHERE g.parent_thread=?1 AND g.delivery='collecting'
+             WHERE g.parent_thread=?1 AND {HAS_WORKING_ASSIGNMENT}
                AND NOT EXISTS (SELECT 1 FROM promotions p WHERE p.child_thread=t.child_thread)
-               AND EXISTS (SELECT 1 FROM tasks live WHERE live.group_id=g.id AND live.ended_at IS NULL
-                           AND live.child_thread NOT IN (SELECT child_thread FROM promotions))
+               AND (t.ended_at IS NOT NULL OR t.stop_scope IS NULL)
              ORDER BY g.seq,t.position LIMIT ?3"
             ))
             .map_err(failed)?;
@@ -540,6 +546,7 @@ impl Store {
                             result,
                             progress,
                             activity: row.get("activity")?,
+                            report_suppressed: row.get("report_suppressed")?,
                         },
                     ))
                 },

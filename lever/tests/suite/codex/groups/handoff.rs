@@ -93,6 +93,7 @@ fn a_verified_destination_receives_live_assignments_then_one_group_report() {
         "untrusted evidence",
         "Verify recovery",
         "Check the journal",
+        "\"report_suppressed\":false",
         "waiting",
         "Which change should I check?",
         "Independent answer",

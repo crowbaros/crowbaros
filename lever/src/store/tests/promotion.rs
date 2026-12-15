@@ -75,6 +75,7 @@ fn stop_follows_the_promoted_root_through_descendants_until_the_next_independent
     store.stop_tasks(Some("parent"), Some(1), Some(1)).unwrap();
     expect_scope(&store, "sibling", Some("thread"), "suppressed");
     expect_scope(&store, "branch", None, "suppressed");
+    assert!(store.task_progress("parent", "/tmp").unwrap().is_empty());
     for id in ["child", "leaf", "independent"] {
         expect_scope(&store, id, None, "collecting");
     }

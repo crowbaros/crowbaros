@@ -2060,6 +2060,9 @@ Each finished group still gets at most one [result turn](#review),
 after queued messages. That report can include the original result of a
 child the person made independent. Stop on the parent reaches its
 attached children throughout the move and suppresses pending reports.
+If stopping a newer turn suppresses an older group’s report while its
+children keep working, the handoff shows their progress and marks the
+report as suppressed.
 A restart preserves task origins and holds any report whose delivery
 Lever had yet to claim. See the [handoff checks](../docs/development/lever-parent-handoff-2026-12-15.md)
 and [checks with reused and independent children](../docs/development/lever-handoff-integration-2026-12-15.md).

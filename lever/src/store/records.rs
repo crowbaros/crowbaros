@@ -155,6 +155,7 @@ pub(crate) struct TaskProgress {
     pub result: ReviewResult,
     pub progress: Option<String>,
     pub activity: Option<String>,
+    pub report_suppressed: bool,
 }
 
 #[derive(Debug, Clone)]
