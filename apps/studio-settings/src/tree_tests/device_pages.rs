@@ -192,6 +192,129 @@ fn a_failed_display_draft_cannot_be_discarded_by_an_error_action(cx: &mut TestAp
 }
 
 #[gpui::test]
+fn an_initial_display_error_offers_a_retry_until_a_read_succeeds(cx: &mut TestAppContext) {
+    use crate::displays::DisplayError;
+    use crate::pages::displays::DisplaysState;
+
+    let dir = tempfile::tempdir().unwrap();
+    let (paths, backends) = fake_backends(&dir);
+    cx.update(crate::bind_settings_keys);
+    let (view, cx) = cx.add_window_view(|w, cx| Settings::new(paths, backends, w, cx));
+    resize(cx, 980., 720.);
+    view.update(cx, |this, _| {
+        let mut state = DisplaysState::new();
+        let previous = state.begin_refresh().unwrap();
+        state.finish_refresh(Err(DisplayError::Failed("No reply".into())), previous.as_deref());
+        this.pages.displays.state = state;
+    });
+    click_control(cx, Role::Tab, "Displays");
+    let retry = "Choose Refresh to read display settings again.";
+    visible(cx, Role::Status, retry);
+    visible(cx, Role::Status, "No reply");
+    resize(cx, 213., 133.);
+    click_control(cx, Role::Button, "Error details");
+    visible(cx, Role::Alert, "Could not read display settings.\nNo reply");
+    keypress(cx, "f5");
+    one_refresh(cx);
+    let tree = assert_window_tree(cx);
+    assert!(tree.find(Role::Status, retry).is_none());
+    assert!(tree.find(Role::Button, "Error details").is_none());
+    visible(cx, Role::Status, "Up to date");
+}
+
+#[gpui::test]
+fn compact_display_errors_explain_an_unverified_partial_apply_through_undo(cx: &mut TestAppContext) {
+    use crate::displays::{DisplayError, PartialApply};
+    use crate::fulcrum::FulcrumControl;
+    use crowbar_actions::displays::{OutputDraft, OutputInfo};
+    use std::sync::{
+        Arc, Mutex,
+        atomic::{AtomicBool, Ordering},
+    };
+
+    struct PartialDisplays {
+        outputs: Mutex<Vec<OutputInfo>>,
+        unread: AtomicBool,
+    }
+
+    impl FulcrumControl for PartialDisplays {
+        fn fetch_outputs(&self) -> Result<Vec<OutputInfo>, DisplayError> {
+            if self.unread.swap(false, Ordering::SeqCst) {
+                return Err(DisplayError::Failed("No reply".into()));
+            }
+            Ok(self.outputs.lock().unwrap().clone())
+        }
+
+        fn apply_outputs(&self, live: &[OutputInfo], drafts: &[OutputDraft]) -> Result<Vec<String>, PartialApply> {
+            assert!(
+                live.iter()
+                    .zip(drafts)
+                    .all(|(output, draft)| !draft.matches_output(output))
+            );
+            self.outputs.lock().unwrap()[0].scale = drafts[0].scale;
+            self.unread.store(true, Ordering::SeqCst);
+            Err(PartialApply {
+                applied: vec![live[0].name.clone()],
+                error: DisplayError::Failed("Mode rejected".into()),
+            })
+        }
+    }
+
+    let dir = tempfile::tempdir().unwrap();
+    let (paths, mut backends) = fake_backends(&dir);
+    backends.fulcrum = Arc::new(PartialDisplays {
+        outputs: Mutex::new(backends.fulcrum.fetch_outputs().unwrap()),
+        unread: AtomicBool::new(false),
+    });
+    cx.update(crate::bind_settings_keys);
+    let (view, cx) = cx.add_window_view(|w, cx| Settings::new(paths, backends, w, cx));
+    resize(cx, 980., 720.);
+    click_control(cx, Role::Tab, "Displays");
+    click_control(cx, Role::RadioButton, "Scale 150%");
+    click_control(cx, Role::RadioButton, "Display HDMI-A-1");
+    click_control(cx, Role::RadioButton, "Scale 125%");
+    resize(cx, 213., 133.);
+    click_control(cx, Role::Button, "Apply changes");
+    let details = |cx: &mut VisualTestContext| {
+        let tree = capture_window_tree(cx).unwrap();
+        let button = assert_window_tree(cx).find(Role::Button, "Error details").unwrap().id;
+        let node = tree.nodes.iter().find(|(id, _)| *id == button).unwrap();
+        let description = node.1.description().unwrap().to_owned();
+        click_control(cx, Role::Button, "Error details");
+        let report = assert_window_tree(cx);
+        let alert = report
+            .controls
+            .iter()
+            .find(|control| control.role == Role::Alert)
+            .unwrap();
+        assert_eq!(alert.name, description);
+        alert.name.clone()
+    };
+    let applied = details(cx);
+    assert!(assert_window_tree(cx).find(Role::Button, "Refresh").is_none());
+    keypress(cx, "end");
+    keypress(cx, "escape");
+    click_control(cx, Role::Button, "Undo");
+    one_refresh(cx);
+    let undone = details(cx);
+    click_control(cx, Role::Button, "Refresh");
+    focused(cx, Role::Button, "Settings pages: Displays");
+    assert!(assert_window_tree(cx).find(Role::Button, "Error details").is_none());
+    visible(cx, Role::Status, "Up to date");
+    cx.read(|cx| {
+        let state = &view.read(cx).pages.displays.state;
+        let data = state.async_state.value().unwrap();
+        assert_eq!((data.outputs[0].scale, data.outputs[1].scale), (180, 120));
+        assert!(!state.dirty());
+    });
+    assert_eq!(undone, "Could not read display settings.\nMode rejected");
+    assert_eq!(
+        applied,
+        "Applied to DP-1. Could not read the displays again to check the rest.\nMode rejected"
+    );
+}
+
+#[gpui::test]
 fn the_refresh_key_retries_a_system_error_from_its_details(cx: &mut TestAppContext) {
     let dir = tempfile::tempdir().unwrap();
     let (paths, backends) = fake_backends(&dir);
