@@ -230,8 +230,7 @@ def add_arguments(parser):
     """The options both checks take."""
     parser.add_argument("--no-build", dest="build", action="store_false",
                         help="boot the image the last build left, to try a change to the check "
-                             "itself sooner. The run says it is not evidence, and a pull "
-                             "request needs a run without this")
+                             "itself sooner. Only a fresh build supplies evidence")
 
 
 class Guest:

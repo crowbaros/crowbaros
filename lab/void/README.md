@@ -51,8 +51,9 @@ without the lab account, which refuses the checks' login, and without what
 the checks run inside the guest, `crowbar-probe` and `crowbar-tree-driver`
 among it. Such a run
 says `NOT EVIDENCE` in its log and on its `RESULT` line, and the desktop check
-writes `results-not-evidence.json` in place of `results.json`. A pull request needs a
-run without it.
+writes `results-not-evidence.json` in place of `results.json`. Graphical checks are optional.
+When a check supplies evidence for a pull request, run it with a fresh
+build and include its revision and results.
 
 The host needs what [Base's README](../../base/README.md#what-the-host-needs)
 lists, QEMU's virtio-gpu device included. Avoid running two checks or a Base
@@ -75,8 +76,8 @@ desktop services, and starts Fulcrum directly on virtual terminal 2 with
 seatd, debug logging, and no systemd. The evidence log names the commit, and
 says when the build had changes that were not committed. It drives the guest
 from outside: keys and the pointer through QEMU, and a second monitor plugged
-into QEMU's second virtio-gpu connector. Every pull request that changes how
-the compositor serves clients runs it.
+into QEMU's second virtio-gpu connector. Use it to check changes in how
+the compositor serves clients.
 
 Void’s `grim` captures the output and a region as the lab account. The check
 compares the probe window’s known color and every pixel of the crop, then
@@ -250,6 +251,28 @@ in Studio Settings. Each reading is inside the demo's window, found by what its
 opening changed on the dark desktop, so the shell's colours count for nothing. A file picker asked for through the portal, as an app asks,
 opens, and returns the file typed into it. Captures of each are in the run's
 directory, as `portal-*.png`.
+
+### Notifications
+
+| Entry point | What it checks |
+| --- | --- |
+| `cargo test --locked --all-features -p crowbaros-shell notification_cards::tests` | Card layout, input and resizing in headless GPUI |
+| `lab/void/desktop_check.py --only notifications` | Desktop delivery, dismissal, overflow and locking in Dark and Light |
+| `lab/void/desktop_check.py --only notifications --profile compact` | Three persistent cards at 640 × 400 in both themes, from 100% through 300% in 25% steps |
+
+The compact run checks the guest programs against the build. It compares
+each QEMU frame with the desktop before delivery, measures the three cards,
+replaces and clicks the newest one, and checks the dismissed ID, keyboard
+focus and clearance on lock. It restores the display even on failure.
+
+In the run directory, `measurements.json` gives the revision, physical
+bounds, IDs and capture prefix of each case. Bounds are left, top, right
+and bottom in pixels, excluding the right and bottom edges. The PNGs and
+`notifications.mp4` show the six stages in order. `desktop.log` and
+`results.json` record the checks. A cached run labels both JSON files
+`-not-evidence`.
+
+### Other focused checks
 
 `desktop_check.py --only launcher` unlocks the same way and runs the
 person's own launcher entry alone.

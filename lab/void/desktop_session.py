@@ -310,14 +310,14 @@ class DesktopSession:
     def ready(self):
         return self.wait('shell ready', lambda: self.snapshot().get('connected'))
 
-    def click(self, x, y):
-        self.qmp.pointer(x / 1280, y / 960)
+    def click(self, x, y, *, size=(1280, 960)):
+        width, height = size
+        self.qmp.pointer(x / width, y / height)
         self.qmp.click()
 
     def click_v1(self, x, y):
         """Click coordinates on Virtual-1 when Virtual-2 (1024x768) is plugged to its right."""
-        self.qmp.pointer(x / (1280 + 1024), y / 960)
-        self.qmp.click()
+        self.click(x, y, size=(1280 + 1024, 960))
 
     def key(self, *keys):
         for key in keys:
