@@ -114,7 +114,7 @@ impl Controls {
                 .aria_position_in_set(index + 1)
                 .aria_size_of_set(OPTIONS)
                 .track_focus(&focus)
-                .map(|b| crate::scroll::target(b, focused, window))
+                .map(|b| crate::scroll::target(b, focused))
                 .flex_1()
                 .when(wrap, |b| b.flex_none().w(gpui::relative(1. / 3.)))
                 .min_w_0()

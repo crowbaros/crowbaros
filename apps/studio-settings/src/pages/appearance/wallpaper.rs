@@ -39,9 +39,6 @@ impl Controls {
         }
     }
 
-    pub(super) fn focused(&self, window: &Window) -> bool {
-        self.pin.is_focused(window) || self.follow.is_focused(window)
-    }
     pub(super) fn focus(&self, window: &mut Window, cx: &mut Context<Settings>) {
         window.focus(&self.pin, cx);
     }

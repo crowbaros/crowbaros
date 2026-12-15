@@ -539,9 +539,11 @@ impl AppearancePage {
             .when(self.inspector.expanded, |d| {
                 d.on_key_down(cx.listener(|this, event: &gpui::KeyDownEvent, w, cx| {
                     let page = &this.pages.appearance;
+                    let offset = page.scroll.offset();
                     if !this.close_guard.confirming_close
                         && !this.pages.any_save_busy()
                         && crate::scroll::page(&page.scroll, event)
+                        && page.scroll.offset() != offset
                     {
                         w.focus(&page.inspector.reading, cx);
                         this.navigation.browsing = true;
@@ -549,14 +551,20 @@ impl AppearancePage {
                         cx.notify();
                     }
                 }))
-                .child(details(
-                    state,
-                    self.inspector.accents.render(state, p, window, cx),
-                    self.theme_tools(p, window, cx),
-                    &self.inspector.reading,
-                    p,
-                    available,
-                ))
+                .child(
+                    details(
+                        state,
+                        self.inspector.accents.render(state, p, window, cx),
+                        self.theme_tools(p, window, cx),
+                        &self.inspector.reading,
+                        p,
+                        available,
+                    )
+                    .when(
+                        self.inspector.reading.is_focused(window) && window.last_input_was_keyboard(),
+                        |d| crowbar_ui::compact::focus_ring(d, p),
+                    ),
+                )
             })
     }
 }

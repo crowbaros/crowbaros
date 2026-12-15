@@ -199,7 +199,7 @@ impl Strip {
 pub(super) struct Gallery {
     search: gpui::Entity<TextInput>,
     clear: FocusHandle,
-    last_focus: Option<FocusHandle>,
+    search_focused: bool,
     _subscription: gpui::Subscription,
     _activation: gpui::Subscription,
     read_favorites: gpui::Task<()>,
@@ -268,7 +268,7 @@ impl Gallery {
         Self {
             search,
             clear: tab_focus(cx),
-            last_focus: None,
+            search_focused: false,
             _subscription: subscription,
             _activation: activation,
             read_favorites: Self::load_favorites(paths, cx),
@@ -402,11 +402,16 @@ impl AppearancePage {
             window.focus(&gallery.search.focus_handle(cx), cx);
         }
         let grid = theme_grid(window, self.inspector.expanded, self.state.results().len());
-        let search = gallery.search.focus_handle(cx);
-        let searching = search.is_focused(window) && !gallery.search.read(cx).text().trim().is_empty();
-        if searching && gallery.last_focus.as_ref() != Some(&search) {
-            gallery.themes.reset();
+        let search = gallery.search.focus_handle(cx).is_focused(window);
+        let searching = search && !gallery.search.read(cx).text().trim().is_empty();
+        if search && !gallery.search_focused {
+            if searching {
+                gallery.themes.reset();
+            } else if let Some(selected) = Row::Theme.selected(&self.state) {
+                gallery.themes.reveal(selected);
+            }
         }
+        gallery.search_focused = search;
         gallery
             .themes
             .follow(Row::Theme, grid, searching, &self.state, window, cx);
@@ -446,30 +451,6 @@ impl AppearancePage {
             .collect::<Vec<_>>();
         self.pictures
             .prepare(&mut self.state, first..first + pictures, &designs, window, cx);
-        let focus = window.focused(cx);
-        if Layout::fit(window) == Layout::Compact {
-            gallery.last_focus = focus;
-            return;
-        }
-        if gallery.last_focus != focus {
-            gallery.last_focus = focus;
-            if !window.last_input_was_keyboard() {
-                return;
-            }
-            if self.inspector.controls_focused(window)
-                || gallery.wallpapers.focused(window)
-                || self.wallpaper.focused(window)
-            {
-                self.scroll.scroll_to_item(0);
-            } else if gallery.themes.focused(window)
-                || gallery.clear.is_focused(window)
-                || gallery.search.focus_handle(cx).is_focused(window)
-            {
-                self.scroll.scroll_to_item(1);
-            } else if self.studio_handle.is_focused(window) || self.reduced_motion_handle.is_focused(window) {
-                self.scroll.scroll_to_bottom();
-            }
-        }
     }
 
     fn choose(&mut self, row: Row, index: usize, window: &mut Window, cx: &mut Context<Settings>) -> bool {
@@ -593,7 +574,7 @@ impl AppearancePage {
             .aria_label(format!("{label} {}", row.label().to_lowercase()))
             .aria_disabled(!enabled)
             .track_focus(focus)
-            .map(|b| crate::scroll::target(b, focus.is_focused(window), window))
+            .map(|b| crate::scroll::target(b, focus.is_focused(window)))
             .size(px(28.))
             .flex_shrink_0()
             .flex()
@@ -771,7 +752,7 @@ impl AppearancePage {
             .aria_position_in_set(index + 1)
             .aria_size_of_set(count)
             .track_focus(focus)
-            .map(|b| crate::scroll::target(b, focused, window))
+            .map(|b| crate::scroll::target(b, focused))
             .flex_1()
             .min_w_0()
             .flex()
@@ -1019,6 +1000,6 @@ impl AppearancePage {
             .choices(Row::Theme, p, window, cx)
             .when(together, |d| d.pb(px(FOCUS_OUTSET)));
         let focused = self.gallery.search.focus_handle(cx).is_focused(window) || (together && strip.focused(window));
-        crate::scroll::target(choices, focused, window)
+        crate::scroll::target(choices, focused)
     }
 }

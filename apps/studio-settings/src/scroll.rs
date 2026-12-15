@@ -150,8 +150,8 @@ pub(crate) fn read(handle: &ScrollHandle, event: &gpui::KeyDownEvent) -> bool {
     true
 }
 
-pub(crate) fn target<E: Styled + ParentElement>(element: E, focused: bool, window: &Window) -> E {
-    if !focused || crate::layout::Layout::fit(window) != crate::layout::Layout::Compact {
+pub(crate) fn target<E: Styled + ParentElement>(element: E, focused: bool) -> E {
+    if !focused {
         return element;
     }
     element.relative().child(

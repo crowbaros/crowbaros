@@ -132,7 +132,7 @@ fn card(
                 .items_center()
                 .gap_2()
                 .when(stacked, |d| d.flex_col().items_start().gap_0())
-                .map(|d| crate::scroll::target(d, focus, window))
+                .map(|d| crate::scroll::target(d, focus))
                 .child(
                     status(label, card.scene.name.clone(), p.text)
                         .aria_label(name)
@@ -279,7 +279,7 @@ impl Browser {
                 .rounded(px(8.))
                 .when(compact, crate::layout::small)
                 .when(focus.is_focused(window), |b| focus_ring(b, p))
-                .map(|d| crate::scroll::target(d, focus.is_focused(window), window))
+                .map(|d| crate::scroll::target(d, focus.is_focused(window)))
             } else {
                 tools.link(id, focus, label, enabled && !busy, activate)
             }

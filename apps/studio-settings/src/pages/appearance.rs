@@ -220,7 +220,7 @@ impl Tools<'_, '_> {
         let button = quiet_action(button, self.palette)
             .when(content_width(self.window) < 400., crate::layout::small)
             .when(focused, |b| focus_ring(b, self.palette));
-        crate::scroll::target(button, focused, self.window)
+        crate::scroll::target(button, focused)
     }
 }
 
@@ -1193,7 +1193,7 @@ impl AppearancePage {
             .aria_disabled(self.state.in_flight())
             .aria_toggled(toggled(spec.value))
             .track_focus(spec.handle)
-            .map(|d| crate::scroll::target(d, spec.handle.is_focused(window), window))
+            .map(|d| crate::scroll::target(d, spec.handle.is_focused(window)))
             .flex()
             .items_center()
             .gap_2()

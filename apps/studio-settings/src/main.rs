@@ -506,18 +506,15 @@ impl Render for Settings {
         };
         let content = active.render(content_palette, window, cx);
         let content = if self.page == PageId::Appearance {
-            content
-                .when(compact, |d| {
-                    scroll::follow(
-                        d,
-                        &self.pages.appearance.scroll,
-                        !self.navigation.browsing
-                            && (window.last_input_was_keyboard()
-                                || self.pages.appearance.state.preview_scope().is_some()),
-                    )
-                })
-                .id("appearance-content")
-                .track_scroll(&self.pages.appearance.scroll)
+            scroll::follow(
+                content,
+                &self.pages.appearance.scroll,
+                !self.navigation.browsing
+                    && (window.last_input_was_keyboard()
+                        || compact && self.pages.appearance.state.preview_scope().is_some()),
+            )
+            .id("appearance-content")
+            .track_scroll(&self.pages.appearance.scroll)
         } else {
             div().id("settings-content").child(content)
         };
