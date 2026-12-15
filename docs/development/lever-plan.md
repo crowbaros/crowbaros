@@ -91,7 +91,8 @@ can pass one check without passing the other. The person can also
 - **Run the council.** The [skill](../../base/desktop/skills/council/SKILL.md)
   needs three exact choices. The bridge accepts one to three reviewers.
   A parent can have at most three active attached children across its
-  groups, counting children with running or queued follow-ups. A receipt
+  groups, counting children with running or queued follow-ups.
+  [`review_targets` shows how many places are free][L46]. A receipt
   means the work was recorded. A child can still fail to start.
 - **Follow the work.** The [drawer](../../apps/shell/README.md#how-it-behaves-on-the-desktop)
   and [terminal](../../lever/README.md#tasks) show the same assignments.
@@ -120,14 +121,9 @@ can pass one check without passing the other. The person can also
 
 ### Fix the current path
 
-Start with [L43]. The remaining fixes are independent and use existing
-capabilities. Keep [group Stop][L13], [deliberate recovery][L14] and
-[safe retries][L15] moving alongside them.
-
-| Today | Next delivery |
-| --- | --- |
-| A finding past the first 4 KiB is out of reach through the bridge. | [L43] Let the parent read more of that answer on demand. |
-| A parent can discover eligible Models and still hit the three-task limit at submission. | [L46] Report capacity before it assigns work. |
+A finding past the first 4 KiB is out of reach through the bridge.
+[L43] will let the parent read further on demand. Work on [group Stop][L13],
+[deliberate recovery][L14] and [safe retries][L15] can proceed alongside it.
 
 ### Carry the defaults into later work
 
@@ -154,7 +150,7 @@ goal is complete.
 | [2. Seeing the work](lever-issues.md#2-seeing-the-work) | [Follow and answer a review](lever-drawer-2026-12-14.md) beside its parent, [inspect the evidence](../../lever/README.md#review-evidence) and request a fresh check. | Q4–5, Q18–19, Q38–44, Q50–51, Q60 |
 | [3. Coordinating work](lever-issues.md#3-coordinating-work) | Parallel reviews return together. Group controls, deliberate recovery, dependencies, messaging and nesting remain. | Q9, Q13, Q16, Q22–29, Q47–51 |
 | [4. Teams and roles](lever-issues.md#4-teams-and-roles) | The council skill works with explicit choices. Saved roles, teams and project members remain. | Q29–36 |
-| [5. Managing activity](lever-issues.md#5-managing-activity) | The mark and Stop cover the machine. Direct navigation, Activity, budgets and Pause remain. | Q37, Q41, Q45–46, Q52 |
+| [5. Managing activity](lever-issues.md#5-managing-activity) | The mark and Stop cover the machine. A parent can [check capacity][L46] before delegating. Direct navigation, Activity, budgets and Pause remain. | Q37, Q41, Q45–46, Q52 |
 | [6. Working alongside the Agent](lever-issues.md#6-working-alongside-the-agent) | Ordinary threads can use windows. Desktop assignments, visits and live previews remain. | Q14–15, Q19, Q40–41 |
 | [7. Room to experiment](lever-issues.md#7-room-to-experiment) | Reviewers can read the same folder. Shared edits, competing copies, integration and selective undo remain. | Q6, Q8, Q17, Q50, Q53–61 |
 | [8. Working across machines](lever-issues.md#8-working-across-machines) | Delegation is local. A single assignment across paired machines comes before a distributed group. | Q20, Q32 |
@@ -290,7 +286,7 @@ Keep these numbers stable when updating status.
 
 | Decision | What the person can expect | Status and evidence |
 | --- | --- | --- |
-| **Q45** | Set defaults in Lever Settings for concurrency, CPU and memory with project overrides. Explain queued work. Show reported token use and cost separately from estimates. | **Partial** · The current limit refuses excess reviews before allocation. Show available places first, then add queues and resource reporting. [C3] [L46] [L25] [L26] |
+| **Q45** | Set defaults in Lever Settings for concurrency, CPU and memory with project overrides. Explain queued work. Show reported token use and cost separately from estimates. | **Partial** · Lever shows the parent its available places and checks again before allocating work. Project budgets, queues and resource reporting remain. [C3] [L46] [L25] [L26] |
 | **Q46** | Apply project and instance restrictions to automatic delegation, skills and team choices. The most restrictive applicable rule wins. | **Partial** · Review admission checks the folder and enclosing limits. Apply the same checks to saved teams. [B2] [B6] [L20] |
 | **Q47** | Keep the origin of a relayed request. No other thread can grant it access, answer a protected ask or transfer a share. | **Partial** · Current review children have no Crowbar bridge. Future collaboration must preserve authority on each hop. [B6] [C2] [L17] [L18] [L04] [L05] |
 | **Q48** | Bound retries with backoff for safe transient failures. Respect denial. Report usage limits, seek a decision before replacing a Model, preserve crash progress and hold failed dependents. | **Partial** · Independent tasks can finish after a refusal. Return partial outcomes as they become available outside independent councils. Never guess whether an external effect happened. [C3] [L14] [L15] [L16] |

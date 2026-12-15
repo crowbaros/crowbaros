@@ -174,7 +174,7 @@ impl Service {
                 } => {
                     let check = || self.checked_review_targets(&thread, instance.as_deref(), &cwd, &rules, resolved);
                     if let Some(caller) = caller {
-                        review_reply(if caller.valid(self, &thread) {
+                        self.review_targets_reply(if caller.valid(self, &thread) {
                             check()
                         } else {
                             stale_review_caller()

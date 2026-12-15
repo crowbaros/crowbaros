@@ -2114,6 +2114,17 @@ and report cannot authorize a review.
 1. Call `review_targets` with `{}` or an `instance` to get
    [the choices for this project](#review-targets). Use an available
    instance, Model and effort exactly as listed.
+
+   The bridge includes `"capacity":{"limit":3,"active":1,"available":2}`
+   when one of this parent’s three places is taken. Each attached child
+   with an active assignment or a running or queued follow-up counts
+   once across all review and research groups. Filtering by `instance`
+   only narrows the list of targets. Finishing the work or making the
+   child independent frees its place.
+
+   This snapshot reserves nothing and cannot guarantee that a target
+   will start. Lever checks the live count before recording a new group.
+   An identical retry returns the original receipt even at the limit.
 2. Give `delegate` one to three assignments at once. Each reviewer gets
    a fresh session, including when two choices use the same harness and
    Model. A group and each assignment can have a short `purpose` that
