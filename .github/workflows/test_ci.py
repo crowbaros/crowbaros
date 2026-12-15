@@ -536,16 +536,20 @@ class Changes(unittest.TestCase):
         self.assertEqual(workflow.count('cargo fmt --all --check'), 2)
         self.assertNotIn('cargo fmt', COMPOSITOR_WORKFLOW.read_text())
         self.assertIn('cargo test --locked -p xtask --all-features', guardrails)
+
+    def test_rust_skips_xtask_and_overlaps_waits_whenever_lever_runs(self):
         for event, hit, affected, tested, threads in [
             ('pull_request', 'false', 'xtask', [], 'default'),
             ('pull_request', 'true', 'crowbar-fs xtask', ['crowbar-fs'], 'default'),
             ('pull_request', 'false', 'crowbar-lever', ['crowbar-lever'], '8'),
-            ('pull_request', 'true', 'crowbar-agent crowbar-lever', ['crowbar-agent', 'crowbar-lever'], 'default'),
+            ('pull_request', 'true', 'crowbar-agent crowbar-lever', ['crowbar-agent', 'crowbar-lever'], '8'),
+            ('pull_request', 'true', 'crowbar-lever xtask', ['crowbar-lever'], '8'),
+            ('pull_request', 'true', 'crowbar-lever-ui', ['crowbar-lever-ui'], 'default'),
             ('push', 'true', 'crowbar-lever', ['crowbar-lever'], '8'),
             ('push', 'true', 'crowbar-fs', ['crowbar-fs'], 'default'),
-            ('push', 'false', 'crowbar-lever', ['crowbar-fs', 'crowbar-lever'], 'default'),
-            ('push', 'false', 'xtask', ['crowbar-fs', 'crowbar-lever'], 'default'),
-            ('schedule', 'true', 'crowbar-fs crowbar-lever xtask', ['crowbar-fs', 'crowbar-lever'], 'default'),
+            ('push', 'false', 'crowbar-lever', ['crowbar-fs', 'crowbar-lever'], '8'),
+            ('push', 'false', 'xtask', ['crowbar-fs', 'crowbar-lever'], '8'),
+            ('schedule', 'true', 'crowbar-fs crowbar-lever xtask', ['crowbar-fs', 'crowbar-lever'], '8'),
         ]:
             with self.subTest(event=event, hit=hit, affected=affected):
                 env = dict(os.environ, EVENT=event, CACHE_HIT=hit, AFFECTED=affected,

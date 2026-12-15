@@ -240,10 +240,10 @@ jobs:
           read -ra packages <<< "$pkgs"
           args=()
           for p in "${packages[@]}"; do
+            if [[ "$p" == crowbar-lever ]]; then export RUST_TEST_THREADS=8; fi
             if [[ "$p" != xtask ]]; then args+=(-p "$p"); fi
           done
           if (( ${#args[@]} )); then
-            if [[ "$pkgs" == crowbar-lever ]]; then export RUST_TEST_THREADS=8; fi
             set -o pipefail
             cargo test --locked --all-features "${args[@]}" 2>&1 | python3 -u .github/workflows/suite_times.py "Rust"
           fi
