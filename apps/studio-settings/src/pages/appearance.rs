@@ -792,6 +792,33 @@ impl AppearanceState {
     }
 }
 
+const HISTORY_BLOCKED: &str = "Save or undo your draft before opening history.";
+const PICTURE_BLOCKED: &str = "Save or undo your draft before changing the pinned picture.";
+const UNPIN_BLOCKED: &str = "Save or undo your draft, then unpin the picture.";
+const PREVIEW_ENDED: &str = "Desktop preview ended. Your changes are still in Settings.";
+
+#[derive(Clone, Copy)]
+pub(crate) enum PreviewScope {
+    Desktop,
+    Settings,
+}
+
+impl PreviewScope {
+    pub(crate) fn label(self) -> &'static str {
+        match self {
+            Self::Desktop => "Desktop preview",
+            Self::Settings => "Settings preview",
+        }
+    }
+
+    pub(crate) fn short(self) -> &'static str {
+        match self {
+            Self::Desktop => "Live",
+            Self::Settings => "Local",
+        }
+    }
+}
+
 pub(crate) struct AppearancePage {
     pub(crate) state: AppearanceState,
     gallery: gallery::Gallery,
@@ -851,7 +878,7 @@ impl AppearancePage {
         if self.history.is_some() {
             self.history_command(history::Command::Back, window, cx);
         } else if self.state.has_unsaved_edits() || self.state.trial.is_some() {
-            self.state.status = "Save or undo your draft before opening history.".into();
+            self.state.status = HISTORY_BLOCKED.into();
             cx.notify();
         } else {
             self.scroll.scroll_to_item(0);
@@ -916,7 +943,7 @@ impl AppearancePage {
     pub(crate) fn change_picture(&mut self, follow: bool, window: &mut Window, cx: &mut Context<Settings>) {
         if !self.state.can_change_picture() {
             if !self.state.in_flight() && self.state.has_unsaved_edits() {
-                self.state.status = "Save or undo your draft before changing the pinned picture.".into();
+                self.state.status = PICTURE_BLOCKED.into();
                 cx.notify();
             }
             return;
@@ -963,7 +990,7 @@ impl AppearancePage {
                         let state = &mut this.pages.appearance.state;
                         if state.trial.take().is_some() {
                             if !state.in_flight() && state.status.is_empty() && !state.load_error {
-                                state.status = "Desktop preview ended. Your changes are still in Settings.".into();
+                                state.status = PREVIEW_ENDED.into();
                             }
                             cx.notify();
                         }
@@ -1084,12 +1111,21 @@ impl AppearancePage {
         )
     }
 
-    pub(crate) fn preview_scope(&self) -> Option<&'static str> {
+    pub(crate) fn preview_scope(&self) -> Option<PreviewScope> {
         self.state.has_unsaved_edits().then_some(if self.state.trial.is_some() {
-            "Desktop preview"
+            PreviewScope::Desktop
         } else {
-            "Settings preview"
+            PreviewScope::Settings
         })
+    }
+
+    pub(crate) fn draft_notice(&self) -> Option<&str> {
+        match self.state.status.as_str() {
+            "" => None,
+            HISTORY_BLOCKED | PICTURE_BLOCKED | UNPIN_BLOCKED => Some("Save or undo first"),
+            PREVIEW_ENDED => Some("Preview ended"),
+            status => Some(status),
+        }
     }
 
     pub(crate) fn needs_footer(&self) -> bool {

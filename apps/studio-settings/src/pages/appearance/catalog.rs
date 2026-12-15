@@ -225,7 +225,7 @@ impl AppearanceState {
         }
         if self.photo_lock() {
             self.status = if self.has_unsaved_edits() {
-                "Save or undo your draft, then unpin the picture."
+                super::UNPIN_BLOCKED
             } else {
                 "Unpin your picture to choose a theme wallpaper."
             }

@@ -3,6 +3,7 @@ use crate::{
     Settings,
     pages::{
         PageId,
+        appearance::PreviewScope,
         common::{PageAction, page_action_button, tab_focus},
     },
     theme::Palette,
@@ -188,6 +189,14 @@ impl Settings {
                 row.child(div().text_size(px(12.)).text_color(rgb(p.muted)).child("Settings"))
             })
             .child(div().flex_1())
+            .when_some(
+                self.draft_scope().filter(|_| {
+                    !open
+                        && (self.pages.appearance.draft_notice().is_some()
+                            || self.pages.appearance.state.error.is_some())
+                }),
+                |row, scope| row.child(scope_label(scope, true, p)),
+            )
             .when(w.is_fullscreen() || w.viewport_size().height < px(196.), |row| {
                 row.child(self.screen_button(p, w, cx))
             })
@@ -245,27 +254,23 @@ impl Settings {
             .child(crate::scroll::bar(&self.navigation.scroll, p))
     }
 
-    fn draft_scope(&self) -> Option<&'static str> {
+    fn draft_scope(&self) -> Option<PreviewScope> {
         (self.page == PageId::Appearance)
             .then(|| self.pages.appearance.preview_scope())
             .flatten()
     }
 }
 
-fn scope_label(name: &'static str, short: bool, p: Palette) -> Stateful<Div> {
+fn scope_label(scope: PreviewScope, short: bool, p: Palette) -> Stateful<Div> {
     div()
         .id("settings-preview")
         .role(Role::Status)
-        .aria_label(name)
+        .aria_label(scope.label())
         .min_w_0()
         .truncate()
         .text_size(px(12.))
         .text_color(rgb(crowbar_ui::compact::signal(p)))
-        .child(if short {
-            if name == "Desktop preview" { "Live" } else { "Local" }
-        } else {
-            name
-        })
+        .child(if short { scope.short() } else { scope.label() })
 }
 
 impl Settings {
@@ -327,24 +332,22 @@ impl Settings {
 
     pub(crate) fn compact_status(&self, status: String, p: Palette) -> Div {
         let scope = self.draft_scope();
-        div().flex().flex_none().items_center().gap_1().child(
-            div()
-                .flex_1()
-                .min_w_0()
-                .when_some(scope, |d, label| {
-                    d.child(scope_label(label, false, p).aria_description(status.clone()))
-                })
-                .when(scope.is_none(), |d| {
-                    d.child(
-                        div()
-                            .id("settings-status")
-                            .role(Role::Status)
-                            .aria_label(status.clone())
-                            .text_size(px(12.))
-                            .truncate()
-                            .child(status),
-                    )
-                }),
-        )
+        let notice = scope.and_then(|_| self.pages.appearance.draft_notice());
+        let label = match (scope, notice) {
+            (Some(scope), None) => scope_label(scope, false, p).aria_description(status),
+            _ => {
+                let caption = notice.map_or_else(|| status.clone(), str::to_owned);
+                div()
+                    .id("settings-status")
+                    .role(Role::Status)
+                    .aria_label(caption.clone())
+                    .when(notice.is_some(), |d| d.aria_description(status))
+                    .text_size(px(12.))
+                    .min_w_0()
+                    .truncate()
+                    .child(caption)
+            }
+        };
+        div().flex().flex_none().items_center().gap_1().child(label.flex_1())
     }
 }

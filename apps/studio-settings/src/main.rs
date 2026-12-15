@@ -764,7 +764,7 @@ impl Render for Settings {
                                     .py_2()
                                     .border_t_0()
                                     .min_h(px(52.))
-                                    .when(compact, |d| d.px(px(6.)).py(px(3.)).min_h(px(30.)))
+                                    .when(compact, |d| d.px(px(6.)).py(px(4.)).min_h(px(32.)))
                                     .bg(rgb(p.surface)),
                             )
                         }),

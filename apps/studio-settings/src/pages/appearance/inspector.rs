@@ -435,12 +435,8 @@ impl AppearancePage {
                     .gap_2()
                     .min_h(px(22.))
                     .when(stack, |d| d.flex_col().items_start().gap_1())
-                    .when(changed, |d| {
-                        let scope = if state.trial.is_some() {
-                            "Desktop preview"
-                        } else {
-                            "Settings preview"
-                        };
+                    .when_some(self.preview_scope().filter(|_| !compact), |d, preview| {
+                        let scope = preview.label();
                         let signal = crowbar_ui::compact::signal(p);
                         d.child(
                             status("appearance-unsaved", scope, signal)
@@ -462,7 +458,7 @@ impl AppearancePage {
                             .min_w_0()
                             .when(stack, gpui::Styled::w_full)
                             .when(!stack, gpui::Styled::flex_1)
-                            .when(changed && ready && !state.load_error, |row| {
+                            .when(!compact && changed && ready && !state.load_error, |row| {
                                 row.child(
                                     status("preview-context", context.clone(), p.muted)
                                         .flex_1()
@@ -474,7 +470,7 @@ impl AppearancePage {
                             })
                             .child(
                                 status("active-design", detail.clone(), p.muted)
-                                    .when(changed && ready && !state.load_error, |item| {
+                                    .when(!compact && changed && ready && !state.load_error, |item| {
                                         item.flex_shrink_0().max_w(gpui::relative(0.52))
                                     })
                                     .text_size(px(13.))
