@@ -216,6 +216,8 @@ impl Controls<'_> {
         } else {
             format!("{state} · {}", device.address)
         };
+        let address = (!short || duplicate) && !device.address.is_empty() && device.address != device.name;
+        let space = (Layout::height(w) - Layout::PAGE_BAR - Layout::ACTIONS).max(0.);
         let title = device.name.clone();
         let info = state.clone();
         let trigger = choices::control(&row.trigger, p, w, enabled)
@@ -247,20 +249,31 @@ impl Controls<'_> {
                                     .debug_selector(move || title)
                                     .font_weight(FontWeight::SEMIBOLD)
                                     .when(short, |d| d.text_size(px(TEXT_SUPPORTING)))
+                                    .when(open && Layout::fit(w) == Layout::Compact, |title| {
+                                        let lines = if short {
+                                            (space - 28.) / 13.
+                                        } else {
+                                            (space - 34.) / 15.
+                                        };
+                                        let lines =
+                                            (lines as usize).saturating_sub(usize::from(address) + usize::from(!wide));
+                                        if lines <= 1 {
+                                            title.truncate().text_ellipsis_middle()
+                                        } else {
+                                            title.line_clamp(lines).text_ellipsis()
+                                        }
+                                    })
                                     .child(device.name.clone()),
                             )
-                            .when(
-                                (!short || duplicate) && !device.address.is_empty() && device.address != device.name,
-                                |d| {
-                                    d.child(
-                                        div()
-                                            .text_size(px(TEXT_SUPPORTING))
-                                            .font_family(FONT_MONO)
-                                            .text_color(rgb(p.muted))
-                                            .child(device.address.clone()),
-                                    )
-                                },
-                            ),
+                            .when(address, |d| {
+                                d.child(
+                                    div()
+                                        .text_size(px(TEXT_SUPPORTING))
+                                        .font_family(FONT_MONO)
+                                        .text_color(rgb(p.muted))
+                                        .child(device.address.clone()),
+                                )
+                            }),
                     )
                     .child(
                         div()
@@ -327,6 +340,7 @@ impl Controls<'_> {
         reveal_group(
             group
                 .debug_selector(|| "Selected Bluetooth device".into())
+                .when(short, |d| d.min_h(px(space)).justify_center())
                 .child(actions),
             row.focused(w),
             cx,
