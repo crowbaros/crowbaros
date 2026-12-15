@@ -535,9 +535,12 @@ impl Service {
         self.free_for_machine_turn(thread_id) && self.is_thread_instance_runnable(thread_id)
     }
 
+    pub(super) fn machine_turns_stopped(&self, thread_id: &str) -> bool {
+        self.later.stopped.contains(thread_id) || self.recorded().stop_stands(thread_id)
+    }
+
     pub(super) fn free_for_machine_turn(&self, thread_id: &str) -> bool {
-        !self.later.stopped.contains(thread_id)
-            && !self.recorded().stop_stands(thread_id)
+        !self.machine_turns_stopped(thread_id)
             && !self.thread_busy(thread_id)
             && !self.recorded().holds_work(thread_id)
             && !self.loading_history(thread_id)
@@ -664,7 +667,7 @@ impl Service {
             subscribe: None,
             broadcasts: Vec::new(),
         };
-        if self.later.stopped.contains(thread_id) || self.recorded().stop_stands(thread_id) {
+        if self.machine_turns_stopped(thread_id) {
             return fail("The person stopped this thread. No wait is set until their next message.".to_string());
         }
         let now = unix_now();

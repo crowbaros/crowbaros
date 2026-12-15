@@ -213,8 +213,9 @@ impl Service {
             )
         };
         if !self.free_for_machine_turn(child) || record.return_waits_for_work(child) {
-            if !record.stop_stands(child)
+            if !self.machine_turns_stopped(child)
                 && !record.being_deleted(child)
+                && !record.archived(child).map_err(storage)?
                 && record
                     .task_for_child(child)
                     .map_err(storage)?

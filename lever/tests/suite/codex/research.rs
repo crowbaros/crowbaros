@@ -552,6 +552,29 @@ fn reassigning_an_idle_child_preserves_both_results_and_the_persons_turn_across_
 }
 
 #[test]
+fn a_stopped_child_is_not_reported_as_busy_after_restart() {
+    let dir = TempDir::new();
+    let (mut lever, mut peer, parent) = review_parent(&dir.0);
+    let first = call(&mut peer, research(&parent, "first"));
+    let child = first["child"].as_str().unwrap();
+    assert_eq!(review_ended(&mut peer, &first)["state"], "done");
+    turn_events(&mut peer, &parent, 2);
+    assert_eq!(call(&mut peer, json!({"op":"stop","thread":child}))["reply"], "ok");
+    let next = another_assignment(&parent, child, "next", "Count again");
+    let before = call(&mut peer, next.clone());
+    assert_eq!(before["code"], "refused", "{before}");
+    assert!(!before["message"].as_str().unwrap().contains("busy"));
+    lever.kill_and_wait();
+    let lever = start(&dir.0);
+    let mut peer = handshake(&lever.person);
+    call(&mut peer, json!({"op":"instances"}));
+    call(&mut peer, json!({"op":"models","instance":"fixture","cwd":"/tmp"}));
+    let after = call(&mut peer, next);
+    assert_eq!(after, before);
+    assert_eq!(resume(&mut peer, child)["turns"].as_array().unwrap().len(), 1);
+}
+
+#[test]
 fn only_an_idle_matching_child_of_this_parent_can_take_more_research() {
     let dir = TempDir::new();
     let (lever, mut peer, parent) = review_parent(&dir.0);
