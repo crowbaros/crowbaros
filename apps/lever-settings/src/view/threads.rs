@@ -335,15 +335,15 @@ fn project_limits(
                 })
                 .max_by_key(|parent| parent.components().count());
             let mut action = format!("Allow {label} ({id}) in {folder}");
-            let detail = if blocked {
+            let scope = "This switch changes only this limit.";
+            let availability = if blocked {
                 let reason = "Delegation off in Setup";
                 action.push_str(". ");
                 action.push_str(reason);
                 None
             } else if let Some(path) = parent {
-                let scope = "This switch changes only this limit.";
                 action = format!("{action}. Blocked by {}. {scope}", path.display());
-                Some(scope.to_owned())
+                None
             } else if !instance.config.enabled
                 || !instance.installed
                 || matches!(
@@ -376,6 +376,16 @@ fn project_limits(
                 .flex_col()
                 .pt(px(3.))
                 .child(identity)
+                .when_some(availability.as_ref(), |d, status| {
+                    d.child(
+                        div()
+                            .mt(px(2.))
+                            .text_size(px(TEXT_SUPPORTING))
+                            .font_weight(FontWeight::NORMAL)
+                            .text_color(rgb(crate::view::widgets::state_tone(instance.state, palette)))
+                            .child(status.clone()),
+                    )
+                })
                 .when(blocked, |d| d.child(restriction("Delegation off in Setup")))
                 .when_some(parent, |d, path| {
                     let reason = format!("Blocked by {}", path.display());
@@ -418,7 +428,8 @@ fn project_limits(
                         .allow_in_project(&folder, &id, !allowed, this.backend.as_ref());
                     cx.notify();
                 }),
-            );
+            )
+            .when_some(availability, |toggle, status| toggle.aria_description(status));
             list = list.child(
                 div()
                     .id(format!("project-{i}-row-{}", instance.config.id))
@@ -440,7 +451,7 @@ fn project_limits(
                         .mt(px(12.)),
                     )
                     .child(
-                        settings_row(identity, detail.as_deref(), toggle, palette)
+                        settings_row(identity, parent.map(|_| scope), toggle, palette)
                             .items_start()
                             .flex_1()
                             .min_w_0()

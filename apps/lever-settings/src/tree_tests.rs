@@ -557,6 +557,13 @@ fn manage_keeps_folder_rules_in_view_and_requires_confirmation_to_remove_one(cx:
     assert!(!folder.hidden);
     let rule = "Allow Work (opencode-work) in /home/crowbar/Projects/tide";
     let allow = tree.find(Role::Switch, rule).unwrap();
+    let accessible = crowbar_ui::capture_window_tree(window).unwrap();
+    let work = accessible
+        .nodes
+        .iter()
+        .find(|(_, n)| n.role() == Role::Switch && n.label() == Some(rule))
+        .unwrap();
+    assert_eq!(work.1.description(), Some("Not signed in"));
     assert!(!allow.hidden && !allow.disabled);
     assert_eq!(allow.toggled, Some(gpui::Toggled::True));
     click(window, Role::Switch, rule);

@@ -562,7 +562,7 @@ historical behavior evidence, not a current Fedora workflow.
   failure, and `Move pending` at the foot of the thread before the next turn
   runs). A clock marks the pending move. It and the composer show the same
   harness name and mark for the next message. The history keeps each mark's
-  own colours. A corner dot distinguishes two instances of the same kind
+  own colours. A corner swatch distinguishes two instances of the same kind
   and preserves the saved accent when an instance is gone. The heading
   includes the mode when it tightened. The harness and Model names stay
   together below it, with full names in tooltips. When a thread's target harness is off,

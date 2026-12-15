@@ -364,22 +364,14 @@ impl HarnessStatus {
                 gpui::HighlightStyle::color(rgb(palette.muted).into()),
             )]);
         }
-        div()
-            .min_w_0()
-            .flex()
-            .items_center()
-            .gap(px(5.))
-            .when(!compact, |row| {
-                row.child(div().flex_none().size(px(8.)).rounded_full().bg(rgb(self.tone)))
-            })
-            .child(
-                div()
-                    .min_w_0()
-                    .truncate()
-                    .text_size(px(TEXT_SUPPORTING))
-                    .text_color(rgb(ink))
-                    .child(label),
-            )
+        div().min_w_0().flex().items_center().gap(px(5.)).child(
+            div()
+                .min_w_0()
+                .truncate()
+                .text_size(px(TEXT_SUPPORTING))
+                .text_color(rgb(ink))
+                .child(label),
+        )
     }
 }
 
