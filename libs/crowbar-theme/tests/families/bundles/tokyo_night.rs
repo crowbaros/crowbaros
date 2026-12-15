@@ -1,5 +1,4 @@
 // SPDX-License-Identifier: MIT
-#![cfg(feature = "validation")]
 
 use crowbar_theme::{
     Appearance, ThemeStore, builtin_theme, contrast_ratio, hex, mix, parse_hex,
@@ -42,7 +41,8 @@ fn embedded_tokyo_night_uses_the_reviewed_palette_with_both_shell_backgrounds() 
 #[test]
 fn the_three_authored_variants_resolve_offline_and_only_low_contrast_ansi_slots_change() {
     let family = TOKYO.as_ref().unwrap();
-    let source: Value = serde_json::from_str(include_str!("../collection/tokyo-night/source/upstream.json")).unwrap();
+    let source: Value =
+        serde_json::from_str(include_str!("../../../collection/tokyo-night/source/upstream.json")).unwrap();
     assert_eq!(source["commit"], "7c0f11eaef322f293621ca7befe462214b7ea468");
     assert_eq!(source["version"], "1.1.2");
     assert_eq!(source["author"], "Enkia");

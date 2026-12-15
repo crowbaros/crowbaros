@@ -51,8 +51,8 @@ Grain and Lathe's fine tool marks follow the display pixels. Quarry samples
 the ridges again for their reflections. A 32:9 crop trims the top of the
 sun. Rounding and WebP compression can change individual color values.
 
-Run the [painter tests](../../tests/procedural_graphite.rs) with
-`cargo test --locked -p crowbar-theme --features procedural --test procedural_graphite`.
+Run the [painter tests](../../tests/families/procedural/graphite.rs) with
+`cargo test --locked -p crowbar-theme --features procedural --test families procedural::graphite::`.
 
 ## Reproduction and review
 
@@ -63,7 +63,7 @@ Two runs with Python 3.14.10,
 NumPy 2.5.5, ImageMagick 7.1.2-36 and libwebp 1.6.0 at quality 87 produced
 identical SHA-256 digests. Other encoder versions may change file sizes.
 
-Run `cargo test --locked --all-features -p crowbar-theme --test graphite`.
+Run `cargo test --locked --all-features -p crowbar-theme --test families bundles::graphite::`.
 Both variants resolved with an empty catalog and no contrast warnings.
 All 76 shared review pairs per variant passed, including all 16 ANSI inks,
 syntax, statuses, focus, selection and overlay fallbacks. The lowest text

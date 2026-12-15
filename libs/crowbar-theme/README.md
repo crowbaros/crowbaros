@@ -75,7 +75,7 @@ shell PNGs. Community WebPs use the static wallpaper path.
 Discovery reads inline palettes and local wallpaper names for the listed
 system families only. It starts each cycle at the variant's default,
 skips missing files and leaves an empty list if all the pictures are
-unavailable. It does no decoding. The [catalog test](tests/installed.rs)
+unavailable. It does no decoding. The [catalog test](tests/families/installed.rs)
 compares every palette, order and picture with the offline resolver.
 The launcher checks and decodes a selected image before publication.
 Personal folders still use v1. This path does not install arbitrary v2 bundles.

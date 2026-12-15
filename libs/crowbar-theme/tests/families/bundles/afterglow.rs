@@ -1,7 +1,5 @@
 // SPDX-License-Identifier: MIT
 
-#![cfg(feature = "validation")]
-
 use crowbar_theme::{Appearance, review, validation};
 use std::path::Path;
 

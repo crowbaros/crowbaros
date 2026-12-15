@@ -9,7 +9,7 @@ fn installed_families_match_the_resolver_including_the_start_of_each_cycle() {
     use crowbar_theme::validation::{LocalCatalog, resolve_bundle};
     use std::path::Path;
 
-    const ORIGINALS: &str = include_str!("../collection/originals.txt");
+    const ORIGINALS: &str = include_str!("../../collection/originals.txt");
     let tmp = tempfile::tempdir().unwrap();
     let root = Path::new(env!("CARGO_MANIFEST_DIR"));
     let store = ThemeStore::new(tmp.path().to_owned(), root.to_owned());
@@ -133,7 +133,7 @@ fn variant_names_survive_missing_families_without_labeling_a_personal_override_a
     fs::create_dir_all(&root).unwrap();
     fs::write(
         root.join("theme.json"),
-        include_bytes!("../collection/rose-pine/theme.json"),
+        include_bytes!("../../collection/rose-pine/theme.json"),
     )
     .unwrap();
     let moon = store.get_theme("rose-pine-moon").unwrap();
@@ -163,7 +163,11 @@ fn the_reviewed_palette_survives_unavailable_community_art_and_an_absent_catalog
     let root = store.system_dir().join("collection/nord");
     let art = root.join("wallpapers");
     fs::create_dir_all(&art).unwrap();
-    fs::write(root.join("theme.json"), include_bytes!("../collection/nord/theme.json")).unwrap();
+    fs::write(
+        root.join("theme.json"),
+        include_bytes!("../../collection/nord/theme.json"),
+    )
+    .unwrap();
     let light = store.get_theme("nord-light").unwrap();
     assert!(light.backgrounds.is_empty());
     let dark = store.get_theme("nord").unwrap();
@@ -192,7 +196,7 @@ fn an_unusable_family_cannot_replace_embedded_choices_or_add_unlisted_variants()
     let store = ThemeStore::new(tmp.path().join("config"), tmp.path().join("themes"));
     let root = store.system_dir().join("collection/nord");
     let manifest = root.join("theme.json");
-    let source = include_str!("../collection/nord/theme.json");
+    let source = include_str!("../../collection/nord/theme.json");
     fs::create_dir_all(&root).unwrap();
     let check = || {
         assert_eq!(store.list_themes().len(), 10);
@@ -229,7 +233,7 @@ fn missing_and_linked_art_are_skipped_and_existing_selections_still_win() {
     fs::create_dir_all(&art).unwrap();
     fs::write(
         root.join("theme.json"),
-        include_bytes!("../collection/ember/theme.json"),
+        include_bytes!("../../collection/ember/theme.json"),
     )
     .unwrap();
     fs::write(art.join("caldera.webp"), b"present").unwrap();

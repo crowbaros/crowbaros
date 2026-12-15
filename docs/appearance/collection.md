@@ -122,7 +122,7 @@ native renderers.
 
 Run `python3 -m unittest discover -s base -p test_void_base.py -k DesktopArtwork`
 to stage the manifests, artwork and notices in a temporary directory.
-The [catalog tests](../../libs/crowbar-theme/tests/installed.rs) check
+The [catalog tests](../../libs/crowbar-theme/tests/families/installed.rs) check
 names, IDs, missing artwork, fallbacks and each wallpaper cycle. The
 [font tests](../../libs/crowbar-ui/tests/offline_fonts.rs) exercise
 GPUI with only one bundled face available at a time.

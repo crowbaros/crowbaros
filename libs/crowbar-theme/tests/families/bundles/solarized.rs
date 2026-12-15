@@ -1,5 +1,4 @@
 // SPDX-License-Identifier: MIT
-#![cfg(feature = "validation")]
 
 use crowbar_theme::{
     ActiveTheme, Appearance, contrast_ratio, hex, parse_hex, relative_luminance, render_foot_ini,
@@ -12,9 +11,9 @@ use serde_json::Value;
 use std::{fs, io::Cursor, path::Path, sync::LazyLock};
 
 const ART: [&str; 2] = ["totality", "photosphere"];
-const NOTICES: &str = include_str!("../collection/solarized/NOTICES");
+const NOTICES: &str = include_str!("../../../collection/solarized/NOTICES");
 static SOURCE: LazyLock<Value> = LazyLock::new(|| {
-    serde_json::from_str(include_str!("../collection/solarized/source/solarized.json"))
+    serde_json::from_str(include_str!("../../../collection/solarized/source/solarized.json"))
         .unwrap_or_else(|error| panic!("Invalid Solarized source palette · {error}"))
 });
 static FAMILY: LazyLock<ResolvedBundle> = LazyLock::new(|| {
@@ -152,7 +151,7 @@ fn a_flat_draft_preserves_the_credits_and_the_exact_webps() {
         NOTICES.matches("Permission is hereby granted, free of charge").count(),
         2
     );
-    assert!(NOTICES.ends_with(include_str!("../../../LICENSE")));
+    assert!(NOTICES.ends_with(include_str!("../../../../../LICENSE")));
     let credits = family.attribution.credits.as_deref().unwrap();
     assert!(credits.contains(SOURCE["release"].as_str().unwrap()));
     for credit in std::iter::once(&family.attribution).chain(family.wallpapers.values().map(|art| &art.attribution)) {
@@ -160,7 +159,7 @@ fn a_flat_draft_preserves_the_credits_and_the_exact_webps() {
         assert!(credit.credits.as_deref().unwrap().contains("Include NOTICES"));
     }
     let draft = family.flatten(&ART).unwrap();
-    let original: Value = serde_json::from_str(include_str!("../collection/solarized/theme.json")).unwrap();
+    let original: Value = serde_json::from_str(include_str!("../../../collection/solarized/theme.json")).unwrap();
     assert_eq!(draft.manifest, original);
     assert_eq!(draft.wallpapers.len(), ART.len());
     for id in ART {
