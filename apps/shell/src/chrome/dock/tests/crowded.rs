@@ -500,3 +500,34 @@ fn adding_a_window_does_not_enlarge_the_icons_as_paging_starts() {
     assert!(!before.paged() && after.paged());
     assert!(before.icon() >= after.icon());
 }
+
+#[gpui::test]
+fn a_menu_uses_the_dock_width_at_a_fractional_paging_boundary(cx: &mut TestAppContext) {
+    use gpui::MouseButton;
+    cx.update(crate::ui::bind_keys);
+    let (dock, win) = with_display(cx, 15, 0, 377);
+    let model = win.update(|_, cx| dock.read(cx).model.clone());
+    win.simulate_display_geometry_change(
+        DisplayId::new(1),
+        Bounds::new(point(px(0.), px(0.)), size(px(330.), px(250.))),
+        Some(size(DevicePixels(661), DevicePixels(500))),
+    );
+    win.simulate_scale_factor_change(1.75);
+    win.simulate_resize(size(px(377.), px(DOCK_LAYER_HEIGHT)));
+    win.run_until_parked();
+    assert!(
+        crowbar_ui::assert_window_tree(win)
+            .find(Role::Button, "Next dock items")
+            .is_some()
+    );
+    let icon = button(win, "App 6");
+    win.simulate_mouse_down(icon, MouseButton::Right, Default::default());
+    win.simulate_mouse_up(icon, MouseButton::Right, Default::default());
+    win.run_until_parked();
+    let mut menu = super::open_menu_window(&model, win);
+    menu.simulate_scale_factor_change(1.75);
+    menu.simulate_resize(size(px(378.), px(286.)));
+    menu.run_until_parked();
+    let panel = menu.debug_bounds("Dock menu panel").unwrap();
+    assert!((panel.center().x - icon.x).abs() <= px(1.), "{panel:?} {icon:?}");
+}
