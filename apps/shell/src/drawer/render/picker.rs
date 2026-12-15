@@ -188,9 +188,8 @@ pub(crate) fn picker_move_hint(
         if let Some(mode) = state.shown_mode().filter(|mode| mode != "ask-first") {
             let current = agent::mode_name(&mode, state.modes());
             return Some(format!("{text}. “{current}” becomes “Ask first”."));
-        } else {
-            text.push_str(". Mode will be Ask first.");
         }
+        text.push_str(". Mode will be Ask first.");
     }
     Some(text)
 }
@@ -962,7 +961,7 @@ impl AgentSurface {
                 .text_size(px(style::UI))
                 .text_color(rgb(p.text))
                 .when(on, |r| r.bg(rgb(selected)).font_weight(FontWeight::SEMIBOLD))
-                .when(!locked, |r| r.cursor_pointer())
+                .when(!locked, gpui::Styled::cursor_pointer)
                 .when(!locked && !on, |r| r.hover(move |s| s.bg(rgb(p.surface))))
                 .map(|b| picker_tab(b, &[&models_scroll, &lists_scroll, &panel_scroll], window, cx))
                 .border_1()
@@ -1045,7 +1044,7 @@ impl AgentSurface {
                     .flex_none()
                     .h(px(style::CONTROL))
                     .when(stacked, |r| r.max_w(px(168.)))
-                    .when(!stacked, |r| r.w_full())
+                    .when(!stacked, gpui::Styled::w_full)
                     .px(px(8.))
                     .rounded(px(style::RADIUS_S))
                     .flex()
