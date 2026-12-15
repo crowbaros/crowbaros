@@ -393,7 +393,7 @@ impl Settings {
             .bg(rgb(if framed { p.surface } else { p.canvas }))
             .text_color(rgb(p.text))
             .font_family(FONT_UI)
-            .when(!window.is_fullscreen(), |d| {
+            .when(Layout::has_titlebar(window), |d| {
                 d.child(titlebar(
                     "Studio Settings",
                     window_controls(p, window, {

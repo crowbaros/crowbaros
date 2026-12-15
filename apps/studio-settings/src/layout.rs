@@ -11,11 +11,15 @@ impl Layout {
     pub(crate) const PAGE_BAR: f32 = 30.;
     pub(crate) const ACTIONS: f32 = 32.;
 
+    pub(crate) fn has_titlebar(window: &Window) -> bool {
+        !window.is_fullscreen() && window.window_decorations() != gpui::Decorations::Server
+    }
+
     pub(crate) fn height(window: &Window) -> f32 {
-        let title = if window.is_fullscreen() || window.window_decorations() == gpui::Decorations::Server {
-            0.
-        } else {
+        let title = if Self::has_titlebar(window) {
             crowbar_ui::TITLEBAR_HEIGHT
+        } else {
+            0.
         };
         f32::from(window.viewport_size().height) - title
     }

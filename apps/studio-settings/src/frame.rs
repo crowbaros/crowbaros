@@ -56,8 +56,17 @@ impl Settings {
     }
 
     pub(crate) fn prepare_frame(&mut self, layout: Layout, window: &mut Window, cx: &mut Context<Self>) {
+        let controls = &self.window_controls_focus;
+        let on_titlebar = [&controls.minimize, &controls.maximize, &controls.close]
+            .iter()
+            .any(|handle| handle.is_focused(window));
+        let lost_control = (on_titlebar && !Layout::has_titlebar(window))
+            || (self.navigation.fullscreen.is_focused(window) && !show_screen_button(window));
         if self.close_guard.confirming_close {
             self.navigation.panel = None;
+            if lost_control {
+                window.focus(&self.keep_editing_focus, cx);
+            }
             return;
         }
         let focused = self.sidebar_focus.iter().position(|f| f.is_focused(window));
@@ -71,9 +80,8 @@ impl Settings {
             self.navigation.panel = None;
             window.focus(self.page_focus(window), cx);
         }
-        let lost_screen = self.navigation.fullscreen.is_focused(window) && !show_screen_button(window);
         if self.navigation.panel == Some(Panel::Pages) {
-            if lost_screen {
+            if lost_control {
                 self.focus_current_page(window, cx);
             } else if let Some(index) = focused {
                 let scroll = &self.navigation.scroll;
@@ -83,14 +91,14 @@ impl Settings {
                     window.focus(&self.navigation.list, cx);
                 }
             }
-        } else if layout == Layout::SingleRow
+        } else if (layout == Layout::SingleRow && !on_titlebar)
             || (layout == Layout::Compact && focused.is_some())
             || (layout == Layout::Sidebar
                 && (self.navigation.pages.is_focused(window)
                     || self.navigation.list.is_focused(window)
                     || self.navigation.details.is_focused(window)))
             || (layout == Layout::Compact && self.navigation.panel.is_none() && self.reload_focus.is_focused(window))
-            || lost_screen
+            || lost_control
         {
             window.focus(self.page_focus(window), cx);
         }
@@ -175,7 +183,8 @@ impl Settings {
         let label = if history { "History" } else { self.page.label() };
         if single {
             return row
-                .h_full()
+                .flex_1()
+                .min_h_0()
                 .child(
                     div()
                         .id("settings-heading")
