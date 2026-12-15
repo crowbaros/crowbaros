@@ -2495,6 +2495,13 @@ fn send_again_belongs_to_a_persons_follow_up_and_never_to_a_review_brief(cx: &mu
         });
         win.update(|w, _| w.refresh());
         win.run_until_parked();
+        let tree = crowbar_ui::capture_window_tree(win).unwrap();
+        assert_eq!(
+            tree.nodes
+                .iter()
+                .any(|(_, node)| node.role() == gpui::Role::Button && node.label() == Some("Send again")),
+            turn == 2
+        );
         view.read_with(win, |v, _| {
             let frame = v.frame.borrow();
             assert!(!frame.controls.iter().any(|(id, _, _)| id == "send-again:1"));
