@@ -84,7 +84,9 @@ const ROOT_HELPER_CLOSURE: &[&str] = &[
 /// Classifies a CrowbarOS workspace crate name into its architectural [`Layer`].
 pub fn classify_crate(name: &str) -> Option<Layer> {
     match name {
-        "crowbar-calc" | "crowbar-fs" | "crowbar-ipc" | "crowbar-protocol" => Some(Layer::Foundation),
+        "crowbar-calc" | "crowbar-fs" | "crowbar-ipc" | "crowbar-protocol" | "crowbar-spelling" => {
+            Some(Layer::Foundation)
+        }
         "crowbar-theme" | "crowbar-actions" | "crowbar-vendor-apps" => Some(Layer::Domain),
         "crowbar-ui" => Some(Layer::Ui),
         "crowbaros-calc"

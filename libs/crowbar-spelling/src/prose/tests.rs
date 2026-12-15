@@ -1,0 +1,87 @@
+// SPDX-License-Identifier: MIT
+use super::Prose;
+
+fn words(format: Prose, text: &str) -> Vec<&str> {
+    let ranges = format.words(text, &[]);
+    assert!(ranges.windows(2).all(|w| w[0].end <= w[1].start));
+    ranges.into_iter().map(|r| &text[r]).collect()
+}
+
+#[test]
+fn returns_only_the_exact_utf8_bytes_a_correction_may_replace() {
+    let text = "‘don’t’, 'can't' — cafe\u{301}👩🏽‍💻instalation… 🦀yes! “l’esprit”";
+    assert_eq!(
+        words(Prose::Plain, text),
+        ["don’t", "can't", "cafe\u{301}", "instalation", "yes", "l’esprit"]
+    );
+    let mut corrected = text.to_owned();
+    corrected.replace_range(Prose::Plain.words(text, &[])[3].clone(), "installation");
+    assert_eq!(
+        corrected,
+        "‘don’t’, 'can't' — cafe\u{301}👩🏽‍💻installation… 🦀yes! “l’esprit”"
+    );
+}
+
+#[test]
+fn leaves_technical_fragments_alone() {
+    let text = "See https://example.org/a?q=word&b=c, www.example.org/x or name+tag@example.org. \
+                Open /usr/bin/test ../folder/notes.txt ~/drafts C:\\tmp\\file .env README.md \
+                --no-build --arg=value -x snake_case camelCase requestID X509 a::method. End.";
+    assert_eq!(words(Prose::Plain, text), ["See", "or", "Open", "End"]);
+}
+
+#[test]
+fn drawer_commands_skills_quoted_paths_and_opaque_ranges_preserve_surrounding_prose() {
+    assert_eq!(
+        words(Prose::Drawer, "$review the instalation notes in README.md"),
+        ["the", "instalation", "notes", "in"]
+    );
+    let text = r#"/fix $my-skill check @"/a folder/one \"two\".md" near @file please"#;
+    assert_eq!(words(Prose::Drawer, text), ["check", "near", "please"]);
+    let text = "Keep the private span here.\nAnd prose.";
+    let eligible = Prose::Drawer.words(text, &[10..18, 27..30]);
+    assert_eq!(
+        eligible.into_iter().map(|r| &text[r]).collect::<Vec<_>>(),
+        ["Keep", "the", "here", "prose"]
+    );
+}
+
+#[test]
+fn reads_visible_markdown_labels_and_skips_markup_destinations_and_code() {
+    let text = "# **Title** and _emphasis_.\r\n\
+                [a **link**](folder/(target) \"with title\") [second][ref]\n\
+                [ref]: path \"skip title\"\n\
+                ![alt text](picture.png) `inline code` ``other ` code``\n\
+                <span class=\"x\">visible</span> &amp; <!-- hidden\ntext --> done";
+    assert_eq!(
+        words(Prose::Markdown, text),
+        [
+            "Title", "and", "emphasis", "a", "link", "second", "alt", "text", "visible", "done"
+        ]
+    );
+}
+
+#[test]
+fn multiline_inline_code_and_balanced_or_escaped_destinations_end_at_the_right_delimiter() {
+    let text = "Read ``a ` b\nc`` [label](first\\)part\n(second)) after.\n\n    code here\nNext";
+    assert_eq!(words(Prose::Markdown, text), ["Read", "label", "after", "Next"]);
+}
+
+#[test]
+fn matching_fences_require_the_marker_width_and_a_bare_closing_line() {
+    for format in [Prose::Plain, Prose::Drawer, Prose::Markdown] {
+        let text = "before\n ````rs\n```\n~~~~\n```` trailing\nhidden\n````` \r\nafter\n~~~\ncode";
+        assert_eq!(words(format, text), ["before", "after"]);
+    }
+    assert_eq!(words(Prose::Markdown, "> ~~~sh\n> hidden\n> ~~~\nVisible"), ["Visible"]);
+}
+
+#[test]
+fn structured_spans_cannot_turn_the_rest_of_the_draft_into_code() {
+    let text = "Before\n``` 🦀\nAfter\nAnd after";
+    let ranges = Prose::Drawer.words(text, &[7..13, 7..12, 42..99, 1..1]);
+    assert_eq!(
+        ranges.into_iter().map(|r| &text[r]).collect::<Vec<_>>(),
+        ["Before", "After", "And", "after"]
+    );
+}

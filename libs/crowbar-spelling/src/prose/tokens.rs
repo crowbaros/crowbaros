@@ -1,0 +1,81 @@
+// SPDX-License-Identifier: MIT
+
+use std::ops::Range;
+
+use unicode_properties::{GeneralCategoryGroup, UnicodeGeneralCategory};
+
+pub(super) fn file_reference(text: &str) -> usize {
+    let mut escaped = false;
+    for (index, ch) in text[2..].char_indices() {
+        if escaped {
+            escaped = false;
+        } else if ch == '\\' {
+            escaped = true;
+        } else if ch == '"' {
+            return index + 3;
+        }
+    }
+    text.len()
+}
+
+fn mark(ch: char) -> bool {
+    !ch.is_ascii() && ch.general_category_group() == GeneralCategoryGroup::Mark
+}
+
+fn in_token(ch: char) -> bool {
+    ch.is_alphanumeric()
+        || mark(ch)
+        || matches!(
+            ch,
+            '\'' | '’' | '.' | '-' | '_' | '/' | '\\' | '$' | '@' | '+' | '=' | '#' | '%' | ':'
+        )
+}
+
+fn prose_word(token: &str) -> bool {
+    let mut lower = false;
+    let mut letter = false;
+    let mut apostrophe = false;
+    for ch in token.chars() {
+        if mark(ch) && letter && !apostrophe {
+            continue;
+        }
+        if matches!(ch, '\'' | '’') && letter && !apostrophe {
+            apostrophe = true;
+            continue;
+        }
+        if !ch.is_alphabetic() || mark(ch) || (lower && ch.is_uppercase()) {
+            return false;
+        }
+        letter = true;
+        lower |= ch.is_lowercase();
+        apostrophe = false;
+    }
+    letter && !apostrophe
+}
+
+pub(super) fn next(rest: &str, markdown: bool, word: impl FnOnce(Range<usize>)) -> usize {
+    if markdown && let Some(entity) = rest.strip_prefix('&') {
+        let name = entity.trim_start_matches(|ch: char| ch.is_ascii_alphanumeric() || ch == '#');
+        if name.starts_with(';') {
+            return rest.len() - name.len() + 1;
+        }
+    }
+    let end = rest.find(|ch| !in_token(ch)).unwrap_or(rest.len());
+    if end == 0 {
+        return rest.chars().next().map_or(0, char::len_utf8);
+    }
+    let raw = &rest[..end];
+    if raw.contains("://") || raw.starts_with("www.") {
+        return rest
+            .find(|ch: char| ch.is_whitespace() || matches!(ch, ']' | '>' | '`'))
+            .unwrap_or(rest.len());
+    }
+    let edge = |ch| matches!(ch, '\'' | '’') || (markdown && ch == '_');
+    let inner = raw.trim_start_matches(edge);
+    let token = inner.trim_end_matches(|ch| edge(ch) || matches!(ch, '.' | ':'));
+    if prose_word(token) {
+        let start = raw.len() - inner.len();
+        word(start..start + token.len());
+    }
+    end
+}

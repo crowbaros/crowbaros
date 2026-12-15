@@ -24,6 +24,7 @@ members = [
     "libs/crowbar-fs",
     "libs/crowbar-ipc",
     "libs/crowbar-protocol",
+    "libs/crowbar-spelling",
     "libs/crowbar-theme",
     "libs/crowbar-ui",
     "libs/crowbar-vendor-apps",

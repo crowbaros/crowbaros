@@ -1,0 +1,12 @@
+[package]
+name = "crowbar-spelling"
+version = "0.1.0"
+edition = "2024"
+license = "MIT"
+publish = false
+
+[dependencies]
+unicode-properties = { version = "0.1", default-features = false, features = ["general-category"] }
+
+[lints]
+workspace = true
