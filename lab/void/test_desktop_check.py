@@ -145,8 +145,30 @@ class StudioSettingsNavigation(unittest.TestCase):
         self.assertEqual(self.actions, [(720, 935)])
 
     def test_the_light_pass_gets_back_to_the_sidebar_from_mute_before_bluetooth(self):
+        events = iter([
+            'opened theme=Light studio=false', 'displays-loaded count=1',
+            'network-loaded ethernet=1 wifi=unavailable', 'sound-loaded sinks=1 sources=0',
+            'sound-synced sinks=1 sources=0', 'sound-updated op=volume', 'sound-updated op=mute',
+            'bluetooth-loaded state=unavailable devices=0', 'input-loaded live=true',
+            'power-loaded live=true', 'defaults-loaded count=6', 'system-loaded hostname=example',
+            'storage-loaded volumes=1',
+        ])
+
+        def wait(name, probe):
+            result = probe()
+            if not result:
+                self.session.app_log.return_value += 'STUDIO event=' + next(events) + '\n'
+                result = probe()
+            self.assertTrue(result, name)
+            return result
+
+        self.session.wait.side_effect = wait
+        self.session.snapshot.return_value = {'active': {'class': 'com.crowbaros.StudioSettings'}}
+        self.session.run.side_effect = ['digest  settings', '', 'Volume: 0.60', 'Volume: 0.60 [MUTED]', '', 'btrfs']
+        self.session.check.side_effect = lambda name, result, *_: self.assertTrue(result, name)
         apps.studio_settings_pages_flow(self.session, {'class': 'com.crowbaros.StudioSettings'},
                                         {'crowbaros-studio-settings': 'digest'})
+        self.assertIsNone(next(events, None))
         self.assertEqual(self.actions, [(720, 935), '04-restored-after-reboot', *self.visits('light')])
 
     def test_dark_captures_precede_the_first_save_and_the_gallery_has_keyboard_focus(self):

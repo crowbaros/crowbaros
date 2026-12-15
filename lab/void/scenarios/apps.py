@@ -592,7 +592,7 @@ def launch_settings(session, theme):
 def settings_key(session, event, *keys):
     offset = len(session.app_log())
     session.key(*keys)
-    session.wait('Settings ' + event, lambda: 'STUDIO event=' + event in session.app_log()[offset:])
+    session.wait('Settings ' + event.rstrip(), lambda: 'STUDIO event=' + event in session.app_log()[offset:])
     return offset
 
 

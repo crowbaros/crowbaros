@@ -157,9 +157,12 @@ workspaces, lock by Super+L and by the bar's button, Ctrl+Alt+Enter neither
 locking nor unlocking, the suspend hook's lock, a restart of the compositor's
 service mid-session that comes back locked behind the lock screen, with an
 app's window behind it hearing none of the keys typed, Settings
-preview/Save/Undo, and relaunch. It checks saved appearance, and a file the
-person wrote in their home, after a clean reboot, service identities, linked
-libraries, binary hashes, render activity, and shell restart. It checks that a
+preview/Save/Undo, and relaunch. It visits all nine system pages by keyboard
+in Dark before saving Light, then in Light after reboot. Each capture waits
+for that page to load. The Light pass also checks volume and mute in Sound.
+The check verifies that the saved appearance and a file in the person’s home
+survive a clean reboot. It also checks service identities, linked libraries,
+binary hashes, render activity, and shell restart. It checks that a
 PNG and a PDF open through their MIME defaults in Viewer, with Dark and Light
 captures, and exercises zoom, rotation, metadata, PDF page navigation, and search.
 Viewer checks also browse independently loaded thumbnails, copy image pixels
