@@ -6,6 +6,7 @@ mod apps_windows;
 mod argument_tests;
 mod history;
 mod settings;
+mod spelling;
 mod system;
 #[cfg(test)]
 mod tests;
@@ -77,11 +78,15 @@ pub enum ActionId {
     WallpaperFollow,
     ThemeFavorite,
     AppearanceRemove,
+    SpellingGet,
+    SpellingSet,
+    SpellingAdd,
+    SpellingRemove,
 }
 
 impl ActionId {
     /// Number of actions in [`ActionId`]; kept equal to the highest [`Self::index`] + 1.
-    pub const COUNT: usize = 55;
+    pub const COUNT: usize = 59;
 
     /// Every action offered by this crate, in canonical display order.
     pub const ALL: &'static [Self] = &[
@@ -140,6 +145,10 @@ impl ActionId {
         Self::WallpaperFollow,
         Self::ThemeFavorite,
         Self::AppearanceRemove,
+        Self::SpellingGet,
+        Self::SpellingSet,
+        Self::SpellingAdd,
+        Self::SpellingRemove,
     ];
 
     /// Exhaustive 0-based index for compile-time coverage checks against [`Self::ALL`].
@@ -200,6 +209,10 @@ impl ActionId {
             Self::WallpaperFollow => 52,
             Self::ThemeFavorite => 53,
             Self::AppearanceRemove => 54,
+            Self::SpellingGet => 55,
+            Self::SpellingSet => 56,
+            Self::SpellingAdd => 57,
+            Self::SpellingRemove => 58,
         }
     }
 
@@ -215,6 +228,7 @@ impl ActionId {
             | Self::AppearanceRemove => "appearance",
             Self::AppsList | Self::AppsStart => "apps",
             Self::InputGet | Self::InputSet => "input",
+            Self::SpellingGet | Self::SpellingSet | Self::SpellingAdd | Self::SpellingRemove => "spelling",
             Self::PowerGet | Self::PowerSet | Self::PowerRestart | Self::PowerOff | Self::PowerSleep => "power",
             Self::SnapshotsList | Self::SnapshotsCreate | Self::SnapshotsRestore => "snapshots",
             Self::SoftwareSearch
@@ -254,8 +268,8 @@ impl ActionId {
 
     pub const fn act(self) -> &'static str {
         match self {
-            Self::AppearanceGet | Self::InputGet | Self::PowerGet => "get",
-            Self::AppearanceSet | Self::InputSet | Self::PowerSet | Self::WallpaperSet => "set",
+            Self::AppearanceGet | Self::SpellingGet | Self::InputGet | Self::PowerGet => "get",
+            Self::AppearanceSet | Self::SpellingSet | Self::InputSet | Self::PowerSet | Self::WallpaperSet => "set",
             Self::AppsList
             | Self::SnapshotsList
             | Self::WindowsList
@@ -273,7 +287,8 @@ impl ActionId {
             Self::SoftwareShow | Self::WorkspacesShow | Self::ServicesShow | Self::VendorAppsShow => "show",
             Self::VendorAppsSave => "save",
             Self::SoftwareInstall | Self::VendorAppsInstall => "install",
-            Self::SoftwareRemove | Self::VendorAppsRemove | Self::AppearanceRemove => "remove",
+            Self::SpellingAdd => "add",
+            Self::SpellingRemove | Self::SoftwareRemove | Self::VendorAppsRemove | Self::AppearanceRemove => "remove",
             Self::SoftwareUpdate | Self::VendorAppsUpdate => "update",
             Self::WindowsMove => "move",
             Self::WindowsFocus => "focus",
@@ -326,6 +341,10 @@ pub fn descriptor_for(id: ActionId) -> ActionDescriptor {
     match id {
         ActionId::AppearanceGet => settings::describe(id, settings::Action::AppearanceGet),
         ActionId::AppearanceSet => settings::describe(id, settings::Action::AppearanceSet),
+        ActionId::SpellingGet => spelling::get(id),
+        ActionId::SpellingSet => spelling::set(id),
+        ActionId::SpellingAdd => spelling::add(id),
+        ActionId::SpellingRemove => spelling::remove(id),
         ActionId::InputGet => settings::describe(id, settings::Action::InputGet),
         ActionId::InputSet => settings::describe(id, settings::Action::InputSet),
         ActionId::PowerGet => settings::describe(id, settings::Action::PowerGet),

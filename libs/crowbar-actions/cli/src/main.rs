@@ -20,6 +20,7 @@ use crowbar_actions::fulcrum::SocketFulcrumBridge;
 use crowbar_actions::input::InputPaths;
 use crowbar_actions::power::PowerPaths;
 use crowbar_actions::root_helper;
+use crowbar_actions::spelling::SpellingPaths;
 use crowbar_actions::windows::SocketWindows;
 use crowbar_ipc::root_helper::OutputStream;
 use serde_json::{Value, json};
@@ -148,8 +149,8 @@ fn run(raw_args: &[String]) -> Result<(String, bool), (ActionError, bool)> {
                 json_requested,
             ));
         }
-        let encoded = serde_json::to_string_pretty(&describe())
-            .map_err(|e| (ActionError::internal(e.to_string()), json_requested))?;
+        let encoded =
+            serde_json::to_string(&describe()).map_err(|e| (ActionError::internal(e.to_string()), json_requested))?;
         return Ok((encoded, true));
     }
 
@@ -216,6 +217,12 @@ fn run(raw_args: &[String]) -> Result<(String, bool), (ActionError, bool)> {
         | ActionId::ThemeUndo => Some(AppearancePaths::for_user().map_err(|e| (e, json_requested))?),
         _ => None,
     };
+    let spelling_paths = match id {
+        ActionId::SpellingGet | ActionId::SpellingSet | ActionId::SpellingAdd | ActionId::SpellingRemove => {
+            Some(SpellingPaths::for_user().map_err(|e| (e, json_requested))?)
+        }
+        _ => None,
+    };
     let input_paths = match id {
         ActionId::InputGet | ActionId::InputSet => Some(InputPaths::for_user().map_err(|e| (e, json_requested))?),
         _ => None,
@@ -230,6 +237,7 @@ fn run(raw_args: &[String]) -> Result<(String, bool), (ActionError, bool)> {
     let ctx = DispatchContext {
         appearance_paths: appearance_paths.as_ref(),
         input_paths: input_paths.as_ref(),
+        spelling_paths: spelling_paths.as_ref(),
         power_paths: power_paths.as_ref(),
         fulcrum: &fulcrum,
         windows: &windows,

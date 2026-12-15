@@ -124,6 +124,19 @@ pub(crate) fn action_help(id: ActionId) -> String {
              \x20      crowbar apps start --id <id> [--file <path>]... [--link <uri>] [--for <agent|person>] [--json] [--input <json|->]\n\n{}\n",
             desc.description
         ),
+        ActionId::SpellingGet => format!(
+            "Usage: crowbar spelling get [--json] [--input <json|->]\n\n{}\n",
+            desc.description
+        ),
+        ActionId::SpellingSet => format!(
+            "Usage: crowbar spelling set --enabled <true|false> [--json]\n       crowbar spelling set --input <json|-> [--json]\n\n{}\n",
+            desc.description
+        ),
+        ActionId::SpellingAdd | ActionId::SpellingRemove => format!(
+            "Usage: crowbar spelling {0} <word> [--json]\n       crowbar spelling {0} --input <json|-> [--json]\n\n{1}",
+            id.act(),
+            desc.description
+        ),
         ActionId::InputGet => format!("Usage: crowbar input get [--json]\n\n{}\n", desc.description),
         ActionId::InputSet => format!(
             "Usage: crowbar input set [--layout <code>] \\\n\

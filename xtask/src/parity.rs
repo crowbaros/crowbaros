@@ -249,6 +249,14 @@ const COVERED_SURFACES: &[ParityRule] = &[
         only_options: &[],
     },
     ParityRule {
+        surface: "Spelling",
+        actions: &["SpellingGet", "SpellingSet", "SpellingAdd", "SpellingRemove"],
+        required_calls: &[],
+        forbidden_writes: &[(Scan::EveryDesktopSurface, &["spelling.json", "spelling.lock"])],
+        forbidden_files: &[],
+        only_options: &[],
+    },
+    ParityRule {
         surface: "Studio Settings — Input",
         actions: &["InputGet", "InputSet"],
         required_calls: &[

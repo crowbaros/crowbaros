@@ -66,6 +66,9 @@ conventions:
        strictly against Fulcrum's bounds, applies live via Fulcrum's settings
        bridge when configured, and saves `input.json` atomically under
        `input.lock`.
+   - [Spelling](#spelling) needs no root. `spelling get` reads the
+     preference. `spelling set`, `spelling add` and `spelling remove`
+     save an explicit choice.
    - Power actions:
      - `power get` (`mutates: false`, `needs_root: false`) — reads idle screen
        lock and suspend timers live from Fulcrum's settings bridge when
@@ -203,7 +206,7 @@ conventions:
      `vendor_apps_remove`, `vendor_apps_update`; OpenCode prefixes
      the server name as `crowbar_appearance_get`, `crowbar_apps_start`,
      `crowbar_software_install`, `crowbar_vendor_apps_install`, and so on).
-3. **Description format (`crowbar describe`).** `crowbar describe` prints a
+3. **Description format (`crowbar describe`).** `crowbar describe` prints a compact
    versioned JSON catalog (`schema_version: 1`) to stdout:
 
    ```json
@@ -326,6 +329,39 @@ password frame.
   and gets `unavailable`. Nothing runs either way.
 - The password is held only in a `crowbar_ipc::secret::Secret`, which never
   grows and is zeroed when dropped, from the terminal to the socket.
+
+## Spelling
+
+```sh
+crowbar spelling get
+crowbar spelling set --enabled false
+crowbar spelling add Northwind
+crowbar spelling remove northwind
+```
+
+For JSON input, `get` takes `{}`, `set` takes `{"enabled":true}` and
+`add` and `remove` take `{"word":"Northwind"}`. Use `--json --input -`
+to keep a word off the command line and out of shell history. The Agent
+uses these actions on explicit request. Word inputs are write-only.
+All four return only `enabled`, which defaults to true.
+
+The person's `$XDG_CONFIG_HOME/crowbaros/spelling.json` holds the switch
+and the learned words together in schema 1. The file is private (0600).
+Each writer locks `spelling.lock`, rereads the current file and atomically
+replaces it. Reads and writes are bounded at 64 KiB, including room to
+turn checking off. Invalid files are left intact. A word is at most 128
+UTF-8 bytes. [The checker](../crowbar-spelling/README.md) supplies the
+comparison key. Repeated adds keep the first spelling. Removal touches
+only the personal set. The read-only shipped dictionary always takes
+precedence, including when a dictionary update adds a learned word.
+
+`SpellingWatcher::spawn_with` subscribes to the directory with inotify
+before reading the initial snapshot. It delivers that snapshot and then
+changes, including failures and recovery, without polling. A subscriber
+takes a fresh snapshot on reconnect. The launcher subscribes for the
+separate shell account. Only the switch and vocabulary are needed to
+refresh checkers. Drafts, routine checks and temporary ignores stay in
+the field's process.
 
 ## Input and power files and Fulcrum's settings bridge
 

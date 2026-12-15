@@ -255,6 +255,9 @@ pub fn format_human(id: ActionId, output: &Value) -> String {
                 serde_json::to_string_pretty(output).unwrap_or_default()
             }
         }
+        ActionId::SpellingGet | ActionId::SpellingSet => format!("Check spelling as I type: {}", output["enabled"]),
+        ActionId::SpellingAdd => "The word is in your personal dictionary.".to_owned(),
+        ActionId::SpellingRemove => "The word is absent from your personal dictionary.".to_owned(),
         ActionId::InputGet | ActionId::InputSet => {
             if let Ok(cfg) = serde_json::from_value::<Input>(output.clone()) {
                 [

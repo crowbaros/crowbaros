@@ -2,6 +2,7 @@
 //! Integration tests running the real `crowbar` command against isolated XDG folders.
 
 mod history;
+mod spelling;
 mod theme;
 mod trials;
 
@@ -86,7 +87,7 @@ fn describe_prints_valid_catalog_covering_every_action_id() {
     let home = TempHome::new("describe");
     let out = home.run(&["describe"], None);
     assert!(out.status.success(), "stderr: {}", String::from_utf8_lossy(&out.stderr));
-    assert!(out.stdout.len() <= 256 * 1024, "catalog exceeds Lever's 256 KiB limit");
+    assert!(out.stdout.len() <= 256 * 1024, "catalog exceeds 256 KiB");
     let catalog: CatalogDescription = serde_json::from_slice(&out.stdout).expect("valid catalog JSON");
     assert_eq!(catalog.schema_version, DESCRIPTION_SCHEMA_VERSION);
     assert_eq!(catalog.actions.len(), ActionId::ALL.len());

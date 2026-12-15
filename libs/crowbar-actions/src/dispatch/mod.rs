@@ -31,6 +31,7 @@ use crate::snapshots::{self, SnapshotLabelArgs, SnapshotsListArgs};
 use crate::software::{
     self, SoftwareInstallArgs, SoftwareRemoveArgs, SoftwareSearchArgs, SoftwareShowArgs, SoftwareUpdateArgs,
 };
+use crate::spelling::{self, SpellingGetArgs, SpellingPaths, SpellingSetArgs, SpellingWordArgs};
 use crate::theme::{self, ThemeValidateArgs};
 use crate::vendor_apps::{
     VendorAppSaveArgs, VendorAppsInstallArgs, VendorAppsListArgs, VendorAppsPort, VendorAppsRemoveArgs,
@@ -50,6 +51,7 @@ use std::path::Path;
 pub struct DispatchContext<'a> {
     pub appearance_paths: Option<&'a AppearancePaths>,
     pub input_paths: Option<&'a InputPaths>,
+    pub spelling_paths: Option<&'a SpellingPaths>,
     pub power_paths: Option<&'a PowerPaths>,
     pub fulcrum: &'a dyn FulcrumBridge,
     pub windows: &'a dyn WindowsPort,
@@ -94,6 +96,7 @@ pub(crate) fn run_json(
         &DispatchContext {
             appearance_paths: Some(paths),
             input_paths: Some(&input_paths),
+            spelling_paths: Some(&SpellingPaths::in_dir(paths.config_dir().to_path_buf())),
             power_paths: Some(&power_paths),
             fulcrum: &fulcrum,
             windows: &windows,
@@ -120,7 +123,11 @@ pub fn run_json_streaming_in(
     };
     let requires_object = matches!(
         id,
-        ActionId::ThemeList
+        ActionId::SpellingGet
+            | ActionId::SpellingSet
+            | ActionId::SpellingAdd
+            | ActionId::SpellingRemove
+            | ActionId::ThemeList
             | ActionId::ThemeFavorite
             | ActionId::ThemePreview
             | ActionId::ThemeCancel
@@ -147,7 +154,33 @@ pub fn run_json_streaming_in(
         ctx.appearance_paths
             .ok_or_else(|| ActionError::unavailable("Appearance paths are unavailable."))
     };
+    let spelling_paths = || {
+        ctx.spelling_paths
+            .ok_or_else(|| ActionError::unavailable("Spelling settings are unavailable."))
+    };
     let value = match id {
+        ActionId::SpellingGet => {
+            let _: SpellingGetArgs = serde_json::from_value(args)
+                .map_err(|_| ActionError::invalid_input("Spelling get takes no arguments."))?;
+            serde_json::json!(spelling::get(spelling_paths()?)?)
+        }
+        ActionId::SpellingSet => {
+            let parsed: SpellingSetArgs = serde_json::from_value(args)
+                .map_err(|_| ActionError::invalid_input("Provide enabled as true or false."))?;
+            serde_json::json!(spelling::set(spelling_paths()?, &parsed)?)
+        }
+        ActionId::SpellingAdd | ActionId::SpellingRemove => {
+            let parsed: SpellingWordArgs = serde_json::from_value(args).map_err(|_| {
+                ActionError::invalid_input("Provide one word as the only argument to spelling add or remove.")
+            })?;
+            let paths = spelling_paths()?;
+            let result = if id == ActionId::SpellingAdd {
+                spelling::add(paths, &parsed)?
+            } else {
+                spelling::remove(paths, &parsed)?
+            };
+            serde_json::json!(result)
+        }
         ActionId::AppearanceGet => {
             let paths = appearance_paths()?;
             let _: AppearanceGetArgs = serde_json::from_value(args)

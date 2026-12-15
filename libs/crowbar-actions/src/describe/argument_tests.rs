@@ -13,6 +13,7 @@ use crate::snapshots::{SnapshotLabelArgs, SnapshotsListArgs};
 use crate::software::{
     SoftwareInstallArgs, SoftwareRemoveArgs, SoftwareSearchArgs, SoftwareShowArgs, SoftwareUpdateArgs,
 };
+use crate::spelling::{SpellingGetArgs, SpellingSetArgs, SpellingWordArgs};
 use crate::theme::ThemeValidateArgs;
 use crate::vendor_apps::{
     VendorAppSaveArgs, VendorAppsInstallArgs, VendorAppsListArgs, VendorAppsRemoveArgs, VendorAppsShowArgs,
@@ -50,6 +51,9 @@ fn args_type_of(id: ActionId) -> ArgsType {
         ActionId::ThemeUndo => args_type::<ThemeUndoArgs>(),
         ActionId::AppsList => args_type::<AppsListArgs>(),
         ActionId::AppsStart => args_type::<AppsStartArgs>(),
+        ActionId::SpellingGet => args_type::<SpellingGetArgs>(),
+        ActionId::SpellingSet => args_type::<SpellingSetArgs>(),
+        ActionId::SpellingAdd | ActionId::SpellingRemove => args_type::<SpellingWordArgs>(),
         ActionId::InputGet => args_type::<InputGetArgs>(),
         ActionId::InputSet => args_type::<InputSetArgs>(),
         ActionId::PowerGet => args_type::<PowerGetArgs>(),
@@ -291,7 +295,8 @@ fn value_for(id: ActionId, schema: &Value, fill: Fill, at: &str) -> Value {
             json!(least.unwrap_or_else(|| most.unwrap_or(0).min(0)))
         }
         Some("string") => {
-            let map = keywords(schema, at, &["type", "minLength", "maxLength", "pattern"]);
+            let map = keywords(schema, at, &["type", "minLength", "maxLength", "pattern", "writeOnly"]);
+            assert!(map.get("writeOnly").is_none_or(Value::is_boolean));
             let least = count(map, "minLength", at).unwrap_or(0);
             let text = match map.get("pattern") {
                 Some(pattern) => shortest_match(

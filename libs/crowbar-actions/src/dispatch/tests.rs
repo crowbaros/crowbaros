@@ -378,6 +378,7 @@ fn vendor_app_actions_dispatch_through_the_port_with_the_socket_and_the_output_a
     let ctx = DispatchContext {
         appearance_paths: None,
         input_paths: None,
+        spelling_paths: None,
         power_paths: None,
         fulcrum: &fulcrum,
         windows: &windows,
@@ -466,6 +467,7 @@ fn actions_on_windows_dispatch_through_the_port_and_refuse_bad_input_before_send
     let ctx = DispatchContext {
         appearance_paths: None,
         input_paths: None,
+        spelling_paths: None,
         power_paths: None,
         fulcrum: &fulcrum,
         windows: &port,

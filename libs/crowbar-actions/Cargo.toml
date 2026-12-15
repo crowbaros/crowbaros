@@ -14,6 +14,7 @@ path = "src/lib.rs"
 crowbar-fs = { path = "../crowbar-fs" }
 crowbar-ipc = { path = "../crowbar-ipc" }
 crowbar-protocol = { path = "../crowbar-protocol" }
+crowbar-spelling = { path = "../crowbar-spelling" }
 crowbar-theme = { path = "../crowbar-theme", features = ["validation"] }
 fulcrum-wire = { path = "../../compositor/wire" }
 libc = { workspace = true }
