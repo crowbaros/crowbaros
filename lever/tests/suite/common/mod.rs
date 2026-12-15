@@ -18,6 +18,8 @@ mod temp_dir;
 
 pub(crate) use temp_dir::TempDir;
 
+use crowbar_lever::settings::{LeverSettings, ReadSettings, builtin_opencode, read_settings_file, write_settings_file};
+use crowbar_protocol::lever::HarnessInstanceConfig;
 use serde_json::{Value, json};
 use std::io::{self, Read, Write};
 use std::os::unix::net::UnixStream;
@@ -80,6 +82,67 @@ pub(crate) const MAX_FRAME: usize = 24 * 1024 * 1024;
 /// The longest frame Lever sends.
 pub(crate) const SENT_MAX_FRAME: usize = 4 * 1024 * 1024;
 
+pub(crate) struct Stub {
+    instance: HarnessInstanceConfig,
+    lever_args: Vec<String>,
+}
+
+impl Stub {
+    pub(crate) fn new(script: &Path) -> Self {
+        let mut stub = Self::opencode(script);
+        stub.instance.name = "Stub".into();
+        stub
+    }
+
+    pub(crate) fn opencode(script: &Path) -> Self {
+        Self {
+            instance: HarnessInstanceConfig {
+                program: stub_bin().into(),
+                args: vec!["--script".into(), script.to_str().unwrap().into()],
+                ..builtin_opencode()
+            },
+            lever_args: Vec::new(),
+        }
+    }
+
+    pub(crate) fn log(mut self, path: &Path) -> Self {
+        self.instance
+            .args
+            .extend(["--log".into(), path.to_str().unwrap().into()]);
+        self
+    }
+
+    pub(crate) fn capture_env(mut self, path: &Path) -> Self {
+        self.instance
+            .args
+            .extend(["--env-out".into(), path.to_str().unwrap().into()]);
+        self
+    }
+
+    pub(crate) fn watch(mut self, path: &Path) -> Self {
+        self.instance.watch_paths.push(path.to_str().unwrap().into());
+        self
+    }
+
+    pub(crate) fn env(mut self, name: &str, value: &str) -> Self {
+        self.instance.env.insert(name.into(), value.into());
+        self
+    }
+
+    pub(crate) fn lever_args(mut self, args: &[&str]) -> Self {
+        self.lever_args.extend(args.iter().map(|s| (*s).to_string()));
+        self
+    }
+
+    pub(crate) fn start(&self, dir: &Path, uid: u32) -> RunningLever {
+        self.start_with_env(dir, uid, &[])
+    }
+
+    pub(crate) fn start_with_env(&self, dir: &Path, uid: u32, env: &[(&str, &str)]) -> RunningLever {
+        RunningLever::configured(dir, uid, uid, Some(self.instance.clone()), &self.lever_args, env)
+    }
+}
+
 pub(crate) struct RunningLever {
     pub child: Option<Child>,
     pub state: PathBuf,
@@ -99,149 +162,49 @@ impl RunningLever {
         log: Option<&Path>,
         idle_ms: Option<u64>,
     ) -> Self {
-        let mut extra: Vec<String> = vec![
-            "--harness".into(),
-            stub_bin().into(),
-            "--harness-name".into(),
-            "Stub".into(),
-            "--harness-arg".into(),
-            "--script".into(),
-            "--harness-arg".into(),
-            script.to_str().unwrap().into(),
-        ];
+        let mut stub = Stub::new(script);
         if let Some(log) = log {
-            extra.push("--harness-arg".into());
-            extra.push("--log".into());
-            extra.push("--harness-arg".into());
-            extra.push(log.to_str().unwrap().into());
+            stub = stub.log(log);
         }
         if let Some(ms) = idle_ms {
-            extra.push("--idle-timeout-ms".into());
-            extra.push(ms.to_string());
+            stub = stub.lever_args(&["--idle-timeout-ms", &ms.to_string()]);
         }
-        Self::start_with_extra(dir, uid, uid, &extra)
+        stub.start(dir, uid)
     }
 
     pub(crate) fn start_with_extra(dir: &Path, shell_uid: u32, person_uid: u32, extra: &[String]) -> Self {
-        Self::start_with_env(dir, shell_uid, person_uid, extra, &[])
+        Self::configured(dir, shell_uid, person_uid, None, extra, &[])
     }
 
-    pub(crate) fn start_with_env(
+    fn configured(
         dir: &Path,
         shell_uid: u32,
         person_uid: u32,
-        extra: &[String],
+        instance: Option<HarnessInstanceConfig>,
+        args: &[String],
         env: &[(&str, &str)],
     ) -> Self {
-        let mut has_settings_flag = false;
-        let mut filtered_extra = Vec::new();
-        let mut harness_program: Option<String> = None;
-        let mut harness_name: Option<String> = None;
-        let mut harness_dialect: Option<String> = None;
-        let mut harness_args: Vec<String> = Vec::new();
-        let mut harness_env: serde_json::Map<String, Value> = serde_json::Map::new();
-        let mut harness_watch: Vec<String> = Vec::new();
-
-        let mut iter = extra.iter();
-        while let Some(arg) = iter.next() {
-            match arg.as_str() {
-                "--settings" => {
-                    has_settings_flag = true;
-                    filtered_extra.push(arg.clone());
-                    if let Some(v) = iter.next() {
-                        filtered_extra.push(v.clone());
-                    }
+        let path = dir.join("lever-settings.json");
+        let mut settings = match read_settings_file(&path) {
+            ReadSettings::Missing => LeverSettings::default(),
+            ReadSettings::Loaded(settings, _) => *settings,
+            ReadSettings::Error(error) => panic!("{}: {error}", path.display()),
+        };
+        settings.instances = instance
+            .into_iter()
+            .map(|mut instance| {
+                if let Some(saved) = settings.instance(&instance.id) {
+                    instance.free_hosted_models = saved.free_hosted_models;
                 }
-                "--harness" => harness_program = iter.next().cloned(),
-                "--harness-name" => harness_name = iter.next().cloned(),
-                "--harness-dialect" => harness_dialect = iter.next().cloned(),
-                "--harness-arg" => {
-                    if let Some(v) = iter.next() {
-                        harness_args.push(v.clone());
-                    }
-                }
-                "--harness-env" => {
-                    if let Some(v) = iter.next()
-                        && let Some((k, val)) = v.split_once('=')
-                    {
-                        harness_env.insert(k.to_string(), Value::String(val.to_string()));
-                    }
-                }
-                "--harness-watch" => {
-                    if let Some(v) = iter.next() {
-                        harness_watch.push(v.clone());
-                    }
-                }
-                _ => filtered_extra.push(arg.clone()),
-            }
-        }
-
-        if !has_settings_flag {
-            let settings_path = dir.join("lever-settings.json");
-            let existing: Option<Value> = std::fs::read_to_string(&settings_path)
-                .ok()
-                .and_then(|s| serde_json::from_str(&s).ok());
-            let mut new_thread = existing
-                .as_ref()
-                .and_then(|v| v.get("new_thread"))
-                .cloned()
-                .unwrap_or_else(|| json!({}));
-            let existing_free = existing
-                .as_ref()
-                .and_then(|v| v.get("instances"))
-                .and_then(Value::as_array)
-                .and_then(|arr| arr.first())
-                .and_then(|i| i.get("free_hosted_models"))
-                .and_then(Value::as_bool)
-                .unwrap_or(false);
-            let instances = if let Some(program) = harness_program {
-                let kind = match harness_dialect.as_deref() {
-                    Some("generic-acp") => "acp",
-                    _ => "opencode",
-                };
-                let name = harness_name.unwrap_or_else(|| {
-                    Path::new(&program)
-                        .file_name()
-                        .and_then(|n| n.to_str())
-                        .unwrap_or("harness")
-                        .to_string()
-                });
-                let id = if kind == "opencode" { "opencode" } else { "acp-1" };
-                json!([{
-                    "id": id,
-                    "kind": kind,
-                    "name": name,
-                    "accent": "#8a7a6a",
-                    "enabled": true,
-                    "program": program,
-                    "args": harness_args,
-                    "env": harness_env,
-                    "free_hosted_models": existing_free && kind == "opencode",
-                    "watch_paths": harness_watch,
-                }])
-            } else {
-                new_thread = existing
-                    .as_ref()
-                    .and_then(|v| v.get("new_thread"))
-                    .cloned()
-                    .unwrap_or_else(|| json!({}));
-                json!([])
-            };
-            let body = json!({
-                "version": 1,
-                "instances": instances,
-                "new_thread": new_thread,
-            });
-            std::fs::write(&settings_path, serde_json::to_vec_pretty(&body).unwrap()).unwrap();
-            filtered_extra.push("--settings".into());
-            filtered_extra.push(settings_path.to_str().unwrap().into());
-        }
-
-        Self::start_raw(dir, shell_uid, person_uid, &filtered_extra, env)
+                instance
+            })
+            .collect();
+        write_settings_file(&path, &settings).unwrap();
+        let mut options = vec!["--settings".into(), path.to_str().unwrap().into()];
+        options.extend_from_slice(args);
+        Self::start_raw(dir, shell_uid, person_uid, &options, env)
     }
 
-    /// Starts Lever without translating legacy `--harness` flags (used by
-    /// tests that pass `--settings` directly or omit it for fresh-install defaults).
     pub(crate) fn start_raw(
         dir: &Path,
         shell_uid: u32,
@@ -736,28 +699,6 @@ pub(crate) fn refuse_writes(db: &rusqlite::Connection, what: &str) {
     .unwrap();
 }
 
-/// Lever's arguments for the stub harness with `script`, its log, and more.
-pub(crate) fn stub_args(script: &Path, log: &Path, more: &[&str]) -> Vec<String> {
-    let mut args: Vec<String> = [
-        "--harness",
-        stub_bin(),
-        "--harness-name",
-        "OpenCode",
-        "--harness-arg",
-        "--script",
-        "--harness-arg",
-        script.to_str().unwrap(),
-        "--harness-arg",
-        "--log",
-        "--harness-arg",
-        log.to_str().unwrap(),
-    ]
-    .map(str::to_string)
-    .to_vec();
-    args.extend(more.iter().map(std::string::ToString::to_string));
-    args
-}
-
 /// Sends `op` and reads frames until its reply, which it returns.
 pub(crate) fn ask_lever(peer: &mut UnixStream, op: Value) -> Value {
     write_frame(peer, &op).unwrap();
@@ -851,24 +792,6 @@ pub(crate) fn stub_prompts(log: &Path) -> Vec<String> {
         .collect()
 }
 
-/// Lever's arguments for the stub harness with `script`, and `more`.
-pub(crate) fn stub_extra(script: &Path, more: &[&str]) -> Vec<String> {
-    let mut extra: Vec<String> = [
-        "--harness",
-        stub_bin(),
-        "--harness-name",
-        "Stub",
-        "--harness-arg",
-        "--script",
-        "--harness-arg",
-        script.to_str().unwrap(),
-    ]
-    .map(str::to_string)
-    .to_vec();
-    extra.extend(more.iter().map(std::string::ToString::to_string));
-    extra
-}
-
 pub(crate) fn session_ids(entries: &[Value], method: &str) -> Vec<String> {
     entries
         .iter()
@@ -950,6 +873,15 @@ fn log_records_surface_read_errors() {
     let log = dir.0.join("stub.log");
     std::fs::create_dir(&log).unwrap();
     live_log_entries(&log);
+}
+
+#[test]
+#[should_panic(expected = "lever-settings.json")]
+fn a_stub_restart_refuses_to_replace_invalid_settings() {
+    let dir = TempDir::new();
+    let script = write_script(&dir.0, &json!({}));
+    std::fs::write(dir.0.join("lever-settings.json"), b"{broken}").unwrap();
+    RunningLever::start_with_stub(&dir.0, my_uid(), &script, None, None);
 }
 
 #[test]

@@ -976,19 +976,8 @@ fn lever_speaks_every_message_documented_in_readme() {
         }
     });
 
-    let extra: Vec<String> = vec![
-        "--harness".into(),
-        stub_bin().into(),
-        "--harness-name".into(),
-        "Stub".into(),
-        "--harness-arg".into(),
-        "--script".into(),
-        "--harness-arg".into(),
-        script.to_str().unwrap().into(),
-        "--fulcrum-wayland-socket".into(),
-        fulcrum_sock.to_str().unwrap().into(),
-    ];
-    let mut lever = RunningLever::start_with_extra(&dir.0, uid, uid, &extra);
+    let stub = Stub::new(&script).lever_args(&["--fulcrum-wayland-socket", fulcrum_sock.to_str().unwrap()]);
+    let mut lever = stub.start(&dir.0, uid);
     let mut peer = handshake(&lever.surface);
     let mut seen_replies: std::collections::BTreeMap<String, Value> = std::collections::BTreeMap::new();
     let mut seen_events: std::collections::BTreeMap<String, Value> = std::collections::BTreeMap::new();
@@ -2440,17 +2429,8 @@ fn a_first_message_before_any_model_is_known_fails_and_leaves_no_thread() {
             "turns": [{ "steps": [{ "kind": "text", "text": "on {model}" }] }]
         }),
     );
-    let extra = vec![
-        "--harness".into(),
-        stub_bin().into(),
-        "--harness-name".into(),
-        "OpenCode".into(),
-        "--harness-arg".into(),
-        "--script".into(),
-        "--harness-arg".into(),
-        script.to_str().unwrap().into(),
-    ];
-    let mut lever = RunningLever::start_with_extra(&dir.0, uid, uid, &extra);
+    let stub = Stub::opencode(&script);
+    let mut lever = stub.start(&dir.0, uid);
     let mut peer = handshake(&lever.person);
 
     let (tid, turn) = send(&mut peer, None, "hello");
@@ -2506,24 +2486,11 @@ fn harness_env_disables_autoupdate_and_free_models_until_chosen_and_selects_mode
         }),
     );
     let env_out = dir.0.join("env.json");
-    let extra = vec![
-        "--harness".into(),
-        stub_bin().into(),
-        "--harness-name".into(),
-        "OpenCode".into(),
-        "--harness-arg".into(),
-        "--script".into(),
-        "--harness-arg".into(),
-        script.to_str().unwrap().into(),
-        "--harness-arg".into(),
-        "--env-out".into(),
-        "--harness-arg".into(),
-        env_out.to_str().unwrap().into(),
-        "--harness-env".into(),
-        "OPENCODE_DISABLE_MODELS_FETCH=1".into(),
-    ];
+    let stub = Stub::opencode(&script)
+        .capture_env(&env_out)
+        .env("OPENCODE_DISABLE_MODELS_FETCH", "1");
 
-    let mut lever = RunningLever::start_with_extra(&dir.0, uid, uid, &extra);
+    let mut lever = stub.start(&dir.0, uid);
     let mut peer = handshake(&lever.person);
 
     write_frame(&mut peer, &json!({ "op": "status" })).unwrap();
@@ -2600,7 +2567,7 @@ fn harness_env_disables_autoupdate_and_free_models_until_chosen_and_selects_mode
     assert_eq!(lever.wait().code(), Some(0));
     drop(peer);
 
-    let mut lever = RunningLever::start_with_extra(&dir.0, uid, uid, &extra);
+    let mut lever = stub.start(&dir.0, uid);
     let mut peer = handshake(&lever.person);
     let rec = resume(&mut peer, &tid);
     assert_eq!(rec["model"], "stub/stub-2");

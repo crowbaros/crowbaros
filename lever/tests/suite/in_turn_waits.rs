@@ -10,21 +10,11 @@ use std::path::Path;
 use std::time::{Duration, Instant};
 
 fn start_lever_with_fulcrum(dir: &Path, script: &Path, fulcrum_socket: Option<&Path>) -> RunningLever {
-    let mut extra: Vec<String> = vec![
-        "--harness".into(),
-        stub_bin().into(),
-        "--harness-name".into(),
-        "OpenCode".into(),
-        "--harness-arg".into(),
-        "--script".into(),
-        "--harness-arg".into(),
-        script.to_str().unwrap().into(),
-    ];
+    let mut stub = Stub::opencode(script);
     if let Some(sock) = fulcrum_socket {
-        extra.push("--fulcrum-wayland-socket".into());
-        extra.push(sock.to_str().unwrap().into());
+        stub = stub.lever_args(&["--fulcrum-wayland-socket", sock.to_str().unwrap()]);
     }
-    RunningLever::start_with_extra(dir, my_uid(), my_uid(), &extra)
+    stub.start(dir, my_uid())
 }
 
 #[test]

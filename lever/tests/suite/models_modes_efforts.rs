@@ -490,23 +490,10 @@ fn surface_send_attaches_fulcrum_desktop_context_and_falls_back_when_fulcrum_is_
         }
     });
 
-    let extra: Vec<String> = vec![
-        "--fulcrum-wayland-socket".into(),
-        fulcrum_sock.to_str().unwrap().into(),
-        "--harness".into(),
-        stub_bin().into(),
-        "--harness-name".into(),
-        "Stub".into(),
-        "--harness-arg".into(),
-        "--script".into(),
-        "--harness-arg".into(),
-        script.to_str().unwrap().into(),
-        "--harness-arg".into(),
-        "--log".into(),
-        "--harness-arg".into(),
-        rpc_log.to_str().unwrap().into(),
-    ];
-    let mut lever = RunningLever::start_with_extra(&dir.0, uid, uid, &extra);
+    let stub = Stub::new(&script)
+        .log(&rpc_log)
+        .lever_args(&["--fulcrum-wayland-socket", fulcrum_sock.to_str().unwrap()]);
+    let mut lever = stub.start(&dir.0, uid);
 
     let mut surface = handshake(&lever.surface);
     write_frame(
@@ -785,18 +772,10 @@ fn drawer_send_while_fulcrum_stalls(socket: DrawerSocket) {
         }),
     );
     let env_out = dir.0.join("env.json");
-    let extra = stub_extra(
-        &script,
-        &[
-            "--harness-arg",
-            "--env-out",
-            "--harness-arg",
-            env_out.to_str().unwrap(),
-            "--fulcrum-wayland-socket",
-            fulcrum.socket.to_str().unwrap(),
-        ],
-    );
-    let mut lever = RunningLever::start_with_env(&dir.0, uid, uid, &extra, &[("WAYLAND_DISPLAY", "wayland-0")]);
+    let stub = Stub::new(&script)
+        .capture_env(&env_out)
+        .lever_args(&["--fulcrum-wayland-socket", fulcrum.socket.to_str().unwrap()]);
+    let mut lever = stub.start_with_env(&dir.0, uid, &[("WAYLAND_DISPLAY", "wayland-0")]);
     let harness_env = || serde_json::from_slice::<serde_json::Value>(&std::fs::read(&env_out).unwrap()).unwrap();
     let mut surface = handshake(&lever.surface);
     let mut person = handshake(&lever.person);
@@ -891,8 +870,10 @@ fn a_request_waits_for_the_person_with_no_time_limit_and_is_answered_once_always
     let uid = my_uid();
     let script = ask_script(&dir.0);
     let stub_log = dir.0.join("stub.log");
-    let extra = stub_args(&script, &stub_log, &["--idle-timeout-ms", "200"]);
-    let mut lever = RunningLever::start_with_extra(&dir.0, uid, uid, &extra);
+    let stub = Stub::opencode(&script)
+        .log(&stub_log)
+        .lever_args(&["--idle-timeout-ms", "200"]);
+    let mut lever = stub.start(&dir.0, uid);
     let mut peer = handshake(&lever.person);
     let mut shell = handshake(&lever.surface);
 
@@ -1016,8 +997,8 @@ fn stop_and_the_ends_of_lever_and_its_harness_withdraw_a_waiting_request() {
     let uid = my_uid();
     let script = ask_script(&dir.0);
     let stub_log = dir.0.join("stub.log");
-    let extra = stub_args(&script, &stub_log, &[]);
-    let mut lever = RunningLever::start_with_extra(&dir.0, uid, uid, &extra);
+    let stub = Stub::opencode(&script).log(&stub_log);
+    let mut lever = stub.start(&dir.0, uid);
     let mut peer = handshake(&lever.person);
 
     let (thread, _) = send(&mut peer, None, "please run it");
@@ -1043,7 +1024,7 @@ fn stop_and_the_ends_of_lever_and_its_harness_withdraw_a_waiting_request() {
     read_until(&mut peer, |f| f["event"] == "request");
     drop(peer);
     lever.kill_and_wait();
-    let mut lever = RunningLever::start_with_extra(&dir.0, uid, uid, &extra);
+    let mut lever = stub.start(&dir.0, uid);
     let mut peer = handshake(&lever.person);
     let resumed = ask_lever(&mut peer, json!({ "op": "resume", "thread": thread }));
     assert_eq!(resumed["turns"][1]["state"], "interrupted");
@@ -1078,8 +1059,8 @@ fn a_thread_keeps_its_mode_and_new_threads_start_in_the_mode_the_person_chose() 
     let uid = my_uid();
     let script = ask_script(&dir.0);
     let stub_log = dir.0.join("stub.log");
-    let extra = stub_args(&script, &stub_log, &[]);
-    let mut lever = RunningLever::start_with_extra(&dir.0, uid, uid, &extra);
+    let stub = Stub::opencode(&script).log(&stub_log);
+    let mut lever = stub.start(&dir.0, uid);
     let mut peer = handshake(&lever.person);
     let mut shell = handshake(&lever.surface);
 
@@ -1175,7 +1156,7 @@ fn a_thread_keeps_its_mode_and_new_threads_start_in_the_mode_the_person_chose() 
 
     lever.signal(libc::SIGTERM);
     assert_eq!(lever.wait().code(), Some(0));
-    let mut lever = RunningLever::start_with_extra(&dir.0, uid, uid, &extra);
+    let mut lever = stub.start(&dir.0, uid);
     let mut peer = handshake(&lever.person);
     let list = ask_lever(&mut peer, json!({ "op": "list" }));
     let modes: std::collections::BTreeMap<String, String> = list["threads"]
@@ -1217,11 +1198,7 @@ fn lever_adds_ask_first_for_its_own_harness_and_leaves_the_persons_opencode_file
     let script = ask_script(&dir.0);
     let stub_log = dir.0.join("stub.log");
     let env_out = dir.0.join("env.json");
-    let extra = stub_args(
-        &script,
-        &stub_log,
-        &["--harness-arg", "--env-out", "--harness-arg", env_out.to_str().unwrap()],
-    );
+    let stub = Stub::opencode(&script).log(&stub_log).capture_env(&env_out);
     let xdg = home.join(".config");
     let env = [
         ("HOME", home.to_str().unwrap()),
@@ -1231,7 +1208,7 @@ fn lever_adds_ask_first_for_its_own_harness_and_leaves_the_persons_opencode_file
             r#"{"agent":{"from-env":{"mode":"primary"}}}"#,
         ),
     ];
-    let mut lever = RunningLever::start_with_env(&dir.0, uid, uid, &extra, &env);
+    let mut lever = stub.start_with_env(&dir.0, uid, &env);
     let mut peer = handshake(&lever.person);
     send(&mut peer, None, "hello");
     read_until(&mut peer, |f| f["event"] == "done");
@@ -1338,8 +1315,10 @@ fn a_stop_the_harness_ignores_ends_the_turn_and_every_command_it_started() {
         }),
     );
     let stub_log = dir.0.join("stub.log");
-    let extra = stub_args(&script, &stub_log, &["--stop-timeout-ms", "500"]);
-    let mut lever = RunningLever::start_with_extra(&dir.0, uid, uid, &extra);
+    let stub = Stub::opencode(&script)
+        .log(&stub_log)
+        .lever_args(&["--stop-timeout-ms", "500"]);
+    let mut lever = stub.start(&dir.0, uid);
     let mut peer = handshake(&lever.person);
 
     let (other, _) = send(&mut peer, None, "other");
@@ -1420,8 +1399,10 @@ fn a_stop_the_harness_carries_out_leaves_the_other_threads_working() {
         }),
     );
     let stub_log = dir.0.join("stub.log");
-    let extra = stub_args(&script, &stub_log, &["--stop-timeout-ms", "300"]);
-    let mut lever = RunningLever::start_with_extra(&dir.0, uid, uid, &extra);
+    let stub = Stub::opencode(&script)
+        .log(&stub_log)
+        .lever_args(&["--stop-timeout-ms", "300"]);
+    let mut lever = stub.start(&dir.0, uid);
     let mut peer = handshake(&lever.person);
     let (one, _) = send(&mut peer, None, "one");
     read_until(&mut peer, |f| f["event"] == "text" && f["thread"] == one.as_str());
@@ -1462,8 +1443,10 @@ fn a_request_after_its_turn_keeps_the_harness_until_stop_withdraws_it() {
         }),
     );
     let stub_log = dir.0.join("stub.log");
-    let extra = stub_args(&script, &stub_log, &["--idle-timeout-ms", "300"]);
-    let mut lever = RunningLever::start_with_extra(&dir.0, uid, uid, &extra);
+    let stub = Stub::opencode(&script)
+        .log(&stub_log)
+        .lever_args(&["--idle-timeout-ms", "300"]);
+    let mut lever = stub.start(&dir.0, uid);
     let mut watcher = handshake(&lever.surface);
     assert_eq!(
         ask_lever(&mut watcher, json!({"op":"list","watch":true}))["reply"],
@@ -1526,8 +1509,8 @@ fn a_stop_for_a_turn_that_ended_withdraws_nothing_of_the_turn_after_it() {
     let uid = my_uid();
     let script = ask_script(&dir.0);
     let stub_log = dir.0.join("stub.log");
-    let extra = stub_args(&script, &stub_log, &[]);
-    let mut lever = RunningLever::start_with_extra(&dir.0, uid, uid, &extra);
+    let stub = Stub::opencode(&script).log(&stub_log);
+    let mut lever = stub.start(&dir.0, uid);
     let mut peer = handshake(&lever.person);
     let (thread, first) = send(&mut peer, None, "hello");
     read_until(&mut peer, |f| f["event"] == "done");
@@ -1573,8 +1556,10 @@ fn a_turn_the_person_asked_to_stop_asks_them_nothing_more() {
         }),
     );
     let stub_log = dir.0.join("stub.log");
-    let extra = stub_args(&script, &stub_log, &["--stop-timeout-ms", "5000"]);
-    let mut lever = RunningLever::start_with_extra(&dir.0, uid, uid, &extra);
+    let stub = Stub::opencode(&script)
+        .log(&stub_log)
+        .lever_args(&["--stop-timeout-ms", "5000"]);
+    let mut lever = stub.start(&dir.0, uid);
     let mut peer = handshake(&lever.person);
     let (thread, _) = send(&mut peer, None, "hello");
     read_until(&mut peer, |f| f["event"] == "text");
@@ -1608,8 +1593,8 @@ fn a_turn_stopped_while_its_mode_is_set_holds_the_thread_until_the_harness_answe
         }),
     );
     let stub_log = dir.0.join("stub.log");
-    let extra = stub_args(&script, &stub_log, &[]);
-    let mut lever = RunningLever::start_with_extra(&dir.0, uid, uid, &extra);
+    let stub = Stub::opencode(&script).log(&stub_log);
+    let mut lever = stub.start(&dir.0, uid);
     let mut peer = handshake(&lever.person);
     let (thread, _) = send(&mut peer, None, "hello");
     read_until(&mut peer, |f| f["event"] == "done");
@@ -1665,8 +1650,8 @@ fn a_harness_that_says_only_what_changed_still_offers_its_modes() {
         }),
     );
     let stub_log = dir.0.join("stub.log");
-    let extra = stub_args(&script, &stub_log, &[]);
-    let mut lever = RunningLever::start_with_extra(&dir.0, uid, uid, &extra);
+    let stub = Stub::opencode(&script).log(&stub_log);
+    let mut lever = stub.start(&dir.0, uid);
     let mut peer = handshake(&lever.person);
     let (thread, _) = send(&mut peer, None, "hello");
     read_until(&mut peer, |f| f["event"] == "done");
@@ -1693,8 +1678,8 @@ fn a_harness_whose_modes_are_not_levers_runs_turns_and_new_threads_start_only_in
         }),
     );
     let stub_log = dir.0.join("stub.log");
-    let extra = stub_args(&script, &stub_log, &[]);
-    let mut lever = RunningLever::start_with_extra(&dir.0, uid, uid, &extra);
+    let stub = Stub::opencode(&script).log(&stub_log);
+    let mut lever = stub.start(&dir.0, uid);
     let mut peer = handshake(&lever.person);
     send(&mut peer, None, "hello");
     let end = read_until(&mut peer, |f| {
@@ -1715,8 +1700,8 @@ fn a_harness_whose_modes_are_not_levers_runs_turns_and_new_threads_start_only_in
             "turns": [{ "steps": [{ "kind": "text", "text": "Hello." }] }]
         }),
     );
-    let extra = stub_args(&script, &stub_log, &[]);
-    let mut lever = RunningLever::start_with_extra(&dir.0, uid, uid, &extra);
+    let stub = Stub::opencode(&script).log(&stub_log);
+    let mut lever = stub.start(&dir.0, uid);
     let mut peer = handshake(&lever.person);
     ask_lever(&mut peer, json!({ "op": "models" }));
     let refused = ask_lever(&mut peer, json!({ "op": "set-default-mode", "mode": "full-access" }));
@@ -1731,8 +1716,8 @@ fn an_answer_the_database_does_not_take_is_kept_and_saved_when_it_does() {
     let uid = my_uid();
     let script = ask_script(&dir.0);
     let stub_log = dir.0.join("stub.log");
-    let extra = stub_args(&script, &stub_log, &[]);
-    let mut lever = RunningLever::start_with_extra(&dir.0, uid, uid, &extra);
+    let stub = Stub::opencode(&script).log(&stub_log);
+    let mut lever = stub.start(&dir.0, uid);
     let mut peer = handshake(&lever.person);
     let (thread, _) = send(&mut peer, None, "please run it");
     let request = read_until(&mut peer, |f| f["event"] == "request");
@@ -1784,8 +1769,8 @@ fn a_request_the_harness_withdraws_is_answered_cancelled_and_withdrawn_for_the_p
         }),
     );
     let stub_log = dir.0.join("stub.log");
-    let extra = stub_args(&script, &stub_log, &[]);
-    let mut lever = RunningLever::start_with_extra(&dir.0, uid, uid, &extra);
+    let stub = Stub::opencode(&script).log(&stub_log);
+    let mut lever = stub.start(&dir.0, uid);
     let mut peer = handshake(&lever.person);
     send(&mut peer, None, "hello");
     read_until(&mut peer, |f| f["event"] == "request" && f["state"] == "waiting");
@@ -1803,8 +1788,8 @@ fn a_message_in_another_mode_tells_who_watches_the_threads_mode() {
     let uid = my_uid();
     let script = ask_script(&dir.0);
     let stub_log = dir.0.join("stub.log");
-    let extra = stub_args(&script, &stub_log, &[]);
-    let mut lever = RunningLever::start_with_extra(&dir.0, uid, uid, &extra);
+    let stub = Stub::opencode(&script).log(&stub_log);
+    let mut lever = stub.start(&dir.0, uid);
     let mut peer = handshake(&lever.person);
     let (thread, _) = send(&mut peer, None, "hello");
     read_until(&mut peer, |f| f["event"] == "done");
@@ -1843,8 +1828,8 @@ fn a_request_that_does_not_say_its_kind_leaves_its_acts_kind() {
         }),
     );
     let stub_log = dir.0.join("stub.log");
-    let extra = stub_args(&script, &stub_log, &[]);
-    let mut lever = RunningLever::start_with_extra(&dir.0, uid, uid, &extra);
+    let stub = Stub::opencode(&script).log(&stub_log);
+    let mut lever = stub.start(&dir.0, uid);
     let mut peer = handshake(&lever.person);
     let (thread, _) = send(&mut peer, None, "hello");
     let act = read_until(&mut peer, |f| f["event"] == "act");
@@ -1872,8 +1857,10 @@ fn turns_the_person_asked_to_stop_end_as_stopped_when_the_harness_is_ended() {
         }),
     );
     let stub_log = dir.0.join("stub.log");
-    let extra = stub_args(&script, &stub_log, &["--stop-timeout-ms", "600"]);
-    let mut lever = RunningLever::start_with_extra(&dir.0, uid, uid, &extra);
+    let stub = Stub::opencode(&script)
+        .log(&stub_log)
+        .lever_args(&["--stop-timeout-ms", "600"]);
+    let mut lever = stub.start(&dir.0, uid);
     let mut peer = handshake(&lever.person);
     let (one, _) = send(&mut peer, None, "one");
     read_until(&mut peer, |f| f["event"] == "text" && f["thread"] == one.as_str());
@@ -1917,8 +1904,8 @@ fn a_harness_that_ends_when_told_to_stop_leaves_nothing_of_the_turn_running() {
         }),
     );
     let stub_log = dir.0.join("stub.log");
-    let extra = stub_args(&script, &stub_log, &[]);
-    let mut lever = RunningLever::start_with_extra(&dir.0, uid, uid, &extra);
+    let stub = Stub::opencode(&script).log(&stub_log);
+    let mut lever = stub.start(&dir.0, uid);
     let mut peer = handshake(&lever.person);
     let (thread, _) = send(&mut peer, None, "hello");
     read_until(&mut peer, |f| f["event"] == "text");
@@ -1946,8 +1933,10 @@ fn lever_with_unanswered_mode_changes(dir: &TempDir) -> RunningLever {
         }),
     );
     let stub_log = dir.0.join("stub.log");
-    let extra = stub_args(&script, &stub_log, &["--stop-timeout-ms", "500"]);
-    RunningLever::start_with_extra(&dir.0, uid, uid, &extra)
+    let stub = Stub::opencode(&script)
+        .log(&stub_log)
+        .lever_args(&["--stop-timeout-ms", "500"]);
+    stub.start(&dir.0, uid)
 }
 
 #[test]
@@ -2037,12 +2026,11 @@ fn a_stop_the_harness_ignores_ends_what_it_started_and_not_what_an_earlier_harne
         }),
     );
     let stub_log = dir.0.join("stub.log");
-    let extra = stub_args(
-        &script,
-        &stub_log,
-        &["--idle-timeout-ms", "300", "--stop-timeout-ms", "500"],
-    );
-    let mut lever = RunningLever::start_with_extra(&dir.0, uid, uid, &extra);
+    let stub =
+        Stub::opencode(&script)
+            .log(&stub_log)
+            .lever_args(&["--idle-timeout-ms", "300", "--stop-timeout-ms", "500"]);
+    let mut lever = stub.start(&dir.0, uid);
     let mut peer = handshake(&lever.person);
 
     send(&mut peer, None, "leave");
@@ -2071,8 +2059,8 @@ fn how_a_request_ends_is_told_though_the_database_can_be_neither_read_nor_writte
     let uid = my_uid();
     let script = ask_script(&dir.0);
     let stub_log = dir.0.join("stub.log");
-    let extra = stub_args(&script, &stub_log, &[]);
-    let mut lever = RunningLever::start_with_extra(&dir.0, uid, uid, &extra);
+    let stub = Stub::opencode(&script).log(&stub_log);
+    let mut lever = stub.start(&dir.0, uid);
     let mut peer = handshake(&lever.person);
     let (thread, _) = send(&mut peer, None, "please run it");
     let request = read_until(&mut peer, |f| f["event"] == "request");
@@ -2107,8 +2095,8 @@ fn a_request_lever_holds_is_answered_and_a_working_thread_stopped_though_its_rec
     let uid = my_uid();
     let script = ask_script(&dir.0);
     let stub_log = dir.0.join("stub.log");
-    let extra = stub_args(&script, &stub_log, &[]);
-    let mut lever = RunningLever::start_with_extra(&dir.0, uid, uid, &extra);
+    let stub = Stub::opencode(&script).log(&stub_log);
+    let mut lever = stub.start(&dir.0, uid);
     let mut peer = handshake(&lever.person);
     let (thread, _) = send(&mut peer, None, "please run it");
     let request = read_until(&mut peer, |f| f["event"] == "request");
@@ -2333,8 +2321,8 @@ fn a_thread_keeps_its_effort_and_each_turn_runs_at_it() {
     let dir = TempDir::new();
     let script = effort_script(&dir.0, json!({}));
     let stub_log = dir.0.join("stub.log");
-    let extra = stub_args(&script, &stub_log, &[]);
-    let mut lever = RunningLever::start_with_extra(&dir.0, my_uid(), my_uid(), &extra);
+    let stub = Stub::opencode(&script).log(&stub_log);
+    let mut lever = stub.start(&dir.0, my_uid());
     let mut peer = handshake(&lever.person);
 
     write_frame(
@@ -2383,7 +2371,7 @@ fn a_thread_keeps_its_effort_and_each_turn_runs_at_it() {
 
     lever.signal(libc::SIGTERM);
     assert_eq!(lever.wait().code(), Some(0));
-    let mut lever = RunningLever::start_with_extra(&dir.0, my_uid(), my_uid(), &extra);
+    let mut lever = stub.start(&dir.0, my_uid());
     let mut peer = handshake(&lever.person);
     assert_eq!(resume(&mut peer, &thread)["effort"], "low");
     let (_, turn) = send(&mut peer, Some(&thread), "after a restart");
@@ -2399,8 +2387,8 @@ fn an_effort_is_one_models_and_a_thread_given_another_model_takes_what_the_harne
     let dir = TempDir::new();
     let script = effort_script(&dir.0, json!({}));
     let stub_log = dir.0.join("stub.log");
-    let extra = stub_args(&script, &stub_log, &[]);
-    let mut lever = RunningLever::start_with_extra(&dir.0, my_uid(), my_uid(), &extra);
+    let stub = Stub::opencode(&script).log(&stub_log);
+    let mut lever = stub.start(&dir.0, my_uid());
     let mut peer = handshake(&lever.person);
 
     write_frame(
@@ -2476,8 +2464,8 @@ fn a_thread_with_no_session_given_another_model_has_no_effort_until_its_next_tur
     let dir = TempDir::new();
     let script = effort_script(&dir.0, json!({}));
     let stub_log = dir.0.join("stub.log");
-    let extra = stub_args(&script, &stub_log, &[]);
-    let mut lever = RunningLever::start_with_extra(&dir.0, my_uid(), my_uid(), &extra);
+    let stub = Stub::opencode(&script).log(&stub_log);
+    let mut lever = stub.start(&dir.0, my_uid());
     let mut peer = handshake(&lever.person);
     write_frame(
         &mut peer,
@@ -2492,7 +2480,7 @@ fn a_thread_with_no_session_given_another_model_has_no_effort_until_its_next_tur
     lever.signal(libc::SIGTERM);
     assert_eq!(lever.wait().code(), Some(0));
 
-    let mut lever = RunningLever::start_with_extra(&dir.0, my_uid(), my_uid(), &extra);
+    let mut lever = stub.start(&dir.0, my_uid());
     let mut peer = handshake(&lever.person);
     resume(&mut peer, &thread);
     let set = ask_lever(
@@ -2521,8 +2509,8 @@ fn a_turn_whose_effort_the_harness_refuses_fails_and_the_thread_goes_back_to_the
     let dir = TempDir::new();
     let script = effort_script(&dir.0, json!({ "refuse_effort": "high" }));
     let stub_log = dir.0.join("stub.log");
-    let extra = stub_args(&script, &stub_log, &[]);
-    let mut lever = RunningLever::start_with_extra(&dir.0, my_uid(), my_uid(), &extra);
+    let stub = Stub::opencode(&script).log(&stub_log);
+    let mut lever = stub.start(&dir.0, my_uid());
     let mut peer = handshake(&lever.person);
     write_frame(
         &mut peer,
@@ -2554,8 +2542,8 @@ fn a_turn_stopped_while_its_effort_is_set_holds_the_thread_until_the_harness_ans
     let dir = TempDir::new();
     let script = effort_script(&dir.0, json!({ "set_config_delay_ms": 600 }));
     let stub_log = dir.0.join("stub.log");
-    let extra = stub_args(&script, &stub_log, &[]);
-    let mut lever = RunningLever::start_with_extra(&dir.0, my_uid(), my_uid(), &extra);
+    let stub = Stub::opencode(&script).log(&stub_log);
+    let mut lever = stub.start(&dir.0, my_uid());
     let mut peer = handshake(&lever.person);
     let (thread, _) = send(&mut peer, None, "hello");
     read_until(&mut peer, |f| f["event"] == "done");
@@ -2610,8 +2598,8 @@ fn the_harness_s_commands_are_kept_for_each_thread_and_a_command_is_sent_as_a_me
         }),
     );
     let stub_log = dir.0.join("stub.log");
-    let extra = stub_args(&script, &stub_log, &[]);
-    let mut lever = RunningLever::start_with_extra(&dir.0, my_uid(), my_uid(), &extra);
+    let stub = Stub::opencode(&script).log(&stub_log);
+    let mut lever = stub.start(&dir.0, my_uid());
     let mut peer = handshake(&lever.person);
     assert_eq!(
         ask_lever(&mut peer, json!({ "op": "status" }))["harness_started"],
@@ -2716,8 +2704,8 @@ fn an_effort_answered_with_the_one_before_is_taken_and_the_update_after_says_so(
     let dir = TempDir::new();
     let script = effort_script(&dir.0, json!({ "effort_answer_lags": true }));
     let stub_log = dir.0.join("stub.log");
-    let extra = stub_args(&script, &stub_log, &[]);
-    let mut lever = RunningLever::start_with_extra(&dir.0, my_uid(), my_uid(), &extra);
+    let stub = Stub::opencode(&script).log(&stub_log);
+    let mut lever = stub.start(&dir.0, my_uid());
     let mut peer = handshake(&lever.person);
 
     write_frame(
@@ -2756,8 +2744,8 @@ fn a_catalog_update_between_set_effort_and_send_keeps_the_picked_effort() {
     let dir = TempDir::new();
     let script = effort_script(&dir.0, json!({ "emit_catalog_update_on_new_session": true }));
     let stub_log = dir.0.join("stub.log");
-    let extra = stub_args(&script, &stub_log, &[]);
-    let mut lever = RunningLever::start_with_extra(&dir.0, my_uid(), my_uid(), &extra);
+    let stub = Stub::opencode(&script).log(&stub_log);
+    let mut lever = stub.start(&dir.0, my_uid());
     let mut peer = handshake(&lever.person);
 
     let (thread, turn) = send(&mut peer, None, "first");
@@ -2808,8 +2796,8 @@ fn commands_refuses_with_no_harness_and_does_not_reprobe_when_harness_names_none
         }),
     );
     let stub_log = dir.0.join("stub.log");
-    let extra = stub_args(&script, &stub_log, &[]);
-    let mut lever = RunningLever::start_with_extra(&dir.0, my_uid(), my_uid(), &extra);
+    let stub = Stub::opencode(&script).log(&stub_log);
+    let mut lever = stub.start(&dir.0, my_uid());
     let mut peer = handshake(&lever.person);
 
     write_frame(&mut peer, &json!({ "op": "commands" })).unwrap();
