@@ -147,6 +147,27 @@ fn task_result_reads_only_the_assigned_answer_without_starting_or_resuming_work(
 }
 
 #[test]
+fn task_result_distinguishes_a_missing_answer_from_an_invalid_offset() {
+    let dir = TempDir::new();
+    let (mut svc, _handle, mut log, db, parent, auth, _) = caller(&dir, HarnessKind::OpenCode);
+    saved_answer(&dir, &db, &parent, "Private fragment");
+    let page = json!({"task":"item","offset":1});
+    for state in ["failed", "stopped"] {
+        db.execute("UPDATE tasks SET state=?1 WHERE id='item'", [state])
+            .unwrap();
+        db.execute(
+            "UPDATE turns SET state=?1 WHERE thread_id='child' AND turn_number=1",
+            [state],
+        )
+        .unwrap();
+        let reply = result_reply(&mut svc, &mut log, &auth, &page);
+        assert_eq!(reply["ok"], false);
+        assert_eq!(reply["text"], "This task has no completed answer to read.");
+    }
+    svc.shutdown(&mut log).unwrap();
+}
+
+#[test]
 fn task_result_checks_the_offset_and_stops_at_an_exact_page_boundary() {
     let dir = TempDir::new();
     let (mut svc, _handle, mut log, db, parent, auth, _) = caller(&dir, HarnessKind::OpenCode);

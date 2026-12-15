@@ -283,10 +283,15 @@ impl Service {
         if !available {
             return review_reply(bad_request("This task’s child is unavailable."));
         }
-        if page.offset != 0 && result.answer.as_ref().is_none_or(String::is_empty) {
-            return review_reply(bad_request(
-                "This offset does not start a character in the assigned answer.",
-            ));
+        if page.offset != 0 {
+            let Some(answer) = &result.answer else {
+                return review_reply(bad_request("This task has no completed answer to read."));
+            };
+            if answer.is_empty() {
+                return review_reply(bad_request(
+                    "This offset does not start a character in the assigned answer.",
+                ));
+            }
         }
         RequestOutcome {
             reply: Some(tool_json(&result)),
