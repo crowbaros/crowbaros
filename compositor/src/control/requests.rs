@@ -122,7 +122,7 @@ impl State {
                 let icon = if text.is_empty() {
                     self.frame_icon(&self.xdg_surface(surface).ok_or("missing window")?.toplevel.app_id)
                 } else {
-                    crate::model::frame::decode_icon(text).ok_or("invalid icon")?
+                    crate::model::icons::Icon::decode(text).ok_or("invalid icon")?
                 };
                 self.set_frame_icon(surface, icon);
                 Ok(ok_reply())
@@ -581,7 +581,7 @@ fn theme_colors(request: &BTreeMap<String, Value>) -> Result<[u32; 3], String> {
 
 fn frame_theme(request: &BTreeMap<String, Value>) -> Result<crate::model::scene::FrameTheme, String> {
     use crate::model::{
-        frame::IconTreatment,
+        icons::IconTreatment,
         scene::{FrameStyle, FrameTheme},
     };
     if request.get("version") != Some(&Value::Number(1)) {

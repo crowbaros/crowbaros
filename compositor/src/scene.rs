@@ -72,8 +72,8 @@ impl State {
         self.set_frames(FrameTheme::plain(colors));
     }
 
-    pub(crate) fn frame_icon(&self, app_id: &str) -> crate::model::frame::Icon {
-        crate::model::frame::icon(app_id, self.frame_palette().ink, self.theme_colors.icons())
+    pub(crate) fn frame_icon(&self, app_id: &str) -> crate::model::icons::Icon {
+        crate::model::icons::Icon::for_app(app_id, self.frame_palette().ink, self.theme_colors.icons())
     }
 
     pub(crate) fn set_frames(&mut self, theme: FrameTheme) {
@@ -95,7 +95,7 @@ impl State {
         }
     }
 
-    pub(crate) fn set_frame_icon(&mut self, surface: SurfaceId, icon: crate::model::frame::Icon) {
+    pub(crate) fn set_frame_icon(&mut self, surface: SurfaceId, icon: crate::model::icons::Icon) {
         let serial = self.next_icon_serial();
         if let Some(window) = self.window_mut(surface)
             && window.icon != icon

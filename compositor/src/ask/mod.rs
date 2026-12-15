@@ -322,7 +322,7 @@ mod tests {
                         radius: 14,
                         shadow: 12,
                     },
-                    crate::model::frame::IconTreatment::Solid,
+                    crate::model::icons::IconTreatment::Solid,
                 ));
                 state.rebuild_active_ask_layout_and_render();
                 assert_eq!(&before, state.ask_rendered_image().unwrap().1);

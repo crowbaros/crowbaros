@@ -2,7 +2,7 @@ mod material;
 
 use crate::{
     geometry::Rect,
-    model::{frame::IconTreatment, ids::SurfaceId},
+    model::{icons::IconTreatment, ids::SurfaceId},
 };
 pub(crate) use material::{FrameStyle, Tile};
 

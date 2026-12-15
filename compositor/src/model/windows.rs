@@ -2,7 +2,7 @@ use crate::{geometry::Rect, model::ids::SurfaceId};
 
 pub(crate) struct Window {
     pub surface: SurfaceId,
-    pub(crate) icon: crate::model::frame::Icon,
+    pub(crate) icon: crate::model::icons::Icon,
     pub(crate) icon_serial: u64,
     /// Where the window geometry's top-left corner is on the desktop.
     pub location: (i32, i32),
