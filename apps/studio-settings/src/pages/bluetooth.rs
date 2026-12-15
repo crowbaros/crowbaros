@@ -65,23 +65,25 @@ impl BluetoothPageState {
         }
     }
 
-    pub(crate) fn compact_notice(&self) -> Option<&'static str> {
+    pub(crate) fn compact_notice(&self) -> Option<String> {
         if self.async_state.is_loading() {
-            return Some("Reading…");
+            return Some("Reading…".into());
         }
         if self.async_state.busy {
-            return Some("Working…");
+            return Some("Working…".into());
         }
         if !self.async_state.status.is_empty() {
-            return self.completed;
+            return self.completed.map(str::to_owned);
         }
         Some(match self.async_state.value()? {
-            BluetoothState::NoAdapter => "No adapter",
-            BluetoothState::Unavailable(_) => "Unavailable",
-            BluetoothState::Available { adapter, .. } if !adapter.powered => "Bluetooth off",
-            BluetoothState::Available { adapter, .. } if adapter.discovering => "Scanning…",
-            BluetoothState::Available { devices, .. } if devices.iter().any(|d| d.connected) => "Connected",
-            BluetoothState::Available { .. } => "Bluetooth on",
+            BluetoothState::NoAdapter => "No adapter".into(),
+            BluetoothState::Unavailable(_) => "Unavailable".into(),
+            BluetoothState::Available { adapter, .. } if !adapter.powered => "Bluetooth off".into(),
+            BluetoothState::Available { adapter, .. } if adapter.discovering => "Scanning…".into(),
+            BluetoothState::Available { devices, .. } => match devices.iter().filter(|d| d.connected).count() {
+                0 => "Bluetooth on".into(),
+                count => format!("{count} connected"),
+            },
         })
     }
 
@@ -136,7 +138,13 @@ impl BluetoothPage {
         }
     }
 
-    fn adapter_card(&self, adapter: &BluetoothAdapter, p: Palette, w: &Window, cx: &Context<Settings>) -> Div {
+    fn adapter_controls(
+        &self,
+        adapter: &BluetoothAdapter,
+        p: Palette,
+        w: &Window,
+        cx: &Context<Settings>,
+    ) -> (Div, Div) {
         let enabled = !self.state.async_state.is_in_flight();
         let powered = adapter.powered;
         let scanning = adapter.discovering;
@@ -193,36 +201,34 @@ impl BluetoothPage {
                     },
                 ))
             });
-        let stacked = choices::stacked(w);
+        let short = Layout::short(w);
+        let address = adapter.address.clone();
         let info = div()
             .flex()
             .flex_col()
             .min_w_0()
-            .when(!stacked, gpui::Styled::flex_1)
+            .when(!short && !choices::stacked(w), gpui::Styled::flex_1)
             .child(
                 div()
                     .font_weight(FontWeight::SEMIBOLD)
                     .text_size(px(TEXT_SECTION))
-                    .child(name.clone()),
+                    .child(if short {
+                        format!("Adapter · {name}")
+                    } else {
+                        name.clone()
+                    }),
             )
             .when(!adapter.address.is_empty(), |d| {
                 d.child(
                     div()
+                        .debug_selector(move || address)
                         .font_family(FONT_MONO)
                         .text_color(rgb(p.muted))
                         .text_size(px(TEXT_SUPPORTING))
                         .child(adapter.address.clone()),
                 )
             });
-        let content = div()
-            .flex()
-            .gap_1()
-            .min_w_0()
-            .when(stacked, gpui::Styled::flex_col)
-            .when(!stacked, |d| d.flex_row_reverse().items_start().gap_4())
-            .child(controls)
-            .child(info);
-        section(p, w).child(content)
+        (controls, info)
     }
 }
 
@@ -332,7 +338,7 @@ impl SettingsPage for BluetoothPage {
         let page = div()
             .flex()
             .flex_col()
-            .gap(px(if Layout::short(window) { 8. } else { 16. }))
+            .gap(px(if Layout::short(window) { 4. } else { 16. }))
             .children(page_header(
                 "Bluetooth",
                 "Choose a device to pair, connect or disconnect.",
@@ -357,9 +363,23 @@ impl SettingsPage for BluetoothPage {
                 "Connect an adapter, then choose Refresh.",
             )),
             BluetoothState::Unavailable(reason) => page.child(guidance(p, window, "Bluetooth unavailable", reason)),
-            BluetoothState::Available { adapter, .. } => page
-                .child(self.adapter_card(adapter, p, window, cx))
-                .child(self.devices_card(adapter, p, window, cx)),
+            BluetoothState::Available { adapter, .. } => {
+                let (controls, info) = self.adapter_controls(adapter, p, window, cx);
+                let devices = self.devices_card(adapter, p, window, cx);
+                if Layout::short(window) {
+                    return page.child(controls).child(devices).child(info);
+                }
+                let stacked = choices::stacked(window);
+                let content = div()
+                    .flex()
+                    .gap_1()
+                    .min_w_0()
+                    .when(stacked, gpui::Styled::flex_col)
+                    .when(!stacked, |d| d.flex_row_reverse().items_start().gap_4())
+                    .child(controls)
+                    .child(info);
+                page.child(section(p, window).child(content)).child(devices)
+            }
         }
     }
 }

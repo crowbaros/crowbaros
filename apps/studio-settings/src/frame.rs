@@ -382,6 +382,7 @@ impl Settings {
 
     pub(crate) fn compact_status(&self, status: String, p: Palette, window: &Window) -> Div {
         let scope = self.draft_scope();
+        let bluetooth;
         let notice = match self.page {
             PageId::Appearance => self.pages.appearance.state.compact_notice(),
             PageId::Displays => self.pages.displays.state.compact_notice(),
@@ -396,7 +397,10 @@ impl Settings {
             PageId::DefaultApps => self.pages.default_apps.state.compact_notice(),
             PageId::Input => self.pages.input.state.compact_notice(),
             PageId::Power => self.pages.power.state.compact_notice(),
-            PageId::Bluetooth => self.pages.bluetooth.state.compact_notice(),
+            PageId::Bluetooth => {
+                bluetooth = self.pages.bluetooth.state.compact_notice();
+                bluetooth.as_deref()
+            }
         };
         let label = match (scope, notice) {
             (Some(scope), None) => scope_label(scope, false, p).aria_description(status),
