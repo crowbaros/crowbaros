@@ -21,7 +21,7 @@ use gpui::{
     prelude::*, px, rgb,
 };
 use inputs::{Editing, Editor, make_input, make_masked_input};
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::sync::Arc;
 use widgets::{WidgetCtx, attach_activation_custom_border, ghost_action, subtle_button};
 
@@ -70,6 +70,7 @@ pub(crate) struct LeverSettingsView {
     before_confirm: Option<FocusHandle>,
     sidebar_focus: [FocusHandle; PageId::ALL.len()],
     focus_pool: RefCell<FocusPool<String>>,
+    reveal_moved_model: Cell<bool>,
     pub(crate) name_input: Entity<TextInput>,
     pub(crate) accent_input: Entity<TextInput>,
     pub(crate) program_input: Entity<TextInput>,
@@ -334,6 +335,7 @@ impl LeverSettingsView {
             before_confirm: None,
             sidebar_focus,
             focus_pool: RefCell::new(FocusPool::new()),
+            reveal_moved_model: Cell::new(false),
             name_input,
             accent_input,
             program_input,

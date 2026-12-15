@@ -185,7 +185,7 @@ pub(super) fn render_models_section(
             .child(if automatic {
                 "This harness chooses its own Model. You can remove saved entries here."
             } else {
-                "Star or hide Models. Point to a row or use Tab to reorder."
+                "Point or Tab to the arrows. Click or press Space to reorder."
             }),
     );
     for (idx, row) in rows.into_iter().enumerate() {
@@ -322,8 +322,11 @@ pub(super) fn render_models_section(
                             can_choose && idx > 0,
                             WidgetCtx::new(&up_focus, up_focused, palette),
                             view.action_cb(cx, move |this, window, cx| {
-                                if this.state.move_model(&inst_up, &mid_up, -1, this.backend.as_ref()) && idx == 1 {
-                                    window.focus(&this.focus_for(&format!("model-down-{mid_up}"), cx), cx);
+                                if this.state.move_model(&inst_up, &mid_up, -1, this.backend.as_ref()) {
+                                    this.reveal_moved_model.set(true);
+                                    if idx == 1 {
+                                        window.focus(&this.focus_for(&format!("model-down-{mid_up}"), cx), cx);
+                                    }
                                 }
                                 cx.notify();
                             }),
@@ -345,10 +348,11 @@ pub(super) fn render_models_section(
                             can_choose && idx + 1 < total,
                             WidgetCtx::new(&down_focus, down_focused, palette),
                             view.action_cb(cx, move |this, window, cx| {
-                                if this.state.move_model(&inst_down, &mid_down, 1, this.backend.as_ref())
-                                    && idx + 2 == total
-                                {
-                                    window.focus(&this.focus_for(&format!("model-up-{mid_down}"), cx), cx);
+                                if this.state.move_model(&inst_down, &mid_down, 1, this.backend.as_ref()) {
+                                    this.reveal_moved_model.set(true);
+                                    if idx + 2 == total {
+                                        window.focus(&this.focus_for(&format!("model-up-{mid_down}"), cx), cx);
+                                    }
                                 }
                                 cx.notify();
                             }),

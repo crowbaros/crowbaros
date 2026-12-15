@@ -28,12 +28,13 @@ pub(super) fn scrollable(
     window: &mut Window,
     cx: &mut gpui::App,
 ) -> Stateful<Div> {
-    scroll_region(palette, id.into(), window, cx).0
+    scroll_region(palette, id.into(), false, window, cx).0
 }
 
 fn scroll_region(
     palette: UiPalette,
     id: String,
+    reveal_focus: bool,
     window: &mut Window,
     cx: &mut gpui::App,
 ) -> (Stateful<Div>, ScrollHandle) {
@@ -48,7 +49,7 @@ fn scroll_region(
     let indicator = handle.clone();
     let region = div()
         .on_children_prepainted(move |_, window, _| {
-            let Some(target) = window.take_autoscroll().filter(|_| moved) else {
+            let Some(target) = window.take_autoscroll().filter(|_| moved || reveal_focus) else {
                 return;
             };
             let clip = scroll.bounds();
@@ -94,10 +95,11 @@ pub(super) fn detail_scroll(
     palette: UiPalette,
     id: String,
     body: Div,
+    reveal_focus: bool,
     window: &mut Window,
     cx: &mut gpui::App,
 ) -> Stateful<Div> {
-    let (region, scroll) = scroll_region(palette, id, window, cx);
+    let (region, scroll) = scroll_region(palette, id, reveal_focus, window, cx);
     region.flex_shrink(1.).min_h_0().child(body).child(
         canvas(
             |_, _, _| (),

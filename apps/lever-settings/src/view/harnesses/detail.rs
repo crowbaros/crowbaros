@@ -261,6 +261,7 @@ pub(super) fn render_instance_detail(
             palette,
             format!("instance-{}-{:?}", id, view.detail),
             body,
+            view.reveal_moved_model.take(),
             window,
             cx,
         ))

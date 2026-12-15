@@ -1062,6 +1062,44 @@ fn the_keyboard_reaches_reordering_and_removal_without_a_pointer(cx: &mut TestAp
 }
 
 #[gpui::test]
+fn reordering_a_model_keeps_its_arrow_and_identifier_in_view_at_both_edges(cx: &mut TestAppContext) {
+    cx.update(crate::bind_settings_keys);
+    let (view, window) = open("many-models", cx);
+    click(window, Role::Tab, "Models");
+    let model = "anthropic/claude-sonnet-4";
+    let down = format!("Move Model {model} down");
+    let up = format!("Move Model {model} up");
+    for _ in 0..12 {
+        window.simulate_keystrokes("tab");
+        if focus_name(window) == down {
+            break;
+        }
+    }
+    assert_eq!(focus_name(window), down);
+    let scale = f64::from(window.update(|w, _| w.scale_factor()));
+    let last = view.read_with(window, |v, _| v.state.resolved_models_for("opencode").len() - 1);
+    let moving_down = (1..=last).map(|index| (index, if index == last { &up } else { &down }));
+    let moving_up = (0..last)
+        .rev()
+        .map(|index| (index, if index == 0 { &down } else { &up }));
+    for (index, expected) in moving_down.chain(moving_up) {
+        window.simulate_keystrokes("space");
+        let focus = focus_name(window);
+        assert_eq!(&focus, expected);
+        view.read_with(window, |v, _| {
+            assert_eq!(v.state.resolved_models_for("opencode")[index].id, model)
+        });
+        let tree = assert_window_tree(window);
+        let arrow = tree.find(Role::Button, &focus).unwrap().bounds.unwrap();
+        let id = tree.find(Role::Label, model).unwrap().bounds.unwrap();
+        assert!(
+            arrow.height() >= 27. * scale && id.height() >= 15. * scale,
+            "{index} {arrow:?} {id:?}"
+        );
+    }
+}
+
+#[gpui::test]
 fn tab_scrolls_both_ways_in_the_model_list(cx: &mut TestAppContext) {
     cx.update(crate::bind_settings_keys);
     let (_, window) = open("many-models", cx);
