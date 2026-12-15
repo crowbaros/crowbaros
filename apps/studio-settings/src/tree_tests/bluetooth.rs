@@ -539,3 +539,122 @@ fn a_power_press_cannot_reverse_an_external_power_change(cx: &mut TestAppContext
     click_control(cx, Role::Switch, "Bluetooth power");
     assert_eq!(radio.requests(), [Request::Power("/org/bluez/hci0".into(), true)]);
 }
+
+#[test]
+fn the_device_name_status_and_actions_stay_together_in_short_windows() {
+    let platform = gpui_platform::current_platform(true);
+    let mut app = TestAppContext::build_with_text_system(gpui::TestDispatcher::new(0), None, platform.text_system());
+    app.update(crowbar_ui::load_fonts);
+    let dir = tempfile::tempdir().unwrap();
+    let name = "Workshop and Conference Room Speaker";
+    let (view, radio, cx) = open(&mut app, &dir, |radio| {
+        radio.change(|_, devices| {
+            devices[1].name = name.into();
+            devices[1].paired = true;
+            devices[1].connected = true;
+            devices[1].battery_percentage = Some(100);
+        })
+    });
+    let scroll = cx.read(|cx| view.read(cx).navigation.content.clone());
+    for (width, height) in [
+        (209., 129.),
+        (213., 133.),
+        (284., 160.),
+        (355., 230.),
+        (356., 133.),
+        (456., 133.),
+        (640., 400.),
+        (704., 480.),
+        (980., 720.),
+    ] {
+        resize(cx, width, height);
+        keypress(cx, "ctrl-l");
+        keypress(cx, "enter");
+        click_control(cx, Role::Button, "Refresh");
+        keypress(cx, "shift-tab");
+        focused(cx, Role::Button, name);
+        for label in [name, "Connected · 100% battery"] {
+            fits(cx, &scroll, label);
+        }
+        if height <= 133. {
+            let title = cx.debug_bounds(name).unwrap();
+            let details = cx.debug_bounds("Connected · 100% battery").unwrap();
+            assert!(
+                title.size.height <= px(26.) && details.size.height <= px(13.),
+                "{width}: {title:?} {details:?}"
+            );
+        }
+        keypress(cx, "enter");
+        for action in ["Disconnect", "Forget"] {
+            keypress(cx, "tab");
+            focused(cx, Role::Button, &format!("{action} {name}"));
+            fits(cx, &scroll, "Selected Bluetooth device");
+        }
+        keypress(cx, "escape");
+        focused(cx, Role::Button, name);
+    }
+    assert!(radio.requests().is_empty());
+}
+
+#[test]
+fn identical_device_names_keep_their_addresses_and_actions_distinct() {
+    let platform = gpui_platform::current_platform(true);
+    let mut app = TestAppContext::build_with_text_system(gpui::TestDispatcher::new(0), None, platform.text_system());
+    app.update(crowbar_ui::load_fonts);
+    let dir = tempfile::tempdir().unwrap();
+    let (view, radio, cx) = open(&mut app, &dir, |radio| {
+        radio.change(|_, devices| {
+            devices[1].name = devices[0].name.clone();
+            devices[1].paired = true;
+        })
+    });
+    let scroll = cx.read(|cx| view.read(cx).navigation.content.clone());
+    resize(cx, 209., 129.);
+    for _ in 0..3 {
+        keypress(cx, "tab");
+    }
+    for suffix in ["10", "11"] {
+        let address = format!("02:00:00:00:00:{suffix}");
+        let name = format!("Studio Headphones · {address}");
+        keypress(cx, "tab");
+        focused(cx, Role::Button, &name);
+        keypress(cx, "space");
+        keypress(cx, "tab");
+        focused(cx, Role::Button, &format!("Connect to {name}"));
+        fits(cx, &scroll, "Selected Bluetooth device");
+        keypress(cx, "enter");
+        keypress(cx, "escape");
+        focused(cx, Role::Button, &name);
+    }
+    assert_eq!(
+        radio.requests(),
+        [
+            Request::Connect("/org/bluez/hci0/dev_1".into()),
+            Request::Connect("/org/bluez/hci0/dev_2".into())
+        ]
+    );
+}
+
+#[test]
+fn two_short_devices_fit_in_both_tab_directions_at_high_scale() {
+    let platform = gpui_platform::current_platform(true);
+    let mut app = TestAppContext::build_with_text_system(gpui::TestDispatcher::new(0), None, platform.text_system());
+    app.update(crowbar_ui::load_fonts);
+    let dir = tempfile::tempdir().unwrap();
+    let (view, radio, cx) = open(&mut app, &dir, |_| {});
+    let scroll = cx.read(|cx| view.read(cx).navigation.content.clone());
+    resize(cx, 213., 133.);
+    for _ in 0..5 {
+        keypress(cx, "tab");
+    }
+    focused(cx, Role::Button, "Desk Mouse");
+    for label in ["Studio Headphones", "Paired · 90% battery", "Desk Mouse", "Available"] {
+        fits(cx, &scroll, label);
+    }
+    keypress(cx, "shift-tab");
+    focused(cx, Role::Button, "Studio Headphones");
+    for label in ["Studio Headphones", "Paired · 90% battery", "Desk Mouse", "Available"] {
+        fits(cx, &scroll, label);
+    }
+    assert!(radio.requests().is_empty());
+}
