@@ -307,6 +307,8 @@ On [Input and Power](apps/studio-settings/README.md#input-and-power), give each 
 
 On [Default Apps](apps/studio-settings/README.md#default-apps), each category shows its purpose and the name of the app that handles it. Only rows with a choice have a chevron and a tab stop. The open list uses the same check mark and focus ring as Input and Power. The footer explains when choices take effect.
 
+On [Storage](apps/studio-settings/README.md#storage--snapshots), show the root volume first. Give available space more weight than the total. In a narrow window, stack the figures below the mount point and file system, give the snapshot name field a full line and place each Restore button below its snapshot details. In a compact window, use the footer to identify the focused restore target or a pending restore.
+
 ### Status, errors and close protection
 
 The footer uses supporting text on the surface color with 8px vertical padding, or 4px in compact windows. In Appearance, show it when a change, status or action needs attention. Keep Undo and Save changes together at the trailing edge while editing. Saving disables conflicting actions. Undo discards the preview and reveals the latest saved choices. When a short message needs the footer, move the preview scope to the header as **Live** or **Local**.
