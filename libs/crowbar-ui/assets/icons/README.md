@@ -28,6 +28,20 @@ The generic application symbol is a window with a title bar and sidebar.
 It stands in for unavailable launcher artwork. An app's own artwork keeps
 its original colors.
 
+## Desktop and window symbols
+
+The [exporter](../../examples/frame_icons.rs) reads the [app IDs and symbols](../../../../compositor/tests/fixtures/app-ids/window-icons.json).
+It draws the Outline symbol on a dark tile for each [scalable desktop icon](../../../../base/desktop/icons/)
+and produces the [title bar masks](../../../../compositor/assets/README.md)
+for all three treatments. The files share the source drawings' MIT license.
+Base installs the scalable icons for Calc, Editor, Files, Monitor, Software,
+Studio Settings, Theme Studio and Viewer. These are fallback images for
+menus that do not follow a CrowbarOS appearance.
+
+Run `cargo run --locked -p crowbar-ui --example frame_icons` to export
+and `cargo test --locked -p crowbar-ui --example frame_icons` to compare
+the files and their rendered shapes with the originals.
+
 ## Checking a drawing
 
 Keep all three views of a symbol together in the catalog. Check the

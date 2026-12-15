@@ -80,13 +80,16 @@ It keeps community notices beside each manifest at the relative paths
 above. The shared project notice and both SIL Open Font License 1.1
 notices live in `/usr/share/licenses/crowbaros/`.
 
+The count below records the assets staged for the original collection review.
+For the current desktop symbols see the [interface icon catalog](../../libs/crowbar-ui/assets/icons/README.md).
+
 | Installed assets | Files | Logical bytes |
 | --- | ---: | ---: |
 | [Nullkeel](nullkeel.md#offline-assets-and-terms) manifests, four PNGs and three shared shell wallpapers | 13 | 9,163,581 |
 | Seven original families and `themes.LICENSE` | 43 | 9,104,509 |
 | Eight community families and their notices | 34 | 3,285,792 |
 | [Manrope and IBM Plex Mono](../../libs/crowbar-ui/fonts/) plus both OFL notices | 6 | 436,774 |
-| [Shell mark](../../apps/shell/assets/README.md) and [Files icon](../../apps/files/packaging/com.crowbaros.Files.svg) | 2 | 1,398 |
+| [Shell mark](../../apps/shell/assets/README.md) and [Files icon](https://github.com/crowbaros/crowbaros/blob/5f8f522c51e047b070613e940ed3ff2c6a7ca373/apps/files/packaging/com.crowbaros.Files.svg) | 2 | 1,398 |
 | **Total** | **98** | **21,992,054** |
 
 The installation adds **3,291,279 bytes** to the 18,700,775-byte set

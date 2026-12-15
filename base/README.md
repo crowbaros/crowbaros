@@ -703,6 +703,11 @@ The top-bar palette button and Theme Studio offer [44 choices in 16 families](..
 Base installs the palettes, wallpaper files and notices alongside the
 local fonts and shell assets. The default is Nullkeel Dark with Signal Feather.
 
+For menus that read desktop entries, Base installs [scalable app icons](desktop/icons/)
+in the hicolor theme. These use the same Outline drawings as the shell
+on a fixed Nullkeel tile. The shell draws the person's chosen treatment
+from the [shared catalog](../libs/crowbar-ui/assets/icons/README.md).
+
 ## The portal
 
 Apps written for a Linux desktop ask `xdg-desktop-portal` how the desktop

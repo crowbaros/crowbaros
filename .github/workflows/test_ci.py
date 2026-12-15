@@ -314,6 +314,11 @@ class Changes(unittest.TestCase):
         self.assertIn('crowbar-theme', needs['rust_packages'].split())
         self.assertIn('crowbaros-shell', needs['interface_packages'].split())
 
+    def test_a_desktop_icon_checks_the_shared_artwork(self):
+        head = self.commit({'base/desktop/icons/com.crowbaros.Files.svg': 'icon'})
+        needs = self.needs(base=self.first, head=head)
+        self.assertIn('crowbar-ui', needs['interface_packages'].split())
+
     def test_a_frame_mask_checks_both_the_renderer_and_the_icon_source(self):
         head = self.commit({'compositor/assets/icons/folder.alpha': 'mask'})
         needs = self.needs(base=self.first, head=head)
