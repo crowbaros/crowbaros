@@ -14,8 +14,9 @@ use crate::harness::{ReviewSession, SessionHistory};
 use crate::log::{Event, Log};
 use crate::store::{
     ActPatch, CommitThreadMove, NewQueuedTurn, NewRequest, NewThread, NewThreadMove, PendingMoveUpdate, QueuedRecord,
-    ReviewGroup, ReviewPlan, ReviewResult, ReviewReturn, SameSessionTarget, Store, SubagentActPatch, SubagentPatch,
-    SubagentRecord, ThreadMeta, ThreadMoveRecord, ThreadRecord, ThreadSummary, TitleBy, WaitRecord,
+    ReviewFolder, ReviewGroup, ReviewPlan, ReviewResult, ReviewReturn, SameSessionTarget, Store, SubagentActPatch,
+    SubagentPatch, SubagentRecord, TaskEvidence, ThreadMeta, ThreadMoveRecord, ThreadRecord, ThreadSummary, TitleBy,
+    WaitRecord,
 };
 use crowbar_protocol::lever::{
     Event as WireEvent, NoteWire, ParentActivity, QueuedState, RequestState, ReviewReceipt, SubagentState, TaskChild,
@@ -94,6 +95,15 @@ impl<'a> Recorded<'a> {
 
     pub(super) fn needs_task_handoff(&self, thread: &str) -> Result<bool, String> {
         Ok(self.store.awaiting_review_results(thread)? || self.review_count(thread, None)? != 0)
+    }
+
+    pub(super) fn task_folder_matches(
+        &self,
+        thread: &str,
+        folder: &ReviewFolder,
+        evidence: TaskEvidence<'_>,
+    ) -> Result<bool, String> {
+        self.store.task_folder_matches(thread, &folder.identity, evidence)
     }
 
     pub(super) fn task_session_available(&self, thread: &str, session: &str, peers: &[String], key: &str) -> bool {
@@ -411,10 +421,10 @@ impl<'a> Recorded<'a> {
     pub(super) fn research_session(
         &self,
         request: &ReviewGroup,
-        cwd: &str,
+        folder: &ReviewFolder,
         continuation_key: &str,
     ) -> Result<Option<String>, String> {
-        self.store.research_session(request, cwd, continuation_key)
+        self.store.research_session(request, folder, continuation_key)
     }
 
     pub(super) fn review_count(&self, thread: &str, except: Option<&str>) -> Result<usize, String> {
@@ -626,11 +636,11 @@ impl<'a> Recorder<'a> {
     pub(super) fn begin_review(
         &mut self,
         request: &ReviewGroup,
-        cwd: &str,
+        folder: &ReviewFolder,
         plans: &[ReviewPlan],
         now: i64,
     ) -> Result<RecordedReviews, String> {
-        let (receipt, tasks) = self.store.begin_review(request, cwd, plans, now)?;
+        let (receipt, tasks) = self.store.begin_review(request, folder, plans, now)?;
         let mut turns = Vec::new();
         let mut broadcasts = Vec::new();
         for task in tasks {

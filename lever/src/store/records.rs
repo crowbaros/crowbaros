@@ -13,6 +13,18 @@ pub(crate) struct Research {
     pub reuse_child: Option<String>,
 }
 
+pub(crate) struct ReviewFolder {
+    pub cwd: String,
+    pub identity: String,
+}
+
+pub(crate) enum TaskEvidence<'a> {
+    Assignment(u64),
+    Handoff(u64),
+    Report(u64),
+    Result(&'a str),
+}
+
 pub(crate) struct ReviewGroup {
     pub research: Option<Research>,
     pub thread: String,

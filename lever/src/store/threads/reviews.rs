@@ -1,6 +1,6 @@
 use super::{
-    NewThread, REVIEW_THREADS, ReviewGroup, ReviewPlan, ReviewResult, ReviewReturn, Store, TASK_COLUMNS, TaskProgress,
-    TurnOrigin, task_summary,
+    NewThread, REVIEW_THREADS, ReviewFolder, ReviewGroup, ReviewPlan, ReviewResult, ReviewReturn, Store, TASK_COLUMNS,
+    TaskEvidence, TaskProgress, TurnOrigin, task_summary,
 };
 use crate::harness::{REVIEW_ACCESS, ReviewSession};
 use crate::observation::Observation;
@@ -130,6 +130,40 @@ impl Store {
             "SELECT EXISTS(SELECT 1 FROM task_groups WHERE parent_thread=?1 AND delivery IN ('collecting','ready'))",
             [thread], |row| row.get(0),
         ).map_err(|e| format!("could not check outstanding groups: {e}"))
+    }
+
+    pub(crate) fn task_folder_matches(
+        &self,
+        thread: &str,
+        identity: &str,
+        evidence: TaskEvidence<'_>,
+    ) -> Result<bool, String> {
+        match evidence {
+            TaskEvidence::Assignment(turn) => self.conn.query_row(
+                "SELECT NOT EXISTS(SELECT 1 FROM tasks t JOIN task_groups g ON g.id=t.group_id
+                 WHERE t.child_thread=?1 AND t.child_turn=?3 AND g.folder_id IS NOT ?2)",
+                params![thread, identity, turn as i64],
+                |row| row.get(0),
+            ),
+            TaskEvidence::Handoff(turn) => self.conn.query_row(
+                "SELECT NOT EXISTS(SELECT 1 FROM task_groups WHERE parent_thread=?1
+                 AND (delivery IN ('collecting','ready') OR return_turn=?3) AND folder_id IS NOT ?2)",
+                params![thread, identity, turn as i64],
+                |row| row.get(0),
+            ),
+            TaskEvidence::Report(turn) => self.conn.query_row(
+                "SELECT EXISTS(SELECT 1 FROM task_groups WHERE parent_thread=?1 AND folder_id=?2 AND return_turn=?3)",
+                params![thread, identity, turn as i64],
+                |row| row.get(0),
+            ),
+            TaskEvidence::Result(task) => self.conn.query_row(
+                "SELECT EXISTS(SELECT 1 FROM task_groups g JOIN tasks t ON t.group_id=g.id
+                 WHERE g.parent_thread=?1 AND g.folder_id=?2 AND t.id=?3)",
+                params![thread, identity, task],
+                |row| row.get(0),
+            ),
+        }
+        .map_err(|e| format!("could not check the task folder: {e}"))
     }
 
     pub(crate) fn active_reviews(&self, thread: &str) -> Result<HashSet<String>, String> {
@@ -263,7 +297,7 @@ impl Store {
     pub(crate) fn research_session(
         &self,
         request: &ReviewGroup,
-        cwd: &str,
+        folder: &ReviewFolder,
         continuation_key: &str,
     ) -> Result<Option<String>, String> {
         let (Some(child), [choice]) = (request.reuse_child(), request.assignments.as_slice()) else {
@@ -276,6 +310,7 @@ impl Store {
              WHERE c.id=?1 AND g.parent_thread=?2 AND t.ended_at IS NOT NULL
                AND NOT EXISTS (SELECT 1 FROM promotions WHERE child_thread=c.id)
                AND c.archived=0 AND c.waits_stopped=0 AND c.needs_history=0 AND c.needs_handoff=0
+               AND (g.folder_id IS NULL OR g.folder_id=?9)
                AND c.cwd=?3 AND t.cwd=c.cwd AND c.harness_instance=?4 AND t.instance=c.harness_instance
                AND c.session_instance=c.harness_instance AND c.session_continuation_key=?5 AND c.harness_session_id<>''
                AND c.model=?6 AND t.model=c.model AND c.effort=?7 AND t.effort=c.effort
@@ -284,7 +319,7 @@ impl Store {
                AND NOT EXISTS (SELECT 1 FROM queued WHERE thread_id=c.id AND state IN ('queued','steering','confirming'))
                AND NOT EXISTS (SELECT 1 FROM requests WHERE thread_id=c.id AND state='waiting')
                AND NOT EXISTS (SELECT 1 FROM subagents WHERE thread_id=c.id AND state='working')",
-            params![child,request.thread,cwd,choice.instance,continuation_key,choice.model,choice.effort,REVIEW_ACCESS.id()],
+            params![child,request.thread,folder.cwd,choice.instance,continuation_key,choice.model,choice.effort,REVIEW_ACCESS.id(),folder.identity],
             |row| row.get(0)
         ).optional().map_err(|e| format!("could not check the child's session: {e}"))
     }
@@ -292,10 +327,11 @@ impl Store {
     pub(crate) fn begin_review(
         &self,
         request: &ReviewGroup,
-        cwd: &str,
+        folder: &ReviewFolder,
         plans: &[ReviewPlan],
         now: i64,
     ) -> Result<(ReviewReceipt, Vec<TaskSummary>), String> {
+        let cwd = folder.cwd.as_str();
         let group = format!("g-{}", sys::random_hex(12));
         let count = plans.iter().filter(|p| !matches!(p, ReviewPlan::Refused(_))).count();
         self.all_or_none("record the review", || {
@@ -310,8 +346,8 @@ impl Store {
             self.conn
                 .execute(
                     "INSERT INTO task_groups (id,parent_thread,parent_turn,caller_key,request_hash,delivery,
-                                           created_at,purpose,kind)
-                 SELECT ?1,?2,?3,?4,?5,CASE WHEN waits_stopped THEN 'suppressed' ELSE 'collecting' END,?6,?7,?8
+                                           created_at,purpose,kind,folder_id)
+                 SELECT ?1,?2,?3,?4,?5,CASE WHEN waits_stopped THEN 'suppressed' ELSE 'collecting' END,?6,?7,?8,?9
                  FROM threads WHERE id=?2 AND archived=0",
                     params![
                         group,
@@ -322,6 +358,7 @@ impl Store {
                         now,
                         request.purpose,
                         request.kind().as_str(),
+                        folder.identity,
                     ],
                 )
                 .map_err(|e| format!("could not save the review group: {e}"))?;
@@ -365,7 +402,7 @@ impl Store {
                         ..
                     } => {
                         if request.reuse_child() != Some(child.as_str())
-                            || self.research_session(request, cwd, continuation_key)?.as_ref() != Some(session_id)
+                            || self.research_session(request, folder, continuation_key)?.as_ref() != Some(session_id)
                         {
                             return Err("This child can no longer take the assignment.".into());
                         }

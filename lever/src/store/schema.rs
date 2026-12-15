@@ -446,6 +446,7 @@ pub(super) fn initialize(conn: &Connection, path: &Path, now: i64) -> Result<(),
          );"
     ).map_err(|e| format!("could not open task history: {e}"))?;
     ensure_column(&migration, "task_groups", "purpose", "TEXT")?;
+    ensure_column(&migration, "task_groups", "folder_id", "TEXT")?;
     ensure_column(
         &migration,
         "task_groups",

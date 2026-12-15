@@ -831,8 +831,8 @@ fn a_new_review_cannot_keep_a_wait_from_getting_its_turn() {
         .to_owned();
     drive_init_and_session(&mut svc, &handle, &mut log, &other, "s-next", "ask-first");
     db.execute_batch(
-        "INSERT INTO task_groups (id,parent_thread,parent_turn,caller_key,request_hash,created_at,delivery)
-                      VALUES ('next','parent',2,'key','other',4,'collecting')",
+        "INSERT INTO task_groups (id,parent_thread,parent_turn,caller_key,request_hash,created_at,delivery,folder_id)
+                      SELECT 'next','parent',2,'key','other',4,'collecting',folder_id FROM task_groups WHERE id='group'",
     )
     .unwrap();
     db.execute(

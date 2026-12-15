@@ -2,7 +2,7 @@ use super::super::decode::{ReviewCaller, SendRequest};
 use super::super::wire::{PeerReply, RequestOutcome, error_outcome, error_reply};
 use super::super::{SendClient, Service};
 use crate::observation::Observation;
-use crate::store::ReviewGroup;
+use crate::store::{ReviewFolder, ReviewGroup};
 use crowbar_protocol::lever::{ErrorCode, ProjectDelegation};
 use std::os::fd::{AsRawFd, RawFd};
 use std::os::unix::fs::MetadataExt;
@@ -124,15 +124,23 @@ fn follow(path: &Path, current: &mut PathBuf, links_left: &mut u8, visit: &mut i
     Some(())
 }
 
+struct FolderCheck {
+    matches: Vec<bool>,
+    folder: Option<ReviewFolder>,
+}
+
 fn resolve(
     cwd: Option<PathBuf>,
     folders: Vec<PathBuf>,
     require_real: bool,
     process_cwd: Option<PathBuf>,
-) -> Option<Vec<bool>> {
+) -> Option<FolderCheck> {
     let targets = folders.iter().map(|path| directory(path)).collect::<Option<Vec<_>>>()?;
     let Some(cwd) = cwd else {
-        return Some(Vec::new());
+        return Some(FolderCheck {
+            matches: Vec::new(),
+            folder: None,
+        });
     };
     let real = directory(&cwd)?;
     if require_real && real != cwd {
@@ -146,20 +154,44 @@ fn resolve(
             *applies |= path.starts_with(folder) || path.starts_with(target);
         }
     })?;
-    if let Some(process_cwd) = process_cwd {
-        let running = process_cwd.metadata().ok()?;
-        let project = cwd.symlink_metadata().ok()?;
-        if running.dev() != project.dev() || running.ino() != project.ino() {
-            return None;
-        }
+    if current != real {
+        return None;
     }
-    (current == real).then_some(matched)
+    let folder = if require_real {
+        let project = cwd.symlink_metadata().ok().filter(std::fs::Metadata::is_dir)?;
+        if let Some(process_cwd) = process_cwd {
+            let running = process_cwd.metadata().ok()?;
+            if running.dev() != project.dev() || running.ino() != project.ino() {
+                return None;
+            }
+        }
+        Some(ReviewFolder {
+            cwd: cwd.into_os_string().into_string().ok()?,
+            identity: format!("{}:{}", project.dev(), project.ino()),
+        })
+    } else {
+        None
+    };
+    Some(FolderCheck {
+        matches: matched,
+        folder,
+    })
 }
 
 #[derive(Default)]
 pub(in super::super) struct ProjectResult {
-    pub(in super::super) resolved: Option<Vec<bool>>,
+    resolved: Option<FolderCheck>,
     pub(in super::super) observation: Option<Observation>,
+}
+
+impl ProjectResult {
+    pub(in super::super) fn matches(&self) -> Option<&[bool]> {
+        self.resolved.as_ref().map(|check| check.matches.as_slice())
+    }
+
+    pub(in super::super) fn folder(&self) -> Option<&ReviewFolder> {
+        self.resolved.as_ref()?.folder.as_ref()
+    }
 }
 
 pub(super) struct PendingProject {

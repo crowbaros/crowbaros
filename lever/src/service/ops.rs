@@ -3,7 +3,7 @@
 
 use super::decode::SendRequest;
 use super::delegation::ReviewDelivery;
-use super::instances::{ProjectCheck, ReviewFolders};
+use super::instances::{ProjectCheck, ProjectResult, ReviewFolders};
 use super::journal::UNSAVED_RETRY;
 use super::record_parts::{PART_BYTES, Part, TURNS_READ_AT_ONCE, can_change, slice_from};
 use super::shares::AttachedSharePayload;
@@ -20,7 +20,8 @@ use crate::harness::REVIEW_ACCESS;
 use crate::harness::{HarnessConfig, ModelCatalog, SessionHistory};
 use crate::log::Log;
 use crate::store::{
-    HandoffKind, NewThread, ReviewGroup, ReviewPlan, ReviewReturn, ThreadMeta, ThreadRecord, WaitRecord,
+    HandoffKind, NewThread, ReviewFolder, ReviewGroup, ReviewPlan, ReviewReturn, TaskEvidence, ThreadMeta,
+    ThreadRecord, WaitRecord,
 };
 use crate::sys;
 use crate::version::LEVER_VERSION;
@@ -465,7 +466,6 @@ impl Service {
             self.turns.drain_done(thread_id);
             return;
         };
-        // Mark "going" before sending so a later store failure cannot replay the message.
         match self.record().queued_goes(thread_id, &queued.id) {
             Ok(true) => {}
             Ok(false) => return,
@@ -2096,27 +2096,31 @@ impl Service {
         thread: &str,
         turn: u64,
         session: String,
-        cwd: Option<&str>,
+        folder: Option<&ReviewFolder>,
         log: &mut Log,
     ) -> Vec<Broadcast> {
         let Some(active) = self.turns.working_turn(thread).filter(|active| {
             active.turn == turn
-                && active.task_context.is_some()
                 && matches!(active.dispatch, TurnDispatch::WaitingForReview)
                 && active.stop_asked.is_none()
         }) else {
             return Vec::new();
         };
-        let Some(cwd) = cwd else {
+        let Some(folder) = folder else {
             return self.fail_turn(thread, turn, "The parent's folder could not be verified.", log);
         };
-        if let Err(message) = self.verify_task_recipient(thread, active, &session, cwd) {
+        let evidence = match active.task_context {
+            Some(TaskContext::Report) => TaskEvidence::Report(turn),
+            Some(TaskContext::Handoff) => TaskEvidence::Handoff(turn),
+            None => return Vec::new(),
+        };
+        if let Err(message) = self.verify_task_recipient(thread, active, &session, folder, evidence) {
             return self.fail_turn(thread, turn, &message, log);
         }
         let tasks = if active.task_context == Some(TaskContext::Handoff)
             && !handoff::is_harness_slash_command(&active.message)
         {
-            match self.task_handoff(thread, cwd) {
+            match self.task_handoff(thread, &folder.cwd) {
                 Ok(context) => context,
                 Err(message) => return self.fail_turn(thread, turn, &message, log),
             }
@@ -2137,7 +2141,7 @@ impl Service {
         turn: u64,
         request: &SendRequest,
         folders: &ReviewFolders,
-        resolved: Option<&[bool]>,
+        result: &ProjectResult,
         log: &mut Log,
     ) -> RequestOutcome {
         let changed = || error_outcome(ErrorCode::Refused, "This review turn has ended or is stopping.");
@@ -2154,7 +2158,7 @@ impl Service {
         let TurnDispatch::PromptInFlight { session_id } = &active.dispatch else {
             return changed();
         };
-        match self.verified_review_session(child, active, folders, resolved) {
+        match self.verified_review_session(child, active, folders, result) {
             Ok(id) if id == *session_id => self.send_client_message(client, request, None, None, log),
             Ok(_) => changed(),
             Err(outcome) => outcome,
@@ -2166,7 +2170,7 @@ impl Service {
         child: &str,
         active: &WorkingTurn,
         folders: &ReviewFolders,
-        resolved: Option<&[bool]>,
+        result: &ProjectResult,
     ) -> Result<String, RequestOutcome> {
         let refused = |message| error_outcome(ErrorCode::Refused, message);
         let Some((instance, session, false)) = self.review_slot(child) else {
@@ -2190,7 +2194,17 @@ impl Service {
         {
             return Err(refused("The live session does not match the requested review."));
         }
-        self.review_prompt_allowed(child, instance, session, folders, resolved)?;
+        self.review_prompt_allowed(child, instance, session, folders, result.matches())?;
+        let Some(folder) = result.folder() else {
+            return Err(refused("The task folder could not be checked."));
+        };
+        if !self
+            .recorded()
+            .task_folder_matches(child, folder, TaskEvidence::Assignment(active.turn))
+            .map_err(|err| error_outcome(ErrorCode::StorageError, &err))?
+        {
+            return Err(refused("The task’s folder changed before the message was sent."));
+        }
         Ok(sid.to_owned())
     }
 
@@ -2199,8 +2213,7 @@ impl Service {
         child: &str,
         turn: u64,
         folders: &ReviewFolders,
-        resolved: Option<&[bool]>,
-        observation: Option<&crate::observation::Observation>,
+        result: &ProjectResult,
         log: &mut Log,
     ) -> Vec<Broadcast> {
         let Some(active) = self.turns.working_turn(child).filter(|active| {
@@ -2210,7 +2223,7 @@ impl Service {
         }) else {
             return Vec::new();
         };
-        let session_id = match self.verified_review_session(child, active, folders, resolved) {
+        let session_id = match self.verified_review_session(child, active, folders, result) {
             Ok(sid) => sid,
             Err(outcome) => {
                 let why = outcome
@@ -2222,7 +2235,7 @@ impl Service {
             }
         };
         let message = active.message.clone();
-        let Some(source) = observation else {
+        let Some(source) = result.observation.as_ref() else {
             return self.fail_turn(child, turn, "Could not check the review folder.", log);
         };
         if let Err(err) = self.record().record_review_source(child, turn, source) {
@@ -2251,14 +2264,20 @@ impl Service {
         &mut self,
         request: &ReviewGroup,
         folders: &ReviewFolders,
-        resolved: Option<&[bool]>,
+        result: &ProjectResult,
         log: &mut Log,
     ) -> RequestOutcome {
         let parent = match self.admit_review(request) {
             Ok(parent) => parent,
             Err(outcome) => return outcome,
         };
-        let plans = match self.plan_reviews(request, &parent, folders, resolved) {
+        let Some(folder) = result.folder().filter(|folder| folder.cwd == parent.cwd) else {
+            return error_outcome(
+                ErrorCode::Refused,
+                "Check the task folders. The parent needs a real folder without links.",
+            );
+        };
+        let plans = match self.plan_reviews(request, &parent, folders, result.matches(), folder) {
             Ok(plans) => plans,
             Err(outcome) => return outcome,
         };
@@ -2307,7 +2326,7 @@ impl Service {
             receipt,
             mut broadcasts,
             turns,
-        } = match self.record().begin_review(request, &parent.cwd, &plans, started_at) {
+        } = match self.record().begin_review(request, folder, &plans, started_at) {
             Ok(saved) => saved,
             Err(err) => return turn_write_failed(Vec::new(), &err, log),
         };

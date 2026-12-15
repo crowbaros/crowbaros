@@ -15829,9 +15829,15 @@ fn assigned_turn_with_desktop(
     db.execute_batch(
         "INSERT INTO threads (id,title,cwd,created_at,updated_at) VALUES ('parent','Plan','/tmp',1,1);
          INSERT INTO turns (thread_id,turn_number,message,state,created_at,ended_at)
-           VALUES ('parent',1,'Question','done',1,2);
-         INSERT INTO task_groups (id,parent_thread,parent_turn,caller_key,request_hash,created_at)
-           VALUES ('group','parent',1,'key','hash',3);",
+           VALUES ('parent',1,'Question','done',1,2);",
+    )
+    .unwrap();
+    use std::os::unix::fs::MetadataExt;
+    let folder = std::fs::metadata("/tmp").unwrap();
+    db.execute(
+        "INSERT INTO task_groups (id,parent_thread,parent_turn,caller_key,request_hash,created_at,folder_id)
+         VALUES ('group','parent',1,'key','hash',3,?1)",
+        [format!("{}:{}", folder.dev(), folder.ino())],
     )
     .unwrap();
     db.execute(

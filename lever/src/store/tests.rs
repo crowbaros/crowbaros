@@ -2871,7 +2871,8 @@ fn upgrading_a_v24_parent_requires_its_session_to_confirm_access_again() {
         .conn
         .execute_batch(
             "ALTER TABLE threads DROP COLUMN access_session_id;
-         UPDATE meta SET value='24' WHERE key='schema_version';",
+             ALTER TABLE task_groups DROP COLUMN folder_id;
+             UPDATE meta SET value='24' WHERE key='schema_version';",
         )
         .unwrap();
     store.close().unwrap();
@@ -3091,7 +3092,11 @@ fn an_interrupted_group_keeps_its_ordered_receipt_and_never_starts_a_return_on_r
         name: name.into(),
     };
     let plans = [launch("one"), ReviewPlan::Refused("Unavailable"), launch("three")];
-    let (receipt, tasks) = store.begin_review(&request, "/tmp", &plans, 12).unwrap();
+    let folder = crate::store::ReviewFolder {
+        cwd: "/tmp".into(),
+        identity: "1:2".into(),
+    };
+    let (receipt, tasks) = store.begin_review(&request, &folder, &plans, 12).unwrap();
     assert_eq!(tasks.len(), 3);
     assert_eq!(
         store

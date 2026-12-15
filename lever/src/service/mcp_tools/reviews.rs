@@ -4,7 +4,7 @@ use super::super::turns::TurnDispatch;
 use super::super::wire::ReplyFrame;
 use super::{HarnessKey, McpCall, RequestOutcome, Service, error_outcome, mcp, mcp_result};
 use crate::log::Log;
-use crate::store::{ReviewGroup, ReviewResult};
+use crate::store::{ReviewFolder, ReviewGroup, ReviewResult, TaskEvidence};
 use crowbar_protocol::lever::{DelegationWhen, ErrorCode, ReviewAssignment, TaskChild};
 use serde::Serialize;
 use serde_json::Value;
@@ -233,12 +233,15 @@ impl Service {
         caller: &ReviewCaller,
         thread: &str,
         task: &str,
-        cwd: Option<&str>,
+        folder: Option<&ReviewFolder>,
     ) -> RequestOutcome {
         let Some(active) = self.turns.working_turn(thread).filter(|_| caller.valid(self, thread)) else {
             return review_reply(stale_review_caller());
         };
-        if !cwd.is_some_and(|cwd| self.verify_task_recipient(thread, active, &caller.session, cwd).is_ok()) {
+        if !folder.is_some_and(|folder| {
+            self.verify_task_recipient(thread, active, &caller.session, folder, TaskEvidence::Result(task))
+                .is_ok()
+        }) {
             return review_reply(error_outcome(
                 ErrorCode::Refused,
                 "This session cannot receive task results.",

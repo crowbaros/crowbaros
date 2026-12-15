@@ -831,6 +831,12 @@ fn task_result_rechecks_the_real_folder_after_a_successful_handoff() {
     let blocked = tool_results(&mut peer, &parent, n);
     assert!(!blocked.to_string().contains("Finding 1"), "{blocked}");
     assert!(blocked["replies"][0]["error"].is_string(), "{blocked}");
+    std::fs::remove_file(&project).unwrap();
+    std::fs::create_dir(&project).unwrap();
+    let n = send_calls(&other.0, &mut peer, &parent, json!([read]));
+    let blocked = tool_results(&mut peer, &parent, n);
+    assert!(!blocked.to_string().contains("Finding 1"), "{blocked}");
+    assert!(blocked["replies"][0]["error"].is_string(), "{blocked}");
 }
 
 #[test]
@@ -962,7 +968,111 @@ fn a_person_can_retry_a_failed_move_with_queued_input_and_a_ready_group() {
 }
 
 #[test]
+fn a_replacement_folder_while_the_child_opens_keeps_the_brief_in_lever() {
+    let dir = TempDir::new();
+    let project = dir.0.join("project");
+    std::fs::create_dir(&project).unwrap();
+    let (lever, mut peer, parent) = review_parent_in(&dir.0, Vec::new(), &project);
+    let mut watcher = handshake(&lever.person);
+    resume(&mut watcher, &parent);
+    let hold = dir.0.join("hold-review");
+    std::fs::write(&hold, "").unwrap();
+    let task = call(&mut peer, review(&parent, "one", "Withheld brief"));
+    assert_eq!(task["reply"], "review-accepted", "{task}");
+    wait_until("the child to open", || dir.0.join("checking-review").exists());
+    std::fs::rename(&project, dir.0.join("saved")).unwrap();
+    std::fs::create_dir(&project).unwrap();
+    std::fs::remove_file(hold).unwrap();
+    assert_eq!(review_ended(&mut watcher, &task)["state"], "failed");
+    assert!(!dir.0.join("reviews").exists());
+}
+
+#[test]
+fn steering_a_working_assignment_requires_its_original_directory() {
+    let dir = TempDir::new();
+    let project = dir.0.join("project");
+    std::fs::create_dir(&project).unwrap();
+    let (_lever, mut peer, parent) = review_parent_in(&dir.0, Vec::new(), &project);
+    let task = working(&mut peer, &parent);
+    let saved = dir.0.join("saved");
+    std::fs::rename(&project, &saved).unwrap();
+    std::fs::create_dir(&project).unwrap();
+    let steer = json!({"op":"send","thread":task["child"],"text":"Check the result"});
+    let refused = call(&mut peer, steer.clone());
+    assert_eq!(refused["code"], "refused", "{refused}");
+    assert!(!dir.0.join("review-steer").exists());
+    std::fs::remove_dir(&project).unwrap();
+    std::fs::rename(saved, project).unwrap();
+    assert_eq!(call(&mut peer, steer)["reply"], "steered");
+    assert_eq!(report(&mut peer, &parent, 1)[0]["id"], task["task"]);
+}
+
+#[test]
+fn a_different_directory_at_the_same_path_cannot_receive_an_automatic_result() {
+    let dir = TempDir::new();
+    let other = TempDir::new();
+    let project = dir.0.join("project");
+    std::fs::create_dir(&project).unwrap();
+    std::fs::write(other.0.join("full"), "").unwrap();
+    std::fs::write(other.0.join("record-parent"), "").unwrap();
+    let (lever, mut peer, parent) =
+        review_parent_in(&dir.0, vec![codex_instance("other", "Other", &other.0)], &project);
+    call(&mut peer, json!({"op":"models","instance":"other","cwd":project}));
+    call(&mut peer, review(&parent, "one", "part 1"));
+    wait_until("the child to start", || dir.0.join("ready-1").exists());
+    let n = open(&mut peer, &parent);
+    assert_eq!(text_of(&turn_events(&mut peer, &parent, n)), "answered");
+    std::fs::rename(&project, dir.0.join("saved")).unwrap();
+    std::fs::create_dir(&project).unwrap();
+    std::fs::write(dir.0.join("release-1"), "").unwrap();
+    let events = turn_events(&mut peer, &parent, n + 1);
+    assert_eq!(events.last().unwrap()["event"], "failed", "{events:?}");
+    assert_eq!(prompts(&other.0).len(), 1);
+    expect_delivery(&store(&lever), "delivered");
+}
+
+#[test]
+fn a_report_that_also_carries_a_deferred_handoff_checks_both_folders() {
+    let dir = TempDir::new();
+    let other = TempDir::new();
+    let project = dir.0.join("project");
+    std::fs::create_dir(&project).unwrap();
+    std::fs::write(other.0.join("full"), "").unwrap();
+    std::fs::write(other.0.join("record-parent"), "").unwrap();
+    let (_lever, mut peer, parent) =
+        review_parent_in(&dir.0, vec![codex_instance("other", "Other", &other.0)], &project);
+    call(&mut peer, json!({"op":"models","instance":"other","cwd":project}));
+    call(&mut peer, review(&parent, "first", "part 1"));
+    wait_until("the original assignment to start", || dir.0.join("ready-1").exists());
+    let sent = call(
+        &mut peer,
+        json!({"op":"send","thread":parent,"instance":"other",
+        "model":"fixture","mode":"unrestricted","text":"/custom"}),
+    );
+    assert_eq!(sent["reply"], "sent", "{sent}");
+    assert_eq!(text_of(&turn_events(&mut peer, &parent, 2)), "answered");
+    std::fs::rename(&project, dir.0.join("saved")).unwrap();
+    std::fs::create_dir(&project).unwrap();
+    let next = call(&mut peer, review(&parent, "second", "part 2"));
+    assert_eq!(next["reply"], "review-accepted", "{next}");
+    wait_until("the later assignment to start", || dir.0.join("ready-2").exists());
+    std::fs::write(dir.0.join("release-1"), "").unwrap();
+    let events = turn_events(&mut peer, &parent, 3);
+    assert_eq!(events.last().unwrap()["event"], "failed", "{events:?}");
+    assert_eq!(prompts(&other.0), ["/custom"]);
+    std::fs::write(dir.0.join("release-2"), "").unwrap();
+    assert_eq!(report(&mut peer, &parent, 3)[0]["id"], next["task"]);
+    assert!(!prompts(&other.0)[1].contains("Finding 1"));
+}
+
+#[test]
 fn a_replaced_folder_is_refused_even_if_the_destination_echoes_the_requested_path() {
+    for link in [false, true] {
+        replaced_folder(link);
+    }
+}
+
+fn replaced_folder(link: bool) {
     let dir = TempDir::new();
     let other = TempDir::new();
     let project = dir.0.join("project");
@@ -975,7 +1085,11 @@ fn a_replaced_folder_is_refused_even_if_the_destination_echoes_the_requested_pat
     call(&mut peer, json!({"op":"models","instance":"other","cwd":project}));
     let task = working(&mut peer, &parent);
     std::fs::rename(&project, &saved).unwrap();
-    std::os::unix::fs::symlink(&saved, &project).unwrap();
+    if link {
+        std::os::unix::fs::symlink(&saved, &project).unwrap();
+    } else {
+        std::fs::create_dir(&project).unwrap();
+    }
     let n = open(&mut peer, &parent);
     let events = turn_events(&mut peer, &parent, n);
     assert_eq!(events.last().unwrap()["event"], "failed", "{events:?}");

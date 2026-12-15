@@ -4,7 +4,7 @@ use super::instances::{ProjectCheck, ReviewFolders};
 use super::wire::{RequestOutcome, error_outcome};
 use crate::factory;
 use crate::harness::{REVIEW_ACCESS, ReviewSession};
-use crate::store::{ReviewGroup, ReviewPlan, ReviewReturn, ThreadMeta};
+use crate::store::{ReviewFolder, ReviewGroup, ReviewPlan, ReviewReturn, TaskEvidence, ThreadMeta};
 use crowbar_protocol::lever::{
     AccessMode, ErrorCode, HarnessInstanceConfig, HarnessKind, InstanceState, MAX_ACTIVE_REVIEWS, ProjectDelegation,
     Reply, ReviewModel, ReviewStatus, ReviewTarget,
@@ -347,7 +347,7 @@ impl Service {
         &self,
         request: &ReviewGroup,
         child: &str,
-        cwd: &str,
+        folder: &ReviewFolder,
         instance: &str,
         name: String,
     ) -> Result<ReviewPlan, RequestOutcome> {
@@ -380,7 +380,7 @@ impl Service {
             .filter(|key| factory::can_resume_review(harness.kind, &configured, key))
             .ok_or_else(unavailable)?;
         let session_id = record
-            .research_session(request, cwd, &continuation_key)
+            .research_session(request, folder, &continuation_key)
             .map_err(storage)?
             .ok_or_else(unavailable)?;
         if record.holds_old_session(child)
@@ -403,6 +403,7 @@ impl Service {
         parent: &ThreadMeta,
         folders: &ReviewFolders,
         resolved: Option<&[bool]>,
+        folder: &ReviewFolder,
     ) -> Result<Vec<ReviewPlan>, RequestOutcome> {
         let limits = self.review_limits(&request.thread, parent, &parent.cwd, false, folders, resolved)?;
         let mut plans = Vec::new();
@@ -411,7 +412,7 @@ impl Service {
             let plan =
                 match self.review_choice(&choice.instance, &choice.model, &choice.effort, &parent.cwd, &limits)? {
                     ReviewChoice::Available(name) if let Some(child) = request.reuse_child() => {
-                        self.research_continuation(request, child, &parent.cwd, &choice.instance, name)?
+                        self.research_continuation(request, child, folder, &choice.instance, name)?
                     }
                     ReviewChoice::Available(name) => ReviewPlan::Launch {
                         child: format!("t-{}", crate::sys::random_hex(6)),
@@ -492,7 +493,8 @@ impl Service {
         thread: &str,
         active: &super::turns::WorkingTurn,
         session: &str,
-        cwd: &str,
+        folder: &ReviewFolder,
+        evidence: TaskEvidence<'_>,
     ) -> Result<(), String> {
         let record = self.recorded();
         let invalid = "The parent session, folder or access changed before the tasks could be handed over.";
@@ -511,8 +513,9 @@ impl Service {
             || record.archived(thread)?
             || parent.working_turn != Some(active.turn)
             || parent.harness_instance.as_deref() != Some(instance)
-            || active.cwd != cwd
-            || parent.cwd != cwd
+            || active.cwd != folder.cwd
+            || parent.cwd != folder.cwd
+            || !record.task_folder_matches(thread, folder, evidence)?
             || parent.mode != active.mode
             || !access_covers_review(kind, &active.mode)
             || harness.session_current_mode(session) != Some(&active.mode)
@@ -931,7 +934,11 @@ mod tests {
             name: "Reviewer".into(),
             continuation_key: None,
         };
-        let (_, tasks) = store.begin_review(&request.into(), "/project", &[launch], 4).unwrap();
+        let folder = crate::store::ReviewFolder {
+            cwd: "/project".into(),
+            identity: "1:2".into(),
+        };
+        let (_, tasks) = store.begin_review(&request.into(), &folder, &[launch], 4).unwrap();
         store.finish_turn("child", 1, &TurnState::Done, None, 5).unwrap();
         store.finish_task("child", 1, 5).unwrap();
         let mut service = Service::new(
