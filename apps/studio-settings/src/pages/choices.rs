@@ -144,6 +144,7 @@ impl Rows<'_> {
         let focus = field.focus.clone();
         let stacked = w.viewport_size().width < px(356.);
         let main = control(&focus, p, w, enabled)
+            .debug_selector(move || name.into())
             .role(gpui::Role::Button)
             .aria_label(format!("{name}: {value}"))
             .aria_expanded(open)

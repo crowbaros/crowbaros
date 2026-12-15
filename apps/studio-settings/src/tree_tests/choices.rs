@@ -293,8 +293,17 @@ fn an_unsaved_choice_keeps_the_last_live_value_and_offers_retry(cx: &mut TestApp
     assert!(assert_window_tree(cx).find(Role::Button, "Error details").is_none());
 }
 
-fn in_view(cx: &mut gpui::VisualTestContext, scroll: &gpui::ScrollHandle, role: Role, label: &str) {
+fn in_view(cx: &mut gpui::VisualTestContext, scroll: &gpui::ScrollHandle, role: Role, label: &'static str) {
     focused(cx, role, label);
+    if role == Role::Button {
+        let (name, _) = label.split_once(':').unwrap();
+        let row = cx.debug_bounds(name).unwrap();
+        let viewport = scroll.bounds();
+        assert!(
+            row.top() >= viewport.top() - gpui::px(1.) && row.bottom() <= viewport.bottom() + gpui::px(1.),
+            "{label} at {row:?} in {viewport:?}"
+        );
+    }
     let scale = cx.update(|window, _| f64::from(window.scale_factor()));
     let viewport = scroll.bounds();
     let bounds = assert_window_tree(cx).find(role, label).unwrap().bounds.unwrap();
@@ -498,14 +507,90 @@ fn compact_choices_keep_their_scope_in_the_footer_and_the_first_value_in_view() 
                 "{page} scope at {:?}",
                 scope.bounds
             );
-            let first = tree.find(Role::Button, label).unwrap().bounds.unwrap();
+            assert!(tree.find(Role::Button, label).is_some());
+            let (name, _) = label.split_once(':').unwrap();
+            let first = cx.debug_bounds(name).unwrap();
             assert!(
-                first.y1 <= footer_top + 1.,
-                "{label} ends at {} with footer at {footer_top}",
-                first.y1
+                first.bottom() <= scroll.bounds().bottom() + gpui::px(1.),
+                "{label} at {first:?} with footer at {:?}",
+                scroll.bounds().bottom()
             );
             keypress(cx, "end");
             super::compact::visible(cx, Role::Status, "Live via Fulcrum");
         }
+    }
+}
+
+#[test]
+fn opening_a_list_keeps_the_heading_with_the_first_selected_option() {
+    let platform = gpui_platform::current_platform(true);
+    let mut app = TestAppContext::build_with_text_system(gpui::TestDispatcher::new(0), None, platform.text_system());
+    app.update(crowbar_ui::load_fonts);
+    app.update(crate::bind_settings_keys);
+    let dir = tempfile::tempdir().unwrap();
+    let (paths, backends) = fake_backends(&dir);
+    backends
+        .settings_bridge
+        .configure_power(&crowbar_actions::power::PowerSettings {
+            lock_after_secs: 0,
+            suspend_after_secs: 0,
+            ..Default::default()
+        })
+        .unwrap();
+    let (view, cx) = app.add_window_view(|w, cx| Settings::new(paths, backends, w, cx));
+    let scroll = cx.read(|cx| view.read(cx).navigation.content.clone());
+    for (page, label, steps) in [
+        ("Input", "Keyboard layout: English (US)", 2),
+        ("Power", "Automatic screen lock: Never", 2),
+        ("Power", "Automatic suspend: Never", 3),
+    ] {
+        for width in [209., 213., 284.] {
+            resize(cx, 980., 720.);
+            click_control(cx, Role::Tab, page);
+            resize(cx, width, 133.);
+            for _ in 0..steps {
+                keypress(cx, "tab");
+            }
+            focused(cx, Role::Button, label);
+            keypress(cx, "enter");
+            in_view(cx, &scroll, Role::RadioButton, label);
+            let (name, _) = label.split_once(':').unwrap();
+            let row = cx.debug_bounds(name).unwrap();
+            assert!(
+                row.top() >= scroll.bounds().top() - gpui::px(1.),
+                "{label} at {row:?} in {:?}",
+                scroll.bounds()
+            );
+            keypress(cx, "escape");
+            in_view(cx, &scroll, Role::Button, label);
+        }
+    }
+}
+
+#[gpui::test]
+fn pointer_speed_labels_progress_from_slowest_to_fastest(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let (paths, backends) = fake_backends(&dir);
+    let bridge = backends.settings_bridge.clone();
+    cx.update(crate::bind_settings_keys);
+    let (_, cx) = cx.add_window_view(|w, cx| Settings::new(paths, backends, w, cx));
+    resize(cx, 980., 720.);
+    click_control(cx, Role::Tab, "Input");
+    let mut current = "Default";
+    for (key, value, name) in [
+        ("home", -6, "Very slow"),
+        ("down", -3, "Slower"),
+        ("down", 0, "Default"),
+        ("down", 4, "Faster"),
+        ("down", 8, "Very fast"),
+    ] {
+        click_control(cx, Role::Button, &format!("Pointer speed: {current}"));
+        keypress(cx, key);
+        let label = format!("Pointer speed: {name}");
+        focused(cx, Role::RadioButton, &label);
+        keypress(cx, "enter");
+        focused(cx, Role::Button, &label);
+        assert_eq!(bridge.load_input_config().unwrap().pointer_speed, value);
+        current = name;
     }
 }
