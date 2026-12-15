@@ -1,3 +1,5 @@
+mod sequences;
+
 use super::*;
 
 fn collecting(dir: &TempDir) -> (Service, FakeHarnessHandle, Log, rusqlite::Connection, String) {
@@ -11,6 +13,31 @@ fn collecting(dir: &TempDir) -> (Service, FakeHarnessHandle, Log, rusqlite::Conn
         .unwrap();
     setup.1.take_calls();
     setup
+}
+
+fn second_assignment(
+    svc: &mut Service,
+    handle: &FakeHarnessHandle,
+    log: &mut Log,
+    db: &rusqlite::Connection,
+    group: &str,
+    position: i64,
+) -> String {
+    let other = svc
+        .handle_request(1, true, false, &json!({"op":"send","text":"Another brief"}), log)
+        .reply
+        .unwrap()["thread"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    drive_init_and_session(svc, handle, log, &other, "s-next", "ask-first");
+    db.execute(
+        "INSERT INTO tasks (id,group_id,position,instance,model,cwd,access,state,created_at,child_thread,child_turn)
+         VALUES ('second',?1,?2,'fake','example','/tmp','read-only','working',4,?3,1)",
+        rusqlite::params![group, position, other],
+    )
+    .unwrap();
+    other
 }
 
 fn returns(svc: &mut Service, log: &mut Log) -> Vec<serde_json::Value> {
@@ -890,25 +917,12 @@ fn a_new_review_cannot_keep_a_wait_from_getting_its_turn() {
     assert_eq!(reply["ok"], true, "{reply}");
     finish_turn(&mut svc, &handle, &mut log, &child, 1);
     assert!(returns(&mut svc, &mut log).is_empty());
-    let other = svc
-        .handle_request(1, true, false, &json!({"op":"send","text":"Another brief"}), &mut log)
-        .reply
-        .unwrap()["thread"]
-        .as_str()
-        .unwrap()
-        .to_owned();
-    drive_init_and_session(&mut svc, &handle, &mut log, &other, "s-next", "ask-first");
     db.execute_batch(
         "INSERT INTO task_groups (id,parent_thread,parent_turn,caller_key,request_hash,created_at,delivery,folder_id)
                       SELECT 'next','parent',2,'key','other',4,'collecting',folder_id FROM task_groups WHERE id='group'",
     )
     .unwrap();
-    db.execute(
-        "INSERT INTO tasks (id,group_id,position,instance,model,cwd,access,state,created_at,child_thread,child_turn)
-                 VALUES ('second','next',0,'fake','example','/tmp','read-only','working',4,?1,1)",
-        [&other],
-    )
-    .unwrap();
+    let other = second_assignment(&mut svc, &handle, &mut log, &db, "next", 0);
     finish_turn(&mut svc, &handle, &mut log, &other, 1);
     notify(&mut svc, &mut log, "Editor");
     assert!(returns(&mut svc, &mut log).is_empty());

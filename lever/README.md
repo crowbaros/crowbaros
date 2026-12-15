@@ -59,6 +59,11 @@ service is one of `tests/in_process/`. `tests/shared/` holds what both use:
 the stand-in root helper, the `crowbar` command with one action of each
 kind, and the temporary folder.
 
+The [review return checks](tests/in_process/service_in_process/review_returns/README.md)
+show how queued messages, Stop, independent children and restarts affect
+the parent's reply. The Rust checks run in the test suite. The TLA+ model
+can be explored separately.
+
 What only the tests use of Lever's library is behind its `test-support`
 feature. The tests turn it on through the package's dev-dependency on itself,
 and Base builds Lever without it.

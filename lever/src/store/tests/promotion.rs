@@ -1,16 +1,18 @@
 use super::*;
 use crate::harness::REVIEW_ACCESS;
 
+const EDGES: [(&str, &str); 5] = [
+    ("parent", "branch"),
+    ("parent", "sibling"),
+    ("branch", "child"),
+    ("child", "leaf"),
+    ("child", "independent"),
+];
+
 fn branch() -> Store {
     let store = store_in_temp("promotion");
     begin_thread(&store, "parent", "Parent");
-    for (parent, child) in [
-        ("parent", "branch"),
-        ("parent", "sibling"),
-        ("branch", "child"),
-        ("child", "leaf"),
-        ("child", "independent"),
-    ] {
+    for (parent, child) in EDGES {
         begin_thread(&store, child, child);
         store
             .conn
@@ -226,4 +228,47 @@ fn promotion_rechecks_the_target_and_never_claims_a_ready_return() {
     store.stop_tasks(Some("parent"), None, None).unwrap();
     expect_scope(&store, "branch", None, "suppressed");
     assert_eq!(store.task_for_child("branch").unwrap().unwrap().1, task);
+}
+
+#[test]
+fn every_set_of_independent_threads_keeps_its_assignments_and_defines_the_boundary_of_stop() {
+    for mask in 0..1 << EDGES.len() {
+        let store = branch();
+        let path = store.path().to_owned();
+        let mut attached = vec!["parent"];
+        let mut assignments = Vec::new();
+        for (bit, (parent, child)) in EDGES.into_iter().enumerate() {
+            let mut original = store.task_parent(child).unwrap().unwrap();
+            if mask & (1 << bit) != 0 {
+                original.independent = true;
+                assert_eq!(
+                    store.promote(child, child).unwrap().len(),
+                    1,
+                    "mask {mask:05b}, {child}"
+                );
+            } else if attached.contains(&parent) {
+                attached.push(child);
+            }
+            assignments.push((child, original));
+        }
+        store.stop_tasks(Some("parent"), None, None).unwrap();
+        store.close().unwrap();
+        let store = Store::open(&path, 30).unwrap();
+        for (child, original) in assignments {
+            let state = store.task_for_child(child).unwrap().unwrap().1.state;
+            let expected = if attached.contains(&child) {
+                "stopped"
+            } else {
+                "interrupted"
+            };
+            assert_eq!(state.as_str(), expected, "mask {mask:05b}, {child}");
+            assert_eq!(
+                store.task_parent(child).unwrap(),
+                Some(original),
+                "mask {mask:05b}, {child}"
+            );
+        }
+        store.close().unwrap();
+        std::fs::remove_dir_all(path.parent().unwrap()).unwrap();
+    }
 }
