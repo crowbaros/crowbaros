@@ -785,8 +785,6 @@ pub(super) fn message_bubble_with(
                     .w_full()
                     .rounded(px(style::RADIUS_S))
                     .bg(rgb(style::mix(bubble_fill(p), p.canvas, 0.55)))
-                    .border_1()
-                    .border_color(rgb(style::hairline(within)))
                     .px(px(10.))
                     .py(px(7.))
                     .flex()
@@ -946,9 +944,7 @@ fn code_block(spec: CodeBlockSpec<'_>, view: &CodeView, sel: &SelectionRenderCtx
             true,
             p,
         )
-        .when(wraps, |b| {
-            b.border_color(rgb(style::mix(style::block_fill(p), p.text, 0.22)))
-        })
+        .when(wraps, |b| b.bg(rgb(style::mix(style::block_fill(p), p.focus, 0.12))))
         .child(tracked(view.frame, format!("wrap:{id}"), true))
         .on_click(move |_, _, cx| {
             let _ = surface.update(cx, |this, cx| this.toggle_code_wrap(block.clone(), cx));
@@ -972,8 +968,6 @@ fn code_block(spec: CodeBlockSpec<'_>, view: &CodeView, sel: &SelectionRenderCtx
         .w_full()
         .rounded(px(style::RADIUS_M))
         .bg(rgb(style::block_fill(p)))
-        .border_1()
-        .border_color(rgb(style::hairline(p)))
         .overflow_hidden()
         .flex()
         .flex_col()
