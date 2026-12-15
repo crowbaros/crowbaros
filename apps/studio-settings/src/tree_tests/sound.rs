@@ -699,3 +699,34 @@ fn clicking_set_default_keeps_the_device_name_and_level_with_the_slider(cx: &mut
     }
     assert_eq!(devices.changes(), vec![Change::Default(2), Change::Default(1)]);
 }
+
+#[gpui::test]
+fn a_reorder_reveals_the_whole_device_after_a_click_but_a_volume_update_keeps_the_scroll_position(
+    cx: &mut TestAppContext,
+) {
+    let dir = tempfile::tempdir().unwrap();
+    let (devices, view, cx) = open(cx, &dir);
+    let scroll = cx.read(|cx| view.read(cx).navigation.content.clone());
+    resize(cx, 213., 133.);
+    for _ in 0..5 {
+        keypress(cx, "tab");
+    }
+    click_control(cx, Role::Switch, "Mute HDMI Output");
+    focused(cx, Role::Switch, "Mute HDMI Output");
+    devices.update(1, |ep| ep.is_default = false);
+    devices.update(2, |ep| ep.is_default = true);
+    devices.sync(&view, cx);
+    focused(cx, Role::Switch, "Mute HDMI Output");
+    let area = scroll.bounds();
+    let title = cx.debug_bounds("Default output name").unwrap();
+    assert!(title.top() >= area.top(), "{title:?} in {area:?}");
+    wheel(cx, -1.);
+    focused(cx, Role::Switch, "Mute HDMI Output");
+    let offset = scroll.offset();
+    assert!(offset.y < px(0.));
+    devices.update(2, |ep| ep.volume = 0.45);
+    devices.sync(&view, cx);
+    assert_eq!(scroll.offset(), offset);
+    assert_eq!(volume(cx, "HDMI Output"), 45.);
+    assert_eq!(devices.changes(), vec![Change::Mute(2, false)]);
+}
