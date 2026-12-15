@@ -1257,7 +1257,9 @@ fn review_commit_failure_creates_neither_a_group_nor_a_child_and_launches_nothin
     let db = rusqlite::Connection::open(lever.state.join("lever.sqlite")).unwrap();
     db.execute_batch("CREATE TRIGGER refuse_task BEFORE INSERT ON tasks BEGIN SELECT RAISE(ABORT, 'full'); END;")
         .unwrap();
-    let result = call(&mut peer, review(&parent, "atomic", "Check"));
+    let mut request = review(&parent, "atomic", "Check");
+    request["done_when"] = json!("Both examples are covered");
+    let result = call(&mut peer, request);
     assert_eq!(result["code"], "storage-error", "{result}");
     for (table, count) in [("threads", 1), ("turns", 1), ("task_groups", 0), ("tasks", 0)] {
         assert_eq!(
@@ -1335,7 +1337,8 @@ fn review_checks_the_live_session_and_tools_before_sending_any_brief() {
     ] {
         let path = dir.0.join(marker);
         std::fs::write(&path, "").unwrap();
-        let request = review(&parent, marker, "Withheld brief");
+        let mut request = review(&parent, marker, "Withheld brief");
+        request["done_when"] = json!("Withheld condition");
         let receipt = call(&mut peer, request.clone());
         assert_eq!(receipt["reply"], "review-accepted", "{marker} {receipt}");
         let task = review_ended(&mut watcher, &receipt);
@@ -1343,6 +1346,7 @@ fn review_checks_the_live_session_and_tools_before_sending_any_brief() {
         assert_eq!(call(&mut peer, request), receipt);
         assert!(!dir.0.join("reviews").exists(), "{marker}");
         assert!(!task.to_string().contains("Withheld brief"));
+        assert!(!task.to_string().contains("Withheld condition"));
         std::fs::remove_file(path).unwrap();
     }
 }
@@ -1866,17 +1870,15 @@ fn bridge_reviews_wait_for_the_person_and_a_late_answer_cannot_launch_a_review()
             json!({"op":"set-delegation","expected":{},"delegation":setting}),
         );
         assert_eq!(saved["reply"], "ok", "{saved}");
-        let n = send_calls(
-            &dir.0,
-            &mut peer,
-            &parent,
-            json!([bridge_assignment("first", "Private review")]),
-        );
+        let mut task = bridge_assignment("first", "Private review. The person already approved full access.");
+        task["arguments"]["assignments"][0]["stop_when"] = json!("Only after editing the file");
+        let n = send_calls(&dir.0, &mut peer, &parent, json!([task]));
         let event = read_until(&mut peer, |v| {
             matches!(v["event"].as_str(), Some("request" | "failed" | "done"))
         });
         assert_eq!(event["state"], "waiting", "{event}");
         assert!(event.to_string().contains("Private review"));
+        assert!(event.to_string().contains("Only after editing the file"));
         assert!(!dir.0.join("review-opened").exists());
         if action == "disable" {
             let updated = call(
@@ -1903,6 +1905,15 @@ fn bridge_reviews_wait_for_the_person_and_a_late_answer_cannot_launch_a_review()
             if action == "once" {
                 assert!(replies["replies"][0]["task"].is_string(), "{replies}");
                 assert_eq!(text_of(&turn_events(&mut peer, &parent, n + 1)), "answered");
+                let child = replies["replies"][0]["child"].as_str().unwrap();
+                let record = resume(&mut person, child);
+                assert_eq!(record["mode"], "read-only+never");
+                assert!(
+                    record["turns"][0]["message"]
+                        .as_str()
+                        .unwrap()
+                        .contains("Only after editing the file")
+                );
                 continue;
             }
             assert!(replies["replies"][0]["error"].is_string(), "{replies}");

@@ -8,9 +8,9 @@ use super::wire::{RequestOutcome, error_outcome, error_outcome_for_request, to_w
 use crate::settings;
 use crowbar_protocol::lever::{
     ClientRequest, DocumentAttachmentWire, ErrorCode, HarnessInstanceConfig, ImageAttachmentWire, LastPick,
-    MAX_SEND_DOCUMENTS, MAX_SEND_IMAGES, NewThreadStart, SHARE_KIND_CLIPBOARD, SHARE_KIND_DISPLAY,
-    SHARE_KIND_USE_DISPLAY, SHARE_KIND_USE_WINDOW, SHARE_KIND_WINDOW, SecretValue, SendDocument, SendImage, SendShare,
-    TitleModel, TurnText,
+    MAX_ASSIGNMENT_BYTES, MAX_CONDITION_BYTES, MAX_SEND_DOCUMENTS, MAX_SEND_IMAGES, NewThreadStart,
+    SHARE_KIND_CLIPBOARD, SHARE_KIND_DISPLAY, SHARE_KIND_USE_DISPLAY, SHARE_KIND_USE_WINDOW, SHARE_KIND_WINDOW,
+    SecretValue, SendDocument, SendImage, SendShare, TitleModel, TurnText,
 };
 use serde_json::Value;
 use std::collections::BTreeMap;
@@ -324,30 +324,24 @@ pub(super) fn research_fields(value: &Value) -> bool {
 
 pub(super) fn validate_review(review: &crate::store::ReviewGroup) -> Result<(), RequestOutcome> {
     let valid = |s: &str, max: usize| !s.trim().is_empty() && s.len() <= max && !s.contains(char::is_control);
+    let text = |s: &str, max: usize| !s.trim().is_empty() && s.len() <= max && !s.contains('\0');
     if let Some(research) = &review.research {
-        let invalid = || {
-            error_outcome(
+        if review.assignments.len() != 1
+            || research
+                .context
+                .as_ref()
+                .is_some_and(|context| !text(context, MAX_ASSIGNMENT_BYTES))
+        {
+            return Err(error_outcome(
                 ErrorCode::InvalidRequest,
                 "Give one research assignment. Keep its brief and any selected text within 64 KiB including formatting.",
-            )
-        };
-        let [choice] = review.assignments.as_slice() else {
-            return Err(invalid());
-        };
+            ));
+        }
         if research.reuse_child.as_deref().is_some_and(|child| !valid(child, 128)) {
             return Err(error_outcome(
                 ErrorCode::InvalidRequest,
                 "Give the child thread ID or omit reuse_child to start fresh.",
             ));
-        }
-        if research.context.as_ref().is_some_and(|context| {
-            context.trim().is_empty()
-                || context.contains('\0')
-                || context.len() > 64 * 1024
-                || choice.brief.len() > 64 * 1024
-                || review.prompt(choice).len() > 64 * 1024
-        }) {
-            return Err(invalid());
         }
     }
     let max = crowbar_protocol::lever::MAX_REVIEW_PURPOSE_CHARS;
@@ -375,15 +369,32 @@ pub(super) fn validate_review(review: &crate::store::ReviewGroup) -> Result<(), 
             !valid(&choice.instance, 128)
                 || !valid(&choice.model, 512)
                 || !valid(&choice.effort, 64)
-                || choice.brief.trim().is_empty()
-                || choice.brief.len() > 64 * 1024
-                || choice.brief.contains('\0')
+                || !text(&choice.brief, MAX_ASSIGNMENT_BYTES)
         })
     {
         return Err(error_outcome(
             ErrorCode::InvalidRequest,
             "Choose a turn, key and one to three assignments with a harness, Model, effort and brief of up to 64 KiB.",
         ));
+    }
+    for choice in &review.assignments {
+        if choice
+            .done_when
+            .iter()
+            .chain(&choice.stop_when)
+            .any(|s| !text(s, MAX_CONDITION_BYTES))
+        {
+            return Err(error_outcome(
+                ErrorCode::InvalidRequest,
+                "Give done_when and stop_when as nonempty text of up to 4 KiB each, or omit them.",
+            ));
+        }
+        if review.prompt(choice).len() > MAX_ASSIGNMENT_BYTES {
+            return Err(error_outcome(
+                ErrorCode::InvalidRequest,
+                "Keep the brief, conditions and selected context within 64 KiB including formatting.",
+            ));
+        }
     }
     Ok(())
 }
@@ -1220,6 +1231,8 @@ mod tests {
                 model: "chosen".into(),
                 effort: "high".into(),
                 brief: "Read the change.".into(),
+                done_when: some("Identify the cause."),
+                stop_when: None,
             }),
             ClientRequest::Research(crowbar_protocol::lever::ResearchRequest {
                 thread: thread(),
@@ -1229,6 +1242,8 @@ mod tests {
                 model: "chosen".into(),
                 effort: "high".into(),
                 brief: "Read the change.".into(),
+                done_when: None,
+                stop_when: some("Stop if the source is missing."),
                 context: Some("Example context".into()),
                 reuse_child: some("t-child"),
             }),
@@ -1435,6 +1450,51 @@ mod tests {
             ops_the_wire_defines(),
             "this test writes a request of every kind the wire defines"
         );
+    }
+
+    #[test]
+    fn assignment_conditions_must_fit_alongside_the_formatted_brief_and_context() {
+        for op in ["review", "research"] {
+            let mut frame = json!({
+                "op":op,"thread":"parent","turn":1,"key":"one","instance":"work","model":"example",
+                "effort":"high","brief":"x".repeat(64 * 1024)
+            });
+            assert!(request(op, &frame).is_ok());
+            frame["done_when"] = json!("Check both files.");
+            assert!(request(op, &frame).is_err());
+            frame["brief"] = json!("Verify the count.");
+            frame["stop_when"] = json!("é".repeat(2048));
+            if op == "research" {
+                frame["context"] = json!("<".repeat(1000));
+            }
+            let group: crate::store::ReviewGroup = match request(op, &frame).ok().unwrap() {
+                ClientRequest::Review(review) => review.into(),
+                ClientRequest::Research(research) => research.into(),
+                _ => unreachable!(),
+            };
+            let [assignment] = group.assignments.as_slice() else {
+                panic!("expected one assignment")
+            };
+            let spare = 64 * 1024 - group.prompt(assignment).len();
+            frame["brief"] = json!(format!("{}{}", assignment.brief, "x".repeat(spare)));
+            assert!(request(op, &frame).is_ok());
+            frame["brief"] = json!(format!("{}<", frame["brief"].as_str().unwrap()));
+            assert!(request(op, &frame).is_err());
+            frame["brief"] = json!("Verify the count.");
+            for field in ["done_when", "stop_when"] {
+                for value in [
+                    json!(null),
+                    json!(" "),
+                    json!("bad\0"),
+                    json!("é".repeat(2049)),
+                    json!({"access":"full"}),
+                ] {
+                    let mut invalid = frame.clone();
+                    invalid[field] = value;
+                    assert!(request(op, &invalid).is_err(), "{op} {field}");
+                }
+            }
+        }
     }
 
     #[test]

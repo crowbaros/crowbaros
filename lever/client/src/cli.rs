@@ -1,5 +1,5 @@
 use crate::commands::{AddHarnessArgs, Assignment, SetHarnessArgs};
-use crowbar_protocol::lever::{HarnessKind, NewThreadStart, ReviewRequest};
+use crowbar_protocol::lever::{HarnessKind, MAX_ASSIGNMENT_BYTES, MAX_CONDITION_BYTES, NewThreadStart, ReviewRequest};
 use std::collections::BTreeMap;
 
 pub(crate) const USAGE: &str = "\
@@ -39,10 +39,12 @@ usage: crowbar-agent                          talk with the Agent, a line at a t
        crowbar-agent promote THREAD           make a child and its attached work independent
        crowbar-agent reviewers THREAD [--harness ID]
                                               check read-only review and research choices
-       crowbar-agent review THREAD TURN --harness ID --model MODEL --effort LEVEL [--key KEY] BRIEF
+       crowbar-agent review THREAD TURN --harness ID --model MODEL --effort LEVEL
+                     [--key KEY] [--done-when TEXT] [--stop-when TEXT] BRIEF
                                               give one read-only review
        crowbar-agent research THREAD TURN --harness ID --model MODEL --effort LEVEL
-                     [--key KEY] [--context TEXT] [--reuse-child ID] BRIEF
+                     [--key KEY] [--context TEXT] [--reuse-child ID]
+                     [--done-when TEXT] [--stop-when TEXT] BRIEF
                                               give one read-only research task
        crowbar-agent efforts [--harness ID] M list the effort levels of Model M
        crowbar-agent commands [--harness ID | --resume ID]  list commands and skills
@@ -364,9 +366,9 @@ fn parse_default_start(args: &[String]) -> Result<Command, String> {
 
 fn parse_assignment(args: &[String], research: bool) -> Result<Command, String> {
     let usage = if research {
-        "Use research THREAD TURN --harness ID --model MODEL --effort LEVEL [--key KEY] [--context TEXT] [--reuse-child ID] BRIEF."
+        "Use research THREAD TURN --harness ID --model MODEL --effort LEVEL [--key KEY] [--context TEXT] [--reuse-child ID] [--done-when TEXT] [--stop-when TEXT] BRIEF."
     } else {
-        "Use review THREAD TURN --harness ID --model MODEL --effort LEVEL [--key KEY] BRIEF."
+        "Use review THREAD TURN --harness ID --model MODEL --effort LEVEL [--key KEY] [--done-when TEXT] [--stop-when TEXT] BRIEF."
     };
     let [thread, turn, options @ .., brief] = args else {
         return Err(usage.into());
@@ -375,7 +377,7 @@ fn parse_assignment(args: &[String], research: bool) -> Result<Command, String> 
         return Err(usage.into());
     };
     let valid = |text: &str| !text.trim().is_empty() && !text.starts_with('-') && !text.contains(char::is_control);
-    if !valid(thread) || brief.trim().is_empty() || brief.starts_with("--") || brief.len() > 64 * 1024 {
+    if !valid(thread) || brief.trim().is_empty() || brief.starts_with("--") || brief.len() > MAX_ASSIGNMENT_BYTES {
         return Err(usage.into());
     }
     let mut values = BTreeMap::new();
@@ -384,7 +386,8 @@ fn parse_assignment(args: &[String], research: bool) -> Result<Command, String> 
         let allowed = match name.as_str() {
             "--harness" | "--model" | "--effort" | "--key" => valid(value),
             "--reuse-child" if research => valid(value),
-            "--context" if research => !value.trim().is_empty() && value.len() <= 64 * 1024,
+            "--context" if research => !value.trim().is_empty() && value.len() <= MAX_ASSIGNMENT_BYTES,
+            "--done-when" | "--stop-when" => !value.trim().is_empty() && value.len() <= MAX_CONDITION_BYTES,
             _ => false,
         };
         if !allowed || values.insert(name.as_str(), value.clone()).is_some() {
@@ -412,6 +415,8 @@ fn parse_assignment(args: &[String], research: bool) -> Result<Command, String> 
             effort: values.remove("--effort").ok_or(usage)?,
             key: values.remove("--key").unwrap_or_default(),
             brief: brief.clone(),
+            done_when: values.remove("--done-when"),
+            stop_when: values.remove("--stop-when"),
         },
         task,
     ))
@@ -884,6 +889,41 @@ mod tests {
 
     fn read(line: &[&str]) -> Result<Command, String> {
         command(&line.iter().map(ToString::to_string).collect::<Vec<_>>())
+    }
+
+    #[test]
+    fn reviews_and_research_accept_optional_assignment_conditions() {
+        for op in ["review", "research"] {
+            let parse = |flags: &[&str]| {
+                let mut args = vec![
+                    op,
+                    "parent",
+                    "1",
+                    "--harness",
+                    "work",
+                    "--model",
+                    "example",
+                    "--effort",
+                    "high",
+                ];
+                args.extend_from_slice(flags);
+                args.push("Check the count");
+                read(&args)
+            };
+            let Command::Assign(request, _) =
+                parse(&["--stop-when", "No source", "--done-when", "Give a total"]).unwrap()
+            else {
+                panic!("expected an assignment");
+            };
+            assert_eq!(request.brief, "Check the count");
+            assert_eq!(request.done_when.as_deref(), Some("Give a total"));
+            assert_eq!(request.stop_when.as_deref(), Some("No source"));
+            for flag in ["--done-when", "--stop-when"] {
+                assert!(parse(&[flag, " "]).is_err());
+                assert!(parse(&[flag, &"é".repeat(2049)]).is_err());
+                assert!(parse(&[flag, "one", flag, "two"]).is_err());
+            }
+        }
     }
 
     #[test]

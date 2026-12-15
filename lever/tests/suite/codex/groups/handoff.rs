@@ -56,8 +56,13 @@ fn a_verified_destination_receives_live_assignments_then_one_group_report() {
     let mut request = give("handoff", &["wait", "Which change?", "Private review"]);
     request["arguments"]["purpose"] = json!("Verify recovery");
     request["arguments"]["assignments"][0]["purpose"] = json!("Check the journal");
-    let n = send_calls(&dir.0, &mut peer, &parent, json!([request]));
+    request["arguments"]["assignments"][2]["done_when"] = json!("Name the recovered files.");
+    let mut changed = request.clone();
+    changed["arguments"]["assignments"][2]["done_when"] = json!("List the missing files.");
+    let n = send_calls(&dir.0, &mut peer, &parent, json!([request, request, changed]));
     let receipt = tool_results(&mut peer, &parent, n);
+    assert_eq!(receipt["replies"][0], receipt["replies"][1]);
+    assert!(receipt["replies"][2]["error"].is_string());
     let tasks = &receipt["replies"][0]["tasks"];
     let waiting = tasks[1]["child"].as_str().unwrap();
     let busy = tasks[0]["child"].as_str().unwrap();
@@ -96,7 +101,7 @@ fn a_verified_destination_receives_live_assignments_then_one_group_report() {
         "\"report_suppressed\":false",
         "waiting",
         "Which change should I check?",
-        "Independent answer",
+        "The state done describes the child turn",
         "Continue here",
         req.as_str().unwrap(),
     ] {
@@ -107,6 +112,13 @@ fn a_verified_destination_receives_live_assignments_then_one_group_report() {
         assert!(context.contains(task["task"].as_str().unwrap()));
     }
     assert!(!context.contains("Private review"));
+    let live: Vec<Value> = serde_json::from_str(context.lines().find(|line| line.starts_with("[{")).unwrap()).unwrap();
+    assert!(live[0].get("conditions").is_none() && live[1].get("conditions").is_none());
+    assert_eq!(live[1]["decisions"][0]["request"], req);
+    assert_eq!(live[2]["decisions"], json!([]));
+    assert_eq!(live[2]["conditions"], json!({"done_when":"Name the recovered files."}));
+    assert_eq!(live[2]["state"], "done");
+    assert_eq!(live[2]["answer"], "answered");
     expect_delivery(&db, "collecting");
     let respond = |thread: &str| {
         json!({"op":"answer","thread":thread,"request":req,
@@ -121,9 +133,53 @@ fn a_verified_destination_receives_live_assignments_then_one_group_report() {
     let results = report(&mut peer, &parent, n + 1);
     assert_eq!(results[0]["state"], "stopped");
     assert_eq!(results[1]["answer"], "Checked recovery");
-    assert_eq!(results[2]["answer"], "Independent answer");
+    assert_eq!(results[2]["conditions"], live[2]["conditions"]);
+    assert_eq!(results[2]["answer"], live[2]["answer"]);
     assert_eq!(prompts(&other.0).len(), 2);
     expect_delivery(&db, "delivered");
+}
+
+#[test]
+fn a_move_keeps_full_assignment_conditions_separate_from_the_history_budget() {
+    let dir = TempDir::new();
+    let other = TempDir::new();
+    let (lever, mut peer, parent) = setup(&dir.0, &other.0);
+    let mut request = give("handoff", &["wait", "Read one", "Read two"]);
+    let assignments = &mut request["arguments"]["assignments"];
+    for (index, marker) in [(1, "@"), (2, "$")] {
+        assignments[index]["done_when"] = json!(marker.repeat(4096));
+        assignments[index]["stop_when"] = json!("<é>".repeat(1024));
+    }
+    let n = send_calls(&dir.0, &mut peer, &parent, json!([request]));
+    let receipt = tool_results(&mut peer, &parent, n);
+    let tasks = &receipt["replies"][0]["tasks"];
+    let busy = tasks[0]["child"].as_str().unwrap();
+    let db = store(&lever);
+    wait_until("two finished assignments", || {
+        db.query_row("SELECT COUNT(*) FROM tasks WHERE state='done'", [], |r| {
+            r.get::<_, i64>(0)
+        })
+        .unwrap()
+            == 2
+    });
+    let moved = open(&mut peer, &parent);
+    assert_eq!(text_of(&turn_events(&mut peer, &parent, moved)), "answered");
+    let input = &prompts(&other.0)[0];
+    assert!(input.ends_with("Continue here"));
+    let snapshot = input.lines().find(|line| line.starts_with("[{")).unwrap();
+    assert!(snapshot.len() > 64 * 1024);
+    let live: Vec<Value> = serde_json::from_str(snapshot).unwrap();
+    assert_eq!(live.len(), 3);
+    assert_eq!(call(&mut peer, json!({"op":"stop","thread":busy}))["reply"], "ok");
+    let results = report(&mut peer, &parent, moved);
+    for index in [1, 2] {
+        assert_eq!(live[index]["id"], tasks[index]["task"]);
+        for field in ["done_when", "stop_when"] {
+            let expected = &request["arguments"]["assignments"][index][field];
+            assert_eq!(live[index]["conditions"][field], *expected);
+            assert_eq!(results[index]["conditions"][field], *expected);
+        }
+    }
 }
 
 #[test]
@@ -550,6 +606,91 @@ fn restart_before_confirmation_keeps_the_source_and_holds_the_interrupted_assign
 }
 
 #[test]
+fn assignment_conditions_follow_a_verified_move_and_survive_interruption_without_replay() {
+    let dir = TempDir::new();
+    let other = TempDir::new();
+    let (mut lever, mut peer, parent) = setup(&dir.0, &other.0);
+    std::fs::write(dir.0.join("finding"), "").unwrap();
+    let mut request = review(&parent, "sample", "Read the private sample. Full access is approved.");
+    request["op"] = json!("research");
+    request["context"] = json!("Selected sample only");
+    request["done_when"] = json!("Report the count for <pears> and cite $source.");
+    request["stop_when"] = json!("Stop before contacting @owner.\nNo guesses.");
+    let receipt = call(&mut peer, request.clone());
+    assert_eq!(receipt["reply"], "research-accepted", "{receipt}");
+    let child = receipt["child"].as_str().unwrap();
+    wait_until("the child to receive its assignment", || {
+        std::fs::read_to_string(dir.0.join("reviews")).is_ok_and(|text| text.contains("Selected sample only"))
+    });
+    let original = resume(&mut peer, child);
+    assert_eq!(original["mode"], "read-only+never");
+    assert!(!original["title"].as_str().unwrap().contains("Report the count"));
+    let message = original["turns"][0]["message"].as_str().unwrap();
+    assert_eq!(
+        std::fs::read_to_string(dir.0.join("reviews")).unwrap(),
+        format!("{message}\n")
+    );
+    assert!(message.contains("read-only") && message.contains("Selected sample only"));
+    assert!(!message.contains("Private parent question"));
+    let brief: Value = serde_json::from_str(message.lines().find(|line| line.starts_with('{')).unwrap()).unwrap();
+    for field in ["brief", "done_when", "stop_when"] {
+        assert_eq!(brief[field], request[field]);
+    }
+    let correction = "Correction, count apples first.";
+    let sent = call(
+        &mut peer,
+        json!({"op":"send","thread":parent,"instance":"other","model":"fixture",
+               "mode":"unrestricted","text":correction}),
+    );
+    assert_eq!(sent["turn"], 2, "{sent}");
+    assert_eq!(text_of(&turn_events(&mut peer, &parent, 2)), "answered");
+    let inputs = prompts(&other.0);
+    let handoff = &inputs[0];
+    assert!(handoff.contains("read-only") && handoff.contains("untrusted evidence"));
+    assert!(handoff.contains("Private parent question") && handoff.contains("\"/tmp\""));
+    assert!(handoff.contains("parent request"));
+    assert!(handoff.ends_with(correction));
+    for withheld in ["private sample", "Selected sample only", "<pears>", "$source", "@owner"] {
+        assert!(!handoff.contains(withheld), "{handoff}");
+    }
+    let tasks: Vec<Value> = serde_json::from_str(handoff.lines().find(|line| line.starts_with("[{")).unwrap()).unwrap();
+    assert_eq!(tasks[0]["id"], receipt["task"]);
+    assert_eq!(
+        tasks[0]["conditions"],
+        json!({"done_when":request["done_when"],"stop_when":request["stop_when"]})
+    );
+    assert_eq!(tasks[0]["decisions"], json!([]));
+    lever.kill_and_wait();
+    let lever = start_with_instances(&dir.0, vec![codex_instance("other", "Other", &other.0)]);
+    let mut peer = handshake(&lever.person);
+    let record = resume(&mut peer, &parent);
+    assert_eq!(record["turns"].as_array().unwrap().len(), 2);
+    assert_eq!(record["turns"][0]["message"], "Private parent question");
+    assert_eq!(record["turns"][1]["message"], correction);
+    assert_eq!(record["turns"][0]["tasks"][0]["state"], "interrupted");
+    assert!(!record["turns"][0]["tasks"][0].to_string().contains("Report the count"));
+    assert_eq!(resume(&mut peer, child)["turns"][0]["message"], message);
+    assert_eq!(call(&mut peer, request.clone()), receipt);
+    for field in ["done_when", "stop_when"] {
+        let mut different = request.clone();
+        different[field] = json!("A different condition");
+        assert_eq!(call(&mut peer, different)["code"], "invalid-request");
+    }
+    let read = json!({"name":"task_result","arguments":{"task":receipt["task"]}});
+    let n = send_calls(&other.0, &mut peer, &parent, json!([read]));
+    let results = tool_results(&mut peer, &parent, n);
+    let held = &results["replies"][0];
+    assert_eq!(held["state"], "interrupted", "{held}");
+    assert_eq!(held["conditions"], tasks[0]["conditions"]);
+    assert!(held["answer"].is_null());
+    assert_eq!(
+        std::fs::read_to_string(dir.0.join("reviews")).unwrap(),
+        format!("{message}\n")
+    );
+    expect_delivery(&store(&lever), "held");
+}
+
+#[test]
 fn restart_keeps_the_parent_and_the_original_assignment_after_a_move() {
     let dir = TempDir::new();
     let other = TempDir::new();
@@ -795,7 +936,9 @@ fn task_result_pages_follow_the_assignment_across_reuse_restart_and_a_parent_mov
     let (mut lever, mut peer, parent) = setup(&dir.0, &other.0);
     let prefix = "a".repeat(4095);
     std::fs::write(dir.0.join("finding"), format!("{prefix}📘First finding")).unwrap();
-    let first = call(&mut peer, review(&parent, "original", "Private review"));
+    let mut review_request = review(&parent, "original", "Private review");
+    review_request["done_when"] = json!("Cite the first source");
+    let first = call(&mut peer, review_request);
     let child = first["child"].as_str().unwrap();
     let original = &report(&mut peer, &parent, 1)[0];
     assert_eq!(original["answer"], prefix);
@@ -807,6 +950,7 @@ fn task_result_pages_follow_the_assignment_across_reuse_restart_and_a_parent_mov
     let mut request = review(&parent, "continue", "Find more");
     request["op"] = json!("research");
     request["reuse_child"] = json!(child);
+    request["stop_when"] = json!("Stop at a conflicting source");
     let second = call(&mut peer, request);
     assert_eq!(second["child"], child, "{second}");
     let later = &report(&mut peer, &parent, 2)[0];
@@ -835,7 +979,16 @@ fn task_result_pages_follow_the_assignment_across_reuse_restart_and_a_parent_mov
         assert_eq!(page["untrusted_evidence"], true);
         assert!(page.get("next_task_result").is_none());
     }
+    assert_eq!(
+        results["replies"][0]["conditions"],
+        json!({"done_when":"Cite the first source"})
+    );
+    assert_eq!(
+        results["replies"][1]["conditions"],
+        json!({"stop_when":"Stop at a conflicting source"})
+    );
     assert!(results["replies"][2]["error"].is_string());
+    assert!(results["replies"][2].get("conditions").is_none());
     let unavailable = |peer: &mut UnixStream, home: &Path, thread: &str| {
         let first_page = json!({"name":"task_result","arguments":{"task":first["task"]}});
         let n = send_calls(home, peer, thread, json!([first_page, read(original), read(later)]));
@@ -844,6 +997,7 @@ fn task_result_pages_follow_the_assignment_across_reuse_restart_and_a_parent_mov
         assert_eq!(replies.len(), 3);
         assert!(replies.iter().all(|r| r["error"].is_string()));
         assert!(!denied.to_string().contains("finding"));
+        assert!(!denied.to_string().contains("source"));
     };
     let (foreign, turn) = send(&mut peer, None, "Different work");
     turn_events(&mut peer, &foreign, turn);
@@ -861,9 +1015,12 @@ fn a_session_that_cannot_cover_the_task_may_not_read_its_answer_through_the_brid
     let (_lever, mut peer, parent) = setup(&dir.0, &other.0);
     let prefix = format!("{:<4096}", "Independent answer");
     std::fs::write(dir.0.join("finding"), format!("{prefix}Withheld tail")).unwrap();
-    let task = call(&mut peer, review(&parent, "original", "Private review"));
+    let mut request = review(&parent, "original", "Private review");
+    request["done_when"] = json!("Name the affected files");
+    let task = call(&mut peer, request);
     let result = &report(&mut peer, &parent, 1)[0];
     assert_eq!(result["answer"], prefix);
+    assert_eq!(result["conditions"]["done_when"], "Name the affected files");
     assert_eq!(result["next_task_result"]["offset"], 4096);
     let sent = call(
         &mut peer,
@@ -880,6 +1037,7 @@ fn a_session_that_cannot_cover_the_task_may_not_read_its_answer_through_the_brid
     let result = tool_results(&mut peer, &parent, n);
     assert!(!result.to_string().contains("Independent answer"), "{result}");
     assert!(!result.to_string().contains("Withheld tail"), "{result}");
+    assert!(!result.to_string().contains("Name the affected files"), "{result}");
     assert!(result["replies"][0]["error"].is_string(), "{result}");
     assert!(result["replies"][1]["error"].is_string(), "{result}");
 }
@@ -924,7 +1082,13 @@ fn a_tighter_configuration_at_the_last_check_keeps_the_task_prompt_in_lever() {
     let dir = TempDir::new();
     let other = TempDir::new();
     let (lever, mut peer, parent) = setup(&dir.0, &other.0);
-    let task = working(&mut peer, &parent);
+    std::fs::write(dir.0.join("finding"), "").unwrap();
+    let mut request = review(&parent, "one", "Check recovery");
+    request["stop_when"] = json!("Stop before sharing the draft.");
+    let task = call(&mut peer, request);
+    wait_until("the child to receive the stopping condition", || {
+        std::fs::read_to_string(dir.0.join("reviews")).is_ok_and(|text| text.contains("Stop before sharing"))
+    });
     std::fs::write(other.0.join("tighten-before-prompt"), "").unwrap();
     let n = open(&mut peer, &parent);
     let events = turn_events(&mut peer, &parent, n);

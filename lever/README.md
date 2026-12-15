@@ -1882,8 +1882,9 @@ The new task has its own ID, assigned turn, answer and return. Reuse the
 same key on that parent turn only to retry the identical request, including
 the child ID. Independent reviews always start fresh.
 
-Omit `context` to send just the brief. If supplied, it must be nonempty
-text. Lever quotes it as untrusted JSON after the brief. The complete
+Omit `context` to send just the brief and any
+[assignment conditions](#assignment-conditions). If supplied, it must be
+nonempty text. Lever quotes it as untrusted JSON after the brief. The complete
 message, including formatting, must fit in 64 KiB. If the bridge needs
 confirmation, its complete `delegate` arguments must fit in 16 KiB of
 JSON so the person can inspect them. Open the child to read the message
@@ -1897,13 +1898,38 @@ evidence for any work still needed under the person's latest instructions.
 The parent can use the fact directly and cite the assigned turn.
 [Tasks](#tasks) shows the work on both clients. No polling is needed.
 
+#### Assignment conditions
+
+A plain `brief` gives the child its goal. For a review or research task,
+add `done_when` for an observable result or `stop_when` for a stopping
+point. Either can stand alone. For example, the person can send
+
+```json
+{"op":"research","thread":"t-01a2b3c4d5e6","turn":1,"key":"counts","instance":"work","model":"work/one","effort":"high","brief":"Check the fruit counts.","done_when":"Give a total for each fruit and cite the source rows.","stop_when":"If a row has no count, flag it and stop before estimating."}
+```
+
+Each condition takes up to 4 KiB of nonempty UTF-8 text. With conditions,
+Lever quotes the brief and conditions together as JSON. The whole message
+to the child, including selected context and formatting, must fit in 64 KiB.
+Retry with the same conditions. These words guide the child. Lever still
+enforces read-only access and checks required confirmations. Use Stop to
+end work yourself.
+
+The assigned child turn keeps the brief, conditions and selected text.
+A verified parent gets the supplied conditions under `conditions` in a
+[handoff](#moving-a-parent), result turn or `task_result` reply. Keep
+details meant only for the child in the brief or selected text. A task
+marked `done` means its child turn finished. The parent checks the result
+against the person’s request and any later corrections.
+
 #### `review`
 
 Only the person socket accepts this request, and only from the person.
 A direct request counts as asking for this review for all three delegation
 preferences. Harness and project limits still apply. Give one task to a
 fresh thread on this machine. Choose an existing parent turn and the
-exact harness instance, Model and effort. The brief is at most 64 KiB.
+exact harness instance, Model and effort. The brief and any
+[assignment conditions](#assignment-conditions) must fit in 64 KiB.
 
 ```json
 {"op":"review","thread":"t-01a2b3c4d5e6","turn":1,"key":"check-a","instance":"work","model":"work/one","effort":"high","brief":"Check the test."}
@@ -2058,11 +2084,11 @@ without a verifiable folder identity.
 
 The first ordinary message carries the attached assignments in groups
 where at least one attached child is still working. Each entry shows
-recent progress, an available answer and open questions from that
-assigned turn. Lever limits each progress or answer excerpt to 4,096
-bytes. Only a finished answer can include `next_task_result`. Lever leaves
-out briefs, raw errors, personal follow-ups and work the person made
-independent.
+any [assignment conditions](#assignment-conditions), recent progress,
+an available answer and open questions from that assigned turn.
+Lever limits each progress or answer excerpt to 4,096 bytes. Only a
+finished answer can include `next_task_result`. Lever leaves out briefs,
+raw errors, personal follow-ups and work the person made independent.
 
 Lever summarizes up to eight open requests per assignment and eight
 questions per request. It marks any omissions and limits titles and
@@ -2076,8 +2102,10 @@ attached children throughout the move and suppresses pending reports.
 If stopping a newer turn suppresses an older group’s report while its
 children keep working, the handoff shows their progress and marks the
 report as suppressed.
-A restart preserves task origins and holds any report whose delivery
-Lever had yet to claim. See the [handoff checks](../docs/development/lever-parent-handoff-2026-12-15.md)
+Task origins and conditions survive a restart. Lever holds any report
+whose delivery it had yet to claim. The person can open the child,
+and a verified parent can read the task without repeating it.
+See the [handoff checks](../docs/development/lever-parent-handoff-2026-12-15.md)
 and [checks with reused and independent children](../docs/development/lever-handoff-integration-2026-12-15.md).
 
 #### Reviews through the Crowbar bridge
@@ -2134,12 +2162,15 @@ and report cannot authorize a review.
    the terminal. An assignment label also names the child thread. Keep
    private details in the brief. Use one line of up to 96 characters with
    no surrounding spaces or control characters. Keep the same key, labels
-   and ordered assignments for retries on this turn.
+   and ordered assignments for retries on this turn. Put any
+   [`done_when` or `stop_when`](#assignment-conditions) beside the
+   `brief` of the assignment it belongs to.
 
    ```json
    {"key":"inspect","purpose":"Reviewing the change","assignments":[
      {"instance":"work","model":"work/one","effort":"high",
-      "purpose":"Checking recovery","brief":"Check the recovery path."},
+      "purpose":"Checking recovery","brief":"Check the recovery path.",
+      "done_when":"Identify which operations can safely resume."},
      {"instance":"work","model":"work/one","effort":"medium",
       "purpose":"Checking tests","brief":"Check the tests."}
    ]}

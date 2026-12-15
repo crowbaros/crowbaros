@@ -12,7 +12,9 @@ instance, Model and effort. If access cannot be verified, ask the person
 to choose and confirm a compatible mode. Never widen access or substitute
 a target to work around a refusal.
 
-Use the `delegate` schema for the arguments. Give a self-contained brief.
+Use the `delegate` schema for the arguments. A self-contained brief is
+enough. Include a completion condition or stopping point when it matters.
+A verified parent can read those conditions after a move or restart.
 Keep private details out of public purpose labels. When confirmation is
 required, all arguments together must fit in 16 KiB of JSON so the person
 can inspect them. Wait for their decision. Reuse a key only for an

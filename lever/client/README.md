@@ -46,7 +46,11 @@ crowbar-agent tasks THREAD             # list a thread’s assignments and its p
 crowbar-agent promote THREAD           # make a child and its attached work independent
 crowbar-agent reviewers THREAD [--harness ID]
                                        # check which harnesses can review for this thread
-crowbar-agent review THREAD TURN --harness ID --model MODEL --effort LEVEL [--key KEY] BRIEF
+crowbar-agent review THREAD TURN --harness ID --model MODEL --effort LEVEL
+              [--key KEY] [--done-when TEXT] [--stop-when TEXT] BRIEF
+crowbar-agent research THREAD TURN --harness ID --model MODEL --effort LEVEL
+              [--key KEY] [--context TEXT] [--reuse-child ID]
+              [--done-when TEXT] [--stop-when TEXT] BRIEF
 crowbar-agent efforts [--harness ID] M # list the effort levels of Model M
 crowbar-agent commands [--harness ID]  # list the commands and skills an instance offers
 crowbar-agent commands --resume ID     # list this thread’s controls and reported usage
@@ -131,10 +135,17 @@ crowbar-agent status                   # Lever's status, what works, and what wa
   messages or desktop context. See the [verified harnesses](../../docs/development/lever-plan.md#what-works-today).
   The parent folder must be a real path without symbolic links.
 
+  For reviews and research, the brief alone is enough. Optionally give
+  [`--done-when`](../README.md#assignment-conditions) to describe the
+  result you need or `--stop-when` to say where to stop. Each takes up
+  to 4 KiB of text. The full message, including any selected text and
+  formatting, must fit in 64 KiB. The verified parent can read these
+  conditions when it moves or receives the result.
+
   The client prints a retry key on standard error before it sends the
-  request. On a lost connection repeat the command with `--key KEY`
-  before the same brief. The same key on that turn identifies the same
-  review, even after a restart. Use a new key for a new review.
+  request. On a lost connection, repeat the command with `--key KEY`
+  and keep the brief and conditions unchanged. The key identifies the same
+  review on that turn, even after a restart. Use a new key for a new review.
   Exit status 0 means Lever saved the assignment. Check `tasks` for the
   outcome and open the child with the printed `--resume` command to
   read the answer. Text follow-ups keep the same choices and access.
@@ -161,7 +172,10 @@ crowbar-agent status                   # Lever's status, what works, and what wa
   or desktop shares.
 
   ```sh
-  crowbar-agent research t-example 1 --harness work --model work/one --effort high --context 'The sample contains twelve pears.' 'What was counted?'
+  crowbar-agent research t-example 1 --harness work --model work/one --effort high \
+    --context 'The sample contains twelve pears.' \
+    --done-when 'Name the fruit and quote the source.' \
+    --stop-when 'Stop if the sample leaves the fruit unnamed.' 'What was counted?'
   crowbar-agent tasks t-example
   ```
 

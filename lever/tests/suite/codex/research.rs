@@ -318,13 +318,20 @@ fn terminal_research_shows_the_parent_and_returns_behind_queued_input() {
         "high",
         "--reuse-child",
         child,
+        "--done-when",
+        "Give the corrected total",
+        "--stop-when",
+        "The source disagrees",
         "Count again",
     ]);
     assert!(continued.contains(&format!("--resume {child}")), "{continued}");
     turn_events(&mut watcher, &parent, 6);
     let shown = terminal(&["--resume", child]);
     assert!(
-        shown.contains("[Research brief] > part 1") && shown.contains("[Research brief] > Count again"),
+        shown.contains("[Research brief] > part 1")
+            && shown.contains("Count again")
+            && shown.contains("Give the corrected total")
+            && shown.contains("The source disagrees"),
         "{shown}"
     );
 }
@@ -418,6 +425,7 @@ fn refusing_research_at_confirmation_starts_no_child() {
     assert_eq!(saved["reply"], "ok", "{saved}");
     let sized = |bytes: usize| {
         let mut request = bridge_assignment("confirm", "Check the count");
+        request["arguments"]["assignments"][0]["done_when"] = json!("Cite the source");
         let mut context = "Use sample violet.".to_string();
         request["arguments"]["research"] = json!({"context":context});
         context.push_str(&"x".repeat(bytes - request["arguments"].to_string().len()));
@@ -445,7 +453,9 @@ fn refusing_research_at_confirmation_starts_no_child() {
     });
     assert_eq!(event["state"], "waiting", "{event}");
     assert!(
-        event.to_string().contains("Check the count") && event.to_string().contains("Use sample violet."),
+        event.to_string().contains("Check the count")
+            && event.to_string().contains("Use sample violet.")
+            && event.to_string().contains("Cite the source"),
         "{event}"
     );
     let answered = call(
@@ -753,6 +763,7 @@ fn the_bridge_reads_each_assigned_answer_by_task_and_deletion_clears_every_link(
     turn_events(&mut peer, &parent, 2);
     let mut request = bridge_assignment("next", "Find the label");
     request["arguments"]["research"] = json!({"reuse_child":child});
+    request["arguments"]["assignments"][0]["done_when"] = json!("Identify the second label");
     let mut invalid = request.clone();
     invalid["arguments"]["research"]["reuse_child"] = Value::Null;
     let mut fresh = request.clone();
@@ -770,6 +781,11 @@ fn the_bridge_reads_each_assigned_answer_by_task_and_deletion_clears_every_link(
     let read = |task: &Value| json!({"name":"task_result","arguments":{"task":task["task"]}});
     let turn = send_calls(&dir.0, &mut peer, &parent, json!([read(&first), read(second)]));
     let results = tool_results(&mut peer, &parent, turn);
+    assert!(results["replies"][0].get("conditions").is_none());
+    assert_eq!(
+        results["replies"][1]["conditions"],
+        json!({"done_when":"Identify the second label"})
+    );
     for (index, answer) in ["Original finding", "Later finding"].iter().enumerate() {
         let result = &results["replies"][index];
         assert_eq!(result["answer"], *answer, "{result}");
@@ -785,6 +801,9 @@ fn the_bridge_reads_each_assigned_answer_by_task_and_deletion_clears_every_link(
         let update = review_ended(&mut watcher, receipt);
         assert!(update["child"].is_null(), "{update}");
     }
+    let turn = send_calls(&dir.0, &mut peer, &parent, json!([read(second)]));
+    let deleted = tool_results(&mut peer, &parent, turn);
+    assert!(!deleted.to_string().contains("Identify the second label"));
     let page = call(&mut peer, json!({"op":"tasks","thread":parent}));
     let tasks = page["tasks"].as_array().unwrap();
     assert_eq!(tasks.len(), 2);

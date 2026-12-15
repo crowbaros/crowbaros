@@ -1,13 +1,13 @@
 use super::{
     NewThread, REVIEW_THREADS, ReviewFolder, ReviewGroup, ReviewPlan, ReviewResult, ReviewReturn, Store, TASK_COLUMNS,
-    TaskEvidence, TaskProgress, TaskResultPage, TurnOrigin, task_summary,
+    TaskConditions, TaskEvidence, TaskProgress, TaskResultPage, TurnOrigin, task_summary,
 };
 use crate::harness::{REVIEW_ACCESS, ReviewSession};
 use crate::observation::Observation;
 use crate::sys;
 use crowbar_protocol::lever::{
-    MAX_ACTIVE_REVIEWS, REVIEW_EXCERPT_BYTES, ReviewEvidence, ReviewMember, ReviewMembers, ReviewReceipt, ReviewTurn,
-    TaskState, TaskSummary,
+    MAX_ACTIVE_REVIEWS, REVIEW_EXCERPT_BYTES, ReviewAssignment, ReviewEvidence, ReviewMember, ReviewMembers,
+    ReviewReceipt, ReviewTurn, TaskState, TaskSummary,
 };
 use rusqlite::{OptionalExtension, params};
 use sha2::{Digest, Sha256};
@@ -34,6 +34,10 @@ fn request_hash(request: &ReviewGroup) -> String {
     if named {
         hash.update(b"review purposes");
     }
+    let conditions = request.assignments.iter().any(ReviewAssignment::has_conditions);
+    if conditions {
+        hash.update(b"assignment conditions");
+    }
     let mut field = |value: &str| {
         hash.update((value.len() as u64).to_le_bytes());
         hash.update(value);
@@ -43,6 +47,10 @@ fn request_hash(request: &ReviewGroup) -> String {
         field(&choice.model);
         field(&choice.effort);
         field(&choice.brief);
+        if conditions {
+            field(choice.done_when.as_deref().unwrap_or_default());
+            field(choice.stop_when.as_deref().unwrap_or_default());
+        }
     }
     if named {
         field(request.purpose.as_deref().unwrap_or_default());
@@ -98,9 +106,12 @@ fn review_result(row: &rusqlite::Row<'_>, offset: u32) -> rusqlite::Result<Revie
     if task.state != TaskState::Refused {
         task.error = None;
     }
+    let done_when = row.get::<_, Option<String>>("done_when")?;
+    let stop_when = row.get::<_, Option<String>>("stop_when")?;
     Ok(ReviewResult {
         task,
         untrusted_evidence: true,
+        conditions: (done_when.is_some() || stop_when.is_some()).then_some(TaskConditions { done_when, stop_when }),
         answer,
         truncated,
         next_task_result,
@@ -434,6 +445,14 @@ impl Store {
                     }
                     ReviewPlan::Refused(reason) => ("refused", None, None, Some(now), Some(*reason)),
                 };
+                if child.is_some() && choice.has_conditions() {
+                    self.conn
+                        .execute(
+                            "UPDATE turns SET done_when=?3,stop_when=?4 WHERE thread_id=?1 AND turn_number=?2",
+                            params![child, turn, choice.done_when, choice.stop_when],
+                        )
+                        .map_err(|e| format!("could not save the assignment conditions: {e}"))?;
+                }
                 self.conn
                     .execute(
                         "INSERT INTO tasks (id,group_id,position,instance,model,effort,cwd,access,state,created_at,
@@ -509,7 +528,7 @@ impl Store {
         let mut statement = self
             .conn
             .prepare(&format!(
-                "SELECT g.parent_thread,{TASK_COLUMNS},
+                "SELECT g.parent_thread,{TASK_COLUMNS},c.done_when,c.stop_when,
                     CASE WHEN t.state='done' AND c.state='done' THEN substr(CAST(c.answer AS BLOB),?5+1,?3) END AS excerpt
              FROM task_groups g JOIN tasks t ON t.group_id=g.id
              LEFT JOIN turns c ON c.thread_id=t.child_thread AND c.turn_number=t.child_turn
@@ -533,7 +552,7 @@ impl Store {
         let mut statement = self
             .conn
             .prepare(&format!(
-                "SELECT g.parent_thread,{TASK_COLUMNS},t.cwd AS folder,g.delivery='suppressed' AS report_suppressed,
+                "SELECT g.parent_thread,{TASK_COLUMNS},c.done_when,c.stop_when,t.cwd AS folder,g.delivery='suppressed' AS report_suppressed,
                 CASE WHEN t.state='done' AND c.state='done' THEN substr(CAST(c.answer AS BLOB),1,?2)
                      WHEN t.ended_at IS NULL AND c.state='working' THEN substr(CAST(c.answer AS BLOB),-?2)
                      END AS excerpt,
