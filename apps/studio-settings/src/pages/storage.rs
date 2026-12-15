@@ -66,6 +66,13 @@ impl StoragePage {
         }
     }
 
+    pub(crate) fn snapshot_result(&self) -> Option<String> {
+        if !self.state.status.is_empty() {
+            return Some(self.state.status.clone());
+        }
+        self.staged.as_ref().map(|name| format!("Restore {name} at next boot"))
+    }
+
     fn remember_restore(&mut self, report: &StorageReport) {
         if let Ok(inventory) = &report.inventory {
             self.staged.clone_from(&inventory.pending);
@@ -90,6 +97,7 @@ impl StoragePage {
             None
         };
         if let Some(reason) = reason {
+            self.state.status.clear();
             self.state.error = Some(reason.into());
             cx.notify();
             return;
@@ -203,13 +211,10 @@ impl SettingsPage for StoragePage {
     }
 
     fn footer_status(&self) -> String {
-        if !self.state.status.is_empty() {
-            return self.state.status.clone();
-        }
         if self.state.is_loading() {
             "Reading storage…".into()
-        } else if let Some(name) = &self.staged {
-            format!("Restore {name} at next boot")
+        } else if let Some(result) = self.snapshot_result() {
+            result
         } else if let Some(report) = self.state.value() {
             match report.volumes.len() {
                 1 => "1 mounted volume".into(),

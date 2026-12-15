@@ -442,10 +442,14 @@ impl Settings {
     pub(crate) fn page_error(&self, layout: Layout) -> Option<String> {
         let page = self.pages.active(self.page);
         let message = page.error()?;
-        if layout == Layout::Compact && self.page == PageId::Displays {
-            Some(format!("{}\n{message}", page.footer_status()))
-        } else {
-            Some(message)
+        let status = match (layout, self.page) {
+            (Layout::Compact, PageId::Displays) => Some(page.footer_status()),
+            (Layout::Compact, PageId::Storage) => self.pages.storage.snapshot_result(),
+            _ => None,
+        };
+        match status {
+            Some(status) => Some(format!("{status}\n{message}")),
+            None => Some(message),
         }
     }
 
