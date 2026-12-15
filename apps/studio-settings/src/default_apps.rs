@@ -38,13 +38,13 @@ impl AppCategory {
 
     pub(crate) fn description(self) -> &'static str {
         match self {
-            Self::Browser => "Opens web links and HTML documents",
+            Self::Browser => "Opens links and HTML",
             Self::Terminal => {
                 "Opens with Super+Enter. The Agent reads text in foot. In other terminals it sees pictures."
             }
-            Self::FileManager => "Opens folders and directories",
-            Self::TextEditor => "Opens plain text and Markdown files",
-            Self::Viewer => "Opens images and PDF documents",
+            Self::FileManager => "Opens folders",
+            Self::TextEditor => "Opens text and Markdown",
+            Self::Viewer => "Opens images and PDFs",
             Self::MediaPlayer => "Plays audio and video",
         }
     }
