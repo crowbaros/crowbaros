@@ -930,8 +930,13 @@ impl AppearancePage {
             cx.notify();
             return;
         }
-        self.scroll.scroll_to_item(0);
-        if let Some(request) = history.dispatch(command, self.state.paths.clone(), window, cx) {
+        let request = history.dispatch(command, self.state.paths.clone(), window, cx);
+        if history.confirming() {
+            self.scroll.scroll_to_bottom();
+        } else {
+            self.scroll.scroll_to_item(0);
+        }
+        if let Some(request) = request {
             self.write_history(request, cx);
         }
     }
