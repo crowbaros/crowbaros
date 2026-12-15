@@ -1,4 +1,8 @@
-use super::{NetworkPage, view};
+use super::{
+    NetworkPage,
+    action::{Action, Adapter, same_network, same_target},
+    view,
+};
 use crate::Settings;
 use crate::layout;
 use crate::network::{WifiNetwork, WifiState, WifiStation, signal_quality};
@@ -25,12 +29,6 @@ impl Row {
         }
     }
 
-    fn matches(&self, network: &WifiNetwork) -> bool {
-        self.network.path == network.path
-            && self.network.ssid == network.ssid
-            && self.network.security == network.security
-    }
-
     fn focused(&self, w: &Window) -> bool {
         self.trigger.is_focused(w) || self.primary.is_focused(w) || self.forget.is_focused(w)
     }
@@ -46,17 +44,14 @@ impl NetworkPage {
                 WifiState::Available(st) if st.powered => Some(st),
                 _ => None,
             });
-        let adapter = station.map(|st| (st.device_path.clone(), st.device_name.clone()));
+        let adapter = station.map(Adapter::from);
         let changed = adapter != self.adapter;
         let mut old = std::mem::take(&mut self.rows);
         if let Some(st) = station {
             for net in &st.networks {
-                let row = if !changed && let Some(index) = old.iter().position(|r| r.matches(net)) {
+                let row = if !changed && let Some(index) = old.iter().position(|r| same_network(&r.network, net)) {
                     let mut row = old.swap_remove(index);
-                    if row.network.connected != net.connected
-                        || row.network.known_network_path != net.known_network_path
-                        || row.network.known != net.known
-                    {
+                    if !same_target(&row.network, net) {
                         if row.focused(window) {
                             window.focus(&row.trigger, cx);
                         }
@@ -86,15 +81,7 @@ impl NetworkPage {
             self.expanded = None;
         }
         if let Some(prompt) = &self.state.wifi_prompt
-            && (changed
-                || !self.rows.iter().any(|row| {
-                    let network = &row.network;
-                    network.ssid == prompt.ssid
-                        && network.path == prompt.network_path
-                        && !network.connected
-                        && !network.known
-                        && network.security.needs_passphrase()
-                }))
+            && (changed || !self.rows.iter().any(|row| same_target(&row.network, prompt)))
         {
             if self.passphrase_input.focus_handle(cx).is_focused(window)
                 || self.show.is_focused(window)
@@ -128,14 +115,13 @@ impl NetworkPage {
         }
         let enabled = !self.state.async_state.is_in_flight();
         let ui = Controls { p, w, cx, enabled };
-        let device = station.device_path.clone();
         let scan = ui.button(
             &self.scan_focus,
             if station.scanning { "Scanning…" } else { "Scan" },
             false,
             !station.scanning,
             move |this, _, cx| {
-                this.pages.network.trigger_wifi_scan(device.clone(), cx);
+                this.pages.network.mutate_network(Action::Scan, cx);
             },
         );
         let mut section = section.child(
@@ -172,7 +158,7 @@ impl NetworkPage {
             div().flex().flex_col().min_w_0().gap_1().children(
                 self.rows
                     .iter()
-                    .map(|row| ui.network(row, self.expanded.as_ref() == Some(&row.trigger), &station.device_path)),
+                    .map(|row| ui.network(row, self.expanded.as_ref() == Some(&row.trigger))),
             ),
         )
     }
@@ -219,7 +205,7 @@ impl Controls<'_> {
         .map(|button| crate::scroll::target(button, focus.is_focused(self.w)))
     }
 
-    fn network(&self, row: &Row, open: bool, device_path: &str) -> Div {
+    fn network(&self, row: &Row, open: bool) -> Div {
         let Self { p, w, cx, enabled } = *self;
         let net = &row.network;
         let state = if net.connected {
@@ -288,34 +274,36 @@ impl Controls<'_> {
         let mut actions = div().flex().items_center().gap_1().min_w_0();
         let name = net.ssid.clone();
         if net.connected {
-            let device = device_path.to_owned();
+            let network = net.clone();
             actions = actions.child(
                 self.button(&row.primary, "Disconnect", false, true, move |this, _, cx| {
-                    this.pages.network.disconnect_wifi_station(device.clone(), cx);
+                    this.pages
+                        .network
+                        .mutate_network(Action::Disconnect(network.clone()), cx);
                 })
                 .aria_label(format!("Disconnect {name}")),
             );
         } else {
-            let path = net.path.clone();
+            let network = net.clone();
             let needs_pass = net.security.needs_passphrase() && !net.known;
             actions = actions.child(
                 self.button(&row.primary, "Connect", true, true, move |this, w, cx| {
                     let page = &mut this.pages.network;
                     if needs_pass {
                         page.expanded = None;
-                        page.open_prompt(path.clone(), name.clone(), w, cx);
+                        page.open_prompt(network.clone(), w, cx);
                     } else {
-                        page.connect_wifi_network(path.clone(), name.clone(), None, Some(w), cx);
+                        page.mutate_network(Action::Connect(network.clone(), None), cx);
                     }
                 })
                 .aria_label(format!("Connect to {}", net.ssid)),
             );
         }
-        if let Some(path) = net.known_network_path.clone() {
-            let ssid = net.ssid.clone();
+        if net.known_network_path.is_some() {
+            let network = net.clone();
             actions = actions.child(
                 self.button(&row.forget, "Forget", false, true, move |this, _, cx| {
-                    this.pages.network.forget_wifi_network(path.clone(), ssid.clone(), cx);
+                    this.pages.network.mutate_network(Action::Forget(network.clone()), cx);
                 })
                 .aria_label(format!("Forget {}", net.ssid)),
             );

@@ -2,12 +2,14 @@
 //! Network page: wired Ethernet inspection and Wi-Fi management via `NetworkBackend`
 //! and the shared masked `crowbar_ui::TextInput`.
 
+mod action;
 mod controls;
+use action::{Action, Adapter};
 mod view;
 
 use crate::Settings;
 use crate::async_state::AsyncState;
-use crate::network::{LinkState, NetworkBackend, NetworkError, NetworkSnapshot, WifiState};
+use crate::network::{LinkState, NetworkBackend, NetworkError, NetworkSnapshot, WifiNetwork, WifiState};
 use crate::pages::SettingsPage;
 use crate::pages::common::{message_card, page_header, tab_focus};
 use crate::theme::Palette;
@@ -17,16 +19,10 @@ use std::sync::Arc;
 
 pub(crate) const MAX_WIFI_PASSPHRASE: usize = 63;
 
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) struct WifiPrompt {
-    pub(crate) network_path: String,
-    pub(crate) ssid: String,
-}
-
 /// Pure, GPUI-independent state machine for the Network page.
 pub(crate) struct NetworkState {
     pub(crate) async_state: AsyncState<NetworkSnapshot>,
-    pub(crate) wifi_prompt: Option<WifiPrompt>,
+    wifi_prompt: Option<WifiNetwork>,
     completed: Option<&'static str>,
 }
 
@@ -39,11 +35,11 @@ impl NetworkState {
         }
     }
 
-    pub(crate) fn open_prompt(&mut self, network_path: String, ssid: String) -> bool {
+    pub(crate) fn open_prompt(&mut self, network: WifiNetwork) -> bool {
         if self.async_state.is_in_flight() {
             return false;
         }
-        self.wifi_prompt = Some(WifiPrompt { network_path, ssid });
+        self.wifi_prompt = Some(network);
         self.async_state.error = None;
         self.async_state.status.clear();
         self.completed = None;
@@ -144,20 +140,11 @@ impl NetworkState {
     }
 }
 
-struct NetworkMutation {
-    pending_status: String,
-    done_status: String,
-    notice: &'static str,
-    fail_status: &'static str,
-    ok_event: &'static str,
-    fail_event: &'static str,
-}
-
 pub(crate) struct NetworkPage {
     pub(crate) state: NetworkState,
     backend: Arc<dyn NetworkBackend>,
     scan_focus: FocusHandle,
-    adapter: Option<(String, String)>,
+    adapter: Option<Adapter>,
     rows: Vec<controls::Row>,
     expanded: Option<FocusHandle>,
     show: FocusHandle,
@@ -165,14 +152,6 @@ pub(crate) struct NetworkPage {
     submit: FocusHandle,
     passphrase_input: Entity<TextInput>,
     _passphrase_sub: Subscription,
-}
-
-fn run_network_mutation(
-    backend: &dyn NetworkBackend,
-    action: impl FnOnce(&dyn NetworkBackend) -> Result<(), NetworkError>,
-) -> Result<NetworkSnapshot, NetworkError> {
-    action(backend)?;
-    Ok(backend.fetch())
 }
 
 impl NetworkPage {
@@ -243,8 +222,8 @@ impl NetworkPage {
         had_prompt
     }
 
-    fn open_prompt(&mut self, network_path: String, ssid: String, window: &mut Window, cx: &mut Context<Settings>) {
-        if !self.state.open_prompt(network_path, ssid) {
+    fn open_prompt(&mut self, network: WifiNetwork, window: &mut Window, cx: &mut Context<Settings>) {
+        if !self.state.open_prompt(network) {
             return;
         }
         self.passphrase_input.update(cx, |input, cx| {
@@ -265,16 +244,14 @@ impl NetworkPage {
             return false;
         };
         let secret = self.passphrase_input.update(cx, crowbar_ui::TextInput::take_text);
-        self.connect_wifi_network(prompt.network_path, prompt.ssid, Some(secret), window, cx);
+        self.clear_prompt(window, cx);
+        self.mutate_network(Action::Connect(prompt, Some(secret)), cx);
         true
     }
 
-    fn mutate_network(
-        &mut self,
-        meta: NetworkMutation,
-        action: impl FnOnce(&dyn NetworkBackend) -> Result<(), NetworkError> + Send + 'static,
-        cx: &mut Context<Settings>,
-    ) {
+    fn mutate_network(&mut self, action: Action, cx: &mut Context<Settings>) {
+        let Some(adapter) = self.adapter.clone() else { return };
+        let meta = action.feedback();
         if !self.state.begin_mutation(meta.pending_status) {
             return;
         }
@@ -282,7 +259,7 @@ impl NetworkPage {
         cx.notify();
         let task = cx
             .background_executor()
-            .spawn(async move { run_network_mutation(backend.as_ref(), action) });
+            .spawn(async move { action.run(backend.as_ref(), &adapter) });
         cx.spawn(async move |this, cx| {
             let result = task.await;
             let _ = this.update(cx, |this, cx| {
@@ -299,77 +276,6 @@ impl NetworkPage {
             });
         })
         .detach();
-    }
-
-    fn trigger_wifi_scan(&mut self, device_path: String, cx: &mut Context<Settings>) {
-        self.mutate_network(
-            NetworkMutation {
-                pending_status: "Scanning for Wi-Fi networks…".into(),
-                done_status: "Wi-Fi scan updated.".into(),
-                fail_status: "Wi-Fi scan failed.",
-                notice: "Scan complete",
-                ok_event: "wifi-scanned",
-                fail_event: "wifi-scan-failed",
-            },
-            move |backend| backend.scan(&device_path),
-            cx,
-        );
-    }
-
-    fn connect_wifi_network(
-        &mut self,
-        network_path: String,
-        ssid: String,
-        passphrase: Option<String>,
-        window: Option<&mut Window>,
-        cx: &mut Context<Settings>,
-    ) {
-        if self.state.async_state.is_in_flight() {
-            return;
-        }
-        self.clear_prompt(window, cx);
-        self.mutate_network(
-            NetworkMutation {
-                pending_status: format!("Connecting to {ssid}…"),
-                done_status: format!("Connected to {ssid}."),
-                fail_status: "Wi-Fi connection failed.",
-                notice: "Connected",
-                ok_event: "wifi-connected",
-                fail_event: "wifi-connect-failed",
-            },
-            move |backend| backend.connect(&network_path, passphrase),
-            cx,
-        );
-    }
-
-    fn disconnect_wifi_station(&mut self, device_path: String, cx: &mut Context<Settings>) {
-        self.mutate_network(
-            NetworkMutation {
-                pending_status: "Disconnecting Wi-Fi…".into(),
-                done_status: "Wi-Fi disconnected.".into(),
-                fail_status: "Could not disconnect Wi-Fi.",
-                notice: "Disconnected",
-                ok_event: "wifi-disconnected",
-                fail_event: "wifi-disconnect-failed",
-            },
-            move |backend| backend.disconnect(&device_path),
-            cx,
-        );
-    }
-
-    fn forget_wifi_network(&mut self, known_path: String, ssid: String, cx: &mut Context<Settings>) {
-        self.mutate_network(
-            NetworkMutation {
-                pending_status: format!("Forgetting {ssid}…"),
-                done_status: format!("Forgot {ssid}."),
-                fail_status: "Could not forget network.",
-                notice: "Network forgotten",
-                ok_event: "wifi-forgotten",
-                fail_event: "wifi-forget-failed",
-            },
-            move |backend| backend.forget(&known_path),
-            cx,
-        );
     }
 }
 
@@ -548,6 +454,11 @@ mod tests {
             snapshot: Mutex::new(sample_snapshot(None)),
             fail_connect: false,
         };
+        let WifiState::Available(station) = backend.fetch().wifi else {
+            unreachable!()
+        };
+        let adapter = Adapter::from(&station);
+        let network = station.networks[0].clone();
         let mut state = NetworkState::new();
         assert!(state.begin_refresh());
         assert!(
@@ -555,13 +466,13 @@ mod tests {
             "mutation must be blocked while refresh is in flight"
         );
         assert!(
-            !state.open_prompt("/net/connman/iwd/0/2/net1".into(), "StudioNet".into()),
+            !state.open_prompt(network.clone()),
             "prompt must be blocked while refresh is in flight"
         );
         state.finish_refresh(backend.fetch());
         assert_eq!(state.footer_status(), "Ethernet connected · Wi-Fi ready");
 
-        assert!(state.open_prompt("/net/connman/iwd/0/2/net1".into(), "StudioNet".into()));
+        assert!(state.open_prompt(network.clone()));
         assert!(state.wifi_prompt.is_some());
         assert!(
             !state.can_submit_passphrase(true, false),
@@ -576,12 +487,14 @@ mod tests {
         assert!(state.begin_mutation("Connecting to StudioNet…"));
         assert!(!state.can_submit_passphrase(false, false));
         assert!(!state.begin_mutation("Second op"));
-        assert!(!state.open_prompt("/other".into(), "Other".into()));
+        assert!(!state.open_prompt(WifiNetwork {
+            path: "/other".into(),
+            ssid: "Other".into(),
+            ..network.clone()
+        }));
         assert!(!state.async_state.can_refresh());
 
-        let err = run_network_mutation(&backend, |b| {
-            b.connect("/net/connman/iwd/0/2/net1", Some("wrong".into()))
-        });
+        let err = Action::Connect(network.clone(), Some("wrong".into())).run(&backend, &adapter);
         assert!(
             state
                 .finish_mutation(err, "Connected.", "Connected", "Wi-Fi connection failed.")
@@ -591,9 +504,7 @@ mod tests {
         assert_eq!(state.footer_status(), "Wi-Fi connection failed.");
 
         assert!(state.begin_mutation("Connecting to StudioNet…"));
-        let ok = run_network_mutation(&backend, |b| {
-            b.connect("/net/connman/iwd/0/2/net1", Some("correct-horse".into()))
-        });
+        let ok = Action::Connect(network.clone(), Some("correct-horse".into())).run(&backend, &adapter);
         assert!(
             state
                 .finish_mutation(ok, "Connected to StudioNet.", "Connected", "Wi-Fi connection failed.")
