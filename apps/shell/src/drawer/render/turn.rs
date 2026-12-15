@@ -963,7 +963,7 @@ impl AgentSurface {
                                             .id(("brief-effect", turn.turn))
                                             .role(Role::Label)
                                             .aria_label("Messages and files sent to a Model can’t be recalled.")
-                                            .child("Can’t be recalled once sent"),
+                                            .child("Sent messages and files can’t be recalled."),
                                     )
                                 },
                             ),
