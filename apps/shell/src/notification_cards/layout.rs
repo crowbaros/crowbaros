@@ -171,7 +171,7 @@ impl Layout {
         let mut excess = self.height() - available;
         'shorten: for limit in (1..SUMMARY_LINES + BODY_LINES).rev() {
             for row in self.rows.iter_mut().rev() {
-                if padding(excess) >= 1. {
+                if excess <= 0. || (limit == 1 && padding(excess) >= 1.) {
                     break 'shorten;
                 }
                 if row.summary + row.body > limit {
