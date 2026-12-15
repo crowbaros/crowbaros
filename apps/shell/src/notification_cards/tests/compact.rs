@@ -104,3 +104,43 @@ fn a_compact_dismissal_mark_belongs_only_to_a_persistent_card(cx: &mut TestAppCo
         assert_eq!(ids, [1]);
     });
 }
+
+#[gpui::test]
+fn three_cards_use_the_available_lines_at_fractional_scale(cx: &mut TestAppContext) {
+    use gpui::{Bounds, DevicePixels, DisplayId, point};
+    let model = test_model(LauncherClient::default(), cx);
+    cx.simulate_display_geometry_change(
+        DisplayId::new(1),
+        Bounds::new(point(px(0.), px(0.)), size(px(320.), px(200.))),
+        Some(size(DevicePixels(640), DevicePixels(400))),
+    );
+    for id in 1..=3 {
+        show(&model, id, "Copy complete", "Three documents copied.", cx);
+    }
+    let handle = model.read_with(cx, |m, _| m.notify_window.unwrap().0);
+    for (scale, width, has_body) in [
+        (1.25, 320., true),
+        (1.75, 320., false),
+        (2., 296., false),
+        (1.25, 320., true),
+    ] {
+        let mut view = window(&model, cx);
+        view.simulate_scale_factor_change(scale);
+        view.run_until_parked();
+        let (now, place) = model.read_with(cx, |m, _| m.notify_window.unwrap());
+        assert_eq!(place.width, width, "at {scale}");
+        assert!(place.top + place.height + DOCK_HEIGHT < 400. / scale);
+        assert_eq!(handle, now);
+        view.update(|w, cx| {
+            let cards = w.root::<super::super::CardsView>().unwrap().unwrap();
+            let layout = &cards.read(cx).layout;
+            assert_eq!(layout.rows.len(), 3);
+            assert!(layout.rows.iter().all(|r| (r.body > 0) == has_body), "at {scale}");
+            assert_eq!(w.viewport_size(), size(px(place.width), px(place.height)));
+        });
+        let wakes = cx.frame_wake_count(handle);
+        cx.update(|cx| follow_agent(&model, cx));
+        cx.run_until_parked();
+        assert_eq!(cx.frame_wake_count(handle), wakes);
+    }
+}
