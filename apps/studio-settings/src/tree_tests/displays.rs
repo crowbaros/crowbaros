@@ -414,8 +414,8 @@ fn the_active_mode_and_rate_fit_with_the_draft_in_a_short_window() {
     keypress(cx, "enter");
     let scroll = cx.read(|cx| view.read(cx).navigation.content.clone());
     for (scale, previous) in [
-        ("100%", "3840×2160 · 119.88 Hz"),
-        ("150%", "100% · 3840×2160 · 119.88 Hz"),
+        ("100%", "Active settings\n3840×2160 · 119.88 Hz"),
+        ("150%", "Active · 100%\n3840×2160 · 119.88 Hz"),
     ] {
         if scale == "150%" {
             resize(cx, 980., 720.);
@@ -426,7 +426,7 @@ fn the_active_mode_and_rate_fit_with_the_draft_in_a_short_window() {
         let summary = format!("Virtual-1, {scale}, 1920×1080 · 60 Hz");
         assert_eq!(
             summary_description(cx, &summary),
-            Some(format!("Pending changes. Active · {previous}"))
+            Some(format!("Pending changes. {previous}"))
         );
         let comparison = cx.debug_bounds("Display comparison").unwrap();
         let area = scroll.bounds();
