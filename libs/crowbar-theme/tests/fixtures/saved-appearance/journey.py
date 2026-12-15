@@ -25,6 +25,18 @@ PEERS = {
     "editor": ("crowbar-launcher", "trials::connections"),
 }
 COMMANDS = {"crowbar-cli": "crowbar", "crowbaros-theme-studio": "crowbaros-theme-studio"}
+INTERFACE = {"family": "inter", "size": "large", "weight": "regular"}
+MONOSPACE = {"family": "jetbrains-mono", "size": "medium", "weight": "semibold"}
+
+
+def typography(theme):
+    return {
+        "locked": {"interface": INTERFACE, "monospace": None},
+        "adjustment": {
+            "interface": INTERFACE if theme == "harbor" else None,
+            "monospace": MONOSPACE if theme == "harbor" else None,
+        },
+    }
 
 
 def binaries(interface):
@@ -175,6 +187,16 @@ class Account:
         )
         assert current["theme_id"] == active["theme_id"] == theme
         if revision:
+            assert active.get("typography") == typography(theme)
+            assert current["typography"] == {
+                "interface": {
+                    **INTERFACE, "source": "locked", "adjustment": INTERFACE if theme == "harbor" else None,
+                },
+                "monospace": (
+                    {**MONOSPACE, "source": "adjustment", "adjustment": MONOSPACE}
+                    if theme == "harbor" else self.default_fonts["monospace"]
+                ),
+            }
             assert current["visuals"] == active["visuals"] == {
                 **self.defaults, "style": "classic", "density": "compact", "dock_icons": "large", "effects": "minimal",
             }
@@ -230,6 +252,7 @@ class Account:
         assert preview["trial"] and preview["active"]["theme_id"] == "nullkeel-light"
         assert preview["revision"] == committed["revision"]
         assert preview["active"]["visuals"] == committed["visuals"]
+        assert preview["active"]["typography"] == typography("nullkeel-light")
         current = self.cli("appearance", "get")
         if receipt is not None:
             trial = current.pop("trial")
@@ -266,7 +289,9 @@ class Account:
         self.create_theme()
         self.interrupt_first_save()
         with self.desktop() as shell:
-            self.defaults = self.saved(shell, 0, "nullkeel-dark")["visuals"]
+            initial = self.saved(shell, 0, "nullkeel-dark")
+            self.defaults = initial["visuals"]
+            self.default_fonts = initial["typography"]
             with self.peer("settings") as settings:
                 for revision in range(1, 5):
                     assert int(settings.readline()) == revision
@@ -294,6 +319,8 @@ class Account:
         assert reset["revision"] == 7 and reset["theme_id"] == "nullkeel-dark"
         assert reset["automation_paused"] and not reset["reduced_motion"]
         assert reset["visuals"] == self.defaults
+        assert reset["typography"] == self.default_fonts
+        print("The interface lock followed previews and switches. Harbor kept its own monospace. Reset cleared both.")
         print("Restart restored the missing Foot palette. Offline recovery retained the motion preference.")
         assert self.connected == PEERS.keys(), f"Missing peers: {sorted(PEERS.keys() - self.connected)}"
         print(f"Revision {reset['revision']} reached with peers {', '.join(sorted(self.connected))}.")

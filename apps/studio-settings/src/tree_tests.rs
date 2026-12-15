@@ -2054,6 +2054,14 @@ pub(crate) mod tests {
         cx.simulate_keystrokes("ctrl-i ctrl-f");
         keypress(cx, "enter");
         cx.simulate_keystrokes("end down right");
+        keypress(cx, "ctrl-shift-t");
+        super::styles::choose(cx, "Font pair", "Modern");
+        super::styles::choose(cx, "Interface size", "Large");
+        super::styles::choose(cx, "Monospace weight", "Semibold");
+        click_control(cx, Role::Switch, "Lock interface font");
+        cx.simulate_keystrokes("ctrl-i ctrl-f");
+        keypress(cx, "enter");
+        keypress(cx, "down");
         let held = store.lock_appearance().unwrap();
         cx.simulate_keystrokes("ctrl-s");
         drop(held);
