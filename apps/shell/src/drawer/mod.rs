@@ -678,6 +678,9 @@ impl AgentSurface {
         ) {
             let ignored = self.model.update(cx, |m, _| m.agent.spelling_scope());
             self.input.update(cx, |input, cx| {
+                if !self.model.read(cx).agent.composer_visible() {
+                    input.close_context_menu(cx);
+                }
                 input.check_spelling(ignored, cx);
                 input.set_suggestion(self.model.read(cx).agent.suggestion().map(str::to_owned), cx);
             });

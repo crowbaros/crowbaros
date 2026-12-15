@@ -1020,7 +1020,8 @@ impl Element for ComposerElement {
 }
 
 impl Render for Composer {
-    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        self.writing.track_focus(&self.focus_handle, window, cx);
         div()
             .id("writing-field")
             .role(Role::MultilineTextInput)

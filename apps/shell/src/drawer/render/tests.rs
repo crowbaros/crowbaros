@@ -5074,3 +5074,53 @@ fn spelling_never_sends_on_enter_even_before_the_first_menu_frame(cx: &mut gpui:
     win.simulate_keystrokes("enter");
     assert!(model.read_with(win, |m, _| m.agent.state().sending()));
 }
+
+#[gpui::test]
+fn leaving_the_composer_cancels_pending_and_ready_spelling_menus(cx: &mut gpui::TestAppContext) {
+    use gpui::{Focusable, Keystroke, px, size};
+    let _updates = cx.update(|cx| {
+        crowbar_ui::spelling::install_for_tests(
+            || crowbar_spelling::Checker::for_tests(&["installation"]),
+            |_| Ok(()),
+            cx,
+        )
+    });
+    cx.update(crate::ui::bind_keys);
+    cx.update(crate::composer::bind);
+    for ready in [false, true] {
+        let model = open_review(cx);
+        let (view, win) = cx
+            .add_window_view(|_, cx| super::AgentSurface::new(model.clone(), "Virtual-1".into(), 0., 480., false, cx));
+        win.simulate_resize(size(px(480.), px(800.)));
+        win.update(|w, cx| w.focus(&view.read(cx).input.focus_handle(cx), cx));
+        win.run_until_parked();
+        win.simulate_input("instalation");
+        if ready {
+            win.simulate_keystrokes("menu");
+            assert!(
+                crowbar_ui::capture_window_tree(win)
+                    .unwrap()
+                    .nodes
+                    .iter()
+                    .any(|(_, n)| n.label() == Some("installation"))
+            );
+        }
+        win.update(|w, cx| {
+            if !ready {
+                w.dispatch_keystroke(Keystroke::parse("shift-f10").unwrap(), cx);
+            }
+            assert!(view.read(cx).input.read(cx).has_context_menu());
+            w.dispatch_keystroke(Keystroke::parse("ctrl-l").unwrap(), cx);
+        });
+        win.run_until_parked();
+        assert!(model.read_with(win, |m, _| m.agent.state().list_view()));
+        assert!(!view.read_with(win, |v, cx| v.input.read(cx).has_context_menu()));
+        assert!(
+            crowbar_ui::capture_window_tree(win)
+                .unwrap()
+                .nodes
+                .iter()
+                .all(|(_, n)| n.label() != Some("installation"))
+        );
+    }
+}

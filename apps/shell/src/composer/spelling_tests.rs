@@ -367,3 +367,20 @@ fn participation_requires_explicit_opt_in_and_excludes_even_revealed_secrets(cx:
         });
     }
 }
+
+#[gpui::test]
+fn typing_keeps_unaffected_finished_words_visible_until_the_next_result(cx: &mut TestAppContext) {
+    let _updates = cx.update(|cx| install_for_tests(vocabulary, |_| Ok(()), cx));
+    let (input, win) = field(cx);
+    input.update(win, |input, cx| input.set_text("teh wrold ", cx));
+    assert_eq!(marks(&input, win), vec![0..3, 4..9]);
+    win.update(|w, cx| {
+        input.update(cx, |input, cx| {
+            input.replace_text_in_range(None, "a", w, cx);
+            assert_eq!(input.writing.marks().collect::<Vec<_>>(), vec![0..3, 4..9]);
+            input.replace_text_in_range(Some(0..3), "the", w, cx);
+            assert_eq!(input.writing.marks().count(), 0);
+        });
+    });
+    assert_eq!(marks(&input, win), vec![4..9]);
+}

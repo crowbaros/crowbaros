@@ -61,8 +61,9 @@ for structured input. A sensitive buffer stays excluded even when revealed.
 Keep one `IgnoredWords` per draft, answer or edit and pass a fresh one for
 the next edit, even if the text is identical.
 
-Call `changed` after each edit, including pasted, restored and composing
-text, and `moved` on caret motion. Use `runs` for the unmarked text style
+Use `track_focus` to dismiss choices on blur. Call `changed` after each
+edit, including pasted, restored and composing text, and `moved` on caret
+motion. Use `runs` for the unmarked text style
 and `description` for accessibility. The control keeps input method
 composition styling. Route keyboard and pointer requests to `open` with
 a caret or a hit on a character, keep the field focused, and attach
