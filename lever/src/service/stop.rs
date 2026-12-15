@@ -16,7 +16,12 @@ impl Service {
     pub(super) fn handle_stop_all(&mut self, log: &mut Log) -> RequestOutcome {
         self.cancel_idle_compactions(None);
         self.cancel_reviews(None, None);
-        let threads = self.threads_to_stop();
+        let queued = self.recorded().queued_threads().unwrap_or_else(|err| {
+            store_failed(log, &err);
+            self.record().retry_stop(PendingStop::AllQueues);
+            Vec::new()
+        });
+        let threads = self.threads_to_stop(queued);
         let mut broadcasts = self.cancel_suggestions(None);
         for tid in &threads {
             broadcasts.extend(self.stop_thread(tid, None, log));
@@ -192,6 +197,12 @@ impl Service {
         let mut updates = Vec::new();
         let result = match &stop {
             PendingStop::Review(child) => self.record().cancel_task(child).map(|()| Vec::new()),
+            PendingStop::AllQueues => self.recorded().queued_threads().map(|threads| {
+                threads
+                    .into_iter()
+                    .flat_map(|thread| self.stop_thread(&thread, None, log))
+                    .collect()
+            }),
             PendingStop::Queue(thread) => self.drop_queued(thread),
             PendingStop::Waits(thread) => self.hold_waits_for_stop(thread.as_deref(), log),
             PendingStop::NewWaits(thread) => self.record().stop_new_waits(thread.as_deref()).map(|()| Vec::new()),

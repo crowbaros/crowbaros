@@ -2,11 +2,12 @@
 //! decomposed turn-initiation flow.
 
 use super::decode::SendRequest;
-use super::instances::{ProjectCheck, ReviewFolders};
+use super::delegation::ReviewDelivery;
+use super::instances::{ProjectCheck, ProjectResult, ReviewFolders};
 use super::journal::UNSAVED_RETRY;
 use super::record_parts::{PART_BYTES, Part, TURNS_READ_AT_ONCE, can_change, slice_from};
 use super::shares::AttachedSharePayload;
-use super::turns::{PendingMoveCommit, TurnDispatch, Wanted, WorkingTurn};
+use super::turns::{PendingMoveCommit, TaskContext, TurnDispatch, Wanted, WorkingTurn};
 use super::wire::{
     ACTIVITY, Broadcast, Effects, EventFrame, PeerReply, RecordPart, ReplyFrame, RequestOutcome,
     THREAD_LIST_SUBSCRIPTION, ThreadChange, default_cwd, error_outcome, error_reply, initial_title, queued_event,
@@ -19,7 +20,8 @@ use crate::harness::REVIEW_ACCESS;
 use crate::harness::{HarnessConfig, ModelCatalog, SessionHistory};
 use crate::log::Log;
 use crate::store::{
-    HandoffKind, NewThread, ReviewGroup, ReviewPlan, ReviewReturn, ThreadMeta, ThreadRecord, WaitRecord,
+    HandoffKind, NewThread, ReviewFolder, ReviewGroup, ReviewPlan, ReviewReturn, TaskEvidence, ThreadMeta,
+    ThreadRecord, WaitRecord,
 };
 use crate::sys;
 use crate::version::LEVER_VERSION;
@@ -33,7 +35,11 @@ use std::collections::HashSet;
 #[derive(Clone, Copy)]
 enum SendOrigin<'a> {
     Client(SendClient),
-    Queued { from_surface: bool, from_person: bool },
+    Queued {
+        from_surface: bool,
+        from_person: bool,
+        person_retry: bool,
+    },
     Wait(&'a WaitRecord),
     TaskResult(&'a ReviewReturn),
     Review(&'a ReviewGroup),
@@ -62,7 +68,11 @@ impl SendOrigin<'_> {
             Self::Client(SendClient {
                 caller: SendCaller::Person,
                 ..
-            })
+            }) | Self::Queued {
+                from_person: true,
+                person_retry: true,
+                ..
+            }
         )
     }
 }
@@ -364,9 +374,8 @@ impl Service {
         kind: HandoffKind,
         from_harness: Option<&str>,
     ) -> Option<String> {
-        let att_dir = self.recorded().attachments_dir(thread_id);
-        let rec = self.recorded().as_stored(thread_id).ok().flatten()?;
         let reason = match kind {
+            HandoffKind::Tasks => return None,
             HandoffKind::Project => handoff::HandoffReason::Project { new_cwd: cwd },
             HandoffKind::Harness => handoff::HandoffReason::Harness {
                 from_harness: from_harness.unwrap_or("the previous harness"),
@@ -378,6 +387,8 @@ impl Service {
                 to_harness,
             },
         };
+        let att_dir = self.recorded().attachments_dir(thread_id);
+        let rec = self.recorded().as_stored(thread_id).ok().flatten()?;
         handoff::render_thread_handoff_for_reason(
             &rec,
             reason,
@@ -419,91 +430,138 @@ impl Service {
         let mut broadcasts = Vec::new();
         let wanted: Vec<String> = self.turns.threads_wanting_drain().map(|(tid, _)| tid.clone()).collect();
         for thread_id in wanted {
-            if self.turns.has_working_turn(&thread_id) {
-                self.turns.drain_done(&thread_id);
-                continue;
-            }
-            if self.session_change_pending(&thread_id)
-                || self.turns.has_pending_steer(&thread_id)
-                || self.turns.has_waiting_subagent_request(&thread_id)
-            {
-                continue;
-            }
-            let Ok(archived) = self.recorded().archived(&thread_id) else {
-                self.turns.retry_drain(&thread_id, UNSAVED_RETRY);
-                continue;
-            };
-            if archived || !self.is_thread_instance_runnable(&thread_id) {
-                self.turns.drain_done(&thread_id);
-                continue;
-            }
-            let next = match self.recorded().next_queued(&thread_id) {
-                Ok(next) => next,
-                Err(err) => {
-                    self.turns.retry_drain(&thread_id, UNSAVED_RETRY);
-                    store_failed(log, &err);
-                    continue;
-                }
-            };
-            let Some((behind, queued)) = next else {
-                self.turns.drain_done(&thread_id);
-                continue;
-            };
-            // Mark "going" before sending so a later store failure cannot replay the message.
-            match self.record().queued_goes(&thread_id, &queued.id) {
-                Ok(true) => {}
-                Ok(false) => continue,
-                Err(err) => {
-                    self.turns.retry_drain(&thread_id, UNSAVED_RETRY);
-                    store_failed(log, &err);
-                    continue;
-                }
-            }
-            let origin = SendOrigin::Queued {
-                from_surface: queued.from_surface || queued.context.is_some(),
-                from_person: queued.from_person,
-            };
-            let queued_share = self.turns.shares_mut().take_queued_share(&queued.id);
-            let effective_share = match queued_share.clone() {
-                Some(share) => Some(share),
-                None if queued.had_shares => Some(AttachedSharePayload {
-                    thread_id: thread_id.clone(),
-                    prompt: Some(
-                        "[Note: the share attached when this message was queued was cleared when Lever restarted and was not delivered. Ask the person or use a share tool if you still need it.]"
-                            .to_string(),
-                    ),
-                    images: Vec::new(),
-                    audits: Vec::new(),
-                    pending_alias: None,
-                }),
-                None => None,
-            };
-            let outcome = match SendRequest::to_thread_with_attachments(
-                &thread_id,
-                &queued.text,
-                queued.images.clone(),
-                queued.documents.clone(),
-            ) {
-                Ok(request) => self.send_message(origin, &request, effective_share, None, log),
-                Err(outcome) => outcome,
-            };
-            if outcome.reply.as_ref().and_then(ReplyFrame::sent_turn).is_none() {
-                if let Some(share) = queued_share {
-                    self.turns.shares_mut().keep_queued_share(queued.id.clone(), share);
-                }
-                self.record().queued_waits_again(&thread_id, &queued.id, log);
-                continue;
-            }
-            self.record().queued_went(&thread_id, &queued.id, log);
-            let mut sent = queued.clone();
-            sent.state = QueuedState::Sent;
-            broadcasts.push(Broadcast {
-                thread_id: thread_id.clone(),
-                message: queued_event(&thread_id, behind, &sent),
-            });
-            broadcasts.extend(outcome.broadcasts);
+            self.drain_queue(&thread_id, false, &mut broadcasts, log);
         }
         broadcasts
+    }
+
+    fn uses_review_access(&self, thread: &str, instance: &str, cwd: &str, mode: &str) -> Result<bool, String> {
+        Ok(mode == REVIEW_ACCESS.id()
+            && self
+                .recorded()
+                .review_session(thread, instance)?
+                .is_some_and(|review| review.cwd == cwd))
+    }
+
+    fn needs_access_choice(&self, thread: &str, meta: &ThreadMeta, instance: &str) -> Result<bool, String> {
+        Ok(self.configured_access(instance)
+            && (meta.session_instance.as_deref() != Some(instance)
+                || !self.recorded().source_access(thread, &meta.cwd)?)
+            && !self.uses_review_access(thread, instance, &meta.cwd, &meta.mode)?)
+    }
+
+    fn queue_needs_person(&self, thread: &str) -> Result<bool, String> {
+        let record = self.recorded();
+        let Some(meta) = record.meta(thread)? else {
+            return Ok(false);
+        };
+        if meta.has_pending_move() && record.needs_task_handoff(thread)? {
+            return Ok(true);
+        }
+        let Some(instance) = self.resolve_thread_instance(&meta) else {
+            return Ok(false);
+        };
+        self.needs_access_choice(thread, &meta, &instance)
+    }
+
+    fn drain_queue(&mut self, thread_id: &str, person_retry: bool, broadcasts: &mut Vec<Broadcast>, log: &mut Log) {
+        if self.turns.has_working_turn(thread_id) {
+            self.turns.drain_done(thread_id);
+            return;
+        }
+        if self.session_change_pending(thread_id)
+            || self.turns.has_pending_steer(thread_id)
+            || self.turns.has_waiting_subagent_request(thread_id)
+        {
+            return;
+        }
+        let Ok(archived) = self.recorded().archived(thread_id) else {
+            self.turns.retry_drain(thread_id, UNSAVED_RETRY);
+            return;
+        };
+        if archived || !self.is_thread_instance_runnable(thread_id) {
+            self.turns.drain_done(thread_id);
+            return;
+        }
+        let next = match self.recorded().next_queued(thread_id) {
+            Ok(next) => next,
+            Err(err) => {
+                self.turns.retry_drain(thread_id, UNSAVED_RETRY);
+                store_failed(log, &err);
+                return;
+            }
+        };
+        let Some((behind, queued)) = next else {
+            self.turns.drain_done(thread_id);
+            return;
+        };
+        if !person_retry || !queued.from_person {
+            match self.queue_needs_person(thread_id) {
+                Ok(false) => {}
+                Ok(true) => {
+                    self.turns.drain_done(thread_id);
+                    return;
+                }
+                Err(err) => {
+                    self.turns.retry_drain(thread_id, UNSAVED_RETRY);
+                    store_failed(log, &err);
+                    return;
+                }
+            }
+        }
+        match self.record().queued_goes(thread_id, &queued.id) {
+            Ok(true) => {}
+            Ok(false) => return,
+            Err(err) => {
+                self.turns.retry_drain(thread_id, UNSAVED_RETRY);
+                store_failed(log, &err);
+                return;
+            }
+        }
+        let origin = SendOrigin::Queued {
+            from_surface: queued.from_surface || queued.context.is_some(),
+            from_person: queued.from_person,
+            person_retry,
+        };
+        let queued_share = self.turns.shares_mut().take_queued_share(&queued.id);
+        let effective_share = match queued_share.clone() {
+            Some(share) => Some(share),
+            None if queued.had_shares => Some(AttachedSharePayload {
+                thread_id: thread_id.to_owned(),
+                prompt: Some(
+                    "[Note: the share attached when this message was queued was cleared when Lever restarted and was not delivered. Ask the person or use a share tool if you still need it.]"
+                        .to_string(),
+                ),
+                images: Vec::new(),
+                audits: Vec::new(),
+                pending_alias: None,
+            }),
+            None => None,
+        };
+        let outcome = match SendRequest::to_thread_with_attachments(
+            thread_id,
+            &queued.text,
+            queued.images.clone(),
+            queued.documents.clone(),
+        ) {
+            Ok(request) => self.send_message(origin, &request, effective_share, None, log),
+            Err(outcome) => outcome,
+        };
+        if outcome.reply.as_ref().and_then(ReplyFrame::sent_turn).is_none() {
+            if let Some(share) = queued_share {
+                self.turns.shares_mut().keep_queued_share(queued.id.clone(), share);
+            }
+            self.record().queued_waits_again(thread_id, &queued.id, log);
+            return;
+        }
+        self.record().queued_went(thread_id, &queued.id, log);
+        let mut sent = queued.clone();
+        sent.state = QueuedState::Sent;
+        broadcasts.push(Broadcast {
+            thread_id: thread_id.to_owned(),
+            message: queued_event(thread_id, behind, &sent),
+        });
+        broadcasts.extend(outcome.broadcasts);
     }
 
     fn return_reviews(
@@ -525,9 +583,13 @@ impl Service {
                 self.record().keep_return(target, false);
                 continue;
             }
-            let text = match self.review_return_text(&target) {
-                Ok(Some(text)) => text,
-                Ok(None) => {
+            let text = match self.review_delivery(&target) {
+                Ok(ReviewDelivery::Send(text)) => text,
+                Ok(ReviewDelivery::Wait) => {
+                    self.record().keep_return(target, false);
+                    continue;
+                }
+                Ok(ReviewDelivery::Hold) => {
                     if let Err(err) = self.record().hold_review(&target) {
                         store_failed(log, &err);
                         self.record().keep_return(target, true);
@@ -826,7 +888,13 @@ impl Service {
                 || request.mode.is_some()
                 || request.cwd.is_some()
                 || assignment.is_some() && (request.model.is_some() || request.effort.is_some()))
-                && let Err((code, message)) = super::delegation::check_review_change(self.recorded(), thread, true)
+                && let Err((code, message)) = self.check_review_selection(
+                    thread,
+                    request.instance.as_deref(),
+                    request.mode.as_deref(),
+                    request.cwd.as_deref(),
+                    client.caller == SendCaller::Person,
+                )
             {
                 return error_outcome(code, &message);
             }
@@ -859,12 +927,18 @@ impl Service {
         log: &mut Log,
     ) -> RequestOutcome {
         let mut outcome = self.send_message(SendOrigin::Client(client), request, attached, pre_thread_id, log);
-        if let Some(WireReply::Sent { thread, .. } | WireReply::Queued { thread, .. }) =
-            outcome.reply.as_ref().and_then(ReplyFrame::as_reply)
-        {
+        let reply = outcome.reply.as_ref().and_then(ReplyFrame::as_reply);
+        if let Some(WireReply::Sent { thread, .. } | WireReply::Queued { thread, .. }) = reply {
             outcome
                 .broadcasts
                 .extend(self.message_accepted(thread, client.caller, log));
+            if matches!(reply, Some(WireReply::Queued { .. }))
+                && client.caller == SendCaller::Person
+                && !self.thread_busy(thread)
+                && self.queue_needs_person(thread) == Ok(true)
+            {
+                self.drain_queue(thread, true, &mut outcome.broadcasts, log);
+            }
         }
         outcome
     }
@@ -1339,6 +1413,21 @@ impl Service {
             ));
         }
 
+        let moves_tasks = is_cross_instance_move
+            && self
+                .recorded()
+                .needs_task_handoff(tid)
+                .map_err(|e| error_outcome(ErrorCode::StorageError, &e))?;
+        if moves_tasks
+            && (!origin.can_choose_access()
+                || !super::delegation::access_covers_review(inst.kind, parsed.requested_mode.unwrap_or(&meta.mode)))
+        {
+            return Err(error_outcome(
+                ErrorCode::Refused,
+                super::delegation::move_access_refusal(&meta),
+            ));
+        }
+
         if let SendOrigin::Client(client) = origin
             && meta.needs_history
             && let Some(session_id) = meta.harness_session_id.as_deref().filter(|s| !s.is_empty())
@@ -1397,9 +1486,32 @@ impl Service {
             model: parsed.requested_model,
             effort: parsed.requested_effort,
         };
+        let first_queued = if matches!(origin, SendOrigin::Client(_)) {
+            self.recorded()
+                .next_queued(tid)
+                .map_err(|err| error_outcome(ErrorCode::StorageError, &err))?
+        } else {
+            None
+        };
         if let SendOrigin::Client(client) = origin
-            && (self.recorded().has_queued(tid) || steer_pending || self.recorded().task_pending(tid))
+            && (first_queued.is_some() || steer_pending || self.recorded().task_pending(tid))
         {
+            if !busy
+                && client.caller == SendCaller::Person
+                && first_queued.is_some_and(|(_, next)| !next.from_person)
+                && (moves_tasks
+                    || requested_different_target && parsed.requested_mode.is_some() && inst.kind.configured_access()
+                    || self
+                        .needs_access_choice(tid, &meta, &instance_id)
+                        .map_err(|err| error_outcome(ErrorCode::StorageError, &err))?)
+            {
+                let reason = if is_cross_instance_move {
+                    "A message from another thread is first in line. Remove it or choose the original harness."
+                } else {
+                    "A message from another thread is first in line. Remove it before confirming access."
+                };
+                return Err(error_outcome(ErrorCode::Refused, reason));
+            }
             if requested_different_target {
                 if self.any_free_models_stale_for(&instance_id) {
                     return Err(error_outcome(
@@ -1686,49 +1798,53 @@ impl Service {
         let mode = parsed.requested_mode.map(str::to_string).unwrap_or(meta.mode.clone());
 
         let handoff_kind = meta.effective_handoff_kind();
-        let (move_commit, existing_session_id) =
-            if let Some(from_id) = meta.session_instance.as_deref().filter(|s| *s != instance_id.as_str()) {
-                let old_sid = meta.harness_session_id.clone().filter(|s| !s.is_empty());
-                let shared_resume = shared_continuation_key && old_sid.is_some() && !meta.needs_handoff;
-                let from_cfg = self.instance_config(from_id);
-                let snap = meta.pending_move.as_ref();
-                let from_harness_name = snap
-                    .and_then(|p| p.harness_name.clone())
-                    .filter(|s| !s.is_empty())
-                    .or_else(|| self.resolve_thread_harness_name(Some(from_id), None))
-                    .unwrap_or_else(|| from_id.to_string());
-                let from_kind = snap.and_then(|p| p.kind).or_else(|| from_cfg.map(|c| c.kind));
-                let from_accent = snap
-                    .and_then(|p| p.accent.clone())
-                    .or_else(|| from_cfg.map(|c| c.accent.clone()).filter(|s| !s.is_empty()));
-                let from_model = snap.and_then(|p| p.model.clone());
-                let mode_changed_to = snap
-                    .is_some_and(|p| p.mode_tightened && parsed.requested_mode.is_none())
-                    .then(|| mode.clone());
-                let commit = PendingMoveCommit {
-                    from_instance: from_id.to_string(),
-                    from_harness_name,
-                    from_kind,
-                    from_accent,
-                    from_model,
-                    to_instance: instance_id.clone(),
-                    to_harness_name: inst.name.clone(),
-                    to_kind: Some(inst.kind),
-                    to_accent: (!inst.accent.is_empty()).then(|| inst.accent.clone()),
-                    to_model: model.clone(),
-                    old_session_id: old_sid.clone(),
-                    old_continuation_key: old_ck,
-                    mode_changed_to,
-                    shared_resume,
-                    retried_fresh: false,
-                    committed: false,
-                    had_needs_history,
-                };
-                let sess = if shared_resume { old_sid } else { None };
-                (Some(commit), sess)
-            } else {
-                (None, meta.harness_session_id)
+        let (move_commit, existing_session_id) = if let Some(from_id) =
+            meta.session_instance.as_deref().filter(|s| *s != instance_id.as_str())
+        {
+            let old_sid = meta.harness_session_id.clone().filter(|s| !s.is_empty());
+            let shared_resume =
+                shared_continuation_key && old_sid.is_some() && matches!(handoff_kind, None | Some(HandoffKind::Tasks));
+            let from_cfg = self.instance_config(from_id);
+            let snap = meta.pending_move.as_ref();
+            let from_harness_name = snap
+                .and_then(|p| p.harness_name.clone())
+                .filter(|s| !s.is_empty())
+                .or_else(|| self.resolve_thread_harness_name(Some(from_id), None))
+                .unwrap_or_else(|| from_id.to_string());
+            let from_kind = snap.and_then(|p| p.kind).or_else(|| from_cfg.map(|c| c.kind));
+            let from_accent = snap
+                .and_then(|p| p.accent.clone())
+                .or_else(|| from_cfg.map(|c| c.accent.clone()).filter(|s| !s.is_empty()));
+            let from_model = snap.and_then(|p| p.model.clone());
+            let mode_changed_to = snap
+                .is_some_and(|p| p.mode_tightened && parsed.requested_mode.is_none())
+                .then(|| mode.clone());
+            let commit = PendingMoveCommit {
+                from_instance: from_id.to_string(),
+                from_harness_name,
+                from_kind,
+                from_accent,
+                from_model,
+                to_instance: instance_id.clone(),
+                to_harness_name: inst.name.clone(),
+                to_kind: Some(inst.kind),
+                to_accent: (!inst.accent.is_empty()).then(|| inst.accent.clone()),
+                to_model: model.clone(),
+                old_session_id: old_sid.clone(),
+                old_continuation_key: old_ck,
+                mode_changed_to,
+                shared_resume,
+                retried_fresh: false,
+                committed: false,
+                had_needs_history,
+                confirmed_access: None,
+                ready_session: None,
             };
+            let sess = if shared_resume { old_sid } else { None };
+            (Some(commit), sess)
+        } else {
+            (None, meta.harness_session_id)
+        };
 
         Ok(SendTarget {
             thread_id,
@@ -1887,12 +2003,9 @@ impl Service {
                 match self.recorded().access_config(&target.thread_id) {
                     Ok(Some((baseline, cwd))) if cwd == target.cwd => format!("{baseline}/{}", target.mode),
                     Ok(None)
-                        if target.mode == REVIEW_ACCESS.id()
-                            && self
-                                .recorded()
-                                .review_session(&target.thread_id, &target.instance_id)
-                                .map_err(|err| error_outcome(ErrorCode::StorageError, &err))?
-                                .is_some_and(|review| review.cwd == target.cwd) =>
+                        if self
+                            .uses_review_access(&target.thread_id, &target.instance_id, &target.cwd, &target.mode)
+                            .map_err(|err| error_outcome(ErrorCode::StorageError, &err))? =>
                     {
                         target.mode.clone()
                     }
@@ -1999,19 +2112,29 @@ impl Service {
     pub(super) fn check_ready_reviews(&mut self, log: &mut Log) -> Vec<Broadcast> {
         let ready: Vec<_> = self
             .ready_reviews()
-            .map(|(child, active)| (child.clone(), active.turn, active.cwd.clone()))
+            .map(|(thread, active)| (thread.clone(), active.turn, active.cwd.clone(), active.task_context))
             .collect();
         let mut events = Vec::new();
-        for (child, turn, cwd) in ready {
-            let folders = self.review_folders(cwd);
-            let check = self.start_project_check(
-                None,
+        for (child, turn, cwd, context) in ready {
+            let project = if context.is_some() {
+                let Some(session) = self.thread_harness(&child).and_then(|h| h.session_for_thread(&child)) else {
+                    events.extend(self.fail_turn(&child, turn, "The parent session ended before the handoff.", log));
+                    continue;
+                };
+                ProjectCheck::Parent {
+                    thread: child.clone(),
+                    turn,
+                    cwd,
+                    session: session.to_owned(),
+                }
+            } else {
                 ProjectCheck::Prompt {
                     child: child.clone(),
                     turn,
-                    folders,
-                },
-            );
+                    folders: self.review_folders(cwd),
+                }
+            };
+            let check = self.start_project_check(None, project);
             if let Some(reply) = check.reply {
                 events.extend(self.fail_turn(
                     &child,
@@ -2026,13 +2149,57 @@ impl Service {
         events
     }
 
+    pub(super) fn checked_parent_prompt(
+        &mut self,
+        thread: &str,
+        turn: u64,
+        session: String,
+        folder: Option<&ReviewFolder>,
+        log: &mut Log,
+    ) -> Vec<Broadcast> {
+        let Some(active) = self.turns.working_turn(thread).filter(|active| {
+            active.turn == turn
+                && matches!(active.dispatch, TurnDispatch::WaitingForReview)
+                && active.stop_asked.is_none()
+        }) else {
+            return Vec::new();
+        };
+        let Some(folder) = folder else {
+            return self.fail_turn(thread, turn, "The parent's folder could not be verified.", log);
+        };
+        let evidence = match active.task_context {
+            Some(TaskContext::Report) => TaskEvidence::Report(turn),
+            Some(TaskContext::Handoff) => TaskEvidence::Handoff(turn),
+            None => return Vec::new(),
+        };
+        if let Err(message) = self.verify_task_recipient(thread, active, &session, folder, evidence) {
+            return self.fail_turn(thread, turn, &message, log);
+        }
+        let tasks = if active.task_context == Some(TaskContext::Handoff)
+            && !handoff::is_harness_slash_command(&active.message)
+        {
+            match self.task_handoff(thread, &folder.cwd) {
+                Ok(context) => context,
+                Err(message) => return self.fail_turn(thread, turn, &message, log),
+            }
+        } else {
+            None
+        };
+        let mut events = match self.commit_ready_move(thread, &session, log) {
+            Ok(events) => events,
+            Err(events) => return events,
+        };
+        events.extend(self.send_ready_prompt(thread, session, tasks, log));
+        events
+    }
+
     pub(super) fn checked_review_steer(
         &mut self,
         client: SendClient,
         turn: u64,
         request: &SendRequest,
         folders: &ReviewFolders,
-        resolved: Option<&[bool]>,
+        result: &ProjectResult,
         log: &mut Log,
     ) -> RequestOutcome {
         let changed = || error_outcome(ErrorCode::Refused, "This review turn has ended or is stopping.");
@@ -2049,7 +2216,7 @@ impl Service {
         let TurnDispatch::PromptInFlight { session_id } = &active.dispatch else {
             return changed();
         };
-        match self.verified_review_session(child, active, folders, resolved) {
+        match self.verified_review_session(child, active, folders, result) {
             Ok(id) if id == *session_id => self.send_client_message(client, request, None, None, log),
             Ok(_) => changed(),
             Err(outcome) => outcome,
@@ -2061,7 +2228,7 @@ impl Service {
         child: &str,
         active: &WorkingTurn,
         folders: &ReviewFolders,
-        resolved: Option<&[bool]>,
+        result: &ProjectResult,
     ) -> Result<String, RequestOutcome> {
         let refused = |message| error_outcome(ErrorCode::Refused, message);
         let Some((instance, session, false)) = self.review_slot(child) else {
@@ -2085,7 +2252,18 @@ impl Service {
         {
             return Err(refused("The live session does not match the requested review."));
         }
-        self.review_prompt_allowed(child, instance, session, folders, resolved)?;
+        self.review_prompt_allowed(child, instance, session, folders, result.matches())?;
+        let Some(folder) = result.folder() else {
+            return Err(refused("The task folder could not be checked."));
+        };
+        if !active.from_person
+            && !self
+                .recorded()
+                .task_folder_matches(child, folder, TaskEvidence::Assignment(active.turn))
+                .map_err(|err| error_outcome(ErrorCode::StorageError, &err))?
+        {
+            return Err(refused("The task’s folder changed before the message was sent."));
+        }
         Ok(sid.to_owned())
     }
 
@@ -2094,8 +2272,7 @@ impl Service {
         child: &str,
         turn: u64,
         folders: &ReviewFolders,
-        resolved: Option<&[bool]>,
-        observation: Option<&crate::observation::Observation>,
+        result: &ProjectResult,
         log: &mut Log,
     ) -> Vec<Broadcast> {
         let Some(active) = self.turns.working_turn(child).filter(|active| {
@@ -2105,7 +2282,7 @@ impl Service {
         }) else {
             return Vec::new();
         };
-        let session_id = match self.verified_review_session(child, active, folders, resolved) {
+        let session_id = match self.verified_review_session(child, active, folders, result) {
             Ok(sid) => sid,
             Err(outcome) => {
                 let why = outcome
@@ -2117,7 +2294,7 @@ impl Service {
             }
         };
         let message = active.message.clone();
-        let Some(source) = observation else {
+        let Some(source) = result.observation.as_ref() else {
             return self.fail_turn(child, turn, "Could not check the review folder.", log);
         };
         if let Err(err) = self.record().record_review_source(child, turn, source) {
@@ -2146,14 +2323,20 @@ impl Service {
         &mut self,
         request: &ReviewGroup,
         folders: &ReviewFolders,
-        resolved: Option<&[bool]>,
+        result: &ProjectResult,
         log: &mut Log,
     ) -> RequestOutcome {
         let parent = match self.admit_review(request) {
             Ok(parent) => parent,
             Err(outcome) => return outcome,
         };
-        let plans = match self.plan_reviews(request, &parent, folders, resolved) {
+        let Some(folder) = result.folder().filter(|folder| folder.cwd == parent.cwd) else {
+            return error_outcome(
+                ErrorCode::Refused,
+                "Check the task folders. The parent needs a real folder without links.",
+            );
+        };
+        let plans = match self.plan_reviews(request, &parent, folders, result.matches(), folder) {
             Ok(plans) => plans,
             Err(outcome) => return outcome,
         };
@@ -2202,7 +2385,7 @@ impl Service {
             receipt,
             mut broadcasts,
             turns,
-        } = match self.record().begin_review(request, &parent.cwd, &plans, started_at) {
+        } = match self.record().begin_review(request, folder, &plans, started_at) {
             Ok(saved) => saved,
             Err(err) => return turn_write_failed(Vec::new(), &err, log),
         };
@@ -2345,7 +2528,18 @@ impl Service {
             self.revoke_alias_shares(&evicted_alias);
         }
 
-        let handoff_pending = handoff_prompt.is_some();
+        let task_context = if (target.move_commit.is_some() || target.needs_handoff)
+            && self.recorded().needs_task_handoff(&target.thread_id).unwrap_or(true)
+        {
+            Some(TaskContext::Handoff)
+        } else if matches!(origin, SendOrigin::TaskResult(_)) {
+            Some(TaskContext::Report)
+        } else {
+            None
+        };
+        let handoff_pending = handoff_prompt.is_some()
+            || !is_slash
+                && (target.handoff_kind == Some(HandoffKind::Tasks) || task_context == Some(TaskContext::Handoff));
         self.clear_idle_since(&thread_key);
         if origin.uses_surface() || !attached.audits.is_empty() {
             self.turns.shares_mut().turn_reached_fulcrum(&target.thread_id);
@@ -2364,6 +2558,7 @@ impl Service {
                 handoff_prompt,
                 handoff_pending,
                 move_commit: target.move_commit,
+                task_context,
                 share_prompt: attached.prompt,
                 share_images: attached.images,
                 share_audits: attached.audits,

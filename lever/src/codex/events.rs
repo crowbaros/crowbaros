@@ -353,6 +353,7 @@ impl Codex {
                         p.requested = format!("{}/{}", access.configured_id(), p.mode);
                         p.events.push(Event::AccessChanged {
                             thread_id: p.thread.clone(),
+                            session_id: p.session.clone(),
                             mode: p.mode.clone(),
                             configured: access.configured_id(),
                         });
@@ -678,7 +679,7 @@ impl Codex {
                     });
                 }
             }
-            Some(Work::Open { .. } | Work::Send { .. }) => {
+            Some(Work::Open { .. } | Work::Send { .. } | Work::CheckTask(_)) => {
                 let selected = if p.review.is_some() {
                     access.for_review(&p.cwd)?
                 } else if self.unsaved {
@@ -686,6 +687,31 @@ impl Codex {
                 } else {
                     access.select(&p.requested, &p.cwd)?
                 };
+                if let Some(Work::CheckTask(turn)) = p.work {
+                    let session_id = p
+                        .session
+                        .clone()
+                        .ok_or("The session ended before its access was checked.")?;
+                    if selected.id() != p.mode || !selected.covers_review() {
+                        self.stop_for_access("The session's access changed before the task evidence could be sent.");
+                        return Ok(());
+                    }
+                    p.events.push(Event::AccessChanged {
+                        thread_id: p.thread.clone(),
+                        session_id: Some(session_id.clone()),
+                        mode: selected.id(),
+                        configured: selected.configured_id(),
+                    });
+                    p.checked_task = Some((session_id.clone(), turn));
+                    p.access = Some(selected);
+                    p.work = None;
+                    p.events.push(Event::TaskAccessReady {
+                        thread_id: p.thread.clone(),
+                        session_id,
+                        turn,
+                    });
+                    return Ok(());
+                }
                 p.mode = selected.id();
                 p.access = Some(selected);
                 if matches!(p.work, Some(Work::Send { .. })) {
@@ -749,6 +775,7 @@ impl Codex {
         if !self.unsaved && p.review.is_none() {
             p.events.push(Event::AccessChanged {
                 thread_id: p.thread.clone(),
+                session_id: p.session.clone(),
                 mode: crowbar_protocol::lever::CHOOSE_ACCESS.into(),
                 configured: p.access.as_ref().map_or_default(Access::configured_id),
             });
@@ -760,6 +787,9 @@ impl Codex {
     fn ready(&mut self, result: &Value) -> Result<(), String> {
         let p = &mut self.protocol;
         let sid = required(&result["thread"], "id")?;
+        if !result["thread"]["parentThreadId"].is_null() || !result["thread"]["source"]["subAgent"].is_null() {
+            return Err("Codex returned a helper in place of the main session.".into());
+        }
         if p.loading.as_deref().is_some_and(|old| old != sid) {
             return Err("Codex resumed a different session.".into());
         }
@@ -776,6 +806,7 @@ impl Codex {
         if !self.unsaved {
             p.events.push(Event::AccessChanged {
                 thread_id: p.thread.clone(),
+                session_id: Some(sid.into()),
                 mode: access.id(),
                 configured: access.configured_id(),
             });
@@ -813,7 +844,12 @@ impl Codex {
 
     pub(super) fn submit(&mut self) -> Result<(), String> {
         let p = &mut self.protocol;
-        let Some(Work::Send { message, input }) = p.work.take() else {
+        let Some(Work::Send {
+            message,
+            input,
+            require_review_access,
+        }) = p.work.take()
+        else {
             return Ok(());
         };
         let Some(turn) = p.turn else { return Ok(()) };
@@ -824,6 +860,10 @@ impl Codex {
         let mut params = json!({"threadId":p.session,"input":input,"model":p.model,
             "effort":p.effort.as_ref().map(|e|&e.current).filter(|s|!s.is_empty())});
         let access = p.access.as_ref().ok_or("No access policy for this turn.")?;
+        if require_review_access && !access.covers_review() {
+            self.stop_for_access("The session's access changed before the task evidence could be sent.");
+            return Ok(());
+        }
         access.apply_turn(&mut params);
         if let Some(review) = &p.review {
             if access.id() != crate::harness::REVIEW_ACCESS.id()
@@ -834,6 +874,7 @@ impl Codex {
         } else if !self.unsaved {
             p.events.push(Event::AccessChanged {
                 thread_id: p.thread.clone(),
+                session_id: p.session.clone(),
                 mode: access.id(),
                 configured: access.configured_id(),
             });

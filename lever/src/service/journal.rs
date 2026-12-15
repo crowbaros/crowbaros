@@ -38,6 +38,7 @@ struct RequestEnd {
 
 #[derive(PartialEq, Eq)]
 pub(super) enum PendingStop {
+    AllQueues,
     Queue(String),
     Review(TaskChild),
     Waits(Option<String>),
@@ -53,6 +54,7 @@ pub(super) enum PendingStop {
 impl PendingStop {
     fn covers(&self, id: &str) -> bool {
         match self {
+            Self::AllQueues => true,
             Self::Queue(thread) => thread == id,
             Self::Review(child) => child.thread == id,
             Self::Waits(thread) | Self::NewWaits(thread) => thread.as_deref().is_none_or(|t| t == id),
@@ -97,6 +99,14 @@ impl WriteBehindJournal {
     pub(super) fn keep_return(&mut self, target: ReviewReturn, retry: bool) {
         self.returns
             .push((target, retry.then(|| Instant::now() + UNSAVED_RETRY)));
+    }
+
+    pub(super) fn move_returns(&mut self, thread: &str, from: &str, to: &str) {
+        for (target, _) in &mut self.returns {
+            if target.parent == thread && target.instance.as_deref() == Some(from) {
+                target.instance = Some(to.to_owned());
+            }
+        }
     }
 
     pub(super) fn take_returns(&mut self) -> Vec<ReviewReturn> {

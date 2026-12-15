@@ -201,18 +201,16 @@ impl Service {
                 "Only the person can choose delegation settings.",
             );
         }
-        if let ClientRequest::SetMode { thread, .. }
-        | ClientRequest::SetModel { thread, .. }
-        | ClientRequest::SetEffort { thread, .. }
-        | ClientRequest::RegenerateTitle { thread } = &request
-            && let Err((code, message)) = super::delegation::check_review_change(
-                self.recorded(),
-                thread,
-                matches!(
-                    request,
-                    ClientRequest::SetMode { .. } | ClientRequest::SetModel { instance: Some(_), .. }
-                ),
-            )
+        let selection = match &request {
+            ClientRequest::SetMode { thread, mode } => Some((thread, None, Some(mode.as_str()))),
+            ClientRequest::SetModel { thread, instance, .. } => Some((thread, instance.as_deref(), None)),
+            ClientRequest::SetEffort { thread, .. } | ClientRequest::RegenerateTitle { thread } => {
+                Some((thread, None, None))
+            }
+            _ => None,
+        };
+        if let Some((thread, instance, mode)) = selection
+            && let Err((code, message)) = self.check_review_selection(thread, instance, mode, None, !from_thread)
         {
             return error_outcome(code, &message);
         }

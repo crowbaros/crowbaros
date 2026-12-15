@@ -532,7 +532,9 @@ impl Service {
     }
 
     fn ready_for_machine_turn(&self, thread_id: &str) -> bool {
-        self.free_for_machine_turn(thread_id) && self.is_thread_instance_runnable(thread_id)
+        self.free_for_machine_turn(thread_id)
+            && self.is_thread_instance_runnable(thread_id)
+            && self.recorded().pending_task_move(thread_id) == Ok(false)
     }
 
     pub(super) fn machine_turns_stopped(&self, thread_id: &str) -> bool {

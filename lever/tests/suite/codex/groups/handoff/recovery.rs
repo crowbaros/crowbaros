@@ -1,0 +1,452 @@
+use super::*;
+
+fn claims(db: &rusqlite::Connection) -> i64 {
+    db.query_row("SELECT count(*) FROM claims", [], |row| row.get(0))
+        .unwrap()
+}
+
+fn failed_move(dir: &Path, other: &Path) -> (RunningLever, UnixStream, String, rusqlite::Connection) {
+    let (lever, mut peer, parent) = setup(dir, other);
+    let task = call(&mut peer, review(&parent, "one", "part 1"));
+    wait_until("the child to start", || dir.join("ready-1").exists());
+    let mut watcher = handshake(&lever.person);
+    resume(&mut watcher, &parent);
+    let hold = other.join("hold-open");
+    let tighten = other.join("tighten-before-prompt");
+    std::fs::write(&hold, "").unwrap();
+    std::fs::write(&tighten, "").unwrap();
+    let n = open(&mut peer, &parent);
+    wait_until("the destination to open", || other.join("opened").exists());
+    let mut drawer = handshake(&lever.surface);
+    let queued = call(
+        &mut drawer,
+        json!({"op":"send","thread":parent,"text":"First queued message"}),
+    );
+    assert_eq!(queued["reply"], "queued", "{queued}");
+    let db = store(&lever);
+    db.execute_batch(
+        "CREATE TABLE claims (message TEXT);
+         CREATE TRIGGER record_claim AFTER UPDATE OF state ON queued WHEN NEW.state='going'
+         BEGIN INSERT INTO claims VALUES (NEW.text); END;",
+    )
+    .unwrap();
+    std::fs::write(dir.join("release-1"), "").unwrap();
+    assert_eq!(review_ended(&mut watcher, &task)["state"], "done");
+    std::fs::remove_file(hold).unwrap();
+    let events = turn_events(&mut peer, &parent, n);
+    assert_eq!(events.last().unwrap()["event"], "failed", "{events:?}");
+    expect_delivery(&db, "ready");
+    assert!(resume(&mut drawer, &parent)["pending_move"].is_object());
+    assert_eq!(claims(&db), 0);
+    assert!(!other.join("parent-prompts").exists());
+    std::fs::remove_file(tighten).unwrap();
+    (lever, drawer, parent, db)
+}
+
+#[test]
+fn a_person_can_retry_a_failed_move_with_queued_input_and_a_ready_group() {
+    let dir = TempDir::new();
+    let other = TempDir::new();
+    let (lever, mut drawer, parent, db) = failed_move(&dir.0, &other.0);
+    let mut watcher = handshake(&lever.person);
+    resume(&mut watcher, &parent);
+    let retry = call(
+        &mut drawer,
+        json!({"op":"send","thread":parent,"text":"Retry this move"}),
+    );
+    assert_eq!(retry["reply"], "queued", "{retry}");
+    wait_until("the retry, the queued message and the report", || {
+        db.query_row("SELECT delivery='delivered' FROM task_groups", [], |row| {
+            row.get::<_, bool>(0)
+        })
+        .unwrap()
+    });
+    for turn in 3..=5 {
+        assert_eq!(text_of(&turn_events(&mut watcher, &parent, turn)), "answered");
+    }
+    let received = prompts(&other.0);
+    assert_eq!(received.len(), 3, "{received:?}");
+    assert_eq!(claims(&db), 2);
+    assert!(received[0].contains("First queued message"));
+    assert!(received[1].contains("Retry this move"));
+    assert!(received[2].contains("Finding 1"));
+    assert_eq!(resume(&mut drawer, &parent)["session_instance"], "other");
+    expect_delivery(&db, "delivered");
+}
+
+fn retry_after_restart(named: bool, person: bool) {
+    let dir = TempDir::new();
+    let other = TempDir::new();
+    let (destination, model, mode) = if named {
+        (named_destination(&other.0, true, 0), "other-model", "full-access")
+    } else {
+        std::fs::write(other.0.join("full"), "").unwrap();
+        std::fs::write(other.0.join("workspace"), "another").unwrap();
+        (codex_instance("other", "Other", &other.0), "fixture", "unrestricted")
+    };
+    let (mut lever, mut peer, parent) = review_parent_with_instances(&dir.0, vec![destination.clone()]);
+    let task = call(&mut peer, review(&parent, "one", "part 1"));
+    wait_until("the child to start", || dir.0.join("ready-1").exists());
+    let db = store(&lever);
+    db.execute_batch(
+        "CREATE TRIGGER reject_move BEFORE UPDATE OF session_instance ON threads
+         WHEN NEW.session_instance='other' BEGIN SELECT raise(ABORT,'write failed'); END;",
+    )
+    .unwrap();
+    select(&mut peer, &parent, "other", model);
+    let choose = call(&mut peer, json!({"op":"set-mode","thread":parent,"mode":mode}));
+    assert_eq!(choose["reply"], "mode-set", "{choose}");
+    let sent = call(&mut peer, json!({"op":"send","thread":parent,"text":"Try here"}));
+    assert_eq!(sent["reply"], "sent", "{sent}");
+    let events = turn_events(&mut peer, &parent, 2);
+    assert_eq!(events.last().unwrap()["event"], "failed", "{events:?}");
+    std::fs::write(dir.0.join("release-1"), "").unwrap();
+    assert_eq!(review_ended(&mut peer, &task)["state"], "done");
+    expect_delivery(&db, "ready");
+    lever.kill_and_wait();
+    db.execute_batch(
+        "DROP TRIGGER reject_move;
+         CREATE TABLE claims (message TEXT);
+         CREATE TRIGGER record_claim AFTER UPDATE OF state ON queued WHEN NEW.state='going'
+         BEGIN INSERT INTO claims VALUES (NEW.text); END;",
+    )
+    .unwrap();
+    db.execute(
+        "INSERT INTO queued (id,thread_id,turn_number,text,state,created_at,from_person)
+         VALUES ('first',?1,2,'First message','queued',5,?2)",
+        rusqlite::params![parent, person],
+    )
+    .unwrap();
+    let lever = start_with_instances(&dir.0, vec![destination]);
+    let mut peer = handshake(&lever.person);
+    call(&mut peer, json!({"op":"instances"}));
+    call(&mut peer, json!({"op":"models","instance":"other","cwd":"/tmp"}));
+    expect_delivery(&db, "held");
+    select(&mut peer, &parent, "other", model);
+    let before = resume(&mut peer, &parent);
+    assert_eq!(before["session_instance"], "fixture");
+    assert_eq!(before["turns"].as_array().unwrap().len(), 2);
+    assert_eq!(
+        db.query_row("SELECT count(*) FROM claims", [], |r| r.get::<_, i64>(0))
+            .unwrap(),
+        0
+    );
+    let target = dir.0.join("new");
+    let project = json!({"op":"make-project","thread":parent,"path":target});
+    let incompatible = if named { "ask-first" } else { "read-only" };
+    for request in [
+        json!({"op":"set-mode","thread":parent,"mode":incompatible}),
+        project.clone(),
+        json!({"op":"send","thread":parent,"cwd":target,"text":"Switch folders"}),
+    ] {
+        let blocked = call(&mut peer, request);
+        assert_eq!(blocked["code"], "refused", "{blocked}");
+        assert!(
+            blocked["message"].as_str().unwrap().contains("original harness"),
+            "{blocked}"
+        );
+    }
+    assert!(!target.exists());
+    let retry = json!({"op":"send","thread":parent,"text":"Retry after restart"});
+    let reply = call(&mut peer, retry.clone());
+    if person {
+        assert_eq!(reply["reply"], "queued", "{reply}");
+    } else {
+        assert_eq!(reply["code"], "refused", "{reply}");
+        assert!(reply["message"].as_str().unwrap().contains("another thread"));
+        let remove = call(&mut peer, json!({"op":"unqueue","thread":parent,"queued":"first"}));
+        assert_eq!(remove["reply"], "ok", "{remove}");
+        assert_eq!(call(&mut peer, retry)["reply"], "sent");
+    }
+    for turn in 3..=if person { 4 } else { 3 } {
+        let events = turn_events(&mut peer, &parent, turn);
+        assert_eq!(events.last().unwrap()["event"], "done", "{events:?}");
+    }
+    let record = resume(&mut peer, &parent);
+    assert_eq!(record["session_instance"], "other");
+    assert!(record["pending_move"].is_null());
+    let turns = record["turns"].as_array().unwrap();
+    assert_eq!(turns.len(), if person { 4 } else { 3 });
+    if person {
+        assert_eq!(turns[2]["message"], "First message");
+    }
+    assert_eq!(turns.last().unwrap()["message"], "Retry after restart");
+    expect_delivery(&db, "held");
+    assert_eq!(call(&mut peer, project)["reply"], "project-made");
+}
+
+#[test]
+fn a_restarted_task_move_to_configured_access_waits_for_the_persons_retry() {
+    retry_after_restart(false, true);
+    retry_after_restart(false, false);
+}
+
+#[test]
+fn a_restarted_task_move_to_a_named_mode_waits_for_the_persons_retry() {
+    retry_after_restart(true, true);
+    retry_after_restart(true, false);
+}
+
+fn reopen(dir: &Path, other: &Path) -> (RunningLever, UnixStream) {
+    let lever = start_with_instances(dir, vec![codex_instance("other", "Other", other)]);
+    let mut peer = handshake(&lever.person);
+    call(&mut peer, json!({"op":"instances"}));
+    call(&mut peer, json!({"op":"models","instance":"fixture","cwd":"/tmp"}));
+    (lever, peer)
+}
+
+#[test]
+fn global_stop_drops_a_failed_moves_waiting_queue_before_cancellation() {
+    for restart in [false, true] {
+        let dir = TempDir::new();
+        let other = TempDir::new();
+        let (mut lever, mut peer, parent, db) = failed_move(&dir.0, &other.0);
+        if restart {
+            lever.kill_and_wait();
+            (lever, peer) = reopen(&dir.0, &other.0);
+        }
+        let mut watcher = handshake(&lever.surface);
+        resume(&mut watcher, &parent);
+        let stop = call(&mut peer, json!({"op":"stop-all"}));
+        assert_eq!(stop["stopped"], json!([parent]), "{stop}");
+        let dropped = read_until(&mut watcher, |frame| {
+            frame["event"] == "queued" && frame["thread"] == parent
+        });
+        assert_eq!(dropped["state"], "dropped", "{dropped}");
+        expect_delivery(&db, "suppressed");
+        select(&mut peer, &parent, "fixture", "fixture");
+        let sent = call(
+            &mut peer,
+            json!({"op":"send","thread":parent,"text":"Continue on the source"}),
+        );
+        assert_eq!(sent["turn"], 3, "{sent}");
+        assert_eq!(text_of(&turn_events(&mut peer, &parent, 3)), "answered");
+        let turns = resume(&mut peer, &parent)["turns"].clone();
+        assert_eq!(turns[1]["queued"][0]["state"], "dropped", "{turns}");
+        assert_eq!(turns[2]["message"], "Continue on the source");
+        assert_eq!(claims(&db), 0);
+        assert!(!other.0.join("parent-prompts").exists());
+    }
+}
+
+#[test]
+fn a_personal_retry_waits_until_the_first_queued_message_can_be_read() {
+    for from_person in [true, false] {
+        let dir = TempDir::new();
+        let other = TempDir::new();
+        let (lever, mut peer, parent, db) = failed_move(&dir.0, &other.0);
+        db.execute("UPDATE queued SET from_person=?1", [from_person]).unwrap();
+        db.execute_batch("ALTER TABLE queued RENAME TO offline_queue").unwrap();
+        let retry = json!({"op":"send","thread":parent,"text":"Try the move again"});
+        let blocked = call(&mut peer, retry.clone());
+        assert_eq!(blocked["code"], "storage-error", "{blocked}");
+        db.execute_batch("ALTER TABLE offline_queue RENAME TO queued").unwrap();
+        let before = resume(&mut peer, &parent);
+        assert_eq!(before["session_instance"], "fixture");
+        assert!(before["pending_move"].is_object());
+        assert_eq!(before["turns"].as_array().unwrap().len(), 2);
+        let waiting = before["turns"][1]["queued"].as_array().unwrap();
+        assert_eq!(waiting.len(), 1);
+        assert_eq!(waiting[0]["text"], "First queued message");
+        assert_eq!(waiting[0]["state"], "queued");
+        assert_eq!(claims(&db), 0);
+        assert!(!other.0.join("parent-prompts").exists());
+        expect_delivery(&db, "ready");
+
+        let mut watcher = handshake(&lever.person);
+        resume(&mut watcher, &parent);
+        let reply = call(&mut peer, retry);
+        if from_person {
+            assert_eq!(reply["reply"], "queued", "{reply}");
+            for n in 3..=5 {
+                assert_eq!(text_of(&turn_events(&mut watcher, &parent, n)), "answered");
+            }
+            let received = prompts(&other.0);
+            assert_eq!(received.len(), 3);
+            assert!(received[0].contains("First queued message"));
+            assert!(received[1].contains("Try the move again"));
+            assert!(received[2].contains("Finding 1"));
+            expect_delivery(&db, "delivered");
+        } else {
+            assert_eq!(reply["code"], "refused", "{reply}");
+            assert!(reply["message"].as_str().unwrap().contains("another thread"));
+            assert_eq!(claims(&db), 0);
+            assert!(!other.0.join("parent-prompts").exists());
+            expect_delivery(&db, "ready");
+        }
+    }
+}
+
+#[test]
+fn global_stop_retries_unreadable_queues_before_allowing_more_input() {
+    let dir = TempDir::new();
+    let other = TempDir::new();
+    let (_lever, mut peer, parent, db) = failed_move(&dir.0, &other.0);
+    db.execute_batch("ALTER TABLE queued RENAME TO offline_queue").unwrap();
+    let stop = call(&mut peer, json!({"op":"stop-all"}));
+    assert_eq!(stop["code"], "storage-error", "{stop}");
+    let blocked = call(&mut peer, json!({"op":"send","thread":parent,"text":"Wait"}));
+    assert_eq!(blocked["code"], "storage-error", "{blocked}");
+    db.execute_batch("ALTER TABLE offline_queue RENAME TO queued").unwrap();
+    wait_until("the pending Stop to drop the unreadable queue", || {
+        db.query_row("SELECT state='dropped' FROM queued", [], |row| row.get::<_, bool>(0))
+            .unwrap()
+    });
+    assert_eq!(claims(&db), 0);
+    expect_delivery(&db, "suppressed");
+}
+
+#[test]
+fn a_suppressed_report_leaves_its_working_assignments_in_the_handoff() {
+    let dir = TempDir::new();
+    let other = TempDir::new();
+    let (lever, mut peer, parent) = setup(&dir.0, &other.0);
+    let (n, receipt) = group(&mut peer, &dir.0, &parent, &["wait", "Which change?", "Private review"]);
+    let tasks = &receipt["tasks"];
+    let busy = tasks[0]["child"].as_str().unwrap();
+    let waiting = tasks[1]["child"].as_str().unwrap();
+    let db = store(&lever);
+    wait_until("the two live assignments and one answer", || {
+        resume(&mut peer, waiting)["turns"][0]["requests"][0]["state"] == "waiting"
+            && resume(&mut peer, busy)["turns"][0]["answer"] == "waiting"
+            && db
+                .query_row("SELECT count(*) FROM tasks WHERE state='done'", [], |row| {
+                    row.get::<_, i64>(0)
+                })
+                .unwrap()
+                == 1
+    });
+    let (_, newer) = send(&mut peer, Some(&parent), "Another topic");
+    assert_eq!(newer, n + 1);
+    assert_eq!(text_of(&turn_events(&mut peer, &parent, newer)), "answered");
+    assert_eq!(
+        call(&mut peer, json!({"op":"stop","thread":parent,"turn":newer}))["reply"],
+        "ok"
+    );
+    expect_delivery(&db, "suppressed");
+    let moved = open(&mut peer, &parent);
+    assert_eq!(text_of(&turn_events(&mut peer, &parent, moved)), "answered");
+    let received = prompts(&other.0);
+    for part in [
+        busy,
+        waiting,
+        "waiting",
+        "Which change should I check?",
+        "Independent answer",
+        "\"report_suppressed\":true",
+    ] {
+        assert!(received[0].contains(part), "missing {part} in {received:?}");
+    }
+    let req = resume(&mut peer, waiting)["turns"][0]["requests"][0]["request"].clone();
+    let answer = json!({"op":"answer","thread":waiting,"request":req,"answer":"reply","responses":{"part":"Recovery"}});
+    assert_eq!(call(&mut peer, answer)["reply"], "ok");
+    assert_eq!(call(&mut peer, json!({"op":"stop","thread":busy}))["reply"], "ok");
+    wait_until("the suppressed group to finish", || {
+        db.query_row("SELECT count(*) FROM tasks WHERE ended_at IS NULL", [], |row| {
+            row.get::<_, i64>(0)
+        })
+        .unwrap()
+            == 0
+    });
+    expect_delivery(&db, "suppressed");
+    assert_eq!(
+        resume(&mut peer, &parent)["turns"].as_array().unwrap().len(),
+        moved as usize
+    );
+    assert_eq!(prompts(&other.0).len(), 1);
+}
+
+#[test]
+fn a_suppressed_report_still_requires_the_live_childs_original_folder() {
+    let dir = TempDir::new();
+    let other = TempDir::new();
+    let (lever, mut peer, parent) = setup(&dir.0, &other.0);
+    let task = working(&mut peer, &parent);
+    let (_, newer) = send(&mut peer, Some(&parent), "Another topic");
+    assert_eq!(text_of(&turn_events(&mut peer, &parent, newer)), "answered");
+    assert_eq!(
+        call(&mut peer, json!({"op":"stop","thread":parent,"turn":newer}))["reply"],
+        "ok"
+    );
+    let db = store(&lever);
+    expect_delivery(&db, "suppressed");
+    db.execute("UPDATE task_groups SET folder_id='another folder'", [])
+        .unwrap();
+    let moved = open(&mut peer, &parent);
+    let events = turn_events(&mut peer, &parent, moved);
+    assert_eq!(events.last().unwrap()["event"], "failed", "{events:?}");
+    assert!(!other.0.join("parent-prompts").exists());
+    assert_eq!(
+        resume(&mut peer, task["child"].as_str().unwrap())["turns"][0]["state"],
+        "working"
+    );
+    assert_eq!(call(&mut peer, json!({"op":"stop","thread":parent}))["reply"], "ok");
+}
+
+#[test]
+fn cancelling_an_upgraded_move_waits_for_personal_access_before_sending_the_queue() {
+    for from_person in [true, false] {
+        let dir = TempDir::new();
+        let other = TempDir::new();
+        let (mut lever, _, parent, db) = failed_move(&dir.0, &other.0);
+        lever.kill_and_wait();
+        db.execute_batch(
+            "ALTER TABLE threads DROP COLUMN pending_task_move;
+             ALTER TABLE threads DROP COLUMN access_session_id;
+             ALTER TABLE task_groups DROP COLUMN folder_id;
+             ALTER TABLE promotions DROP COLUMN child_turn;
+             ALTER TABLE promotions DROP COLUMN folder_id;
+             UPDATE meta SET value='24' WHERE key='schema_version';",
+        )
+        .unwrap();
+        db.execute("UPDATE queued SET from_person=?1", [from_person]).unwrap();
+        let (_lever, mut peer) = reopen(&dir.0, &other.0);
+        expect_delivery(&db, "held");
+        select(&mut peer, &parent, "fixture", "fixture");
+        assert!(resume(&mut peer, &parent)["pending_move"].is_null());
+        assert_eq!(claims(&db), 0);
+        let request = json!({"op":"send","thread":parent,"text":"Confirm the source"});
+        let reply = call(&mut peer, request.clone());
+        if from_person {
+            assert_eq!(reply["reply"], "queued", "{reply}");
+            wait_until("the earlier input and the new message to finish", || {
+                db.query_row(
+                    "SELECT count(*) FROM turns WHERE thread_id=?1 AND turn_number>2 AND state='done'",
+                    [&parent],
+                    |row| row.get::<_, i64>(0),
+                )
+                .unwrap()
+                    == 2
+            });
+            assert_eq!(claims(&db), 2);
+        } else {
+            assert_eq!(reply["code"], "refused", "{reply}");
+            assert!(reply["message"].as_str().unwrap().contains("another thread"), "{reply}");
+            assert_eq!(claims(&db), 0);
+            let id: String = db.query_row("SELECT id FROM queued", [], |row| row.get(0)).unwrap();
+            assert_eq!(
+                call(&mut peer, json!({"op":"unqueue","thread":parent,"queued":id}))["reply"],
+                "ok"
+            );
+            assert_eq!(call(&mut peer, request)["turn"], 3);
+            assert_eq!(text_of(&turn_events(&mut peer, &parent, 3)), "answered");
+        }
+        let record = resume(&mut peer, &parent);
+        let turns = record["turns"].as_array().unwrap();
+        assert_eq!(turns.len(), if from_person { 4 } else { 3 });
+        if from_person {
+            assert_eq!(turns[2]["message"], "First queued message");
+        }
+        assert_eq!(turns.last().unwrap()["message"], "Confirm the source");
+        assert!(
+            db.query_row(
+                "SELECT access_instance='fixture' AND access_session_id=harness_session_id FROM threads WHERE id=?1",
+                [&parent],
+                |row| row.get::<_, bool>(0)
+            )
+            .unwrap()
+        );
+        expect_delivery(&db, "held");
+        assert!(!other.0.join("parent-prompts").exists());
+    }
+}

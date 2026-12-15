@@ -14,8 +14,9 @@ use crate::harness::{ReviewSession, SessionHistory};
 use crate::log::{Event, Log};
 use crate::store::{
     ActPatch, CommitThreadMove, NewQueuedTurn, NewRequest, NewThread, NewThreadMove, PendingMoveUpdate, QueuedRecord,
-    ReviewGroup, ReviewPlan, ReviewResult, ReviewReturn, SameSessionTarget, Store, SubagentActPatch, SubagentPatch,
-    SubagentRecord, ThreadMeta, ThreadMoveRecord, ThreadRecord, ThreadSummary, TitleBy, WaitRecord,
+    ReviewFolder, ReviewGroup, ReviewPlan, ReviewResult, ReviewReturn, SameSessionTarget, Store, SubagentActPatch,
+    SubagentPatch, SubagentRecord, TaskEvidence, ThreadMeta, ThreadMoveRecord, ThreadRecord, ThreadSummary, TitleBy,
+    WaitRecord,
 };
 use crowbar_protocol::lever::{
     Event as WireEvent, NoteWire, ParentActivity, QueuedState, RequestState, ReviewReceipt, SubagentState, TaskChild,
@@ -83,6 +84,36 @@ impl<'a> Recorded<'a> {
 
     pub(super) fn access_config(&self, thread_id: &str) -> Result<Option<(String, String)>, String> {
         self.store.access_config(thread_id)
+    }
+
+    pub(super) fn source_access(&self, thread: &str, cwd: &str) -> Result<bool, String> {
+        Ok(self
+            .store
+            .session_access(thread, true)?
+            .is_some_and(|(_, path)| path == cwd))
+    }
+
+    pub(super) fn needs_task_handoff(&self, thread: &str) -> Result<bool, String> {
+        Ok(self.store.task_handoff_pending(thread)? || self.review_count(thread, None)? != 0)
+    }
+
+    pub(super) fn pending_task_move(&self, thread: &str) -> Result<bool, String> {
+        Ok(self.meta(thread)?.is_some_and(|meta| meta.has_pending_move()) && self.needs_task_handoff(thread)?)
+    }
+
+    pub(super) fn task_folder_matches(
+        &self,
+        thread: &str,
+        folder: &ReviewFolder,
+        evidence: TaskEvidence<'_>,
+    ) -> Result<bool, String> {
+        self.store.task_folder_matches(thread, &folder.identity, evidence)
+    }
+
+    pub(super) fn task_session_available(&self, thread: &str, session: &str, peers: &[String], key: &str) -> bool {
+        self.store
+            .task_session_available(thread, session, peers, key)
+            .unwrap_or(false)
     }
 
     pub(super) fn attachments_dir(&self, thread: &str) -> Option<std::path::PathBuf> {
@@ -360,6 +391,21 @@ impl<'a> Recorded<'a> {
         self.turns.session_reset_pending(thread_id)
     }
 
+    pub(super) fn task_progress(&self, parent: &str, cwd: &str) -> Result<Vec<crate::store::TaskProgress>, String> {
+        self.store.task_progress(parent, cwd)
+    }
+
+    pub(super) fn task_decisions(&self, child: &TaskChild) -> Vec<&'a crate::store::RequestRecord> {
+        let mut requests: Vec<_> = self
+            .turns
+            .waiting_requests()
+            .filter(|waiting| waiting.thread_id == child.thread && waiting.turn == child.turn)
+            .map(|waiting| &waiting.record)
+            .collect();
+        requests.sort_unstable_by_key(|r| &r.id);
+        requests
+    }
+
     pub(super) fn task_result(&self, parent: &str, task: &str) -> Result<Option<ReviewResult>, String> {
         self.store.task_result(parent, task)
     }
@@ -379,10 +425,10 @@ impl<'a> Recorded<'a> {
     pub(super) fn research_session(
         &self,
         request: &ReviewGroup,
-        cwd: &str,
+        folder: &ReviewFolder,
         continuation_key: &str,
     ) -> Result<Option<String>, String> {
-        self.store.research_session(request, cwd, continuation_key)
+        self.store.research_session(request, folder, continuation_key)
     }
 
     pub(super) fn review_count(&self, thread: &str, except: Option<&str>) -> Result<usize, String> {
@@ -503,6 +549,10 @@ impl<'a> Recorded<'a> {
         )
     }
 
+    pub(super) fn queued_threads(&self) -> Result<Vec<String>, String> {
+        self.store.queued_threads()
+    }
+
     /// The first of a thread's messages that wait behind a turn, with the
     /// turn it waits behind.
     pub(super) fn next_queued(&self, thread_id: &str) -> Result<Option<(u64, QueuedRecord)>, String> {
@@ -594,11 +644,11 @@ impl<'a> Recorder<'a> {
     pub(super) fn begin_review(
         &mut self,
         request: &ReviewGroup,
-        cwd: &str,
+        folder: &ReviewFolder,
         plans: &[ReviewPlan],
         now: i64,
     ) -> Result<RecordedReviews, String> {
-        let (receipt, tasks) = self.store.begin_review(request, cwd, plans, now)?;
+        let (receipt, tasks) = self.store.begin_review(request, folder, plans, now)?;
         let mut turns = Vec::new();
         let mut broadcasts = Vec::new();
         for task in tasks {
@@ -1049,7 +1099,19 @@ impl<'a> Recorder<'a> {
         thread_id: &str,
         commit: &CommitThreadMove<'_>,
     ) -> Result<ThreadMoveRecord, String> {
-        self.store.commit_thread_move(thread_id, commit, unix_now())
+        let configured = self
+            .turns
+            .working_turn(thread_id)
+            .and_then(|active| active.move_commit.as_ref())
+            .and_then(|pending| pending.confirmed_access.as_ref())
+            .filter(|(session, _)| session == commit.new_session_id)
+            .map(|(_, configured)| configured.as_str());
+        let moved = self
+            .store
+            .commit_move_with_access(thread_id, commit, configured, unix_now())?;
+        self.journal
+            .move_returns(thread_id, commit.move_record.from_instance, commit.new_instance);
+        Ok(moved)
     }
 
     /// Inserts or updates a `thread_moves` row anchored to `(thread_id, turn_number)`.
@@ -1075,23 +1137,35 @@ impl<'a> Recorder<'a> {
         self.store.bind_turn_reference(thread_id, turn, reference)
     }
 
-    pub(super) fn effective_access(&mut self, thread_id: &str, mode: &str, configured: &str) -> Result<bool, String> {
+    pub(super) fn effective_access(
+        &mut self,
+        thread_id: &str,
+        session: Option<&str>,
+        mode: &str,
+        configured: &str,
+    ) -> Result<bool, String> {
         let Some(active) = self.turns.working_turn_mut(thread_id) else {
             let Some(meta) = self.store.thread_meta(thread_id)? else {
                 return Ok(false);
             };
-            if meta.has_pending_move() {
+            if meta.has_pending_move() || meta.harness_session_id.as_deref() != session {
                 return Ok(false);
             }
             let Some((_, cwd)) = self.store.access_config(thread_id)? else {
                 return Ok(false);
             };
             self.store
-                .set_effective_access(thread_id, None, mode, configured, &cwd)?;
+                .set_effective_access(thread_id, None, mode, configured, &cwd, session)?;
             return Ok(meta.mode != mode);
         };
+        if let Some(pending) = active.move_commit.as_mut().filter(|pending| !pending.committed) {
+            pending.confirmed_access = session
+                .filter(|sid| !sid.is_empty() && mode == active.mode && mode != crowbar_protocol::lever::CHOOSE_ACCESS)
+                .map(|sid| (sid.to_owned(), configured.to_owned()));
+            return Ok(false);
+        }
         self.store
-            .set_effective_access(thread_id, Some(active.turn), mode, configured, &active.cwd)?;
+            .set_effective_access(thread_id, Some(active.turn), mode, configured, &active.cwd, session)?;
         let changed = active.mode != mode;
         active.mode = mode.to_string();
         active.access = Some(format!("{configured}/{mode}"));

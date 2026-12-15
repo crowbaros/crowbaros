@@ -471,6 +471,28 @@ fn another_assignment(parent: &str, child: &str, key: &str, brief: &str) -> Valu
 }
 
 #[test]
+fn reassigning_a_child_requires_the_original_directory_even_if_the_path_is_unchanged() {
+    let dir = TempDir::new();
+    let project = dir.0.join("project");
+    let saved = dir.0.join("saved");
+    std::fs::create_dir(&project).unwrap();
+    let (_lever, mut peer, parent) = review_parent_in(&dir.0, Vec::new(), &project);
+    let first = call(&mut peer, research(&parent, "first"));
+    let child = first["child"].as_str().unwrap();
+    assert_eq!(review_ended(&mut peer, &first)["state"], "done");
+    turn_events(&mut peer, &parent, 2);
+    let request = another_assignment(&parent, child, "second", "Look again");
+    std::fs::rename(&project, &saved).unwrap();
+    std::fs::create_dir(&project).unwrap();
+    assert_eq!(call(&mut peer, request.clone())["code"], "refused");
+    std::fs::remove_dir(&project).unwrap();
+    std::fs::rename(saved, project).unwrap();
+    let next = call(&mut peer, request);
+    assert_eq!(next["child"], child, "{next}");
+    assert_eq!(review_ended(&mut peer, &next)["state"], "done");
+}
+
+#[test]
 fn reassigning_an_idle_child_preserves_both_results_and_the_persons_turn_across_restart() {
     let dir = TempDir::new();
     let (mut lever, mut peer, parent) = review_parent(&dir.0);
@@ -815,6 +837,8 @@ fn a_v22_child_keeps_its_receipt_and_can_be_reassigned_after_upgrading() {
     let old = rusqlite::Connection::open(&db).unwrap();
     old.execute_batch(
         "UPDATE meta SET value='22' WHERE key='schema_version';
+         ALTER TABLE threads DROP COLUMN access_session_id;
+         ALTER TABLE task_groups DROP COLUMN folder_id;
          UPDATE turns SET origin=NULL WHERE thread_id IN (SELECT child_thread FROM tasks);
          ALTER TABLE tasks RENAME TO saved_assignments;
          CREATE TABLE IF NOT EXISTS tasks (
@@ -853,10 +877,23 @@ fn a_v22_child_keeps_its_receipt_and_can_be_reassigned_after_upgrading() {
     assert_eq!(resume(&mut peer, &parent)["turns"][0]["tasks"], json!([original]));
     call(&mut peer, json!({"op":"instances"}));
     call(&mut peer, json!({"op":"models","instance":"fixture","cwd":"/tmp"}));
-    let next = call(&mut peer, another_assignment(&parent, child, "again", "Find more"));
+    let request = another_assignment(&parent, child, "again", "Find more");
+    assert_eq!(call(&mut peer, request.clone())["code"], "refused");
+    let sent = call(
+        &mut peer,
+        json!({"op":"send","thread":parent,"text":"Confirm this session"}),
+    );
+    assert_eq!(sent["turn"], 3, "{sent}");
+    assert_eq!(text_of(&turn_events(&mut peer, &parent, 3)), "answered");
+    let next = call(&mut peer, request);
     assert_eq!(next["child"], child, "{next}");
     assert_eq!(review_ended(&mut peer, &next)["child"]["turn"], 2);
-    turn_events(&mut peer, &parent, 3);
+    turn_events(&mut peer, &parent, 4);
+    let read = |task: &Value| json!({"name":"task_result","arguments":{"task":task["task"]}});
+    let n = send_calls(&dir.0, &mut peer, &parent, json!([read(&first), read(&next)]));
+    let results = tool_results(&mut peer, &parent, n);
+    assert!(results["replies"][0]["error"].is_string(), "{results}");
+    assert_eq!(results["replies"][1]["id"], next["task"], "{results}");
     let db = rusqlite::Connection::open(db).unwrap();
     assert_eq!(
         db.query_row("SELECT count(*) FROM pragma_foreign_key_check", [], |row| row

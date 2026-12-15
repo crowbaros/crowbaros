@@ -2,14 +2,14 @@ use super::super::decode::{ReviewCaller, SendRequest};
 use super::super::wire::{PeerReply, RequestOutcome, error_outcome, error_reply};
 use super::super::{SendClient, Service};
 use crate::observation::Observation;
-use crate::store::ReviewGroup;
+use crate::store::{ReviewFolder, ReviewGroup};
 use crowbar_protocol::lever::{ErrorCode, ProjectDelegation};
 use std::os::fd::{AsRawFd, RawFd};
 use std::os::unix::fs::MetadataExt;
 use std::os::unix::net::UnixStream;
 use std::path::{Component, Path, PathBuf};
 use std::sync::mpsc::{self, Receiver, TryRecvError};
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime};
 
 pub(in super::super) struct ReviewFolders {
     pub(in super::super) cwd: String,
@@ -34,6 +34,18 @@ pub(in super::super) enum ProjectCheck {
         request: Box<SendRequest>,
         folders: ReviewFolders,
     },
+    Parent {
+        thread: String,
+        turn: u64,
+        session: String,
+        cwd: String,
+    },
+    Result {
+        caller: Box<ReviewCaller>,
+        thread: String,
+        task: String,
+        cwd: String,
+    },
     Prompt {
         child: String,
         turn: u64,
@@ -56,7 +68,9 @@ pub(in super::super) enum ProjectCheck {
 impl ProjectCheck {
     fn folders(&self) -> (Option<PathBuf>, Vec<PathBuf>) {
         match self {
-            Self::Evidence { cwd, .. } => (Some(PathBuf::from(cwd)), Vec::new()),
+            Self::Evidence { cwd, .. } | Self::Parent { cwd, .. } | Self::Result { cwd, .. } => {
+                (Some(PathBuf::from(cwd)), Vec::new())
+            }
             Self::Assign { folders, .. } | Self::Prompt { folders, .. } | Self::Steer { folders, .. } => (
                 Some(PathBuf::from(&folders.cwd)),
                 folders.rules.iter().map(|r| PathBuf::from(&r.folder)).collect(),
@@ -110,15 +124,30 @@ fn follow(path: &Path, current: &mut PathBuf, links_left: &mut u8, visit: &mut i
     Some(())
 }
 
+struct FolderCheck {
+    matches: Vec<bool>,
+    folder: Option<ReviewFolder>,
+}
+
+fn directory_identity(device: u64, inode: u64, created: Option<SystemTime>) -> String {
+    match created.and_then(|time| time.duration_since(SystemTime::UNIX_EPOCH).ok()) {
+        Some(time) => format!("{device}:{inode}:{}", time.as_nanos()),
+        None => format!("{device}:{inode}"),
+    }
+}
+
 fn resolve(
     cwd: Option<PathBuf>,
     folders: Vec<PathBuf>,
     require_real: bool,
     process_cwd: Option<PathBuf>,
-) -> Option<Vec<bool>> {
+) -> Option<FolderCheck> {
     let targets = folders.iter().map(|path| directory(path)).collect::<Option<Vec<_>>>()?;
     let Some(cwd) = cwd else {
-        return Some(Vec::new());
+        return Some(FolderCheck {
+            matches: Vec::new(),
+            folder: None,
+        });
     };
     let real = directory(&cwd)?;
     if require_real && real != cwd {
@@ -132,20 +161,44 @@ fn resolve(
             *applies |= path.starts_with(folder) || path.starts_with(target);
         }
     })?;
-    if let Some(process_cwd) = process_cwd {
-        let running = process_cwd.metadata().ok()?;
-        let project = cwd.symlink_metadata().ok()?;
-        if running.dev() != project.dev() || running.ino() != project.ino() {
-            return None;
-        }
+    if current != real {
+        return None;
     }
-    (current == real).then_some(matched)
+    let folder = if require_real {
+        let project = cwd.symlink_metadata().ok().filter(std::fs::Metadata::is_dir)?;
+        if let Some(process_cwd) = process_cwd {
+            let running = process_cwd.metadata().ok()?;
+            if running.dev() != project.dev() || running.ino() != project.ino() {
+                return None;
+            }
+        }
+        Some(ReviewFolder {
+            cwd: cwd.into_os_string().into_string().ok()?,
+            identity: directory_identity(project.dev(), project.ino(), project.created().ok()),
+        })
+    } else {
+        None
+    };
+    Some(FolderCheck {
+        matches: matched,
+        folder,
+    })
 }
 
 #[derive(Default)]
 pub(in super::super) struct ProjectResult {
-    pub(in super::super) resolved: Option<Vec<bool>>,
+    resolved: Option<FolderCheck>,
     pub(in super::super) observation: Option<Observation>,
+}
+
+impl ProjectResult {
+    pub(in super::super) fn matches(&self) -> Option<&[bool]> {
+        self.resolved.as_ref().map(|check| check.matches.as_slice())
+    }
+
+    pub(in super::super) fn folder(&self) -> Option<&ReviewFolder> {
+        self.resolved.as_ref()?.folder.as_ref()
+    }
 }
 
 pub(super) struct PendingProject {
@@ -210,7 +263,9 @@ impl Service {
 
     pub(in super::super) fn start_project_check(&mut self, peer: Option<u64>, check: ProjectCheck) -> RequestOutcome {
         let process_cwd = match &check {
-            ProjectCheck::Prompt { child, .. } => self
+            ProjectCheck::Prompt { child, .. }
+            | ProjectCheck::Parent { thread: child, .. }
+            | ProjectCheck::Result { thread: child, .. } => self
                 .thread_harness(child)
                 .and_then(crate::harness::Harness::review_process_cwd),
             _ => None,
@@ -231,7 +286,11 @@ impl Service {
         let (cwd, folders) = check.folders();
         let require_real = matches!(
             check,
-            ProjectCheck::Assign { .. } | ProjectCheck::Prompt { .. } | ProjectCheck::Steer { .. }
+            ProjectCheck::Assign { .. }
+                | ProjectCheck::Prompt { .. }
+                | ProjectCheck::Steer { .. }
+                | ProjectCheck::Parent { .. }
+                | ProjectCheck::Result { .. }
         );
         let observe = evidence || matches!(check, ProjectCheck::Prompt { .. });
         let settings = self.instances.settings.path().map(Path::to_path_buf);
@@ -305,6 +364,19 @@ impl Service {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_recycled_directory_inode_with_a_new_creation_time_has_another_identity() {
+        let first = SystemTime::UNIX_EPOCH + Duration::from_secs(1);
+        let second = first + Duration::from_nanos(1);
+        assert_ne!(
+            directory_identity(2, 8, Some(first)),
+            directory_identity(2, 8, Some(second))
+        );
+        assert_ne!(directory_identity(2, 8, Some(first)), directory_identity(2, 8, None));
+        assert_ne!(directory_identity(2, 8, None), directory_identity(3, 8, None));
+        assert_ne!(directory_identity(2, 8, None), directory_identity(2, 9, None));
+    }
 
     #[test]
     fn review_evidence_checks_have_a_separate_share_of_the_worker_limit() {

@@ -1,9 +1,10 @@
 use super::super::decode::ReviewCaller;
+use super::super::instances::ProjectCheck;
 use super::super::turns::TurnDispatch;
 use super::super::wire::ReplyFrame;
 use super::{HarnessKey, McpCall, RequestOutcome, Service, error_outcome, mcp, mcp_result};
 use crate::log::Log;
-use crate::store::{ReviewGroup, ReviewResult};
+use crate::store::{ReviewFolder, ReviewGroup, ReviewResult, TaskEvidence};
 use crowbar_protocol::lever::{DelegationWhen, ErrorCode, ReviewAssignment, TaskChild};
 use serde::Serialize;
 use serde_json::Value;
@@ -80,7 +81,7 @@ struct Task {
 pub(super) enum ReviewTool {
     Targets(Option<String>),
     Give(ReviewGroup),
-    Result(Box<ReviewResult>),
+    Result { task: String, cwd: String },
     Stop(TaskChild),
 }
 
@@ -197,16 +198,17 @@ impl Service {
             }
             _ => {
                 let Task { task } = serde_json::from_value(args).map_err(|_| bad_request("Give only a task ID."))?;
-                let result = self
-                    .recorded()
-                    .task_result(thread, &task)
-                    .map_err(|_| error_outcome(ErrorCode::StorageError, "Could not look up this task."))?
-                    .ok_or_else(|| bad_request("There is no such task in this thread and folder."))?;
                 if call.tool == mcp::TOOL_TASK_RESULT {
-                    ReviewTool::Result(Box::new(result))
-                } else if result.task.independent {
-                    return Err(bad_request("This thread is independent. Only the person can stop it."));
+                    let active = self.turns.working_turn(thread).ok_or_else(stale_review_caller)?;
+                    ReviewTool::Result {
+                        task,
+                        cwd: active.cwd.clone(),
+                    }
                 } else {
+                    let result = self.lookup_task_result(thread, &task)?;
+                    if result.task.independent {
+                        return Err(bad_request("This thread is independent. Only the person can stop it."));
+                    }
                     let child = result
                         .task
                         .child
@@ -217,6 +219,42 @@ impl Service {
             }
         };
         Ok((caller, tool))
+    }
+
+    fn lookup_task_result(&self, thread: &str, task: &str) -> Result<ReviewResult, RequestOutcome> {
+        self.recorded()
+            .task_result(thread, task)
+            .map_err(|_| error_outcome(ErrorCode::StorageError, "Could not look up this task."))?
+            .ok_or_else(|| bad_request("There is no such task in this thread and folder."))
+    }
+
+    pub(in super::super) fn checked_task_result(
+        &self,
+        caller: &ReviewCaller,
+        thread: &str,
+        task: &str,
+        folder: Option<&ReviewFolder>,
+    ) -> RequestOutcome {
+        let Some(active) = self.turns.working_turn(thread).filter(|_| caller.valid(self, thread)) else {
+            return review_reply(stale_review_caller());
+        };
+        if !folder.is_some_and(|folder| {
+            self.verify_task_recipient(thread, active, &caller.session, folder, TaskEvidence::Result(task))
+                .is_ok()
+        }) {
+            return review_reply(error_outcome(
+                ErrorCode::Refused,
+                "This session cannot receive task results.",
+            ));
+        }
+        match self.lookup_task_result(thread, task) {
+            Ok(result) => RequestOutcome {
+                reply: Some(tool_json(&result)),
+                subscribe: None,
+                broadcasts: Vec::new(),
+            },
+            Err(outcome) => review_reply(outcome),
+        }
     }
 
     pub(super) fn ask_for_review(&self, tool: &ReviewTool) -> bool {
@@ -240,13 +278,15 @@ impl Service {
             }
             ReviewTool::Give(request) => self.handle_review(peer, request, Some(caller)),
             ReviewTool::Stop(child) => self.cancel_review(child, log),
-            ReviewTool::Result(result) => {
-                return RequestOutcome {
-                    reply: Some(tool_json(&result)),
-                    subscribe: None,
-                    broadcasts: Vec::new(),
-                };
-            }
+            ReviewTool::Result { task, cwd } => self.check_project_folders(
+                peer,
+                ProjectCheck::Result {
+                    caller,
+                    thread: thread.into(),
+                    task,
+                    cwd,
+                },
+            ),
         })
     }
 }

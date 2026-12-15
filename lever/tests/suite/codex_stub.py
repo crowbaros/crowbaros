@@ -141,7 +141,7 @@ for line in sys.stdin:
                 result["data"][0]["supportedReasoningEfforts"].append({"reasoningEffort": "ultra"})
             if review and (home / "changed-catalog").exists():
                 result["data"][0]["supportedReasoningEfforts"] = []
-            if (home / "no-limits").exists():
+            if (home / "no-limits").exists() or (home / "second-model").exists():
                 result["data"].append({"id": "basic", "displayName": "Basic"})
     elif method == "skills/list":
         result = {"data": [{"cwd": params["cwds"][0], "skills": [
@@ -170,6 +170,13 @@ for line in sys.stdin:
         continue
     elif method == "config/read":
         full = (home / "full").exists() or params["cwd"] == "/var"
+        if owner and not review and (home / "opened").exists():
+            if (home / "tighten-before-prompt").exists():
+                full = False
+            if (home / "hold-check").exists():
+                (home / "checking-parent").touch()
+                while (home / "hold-check").exists():
+                    time.sleep(.01)
         result = {"config": {"sandbox_mode": "danger-full-access" if full else "read-only",
                              "approval_policy": "never" if full else "on-request"}}
         if review:
@@ -257,6 +264,8 @@ for line in sys.stdin:
         elif owner:
             assert not cli or method == "thread/resume"
             (home / "opened").write_text(params["sandbox"])
+            while (home / "hold-open").exists():
+                time.sleep(.01)
             if (home / "record-compaction").exists():
                 with (home / "compaction").open("a") as output:
                     print(json.dumps([method, params["config"].get("features.async_compaction")]), file=output)
@@ -276,10 +285,12 @@ for line in sys.stdin:
             result["model"] = "other"
         if review and (home / "different-effort").exists():
             result["reasoningEffort"] = "low"
-        if review and (home / "different-session").exists():
+        if (home / "different-session").exists():
             result["thread"]["parentThreadId"] = "another"
         if review and (home / "different-id").exists():
             result["thread"]["id"] = "replacement"
+        if (home / "subagent-source").exists():
+            result["thread"]["source"] = {"subAgent": "review"}
         if (home / "extra-root").exists():
             result["runtimeWorkspaceRoots"].append("/elsewhere")
         if (home / "extra-network").exists():
@@ -296,6 +307,9 @@ for line in sys.stdin:
         assert policy in ("readOnly", "dangerFullAccess")
         if owner:
             (home / "access").write_text(policy + "/" + params["approvalPolicy"])
+            if not review and (home / "record-parent").exists():
+                with (home / "parent-prompts").open("a") as output:
+                    print(json.dumps([block["text"] for block in params["input"] if block["type"] == "text"]), file=output)
         turn += 1
         text = next(block["text"] for block in reversed(params["input"]) if block["type"] == "text")
         if review:
@@ -375,6 +389,11 @@ for line in sys.stdin:
             send(id="pick-part", method="item/tool/requestUserInput", params={
                 "threadId": sid, "turnId": str(turn), "itemId": "ask",
                 "questions": [{"id": "part", "question": "Which change should I check?"}]})
+        elif text == "Many questions":
+            send(id="many", method="item/tool/requestUserInput", params={
+                "threadId": sid, "turnId": str(turn), "itemId": "ask",
+                "questions": [{"id": str(n), "question": f"Question {n}? " + "漢" * 200,
+                               "options": [{"label": "Only in the child"}]} for n in range(1, 10)]})
         elif text == "private":
             send(id="private", method="item/tool/requestUserInput", params={
                 "threadId": sid, "turnId": str(turn), "itemId": "ask",

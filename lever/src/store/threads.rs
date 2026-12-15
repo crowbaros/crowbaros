@@ -185,9 +185,12 @@ impl Store {
         self.all_or_none("make the thread independent", || {
             let changed = self.conn.execute(
                 &format!("{REVIEW_THREADS}
-                 INSERT INTO promotions (child_thread,parent_thread,parent_turn,group_id,task_id,kind,instance,model,effort,cwd,access)
-                 SELECT r.child_thread,r.parent_thread,r.parent_turn,r.group_id,r.task_id,r.kind,r.instance,r.model,r.effort,r.cwd,r.access
+                 INSERT INTO promotions (child_thread,parent_thread,parent_turn,group_id,task_id,kind,instance,model,effort,cwd,access,
+                                         child_turn,folder_id)
+                 SELECT r.child_thread,r.parent_thread,r.parent_turn,r.group_id,r.task_id,r.kind,r.instance,r.model,r.effort,r.cwd,r.access,
+                        t.child_turn,g.folder_id
                  FROM reviews r JOIN threads c ON c.id=r.child_thread JOIN tasks t ON t.id=r.task_id
+                 JOIN task_groups g ON g.id=t.group_id
                  WHERE r.child_thread=?1 AND r.task_id=?2 AND r.independent=0 AND c.archived=0
                    AND (t.ended_at IS NOT NULL OR t.stop_scope IS NULL)
                    AND c.harness_instance=r.instance AND c.model=r.model AND c.effort=r.effort
@@ -562,7 +565,7 @@ impl Store {
             };
             self.conn
                 .execute(
-                    "UPDATE threads SET cwd = ?1, harness_session_id = NULL, needs_handoff = ?2, \
+                    "UPDATE threads SET cwd = ?1, harness_session_id = NULL, access_session_id = NULL, needs_handoff = ?2, \
                      handoff_kind = ?3, handoff_from_harness = ?4, updated_at = ?5 WHERE id = ?6",
                     params![new_cwd, needs_handoff, next_kind, next_from, now, thread_id],
                 )
@@ -658,7 +661,7 @@ impl Store {
         self.all_or_none("mark deleted session", || {
             self.conn
                 .execute(
-                    "UPDATE threads SET harness_session_id = NULL \
+                    "UPDATE threads SET harness_session_id = NULL, access_session_id = NULL \
                      WHERE id = ?1 AND harness_session_id = ?2 \
                        AND COALESCE(session_instance, harness_instance, ?3) = ?4",
                     params![thread_id, session_id, OPENCODE_INSTANCE_ID, instance_id],
@@ -797,7 +800,8 @@ impl Store {
                     .execute(
                         "UPDATE threads \
                          SET harness_instance = ?1, harness_name = ?2, model = ?3, mode = ?4, \
-                             effort = ?5, pending_mode_tightened = ?6, updated_at = ?7 \
+                             effort = ?5, pending_mode_tightened = ?6, updated_at = ?7, \
+                             pending_task_move = pending_task_move OR ?9 \
                          WHERE id = ?8",
                         params![
                             update.target_instance,
@@ -808,6 +812,7 @@ impl Store {
                             i64::from(update.mode_tightened),
                             now,
                             thread_id,
+                            update.task_handoff,
                         ],
                     )
                     .map_err(|e| format!("could not retarget pending move: {e}"))?;
@@ -819,7 +824,7 @@ impl Store {
                              effort = ?5, pending_mode_tightened = ?6, \
                              pre_move_harness_name = ?7, pre_move_kind = ?8, pre_move_accent = ?9, \
                              pre_move_model = ?10, pre_move_mode = ?11, pre_move_effort = ?12, \
-                             updated_at = ?13 \
+                             updated_at = ?13, pending_task_move = ?15 \
                          WHERE id = ?14",
                         params![
                             update.target_instance,
@@ -836,6 +841,7 @@ impl Store {
                             update.pre_move_effort,
                             now,
                             thread_id,
+                            update.task_handoff,
                         ],
                     )
                     .map_err(|e| format!("could not enter pending move: {e}"))?;
@@ -886,9 +892,10 @@ impl Store {
                          access_config = CASE WHEN ?8 AND access_instance = ?1 THEN access_config END, \
                          access_cwd = CASE WHEN ?8 AND access_instance = ?1 THEN access_cwd END, \
                          access_instance = CASE WHEN ?8 AND access_instance = ?1 THEN access_instance END, \
+                         access_session_id = CASE WHEN ?8 AND access_instance = ?1 THEN access_session_id END, \
                          pre_move_harness_name = NULL, pre_move_kind = NULL, pre_move_accent = NULL, \
                          pre_move_model = NULL, pre_move_mode = NULL, pre_move_effort = NULL, \
-                         pending_mode_tightened = 0, updated_at = ?6 \
+                         pending_mode_tightened = 0, pending_task_move = 0, updated_at = ?6 \
                      WHERE id = ?7",
                     params![
                         session_inst,
@@ -921,11 +928,11 @@ impl Store {
                      harness_name = COALESCE(?2, harness_name), \
                      model = ?3, \
                      mode = COALESCE(?4, mode), \
-                     access_config = NULL, access_cwd = NULL, access_instance = NULL, \
+                     access_config = NULL, access_cwd = NULL, access_instance = NULL, access_session_id = NULL, \
                      effort = ?5, \
                      pre_move_harness_name = NULL, pre_move_kind = NULL, pre_move_accent = NULL, \
                      pre_move_model = NULL, pre_move_mode = NULL, pre_move_effort = NULL, \
-                     pending_mode_tightened = 0, \
+                     pending_mode_tightened = 0, pending_task_move = 0, \
                      updated_at = ?6 \
                  WHERE id = ?7",
                 params![
@@ -963,6 +970,16 @@ impl Store {
         &self,
         thread_id: &str,
         commit: &CommitThreadMove<'_>,
+        now: i64,
+    ) -> Result<ThreadMoveRecord, String> {
+        self.commit_move_with_access(thread_id, commit, None, now)
+    }
+
+    pub(crate) fn commit_move_with_access(
+        &self,
+        thread_id: &str,
+        commit: &CommitThreadMove<'_>,
+        configured: Option<&str>,
         now: i64,
     ) -> Result<ThreadMoveRecord, String> {
         self.all_or_none("commit thread move", || {
@@ -1024,7 +1041,7 @@ impl Store {
             if !commit.new_session_id.is_empty() {
                 self.conn
                     .execute(
-                        "UPDATE threads SET harness_session_id = '' \
+                        "UPDATE threads SET harness_session_id = '', access_session_id = NULL \
                          WHERE harness_session_id = ?1 AND id <> ?2 \
                            AND (COALESCE(session_instance, harness_instance, ?3) = ?4 \
                                 OR (?5 IS NOT NULL AND ?5 <> '' AND session_continuation_key = ?5))",
@@ -1072,10 +1089,13 @@ impl Store {
                     "UPDATE threads \
                      SET harness_instance = ?1, harness_name = ?2, session_instance = ?1, \
                          session_continuation_key = ?3, harness_session_id = ?4, \
+                         access_config = ?10, access_cwd = CASE WHEN ?10 IS NOT NULL THEN cwd END, \
+                         access_instance = CASE WHEN ?10 IS NOT NULL THEN ?1 END, \
+                         access_session_id = CASE WHEN ?10 IS NOT NULL THEN ?4 END, \
                          needs_handoff = ?5, handoff_kind = ?6, handoff_from_harness = ?7, \
                          pre_move_harness_name = NULL, pre_move_kind = NULL, pre_move_accent = NULL, \
                          pre_move_model = NULL, pre_move_mode = NULL, pre_move_effort = NULL, \
-                         pending_mode_tightened = 0, updated_at = ?8 \
+                         pending_mode_tightened = 0, pending_task_move = 0, updated_at = ?8 \
                      WHERE id = ?9",
                     params![
                         commit.new_instance,
@@ -1087,6 +1107,7 @@ impl Store {
                         final_handoff_from,
                         now,
                         thread_id,
+                        configured,
                     ],
                 )
                 .map_err(|e| format!("could not update thread on move commit: {e}"))?;
@@ -1520,6 +1541,42 @@ impl Store {
         Ok(())
     }
 
+    pub(crate) fn task_session_available(
+        &self,
+        thread: &str,
+        session: &str,
+        peers: &[String],
+        key: &str,
+    ) -> Result<bool, String> {
+        let instances = placeholders(5, peers.len());
+        let args = [session, thread, OPENCODE_INSTANCE_ID, key]
+            .into_iter()
+            .chain(peers.iter().map(String::as_str));
+        self.conn
+            .query_row(
+                &format!(
+                    "SELECT NOT EXISTS (
+                        SELECT 1 FROM threads WHERE harness_session_id=?1 AND id<>?2
+                          AND (COALESCE(session_instance,harness_instance,?3) IN ({instances})
+                               OR (?4<>'' AND session_continuation_key=?4))
+                        UNION ALL
+                        SELECT 1 FROM subagents s JOIN threads t ON s.thread_id=t.id
+                        WHERE s.harness_session_id=?1
+                          AND (COALESCE(s.harness_instance,t.session_instance,t.harness_instance,?3) IN ({instances})
+                               OR (?4<>'' AND t.session_continuation_key=?4
+                                   AND (s.harness_instance IS NULL OR s.harness_instance=COALESCE(t.session_instance,t.harness_instance,?3))))
+                        UNION ALL
+                        SELECT 1 FROM ignored_sessions WHERE harness_session_id=?1
+                          AND NOT (reason='moved' AND thread_id IS ?2)
+                          AND (harness_instance IN ({instances}) OR (?4<>'' AND continuation_key=?4))
+                    )"
+                ),
+                params_from_iter(args),
+                |row| row.get(0),
+            )
+            .map_err(|e| format!("could not check the parent session owner: {e}"))
+    }
+
     /// Looks up a thread by its owning session instance and `harness_session_id`,
     /// returning `(thread_id, title, updated_at, needs_history)` if present.
     pub fn thread_by_harness_session(
@@ -1936,11 +1993,21 @@ impl Store {
     }
 
     pub(crate) fn access_config(&self, thread_id: &str) -> Result<Option<(String, String)>, String> {
+        self.session_access(thread_id, false)
+    }
+
+    pub(crate) fn session_access(
+        &self,
+        thread_id: &str,
+        include_source: bool,
+    ) -> Result<Option<(String, String)>, String> {
         self.conn
             .query_row(
                 "SELECT access_config, access_cwd FROM threads WHERE id = ?1 \
-                 AND access_config IS NOT NULL AND access_instance = harness_instance AND access_instance = session_instance",
-                params![thread_id],
+                 AND access_config IS NOT NULL AND (?2 OR access_instance = harness_instance) \
+                 AND access_instance = session_instance AND access_session_id = harness_session_id \
+                 AND access_session_id <> ''",
+                params![thread_id, include_source],
                 |r| Ok((r.get(0)?, r.get(1)?)),
             )
             .optional()
@@ -1954,18 +2021,21 @@ impl Store {
         mode: &str,
         configured: &str,
         cwd: &str,
+        session: Option<&str>,
     ) -> Result<(), String> {
-        let confirmed = mode != crowbar_protocol::lever::CHOOSE_ACCESS;
+        let confirmed = mode != crowbar_protocol::lever::CHOOSE_ACCESS && session.is_some_and(|s| !s.is_empty());
         self.all_or_none("record thread access", || {
             self.conn
                 .execute(
                     "UPDATE threads SET mode = ?1, access_config = ?2, access_cwd = ?3, \
-                     access_instance = CASE WHEN ?2 IS NOT NULL THEN harness_instance END WHERE id = ?4",
+                     access_instance = CASE WHEN ?2 IS NOT NULL THEN harness_instance END, \
+                     access_session_id = CASE WHEN ?2 IS NOT NULL THEN ?5 END WHERE id = ?4",
                     params![
                         mode,
                         confirmed.then_some(configured),
                         confirmed.then_some(cwd),
-                        thread_id
+                        thread_id,
+                        session
                     ],
                 )
                 .map_err(|e| e.to_string())?;
@@ -1984,7 +2054,8 @@ impl Store {
     pub fn set_thread_mode(&self, thread_id: &str, mode: &str, now: i64) -> Result<(), String> {
         self.conn
             .execute(
-                "UPDATE threads SET mode = ?1, updated_at = ?2, access_config = NULL, access_cwd = NULL, access_instance = NULL WHERE id = ?3",
+                "UPDATE threads SET mode = ?1, updated_at = ?2, \
+                 access_config = CASE WHEN harness_instance <> session_instance THEN access_config END WHERE id = ?3",
                 params![mode, now, thread_id],
             )
             .map_err(|e| format!("could not update thread mode: {e}"))?;
@@ -2066,7 +2137,7 @@ impl Store {
                 let _ = write!(scope_clause, " OR session_continuation_key = ?{}", args.len());
             }
             let sql = format!(
-                "UPDATE threads SET harness_session_id = '' \
+                "UPDATE threads SET harness_session_id = '', access_session_id = NULL \
                  WHERE harness_session_id = ?1 AND id <> ?2 AND ({scope_clause})"
             );
             self.conn
@@ -2107,7 +2178,7 @@ impl Store {
         if session_id.is_empty() {
             self.conn
                 .execute(
-                    "UPDATE threads SET harness_session_id = ?1, \
+                    "UPDATE threads SET harness_session_id = ?1, access_session_id = NULL, \
                      session_continuation_key = COALESCE(?2, session_continuation_key) \
                      WHERE id = ?3",
                     params![session_id, continuation_key, thread_id],
@@ -2117,6 +2188,7 @@ impl Store {
             self.conn
                 .execute(
                     "UPDATE threads SET harness_session_id = ?1, \
+                     access_session_id = CASE WHEN access_session_id = ?1 THEN ?1 END, \
                      session_instance = COALESCE(session_instance, harness_instance), \
                      session_continuation_key = COALESCE(?2, session_continuation_key) \
                      WHERE id = ?3",

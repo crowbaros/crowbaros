@@ -143,6 +143,16 @@ crowbar-agent status                   # Lever's status, what works, and what wa
   Open the child for the full review. The parent gets up to 4,096 bytes
   of a successful answer. A parent Stop or archive cancels a pending
   return. A restart holds any result still waiting.
+- **[Move a parent](../README.md#moving-a-parent).** While a child works,
+  wait for the parent to finish its turn. Use
+  `crowbar-agent --resume PARENT --model MODEL` for another Model on the
+  same harness. To change harness, run
+  `crowbar-agent --resume PARENT --harness ID --model MODEL`. If asked,
+  choose compatible access with `crowbar-agent --resume PARENT --mode MODE`.
+  Send the parent a message to continue, or select the original harness
+  and Model to cancel. Children keep working in the same folder. Answer
+  each question in the child that asked. The new parent session gets
+  progress and available answers only after Lever checks its access.
 - **[Give a research task](../README.md#research).** A plain folder works.
   Choose a turn and an available target from `reviewers`. If access is
   unclear, choose a compatible mode on the parent and confirm it in that

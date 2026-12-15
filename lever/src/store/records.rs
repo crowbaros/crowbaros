@@ -13,6 +13,18 @@ pub(crate) struct Research {
     pub reuse_child: Option<String>,
 }
 
+pub(crate) struct ReviewFolder {
+    pub cwd: String,
+    pub identity: String,
+}
+
+pub(crate) enum TaskEvidence<'a> {
+    Assignment(u64),
+    Handoff(u64),
+    Report(u64),
+    Result(&'a str),
+}
+
 pub(crate) struct ReviewGroup {
     pub research: Option<Research>,
     pub thread: String,
@@ -137,6 +149,15 @@ pub(crate) struct ReviewResult {
     pub truncated: bool,
 }
 
+#[derive(serde::Serialize)]
+pub(crate) struct TaskProgress {
+    #[serde(flatten)]
+    pub result: ReviewResult,
+    pub progress: Option<String>,
+    pub activity: Option<String>,
+    pub report_suppressed: bool,
+}
+
 #[derive(Debug, Clone)]
 pub struct ThreadSummary {
     pub parent: Option<TaskParent>,
@@ -199,6 +220,7 @@ pub enum HandoffKind {
     Project,
     Harness,
     ProjectAndHarness,
+    Tasks,
 }
 
 impl HandoffKind {
@@ -207,6 +229,7 @@ impl HandoffKind {
             Self::Project => "project",
             Self::Harness => "harness",
             Self::ProjectAndHarness => "project-and-harness",
+            Self::Tasks => "tasks",
         }
     }
 
@@ -215,12 +238,14 @@ impl HandoffKind {
             Some("project") => Some(Self::Project),
             Some("harness") => Some(Self::Harness),
             Some("project-and-harness") => Some(Self::ProjectAndHarness),
+            Some("tasks") => Some(Self::Tasks),
             _ => None,
         }
     }
 
     pub const fn combine(self, other: Self) -> Self {
         match (self, other) {
+            (Self::Tasks, kind) | (kind, Self::Tasks) => kind,
             (Self::Project, Self::Project) => Self::Project,
             (Self::Harness, Self::Harness) => Self::Harness,
             _ => Self::ProjectAndHarness,
@@ -348,6 +373,7 @@ pub struct PendingMoveUpdate<'a> {
     pub target_mode: &'a str,
     pub target_effort: Option<&'a str>,
     pub mode_tightened: bool,
+    pub task_handoff: bool,
     pub pre_move_harness_name: Option<&'a str>,
     pub pre_move_kind: Option<HarnessKind>,
     pub pre_move_accent: Option<&'a str>,

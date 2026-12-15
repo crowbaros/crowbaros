@@ -67,7 +67,8 @@ impl Store {
     fn choose_turn_mode(&self, thread: &str, mode: &str) -> Result<(), String> {
         self.conn
             .execute(
-                "UPDATE threads SET mode=?1, pending_mode_tightened=0, access_config=NULL, access_cwd=NULL, access_instance=NULL WHERE id=?2",
+                "UPDATE threads SET mode=?1, pending_mode_tightened=0,
+                 access_config=CASE WHEN harness_instance<>session_instance THEN access_config END WHERE id=?2",
                 params![mode, thread],
             )
             .map(|_| ())
@@ -698,6 +699,17 @@ impl Store {
             images: images.and_then(|s| serde_json::from_str(s).ok()).unwrap_or_default(),
             documents: documents.and_then(|s| serde_json::from_str(s).ok()).unwrap_or_default(),
         })
+    }
+
+    pub(crate) fn queued_threads(&self) -> Result<Vec<String>, String> {
+        let failed = |e| format!("could not find threads with waiting messages: {e}");
+        self.conn
+            .prepare("SELECT DISTINCT thread_id FROM queued WHERE state='queued'")
+            .map_err(failed)?
+            .query_map([], |row| row.get(0))
+            .map_err(failed)?
+            .collect::<Result<_, _>>()
+            .map_err(failed)
     }
 
     /// Waiting messages in send order. The thread record also includes dropped

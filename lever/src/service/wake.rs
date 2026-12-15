@@ -120,7 +120,7 @@ impl Service {
         effects.extend(root_effects);
         effects.replies.extend(self.pending_actions.drain_replies());
         for (peer_id, check, result) in self.checked_projects() {
-            let resolved = result.resolved;
+            let resolved = result.matches();
             use super::instances::ProjectCheck;
             use super::mcp_tools::{review_reply, stale_review_caller};
             let outcome = match check {
@@ -131,12 +131,12 @@ impl Service {
                 } => {
                     if let Some(caller) = caller {
                         review_reply(if caller.valid(self, &request.thread) {
-                            self.launch_review(&request, &folders, resolved.as_deref(), log)
+                            self.launch_review(&request, &folders, &result, log)
                         } else {
                             stale_review_caller()
                         })
                     } else {
-                        self.launch_review(&request, &folders, resolved.as_deref(), log)
+                        self.launch_review(&request, &folders, &result, log)
                     }
                 }
                 ProjectCheck::Steer {
@@ -144,19 +144,25 @@ impl Service {
                     turn,
                     request,
                     folders,
-                } => self.checked_review_steer(client, turn, &request, &folders, resolved.as_deref(), log),
+                } => self.checked_review_steer(client, turn, &request, &folders, &result, log),
                 ProjectCheck::Evidence { child, task, cwd } => {
                     self.review_evidence_reply(child, &task, &cwd, result.observation.as_ref())
                 }
+                ProjectCheck::Result {
+                    caller, thread, task, ..
+                } => self.checked_task_result(&caller, &thread, &task, result.folder()),
+                ProjectCheck::Parent {
+                    thread, turn, session, ..
+                } => {
+                    effects
+                        .broadcasts
+                        .extend(self.checked_parent_prompt(&thread, turn, session, result.folder(), log));
+                    continue;
+                }
                 ProjectCheck::Prompt { child, turn, folders } => {
-                    effects.broadcasts.extend(self.checked_review_prompt(
-                        &child,
-                        turn,
-                        &folders,
-                        resolved.as_deref(),
-                        result.observation.as_ref(),
-                        log,
-                    ));
+                    effects
+                        .broadcasts
+                        .extend(self.checked_review_prompt(&child, turn, &folders, &result, log));
                     continue;
                 }
                 ProjectCheck::Review {
@@ -166,8 +172,7 @@ impl Service {
                     rules,
                     caller,
                 } => {
-                    let check =
-                        || self.checked_review_targets(&thread, instance.as_deref(), &cwd, &rules, resolved.as_deref());
+                    let check = || self.checked_review_targets(&thread, instance.as_deref(), &cwd, &rules, resolved);
                     if let Some(caller) = caller {
                         review_reply(if caller.valid(self, &thread) {
                             check()

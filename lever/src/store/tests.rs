@@ -1241,8 +1241,16 @@ fn effective_access_survives_restart_and_a_new_choice_replaces_the_ceiling() {
     let db = dir.join("lever.db");
     let store = Store::open(&db, 1).unwrap();
     let turn = begin_thread(&store, "t-access", "Access");
+    store.set_harness_session_id("t-access", "first").unwrap();
     store
-        .set_effective_access("t-access", Some(turn), "read-only", "workspace-write", "/tmp")
+        .set_effective_access(
+            "t-access",
+            Some(turn),
+            "read-only",
+            "workspace-write",
+            "/tmp",
+            Some("first"),
+        )
         .unwrap();
     store.close().unwrap();
     let store = Store::open(&db, 2).unwrap();
@@ -1254,7 +1262,7 @@ fn effective_access_survives_restart_and_a_new_choice_replaces_the_ceiling() {
         Some(("workspace-write".into(), "/tmp".into()))
     );
     store
-        .set_effective_access("t-access", None, "choose-access", "workspace-write", "/tmp")
+        .set_effective_access("t-access", None, "choose-access", "workspace-write", "/tmp", None)
         .unwrap();
     let thread = store.get_thread("t-access").unwrap().unwrap();
     assert_eq!(thread.mode, "choose-access");
@@ -1838,6 +1846,7 @@ fn pending_move_enter_retarget_and_cancel_preserve_and_restore_snapshot() {
                 target_mode: "ask-first",
                 target_effort: None,
                 mode_tightened: true,
+                task_handoff: true,
                 pre_move_harness_name: Some("Claude Code"),
                 pre_move_kind: Some(HarnessKind::ClaudeCode),
                 pre_move_accent: Some("#D97757"),
@@ -1849,6 +1858,7 @@ fn pending_move_enter_retarget_and_cancel_preserve_and_restore_snapshot() {
         )
         .unwrap();
 
+    assert!(store.task_handoff_pending("t-pm").unwrap());
     let meta_b = store.thread_meta("t-pm").unwrap().unwrap();
     assert_eq!(meta_b.harness_instance.as_deref(), Some("opencode"));
     assert_eq!(meta_b.session_instance.as_deref(), Some("claude-code"));
@@ -1896,6 +1906,7 @@ fn pending_move_enter_retarget_and_cancel_preserve_and_restore_snapshot() {
                 target_mode: "ask-first",
                 target_effort: Some("medium"),
                 mode_tightened: true,
+                task_handoff: false,
                 pre_move_harness_name: Some("OpenCode"),
                 pre_move_kind: Some(HarnessKind::OpenCode),
                 pre_move_accent: Some("#49D7E8"),
@@ -1918,6 +1929,7 @@ fn pending_move_enter_retarget_and_cancel_preserve_and_restore_snapshot() {
     assert_eq!(snap_c.effort.as_deref(), Some("high"));
 
     store.clear_pending_mode_tightened("t-pm").unwrap();
+    assert!(store.task_handoff_pending("t-pm").unwrap());
     let meta_c2 = store.thread_meta("t-pm").unwrap().unwrap();
     let snap_c2 = meta_c2.pending_move.as_ref().unwrap();
     assert!(!snap_c2.mode_tightened);
@@ -1942,6 +1954,7 @@ fn pending_move_enter_retarget_and_cancel_preserve_and_restore_snapshot() {
     assert_eq!(cancelled.mode, "accept-edits");
     assert_eq!(cancelled.effort.as_deref(), Some("high"));
     assert_eq!(cancelled.pending_move, None);
+    assert!(!store.task_handoff_pending("t-pm").unwrap());
     assert!(store.thread_moves("t-pm").unwrap().is_empty());
 }
 
@@ -2840,9 +2853,79 @@ fn parent_with_confirmed_access(store: &Store) -> u64 {
         )
         .unwrap();
     store
-        .set_effective_access("parent", Some(turn), "read-only", "workspace-write", "/tmp")
+        .set_effective_access(
+            "parent",
+            Some(turn),
+            "read-only",
+            "workspace-write",
+            "/tmp",
+            Some("session"),
+        )
         .unwrap();
     turn
+}
+
+#[test]
+fn upgrading_a_v24_parent_requires_its_session_to_confirm_access_again() {
+    let store = store_in_temp("unbound-access");
+    let path = store.path().to_owned();
+    parent_with_confirmed_access(&store);
+    store.set_harness_session_id("parent", "session").unwrap();
+    assert!(store.access_config("parent").unwrap().is_some());
+    for thread in ["moving", "ordinary"] {
+        let turn = begin_thread(&store, thread, "Move");
+        store.finish_turn(thread, turn, &TurnState::Done, None, 11).unwrap();
+    }
+    store
+        .conn
+        .execute_batch(
+            "UPDATE threads SET harness_instance='other' WHERE id IN ('moving','ordinary');
+             INSERT INTO task_groups (id,parent_thread,parent_turn,caller_key,request_hash,delivery,created_at)
+             VALUES ('ready','moving',1,'key','hash','ready',12);
+             ALTER TABLE threads DROP COLUMN pending_task_move;
+             ALTER TABLE threads DROP COLUMN access_session_id;
+             ALTER TABLE task_groups DROP COLUMN folder_id;
+             ALTER TABLE promotions DROP COLUMN child_turn;
+             ALTER TABLE promotions DROP COLUMN folder_id;
+             UPDATE meta SET value='24' WHERE key='schema_version';",
+        )
+        .unwrap();
+    store.close().unwrap();
+    let store = Store::open(&path, 20).unwrap();
+    assert!(store.access_config("parent").unwrap().is_none());
+    assert!(store.session_access("parent", true).unwrap().is_none());
+    assert!(store.task_handoff_pending("moving").unwrap());
+    assert!(!store.task_handoff_pending("ordinary").unwrap());
+    assert!(!store.task_handoff_pending("parent").unwrap());
+    store
+        .cancel_pending_move("moving", "Claude Code", None, None, None, 21)
+        .unwrap();
+    assert!(!store.task_handoff_pending("moving").unwrap());
+    let version: String = store
+        .conn
+        .query_row("SELECT value FROM meta WHERE key='schema_version'", [], |row| {
+            row.get(0)
+        })
+        .unwrap();
+    assert!(version.parse::<u32>().unwrap() > 24);
+    store
+        .set_effective_access("parent", None, "read-only", "workspace-write", "/tmp", Some("session"))
+        .unwrap();
+    assert!(store.access_config("parent").unwrap().is_some());
+    store.close().unwrap();
+    std::fs::remove_dir_all(path.parent().unwrap()).unwrap();
+}
+
+#[test]
+fn an_access_confirmation_belongs_to_one_session_even_on_the_same_instance() {
+    let store = store_in_temp("session-access");
+    parent_with_confirmed_access(&store);
+    store.set_harness_session_id("parent", "session").unwrap();
+    assert!(store.access_config("parent").unwrap().is_some());
+    store.set_harness_session_id("parent", "another").unwrap();
+    assert!(store.access_config("parent").unwrap().is_none());
+    store.set_harness_session_id("parent", "session").unwrap();
+    assert!(store.access_config("parent").unwrap().is_none());
 }
 
 #[test]
@@ -2858,6 +2941,7 @@ fn pending_move_cancellation_only_restores_the_original_access_confirmation() {
         target_mode: "ask-first",
         target_effort: None,
         mode_tightened: true,
+        task_handoff: false,
         pre_move_harness_name: Some("Codex"),
         pre_move_kind: Some(crowbar_protocol::lever::HarnessKind::Codex),
         pre_move_accent: None,
@@ -2914,6 +2998,7 @@ fn cancelling_after_the_target_reports_access_does_not_transfer_its_confirmation
                 target_mode: "read-only+never",
                 target_effort: None,
                 mode_tightened: false,
+                task_handoff: false,
                 pre_move_harness_name: Some("Codex"),
                 pre_move_kind: Some(crowbar_protocol::lever::HarnessKind::Codex),
                 pre_move_accent: None,
@@ -2927,7 +3012,14 @@ fn cancelling_after_the_target_reports_access_does_not_transfer_its_confirmation
     assert_eq!(store.access_config("parent").unwrap(), None);
     let next = store.begin_turn("parent", None, "Check", None, None, 13).unwrap();
     store
-        .set_effective_access("parent", Some(next), "read-only+never", "unrestricted", "/tmp")
+        .set_effective_access(
+            "parent",
+            Some(next),
+            "read-only+never",
+            "unrestricted",
+            "/tmp",
+            Some("second"),
+        )
         .unwrap();
     assert_eq!(store.access_config("parent").unwrap(), None);
     store
@@ -3024,7 +3116,11 @@ fn an_interrupted_group_keeps_its_ordered_receipt_and_never_starts_a_return_on_r
         name: name.into(),
     };
     let plans = [launch("one"), ReviewPlan::Refused("Unavailable"), launch("three")];
-    let (receipt, tasks) = store.begin_review(&request, "/tmp", &plans, 12).unwrap();
+    let folder = crate::store::ReviewFolder {
+        cwd: "/tmp".into(),
+        identity: "1:2".into(),
+    };
+    let (receipt, tasks) = store.begin_review(&request, &folder, &plans, 12).unwrap();
     assert_eq!(tasks.len(), 3);
     assert_eq!(
         store

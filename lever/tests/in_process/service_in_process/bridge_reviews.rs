@@ -193,9 +193,9 @@ fn a_changed_research_session_keeps_the_catalog_update_but_never_gets_the_brief(
     let cwd = common::home_dir();
     db.execute(
         "INSERT INTO threads (id,title,cwd,harness_instance,session_instance,harness_session_id,
-             session_continuation_key,mode,model,effort,access_instance,access_cwd,access_config,created_at,updated_at)
-         VALUES ('parent','Question',?1,'fake','fake','main',NULL,'read-only+never','example','high','fake',?1,'read-only',1,2),
-                ('child','Research',?1,'fake','fake','original',?2,'read-only+never','example','high','fake',?1,'read-only',2,3)",
+             session_continuation_key,mode,model,effort,access_instance,access_session_id,access_cwd,access_config,created_at,updated_at)
+         VALUES ('parent','Question',?1,'fake','fake','main',NULL,'read-only+never','example','high','fake','main',?1,'read-only',1,2),
+                ('child','Research',?1,'fake','fake','original',?2,'read-only+never','example','high','fake','original',?1,'read-only',2,3)",
         rusqlite::params![cwd, format!("codex:{}", "a".repeat(64))],
     ).unwrap();
     db.execute_batch(

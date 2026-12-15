@@ -774,7 +774,13 @@ from what [Lever supports today](../lever/README.md#review).
 - **A handoff preserves the owner.** When a parent changes harness, keep
   the task origins and the authority to stop attached work with the
   thread. Verify the destination session, folder and access before
-  disclosing results. A failed move cannot transfer a confirmation.
+  disclosing results. Save the directory’s device, inode and, where
+  available, creation time with each group. Keep that identity and the
+  assigned turn with a promoted child even after source deletion. Refuse
+  task evidence when the identity differs. Bind an access confirmation to
+  the session that gave it. A failed move cannot transfer a confirmation.
+  Record the need for the person’s decision with the pending move so a
+  restart cannot release queued messages when it holds a report.
   A request relayed by another thread keeps its origin. The thread that
   relays it cannot answer for the person.
 - **The record determines delivery.** Lever commits the task and child

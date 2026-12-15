@@ -22,6 +22,17 @@ fn returns(svc: &mut Service, log: &mut Log) -> Vec<serde_json::Value> {
         .collect()
 }
 
+fn drive_report(svc: &mut Service, handle: &FakeHarnessHandle, log: &mut Log, expected: u64) {
+    let deadline = std::time::Instant::now() + Duration::from_secs(2);
+    while !handle.calls().iter().any(|call| {
+        matches!(call, RecordedCall::SendPrompt { thread_id, turn, .. } if thread_id == "parent" && *turn == expected)
+    }) {
+        assert!(std::time::Instant::now() < deadline, "no report for turn {expected}");
+        svc.on_wake(log);
+        std::thread::sleep(Duration::from_millis(1));
+    }
+}
+
 fn saved_returns(db: &rusqlite::Connection) -> i64 {
     db.query_row(
         "SELECT count(*) FROM turns WHERE thread_id='parent' AND origin='task-result'",
@@ -59,6 +70,7 @@ fn a_saved_result_starts_one_attributed_turn_with_the_same_origin_live_and_on_re
         2
     );
     drive_init_and_session(&mut svc, &handle, &mut log, "parent", "s-parent", "full-access");
+    drive_report(&mut svc, &handle, &mut log, 2);
     let prompts = handle
         .take_calls()
         .into_iter()
@@ -179,6 +191,208 @@ fn working_parent(svc: &mut Service, handle: &FakeHarnessHandle, log: &mut Log) 
 }
 
 #[test]
+fn a_thread_cannot_change_the_model_or_effort_of_a_pending_parent_move() {
+    let dir = TempDir::new();
+    let (mut svc, handle, mut log, db, _) = collecting(&dir);
+    db.execute_batch("UPDATE threads SET session_instance='source',model='chosen',effort='high' WHERE id='parent';")
+        .unwrap();
+    let mut replies = Vec::new();
+    for op in [
+        json!({"op":"set-effort","thread":"parent","effort":"low"}),
+        json!({"op":"set-model","thread":"parent","model":"example"}),
+    ] {
+        let agent = crowbar_lever::channel::PeerProcess {
+            pid: std::process::id(),
+            start_time: None,
+        };
+        replies.push(
+            svc.handle_request_from(2, true, false, Some(agent), &op, &mut log)
+                .reply,
+        );
+    }
+    assert!(
+        replies
+            .iter()
+            .all(|r| r.as_ref().is_some_and(|r| r["code"] == "refused")),
+        "{replies:?}"
+    );
+    assert!(
+        db.query_row(
+            "SELECT model='chosen' AND effort='high' FROM threads WHERE id='parent'",
+            [],
+            |row| row.get::<_, bool>(0)
+        )
+        .unwrap()
+    );
+    assert!(handle.take_calls().is_empty());
+    let change = json!({"op":"set-effort","thread":"parent","effort":"low"});
+    let person = svc.handle_request(1, true, false, &change, &mut log).reply.unwrap();
+    assert_eq!(person["reply"], "effort-set", "{person}");
+    svc.shutdown(&mut log).unwrap();
+}
+
+#[test]
+fn a_parent_move_cannot_authorize_a_queued_message_from_another_thread() {
+    let dir = TempDir::new();
+    let (mut svc, handle, mut log, db, _) = collecting(&dir);
+    db.execute_batch(
+        "UPDATE threads SET session_instance='source' WHERE id='parent';
+         INSERT INTO queued (id,thread_id,turn_number,text,state,created_at,from_person)
+          VALUES ('earlier','parent',1,'Other thread','queued',5,0);",
+    )
+    .unwrap();
+    let message = json!({"op":"send","thread":"parent","text":"Retry here"});
+    let agent = crowbar_lever::channel::PeerProcess {
+        pid: std::process::id(),
+        start_time: None,
+    };
+    let refused = svc
+        .handle_request_from(2, true, false, Some(agent), &message, &mut log)
+        .reply
+        .unwrap();
+    assert_eq!(refused["code"], "refused", "{refused}");
+    let person = svc.handle_request(1, true, false, &message, &mut log).reply.unwrap();
+    assert_eq!(person["code"], "refused", "{person}");
+    assert!(
+        person["message"].as_str().unwrap().contains("another thread"),
+        "{person}"
+    );
+    assert_eq!(
+        db.query_row("SELECT count(*) FROM queued WHERE state='queued'", [], |row| row
+            .get::<_, i64>(0))
+            .unwrap(),
+        1
+    );
+    assert!(handle.take_calls().is_empty());
+    svc.shutdown(&mut log).unwrap();
+}
+
+#[test]
+fn a_thread_cannot_choose_the_destination_or_answer_a_relayed_child_request() {
+    let dir = TempDir::new();
+    let (mut svc, handle, mut log, _db, child) = collecting(&dir);
+    let request = ask_from_task_helper(&mut svc, &handle, &mut log, &child);
+    let answer = json!({"op":"answer","thread":child,"request":request,"answer":"once"});
+    let select = json!({"op":"set-model","thread":"parent","instance":"other","model":"example"});
+    let send = json!({"op":"send","thread":"parent","instance":"other","text":"Move"});
+    handle.take_calls();
+    for (op, code) in [(&select, "refused"), (&send, "refused"), (&answer, "unauthorized")] {
+        let agent = crowbar_lever::channel::PeerProcess {
+            pid: std::process::id(),
+            start_time: None,
+        };
+        let refused = svc
+            .handle_request_from(2, true, false, Some(agent), op, &mut log)
+            .reply
+            .unwrap();
+        assert_eq!(refused["code"], code, "{refused}");
+    }
+    assert!(handle.take_calls().is_empty());
+    let accepted = svc.handle_request(1, false, false, &answer, &mut log).reply.unwrap();
+    assert_eq!(accepted["reply"], "ok");
+    assert!(
+        handle
+            .take_calls()
+            .iter()
+            .any(|call| matches!(call, RecordedCall::AnswerPermission { handle:77,answer:Some(a) } if a=="once"))
+    );
+    svc.shutdown(&mut log).unwrap();
+}
+
+#[test]
+fn only_the_person_can_answer_a_promoted_child_after_its_source_is_deleted() {
+    let dir = TempDir::new();
+    let (mut svc, handle, mut log, db, child) = collecting(&dir);
+    let request = ask_from_task_helper(&mut svc, &handle, &mut log, &child);
+    db.execute_batch(
+        "INSERT INTO promotions (child_thread,parent_thread,parent_turn,group_id,task_id,kind,instance,model,effort,cwd,access)
+         SELECT t.child_thread,g.parent_thread,g.parent_turn,g.id,t.id,g.kind,t.instance,t.model,'high',t.cwd,t.access
+         FROM tasks t JOIN task_groups g ON g.id=t.group_id;
+         DELETE FROM threads WHERE id='parent';"
+    ).unwrap();
+    let answer = json!({"op":"answer","thread":child,"request":request,"answer":"once"});
+    handle.take_calls();
+    let agent = crowbar_lever::channel::PeerProcess {
+        pid: std::process::id(),
+        start_time: None,
+    };
+    let refused = svc
+        .handle_request_from(2, true, false, Some(agent), &answer, &mut log)
+        .reply
+        .unwrap();
+    assert_eq!(refused["code"], "unauthorized", "{refused}");
+    assert!(handle.take_calls().is_empty());
+    let accepted = svc.handle_request(1, false, false, &answer, &mut log).reply.unwrap();
+    assert_eq!(accepted["reply"], "ok");
+    svc.shutdown(&mut log).unwrap();
+}
+
+#[test]
+fn another_sessions_access_event_cannot_change_the_parent_or_stop_its_child() {
+    let dir = TempDir::new();
+    let (mut svc, handle, mut log, db, child) = collecting(&dir);
+    working_parent(&mut svc, &handle, &mut log);
+    handle.take_calls();
+    handle.push_event(HarnessEvent::AccessChanged {
+        thread_id: "parent".into(),
+        session_id: Some("stale".into()),
+        mode: "ask-first".into(),
+        configured: "old".into(),
+    });
+    svc.on_harness_readable(&mut log);
+    let (mode, confirmed): (String, Option<String>) = db
+        .query_row("SELECT mode, access_config FROM threads WHERE id='parent'", [], |r| {
+            Ok((r.get(0)?, r.get(1)?))
+        })
+        .unwrap();
+    assert_eq!(mode, "full-access");
+    assert!(confirmed.is_none());
+    assert!(
+        !handle
+            .calls()
+            .iter()
+            .any(|call| matches!(call, RecordedCall::CancelSession { .. }))
+    );
+    finish_turn(&mut svc, &handle, &mut log, &child, 1);
+    finish_turn(&mut svc, &handle, &mut log, "parent", 2);
+    assert_eq!(returns(&mut svc, &mut log).len(), 1);
+    svc.shutdown(&mut log).unwrap();
+}
+
+#[test]
+fn a_report_claimed_before_the_session_becomes_a_helper_is_withheld_and_never_replayed() {
+    let dir = TempDir::new();
+    let (mut svc, handle, mut log, db, child) = collecting(&dir);
+    finish_turn(&mut svc, &handle, &mut log, &child, 1);
+    assert_eq!(returns(&mut svc, &mut log).len(), 1);
+    drive_init_and_session(&mut svc, &handle, &mut log, "parent", "s-parent", "full-access");
+    handle.register_subagent("s-parent", None);
+    let deadline = std::time::Instant::now() + Duration::from_secs(2);
+    loop {
+        assert!(returns(&mut svc, &mut log).is_empty());
+        let state: String = db
+            .query_row("SELECT state FROM turns WHERE origin='task-result'", [], |r| r.get(0))
+            .unwrap();
+        if state != "working" {
+            assert_eq!(state, "failed");
+            break;
+        }
+        assert!(std::time::Instant::now() < deadline);
+        std::thread::sleep(Duration::from_millis(1));
+    }
+    assert!(returns(&mut svc, &mut log).is_empty());
+    assert!(
+        !handle
+            .calls()
+            .iter()
+            .any(|call| matches!(call, RecordedCall::SendPrompt { .. }))
+    );
+    assert_eq!(saved_returns(&db), 1);
+    assert_eq!(task_delivery(&db), "delivered");
+    svc.shutdown(&mut log).unwrap();
+}
+
+#[test]
 fn a_research_return_leaves_the_parents_queued_clipboard_share_with_its_message() {
     let dir = TempDir::new();
     let desktop = FakeShareFulcrum::start(&dir.0);
@@ -217,6 +431,7 @@ fn a_research_return_leaves_the_parents_queued_clipboard_share_with_its_message(
     let events = returns(&mut svc, &mut log);
     assert_eq!(events.len(), 1);
     assert_eq!(events[0]["turn"], 4);
+    drive_report(&mut svc, &handle, &mut log, 4);
     let prompts = handle
         .take_calls()
         .into_iter()
@@ -652,8 +867,8 @@ fn a_new_review_cannot_keep_a_wait_from_getting_its_turn() {
         .to_owned();
     drive_init_and_session(&mut svc, &handle, &mut log, &other, "s-next", "ask-first");
     db.execute_batch(
-        "INSERT INTO task_groups (id,parent_thread,parent_turn,caller_key,request_hash,created_at,delivery)
-                      VALUES ('next','parent',2,'key','other',4,'collecting')",
+        "INSERT INTO task_groups (id,parent_thread,parent_turn,caller_key,request_hash,created_at,delivery,folder_id)
+                      SELECT 'next','parent',2,'key','other',4,'collecting',folder_id FROM task_groups WHERE id='group'",
     )
     .unwrap();
     db.execute(
@@ -679,6 +894,8 @@ fn a_new_review_cannot_keep_a_wait_from_getting_its_turn() {
         assert_eq!(event["origin"], origin);
         if turn == 4 {
             notify(&mut svc, &mut log, "Viewer");
+        } else {
+            drive_report(&mut svc, &handle, &mut log, turn);
         }
         finish_turn(&mut svc, &handle, &mut log, "parent", turn);
     }

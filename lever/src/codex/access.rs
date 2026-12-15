@@ -278,6 +278,9 @@ impl Access {
     pub(super) fn configured_id(&self) -> String {
         self.configured.id()
     }
+    pub(super) fn covers_review(&self) -> bool {
+        crate::harness::REVIEW_ACCESS.within(self.selected)
+    }
     pub(super) fn full_access(&self) -> bool {
         self.selected.writes == WriteScope::Unrestricted && self.selected.review == Review::Never
     }
