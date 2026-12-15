@@ -69,14 +69,14 @@ def unlock_desktop(session):
     session.wait('the session unlocks', lambda: not session.snapshot().get('locked'))
 
 
-def run_notifications(session, built, *, profile=None):
+def run_notifications(session, built, *, profile=None, case=None):
     unlock_desktop(session)
     programs = ('crowbaros-shell', 'crowbar-compositor', 'crowbar-notify', 'crowbar-probe')
     digests = session.run('sha256sum ' + ' '.join('/usr/local/bin/' + name for name in programs))
-    session.check('the shell, compositor, notification service and probe match the build',
+    session.check(compact_notifications.BUILD_CHECK,
                   all(f'{built[name]}  /usr/local/bin/{name}' in digests for name in programs))
     if profile == 'compact':
-        cases = compact_notifications.compact(session)
+        cases = compact_notifications.compact(session, case)
         compact_notifications.recording(session.work, cases)
         return cases
     for theme in ('dark', 'light'):
@@ -126,7 +126,11 @@ def main():
                         help="run one scenario in place of Base's boot checks and the rest")
     parser.add_argument('--profile', choices=['compact'],
                         help='exercise notifications at 640 × 400 from 100%% through 300%%')
+    parser.add_argument('--case', choices=compact_notifications.CASES, metavar='THEME-PERCENT',
+                        help='run just one compact notification case, for example dark-300')
     args = parser.parse_args()
+    if args.case and args.profile != 'compact':
+        parser.error('--case requires --profile compact')
     if args.profile and args.only != 'notifications':
         parser.error('--profile compact requires --only notifications')
     # What building and booting the image need, before the build spends its time.
@@ -146,7 +150,7 @@ def main():
         run = ONLY[args.only] if args.only else run_suite
         if args.profile:
             session.log(f'Notification profile {args.profile} at {vm.revision} (dirty={vm.dirty})')
-            cases = run(session, built, profile=args.profile)
+            cases = run(session, built, profile=args.profile, case=args.case)
             evidence = {'revision': vm.revision, 'dirty': vm.dirty, 'built': args.build,
                         'profile': args.profile, 'cases': cases}
             name = 'measurements.json' if args.build else 'measurements-not-evidence.json'

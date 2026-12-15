@@ -263,6 +263,9 @@ directory, as `portal-*.png`.
 | `lab/void/desktop_check.py --only notifications` | Desktop delivery, dismissal, overflow and locking in Dark and Light |
 | `lab/void/desktop_check.py --only notifications --profile compact` | Three persistent cards at 640 × 400 in both themes, from 100% through 300% in 25% steps |
 
+To reproduce one case directly, append `--case dark-300` to the compact
+command. Use `dark` or `light` followed by the percentage.
+
 The compact run checks the guest programs against the build. It compares
 each QEMU frame with the desktop before delivery, measures the three cards,
 replaces and clicks the newest one, and checks the dismissed ID, keyboard
@@ -274,6 +277,41 @@ and bottom in pixels, excluding the right and bottom edges. The PNGs and
 `notifications.mp4` show the six stages in order. `desktop.log` and
 `results.json` record the checks. A cached run labels both JSON files
 `-not-evidence`.
+
+### Triage a notification stack covering the dock
+
+For a `needs-triage` report, confirm the reporter means three persistent
+cards covering the dock. Export the issue to a private directory and
+select the reported theme and scale. The example uses Dark at 300%.
+
+```sh
+gh issue view "$number" --repo crowbaros/crowbaros --json number,title,body > "$private/issue.json"
+lab/void/desktop_check.py --only notifications --profile compact --case dark-300
+python3 lab/void/notification_report.py "$private/issue.json" --case dark-300 --before "$failed"
+```
+
+Use the failing run directory as `failed`. The report checks the display
+and percentage, matches the failure to the stack, and measures its
+overlap from the PNGs. A timeout, an unrelated failure or a diagnostic
+run is inconclusive. Keep the issue in triage or request missing details.
+
+For a bounded reproduction, confirm the triage label and
+[ownership](../../docs/agents/issue-tracker.md#claiming-an-issue). Keep
+a failing headless test for the specific defect. After the fix, run the
+same case at the committed revision. Add `--after "$passing"` to the
+report command with that run's directory. The two runs must use different
+clean revisions. The passing one must match HEAD.
+
+Review the paired captures with the signed clearance in physical pixels.
+A negative value means overlap. Only the compact stack is covered by
+this comparison. Keep the raw issue and guest logs local. The command
+writes no labels, comments or assignments.
+
+Check the merged revision's CI run. Until CrowbarOS ships, match subsequent
+reports by signature and confirm them against the images. On recurrence,
+find the copied example, repair the shared sizing or measurement code
+and add the smallest failing check there. Track time to reproduction,
+first-pass CI and human corrections with each confirmed recurrence.
 
 ### Other focused checks
 
