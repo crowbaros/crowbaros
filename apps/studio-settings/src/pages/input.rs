@@ -147,6 +147,10 @@ impl InputState {
         }
     }
 
+    pub(crate) fn compact_notice(&self) -> &'static str {
+        choices::notice(&self.async_state, self.live() == Some(true))
+    }
+
     pub(crate) fn footer_status(&self) -> String {
         if !self.async_state.status.is_empty() {
             self.async_state.status.clone()

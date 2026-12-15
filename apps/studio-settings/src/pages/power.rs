@@ -7,7 +7,7 @@
 use crate::Settings;
 use crate::async_state::{AsyncData, AsyncState};
 use crate::pages::SettingsPage;
-use crate::pages::choices::{Choices, Field};
+use crate::pages::choices::{self, Choices, Field};
 use crate::pages::common::{message_card, page_header};
 use crate::theme::Palette;
 use crowbar_actions::fulcrum::FulcrumBridge;
@@ -145,6 +145,10 @@ impl PowerState {
                 true
             }
         }
+    }
+
+    pub(crate) fn compact_notice(&self) -> &'static str {
+        choices::notice(&self.async_state, self.live() == Some(true))
     }
 
     pub(crate) fn footer_status(&self) -> String {

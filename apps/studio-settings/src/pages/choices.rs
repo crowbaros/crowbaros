@@ -6,6 +6,18 @@ use gpui::{
 };
 use std::rc::Rc;
 
+pub(super) fn notice<T>(state: &crate::async_state::AsyncState<T>, live: bool) -> &'static str {
+    if state.is_loading() {
+        "Reading…"
+    } else if state.busy {
+        "Saving…"
+    } else if live && !state.status.is_empty() {
+        "Applied live"
+    } else {
+        super::common::scope_label(live)
+    }
+}
+
 pub(super) struct Field {
     name: &'static str,
     focus: FocusHandle,
