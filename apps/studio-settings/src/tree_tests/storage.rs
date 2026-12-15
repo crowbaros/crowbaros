@@ -181,3 +181,68 @@ fn empty_and_unavailable_storage_have_distinct_messages(cx: &mut TestAppContext)
     keypress(cx, "f5");
     focused(cx, Role::Button, "Refresh");
 }
+
+#[gpui::test]
+fn tab_and_reverse_tab_keep_the_focused_snapshot_control_above_the_footer(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let (view, cx) = open(cx, &dir, long_report);
+    let scroll = cx.read(|cx| view.read(cx).navigation.content.clone());
+    for (width, height) in [(209., 129.), (213., 133.), (316., 94.), (640., 222.), (704., 480.)] {
+        resize(cx, width, height);
+        let area = scroll.bounds();
+        if height < 196. {
+            keypress(cx, "tab");
+            focused(cx, Role::Button, "Full screen");
+        }
+        for (key, role, name, selector) in [
+            ("tab", Role::TextInput, "Snapshot name", "Snapshot input"),
+            ("tab", Role::Button, "Create snapshot…", "Create snapshot"),
+            ("tab", Role::Button, &*format!("Restore snapshot {LONG_LABEL}"), ""),
+            ("shift-tab", Role::Button, "Create snapshot…", "Create snapshot"),
+            ("shift-tab", Role::TextInput, "Snapshot name", "Snapshot input"),
+        ] {
+            keypress(cx, key);
+            focused(cx, role, name);
+            if selector.is_empty() {
+                continue;
+            }
+            let control = cx.debug_bounds(selector).unwrap();
+            assert!(
+                control.top() >= area.top() && control.bottom() <= area.bottom(),
+                "{width} {key} {name}: {control:?} in {area:?}"
+            );
+            let form = cx.debug_bounds("Snapshot form").unwrap();
+            if area.size.height >= px(67.) {
+                assert!(
+                    form.top() >= area.top() && form.bottom() <= area.bottom(),
+                    "{width} {key} {name}: {form:?} in {area:?}"
+                );
+            }
+        }
+        keypress(cx, "shift-tab");
+        if height < 196. {
+            keypress(cx, "shift-tab");
+        }
+    }
+}
+
+#[gpui::test]
+fn a_focused_restore_identifies_its_snapshot_in_a_short_window(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let (view, cx) = open(cx, &dir, long_report);
+    let scroll = cx.read(|cx| view.read(cx).navigation.content.clone());
+    resize(cx, 213., 133.);
+    for _ in 0..3 {
+        keypress(cx, "tab");
+    }
+    for key in ["tab", "shift-tab"] {
+        keypress(cx, key);
+        focused(cx, Role::Button, &format!("Restore snapshot {LONG_LABEL}"));
+        let label = cx.debug_bounds(LONG_LABEL).unwrap();
+        if label.top() < scroll.bounds().top() {
+            visible(cx, Role::Status, LONG_LABEL);
+        }
+        keypress(cx, "tab");
+        focused(cx, Role::Button, "Refresh");
+    }
+}
