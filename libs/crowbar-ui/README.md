@@ -14,8 +14,10 @@ Shared GPUI UI library for native CrowbarOS apps following `DESIGN.md`. It build
 - **Window tree audit** (`src/tree_check/`, #542): `audit_tree` (always available) and, under `test-support`, `capture_window_tree`, `check_window_tree`, and `assert_window_tree` fail any app window that emits no tree, emits no controls, or leaves a control unnamed, and return each control's role, name, state, value, and logical center for tree-driven click tests. Because GPUI only emits AccessKit nodes for elements with `.role(...)`, custom interactive elements must declare a role and app tests should assert their expected controls in the returned `TreeReport`.
 
 [FontBook](src/typography.rs) checks the optional families on a background
-thread at startup. It checks the family match, line metrics, printable
-ASCII and `é·…`. A monospace face also needs a constant advance.
+thread at startup. For Regular, Semibold and Bold it checks the family
+match, line metrics, printable ASCII and `é·…`. A monospace face also
+needs a constant advance. If any matched face fails, controls and their
+emphasized labels use the same bundled family.
 `watch_user_palette` and `watch_component_theme` react to both the
 saved appearance and a completed font scan. Use `UiPalette.interface`
 for ordinary text and `UiPalette.mono` for paths and code. Each

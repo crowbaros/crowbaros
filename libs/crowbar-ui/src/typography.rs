@@ -53,7 +53,7 @@ impl Typeface {
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
-pub struct FontBook(Arc<[(&'static str, Weight)]>);
+pub struct FontBook(Arc<[&'static str]>);
 
 impl gpui::Global for FontBook {}
 
@@ -63,7 +63,7 @@ impl FontBook {
     }
 
     pub fn resolve(&self, fonts: Typography) -> ResolvedFonts {
-        fonts.resolve(|name, weight| self.0.iter().any(|&(family, w)| family == name && w == weight))
+        fonts.resolve(|name| self.0.contains(&name))
     }
 
     pub(crate) fn load(cx: &mut App) {
@@ -90,15 +90,17 @@ impl FontBook {
                 if matches!(family, FONT_UI | FONT_MONO) || !names.iter().any(|name| name == family) {
                     continue;
                 }
-                for weight in [Weight::Regular, Weight::Semibold, Weight::Bold] {
-                    let face = Typeface {
-                        family,
-                        weight,
-                        size: Size::Medium,
-                    };
-                    if fits(text, face.font(), mono) {
-                        usable.push((family, weight));
-                    }
+                if [Weight::Regular, Weight::Semibold, Weight::Bold]
+                    .into_iter()
+                    .all(|weight| {
+                        let face = Typeface {
+                            weight,
+                            ..Typeface::regular(family)
+                        };
+                        fits(text, face.font(), mono)
+                    })
+                {
+                    usable.push(family);
                 }
             }
         }

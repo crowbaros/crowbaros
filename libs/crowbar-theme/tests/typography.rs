@@ -27,11 +27,11 @@ fn each_pairing_preserves_the_two_measures_and_falls_back_only_for_the_missing_f
     ] {
         fonts.adjustment.pair(pair);
         let before = fonts;
-        let found = fonts.resolve(|_, _| true);
+        let found = fonts.resolve(|_| true);
         assert_eq!(found.interface.value.family.name(), ui);
         assert_eq!(found.monospace.value.family.name(), mono);
         assert_eq!(found.pairing(), Some(pair));
-        let one = fonts.resolve(|family, _| family == mono);
+        let one = fonts.resolve(|family| family == mono);
         assert_eq!(one.interface.value.family, Interface::Manrope);
         assert_eq!(one.interface.value.size, Size::Large);
         assert_eq!(one.interface.value.weight, Weight::Bold);
@@ -39,7 +39,7 @@ fn each_pairing_preserves_the_two_measures_and_falls_back_only_for_the_missing_f
         assert_eq!(one.interface.choice_source, Source::Adjustment);
         assert_eq!(one.interface.source == Source::Fallback, ui != "Manrope");
         assert_eq!(one.monospace, found.monospace);
-        let other = fonts.resolve(|family, _| family == ui);
+        let other = fonts.resolve(|family| family == ui);
         assert_eq!(other.monospace.value.family, Monospace::IbmPlexMono);
         assert_eq!(other.monospace.value.size, Size::Small);
         assert_eq!(other.monospace.choice, found.monospace.value);
@@ -61,7 +61,7 @@ fn a_locked_missing_monospace_face_survives_switches_and_theme_reset_until_recov
     let base = store.display_appearance().unwrap();
     let mut draft = base.personalization().draft();
     let mut fonts = draft.values.typography(&dark);
-    assert_eq!(fonts.resolve(|_, _| false).interface.source, Source::Default);
+    assert_eq!(fonts.resolve(|_| false).interface.source, Source::Default);
     fonts.adjustment.pair(Pairing::Modern);
     fonts.locked.monospace = fonts.adjustment.monospace;
     draft.values.set_typography(&dark, fonts);
@@ -73,7 +73,7 @@ fn a_locked_missing_monospace_face_survives_switches_and_theme_reset_until_recov
     drop(writer);
     assert_eq!(store.load_active().typography, fonts);
     let switched = store.apply_theme("nord", None, None).unwrap();
-    let offline = switched.typography.resolve(|_, _| false);
+    let offline = switched.typography.resolve(|_| false);
     assert_eq!(offline.interface.source, Source::Default);
     assert_eq!(offline.monospace.choice.family, Monospace::JetBrainsMono);
     assert_eq!(offline.monospace.choice_source, Source::Locked);
@@ -91,10 +91,7 @@ fn a_locked_missing_monospace_face_survives_switches_and_theme_reset_until_recov
         .unwrap();
     drop(writer);
     assert_eq!(store.load_active().typography, fonts);
-    assert_eq!(
-        fonts.resolve(|_, _| true).monospace.value.family,
-        Monospace::JetBrainsMono
-    );
+    assert_eq!(fonts.resolve(|_| true).monospace.value.family, Monospace::JetBrainsMono);
     drop(store.reset_appearance(false).unwrap());
     assert_eq!(store.load_active().typography, Typography::default());
     assert_eq!(store.history_choice(4).unwrap().typography(), fonts);

@@ -165,14 +165,14 @@ impl ResolvedFonts {
 
 impl Typography {
     pub fn requested(self) -> ResolvedFonts {
-        self.resolve(|_, _| true)
+        self.resolve(|_| true)
     }
 
     pub fn is_default(&self) -> bool {
         *self == Self::default()
     }
 
-    pub fn resolve(self, available: impl Fn(&str, Weight) -> bool) -> ResolvedFonts {
+    pub fn resolve(self, available: impl Fn(&str) -> bool) -> ResolvedFonts {
         ResolvedFonts {
             interface: resolve(
                 self.locked.interface,
@@ -194,11 +194,11 @@ fn resolve<F: Copy + Default + Eq>(
     locked: Option<Font<F>>,
     adjustment: Option<Font<F>>,
     name: fn(F) -> &'static str,
-    available: &impl Fn(&str, Weight) -> bool,
+    available: &impl Fn(&str) -> bool,
 ) -> Resolved<Font<F>> {
     let choice = locked.or(adjustment).unwrap_or_default();
     let bundled = F::default();
-    let missing = choice.family != bundled && !available(name(choice.family), choice.weight);
+    let missing = choice.family != bundled && !available(name(choice.family));
     Field {
         locked,
         adjustment,

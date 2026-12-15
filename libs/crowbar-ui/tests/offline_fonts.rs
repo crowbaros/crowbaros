@@ -19,6 +19,7 @@ enum Defect {
     None,
     Incomplete,
     Tall,
+    TallSemibold,
     Proportional,
     Unreadable,
 }
@@ -56,13 +57,22 @@ impl PlatformTextSystem for OfflineFonts {
                 name == descriptor.family.as_str()
                     && (name != self.family || !matches!(self.defect, Defect::Unreadable))
             })
-            .map(FontId)
+            .map(|index| {
+                if index == 1
+                    && matches!(self.defect, Defect::TallSemibold)
+                    && descriptor.weight == gpui::FontWeight::SEMIBOLD
+                {
+                    FontId(2)
+                } else {
+                    FontId(index)
+                }
+            })
             .ok_or_else(|| std::io::Error::other("unknown family").into())
     }
 
     fn font_metrics(&self, id: FontId) -> FontMetrics {
         let mut metrics = NoopTextSystem.font_metrics(id);
-        if matches!(self.defect, Defect::Tall) {
+        if matches!(self.defect, Defect::Tall) || (matches!(self.defect, Defect::TallSemibold) && id == FontId(2)) {
             metrics.ascent *= 2.;
         }
         metrics
@@ -142,6 +152,33 @@ fn each_ui_weight_works_alone_when_other_faces_are_unavailable() {
     ] {
         check_single_face(face, FONT_UI, FONT_MONO);
     }
+}
+
+#[test]
+fn a_regular_choice_cannot_put_an_unusable_emphasis_face_on_controls() {
+    use crowbar_ui::{
+        FontBook, UiPalette,
+        crowbar_theme::typography::{Pairing, Typography, Weight},
+    };
+    let platform = OfflineFonts {
+        defect: Defect::TallSemibold,
+        available: MANROPE_REGULAR_TTF,
+        family: "Inter",
+        loaded: AtomicBool::new(false),
+    };
+    let app = TestAppContext::build_with_text_system(TestDispatcher::new(0), None, Arc::new(platform));
+    app.update(load_fonts);
+    app.run_until_parked();
+    app.update(|cx| {
+        let mut fonts = Typography::default();
+        fonts.adjustment.pair(Pairing::Modern);
+        let resolved = FontBook::current(cx).resolve(fonts);
+        assert_eq!(resolved.interface.choice.family.name(), "Inter");
+        assert_eq!(resolved.interface.choice.weight, Weight::Regular);
+        let interface = UiPalette::default().with_fonts(resolved).interface;
+        assert_eq!(interface.emphasis(), gpui::FontWeight::SEMIBOLD);
+        assert_eq!(interface.family, FONT_UI);
+    });
 }
 
 #[test]
