@@ -122,7 +122,7 @@ can pass one check without passing the other. The person can also
 ### Fix the current path
 
 A finding past the first 4 KiB is out of reach through the bridge.
-[L43] lets the parent read further on demand. Work on [group Stop][L13],
+[L43] will let the parent read further on demand. Work on [group Stop][L13],
 [deliberate recovery][L14] and [safe retries][L15] can proceed alongside it.
 
 ### Carry the defaults into later work
