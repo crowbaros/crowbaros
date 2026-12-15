@@ -739,3 +739,48 @@ fn bar_material_preserves_text_contrast_and_keeps_the_chosen_opacity(cx: &mut Te
         });
     }
 }
+
+#[gpui::test]
+fn the_timer_stays_readable_on_glass_over_dark_and_light_wallpapers(cx: &mut TestAppContext) {
+    use crowbar_theme::{
+        ThemeStore, contrast_ratio, mix,
+        style::{Opacity, StyleSettings},
+    };
+    use gpui::{Styled, rgb};
+
+    let root = tempfile::tempdir().unwrap();
+    let system = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../libs/crowbar-theme");
+    let themes = ThemeStore::new(root.path().to_owned(), system).list_themes();
+    assert!(themes.iter().any(|t| t.id == "catppuccin-latte"));
+    let model = test_model(LauncherClient::default(), cx);
+    let fit = model.read_with(cx, |m, _| super::Layout::fit(m, 1280., 4, 0, true));
+    let mut timer = super::QuickTimer::default();
+    timer.toggle(cx.executor().now());
+    let palettes = themes
+        .iter()
+        .map(|t| (t.id.as_str(), super::Palette::from_colors(&t.colors)));
+    let studio = super::Palette::from_colors(&crowbar_theme::ThemeColors::studio_neutral());
+    let mut dim = Vec::new();
+    for (id, p) in palettes.chain([("studio", studio)]) {
+        for opacity in [Opacity::Glass, Opacity::Tinted, Opacity::Opaque] {
+            let style = p.surface_style(StyleSettings {
+                opacity,
+                ..Default::default()
+            });
+            let mut button = super::timer_button(timer, fit, p, style.opacity.value).unwrap();
+            let color = button.text_style().color.unwrap();
+            let ink = [p.accent, p.focus, p.text]
+                .into_iter()
+                .find(|c| color == rgb(*c).into())
+                .unwrap();
+            let fill = |backdrop| mix(backdrop, p.canvas, f64::from(style.opacity.value) / 100.);
+            for bg in [fill(0), fill(0xffffff), p.surface, p.surface_elevated] {
+                let ratio = contrast_ratio(ink, bg);
+                if ratio < 4.5 {
+                    dim.push(format!("{id} {opacity:?}: {ink:06x} on {bg:06x} is {ratio:.3}"));
+                }
+            }
+        }
+    }
+    assert!(dim.is_empty(), "{}", dim.join("\n"));
+}

@@ -258,7 +258,20 @@ impl Workspaces {
     }
 }
 
-fn timer_button(timer: QuickTimer, fit: Layout, p: Palette) -> Option<Stateful<Div>> {
+fn timer_ink(p: Palette, opacity: u8) -> u32 {
+    let fill = |backdrop| crowbar_theme::mix(backdrop, p.canvas, f64::from(opacity) / 100.);
+    let surfaces = [fill(0), fill(0xffffff), p.surface, p.surface_elevated];
+    [p.accent, p.focus]
+        .into_iter()
+        .find(|&ink| {
+            surfaces
+                .into_iter()
+                .all(|bg| crowbar_theme::contrast_ratio(ink, bg) >= 4.5)
+        })
+        .unwrap_or(p.text)
+}
+
+fn timer_button(timer: QuickTimer, fit: Layout, p: Palette, opacity: u8) -> Option<Stateful<Div>> {
     let compact = fit.timer <= 48.;
     let (label, value) = match timer.phase {
         Phase::Ready => return None,
@@ -268,7 +281,7 @@ fn timer_button(timer: QuickTimer, fit: Layout, p: Palette) -> Option<Stateful<D
     };
     let finished = timer.phase == Phase::Finished;
     let paused = timer.phase == Phase::Paused;
-    let color = crowbar_ui::compact::signal(p.ui);
+    let color = timer_ink(p, opacity);
     let name = if finished {
         label.to_owned()
     } else {
@@ -293,10 +306,8 @@ fn timer_button(timer: QuickTimer, fit: Layout, p: Palette) -> Option<Stateful<D
         .cursor_pointer()
         .text_color(rgb(color))
         .font_weight(FontWeight::SEMIBOLD)
-        .when(finished || paused && fit.timer == 0., |d| {
-            d.bg(rgba((color << 8) | 0x18))
-        })
-        .hover(move |s| s.bg(rgba((color << 8) | 0x25)))
+        .when(finished || paused && fit.timer == 0., |d| d.bg(rgb(p.surface)))
+        .hover(move |s| s.bg(rgb(p.surface_elevated)))
         .when(paused && fit.timer > 0., |d| {
             d.child(
                 div()
@@ -484,8 +495,13 @@ impl Render for Bar {
             "Connecting to the compositor…".into()
         };
         let calendar = m.popover::<calendar::CalendarPopover>().is_some();
-        let timer = if calendar { None } else { timer_button(m.timer, fit, p) }
-            .map(|t| t.on_click(cx.listener(|this, _, _, cx| calendar::toggle(this.model.clone(), cx))));
+        let style = m.surface_style();
+        let timer = if calendar {
+            None
+        } else {
+            timer_button(m.timer, fit, p, style.opacity.value)
+        }
+        .map(|t| t.on_click(cx.listener(|this, _, _, cx| calendar::toggle(this.model.clone(), cx))));
         let (before, after, below) = if fit.timer == 0. {
             (None, None, timer)
         } else if fit.timer_left {
@@ -494,7 +510,6 @@ impl Render for Bar {
             (None, timer, None)
         };
         let stacked = below.is_some();
-        let style = m.surface_style();
         let height = f32::from(style.bar_height);
         let half = px((height / 2.).min(11.));
         let launcher = m.popover::<launcher::Launcher>().is_some();
