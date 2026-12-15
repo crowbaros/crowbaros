@@ -330,7 +330,7 @@ fn project_limits(
                 let reason = "Delegation off in Setup";
                 action.push_str(". ");
                 action.push_str(reason);
-                Some(reason.to_owned())
+                None
             } else if let Some(path) = parent {
                 let scope = "This switch changes only this limit.";
                 action = format!("{action}. Blocked by {}. {scope}", path.display());
@@ -360,33 +360,49 @@ fn project_limits(
                         .truncate()
                         .text_ellipsis_middle(),
                 );
-            let identity = div().flex().flex_col().child(identity).when_some(parent, |d, path| {
-                let path = path.display().to_string();
-                let reason = format!("Blocked by {path}");
-                d.child(
-                    div()
-                        .id(format!("{key}-parent"))
-                        .role(gpui::Role::Label)
-                        .aria_label(reason.clone())
-                        .tooltip(crate::view::widgets::tip(reason, palette))
-                        .text_size(px(TEXT_SUPPORTING))
-                        .font_weight(FontWeight::NORMAL)
-                        .text_color(rgb(palette.warning))
-                        .w_full()
-                        .flex()
-                        .flex_wrap()
-                        .gap_x(px(4.))
-                        .items_baseline()
-                        .child("Blocked by")
-                        .child(
-                            crate::view::widgets::mono_value(path, palette)
-                                .min_w_0()
-                                .text_color(rgb(palette.warning))
-                                .truncate()
-                                .text_ellipsis_middle(),
-                        ),
-                )
-            });
+            let restriction = |label: &'static str| {
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(px(4.))
+                    .text_size(px(TEXT_SUPPORTING))
+                    .font_weight(FontWeight::NORMAL)
+                    .text_color(rgb(palette.warning))
+                    .child(crate::view::icons::Icon::Lock.draw(12., palette.warning))
+                    .child(label)
+            };
+            let identity = div()
+                .flex()
+                .flex_col()
+                .child(identity)
+                .when(blocked, |d| d.child(restriction("Delegation off in Setup")))
+                .when_some(parent, |d, path| {
+                    let path = path.display().to_string();
+                    let reason = format!("Blocked by {path}");
+                    d.child(
+                        div()
+                            .id(format!("{key}-parent"))
+                            .role(gpui::Role::Label)
+                            .aria_label(reason.clone())
+                            .tooltip(crate::view::widgets::tip(reason, palette))
+                            .text_size(px(TEXT_SUPPORTING))
+                            .font_weight(FontWeight::NORMAL)
+                            .text_color(rgb(palette.warning))
+                            .w_full()
+                            .flex()
+                            .flex_wrap()
+                            .gap_x(px(4.))
+                            .items_center()
+                            .child(restriction("Blocked by"))
+                            .child(
+                                crate::view::widgets::mono_value(path, palette)
+                                    .min_w_0()
+                                    .text_color(rgb(palette.warning))
+                                    .truncate()
+                                    .text_ellipsis_middle(),
+                            ),
+                    )
+                });
             let toggle = switch(
                 key,
                 action,
@@ -417,24 +433,12 @@ fn project_limits(
                         palette,
                     ))
                     .child(
-                        settings_row(
-                            identity,
-                            detail.as_deref(),
-                            div()
-                                .flex()
-                                .items_center()
-                                .gap(px(8.))
-                                .when(blocked || parent.is_some(), |d| {
-                                    d.child(crate::view::icons::Icon::Lock.draw(14., palette.warning))
-                                })
-                                .child(toggle),
-                            palette,
-                        )
-                        .flex_1()
-                        .min_w_0()
-                        .pl(px(12.))
-                        .gap(px(6.))
-                        .py(px(8.)),
+                        settings_row(identity, detail.as_deref(), toggle, palette)
+                            .flex_1()
+                            .min_w_0()
+                            .pl(px(12.))
+                            .gap(px(6.))
+                            .py(px(8.)),
                     ),
             );
         }

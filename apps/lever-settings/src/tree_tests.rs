@@ -1620,6 +1620,22 @@ fn an_uninstalled_harness_keeps_its_delegation_preference_separate_from_availabi
         tree.find(Role::Switch, permission).unwrap().toggled,
         Some(gpui::Toggled::True)
     );
+    let hit = tree.find(Role::Switch, permission).unwrap().bounds.unwrap();
+    window.update(|w, _| {
+        let painted = w.painted_quads();
+        let at_switch = |q: &&gpui::Quad| {
+            (f64::from(q.bounds.left().0) - hit.x0).abs() < 1.
+                && (f64::from(q.bounds.size.width.0) - hit.width()).abs() < 1.
+                && (f64::from(q.bounds.center().y.0) - hit.y0.midpoint(hit.y1)).abs() < 1.
+        };
+        let mut tracks = painted
+            .iter()
+            .filter(at_switch)
+            .filter(|q| q.background.as_solid().is_some_and(|fill| fill.a > 0.))
+            .peekable();
+        assert!(tracks.peek().is_some());
+        assert!(tracks.all(|q| f64::from(q.bounds.size.height.0) < hit.height()));
+    });
     assert!(tree.find(Role::Status, "This switch saves immediately.").is_some());
     assert!(tree.controls.iter().any(|item| item.role == Role::ListItem
         && item.name.starts_with("Claude Work,")

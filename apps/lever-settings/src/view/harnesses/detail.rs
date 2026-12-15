@@ -413,12 +413,7 @@ fn render_setup(
                     this.state.allow_delegation(&target, !allowed, this.backend.as_ref());
                     cx.notify();
                 }),
-            )
-            .when(requirement.is_some(), |d| {
-                d.bg(rgb(palette.muted))
-                    .border_color(rgb(palette.muted))
-                    .when(!delegation_focus.is_focused(window), |d| d.opacity(0.46))
-            }),
+            ),
             palette,
         )
         .py(px(4.0)),
