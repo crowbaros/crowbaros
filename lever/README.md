@@ -2023,12 +2023,17 @@ wait, and Lever refuses new assignments until the choice settles. If the
 new session cannot open or prove its access, retry or select the original
 instance. An unsuccessful check sends no assignment text to that session.
 
-Lever checks the live main session, the same real folder and access
-that covers the children before handing over their work. The first
-ordinary message carries the assignments in unfinished groups, recent
-progress, available answers and open questions. Each excerpt of progress
-or an answer is limited to 4,096 bytes. The handoff omits private briefs,
-raw errors and personal follow-ups.
+Lever checks the receiving harness’s main session, the actual project
+folder and access that covers the children. Each session confirms its own
+access. After upgrading an older store, send the parent a message so its
+session can confirm access before you give it another assignment.
+
+The first ordinary message carries the attached assignments in groups
+where at least one attached child is still working. Each entry shows
+recent progress, an available answer and open questions from that
+assigned turn. Lever limits each progress or answer excerpt to 4,096
+bytes. It leaves out briefs, raw errors, personal follow-ups and work the
+person made independent.
 
 Lever summarizes up to eight open requests per assignment and eight
 questions per request. It marks any omissions and limits titles and
@@ -2036,10 +2041,12 @@ questions to 512 bytes each. The full questions and choices stay in
 the child that asked them. Only the person can answer.
 
 Each finished group still gets at most one [result turn](#review),
-after queued messages. The parent thread keeps control of Stop throughout
-the move. Stop also suppresses pending reports. A restart preserves task
-origins and holds any report whose delivery Lever had yet to claim.
-See the [scripted handoff checks](../docs/development/lever-parent-handoff-2026-12-15.md).
+after queued messages. That report can include the original result of a
+child the person made independent. Stop on the parent reaches its
+attached children throughout the move and suppresses pending reports.
+A restart preserves task origins and holds any report whose delivery
+Lever had yet to claim. See the [handoff checks](../docs/development/lever-parent-handoff-2026-12-15.md)
+and [checks with reused and independent children](../docs/development/lever-handoff-integration-2026-12-15.md).
 
 #### Reviews through the Crowbar bridge
 
