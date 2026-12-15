@@ -51,8 +51,8 @@ impl PowerState {
         self.async_state.value().map_or_default(|d| d.settings.clone())
     }
 
-    pub(crate) fn is_live(&self) -> bool {
-        self.async_state.value().is_some_and(|d| d.live)
+    fn live(&self) -> Option<bool> {
+        self.async_state.value().map(|data| data.live)
     }
 
     pub(crate) fn begin_refresh(&mut self) -> bool {
@@ -151,6 +151,8 @@ impl PowerState {
             self.async_state.status.clone()
         } else if self.async_state.is_loading() {
             "Reading power timers…".into()
+        } else if self.async_state.value().is_none() {
+            "Power settings unavailable".into()
         } else {
             let cur = self.current();
             format!(
@@ -273,7 +275,7 @@ impl SettingsPage for PowerPage {
         let page = div().flex().flex_col().gap_4().children(page_header(
             "Power & Lock",
             "Automatic screen lock and sleep timers.",
-            Some(self.state.is_live()),
+            self.state.live(),
             p,
             window,
         ));
@@ -282,7 +284,10 @@ impl SettingsPage for PowerPage {
             return page.child(message_card(p, "Reading power and idle lock timers…"));
         }
 
-        let current = self.state.current();
+        let Some(data) = self.state.async_state.value() else {
+            return page.child(message_card(p, "Choose Refresh to read power settings again."));
+        };
+        let current = &data.settings;
 
         let lock_card = card(p)
             .p_4()
@@ -423,7 +428,7 @@ mod tests {
         assert!(!state.begin_apply(), "apply must be blocked while refresh is in flight");
         let loaded = power::get_with(&paths, &bridge).map_err(|e| e.message);
         state.finish_refresh(loaded);
-        assert!(state.is_live());
+        assert_eq!(state.live(), Some(true));
         assert_eq!(state.footer_status(), "Lock: 5 minutes · Suspend: Never");
 
         let (watch_handle, rx) = PowerWatcher::spawn(paths.clone()).unwrap();
@@ -497,7 +502,7 @@ mod tests {
         assert!(state.begin_refresh());
         let refreshed = power::get_with(&paths, &bridge).map_err(|e| e.message);
         state.finish_refresh(refreshed);
-        assert!(state.is_live());
+        assert_eq!(state.live(), Some(true));
         assert_eq!(state.current().lock_after_secs, 1800);
         assert_eq!(state.current().suspend_after_secs, 7200);
         assert!(state.async_state.error().is_none());
@@ -531,7 +536,7 @@ mod tests {
         assert!(state.begin_refresh());
         let live_after_delete = power::get_with(&paths, &bridge).map_err(|e| e.message);
         state.finish_refresh(live_after_delete);
-        assert!(state.is_live());
+        assert_eq!(state.live(), Some(true));
         assert_eq!(state.current().lock_after_secs, 0);
         assert_eq!(state.current().suspend_after_secs, 0);
         assert_eq!(state.footer_status(), "Lock: Never · Suspend: Never");

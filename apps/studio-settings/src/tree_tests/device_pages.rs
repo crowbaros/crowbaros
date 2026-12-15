@@ -686,6 +686,15 @@ fn clicking_a_network_at_the_end_reveals_its_form_once(cx: &mut TestAppContext) 
     keypress(cx, "end");
     click_control(cx, Role::Button, "Connect to Example 20");
     focused(cx, Role::PasswordInput, "Wi-Fi passphrase");
+    let form = assert_window_tree(cx);
+    let bounds = form
+        .find(Role::PasswordInput, "Wi-Fi passphrase")
+        .unwrap()
+        .bounds
+        .unwrap();
+    let scale = cx.update(|window, _| f64::from(window.scale_factor()));
+    assert!(bounds.y0 >= f64::from(f32::from(scroll.bounds().top())) * scale);
+    assert!(bounds.y1 <= f64::from(f32::from(scroll.bounds().bottom())) * scale);
     let before = scroll.offset().y;
     keypress(cx, "down");
     assert!(scroll.offset().y < before);
@@ -745,6 +754,16 @@ fn retry_from_watcher(cx: &mut TestAppContext, page: PageId) {
         keypress(cx, "tab");
     }
     let failed = assert_window_tree(cx);
+    let unavailable = if page == PageId::Input {
+        "Input settings unavailable"
+    } else {
+        "Power settings unavailable"
+    };
+    assert_eq!(
+        cx.read(|cx| view.read(cx).pages.active(page).footer_status()),
+        unavailable
+    );
+    focused(cx, Role::Button, "Refresh");
     view.update(cx, |this, cx| {
         if page == PageId::Input {
             let state = &mut this.pages.input.state;

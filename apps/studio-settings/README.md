@@ -245,10 +245,14 @@ work from a terminal too.
 On pages such as Sound and About, choose **Refresh** or press **F5**
 to read the current settings again. The footer shows progress.
 Pressing F5 from a control inside the page moves focus to **Refresh**.
-If a Bluetooth or Wi-Fi adapter disappears while you refresh, focus
-moves from its controls to **Refresh**. The same applies to a Restore
-button when the snapshot list changes. In a small window, choose
-**Error details** to read a message and **Back** to return to the page.
+If no Bluetooth or Wi-Fi adapter remains available, focus moves from
+its controls to **Refresh**. The same applies to a Restore button when
+the snapshot list changes. In a small window, choose **Error details**
+to read a message and **Back** to return to the page.
+
+Input and Power show controls once they have read the settings. If the
+first read fails, use **Refresh** to try again. A later read failure
+leaves the last known settings in view.
 
 Use the wheel, drag the scrollbar or press **Page Up** and **Page Down**.
 **Up** and **Down** move a line at a time, including in single-line
