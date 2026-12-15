@@ -23,6 +23,7 @@ impl AgentController {
                 | ThreadAction::Unqueue(_)
                 | ThreadAction::EndWait(_)
                 | ThreadAction::CancelMakeProject
+                | ThreadAction::CancelPromotion
                 | ThreadAction::ToggleShareMenu
                 | ThreadAction::PickClipboardShare(_)
                 | ThreadAction::ClearClipboardShare
@@ -387,6 +388,7 @@ impl AgentController {
                     return false;
                 };
                 self.in_hand.review.promotion = Some(source.task.clone());
+                effects.push(AgentEffect::Focus(FocusTarget::Surface));
             }
             ThreadAction::ConfirmPromotion(thread) => {
                 if !self.open_assignment(&thread) || !self.confirm_promotion() {
@@ -397,7 +399,12 @@ impl AgentController {
                 };
                 effects.push(AgentEffect::SendLeverCommand(AgentCommand::Promote { thread, task }));
             }
-            ThreadAction::CancelPromotion => self.in_hand.review.promotion = None,
+            ThreadAction::CancelPromotion => {
+                if self.confirm_promotion() {
+                    effects.push(AgentEffect::Focus(FocusTarget::Composer));
+                }
+                self.in_hand.review.promotion = None;
+            }
             ThreadAction::ReviewDetails(thread) => {
                 if !self.open_assignment(&thread) {
                     return false;
@@ -435,6 +442,7 @@ impl AgentController {
             }
             ThreadAction::DraftRecheck(thread) => {
                 if !self.open_assignment(&thread)
+                    || self.confirm_promotion()
                     || !self.state.can_send()
                     || self.state.can_stop()
                     || self.composer.has_current_content(&self.state)

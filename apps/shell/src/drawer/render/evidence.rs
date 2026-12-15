@@ -613,7 +613,7 @@ impl AgentSurface {
                     12.,
                 )),
             );
-            if !state.can_stop() && clear {
+            if !controller.confirm_promotion && !state.can_stop() && clear {
                 let tip = format!(
                     "Edit a message to this reviewer about turn {} before sending",
                     recheck_target(record).turn
@@ -636,7 +636,8 @@ impl AgentSurface {
                     })
                     .tooltip(move |_, cx| cx.new(|_| style::Tip::new(tip.clone(), p)).into()),
                 );
-            } else if !controller.draft.is_empty() && controller.pending_ask.is_none() {
+            } else if !controller.confirm_promotion && !controller.draft.is_empty() && controller.pending_ask.is_none()
+            {
                 actions = actions.child(
                     div()
                         .flex()

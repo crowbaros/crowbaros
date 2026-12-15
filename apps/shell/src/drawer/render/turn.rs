@@ -24,6 +24,7 @@ pub(super) fn field_fill(p: Palette) -> u32 {
 pub(crate) fn can_offer_send_again(reachable: bool, controller: &agent::AgentRenderSnapshot) -> bool {
     reachable
         && controller.state.can_send()
+        && !controller.confirm_promotion
         && controller.pending_question.is_none()
         && controller.staged_quotes.is_empty()
         && controller.staged_images.is_empty()

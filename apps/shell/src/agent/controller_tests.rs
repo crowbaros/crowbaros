@@ -8648,6 +8648,8 @@ fn promotion_confirms_the_open_assignment_once_and_preserves_an_unfinished_answe
     assert!(act(&mut ctrl, ThreadAction::AskPromotion("other".into())).is_empty());
     assert!(!act(&mut ctrl, ask.clone()).contains(&command));
     assert!(ctrl.render_snapshot().confirm_promotion);
+    assert!(ctrl.handle_intent(AgentIntent::Enter).is_empty());
+    assert!(!ctrl.pending_question().unwrap().sending);
     assert!(!ctrl.handle_intent(AgentIntent::Dismiss).contains(&command));
     assert!(!ctrl.render_snapshot().confirm_promotion);
     assert_eq!(ctrl.pending_question().unwrap().custom_answer, "Unfinished answer");
@@ -9011,6 +9013,11 @@ fn review_evidence_stays_with_its_assignment_and_a_recheck_begins_as_an_editable
     ctrl.handle_intent(AgentIntent::DraftChanged(String::new()));
     act(&mut ctrl, ThreadAction::DraftRecheck("other".into()));
     assert_eq!(ctrl.current_draft(), "");
+    act(&mut ctrl, ThreadAction::AskPromotion("child".into()));
+    assert!(ctrl.confirm_promotion());
+    assert!(act(&mut ctrl, ThreadAction::DraftRecheck("child".into())).is_empty());
+    assert_eq!(ctrl.current_draft(), "");
+    act(&mut ctrl, ThreadAction::CancelPromotion);
     let draft = act(&mut ctrl, ThreadAction::DraftRecheck("child".into()));
     assert!(draft.contains(&AgentEffect::Focus(FocusTarget::Composer)));
     assert!(!has_command(&draft, |cmd| matches!(cmd, AgentCommand::Send { .. })));

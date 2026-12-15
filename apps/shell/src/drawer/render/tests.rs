@@ -869,7 +869,7 @@ fn docked_ask_hidden_when_picker_or_share_menu_open() {
 }
 
 #[test]
-fn send_again_is_hidden_while_structured_question_is_pending() {
+fn send_again_is_hidden_while_confirming_or_answering() {
     use super::can_offer_send_again;
     use crate::agent::PendingQuestionSnapshot;
     use crowbar_protocol::lever::{RequestQuestion, RequestQuestionOption};
@@ -909,6 +909,9 @@ fn send_again_is_hidden_while_structured_question_is_pending() {
     assert!(!can_offer_send_again(true, &snap));
 
     snap.pending_question = None;
+    snap.confirm_promotion = true;
+    assert!(!can_offer_send_again(true, &snap));
+    snap.confirm_promotion = false;
     assert!(can_offer_send_again(true, &snap));
     snap.staged_quotes.push(crate::agent::StagedQuote {
         id: 1,
@@ -2440,7 +2443,7 @@ fn send_and_stop_stay_in_place_while_a_working_thread_gets_a_draft(cx: &mut gpui
                 view.read(cx)
                     .input
                     .clone()
-                    .update(cx, |input, cx| input.set_text(draft, cx))
+                    .update(cx, |input, cx| input.set_text(draft, cx));
             });
             win.run_until_parked();
             let bounds = view.read_with(win, |v, _| {
@@ -3453,6 +3456,8 @@ fn a_short_review_keeps_its_question_close_to_the_conversation(cx: &mut gpui::Te
     use crate::agent::{AgentIntent, ThreadAction, wire::parse_agent_event};
     use gpui::{px, size};
     use serde_json::json;
+    cx.update(crate::ui::bind_keys);
+    cx.update(crate::composer::bind);
     let model = review_drawer(cx);
     model.update(cx, |m, _| {
         m.agent
@@ -3520,9 +3525,34 @@ fn a_short_review_keeps_its_question_close_to_the_conversation(cx: &mut gpui::Te
             win.run_until_parked();
         };
         click(win, "ask-promotion");
-        assert!(view.read_with(win, |v, cx| v.model.read(cx).agent.confirm_promotion()));
-        click(win, "cancel-promotion");
-        assert!(!view.read_with(win, |v, cx| v.model.read(cx).agent.confirm_promotion()));
+        view.read_with(win, |v, cx| {
+            assert!(v.model.read(cx).agent.confirm_promotion());
+            let frame = v.frame.borrow();
+            assert!(!frame.controls.iter().any(|(id, _, _)| id == "submit-answer"));
+            let explanation = frame
+                .controls
+                .iter()
+                .find(|(id, _, _)| id == "confirm-promotion")
+                .unwrap()
+                .1;
+            let conversation = frame.thread_area.unwrap();
+            assert!(conversation.top() >= explanation.bottom() && conversation.size.height > px(80.));
+        });
+        win.simulate_keystrokes("alt-1 enter");
+        win.run_until_parked();
+        assert!(view.read_with(win, |v, _| v.question_advance_task.is_none()));
+        if height <= 480. {
+            win.simulate_keystrokes("escape");
+            win.run_until_parked();
+        } else {
+            click(win, "cancel-promotion");
+        }
+        view.read_with(win, |v, cx| {
+            let agent = &v.model.read(cx).agent;
+            assert!(!agent.confirm_promotion());
+            assert!(!agent.pending_question().unwrap().sending);
+            assert!(v.frame.borrow().controls.iter().any(|(id, _, _)| id == "submit-answer"));
+        });
     }
     let tree = win.activate_a11y().unwrap();
     for label in ["Tests", "Or write your own answer"] {
@@ -3987,6 +4017,14 @@ fn review_evidence_keeps_the_actions_in_reach_and_the_recheck_in_the_composer(cx
             .is_some_and(|s| s.contains("Files changed") && s.contains("stale"))
     }));
     assert!(control(win, "review-origin").is_none());
+    let button = control(win, "ask-promotion").unwrap();
+    win.simulate_click(button.center(), Default::default());
+    win.run_until_parked();
+    assert!(control(win, "draft-recheck").is_none());
+    let button = control(win, "cancel-promotion").unwrap();
+    win.simulate_click(button.center(), Default::default());
+    win.run_until_parked();
+    assert!(control(win, "draft-recheck").is_some());
     let show = control(win, "review-evidence").unwrap();
     win.simulate_click(show.center(), Default::default());
     win.run_until_parked();

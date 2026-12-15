@@ -751,7 +751,7 @@ impl AgentSurface {
     /// words, sent as the thread's next message.
     pub(crate) fn send_again(&mut self, message: String, window: &mut Window, cx: &mut Context<Self>) {
         let agent = &self.model.read(cx).agent;
-        if agent.pending_question().is_some() || agent.has_staged_quotes() {
+        if agent.confirm_promotion() || agent.pending_question().is_some() || agent.has_staged_quotes() {
             return;
         }
         self.question_advance_task = None;

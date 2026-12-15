@@ -670,8 +670,9 @@ historical behavior evidence, not a current Fedora workflow.
   both controls. At 1,024 pixels the list fits too. If the parent is archived or unavailable,
   the child still opens on its own. See the [desktop walkthrough](../../docs/development/lever-drawer-2026-12-14.md).
 - In a child, choose **Detach…** (`ask-promotion`) even while
-  it works. Read what will continue, then choose **Make independent**
-  (`confirm-promotion`) or **Cancel** (`cancel-promotion`). The
+  it works. The confirmation takes the place of the composer while keeping
+  any unfinished answer. Read what will continue, then choose **Make
+  independent** (`confirm-promotion`) or **Cancel** (`cancel-promotion`). The
   [independent thread](../../lever/README.md#promote) gets its own row
   and keeps its read-only access. **Open source** returns to the turn
   that asked. The original task can still return its result once.

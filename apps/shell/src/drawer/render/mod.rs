@@ -206,7 +206,8 @@ impl Render for AgentSurface {
         }
         // The act's row less its gutters, its rule, its kind, and its state.
         self.act_chars = ((column - 2. * style::GUTTER - 14. - 60. - 16. - 56.) / 7.25).max(12.) as usize;
-        let inline_question = in_thread
+        let composing = in_thread && !controller.confirm_promotion;
+        let inline_question = composing
             && state.task_parent().is_some()
             && controller.pending_question.as_ref().is_some_and(|q| !q.collapsed)
             && docked_ask_visible(self.picker_open, controller.share_menu.is_some());
@@ -723,9 +724,11 @@ impl Render for AgentSurface {
                                         .child(icon("chevron-down", p.text, 14.))
                                         .child("Newest")
                                         .child(tracked(&self.frame, "newest".into(), false))
-                                        .on_click(cx.listener(|this, _, w, cx| {
+                                        .on_click(cx.listener(move |this, _, w, cx| {
                                             this.scroll_to_bottom = true;
-                                            this.focus_composer(w, cx);
+                                            if composing {
+                                                this.focus_composer(w, cx);
+                                            }
                                             cx.notify();
                                         })),
                                 ),
@@ -772,7 +775,7 @@ impl Render for AgentSurface {
             .when(!split && view == View::List, |main| {
                 main.child(self.thread_list_footer("list-settings", p, cx))
             })
-            .when(in_thread, |main| {
+            .when(composing, |main| {
                 main.child(self.composer_area(&controller, column, composer_focused, p, window, cx))
             })
             .when(showing_project_form, |main| {
@@ -1046,6 +1049,7 @@ impl Render for AgentSurface {
                     && !list_view
                     && !confirm_delete
                     && !form_open
+                    && !this.model.read(cx).agent.confirm_promotion()
                     && this.reachable
                     && let Some(digit) = key.chars().next().and_then(|c| c.to_digit(10)).filter(|d| *d >= 1)
                     && let (share_open, Some(ask)) = {

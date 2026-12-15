@@ -414,6 +414,16 @@ impl AgentSurface {
             .gap(px(6.))
             .child(
                 div()
+                    .id("promotion-title")
+                    .role(Role::Heading)
+                    .aria_label("Make this thread independent?")
+                    .text_size(px(style::UI))
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .text_color(rgb(p.text))
+                    .child("Make this thread independent?"),
+            )
+            .child(
+                div()
                     .id("promotion-explanation")
                     .role(Role::Label)
                     .aria_label(PROMOTION_EXPLANATION)
@@ -427,7 +437,7 @@ impl AgentSurface {
                     .items_center()
                     .justify_end()
                     .gap(px(12.))
-                    .child(self.evidence_action(ThreadAction::CancelPromotion, "Cancel".into(), enabled, p, cx))
+                    .child(self.evidence_action(ThreadAction::CancelPromotion, "Cancel".into(), true, p, cx))
                     .child(
                         self.evidence_action(
                             ThreadAction::ConfirmPromotion(thread.into()),
