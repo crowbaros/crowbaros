@@ -163,6 +163,18 @@ def is_program_by_its_place(path_bytes):
     return b"/src/bin/" in path_bytes
 
 
+def is_base_shell(repo_root, path_bytes):
+    if not path_bytes.startswith(b"base/"):
+        return False
+    path = repo_root / os.fsdecode(path_bytes)
+    if path.is_symlink() or not path.is_file():
+        return False
+    if path_bytes.endswith(b".sh"):
+        return True
+    with path.open("rb") as source:
+        return source.read(9) == b"#!/bin/sh"
+
+
 def load_workspace_graph(repo_root):
     """Read root Cargo.toml and member Cargo.tomls to map paths, deps, and GPUI usage."""
     root_manifest = repo_root / "Cargo.toml"
@@ -311,7 +323,8 @@ def classify(repo_root, env):
     logs = []
 
     for f in paths:
-        if is_doc(f):
+        shell = is_base_shell(repo_root, f)
+        if is_doc(f) and not shell:
             readers = all_pkgs.intersection(DOCS_TESTS_READ.get(f, ()) + EMBEDDED_READERS.get(f, ()))
             if readers:
                 logs.append(f"read by tests: {sanitize(f)}")
@@ -320,7 +333,7 @@ def classify(repo_root, env):
             continue
         logs.append(f"code: {sanitize(f)}")
         code = True
-        if f.endswith(b".py") or f in SCRIPT_TEST_SOURCES:
+        if shell or f.endswith(b".py") or f in SCRIPT_TEST_SOURCES:
             lab_scripts = True
 
         matched = False

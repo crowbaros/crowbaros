@@ -193,10 +193,10 @@ def compile_desktop(force):
     # Both dirs must exist before bind-mounting in build.sh; Cargo only creates git/ for git dependencies.
     for cache in ("registry", "git"):
         (cargo_home / cache).mkdir(parents=True, exist_ok=True)
+    bin_args = [arg for name in workspace_programs() for arg in ("--bin", name)]
     env = dict(os.environ, B=str(BUILD_ROOT), SRC=str(rootfs.ROOT), TARGET=str(TARGET), RUST=str(toolchain),
-               WORKSPACE_BINS=" ".join(workspace_programs()),
                CARGO_REGISTRY=str(cargo_home / "registry"), CARGO_GIT=str(cargo_home / "git"))
-    rootfs.run(*rootfs.userns(), "--mount", "sh", rootfs.HERE / "host/build.sh", env=env)
+    rootfs.run(*rootfs.userns(), "--mount", "sh", rootfs.HERE / "host/build.sh", *bin_args, env=env)
 
 
 def warn_lab_account(why):
@@ -282,6 +282,8 @@ def build(force=False, lab_account=False):
                          "`base/void_base.py build --force`")
     # Lab-only packages (e.g. squashfs-tools for guest checks) come from the root's own package index.
     lab_packages = rootfs.CFG["lab_packages"] if lab_account else []
+    if any(not name or "\n" in name for name in lab_packages):
+        raise SystemExit("Each lab package needs a nonempty, single-line name")
     stub_model = str(rootfs.ROOT / "lab/void/stub_model.py") if lab_account else ""
     runtime = str(appimage_runtime()) if lab_account else ""
     xbps = rootfs.fetch() if lab_packages else None
@@ -304,7 +306,7 @@ def build(force=False, lab_account=False):
                PERSON=account["name"], PERSON_FULL_NAME=account["full_name"],
                PERSON_PASSWORD_HASH=account["password_hash"], PERSON_PASSWORD=account["password"],
                PERSON_SSH_KEYS="".join(key + "\n" for key in account["ssh_keys"]),
-               LAB_PACKAGES=" ".join(lab_packages), XBPS=str(xbps / "usr/bin") if xbps else "",
+               LAB_PACKAGES="\n".join(lab_packages), XBPS=str(xbps / "usr/bin") if xbps else "",
                REPOS=rootfs.CFG["void_repository"], PKGCACHE=str(rootfs.CACHE / "packages"))
     rootfs.run(*rootfs.userns(), "--mount", "sh", rootfs.HERE / "host/image.sh",
                *programs.values(), env=env)

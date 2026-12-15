@@ -41,6 +41,24 @@ def newc(names, compressed=b'the compressed main archive'):
 BOTH = list(rootfs.MICROCODE)
 
 
+def recorded_install(work, command, env):
+    tools = work / 'fake tools'
+    tools.mkdir()
+    (work / 'pkg-match').touch()
+    (tools / 'test.plist').touch()
+    for name in ('mount', 'umount'):
+        (tools / name).symlink_to(shutil.which('true'))
+    installer = tools / 'xbps-install.static'
+    installer.write_text('#!/bin/sh\nprintf "%s\\0" "$@"\nexit 42\n')
+    installer.chmod(0o755)
+    env = dict(env, PATH=f'{tools}:{os.defpath}', XBPS=str(tools), KEYS=str(tools),
+               PKGCACHE=str(work / 'package cache'), WORK=str(work), ROOTFS=str(work / 'rootfs'))
+    ran = subprocess.run(command[command.index('sh'):], cwd=work, env=env, capture_output=True, text=True)
+    if ran.returncode != 42:
+        raise AssertionError(f'Expected the recording installer to stop the build, got {ran.returncode}: {ran.stderr}')
+    return ran.stdout.removesuffix('\0').split('\0')
+
+
 class RootfsTrust(unittest.TestCase):
     def setUp(self):
         temporary = tempfile.TemporaryDirectory()
@@ -73,6 +91,18 @@ class RootfsTrust(unittest.TestCase):
             p = patch.object(rootfs, name, value)
             p.start()
             self.addCleanup(p.stop)
+
+    def test_the_installer_receives_each_repository_and_package_whole(self):
+        repos = ('file:///a path', 'https://example.org/repo')
+        packages = ['pkg-*', 'two words']
+        with patch.object(rootfs, 'run_shown', return_value=0) as run, \
+                patch.object(rootfs, 'CACHE', rootfs.WORK / 'cache'):
+            rootfs.install(rootfs.ROOTFS, packages, 'test root', False, repositories=iter(repos))
+        args = recorded_install(rootfs.WORK, run.call_args.args, run.call_args.kwargs['env'])
+        self.assertEqual(args, [
+            '-S', '-y', '-r', str(rootfs.ROOTFS), '-c', str(rootfs.WORK / 'package cache'),
+            '-R', repos[0], '-R', repos[1], *packages,
+        ])
 
     def test_a_root_installed_without_a_kernel_is_installed_again(self):
         with self.assertRaises(SystemExit):
@@ -568,15 +598,17 @@ class Desktop(BuildFixture):
 
     def test_the_build_step_is_handed_every_program_of_the_root_workspace_in_order(self):
         image.compile_desktop(force=False)
-        build = next(env for command, env in zip(self.commands, self.envs)
-                     if any(str(arg).endswith('host/build.sh') for arg in command))
-        self.assertEqual(build['WORKSPACE_BINS'].split(), [
+        script = str(rootfs.HERE / 'host/build.sh')
+        build = next(command for command in self.commands if script in command)
+        args = build[build.index(script) + 1:]
+        self.assertEqual(args[::2], ['--bin'] * len(image.workspace_programs()))
+        self.assertEqual(args[1::2], [
             'crowbaros-shell', 'crowbaros-files', 'crowbaros-editor', 'crowbaros-monitor',
             'crowbaros-viewer', 'crowbaros-calc', 'crowbaros-software', 'crowbaros-theme-studio',
             'crowbaros-studio-settings', 'crowbaros-lever-settings', 'crowbar-helpers',
             'crowbar-launcher', 'crowbar-lever', 'crowbar-tree-driver', 'crowbar-agent', 'crowbar-portal',
             'crowbar-notify', 'crowbar'])
-        self.assertEqual(build['WORKSPACE_BINS'], ' '.join(image.workspace_programs()))
+        self.assertEqual(args[1::2], image.workspace_programs())
 
     def test_fulcrums_programs_are_left_in_its_own_target_dir_and_the_rest_in_the_workspaces(self):
         self.assertEqual(image.compositor_programs(), ['crowbar-compositor', 'crowbar-probe'])
@@ -743,12 +775,6 @@ class Desktop(BuildFixture):
         self.assertEqual(image.PROGRAMS['crowbar-tree-driver'], 'lever')
         self.assertIn('crowbar-tree-driver', image.workspace_programs())
         self.assertEqual(image.binaries()['crowbar-tree-driver'], image.TARGET / 'release/crowbar-tree-driver')
-        image.compile_desktop(force=False)
-        build = next(env for command, env in zip(self.commands, self.envs)
-                     if any(arg.endswith('host/build.sh') for arg in command))
-        self.assertIn('crowbar-tree-driver', build['WORKSPACE_BINS'].split())
-        script = (rootfs.HERE / 'host/build.sh').read_text()
-        self.assertIn('for bin in $WORKSPACE_BINS; do\n      set -- "$@" --bin "$bin"\n    done', script)
 
     def test_calculator_and_shared_evaluator_are_built_with_the_desktop(self):
         self.assertIn('crowbaros-calc', image.workspace_programs())
@@ -789,6 +815,23 @@ class Desktop(BuildFixture):
         links = re.search(r'for helper in ([^;]+); do\n  ln -sfn crowbar-helpers ', image_sh)
         self.assertEqual(links[1].split(), ['unlock', 'shell-connect', 'ctrl-alt-del', 'snapshots', 'root-helper', 'boot-kernel'])
         self.assertIn('exec /usr/local/bin/crowbar-launcher\n', (rootfs.HERE / 'desktop/launcher-run').read_text())
+
+    def test_the_lab_installer_receives_whole_packages_and_no_desktop_binaries(self):
+        packages = ['two words', 'pkg-*']
+        with patch.dict(rootfs.CFG, lab_packages=packages):
+            self.built(lab_account=True)
+        command, env = self.image_step()
+        self.assertEqual(recorded_install(self.work, command, env), [
+            '-y', '-r', str(self.work / 'rootfs-lab.part'), '-c', str(self.work / 'package cache'),
+            '-R', rootfs.CFG['void_repository'], *packages,
+        ])
+
+    def test_a_lab_package_cannot_disappear_or_name_two_packages(self):
+        self.root(['6.18.64_1'], nvidia=['6.18.64_1'])
+        for name in ('', 'one\ntwo'):
+            with self.subTest(name=name), patch.dict(rootfs.CFG, lab_packages=[name]):
+                with self.assertRaisesRegex(SystemExit, 'single-line name'):
+                    image.build(lab_account=True)
 
     def test_check_tools_are_only_in_an_image_built_for_the_lab_checks(self):
         self.assertIn('python3', rootfs.CFG['packages'])
@@ -1409,8 +1452,6 @@ class RootHelperChecks(unittest.TestCase):
     def test_root_helper_is_wired_into_base_and_sudoers_rule_is_gone(self):
         run_script = rootfs.HERE / 'desktop/root-helper-run'
         self.assertTrue(run_script.is_file())
-        result = subprocess.run(['sh', '-n', str(run_script)], text=True, capture_output=True)
-        self.assertEqual(result.returncode, 0, result.stderr)
         text = run_script.read_text()
         self.assertIn('umask 077', text)
         self.assertNotIn('/var/log', text)
@@ -1600,11 +1641,8 @@ class LeverChecks(unittest.TestCase):
         shell_run = (rootfs.HERE / 'desktop/shell-run').read_text()
         self.assertIn(f'CROWBAR_LEVER_SOCKET={boot_checks.LEVER_SURFACE_SOCKET}', shell_run)
 
-    def test_opencode_stub_check_is_a_valid_shell_script(self):
+    def test_the_opencode_stub_uses_the_boot_checks_frames_and_timeout(self):
         self.assertTrue(boot_checks.OPENCODE_STUB_CHECK_PATH.is_file())
-        result = subprocess.run(['sh', '-n', str(boot_checks.OPENCODE_STUB_CHECK_PATH)],
-                                text=True, capture_output=True)
-        self.assertEqual(result.returncode, 0, result.stderr)
         script = boot_checks.OPENCODE_STUB_CHECK_PATH.read_text()
         self.assertIn(f'PERSON_UID="${{PERSON_UID:-{image.PERSON_UID}}}"', script)
         self.assertIn(f'VERSION_FRAME="${{VERSION_FRAME:-{boot_checks.VERSION_FRAME}}}"', script)
@@ -3222,7 +3260,6 @@ class YoloBootCleanup(unittest.TestCase):
                      '"$R/etc/runit/core-services/05-crowbar-yolo.sh"')
         self.assertIn(installed, image_sh)
         self.assertNotIn('CROWBAR_YOLO_ROOT=', image_sh)
-        self.assertEqual(subprocess.run(['sh', '-n', str(self.SCRIPT)]).returncode, 0)
 
 
 
@@ -3285,7 +3322,6 @@ class MachineIdAtBoot(unittest.TestCase):
         at = image_sh.index(removed)
         self.assertGreater(at, image_sh.rindex('chroot "$R"'))
         self.assertLess(at, image_sh.index('mkfs.btrfs'))
-        self.assertEqual(subprocess.run(['sh', '-n', str(self.SCRIPT)]).returncode, 0)
 
     def test_the_boot_check_wants_one_id_in_both_places(self):
         check = boot_checks.machine_has_its_own_id
@@ -3367,7 +3403,6 @@ class ZramSwap(unittest.TestCase):
                      '"$R/etc/runit/core-services/04-crowbar-zram.sh"')
         self.assertIn(installed, image_sh)
         self.assertNotIn('CROWBAR_ZRAM_ROOT=', image_sh)
-        self.assertEqual(subprocess.run(['sh', '-n', str(self.SCRIPT)]).returncode, 0)
 
     def test_the_boot_check_takes_one_zram_swap_at_priority_100(self):
         swaps = 'Filename\t\t\t\tType\t\tSize\t\tUsed\t\tPriority\n'
@@ -3432,7 +3467,6 @@ class PipeWireStopsWhatItStarted(unittest.TestCase):
         self.assertIn('install -m 755 "$DESKTOP/pipewire-finish" "$R/etc/sv/crowbar-pipewire/finish"',
                       image_sh)
         self.assertIn(f'PERSON_UID={image.PERSON_UID}\n', self.FINISH.read_text())
-        self.assertEqual(subprocess.run(['sh', '-n', str(self.FINISH)]).returncode, 0)
 
     GOOD = 'before 760\npulse 801 95\nwireplumber 1\n'
 
@@ -4166,11 +4200,9 @@ class VendorAppsChecks(unittest.TestCase):
                 self.assertNotIn('crowbar-install', name)
                 self.assertNotIn('crowbar-install', command)
 
-    def test_the_check_script_is_valid_sh_and_ci_checks_it(self):
-        subprocess.run(['sh', '-n', str(rootfs.HERE / 'checks/vendor_apps_check.sh')], check=True)
+    def test_the_vendor_apps_check_replaces_the_old_installer_check(self):
+        self.assertTrue((rootfs.HERE / 'checks/vendor_apps_check.sh').is_file())
         self.assertFalse((rootfs.HERE / 'checks/crowbar_install_check.sh').exists())
-        ci = (rootfs.ROOT / '.github/workflows/ci.yml').read_text()
-        self.assertIn('sh -n base/checks/vendor_apps_check.sh', ci)
 
     def test_what_the_person_s_install_should_show_passes(self):
         _, ok, _ = self.checks[self.NAME]
@@ -4262,9 +4294,6 @@ class RootHelperPasswordChecks(unittest.TestCase):
         self.assertNotEqual(boot_checks.ROOT_HELPER_WRONG_PASSWORD, image.LAB_ACCOUNT['password'])
         self.assertTrue(command.endswith((rootfs.HERE / 'checks/root_helper_password_check.sh').read_text()))
         self.assertFalse([line for line in command.splitlines() if 'sudo' in line and not line.startswith('#')])
-        subprocess.run(['sh', '-n', str(rootfs.HERE / 'checks/root_helper_password_check.sh')], check=True)
-        self.assertIn('sh -n base/checks/root_helper_password_check.sh',
-                      (rootfs.ROOT / '.github/workflows/ci.yml').read_text())
         log_command, _, as_root = self.checks[self.LOG]
         self.assertEqual(as_root, [])
         self.assertIn(boot_checks.ROOT_HELPER_WRONG_PASSWORD, log_command)
@@ -4338,9 +4367,6 @@ class AppImageChecks(unittest.TestCase):
         self.assertEqual(command, (rootfs.HERE / 'checks/appimage_check.sh').read_text())
         self.assertIn('/usr/local/lib/crowbar-lab/appimage-runtime', command)
         self.assertNotIn('sudo', command)
-        subprocess.run(['sh', '-n', str(rootfs.HERE / 'checks/appimage_check.sh')], check=True)
-        self.assertIn('sh -n base/checks/appimage_check.sh',
-                      (rootfs.ROOT / '.github/workflows/ci.yml').read_text())
 
     def test_what_the_person_s_run_should_show_passes(self):
         _, ok, _ = self.checks[self.NAME]

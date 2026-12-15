@@ -1522,6 +1522,10 @@ another crate can therefore fail the run that introduces the reader.
   crate. [The Python check](../.github/workflows/check_python.py) compiles
   the tracked sources and runs Ruff. The [workflow](../.github/workflows/ci.yml)
   pins the release.
+- **Base shell scripts** run `Lab scripts` even inside a crate. The
+  [shell check](../.github/workflows/check_shell.py) finds tracked scripts
+  by their `.sh` suffix or `#!/bin/sh` line. It checks syntax with `sh -n`
+  and unquoted arguments with ShellCheck (SC2086).
 - **A file the classifier does not know** runs every crate and the lab's
   scripts.
 - **Documentation changes** run only `What changed` and `CI passed` unless
@@ -1580,6 +1584,7 @@ cargo deny --manifest-path compositor/Cargo.toml --config compositor/deny.toml c
 cargo machete
 cargo machete compositor
 python3 .github/workflows/check_python.py
+python3 .github/workflows/check_shell.py
 python3 -m unittest discover -s base -p "test_*.py"
 python3 -m unittest discover -s lab/void -p "test_*.py"
 python3 -m unittest discover -s .github/workflows -p "test_*.py"

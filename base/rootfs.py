@@ -167,7 +167,8 @@ def install(target, packages, what, force, missing=lambda: None, repositories=No
     packages, is installed again."""
     if repositories is None:
         repositories = (CFG["void_repository"],)
-    wanted = json.dumps({"repositories": list(repositories), "packages": packages})
+    repositories = list(repositories)
+    wanted = json.dumps({"repositories": repositories, "packages": packages})
     done = target.with_name(target.name + ".done")
     if not force and target.exists() and done.exists() and done.read_text() == wanted:
         print(f"Using the {what} at {target} (pass --force to install it again)")
@@ -180,14 +181,15 @@ def install(target, packages, what, force, missing=lambda: None, repositories=No
     done.unlink(missing_ok=True)
     if target == ROOTFS:
         invalidate_lab_root()
+    repo_args = [arg for repo in repositories for arg in ("-R", repo)]
     env = dict(os.environ, XBPS=str(xbps / "usr/bin"), ROOTFS=str(target),
-               REPOS=" ".join(repositories), KEYS=str(xbps / "var/db/xbps/keys"),
-               PKGCACHE=str(CACHE / "packages"), PACKAGES=" ".join(packages))
+               KEYS=str(xbps / "var/db/xbps/keys"), PKGCACHE=str(CACHE / "packages"))
     log = target.with_name(target.name + ".log")
     print(f"Installing the {what}: {len(packages)} packages and what they depend on. The first "
           f"time, this downloads them into {CACHE / 'packages'}.", flush=True)
     # Private mount namespace so rootfs.sh can bind-mount host /dev without leaking mounts.
-    if run_shown(*userns(), "--mount", "sh", HERE / "host/rootfs.sh", log=log, env=env) != 0:
+    if run_shown(*userns(), "--mount", "sh", HERE / "host/rootfs.sh",
+                 *repo_args, *packages, log=log, env=env) != 0:
         raise SystemExit(f"Installing the {what} failed; the output is in {log}")
     if lack := missing():
         raise SystemExit(f"The {what} has {lack} after the install; see {log}")
