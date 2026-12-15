@@ -213,6 +213,28 @@ mod tests {
     use super::*;
 
     #[test]
+    fn every_shipped_background_decodes_to_a_bounded_preview() {
+        let dir = tempfile::tempdir().unwrap();
+        let paths = appearance::AppearancePaths::in_dir(dir.path().join("config"), dir.path().join("themes"));
+        let store = paths.theme_store();
+        let mut seen = std::collections::BTreeSet::new();
+        for design in crowbar_theme::builtin_themes() {
+            for name in &design.backgrounds {
+                let path = store
+                    .resolve_background_path(&design, Some(name))
+                    .unwrap_or_else(|| panic!("missing {name}"));
+                if seen.insert(path) {
+                    let picture = appearance::preview_background(&paths, &design, name)
+                        .unwrap_or_else(|error| panic!("{name}: {error}"));
+                    assert!((1..=384).contains(&picture.width), "{name}");
+                    assert!((1..=216).contains(&picture.height), "{name}");
+                    assert_eq!(picture.rgba.len(), (picture.width * picture.height * 4) as usize);
+                }
+            }
+        }
+    }
+
+    #[test]
     fn the_desktop_uses_saved_pixels_until_the_person_chooses_a_different_picture() {
         let dir = tempfile::tempdir().unwrap();
         let paths = appearance::AppearancePaths::in_dir(dir.path().join("config"), dir.path().join("themes"));

@@ -57,7 +57,7 @@ pub fn preview_wallpaper(
         return BackgroundPreview::stored(&bytes);
     }
     let wallpaper = builtin.unwrap_or(revision.preferences().wallpaper);
-    BackgroundPreview::file(&crowbar_theme::store::shell_asset_path(wallpaper.asset_name()))
+    BackgroundPreview::file(&paths.theme_store().wallpaper_path(wallpaper))
 }
 
 /// A local catalog draft with the switches the person edited. An omitted

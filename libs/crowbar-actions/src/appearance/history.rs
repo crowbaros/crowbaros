@@ -5,7 +5,7 @@ use super::{
     WallpaperOrigin, revision, store,
 };
 use crate::ActionError;
-use crowbar_theme::store::{AppearanceLock, HistoryEntry, HistoryPlan, shell_asset_path};
+use crowbar_theme::store::{AppearanceLock, HistoryEntry, HistoryPlan};
 use serde::{Deserialize, Serialize};
 use std::io;
 
@@ -204,7 +204,7 @@ pub fn history_scene(paths: &AppearancePaths, revision: u64) -> Result<HistorySc
             (true, image)
         }
         Ok(None) => {
-            let path = shell_asset_path(saved.preferences().wallpaper.asset_name());
+            let path = store.wallpaper_path(saved.preferences().wallpaper);
             if installed.is_some() {
                 let image = BackgroundPreview::file(&path).ok();
                 (image.is_some(), image)
@@ -292,6 +292,7 @@ fn apply(
     plan: HistoryPlan,
     needs_decision: bool,
 ) -> Result<HistoryResult, ActionError> {
+    let store = paths.theme_store();
     let before = lock.current().effective_colors();
     let fields = plan.fields().to_vec();
     let conflicts = plan.conflicts().to_vec();
@@ -303,7 +304,7 @@ fn apply(
         HistoryStatus::Unchanged
     } else {
         for wallpaper in plan.builtin_wallpapers(lock.current()) {
-            if !builtin_available(&shell_asset_path(wallpaper.asset_name())) {
+            if !builtin_available(&store.wallpaper_path(wallpaper)) {
                 return Err(ActionError::unavailable(format!(
                     "{} is missing or damaged. Repair it before applying this change.",
                     wallpaper.label()
@@ -313,7 +314,7 @@ fn apply(
         store::with_motion(&NoAnimations, plan.reduced_motion(), || lock.apply_history(plan))?;
         HistoryStatus::Applied
     };
-    let appearance = Appearance::from_saved(lock.current(), &paths.theme_store());
+    let appearance = Appearance::from_saved(lock.current(), &store);
     let update_apps = status == HistoryStatus::Applied
         && fields.iter().any(|f| {
             matches!(

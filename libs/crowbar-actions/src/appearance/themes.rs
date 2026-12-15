@@ -115,7 +115,7 @@ pub fn follow_theme_wallpaper(
     }
     let store = paths.theme_store();
     let follow_builtin = || {
-        let asset = crowbar_theme::store::shell_asset_path(expected.preferences().wallpaper.asset_name());
+        let asset = store.wallpaper_path(expected.preferences().wallpaper);
         pictures::follow_builtin(paths, expected, &asset)
     };
     if expected.uses_builtin_theme()

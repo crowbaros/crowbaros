@@ -10,6 +10,29 @@ use std::{
 const SUPPORTED_IMAGE_EXTS: [&str; 8] = ["png", "jpg", "jpeg", "webp", "bmp", "gif", "tif", "tiff"];
 
 impl ThemeStore {
+    #[cfg(feature = "test-support")]
+    pub fn with_fixture_art(mut self, folder: PathBuf) -> Self {
+        self.fixture_art = Some(folder);
+        self
+    }
+
+    pub fn wallpaper_path(&self, wallpaper: Wallpaper) -> PathBuf {
+        #[cfg(feature = "test-support")]
+        if let Some(folder) = &self.fixture_art {
+            return folder.join(wallpaper.background_filename());
+        }
+        shell_asset_path(wallpaper.asset_name())
+    }
+
+    fn shipped_background(&self, name: &str) -> Option<PathBuf> {
+        #[cfg(feature = "test-support")]
+        if let Some(folder) = &self.fixture_art {
+            let path = folder.join(name);
+            return path.is_file().then_some(path);
+        }
+        builtin_background_path(name, ShellAssetName::Shipped)
+    }
+
     /// Names in this theme that resolve to the shell's own built-in artwork.
     pub fn shipped_backgrounds(&self, theme: &Theme) -> Vec<String> {
         Wallpaper::ALL
@@ -24,7 +47,7 @@ impl ThemeStore {
                     && [self.system_dir.as_path(), Path::new(SYSTEM_THEMES_DIR)]
                         .iter()
                         .any(|root| path == root.join(&theme.id).join("backgrounds").join(name));
-                installed_copy || builtin_background_path(name, ShellAssetName::Shipped).as_ref() == Some(&path)
+                installed_copy || self.shipped_background(name).as_ref() == Some(&path)
             })
             .map(str::to_owned)
             .collect()
@@ -65,6 +88,11 @@ impl ThemeStore {
         let sys_candidate = self.system_dir.join(&theme.id).join("backgrounds").join(filename);
         if sys_candidate.is_file() {
             return Some(sys_candidate);
+        }
+
+        #[cfg(feature = "test-support")]
+        if self.fixture_art.is_some() {
+            return self.shipped_background(filename);
         }
 
         let installed_theme_bg = PathBuf::from(SYSTEM_THEMES_DIR)

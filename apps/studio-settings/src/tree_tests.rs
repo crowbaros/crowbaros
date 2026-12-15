@@ -353,6 +353,51 @@ pub(crate) mod tests {
         fn spawn_watcher(&self, _tx: Sender<SoundSnapshot>) {}
     }
 
+    #[test]
+    fn window_tests_use_small_distinct_pictures_from_their_own_account() {
+        use crowbar_actions::appearance::{self, Wallpaper};
+        let dir = tempfile::tempdir().unwrap();
+        let (paths, _) = fake_backends(&dir);
+        let store = paths.theme_store();
+        let revision = appearance::load_for_edit(&paths).unwrap().0;
+        let mut seen = std::collections::BTreeMap::new();
+        for design in crowbar_theme::builtin_themes() {
+            for name in &design.backgrounds {
+                let file = store.resolve_background_path(&design, Some(name)).unwrap();
+                assert!(file.starts_with(dir.path()), "{name}");
+                let picture = appearance::preview_background(&paths, &design, name).unwrap();
+                assert_eq!((picture.width, picture.height), (32, 18), "{name}");
+                assert_eq!(seen.entry(name.clone()).or_insert(picture.digest), &picture.digest);
+            }
+        }
+        assert_eq!(
+            seen.values().collect::<std::collections::BTreeSet<_>>().len(),
+            seen.len()
+        );
+        for choice in Wallpaper::ALL {
+            let picture = appearance::preview_wallpaper(&paths, &revision, Some(choice)).unwrap();
+            assert_eq!(picture.digest, seen[choice.background_filename()]);
+        }
+    }
+
+    pub(super) fn window_paths(root: &tempfile::TempDir, account: &str) -> AppearancePaths {
+        let folder = root.path().join(account).with_extension("art");
+        fs::create_dir_all(&folder).unwrap();
+        let names: std::collections::BTreeSet<_> = crowbar_theme::builtin_themes()
+            .into_iter()
+            .flat_map(|design| design.backgrounds)
+            .collect();
+        for (index, name) in names.into_iter().enumerate() {
+            let red = u8::try_from(index).unwrap();
+            image::RgbaImage::from_pixel(32, 18, image::Rgba([red, 90, 130, 255]))
+                .save(folder.join(name))
+                .unwrap();
+        }
+        let store = crowbar_theme::ThemeStore::new(root.path().join(account), root.path().join("themes"))
+            .with_fixture_art(folder);
+        AppearancePaths::from(&store)
+    }
+
     pub(crate) fn fake_backends(root: &tempfile::TempDir) -> (AppearancePaths, Backends) {
         let config_dir = root.path().join("config");
         let apps_dir = root.path().join("applications");
@@ -364,7 +409,7 @@ pub(crate) mod tests {
     )
     .unwrap();
 
-        let paths = AppearancePaths::in_dir(config_dir.clone(), root.path().join("themes"));
+        let paths = window_paths(root, "config");
         crowbar_actions::appearance::save_checked(
             &paths,
             &crowbar_actions::appearance::AppearancePreferences::default(),
@@ -2055,7 +2100,7 @@ pub(crate) mod tests {
     #[gpui::test]
     fn a_personal_second_picture_survives_a_motion_save_and_both_studio_toggles(cx: &mut TestAppContext) {
         let dir = tempfile::tempdir().unwrap();
-        let paths = AppearancePaths::in_dir(dir.path().join("config"), dir.path().join("themes"));
+        let paths = window_paths(&dir, "config");
         super::add_harbor(&paths);
         save_harbor_and_switches(
             paths.clone(),

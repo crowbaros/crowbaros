@@ -290,7 +290,7 @@ fn a_delayed_empty_account_notice_keeps_the_first_accent_conflict_visible(cx: &m
     use super::tests::{capture, deliver, notify};
     let root = tempfile::tempdir().unwrap();
     let (_, backends) = fake_backends(&root);
-    let paths = appearance::AppearancePaths::in_dir(root.path().join("new-account"), root.path().join("themes"));
+    let paths = super::tests::window_paths(&root, "new-account");
     let empty = capture(&paths);
     assert_eq!(empty.revision.as_ref().unwrap().choice().revision(), 0);
     cx.update(crate::bind_settings_keys);

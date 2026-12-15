@@ -44,6 +44,8 @@ pub struct ThemeStore {
     config_dir: PathBuf,
     system_dir: PathBuf,
     xdg_config_dir: PathBuf,
+    #[cfg(feature = "test-support")]
+    fixture_art: Option<PathBuf>,
 }
 
 impl ThemeStore {
@@ -65,6 +67,8 @@ impl ThemeStore {
             config_dir,
             system_dir,
             xdg_config_dir,
+            #[cfg(feature = "test-support")]
+            fixture_art: None,
         }
     }
 
@@ -83,6 +87,8 @@ impl ThemeStore {
             config_dir: crowbar_fs::crowbar_config_dir().map_err(|e| e.to_string())?,
             system_dir: PathBuf::from(SYSTEM_THEMES_DIR),
             xdg_config_dir,
+            #[cfg(feature = "test-support")]
+            fixture_art: None,
         })
     }
 
