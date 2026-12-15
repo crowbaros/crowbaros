@@ -782,3 +782,81 @@ fn the_compact_device_name_keeps_the_audio_change_announcement(cx: &mut TestAppC
     let node = tree.nodes.iter().find(|(id, _)| *id == status.id).unwrap();
     assert_eq!(node.1.description(), Some("Mute state updated."));
 }
+
+#[test]
+fn opening_sound_with_a_long_default_name_keeps_the_level_and_controls_in_view() {
+    let platform = gpui_platform::current_platform(true);
+    let mut app = TestAppContext::build_with_text_system(gpui::TestDispatcher::new(0), None, platform.text_system());
+    app.update(crowbar_ui::load_fonts);
+    let dir = tempfile::tempdir().unwrap();
+    let (devices, view, cx) = open(&mut app, &dir);
+    let name = "USB Audio Interface with Front and Rear Line Out and Digital Stereo";
+    devices.update(1, |ep| ep.name = name.into());
+    devices.sync(&view, cx);
+    let scroll = cx.read(|cx| view.read(cx).navigation.content.clone());
+    for (width, height) in [(213., 133.), (209., 129.), (356., 145.)] {
+        resize(cx, width, height);
+        keypress(cx, "home");
+        let area = scroll.bounds();
+        let title = cx.debug_bounds("Default output name").unwrap();
+        assert!(
+            title.top() >= area.top() && title.top() + px(16.) <= area.bottom(),
+            "{width}: {title:?}"
+        );
+        let tree = assert_window_tree(cx);
+        let scale = cx.update(|w, _| f64::from(w.scale_factor()));
+        for (role, label) in [
+            (Role::Slider, format!("{name} volume")),
+            (Role::Switch, format!("Mute {name}")),
+        ] {
+            let control = tree.find(role, &label).unwrap();
+            let bounds = control
+                .bounds
+                .unwrap_or_else(|| panic!("{label} at {width}: {title:?} in {area:?}"));
+            assert!(
+                bounds.height() >= 24. * scale && bounds.y1 <= f64::from(f32::from(area.bottom())) * scale,
+                "{label}: {bounds:?}"
+            );
+        }
+        assert_eq!(volume(cx, name), 75.);
+    }
+    assert!(devices.changes().is_empty());
+}
+
+#[gpui::test]
+fn a_live_default_change_during_a_drag_cannot_commit_a_level_from_the_old_bar(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let (devices, view, cx) = open(cx, &dir);
+    resize(cx, 213., 133.);
+    for _ in 0..4 {
+        keypress(cx, "tab");
+    }
+    let slider = "HDMI Output volume";
+    focused(cx, Role::Slider, slider);
+    let middle = at(cx, Role::Slider, slider, 0.5);
+    press(cx, middle);
+    assert_eq!(volume(cx, "HDMI Output"), 50.);
+    devices.update(1, |ep| ep.is_default = false);
+    devices.update(2, |ep| ep.is_default = true);
+    devices.sync(&view, cx);
+    focused(cx, Role::Slider, slider);
+    let end = at(cx, Role::Slider, slider, 1.);
+    release(cx, end);
+    assert_eq!(devices.changes(), vec![]);
+    assert_eq!(volume(cx, "HDMI Output"), 125.);
+}
+
+#[gpui::test]
+fn resizing_a_window_during_a_drag_discards_the_preview(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let (devices, _, cx) = open(cx, &dir);
+    let slider = "Speakers volume";
+    let middle = at(cx, Role::Slider, slider, 0.5);
+    press(cx, middle);
+    assert_eq!(volume(cx, "Speakers"), 50.);
+    resize(cx, 640., 330.);
+    let end = at(cx, Role::Slider, slider, 1.);
+    release(cx, end);
+    assert_eq!(devices.changes(), vec![]);
+    assert_eq!(volume(cx, "Speakers"), 75.);
+}
