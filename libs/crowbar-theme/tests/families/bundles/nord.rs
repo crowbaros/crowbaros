@@ -1,5 +1,4 @@
 // SPDX-License-Identifier: MIT
-#![cfg(feature = "validation")]
 
 use crowbar_theme::{
     Appearance, ThemeColors, ThemeStore, builtin, contrast_ratio, hsl_to_rgb, mix, parse_hex, review, rgb_to_hsl,
@@ -11,7 +10,7 @@ use std::{collections::BTreeMap, error::Error, fs, io::Cursor, path::Path, sync:
 
 const ART: [&str; 2] = ["long-night", "short-day"];
 const FALLBACK: [&str; 2] = ["signal-feather.png", "quiet-signal.png"];
-const NOTICES: &str = include_str!("../collection/nord/NOTICES");
+const NOTICES: &str = include_str!("../../../collection/nord/NOTICES");
 
 static NORD: LazyLock<Result<ResolvedBundle, ValidationError>> = LazyLock::new(|| {
     let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("collection/nord");
@@ -110,7 +109,7 @@ struct Reference {
 #[test]
 fn both_role_maps_follow_the_nord_swatches_and_alacritty_order() {
     let family = NORD.as_ref().unwrap();
-    let source: Reference = serde_json::from_str(include_str!("../collection/nord/source/nord.json")).unwrap();
+    let source: Reference = serde_json::from_str(include_str!("../../../collection/nord/source/nord.json")).unwrap();
     assert_eq!(source.name, family.name);
     assert_eq!(family.attribution.author.as_ref(), Some(&source.author));
     assert_eq!(family.attribution.license.as_ref(), Some(&source.license));
@@ -224,7 +223,7 @@ fn copies_with_art_keep_the_credits_and_both_permission_notices() {
     let family = NORD.as_ref().unwrap();
     assert!(family.report.export_restrictions.is_empty());
     assert!(NOTICES.contains("Copyright (c) 2016-present Sven Greb"));
-    assert!(NOTICES.ends_with(include_str!("../../../LICENSE")));
+    assert!(NOTICES.ends_with(include_str!("../../../../../LICENSE")));
     assert_eq!(NOTICES.matches("Permission is hereby granted").count(), 2);
     check_rights(&family.attribution, "Sven Greb");
     let copy = standalone(family, &ART).unwrap();

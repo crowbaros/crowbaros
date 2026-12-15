@@ -118,14 +118,14 @@ family=libs/crowbar-theme/collection/dracula
 uv run --offline --no-project --with pillow==12.3.0 --with numpy==2.5.5 --python 3.14 \
   python "$family/source/cloister.py" target/dracula/rebuild
 diff -qr "$family/wallpapers" target/dracula/rebuild
-cargo test --locked --all-features -p crowbar-theme --test dracula
+cargo test --locked --all-features -p crowbar-theme --test families bundles::dracula::
 ```
 
 Two runs with Python 3.14.10, Pillow 12.3.0, NumPy 2.5.5 and libwebp 1.6.0
 (quality 89, method 6) matched both files byte for byte. Different encoders
 may produce different bytes.
 
-The [offline tests](../../tests/dracula.rs) check the mapping, both
+The [offline tests](../../tests/families/bundles/dracula.rs) check the mapping, both
 standalone palettes without art, credits and artwork. Each variant passed
 all 76 [review checks](../../src/review/mod.rs) without warnings, including
 reduced effects, missing blur, reduced motion and high contrast.

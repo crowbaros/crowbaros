@@ -116,7 +116,7 @@ distribution.
 
 ## Verification
 
-The [tests](../../tests/tokyo_night.rs) resolve with an empty catalog,
+The [tests](../../tests/families/bundles/tokyo_night.rs) resolve with an empty catalog,
 check the embedded fallback and reopen flattened copies with both notices,
 with and without art. All 76 shared pairs passed in each variant with no
 validator warnings. Six syntax inks on all three selected surfaces add
@@ -147,5 +147,5 @@ uv run --offline --no-project --with pillow==12.3.0 --with numpy==2.5.5 --python
   python "$family/source/local_train.py" target/tokyo-night/reproduction
 diff -qr "$family/wallpapers" target/tokyo-night/reproduction
 wc -c "$family/theme.json" "$family"/LICENSE-*.txt "$family"/wallpapers/*.webp
-cargo test --locked --all-features -p crowbar-theme --test tokyo_night
+cargo test --locked --all-features -p crowbar-theme --test families bundles::tokyo_night::
 ```

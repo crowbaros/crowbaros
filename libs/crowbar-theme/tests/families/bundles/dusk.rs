@@ -1,7 +1,5 @@
 // SPDX-License-Identifier: MIT
 
-#![cfg(feature = "validation")]
-
 use crowbar_theme::{
     Appearance, ThemeColors, contrast_ratio,
     review::{self, Syntax},
@@ -54,7 +52,8 @@ fn dusk_resolves_offline_with_readable_inks_and_credited_art() {
     assert_eq!(family.wallpapers.len(), dark.len());
     let draft = family.flatten(&dark).unwrap();
     assert_eq!(draft.wallpapers.len(), dark.len());
-    let original: serde_json::Value = serde_json::from_str(include_str!("../collection/dusk/theme.json")).unwrap();
+    let original: serde_json::Value =
+        serde_json::from_str(include_str!("../../../collection/dusk/theme.json")).unwrap();
     assert_eq!(draft.manifest, original);
     for credit in std::iter::once(&family.attribution).chain(family.wallpapers.values().map(|art| &art.attribution)) {
         assert_eq!(credit.author.as_deref(), Some("CrowbarOS contributors"));

@@ -1,7 +1,5 @@
 // SPDX-License-Identifier: MIT
 
-#![cfg(feature = "procedural")]
-
 use crowbar_theme::{
     ThemeStore,
     procedural::{MAX_EDGE, render, supports},

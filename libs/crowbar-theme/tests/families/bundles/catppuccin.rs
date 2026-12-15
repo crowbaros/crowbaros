@@ -1,7 +1,5 @@
 // SPDX-License-Identifier: MIT
 
-#![cfg(feature = "validation")]
-
 use crowbar_theme::{
     Appearance, ThemeColors, ThemeStore, builtin_theme, contrast_ratio, mix, parse_hex, review,
     validation::{LocalCatalog, ResolvedBundle, resolve_bundle},
@@ -63,7 +61,8 @@ fn the_four_flavors_resolve_offline_and_pass_every_review_pair() {
 
 #[test]
 fn the_role_map_starts_from_the_authored_swatches_and_ordered_ansi_inks() {
-    let source: Value = serde_json::from_str(include_str!("../collection/catppuccin/source/palette.json")).unwrap();
+    let source: Value =
+        serde_json::from_str(include_str!("../../../collection/catppuccin/source/palette.json")).unwrap();
     assert_eq!(source["version"], "1.8.0");
     for (id, name) in [
         ("latte", "Latte"),
@@ -217,7 +216,7 @@ fn a_flattened_family_reopens_with_both_credits_notices_and_original_webps() {
     let draft = FAMILY.flatten(&DAY).unwrap();
     assert_eq!(
         draft.manifest,
-        serde_json::from_str::<Value>(include_str!("../collection/catppuccin/theme.json")).unwrap()
+        serde_json::from_str::<Value>(include_str!("../../../collection/catppuccin/theme.json")).unwrap()
     );
     assert_eq!(draft.wallpapers.len(), DAY.len());
     let dir = tempfile::tempdir().unwrap();
@@ -225,7 +224,7 @@ fn a_flattened_family_reopens_with_both_credits_notices_and_original_webps() {
     write_manifest_and_notices(out, &draft.manifest).unwrap();
     let project = fs::read_to_string(out.join("notices/CrowbarOS.txt")).unwrap();
     let upstream = fs::read_to_string(out.join("notices/Catppuccin.txt")).unwrap();
-    assert_eq!(project, include_str!("../../../LICENSE"));
+    assert_eq!(project, include_str!("../../../../../LICENSE"));
     assert_eq!(
         upstream
             .strip_prefix("MIT License\n\nCopyright (c) 2021 Catppuccin\n\n")
