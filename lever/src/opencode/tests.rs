@@ -1427,6 +1427,48 @@ fn nested_permission_resources_cannot_allow_a_change() {
 }
 
 #[test]
+fn a_reference_assembled_from_resource_parts_cannot_allow_a_change() {
+    let extra = [
+        ("OPEN".into(), "{".into()),
+        ("TAIL".into(), "e:~/second}".into()),
+        ("BEGIN".into(), "{fi".into()),
+        ("END".into(), "le:~/third}".into()),
+        ("EMPTY".into(), String::new()),
+    ];
+    let patterns = [
+        ("{env:OPEN}file:~/first}", "{file:~/first}"),
+        ("{fil{env:TAIL}", "{file:~/second}"),
+        ("{env:BEGIN}{env:EMPTY}{env:END}", "{file:~/third}"),
+        ("{env:OPEN}env:POLICY}", "{env:POLICY}"),
+        ("{env:OPEN}name}", "{name}"),
+    ];
+    let mut inline = json!({"permission":{"bash":{}}, "permissions":[]});
+    for (pattern, _) in patterns {
+        inline["permission"]["bash"][pattern] = "allow".into();
+        inline["permissions"]
+            .as_array_mut()
+            .unwrap()
+            .push(json!({"action":"edit","resource":pattern,"effect":"allow"}));
+    }
+    let inline = inline.to_string();
+    for count in [3, 2048] {
+        let spec = sensor_catalog(count);
+        let (env, _) = build_harness_env_with_mcp(&extra, Some(&inline), &[], false, None, Some(&spec)).unwrap();
+        let config: Value = serde_json::from_str(&expanded_config(&env)).unwrap();
+        for agent in [ASK_FIRST_AGENT, ASK_FIRST_GENERAL_SUBAGENT] {
+            for action in ["bash", "edit"] {
+                let rules = &config["agent"][agent]["permission"][action];
+                assert_eq!(rules["*"], "ask");
+                for (_, resource) in patterns {
+                    let expected = if resource == "{name}" { "allow" } else { "deny" };
+                    assert_eq!(rules[resource], expected, "{count} {agent} {action} {resource}");
+                }
+            }
+        }
+    }
+}
+
+#[test]
 fn an_empty_or_unresolved_resource_cannot_grant_blanket_access() {
     let extra = [
         ("EMPTY".into(), String::new()),

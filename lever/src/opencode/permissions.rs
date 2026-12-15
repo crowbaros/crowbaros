@@ -527,34 +527,41 @@ fn resolve_permission_effects(section: &mut Value, lookup: &impl Fn(&str) -> Opt
 
 fn resource_pattern(mut rest: &str, lookup: &impl Fn(&str) -> Option<(String, String)>) -> Option<String> {
     let mut pattern = String::with_capacity(rest.len());
+    let mut pending = String::new();
     let mut wildcard = true;
     let mut nonempty = false;
+    let mut append = |inline: &str, value: &str| {
+        pending.push_str(value);
+        if pending.contains("{env:") || pending.contains("{file:") {
+            return None;
+        }
+        if let Some(start) = pending.rfind('{')
+            && ("{env:".starts_with(&pending[start..]) || "{file:".starts_with(&pending[start..]))
+        {
+            pending.drain(..start);
+        } else {
+            pending.clear();
+        }
+        wildcard &= value.trim_matches('*').is_empty();
+        nonempty |= !value.is_empty();
+        pattern.push_str(inline);
+        Some(())
+    };
     while let Some(start) = rest.find('{') {
         let (literal, reference) = rest.split_at(start);
-        pattern.push_str(literal);
-        wildcard &= literal.trim_matches('*').is_empty();
-        nonempty |= !literal.is_empty();
+        append(literal, literal)?;
         if !reference.starts_with("{env:") && !reference.starts_with("{file:") {
-            wildcard = false;
-            pattern.push('{');
+            append("{", "{")?;
             rest = &reference[1..];
             continue;
         }
         let (token, tail) = reference.split_at(reference.find('}')? + 1);
         let (inline, value) = lookup(token)?;
-        if value.contains("{env:") || value.contains("{file:") {
-            return None;
-        }
-        wildcard &= value.trim_matches('*').is_empty();
-        nonempty |= !value.is_empty();
-        pattern.push_str(&inline);
+        append(&inline, &value)?;
         rest = tail;
     }
-    if wildcard && (nonempty || !rest.is_empty()) && rest.trim_matches('*').is_empty() {
-        return Some("*".into());
-    }
-    pattern.push_str(rest);
-    Some(pattern)
+    append(rest, rest)?;
+    Some(if wildcard && nonempty { "*".into() } else { pattern })
 }
 
 fn resolve_ask_first_rules(section: &mut Value, lookup: &impl Fn(&str) -> Option<(String, String)>) {
