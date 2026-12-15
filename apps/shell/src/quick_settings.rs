@@ -6,6 +6,7 @@
 mod tests;
 
 mod input;
+mod scroll;
 mod view;
 
 use crowbar_ui::FocusPool;
@@ -73,7 +74,7 @@ pub(crate) struct QuickSettingsPopover {
     drag: Option<Drag>,
     devices: DeviceRead,
     error: Option<Change>,
-    scroll: ScrollHandle,
+    scroll: scroll::ControlList,
     reveal: bool,
     viewport: Size<Pixels>,
 }
@@ -169,7 +170,7 @@ pub(crate) fn toggle(model: Entity<Model>, cx: &mut App) {
                 drag: None,
                 devices: DeviceRead::Checking,
                 error: None,
-                scroll: ScrollHandle::new(),
+                scroll: scroll::ControlList::default(),
                 reveal: false,
                 viewport: Size::default(),
             })

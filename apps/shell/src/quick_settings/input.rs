@@ -179,7 +179,7 @@ impl QuickSettingsPopover {
     pub(super) fn activate(&mut self, control: Control, window: &mut Window, cx: &mut Context<Self>) {
         let model = self.model.clone();
         let status = &model.read(cx).quick_status;
-        if !self.order(status).contains(&control) || self.drag.is_some() {
+        if !self.order(status).contains(&control) || self.drag.is_some() || self.scroll.dragging() {
             return;
         }
         match control {
@@ -225,6 +225,7 @@ impl QuickSettingsPopover {
             || mods.function
             || (mods.shift && key.key != "tab")
             || self.drag.is_some()
+            || self.scroll.dragging()
         {
             return;
         }

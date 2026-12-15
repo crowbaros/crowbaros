@@ -1,4 +1,6 @@
 // SPDX-License-Identifier: MIT
+mod layout;
+
 use super::{Change, Control, DeviceRead, Drag, Level, QuickSettingsPopover};
 use crate::{
     model::Popover,
@@ -12,6 +14,7 @@ use crowbar_ui::{
     toggle_pill,
 };
 use gpui::{prelude::*, *};
+use layout::Layout;
 use std::{cell::Cell, rc::Rc};
 
 impl Control {
@@ -71,6 +74,15 @@ impl Change {
         }
     }
 
+    fn short_failure(self) -> &'static str {
+        match self {
+            Self::Level(Level::Volume, _) => "Volume unchanged",
+            Self::Level(Level::Brightness, _) => "Brightness unchanged",
+            Self::Mute => "Mute unchanged",
+            _ => "No change. Try again.",
+        }
+    }
+
     fn failure(self) -> &'static str {
         match self {
             Self::Level(Level::Volume, _) => "Couldn’t set the volume. Try again.",
@@ -94,7 +106,16 @@ impl Drag {
 }
 
 impl QuickSettingsPopover {
-    fn move_slider(&mut self, event: &MouseMoveEvent, _: &mut Window, cx: &mut Context<Self>) {
+    fn move_drag(&mut self, event: &MouseMoveEvent, _: &mut Window, cx: &mut Context<Self>) {
+        if std::mem::take(&mut self.scroll.scrolled) {
+            cx.notify();
+        }
+        if self.scroll.dragging() {
+            self.scroll.drag(event);
+            cx.stop_propagation();
+            cx.notify();
+            return;
+        }
         let Some(drag) = &mut self.drag else { return };
         if !event.dragging() {
             self.drag = None;
@@ -108,8 +129,13 @@ impl QuickSettingsPopover {
         }
     }
 
-    fn release_slider(&mut self, event: &MouseUpEvent, _: &mut Window, cx: &mut Context<Self>) {
+    fn release_drag(&mut self, event: &MouseUpEvent, _: &mut Window, cx: &mut Context<Self>) {
         if event.button != MouseButton::Left {
+            return;
+        }
+        if self.scroll.release() {
+            cx.stop_propagation();
+            cx.notify();
             return;
         }
         let Some(drag) = self.drag.take() else { return };
@@ -123,7 +149,7 @@ impl QuickSettingsPopover {
     }
 
     fn escape(&mut self, _: &Close, window: &mut Window, cx: &mut Context<Self>) {
-        if self.drag.take().is_some() {
+        if self.drag.take().is_some() || self.scroll.release() {
             cx.notify();
         } else if self.power {
             self.switch_page(false, window, cx);
@@ -175,6 +201,9 @@ impl QuickSettingsPopover {
             .track_focus(&focus)
             .role(Role::Slider)
             .aria_label(level.name())
+            .when(level == Level::Volume, |d| {
+                d.aria_description(status.audio.sink_name.clone())
+            })
             .aria_disabled(disabled)
             .aria_numeric_value(f64::from(percent))
             .aria_min_numeric_value(f64::from(min))
@@ -187,7 +216,7 @@ impl QuickSettingsPopover {
             })
             .min_w_0()
             .flex_1()
-            .h(px(28.))
+            .h(px(Layout::fit(window.viewport_size()).action.min(28.)))
             .rounded(px(6.))
             .when(focus.is_focused(window) && window.last_input_was_keyboard(), |d| {
                 focus_ring(d, p.ui)
@@ -203,6 +232,7 @@ impl QuickSettingsPopover {
                             value: percent,
                         };
                         drag.value = drag.value_at(event.position.x);
+                        this.scroll.release();
                         this.drag = Some(drag);
                         window.focus(&focus, cx);
                         cx.stop_propagation();
@@ -226,6 +256,8 @@ impl QuickSettingsPopover {
         };
         let disabled = self.disabled(id, cx);
         let name = id.name(status);
+        let layout = Layout::fit(w.viewport_size());
+        let icon_only = id == Control::Mute || (layout.icons && matches!(id, Control::Power | Control::Lock));
         let row = div()
             .id(SharedString::from(format!("quick-{id:?}")))
             .track_focus(&handle)
@@ -239,13 +271,13 @@ impl QuickSettingsPopover {
             .items_center()
             .flex_none()
             .rounded(px(7.))
-            .gap(px(7.))
-            .h(px(32.))
-            .px(px(7.))
+            .gap(px(if layout.compact { 4. } else { 7. }))
+            .h(px(layout.action))
+            .px(px(if layout.compact { 5. } else { 7. }))
             .when(disabled, |d| d.opacity(0.65))
-            .when(!disabled, |d| {
-                d.cursor_pointer()
-                    .hover(move |style| style.bg(rgba((p.text << 8) | 0x12)))
+            .when(!disabled, Styled::cursor_pointer)
+            .when(!disabled && w.is_window_hovered(), |d| {
+                d.hover(move |style| style.bg(rgba((p.text << 8) | 0x12)))
             })
             .when(handle.is_focused(w) && w.last_input_was_keyboard(), |d| {
                 focus_ring(d, p.ui)
@@ -259,8 +291,8 @@ impl QuickSettingsPopover {
                 },
                 16.,
             ))
-            .when(id == Control::Mute, |d| hint(d, name.into(), p))
-            .when(id != Control::Mute, |d| d.child(div().flex_none().child(name)))
+            .when(icon_only, |d| hint(d, name.into(), p))
+            .when(!icon_only, |d| d.child(div().flex_none().child(name)))
             .when_some(toggle, |d, on| {
                 let pending = self.pending(cx).filter(|change| change.control() == id);
                 let state = if let Some(change) = pending {
@@ -277,6 +309,10 @@ impl QuickSettingsPopover {
                 } else {
                     "Off".into()
                 };
+                let caption = match pending {
+                    Some(Change::Microphone) if layout.compact => "Updating…".to_owned(),
+                    _ => state.replace(['\r', '\n'], " "),
+                };
                 d.aria_description(state.clone())
                     .child(
                         div()
@@ -288,9 +324,9 @@ impl QuickSettingsPopover {
                             .text_right()
                             .text_size(px(12.))
                             .text_color(rgb(p.muted))
-                            .child(state.replace(['\r', '\n'], " ")),
+                            .child(caption),
                     )
-                    .child(toggle_pill(on, p.ui))
+                    .when(!layout.icons || pending.is_none(), |d| d.child(toggle_pill(on, p.ui)))
             });
         let weak = cx.weak_entity();
         bind_activate(row, !disabled, move |window, cx| {
@@ -307,9 +343,15 @@ impl QuickSettingsPopover {
         let percent = self.percent(level, status, cx);
         let volume = level == Level::Volume;
         let muted = volume && status.audio.muted;
+        let layout = Layout::fit(w.viewport_size());
+        let button = px(layout.action.min(30.));
         let pending = self
             .pending(cx)
             .filter(|change| change.control().row() == Control::Level(level));
+        let failed = self
+            .error
+            .filter(|change| layout.compact && change.control().row() == Control::Level(level));
+        let feedback = layout.compact && (pending.is_some() || failed.is_some());
         div()
             .flex_none()
             .flex()
@@ -319,9 +361,11 @@ impl QuickSettingsPopover {
                 div()
                     .flex()
                     .items_center()
-                    .px(px(7.))
-                    .gap(px(10.))
-                    .child(div().flex_none().font_weight(FontWeight::SEMIBOLD).child(level.name()))
+                    .px(px(if layout.compact { 2. } else { 7. }))
+                    .gap(px(if layout.compact { 5. } else { 10. }))
+                    .when(!feedback, |d| {
+                        d.child(div().flex_none().font_weight(FontWeight::SEMIBOLD).child(level.name()))
+                    })
                     .child(
                         div()
                             .id(SharedString::from(format!("quick-level-status-{level:?}")))
@@ -330,20 +374,29 @@ impl QuickSettingsPopover {
                             .truncate()
                             .text_size(px(12.))
                             .text_color(rgb(p.muted))
-                            .map(|d| match pending {
-                                Some(request) => d
+                            .map(|d| match (pending, failed) {
+                                (Some(request), _) => d
                                     .role(Role::Status)
                                     .aria_label(request.progress())
                                     .child(request.progress()),
-                                None if volume => d.child(status.audio.sink_name.replace(['\r', '\n'], " ")),
-                                None => d,
+                                (_, Some(request)) => d
+                                    .role(Role::Alert)
+                                    .aria_label(request.failure())
+                                    .text_color(rgb(p.danger()))
+                                    .child(request.short_failure()),
+                                _ if volume && !(layout.icons && muted) => {
+                                    d.child(status.audio.sink_name.replace(['\r', '\n'], " "))
+                                }
+                                _ => d,
                             }),
                     )
                     .child(
                         div()
                             .flex_none()
+                            .debug_selector(|| format!("{} readout", level.name()))
                             .text_color(rgb(if muted { p.muted } else { p.text }))
-                            .child(if muted {
+                            .whitespace_nowrap()
+                            .child(if muted && !feedback {
                                 format!("Muted · {percent}%")
                             } else {
                                 format!("{percent}%")
@@ -354,12 +407,12 @@ impl QuickSettingsPopover {
                 div()
                     .flex()
                     .items_center()
-                    .gap(px(8.))
+                    .gap(px(if layout.compact { 4. } else { 8. }))
                     .map(|d| {
                         if volume {
-                            d.child(self.action(Control::Mute, w, cx).size(px(30.)).justify_center())
+                            d.child(self.action(Control::Mute, w, cx).size(button).justify_center())
                         } else {
-                            d.child(div().flex().size(px(30.)).items_center().justify_center().child(icon(
+                            d.child(div().flex().size(button).items_center().justify_center().child(icon(
                                 "brightness",
                                 p.text,
                                 16.,
@@ -370,44 +423,62 @@ impl QuickSettingsPopover {
             )
     }
 
-    fn unavailable(status: &QuickStatus, p: Palette) -> Option<Div> {
+    fn unavailable(status: &QuickStatus, p: Palette, layout: &Layout) -> Option<Div> {
         let mut missing = Vec::new();
+        let mut brief = Vec::new();
         if !status.audio.available {
             missing.push("Audio output");
+            brief.push(if status.audio.mic_available { "output" } else { "audio" });
         }
         if !status.audio.mic_available {
             missing.push("Microphone");
+            if status.audio.available {
+                brief.push("mic");
+            }
         }
         if !status.wifi.available {
             missing.push("Wi-Fi");
+            brief.push("Wi-Fi");
         }
         if !status.bluetooth.available {
             missing.push("Bluetooth");
+            brief.push("Bluetooth");
         }
-        let last = missing.pop()?;
-        let message = if missing.is_empty() {
+        let (last, others) = missing.split_last()?;
+        let message = if others.is_empty() {
             format!("{last} unavailable")
         } else {
-            format!("{} and {last} unavailable", missing.join(", "))
+            format!("{} and {last} unavailable", others.join(", "))
+        };
+        let text = if layout.compact {
+            let (last, others) = brief.split_last()?;
+            if others.is_empty() {
+                format!("No {last}")
+            } else {
+                format!("No {} or {last}", others.join(", "))
+            }
+        } else {
+            message.clone()
         };
         Some(
             div()
-                .px(px(7.))
-                .py(px(3.))
+                .px(px(if layout.compact { 3. } else { 7. }))
+                .when(!layout.compact, |d| d.py(px(3.)))
                 .text_size(px(12.))
                 .text_color(rgb(p.muted))
                 .child(
                     div()
                         .id("quick-unavailable")
                         .role(Role::Status)
-                        .aria_label(message.clone())
-                        .child(message),
+                        .aria_label(message)
+                        .child(text),
                 ),
         )
     }
 
-    fn rows(&mut self, status: &QuickStatus, header: Div, p: Palette, w: &Window, cx: &mut Context<Self>) -> Vec<Div> {
-        let mut rows = vec![header];
+    fn rows(&mut self, status: &QuickStatus, p: Palette, w: &Window, cx: &mut Context<Self>) -> Vec<Div> {
+        let layout = Layout::fit(w.viewport_size());
+        let mut rows = Vec::new();
         let order = self.order(status);
         let target = if std::mem::take(&mut self.reveal) {
             order
@@ -422,13 +493,13 @@ impl QuickSettingsPopover {
                 Control::Lock | Control::Mute => continue,
                 Control::Power | Control::Back => {
                     if target == Some(id) {
-                        self.scroll.scroll_to_item(0);
+                        self.scroll.handle.scroll_to_item(0);
                     }
                     continue;
                 }
                 Control::Settings => {
                     match self.devices {
-                        DeviceRead::Ready => rows.extend(Self::unavailable(status, p)),
+                        DeviceRead::Ready => rows.extend(Self::unavailable(status, p, &layout)),
                         checking => {
                             let (role, message, ink) = if checking == DeviceRead::Failed {
                                 (
@@ -439,12 +510,17 @@ impl QuickSettingsPopover {
                             } else {
                                 (Role::Status, "Checking devices…", p.muted)
                             };
+                            let text = if layout.compact && checking == DeviceRead::Failed {
+                                "Device check failed. Reopen."
+                            } else {
+                                message
+                            };
                             rows.push(
                                 div()
-                                    .px(px(7.))
+                                    .px(px(if layout.compact { 3. } else { 7. }))
                                     .text_size(px(12.))
                                     .text_color(rgb(ink))
-                                    .child(div().id("quick-reading").role(role).aria_label(message).child(message)),
+                                    .child(div().id("quick-reading").role(role).aria_label(message).child(text)),
                             );
                         }
                     }
@@ -463,9 +539,11 @@ impl QuickSettingsPopover {
                 _ => self.action(id, w, cx).into_any_element(),
             };
             if target == Some(id) {
-                self.scroll.scroll_to_item(rows.len());
+                self.scroll.handle.scroll_to_item(rows.len());
             }
-            let error = self.error.filter(|request| request.control().row() == id);
+            let error = self.error.filter(|request| {
+                request.control().row() == id && !(layout.compact && matches!(id, Control::Level(_)))
+            });
             rows.push(
                 div()
                     .flex()
@@ -482,7 +560,11 @@ impl QuickSettingsPopover {
                                 .px(px(7.))
                                 .text_size(px(12.))
                                 .text_color(rgb(p.danger()))
-                                .child(message),
+                                .child(if layout.compact {
+                                    request.short_failure()
+                                } else {
+                                    message
+                                }),
                         )
                     }),
             );
@@ -510,15 +592,22 @@ impl Render for QuickSettingsPopover {
         {
             window.focus(&self.focus, cx);
         }
+        let viewport = window.viewport_size();
+        let layout = Layout::fit(viewport);
+        let title = if self.power { "Power" } else { "Quick Settings" };
         let mut header = div().flex_none().flex().items_center().gap(px(2.)).child(
             div()
+                .id("quick-settings-heading")
+                .role(Role::Heading)
+                .aria_label(title)
                 .flex_1()
                 .min_w_0()
                 .truncate()
-                .pl(px(7.))
+                .pl(px(if layout.compact { 4. } else { 7. }))
+                .debug_selector(|| "Quick Settings heading".into())
                 .font_weight(FontWeight::BOLD)
-                .text_size(px(15.))
-                .child(if self.power { "Power" } else { "Quick Settings" }),
+                .text_size(px(if layout.compact { 13. } else { 15. }))
+                .child(title),
         );
         if self.power {
             header = header.child(self.action(Control::Back, window, cx));
@@ -528,18 +617,39 @@ impl Render for QuickSettingsPopover {
                     .child(icon("chevron-down", p.muted, 12.)),
             );
         }
-        let viewport = window.viewport_size();
         if self.viewport != viewport {
             self.viewport = viewport;
+            self.scroll.release();
             self.drag = None;
             self.reveal = true;
         }
-        let rows = self.rows(&status, header, p, window, cx);
+        let rows = self.rows(&status, p, window, cx);
+        let content = div()
+            .id("quick-settings-controls")
+            .flex()
+            .flex_col()
+            .min_h_0()
+            .overflow_y_scroll()
+            .track_scroll(&self.scroll.handle)
+            .on_scroll(cx.listener(|this, _: &ScrollEvent, w, cx| {
+                if this.scroll.handle.max_offset().y > px(0.) {
+                    this.drag = None;
+                    this.scroll.release();
+                    this.scroll.scrolled = true;
+                    w.focus(&this.focus, cx);
+                    cx.notify();
+                }
+            }))
+            .children(
+                rows.into_iter()
+                    .map(|row| div().flex_none().flex().flex_col().p(px(layout.inset)).child(row)),
+            );
         let panel = div()
             .id("quick-settings-panel")
-            .w((viewport.width - px(24.)).clamp(px(1.), px(344.)))
-            .max_h((viewport.height - px(BAR_HEIGHT + 16.)).max(px(40.)))
-            .p(px(6.))
+            .debug_selector(|| "Quick Settings panel".into())
+            .w((viewport.width - px(layout.side * 2.)).clamp(px(1.), px(344.)))
+            .max_h((viewport.height - px(BAR_HEIGHT + layout.top * 2.)).max(px(40.)))
+            .p(px(layout.pad))
             .flex()
             .flex_col()
             .rounded(px(12.))
@@ -548,30 +658,26 @@ impl Render for QuickSettingsPopover {
             .border_color(rgb(crowbar_theme::mix(p.canvas, p.text, 0.22)))
             .text_color(rgb(p.text))
             .text_size(px(13.))
-            .line_height(px(18.))
-            .overflow_y_scroll()
-            .track_scroll(&self.scroll)
+            .line_height(px(layout.line))
             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-            .children(
-                rows.into_iter()
-                    .map(|row| div().flex_none().flex().flex_col().p(px(5.)).child(row)),
-            );
+            .child(div().flex_none().p(px(layout.inset)).child(header))
+            .child(self.scroll.area(content, p, cx));
         div()
             .id("quick-settings-backdrop")
             .key_context("QuickSettings")
             .track_focus(&self.focus)
             .size_full()
-            .pt(px(BAR_HEIGHT + 8.))
-            .pr(px(12.))
+            .pt(px(BAR_HEIGHT + layout.top))
+            .pr(px(layout.side))
             .flex()
             .items_start()
             .justify_end()
             .font_family(crowbar_ui::FONT_UI)
             .on_action(cx.listener(Self::escape))
             .on_key_down(cx.listener(Self::key))
-            .on_mouse_move(cx.listener(Self::move_slider))
-            .capture_any_mouse_up(cx.listener(Self::release_slider))
-            .on_mouse_up_out(MouseButton::Left, cx.listener(Self::release_slider))
+            .on_mouse_move(cx.listener(Self::move_drag))
+            .capture_any_mouse_up(cx.listener(Self::release_drag))
+            .on_mouse_up_out(MouseButton::Left, cx.listener(Self::release_drag))
             .on_mouse_down(MouseButton::Left, cx.listener(|this, _, w, cx| this.close(w, cx)))
             .child(panel)
     }

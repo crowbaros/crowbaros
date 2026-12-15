@@ -168,6 +168,12 @@ historical behavior evidence, not a current Fedora workflow.
   mutes output without changing the volume. The microphone, Wi-Fi and
   Bluetooth switches show their current state. Brightness appears on displays
   with a backlight. Studio Settings opens from the bottom of the panel.
+  On a small desktop the heading stays in view. Use the wheel or drag the
+  scrollbar to reach the other controls. Scrolling moves focus off the
+  controls so an arrow cannot change a level out of sight. Tab brings each
+  focused control into view. On narrow desktops Lock and Power show icons.
+  [Volume at 300%](docs/assets/quick-volume-compact.webp) ·
+  [Studio Settings at 300%](docs/assets/quick-shortcut-compact.webp)
 - Lock is in the panel header. Power opens a separate page with Back focused.
   Escape returns to the main panel, then dismisses it. Press Enter or Space
   on a button or switch to use it. Suspend, Reboot and Power Off go through
