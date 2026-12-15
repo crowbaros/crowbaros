@@ -92,9 +92,17 @@ pub(super) fn volumes(report: &StorageReport, p: Palette, window: &Window) -> Di
     )
 }
 
-pub(super) fn layout(report: &StorageReport, p: Palette) -> impl IntoElement {
+pub(super) fn layout(report: &StorageReport, stacked: bool, p: Palette) -> impl IntoElement {
     let scope = report.snapshot_status();
     let layout = report.root().filter(|root| root.fstype == "btrfs").map(|root| {
+        if stacked {
+            let path = &root.fsroot;
+            return match root.subvolume_id() {
+                Some(5) => format!("Btrfs {path} · top level (5)"),
+                Some(id) => format!("Btrfs {path} · ID {id}"),
+                None => format!("Btrfs root {path}"),
+            };
+        }
         let origin = match root.subvolume_id() {
             Some(5) => "Btrfs top level (ID 5)".to_owned(),
             Some(id) => format!("Btrfs subvolume ID {id}"),

@@ -145,8 +145,10 @@ impl SettingsPage for StoragePage {
             && self.restore.iter().zip(snapshots).all(|(button, snapshot)| {
                 button.label == snapshot.label && button.created == snapshot.created && button.focus.tab_stop != pending
             });
-        let lost_input = inventory.is_none()
-            && (self.name.focus_handle(cx).is_focused(window) || self.create_focus.is_focused(window));
+        let name = self.name.focus_handle(cx).tab_stop(!pending);
+        self.create_focus = self.create_focus.clone().tab_stop(!pending);
+        let lost_input =
+            (inventory.is_none() || pending) && (name.is_focused(window) || self.create_focus.is_focused(window));
         if lost_input || (!same_list && self.restore.iter().any(|button| button.focus.is_focused(window))) {
             window.focus(fallback, cx);
         }
@@ -238,7 +240,8 @@ impl SettingsPage for StoragePage {
             };
         };
         let page = page.child(details::volumes(report, p, window));
-        let mut snapshots = details::section(p, window).child(details::layout(report, p));
+        let stacked = choices::stacked(window);
+        let mut snapshots = details::section(p, window).child(details::layout(report, stacked, p));
         if let Some(name) = &self.staged {
             let pending = format!("Restore {name} at next boot");
             snapshots = snapshots.child(
@@ -257,7 +260,6 @@ impl SettingsPage for StoragePage {
             Ok(data) => data,
         };
         let enabled = !self.state.is_in_flight() && self.staged.is_none();
-        let stacked = choices::stacked(window);
         let compact = Layout::fit(window) == Layout::Compact;
         let space = Layout::height(window) - Layout::PAGE_BAR - Layout::ACTIONS;
         let separate = stacked && space < 56.;

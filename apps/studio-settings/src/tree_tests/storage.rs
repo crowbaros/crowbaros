@@ -439,7 +439,7 @@ fn an_empty_inventory_explains_the_snapshot_scope_and_keeps_creation_available(c
     let (_, node) = raw.nodes.iter().find(|(id, _)| *id == group.id).unwrap();
     assert_eq!(
         node.description(),
-        Some("Btrfs subvolume ID 256 · root /@. System snapshots exclude /home.")
+        Some("Btrfs subvolume ID 256 · root /@. Snapshots exclude /home.")
     );
     visible(cx, Role::Status, "No system snapshots yet.");
     assert!(!tree.find(Role::Button, "Create snapshot…").unwrap().disabled);
