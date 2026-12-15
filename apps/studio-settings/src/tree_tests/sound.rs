@@ -316,3 +316,110 @@ fn empty_audio_lists_and_scrolling_off_a_slider_leave_no_hidden_actions(cx: &mut
             .any(|node| node.role == Role::Slider || node.role == Role::Switch)
     );
 }
+
+#[gpui::test]
+fn releasing_a_switch_over_a_replacement_does_not_mute_it(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let (devices, view, cx) = open(cx, &dir);
+    let at_mute = at(cx, Role::Switch, "Mute Speakers", 0.5);
+    press(cx, at_mute);
+    devices.update(1, |ep| ep.name = "Replacement".into());
+    devices.sync(&view, cx);
+    release(cx, at_mute);
+    assert!(devices.changes().is_empty());
+    let replacement = assert_window_tree(cx);
+    assert_eq!(
+        replacement.find(Role::Switch, "Mute Replacement").unwrap().toggled,
+        Some(Toggled::False)
+    );
+}
+
+#[gpui::test]
+fn moving_focus_and_refresh_both_cancel_an_unfinished_drag(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let (devices, _, cx) = open(cx, &dir);
+    let center = at(cx, Role::Slider, "Speakers volume", 0.5);
+    for key in ["tab", "f5", "ctrl-l"] {
+        press(cx, center);
+        assert_eq!(volume(cx, "Speakers"), 50.);
+        keypress(cx, key);
+        release(cx, center);
+        assert_eq!(volume(cx, "Speakers"), 75.);
+        assert!(devices.changes().is_empty());
+    }
+}
+
+#[gpui::test]
+fn a_microphone_can_be_selected_without_changing_the_default_output(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let (devices, view, cx) = open(cx, &dir);
+    devices.snapshot.lock().unwrap().sources.push(AudioEndpoint {
+        id: 4,
+        name: "Headset mic".into(),
+        muted: true,
+        is_default: false,
+        volume: 0.45,
+    });
+    devices.sync(&view, cx);
+    click_control(cx, Role::Button, "Set Headset mic as default");
+    focused(cx, Role::Slider, "Headset mic volume");
+    keypress(cx, "up");
+    keypress(cx, "tab");
+    focused(cx, Role::Switch, "Mute Headset mic");
+    keypress(cx, "space");
+    assert_eq!(
+        devices.changes(),
+        vec![Change::Default(4), Change::Volume(4, 50), Change::Mute(4, false)]
+    );
+    assert_eq!(devices.fetch().unwrap().default_sink().unwrap().id, 1);
+}
+
+#[test]
+fn long_device_names_wrap_and_the_focused_controls_fit_above_refresh() {
+    let platform = gpui_platform::current_platform(true);
+    let mut app = TestAppContext::build_with_text_system(gpui::TestDispatcher::new(0), None, platform.text_system());
+    app.update(crowbar_ui::load_fonts);
+    let dir = tempfile::tempdir().unwrap();
+    let (devices, view, cx) = open(&mut app, &dir);
+    let name = "StudioMicrophoneWithAnExtendedNameAndNoWordBreaksForTheLayout";
+    devices.update(3, |ep| ep.name = name.into());
+    devices.sync(&view, cx);
+    let scroll = cx.read(|cx| view.read(cx).navigation.content.clone());
+    for width in [209., 213., 268., 356., 400., 640., 704., 980.] {
+        resize(cx, width, if width < 704. { 129. } else { 480. });
+        keypress(cx, "home");
+        let area = scroll.bounds();
+        let tree = assert_window_tree(cx);
+        let scale = cx.update(|w, _| f64::from(w.scale_factor()));
+        for (role, control) in [
+            (Role::Group, "Default output: Speakers"),
+            (Role::Slider, "Speakers volume"),
+            (Role::Switch, "Mute Speakers"),
+        ] {
+            let bounds = tree.find(role, control).unwrap().bounds.unwrap();
+            assert!(
+                bounds.y0 >= f64::from(f32::from(area.top())) * scale
+                    && bounds.y1 <= f64::from(f32::from(area.bottom())) * scale,
+                "{control} at {width}: {bounds:?} in {area:?}"
+            );
+            assert!(
+                bounds.x0 >= f64::from(f32::from(area.left())) * scale
+                    && bounds.x1 <= f64::from(f32::from(area.right()) - 16.) * scale,
+                "{control} at {width}: {bounds:?} in {area:?}"
+            );
+        }
+        keypress(cx, "end");
+        let group = format!("Default microphone: {name}");
+        let tree = assert_window_tree(cx);
+        let bounds = tree.find(Role::Group, &group).unwrap().bounds.unwrap();
+        assert!(
+            bounds.x1 <= f64::from(f32::from(area.right()) - 16.) * scale,
+            "{group} at {width}: {bounds:?} in {area:?}"
+        );
+        if width < 356. {
+            assert!(bounds.height() > 75. * scale);
+        }
+        visible(cx, Role::Slider, &format!("{name} volume"));
+        visible(cx, Role::Switch, &format!("Mute {name}"));
+    }
+}
