@@ -109,6 +109,16 @@ pub(crate) fn title_was_typed(opened_with: &str, now: &str) -> bool {
     words(opened_with) != words(now)
 }
 
+fn monogram_colors(mark: &HarnessMark, ground: u32, p: Palette) -> (u32, u32) {
+    let tile = mark.accent.unwrap_or_else(|| style::mix(p.surface, p.muted, 0.5));
+    let (tile, ink) = if mark.dimmed.is_some() {
+        (style::mix(ground, tile, 0.48), p.muted)
+    } else {
+        (tile, crowbar_theme::contrast_fg(tile))
+    };
+    (tile, crowbar_theme::ensure_contrast(ink, tile, 4.5))
+}
+
 /// A harness's icon, `size` high: its kind's mark in the mark's own colour,
 /// with the instance's accent at its corner where the person has two of the
 /// kind; or, for a harness with no mark, its letters on the accent. Dimmed
@@ -116,7 +126,7 @@ pub(crate) fn title_was_typed(opened_with: &str, now: &str) -> bool {
 /// which rings the accent so it reads over the mark.
 pub(crate) fn harness_icon(mark: &HarnessMark, size: f32, ground: u32, p: Palette) -> Div {
     let Some(art) = mark.art() else {
-        let tile = mark.accent.unwrap_or_else(|| style::mix(p.surface, p.muted, 0.5));
+        let (tile, ink) = monogram_colors(mark, ground, p);
         return div()
             .flex_none()
             .h(px(size))
@@ -124,15 +134,14 @@ pub(crate) fn harness_icon(mark: &HarnessMark, size: f32, ground: u32, p: Palett
             .px(px(3.))
             .rounded(px(5.))
             .bg(rgb(tile))
-            .text_color(rgb(crowbar_theme::contrast_fg(tile)))
+            .text_color(rgb(ink))
             .font_family("IBM Plex Mono")
-            .text_size(px((size * 0.56).clamp(8., 10.)))
+            .text_size(px((size * 0.60).clamp(9., 11.)))
             .font_weight(FontWeight::BOLD)
             .flex()
             .items_center()
             .justify_center()
-            .child(mark.letters.clone())
-            .when(mark.dimmed.is_some(), |icon| icon.opacity(0.38));
+            .child(mark.letters.clone());
     };
     art.icon(size, p.is_dark(), mark.badge(), ground)
         .when(mark.dimmed.is_some(), |icon| icon.opacity(0.38))
@@ -1143,6 +1152,20 @@ mod tests {
             show_badge: false,
             dimmed,
         };
+        for theme in crowbar_theme::builtin_themes() {
+            let p = super::Palette::from_colors(&theme.colors);
+            for state in [Some(Dimmed::Off), Some(Dimmed::Removed), None] {
+                for accent in [None, Some(0xd97757), Some(0x637693)] {
+                    let icon = HarnessMark { accent, ..mark(state) };
+                    let (tile, ink) = super::monogram_colors(&icon, p.canvas, p);
+                    assert!(
+                        crowbar_theme::contrast_ratio(tile, ink) >= 4.5,
+                        "{} {state:?} {accent:?}",
+                        theme.id
+                    );
+                }
+            }
+        }
         assert_eq!(harness_tip(&mark(None)), "Claude Work");
         assert_eq!(harness_tip(&mark(Some(Dimmed::Off))), "Claude Work is off");
         assert_eq!(harness_tip(&mark(Some(Dimmed::Removed))), "Claude Work was removed");
