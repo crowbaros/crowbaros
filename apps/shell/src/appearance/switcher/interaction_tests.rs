@@ -2373,3 +2373,40 @@ fn the_switcher_leaves_the_desktop_visible_and_only_offers_relevant_actions(cx: 
     ui.keys("escape");
     assert!(ui.trials().is_empty());
 }
+
+#[gpui::test]
+fn theme_cards_compare_the_saved_desktop_style_with_the_original_designs(cx: &mut TestAppContext) {
+    use crowbar_theme::style::Style;
+    use gpui::{px, size};
+
+    let mut ui = Switcher::open(false, cx);
+    ui.model.update(&mut ui.window, |model, cx| {
+        model.themes.as_mut().unwrap().active.visuals.style = Style::Soft;
+        cx.refresh_windows();
+    });
+    ui.window.simulate_resize(size(px(800.), px(640.)));
+    ui.window.run_until_parked();
+    for (action, radius) in [
+        (None, 7.),
+        (Some("See theme defaults"), 4.),
+        (Some("Show my choices"), 7.),
+    ] {
+        if let Some(name) = action {
+            ui.click_button("Theme options");
+            ui.click_button(name);
+        }
+        ui.window.update(|w, _| {
+            let scale = w.scale_factor();
+            let samples = w
+                .painted_quads()
+                .into_iter()
+                .filter(|q| {
+                    q.bounds.size == size(px(78.), px(42.)).scale(scale) && q.corner_radii.top_left.0 == radius * scale
+                })
+                .map(|q| q.bounds.left().0.to_bits())
+                .collect::<std::collections::HashSet<_>>();
+            assert_eq!(samples.len(), 3, "{action:?}");
+        });
+    }
+    assert!(ui.trials().is_empty());
+}

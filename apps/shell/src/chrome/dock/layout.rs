@@ -80,7 +80,7 @@ impl DockFit {
             model.dock.slots.len(),
             shelf.len(),
             display_width,
-            model.surface_style(),
+            model.visuals().resolve(true),
         );
         fit.first = model.dock_first.min(fit.last());
         if let Some(target) = reveal

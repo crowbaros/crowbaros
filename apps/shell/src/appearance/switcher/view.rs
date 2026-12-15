@@ -4,7 +4,9 @@ use super::{Filter, SwitcherControl as Control, ThemeSwitcher, browse::visible};
 use crate::{model::Popover, ui::Close};
 use crowbar_theme::wallpaper::Status;
 use crowbar_ui::compact::{accent_caption, choice_frame, focus_ring, quiet_action, search_field, shortcut, signal};
-use crowbar_ui::{ButtonVariant, UiPalette, artwork_title, bind_activate, button, desktop_scene, wallpaper_label};
+use crowbar_ui::{
+    ButtonVariant, UiPalette, artwork_title, bind_activate, button, styled_desktop_scene, wallpaper_label,
+};
 use gpui::{prelude::*, *};
 use std::{ops::Range, sync::Arc};
 
@@ -346,12 +348,22 @@ impl ThemeSwitcher {
         let hover = m.palette().surface;
         let muted = m.palette().muted;
         let ui = m.palette().ui;
+        let visuals = if self.browser.defaults {
+            Default::default()
+        } else {
+            m.visuals()
+        };
         let palette_text = signal(ui);
         layout
             .fit_tile(self.tile(Control::Theme(id), desc, selected, w, cx))
             .when(candidate, |el| el.bg(rgb(hover)))
             .when_some(layout.scene_width(), |el, width| {
-                el.child(desktop_scene(image, palette, width))
+                el.child(styled_desktop_scene(
+                    image,
+                    palette,
+                    width,
+                    palette.surface_style(visuals),
+                ))
             })
             .child(
                 row()
