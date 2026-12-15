@@ -797,3 +797,21 @@ fn a_short_window_can_tab_from_the_page_menu_past_full_screen_to_the_theme_tools
     focused(cx, Role::Button, "Settings pages: Appearance");
     assert!(assert_window_tree(cx).find(Role::Button, "Full screen").is_none());
 }
+
+#[gpui::test]
+fn a_page_list_keeps_keyboard_navigation_when_full_screen_disappears(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let (paths, backends) = fake_backends(&dir);
+    cx.update(crate::bind_settings_keys);
+    let (_, cx) = cx.add_window_view(|w, cx| Settings::new(paths, backends, w, cx));
+    resize(cx, 316., 124.);
+    keypress(cx, "ctrl-l");
+    keypress(cx, "shift-tab");
+    focused(cx, Role::Button, "Full screen");
+    resize(cx, 636., 324.);
+    focused(cx, Role::Tab, "Appearance");
+    keypress(cx, "down");
+    focused(cx, Role::Tab, "Displays");
+    keypress(cx, "escape");
+    focused(cx, Role::Button, "Settings pages: Appearance");
+}
