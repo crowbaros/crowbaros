@@ -1528,6 +1528,7 @@ mod tests {
             .unwrap();
         assert_eq!(stood.working, None);
         assert_eq!(stood.last, Ended::Done);
+        assert_eq!(stood.answer.transcript, b"> first\none\n> second\ntwo\n");
         drop(lever);
         assert_eq!(
             handle.join().unwrap(),

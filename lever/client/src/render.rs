@@ -15,6 +15,8 @@ use std::io::{IsTerminal, Result, Write, stderr};
 /// The answer as it is written out, which knows whether its last line has ended.
 pub(crate) struct Answer {
     out: std::io::Stdout,
+    #[cfg(test)]
+    pub(crate) transcript: Vec<u8>,
     open: bool,
     /// A line on standard error has just ended the answer's line.
     way_made: bool,
@@ -32,6 +34,8 @@ impl Answer {
     pub(crate) fn new() -> Answer {
         Answer {
             out: std::io::stdout(),
+            #[cfg(test)]
+            transcript: Vec::new(),
             open: false,
             way_made: false,
         }
@@ -45,8 +49,12 @@ impl Answer {
         };
         if let Some(last) = piece.chars().last() {
             self.open = last != '\n';
-            self.out.write_all(piece.as_bytes())?;
-            self.out.flush()?;
+            #[cfg(test)]
+            let out = &mut self.transcript;
+            #[cfg(not(test))]
+            let out = &mut self.out;
+            out.write_all(piece.as_bytes())?;
+            out.flush()?;
         }
         Ok(())
     }
