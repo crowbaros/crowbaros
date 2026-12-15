@@ -259,8 +259,9 @@ leaves the last known settings in view.
 Use the wheel, drag the scrollbar or press **Page Up** and **Page Down**.
 **Up** and **Down** move a line at a time, including in single-line
 text fields. **Home** and **End** go to the top and bottom. In a text
-field, Home and End move the cursor. Tab reveals the focused control.
-Scrolling a control out of view moves focus to the page so Enter
+field, Home and End move the cursor. On a [volume bar](#sound), the
+arrow keys, Home and End adjust the level. Tab reveals the focused
+control. Scrolling it out of view moves focus to the page so Enter
 cannot activate it. Choosing a Wi-Fi network that needs a passphrase
 brings its field into view. Cancel or submit the form to return to Scan.
 
@@ -302,6 +303,31 @@ again.
 | Display summary | Browsing the scale list | Checking the draft |
 | --- | --- | --- |
 | ![One Light showing a display at 300% and its resolution and refresh rate](docs/assets/displays-refresh.webp) | ![Focus on 275% with 300% still checked in One Light](docs/assets/display-scales.webp) | ![One Dark showing a 275% draft at 640×480 and 59.94 Hz above the active 300% at 640×400 and 74.98 Hz](docs/assets/displays-draft.webp) |
+
+## Sound
+
+Sound lists outputs, then microphones. The default device comes first
+in each group. Each device shows its level and a **Mute** switch.
+Choose **Set default** on another device to use it for that group.
+
+Click the volume bar or drag its thumb. The percentage follows the
+pointer. Release to set the level or press Escape before releasing to
+cancel. Muting a device keeps its volume setting.
+
+Tab to the volume bar. Left and Down lower the level by five percentage
+points. Right and Up raise it by five, up to 100%. Home sets it to 0%
+and End to 100%. Sound shows levels set elsewhere up to 150%. Tab to
+a switch or **Set default** and press Enter or Space to use it.
+
+Sound follows changes made with media keys or in Quick Settings. In a
+short window, the footer can show the start of a long device name
+while you use its controls. If the device disappears, focus returns to
+**Refresh** or, during a close confirmation, **Keep editing**. Press F5
+to read the device list again.
+
+| Default output | Another output | Default microphone |
+| --- | --- | --- |
+| ![Studio Speakers at 65% with Mute off in One Light](docs/assets/sound-output.webp) | ![Muted HDMI Output at 125% with Set default focused in One Dark](docs/assets/sound-default.webp) | ![Muted Headset Mic at 42% with the volume bar focused in One Light](docs/assets/sound-microphone.webp) |
 
 ## Input and Power
 
@@ -417,6 +443,8 @@ Older shared-home images can display storage usage but cannot stage a restore.
 | Ctrl+Shift+W | Choose a personal picture to pin across themes |
 | Ctrl+Alt+W | Follow the theme wallpaper again |
 | Enter / Space | Activate the focused control |
+| Arrow keys on a [volume bar](#sound) | Change the level by five percentage points |
+| Home / End on a volume bar | Set the level to 0% or 100% |
 | Up / Down in an open [Input or Power list](#input-and-power) | Browse choices without applying them |
 | Left / Right | Try the previous or next design or wallpaper, wrapping at either end |
 | Home / End | Try the first or last choice in the focused group |
