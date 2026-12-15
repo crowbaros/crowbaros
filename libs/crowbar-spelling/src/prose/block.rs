@@ -44,13 +44,29 @@ fn list_body(text: &str) -> Option<&str> {
     rest.strip_prefix([' ', '\t'])
 }
 
-fn reference_tail(body: &str) -> Region {
-    if body.trim().is_empty() {
-        Region::Reference
-    } else if body.trim().starts_with('<') && body.trim().ends_with('>') || !body.trim().contains(char::is_whitespace) {
-        Region::PossibleTitle
+fn title(text: &str) -> bool {
+    let text = text.trim();
+    text.len() > 1
+        && matches!(
+            (text.chars().next(), text.chars().next_back()),
+            (Some('"'), Some('"')) | (Some('\''), Some('\'')) | (Some('('), Some(')'))
+        )
+}
+
+fn reference_tail(body: &str) -> Option<Region> {
+    let body = body.trim();
+    if body.is_empty() {
+        return Some(Region::Reference);
+    }
+    let tail = if let Some(angle) = body.strip_prefix('<') {
+        angle.split_once('>')?.1
     } else {
-        Region::Text
+        body.split_once(char::is_whitespace).map_or("", |(_, rest)| rest)
+    };
+    if tail.is_empty() {
+        Some(Region::PossibleTitle)
+    } else {
+        title(tail).then_some(Region::Text)
     }
 }
 
@@ -84,7 +100,11 @@ pub(super) fn line<'a>(format: Prose, context: &mut Context, text: &'a str) -> O
         *region = Region::Text;
         *list_indent = 0;
     }
-    let (level, base) = if markdown { unquote(text, usize::MAX) } else { (0, text) };
+    let limit = match region {
+        Region::Until { .. } | Region::Inline(_) | Region::Destination { .. } => *quotes,
+        _ => usize::MAX,
+    };
+    let (level, base) = if markdown { unquote(text, limit) } else { (0, text) };
     if level != *quotes {
         *list_indent = 0;
         *quotes = level;
@@ -102,12 +122,15 @@ pub(super) fn line<'a>(format: Prose, context: &mut Context, text: &'a str) -> O
         *list_indent = 0;
     }
     if *region == Region::Reference {
-        *region = reference_tail(start);
-        return None;
+        if let Some(next) = reference_tail(start) {
+            *region = next;
+            return None;
+        }
+        *region = Region::Text;
     }
     if *region == Region::PossibleTitle {
         *region = Region::Text;
-        if start.starts_with(['"', '\'', '(']) {
+        if title(start) {
             return None;
         }
     }
@@ -137,8 +160,9 @@ pub(super) fn line<'a>(format: Prose, context: &mut Context, text: &'a str) -> O
             && let Some((label, tail)) = start.strip_prefix('[').and_then(|s| s.split_once("]:"))
             && !label.is_empty()
             && !label.contains(['[', ']'])
+            && let Some(next) = reference_tail(tail)
         {
-            *region = reference_tail(tail);
+            *region = next;
             return None;
         }
     }

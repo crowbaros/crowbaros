@@ -9,8 +9,9 @@ attachment or quoted material.
 
 For a short field, call `Prose::Plain.words(text, &[])`. Choose
 `Prose::Drawer` for messages with slash commands, `$skills` and quoted
-`@"file paths"`. Supply any additional structured spans in the second
-argument as half-open UTF-8 byte ranges. A protected span cannot open a
+`@"file paths"`. Supply any other structured spans, including settings
+arguments such as `xhigh` in `/effort xhigh`, in the second argument as
+half-open UTF-8 byte ranges. A protected span cannot open a
 code fence. Use `Prose::Markdown` for a Markdown document.
 
 Each result is a range in the original string. For example,

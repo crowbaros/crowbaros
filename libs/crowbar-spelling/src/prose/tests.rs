@@ -317,3 +317,30 @@ fn block_context_stays_with_its_quote() {
         assert_eq!(words(Prose::Markdown, text), ["item", "Visible"], "{text}");
     }
 }
+
+#[test]
+fn greater_than_signs_in_protected_text_do_not_open_quotes() {
+    for (open, close) in [("<pre>", "</pre>"), ("<!--", "-->"), ("<code>", "</code>"), ("`", "`")] {
+        for quote in ["", "> "] {
+            let text =
+                format!("{quote}{open}\n{quote}>>> print('instalation')\n{quote}hidden\n{quote}{close}\nVisible");
+            assert_eq!(words(Prose::Markdown, &text), ["Visible"], "{text}");
+        }
+    }
+}
+
+#[test]
+fn ordinary_prose_after_a_label_is_not_a_link_definition() {
+    for format in [Prose::Drawer, Prose::Markdown] {
+        assert_eq!(
+            words(format, "[TODO]: fix the instalation"),
+            ["TODO", "fix", "the", "instalation"]
+        );
+        assert_eq!(words(format, "[ref]:\nfix these wrods"), ["fix", "these", "wrods"]);
+        assert_eq!(
+            words(format, "[ref]: path\n\"Hello,\" she said."),
+            ["Hello", "she", "said"]
+        );
+        assert_eq!(words(format, "[ref]: <a long path> 'title text'\nVisible"), ["Visible"]);
+    }
+}
