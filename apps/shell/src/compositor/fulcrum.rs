@@ -11,9 +11,9 @@ use std::{
 };
 
 use super::protocol::{
-    Adapter, CONTROL_VERSION, ClipboardHistory, ControlRequest, Event, FrameCapabilities, Frames, IncomingMessage,
-    IncomingReply, ReplyBody, ShareKind, ShareScope, SharesGrantRequest, SharesPayload, SharesSnapshot, Snapshot,
-    SnapshotPayload, Target, YoloDuration, deliver_compositor_event, frame,
+    Adapter, CONTROL_VERSION, ClipboardHistory, ControlRequest, Event, FrameCapabilities, FrameReply, Frames,
+    IncomingMessage, IncomingReply, ReplyBody, ShareKind, ShareScope, SharesGrantRequest, SharesPayload,
+    SharesSnapshot, Snapshot, SnapshotPayload, Target, YoloDuration, deliver_compositor_event, frame,
 };
 use crate::channel::Sender;
 
@@ -99,17 +99,24 @@ impl Compositor {
     }
 
     pub(super) fn frame_capabilities(&self) -> Result<FrameCapabilities> {
-        let caps = self
+        match self
             .request(&ControlRequest::FrameCapabilities)?
-            .decode::<FrameCapabilities>()?;
-        if caps.reply != "frame_capabilities" || caps.version != 1 {
-            bail!("Unsupported frame capabilities");
+            .decode::<FrameReply>()?
+        {
+            FrameReply::FrameCapabilities(caps) if caps.version == 1 => Ok(caps),
+            _ => bail!("Unsupported frame capabilities"),
         }
-        Ok(caps)
     }
 
     pub(super) fn set_theme(&self, colors: &crowbar_theme::ThemeColors) -> Result<()> {
-        self.request(&ControlRequest::SetTheme(colors.into())).map(drop)
+        Self::frame_ack(self.request(&ControlRequest::SetTheme(colors.into()))?)
+    }
+
+    fn frame_ack(reply: ReplyBody) -> Result<()> {
+        match reply.decode::<FrameReply>()? {
+            FrameReply::Ok => Ok(()),
+            _ => bail!("Unexpected frame acknowledgement"),
+        }
     }
 
     pub(super) fn set_frame_style(
@@ -125,10 +132,7 @@ impl Compositor {
             shadow: style.shadow,
             opacity: style.opacity.value,
         })?;
-        if reply.into_value()["reply"] != "ok" {
-            bail!("Unexpected frame style reply");
-        }
-        Ok(())
+        Self::frame_ack(reply)
     }
 
     /// The most replies owed before the channel is given up: a compositor

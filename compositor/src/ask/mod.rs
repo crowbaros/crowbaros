@@ -317,7 +317,7 @@ mod tests {
                 let before = image.clone();
                 state.set_frames(
                     [0xffaa_bbee, 0xffbb_3377, !canvas | 0xff00_0000],
-                    crate::model::frame::Style {
+                    crate::model::scene::FrameStyle {
                         border: 0,
                         radius: 14,
                         shadow: 12,

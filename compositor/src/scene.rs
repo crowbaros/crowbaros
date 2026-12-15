@@ -17,7 +17,7 @@ use crate::{
         cursor::Cursor,
         ids::SurfaceId,
         modes::Mode,
-        scene::{Element, Scene},
+        scene::{Element, FrameStyle, FrameTheme, Scene},
         windows::Window,
     },
     surface::MAX_SUBSURFACE_DEPTH,
@@ -53,7 +53,7 @@ const AGENT_POINTER_RIM: u32 = 0xfff5_fafc;
 impl State {
     pub(crate) fn ask_tone(&self) -> crate::model::ask::AskTone {
         use crate::model::ask::AskTone;
-        let canvas = self.theme_colors[2];
+        let canvas = self.theme_colors.background();
         let [_, red, green, blue] = canvas.to_be_bytes();
         if crate::image::light_canvas(canvas) {
             AskTone::Light
@@ -65,18 +65,18 @@ impl State {
     }
 
     pub(crate) fn frame_palette(&self) -> crate::model::frame::Palette {
-        crate::model::frame::Palette::from_canvas(self.theme_colors[2])
+        crate::model::frame::Palette::from_canvas(self.theme_colors.background())
     }
 
     pub(crate) fn set_theme_colors(&mut self, colors: [u32; 3]) {
-        self.set_frames(colors, crate::model::frame::Style::default());
+        self.set_frames(colors, FrameStyle::default());
     }
 
-    pub(crate) fn set_frames(&mut self, colors: [u32; 3], style: crate::model::frame::Style) {
-        if self.theme_colors != colors || self.frame_style != style {
-            self.frame_style = style;
+    pub(crate) fn set_frames(&mut self, colors: [u32; 3], style: FrameStyle) {
+        let theme = FrameTheme::new(colors, style);
+        if self.theme_colors != theme {
             let old_ink = self.frame_palette().ink;
-            self.theme_colors = colors;
+            self.theme_colors = theme;
             let ink = self.frame_palette().ink;
             if old_ink != ink {
                 let serial = self.next_icon_serial();
@@ -182,8 +182,8 @@ impl State {
             push_surround(
                 inner,
                 output_bounds,
-                self.theme_colors[2],
-                self.theme_colors[1],
+                self.theme_colors.background(),
+                self.theme_colors.unfocused(),
                 &mut elements,
             );
         }
@@ -230,7 +230,7 @@ impl State {
                 if pointer_rect.overlaps(&output_bounds) {
                     elements.push(Element::AgentPointer {
                         rect: pointer_rect,
-                        accent: self.theme_colors[0],
+                        accent: self.theme_colors.focused(),
                     });
                 }
             }
@@ -278,12 +278,12 @@ impl State {
                         };
                         let clamped = expanded.intersection(&output_bounds);
                         if !clamped.is_empty() {
-                            push_capture_outline(clamped, self.theme_colors[0], &mut elements);
+                            push_capture_outline(clamped, self.theme_colors.focused(), &mut elements);
                         }
                     }
                 }
                 crate::model::shares::CaptureOutlineTarget::Display(name) if name == &output.name => {
-                    push_capture_outline(output_bounds, self.theme_colors[0], &mut elements);
+                    push_capture_outline(output_bounds, self.theme_colors.focused(), &mut elements);
                 }
                 crate::model::shares::CaptureOutlineTarget::Display(_) => {}
             }
@@ -303,7 +303,7 @@ impl State {
         }
         Some(Scene {
             size: output_logical,
-            background: self.theme_colors[2],
+            background: self.theme_colors.background(),
             elements,
         })
     }
@@ -432,7 +432,7 @@ impl State {
         }
         let scene = Scene {
             size: output.logical_size(),
-            background: self.theme_colors[2],
+            background: self.theme_colors.background(),
             elements,
         };
         let pixel_scene = if paint_cursors {
@@ -548,7 +548,7 @@ impl State {
         });
         let scene = Scene {
             size: (dst_w as i32, dst_h as i32),
-            background: self.theme_colors[2],
+            background: self.theme_colors.background(),
             elements,
         };
         Some((scene, scale_120))
@@ -602,9 +602,9 @@ impl State {
         let has_keyboard =
             focused.is_some_and(|focus| focus == window.surface || self.toplevel_of(focus) == Some(window.surface));
         let colour = if has_keyboard {
-            self.theme_colors[0]
+            self.theme_colors.focused()
         } else {
-            self.theme_colors[1]
+            self.theme_colors.unfocused()
         };
         let tile = window.tile();
         let rect = tile.unwrap_or_else(|| self.window_rect(window));
@@ -631,7 +631,7 @@ impl State {
             } else {
                 let bar = Rect::new(outer.x, outer.y, outer.width, height);
                 let palette = self.frame_palette();
-                let mut style = self.frame_style;
+                let mut style = self.theme_colors.style();
                 if bar.width < crate::model::frame::MIN_TILE_WIDTH {
                     style.radius = 0;
                 }
@@ -643,7 +643,7 @@ impl State {
                     }
                 }
                 if style.radius > 0 || style.shadow > 0 {
-                    style.decorate(outer, colour, palette.surface, elements);
+                    style.decorate(outer, height, colour, palette.surface, elements);
                 } else {
                     push_border(elements, outer, style.border, colour);
                     elements.push(Element::Solid {
@@ -702,7 +702,12 @@ impl State {
             };
             let clamped = outline_bounds.intersection(&output_bounds);
             if !clamped.is_empty() {
-                push_use_outline(clamped, self.theme_colors[0], self.theme_colors[2], elements);
+                push_use_outline(
+                    clamped,
+                    self.theme_colors.focused(),
+                    self.theme_colors.background(),
+                    elements,
+                );
             }
         }
     }

@@ -399,8 +399,17 @@ fn a_refused_style_retries_just_colors_and_reports_a_failed_fallback() {
         (contract!("set_theme", ".request"), &[contract!("set_theme", ".reply")]),
         (contract!("set_frame_style", ".request"), refused),
         (contract!("set_theme", ".request"), refused),
+        (
+            contract!("set_frame_style", ".request"),
+            &[contract!("frame_capabilities", ".reply")],
+        ),
+        (
+            contract!("set_theme", ".request"),
+            &[contract!("frame_capabilities", ".reply")],
+        ),
     ]);
     compositor.set_frames(&glass()).unwrap();
+    assert!(compositor.set_frames(&glass()).is_err());
     assert!(compositor.set_frames(&glass()).is_err());
     peer.join().unwrap();
 }

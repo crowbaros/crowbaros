@@ -6,7 +6,7 @@ use crate::{model::ids::SurfaceId, xcursor::CursorImage};
 
 pub struct Renderer {
     pub(crate) gles: Gles,
-    pub(crate) frames: HashMap<(crate::model::frame::Tile, (i32, i32)), Texture>,
+    pub(crate) frames: HashMap<(crate::model::scene::Tile, (i32, i32)), Texture>,
     pub(crate) icons: HashMap<SurfaceId, (u64, Texture)>,
     /// Each surface's texture of copied pixels, with the content serial and
     /// the count of the surface's commits it was uploaded at.

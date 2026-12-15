@@ -877,9 +877,15 @@ pub(crate) struct SharesGrantRequest<'a> {
     pub(crate) use_token: Option<&'a str>,
 }
 
+#[derive(Deserialize)]
+#[serde(tag = "reply", rename_all = "snake_case")]
+pub(super) enum FrameReply {
+    FrameCapabilities(FrameCapabilities),
+    Ok,
+}
+
 #[derive(Debug, Deserialize)]
 pub(super) struct FrameCapabilities {
-    pub(super) reply: String,
     pub(super) version: u8,
     pub(super) blur: bool,
     pub(super) shadows: bool,

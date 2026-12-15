@@ -1,7 +1,37 @@
-use crate::{geometry::Rect, model::ids::SurfaceId};
+mod material;
 
-/// The width of the frame the compositor draws around every window, in
-/// pixels.
+use crate::{geometry::Rect, model::ids::SurfaceId};
+pub(crate) use material::{FrameStyle, Tile};
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct FrameTheme {
+    colors: [u32; 3],
+    style: FrameStyle,
+}
+
+impl FrameTheme {
+    pub(crate) fn new(colors: [u32; 3], style: FrameStyle) -> Self {
+        Self { colors, style }
+    }
+
+    pub(crate) fn focused(self) -> u32 {
+        self.colors[0]
+    }
+
+    pub(crate) fn unfocused(self) -> u32 {
+        self.colors[1]
+    }
+
+    pub(crate) fn background(self) -> u32 {
+        self.colors[2]
+    }
+
+    pub(crate) fn style(self) -> FrameStyle {
+        self.style
+    }
+}
+
+/// The reserved window border and maximum outline width in logical pixels.
 pub const FRAME_WIDTH: i32 = 2;
 
 /// The frame of the window that holds the keyboard: CrowbarOS Nullkeel Ice (`#49D7E8`).
@@ -21,25 +51,41 @@ pub enum Element {
         clip: Option<Rect>,
     },
     /// A rectangle of one opaque colour: part of a frame.
-    Solid { rect: Rect, colour: u32 },
+    Solid {
+        rect: Rect,
+        colour: u32,
+    },
     Frame {
         rect: Rect,
-        tile: crate::model::frame::Tile,
+        tile: Tile,
     },
     /// The cursor theme's image of a shape at `scale_120`, drawn into `rect`
     /// (see `xcursor.rs`).
-    Cursor { shape: u32, scale_120: u32, rect: Rect },
+    Cursor {
+        shape: u32,
+        scale_120: u32,
+        rect: Rect,
+    },
     /// The compositor-drawn Agent's pointer sprite, tinted with `accent`.
-    AgentPointer { rect: Rect, accent: u32 },
+    AgentPointer {
+        rect: Rect,
+        accent: u32,
+    },
     Icon {
         rect: Rect,
         surface: SurfaceId,
         serial: u64,
     },
     /// A semi-transparent premultiplied backdrop scrim (for trusted asks).
-    Scrim { rect: Rect, colour: u32 },
+    Scrim {
+        rect: Rect,
+        colour: u32,
+    },
     /// Fulcrum's self-rendered ask card.
-    Ask { rect: Rect, serial: u64 },
+    Ask {
+        rect: Rect,
+        serial: u64,
+    },
 }
 
 impl Element {

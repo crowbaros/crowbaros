@@ -1,6 +1,3 @@
-mod material;
-pub(crate) use material::Tile;
-
 use crate::{
     geometry::Rect,
     image::Image,
@@ -9,23 +6,6 @@ use crate::{
 use fulcrum_wire::protocol::{
     cursor_shape_v1::wp_cursor_shape_device_v1::shape, xdg_shell::xdg_toplevel::resize_edge as edge,
 };
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-pub(crate) struct Style {
-    pub(crate) border: i32,
-    pub(crate) radius: i32,
-    pub(crate) shadow: i32,
-}
-
-impl Default for Style {
-    fn default() -> Self {
-        Self {
-            border: FRAME_WIDTH,
-            radius: 0,
-            shadow: 0,
-        }
-    }
-}
 
 pub(crate) const HEIGHT: i32 = 30;
 const BUTTON: i32 = 20;

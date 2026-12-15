@@ -582,7 +582,7 @@ fn theme_colors(request: &BTreeMap<String, Value>) -> Result<[u32; 3], String> {
     Ok([color("focused")?, color("unfocused")?, color("background")?])
 }
 
-fn frame_style(request: &BTreeMap<String, Value>) -> Result<crate::model::frame::Style, String> {
+fn frame_style(request: &BTreeMap<String, Value>) -> Result<crate::model::scene::FrameStyle, String> {
     if request.get("version") != Some(&Value::Number(1)) {
         return Err("unsupported frame style version".into());
     }
@@ -593,7 +593,7 @@ fn frame_style(request: &BTreeMap<String, Value>) -> Result<crate::model::frame:
         Some(Value::Number(n)) if (0..=i64::from(max)).contains(n) => Ok(*n as i32),
         _ => Err(format!("{name} must be a whole number from 0 to {max}")),
     };
-    Ok(crate::model::frame::Style {
+    Ok(crate::model::scene::FrameStyle {
         border: pixels("border", crate::model::scene::FRAME_WIDTH)?,
         radius: pixels("radius", 14)?,
         shadow: pixels("shadow", 12)?,

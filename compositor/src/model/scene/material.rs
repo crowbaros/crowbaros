@@ -1,8 +1,7 @@
-use super::{HEIGHT, Style};
+use super::{Element, FRAME_WIDTH};
 use crate::{
     geometry::Rect,
     image::{Image, over, scaled},
-    model::scene::Element,
 };
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -42,14 +41,31 @@ pub struct Tile {
     surface: u32,
 }
 
-impl Style {
-    pub(crate) fn decorate(self, outer: Rect, colour: u32, surface: u32, elements: &mut Vec<Element>) {
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub(crate) struct FrameStyle {
+    pub(crate) border: i32,
+    pub(crate) radius: i32,
+    pub(crate) shadow: i32,
+}
+
+impl Default for FrameStyle {
+    fn default() -> Self {
+        Self {
+            border: FRAME_WIDTH,
+            radius: 0,
+            shadow: 0,
+        }
+    }
+}
+
+impl FrameStyle {
+    pub(crate) fn decorate(self, outer: Rect, height: i32, colour: u32, surface: u32, elements: &mut Vec<Element>) {
         use Edge::{End, Middle, Start};
         let margin = self.border + self.shadow;
         let right = outer.x + outer.width;
         let bottom = outer.y + outer.height;
         let cap = self.radius + margin;
-        let bar = HEIGHT + margin;
+        let bar = height + margin;
         let left = outer.x - margin;
         let top = outer.y - margin;
         let mut piece = |x, y, rect: Rect| {
@@ -93,7 +109,7 @@ impl Style {
             piece(
                 edge,
                 Middle,
-                Rect::new(x, outer.y + HEIGHT, margin, outer.height - HEIGHT),
+                Rect::new(x, outer.y + height, margin, outer.height - height),
             );
             piece(edge, End, Rect::new(x, bottom, margin, margin));
         }
@@ -177,6 +193,7 @@ impl Tile {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::model::frame::HEIGHT;
 
     #[test]
     fn frame_materials_have_bounded_textures_and_an_opaque_fallback_at_each_scale() {
@@ -185,12 +202,12 @@ mod tests {
                 let pixels = |rect| crate::scene::scale_rect(rect, scale);
                 let mut pieces = Vec::new();
                 let outer = Rect::new(29, 31, 10000, 6000);
-                let style = Style {
+                let style = FrameStyle {
                     border,
                     radius: 14,
                     shadow: 12,
                 };
-                style.decorate(outer, 0xff99_aaee, 0xff22_3344, &mut pieces);
+                style.decorate(outer, HEIGHT, 0xff99_aaee, 0xff22_3344, &mut pieces);
                 let bar = pixels(Rect::new(outer.x, outer.y, outer.width, HEIGHT));
                 let mut filled = 0;
                 for element in pieces {
