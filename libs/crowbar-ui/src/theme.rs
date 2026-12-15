@@ -8,7 +8,11 @@ mod wallpaper;
 pub use wallpaper::{wallpaper_label, watch_user_wallpaper};
 
 pub use crowbar_theme::ThemeSubscription as ThemeWatcher;
-use crowbar_theme::{ActiveTheme, Theme, ThemeColors, ThemeStore, contrast_ratio, store::WatchHandle};
+use crowbar_theme::{
+    ActiveTheme, Theme, ThemeColors, ThemeStore, contrast_ratio, mix,
+    store::WatchHandle,
+    style::{StyleSettings, SurfaceStyle},
+};
 
 /// Semantic color palette consumed by all CrowbarOS GPUI UI components.
 ///
@@ -31,6 +35,27 @@ pub struct UiPalette {
 }
 
 impl UiPalette {
+    /// Resolve a translucent desktop against the lightest and darkest possible backdrops.
+    pub fn surface_style(self, settings: StyleSettings) -> SurfaceStyle {
+        let style = settings.resolve(true);
+        if style.opacity.value == 100 {
+            return style;
+        }
+        let alpha = f64::from(style.opacity.value) / 100.;
+        let readable = [0, 0xffffff].into_iter().all(|backdrop| {
+            let surface = mix(backdrop, self.canvas, alpha);
+            contrast_ratio(self.text, surface) >= 4.5
+                && contrast_ratio(self.muted, surface) >= 4.5
+                && contrast_ratio(self.focus, surface) >= 3.
+        });
+        if readable { style } else { settings.resolve(false) }
+    }
+
+    /// The desktop background fill, leaving foreground labels and icons opaque.
+    pub fn surface_fill(self, style: SurfaceStyle) -> gpui::Hsla {
+        gpui::Hsla::from(gpui::rgb(self.canvas)).opacity(f32::from(style.opacity.value) / 100.)
+    }
+
     /// Derive a [`UiPalette`] directly from a [`ThemeColors`] struct and dark/light flag.
     pub const fn from_colors(colors: &ThemeColors, dark: bool) -> Self {
         Self {
@@ -349,6 +374,7 @@ mod tests {
             background_path: None,
             background_revision: None,
             colors: theme.colors,
+            visuals: Default::default(),
             generation: 1,
         }
     }
@@ -393,6 +419,39 @@ mod tests {
         assert_eq!(studio.accent, 0xe5e5e5);
         assert_eq!(studio.on_accent, 0x111111);
         assert_eq!(studio.focus, 0xe5e5e5);
+    }
+
+    #[test]
+    fn desktop_fills_keep_the_installed_palettes_and_studio_readable_over_wallpaper() {
+        use crowbar_theme::style::Opacity;
+
+        let temp = TempStore::new("materials");
+        let system = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../crowbar-theme");
+        let themes = ThemeStore::new(temp.root.join("config"), system).list_themes();
+        assert!(themes.len() > crowbar_theme::BUILTIN_THEME_IDS.len());
+        let installed = themes.iter().map(|t| (t.id.as_str(), UiPalette::from_theme(t)));
+        for (id, palette) in installed.chain([("studio", UiPalette::studio_neutral())]) {
+            for (opacity, requested) in [(Opacity::Glass, 90), (Opacity::Tinted, 96), (Opacity::Opaque, 100)] {
+                let style = palette.surface_style(StyleSettings {
+                    opacity,
+                    ..Default::default()
+                });
+                assert_eq!(style.opacity.choice, requested);
+                assert!(style.opacity.value == requested || style.opacity.value == 100);
+                let fill = palette.surface_fill(style);
+                assert!((fill.a - f32::from(style.opacity.value) / 100.).abs() < 0.001);
+                for backdrop in [0, 0xffffff] {
+                    let surface = mix(backdrop, palette.canvas, f64::from(style.opacity.value) / 100.);
+                    for (ink, minimum) in [(palette.text, 4.5), (palette.muted, 4.5), (palette.focus, 3.)] {
+                        let ratio = contrast_ratio(ink, surface);
+                        assert!(
+                            ratio >= minimum,
+                            "{id}: {opacity:?} {ink:06x} on {surface:06x} is {ratio}"
+                        );
+                    }
+                }
+            }
+        }
     }
 
     #[test]

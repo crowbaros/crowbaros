@@ -24,7 +24,7 @@ pub fn set_with_motion(
 ) -> Result<SaveResult, ActionError> {
     if args.is_empty() {
         return Err(ActionError::invalid_input(
-            "Choose a theme, wallpaper, accent, accent lock, Studio Mode or reduced motion setting.",
+            "Choose a theme, style setting, wallpaper, accent, accent lock, Studio Mode or reduced motion setting.",
         ));
     }
     if args.theme.is_some() && args.wallpaper.is_none() {
@@ -39,7 +39,13 @@ pub fn set_with_motion(
         let base = lock.current().clone();
         lock.stage_personalization(&base, draft).map_err(store_error)?;
     }
-    commit_preferences(paths, lock, args, edits.is_some(), motion)
+    commit_preferences(
+        paths,
+        lock,
+        args,
+        edits.as_ref().is_some_and(PersonalizationDraft::edits_accents),
+        motion,
+    )
 }
 
 impl AppearanceSetArgs {
@@ -54,7 +60,7 @@ impl AppearanceSetArgs {
     }
 
     fn adjustments(&self, base: &SavedAppearance) -> Option<PersonalizationDraft> {
-        if self.accent.is_none() && self.lock_accent.is_none() {
+        if self.accent.is_none() && self.lock_accent.is_none() && self.visuals.is_empty() {
             return None;
         }
         let selected = self
@@ -62,6 +68,7 @@ impl AppearanceSetArgs {
             .or_else(|| self.wallpaper.map(|_| base.preferences().theme))
             .map(super::Theme::builtin);
         let mut draft = base.personalization().draft();
+        draft.apply_style(self.visuals);
         let next = &mut draft.values;
         if let Some(edit) = self.accent {
             let value = match edit {
@@ -187,7 +194,7 @@ fn save_changes(
         paths,
         lock,
         &changes,
-        personalization.is_some(),
+        personalization.is_some_and(PersonalizationDraft::edits_accents),
         motion,
     )?)
 }
@@ -196,7 +203,7 @@ fn commit_preferences(
     paths: &AppearancePaths,
     mut lock: AppearanceLock,
     changes: &AppearanceSetArgs,
-    personalized: bool,
+    accent_edit: bool,
     motion: &(impl Motion + ?Sized),
 ) -> Result<SaveResult, ActionError> {
     let current = lock.current().preferences();
@@ -214,7 +221,7 @@ fn commit_preferences(
     } else {
         WallpaperEdit::Keep
     };
-    let sync_apps = selected || personalized || changes.studio.is_some() || lock.current().revision() == 0;
+    let sync_apps = selected || accent_edit || changes.studio.is_some() || lock.current().revision() == 0;
     with_motion(motion, draft.reduced_motion, || {
         if selected {
             lock.commit_builtin(&draft, picture)

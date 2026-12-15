@@ -61,7 +61,7 @@ impl Controls {
                     .locked
                     .is_none()
                     .then_some(current.choice);
-                state.change_accents(|prefs| prefs.locked_accent = locked);
+                state.change_personalization(|prefs| prefs.locked_accent = locked);
             }
         }
         state.mark_changed();
@@ -80,11 +80,6 @@ impl Controls {
         } else {
             format!("{} → {}", accent.choice, accent.value)
         };
-        let conflicts = state
-            .external
-            .as_ref()
-            .zip(state.selection.personalization.as_ref())
-            .map_or_default(|(latest, draft)| draft.conflicts(latest.choice(), state.chosen_design()));
         let wrap = super::content_width(window) < 324.;
         let mut choices = div()
             .id("theme-accents")
@@ -211,15 +206,6 @@ impl Controls {
                             .child(codes),
                     ),
             )
-            .children(conflicts.into_iter().enumerate().map(|(index, message)| {
-                div()
-                    .id(("accent-conflict", index))
-                    .role(Role::Status)
-                    .aria_label(message.clone())
-                    .text_size(px(12.))
-                    .text_color(rgb(signal(p)))
-                    .child(message)
-            }))
             .child(choices)
             .child(
                 div()

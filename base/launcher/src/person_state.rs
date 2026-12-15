@@ -268,7 +268,8 @@ fn appearance_in(store: &ThemeStore, uid: u32, trial: Option<Overlay>) -> Result
     let mut preferences = saved.preferences();
     let mut wallpaper = saved.wallpaper_info().cloned();
     let mut active = if let Some(Overlay { choice, .. }) = &trial {
-        let active = choice.active(preferences.studio);
+        let mut active = choice.active(preferences.studio);
+        active.visuals = saved.personalization().visuals;
         if !choice.keeps_photo() {
             wallpaper = choice.wallpaper().cloned();
         }

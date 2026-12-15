@@ -687,3 +687,129 @@ fn the_dock_waits_for_the_first_frame_before_committing_its_input_region(cx: &mu
     win.run_until_parked();
     win.update(|_, cx| assert!(dock.read(cx).input_region.is_some()));
 }
+
+#[gpui::test]
+fn visual_density_and_icon_overrides_fit_the_dock_and_keep_pointer_targets(cx: &mut TestAppContext) {
+    use super::super::DockFit;
+    use crowbar_theme::style::{Density, Size};
+
+    let (dock, win) = with_display(cx, 4, 0, 1280);
+    let model = win.update(|_, cx| dock.read(cx).model.clone());
+    for (density, icons, gap, icon) in [
+        (Density::Comfortable, Size::Inherit, 4., 20.),
+        (Density::Compact, Size::Inherit, 2., 16.),
+        (Density::Spacious, Size::Inherit, 6., 24.),
+        (Density::Spacious, Size::Small, 6., 16.),
+        (Density::Compact, Size::Large, 2., 24.),
+    ] {
+        let fit = model.update(win, |m, cx| {
+            let mut catalog = crate::theme_catalog::fallback(true, None).saved.catalog;
+            catalog.active.visuals.density = density;
+            catalog.active.visuals.dock_icons = icons;
+            m.themes = Some(catalog);
+            cx.refresh_windows();
+            DockFit::for_model(m, &[], Some(1280.), None)
+        });
+        assert_eq!((fit.gap, fit.icon()), (gap, icon));
+        win.run_until_parked();
+        let bounds = win.update(|w, _| w.bounds().size);
+        win.simulate_resize(bounds);
+        win.run_until_parked();
+        let launcher = button(win, "Applications");
+        let app = button(win, "App 0");
+        assert_eq!(app.x - launcher.x, px(36. + gap));
+        assert_eq!(launcher.x, bounds.width / 2. + px(fit.app_offset(0)));
+        assert_eq!(bounds.height, px(DOCK_LAYER_HEIGHT));
+        win.simulate_mouse_move(app, None, Default::default());
+        win.run_until_parked();
+        win.update(|_, cx| {
+            assert_eq!(dock.read(cx).hovered.as_ref().unwrap().offset, fit.app_offset(1));
+        });
+    }
+}
+
+#[gpui::test]
+fn visual_density_keeps_a_crowded_dock_within_the_display(cx: &mut TestAppContext) {
+    use super::super::DockFit;
+    use crowbar_theme::style::{Density, Size};
+
+    let (dock, win) = crowded(cx, MAX_PINS, 7);
+    let model = win.update(|_, cx| dock.read(cx).model.clone());
+    for density in [Density::Compact, Density::Comfortable, Density::Spacious] {
+        model.update(win, |m, cx| {
+            let mut catalog = crate::theme_catalog::fallback(true, None).saved.catalog;
+            catalog.active.visuals.density = density;
+            catalog.active.visuals.dock_icons = Size::Large;
+            m.themes = Some(catalog);
+            cx.refresh_windows();
+            let entries =
+                crate::dock::minimized_shelf_entries(&m.dock.pins, &m.apps, &m.dock.minimized_order, &m.snapshot);
+            for width in [209., 213., 256., 320., 640., 1024., 1280.] {
+                let fit = DockFit::for_model(m, &entries, Some(width), None);
+                assert!(fit.pill_width() <= width - 16., "{density:?}, {width}");
+                assert!(fit.slot >= 20. && fit.icon() >= 14. && fit.icon() <= fit.slot);
+            }
+        });
+        win.run_until_parked();
+        for name in ["Applications", "Next dock items", "2 more minimized"] {
+            let position = button(win, name);
+            assert!(position.x >= px(18.) && position.x <= px(195.));
+        }
+    }
+}
+
+#[gpui::test]
+fn dock_material_and_frame_weight_leave_the_icons_and_input_strip_in_place(cx: &mut TestAppContext) {
+    use crowbar_theme::style::Style;
+
+    let (dock, win) = with_display(cx, 4, 0, 1280);
+    let model = win.update(|_, cx| dock.read(cx).model.clone());
+    let app = button(win, "App 0");
+    win.update(gpui::Window::simulate_next_frame);
+    win.run_until_parked();
+    let initial = win.update(|_, cx| dock.read(cx).input_region.unwrap());
+    for (style, radius, border, opacity) in [
+        (Style::Sharp, 0., 1., 1.),
+        (Style::Soft, 14., 0., 1.),
+        (Style::Classic, 2., 2., 1.),
+        (Style::Glass, 10., 1., 0.9),
+        (Style::Minimal, 4., 0., 1.),
+        (Style::Crowbar, 8., 1., 1.),
+    ] {
+        model.update(win, |m, cx| {
+            let mut catalog = crate::theme_catalog::fallback(true, None).saved.catalog;
+            catalog.active.visuals.style = style;
+            catalog.active.colors.canvas = 0;
+            catalog.active.colors.text = 0xffffff;
+            catalog.active.colors.muted = 0xeeeeee;
+            catalog.active.colors.focus = 0xfdfdfd;
+            m.themes = Some(catalog);
+            cx.refresh_windows();
+        });
+        win.run_until_parked();
+        assert_eq!(button(win, "App 0"), app);
+        win.update(|w, cx| {
+            assert_eq!(dock.read(cx).input_region, Some(initial));
+            let scale = w.scale_factor();
+            let quads = w.painted_quads();
+            let pill = quads
+                .iter()
+                .find(|q| q.bounds.size.height == px(40.).scale(scale) && q.bounds.size.width > px(180.).scale(scale))
+                .unwrap();
+            let edges = quads.iter().filter(|q| q.bounds == pill.bounds);
+            let corner = edges.clone().map(|q| q.corner_radii.top_left.0).fold(0., f32::max);
+            assert_eq!(corner, radius * scale, "{style:?}");
+            let outline = edges.filter(|q| q.border_color.a > 0.);
+            let weight = if radius == 0. {
+                outline
+                    .map(|q| q.content_mask.bounds.size.width.0)
+                    .reduce(f32::min)
+                    .unwrap()
+            } else {
+                outline.map(|q| q.border_widths.left.0).fold(0., f32::max)
+            };
+            assert_eq!(weight, border * scale, "{style:?}");
+            assert!((pill.background.as_solid().unwrap().a - opacity).abs() < 0.001);
+        });
+    }
+}

@@ -109,6 +109,7 @@ impl Choices {
     ) -> Rows<'a> {
         Rows {
             choices: self,
+            location: None,
             owner,
             enabled,
             p,
@@ -120,6 +121,7 @@ impl Choices {
 
 pub(super) struct Rows<'a> {
     choices: &'a Choices,
+    location: Option<(&'a ScrollHandle, &'a FocusHandle)>,
     owner: Owner,
     enabled: bool,
     p: Palette,
@@ -165,7 +167,12 @@ pub(super) fn control(focus: &FocusHandle, p: Palette, w: &Window, enabled: bool
         .when(!enabled, |d| d.opacity(0.5))
 }
 
-impl Rows<'_> {
+impl<'a> Rows<'a> {
+    pub(super) fn within(mut self, scroll: &'a ScrollHandle, reader: &'a FocusHandle) -> Self {
+        self.location = Some((scroll, reader));
+        self
+    }
+
     pub(super) fn row(
         &self,
         field: &Field,
@@ -248,17 +255,21 @@ impl Rows<'_> {
             .child(layout::disclosure(open));
         let top: Rc<Cell<Pixels>> = list.map_or_default(|item| item.top.clone());
         let position = top.clone();
+        let location = self.location.map(|(scroll, reader)| (scroll.clone(), reader.clone()));
         let trigger = activate(main, enabled, cx, move |this, w, cx| {
             if open {
                 owner(this).close(w, cx);
             } else {
                 let items: Vec<_> = (0..count).map(|_| cx.focus_handle()).collect();
                 w.focus(&items[selected.unwrap_or(0)], cx);
+                let (scroll, reader) = location
+                    .clone()
+                    .unwrap_or_else(|| (this.navigation.content.clone(), this.navigation.reader.clone()));
                 owner(this).0 = Some(List {
-                    scroll: this.navigation.content.clone(),
+                    scroll,
                     original_top: top.get(),
                     top: top.clone(),
-                    reader: this.navigation.reader.clone(),
+                    reader,
                     trigger: focus.clone(),
                     items,
                 });

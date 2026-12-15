@@ -8,7 +8,7 @@ use crowbar_actions::appearance::AppearancePaths;
 use crowbar_ui::{
     TextInput, TextInputEvent,
     compact::{choice_frame, focus_ring, search_field, signal},
-    desktop_scene,
+    styled_desktop_scene,
 };
 use gpui::{
     Context, Div, FocusHandle, Focusable, FontWeight, KeyDownEvent, ObjectFit, Role, Stateful, Window, div, img,
@@ -368,7 +368,7 @@ impl AppearancePage {
             let selected = Row::Theme.selected(&self.state).unwrap_or(0);
             window.focus(self.gallery.themes.reveal(selected), cx);
         }
-        self.scroll.scroll_to_item(usize::from(self.inspector.expanded));
+        self.scroll.scroll_to_item(usize::from(self.inspector.expanded()));
     }
 
     pub(super) fn dismiss_search(&mut self, window: &mut Window, cx: &mut Context<Settings>) -> bool {
@@ -401,7 +401,7 @@ impl AppearancePage {
         {
             window.focus(&gallery.search.focus_handle(cx), cx);
         }
-        let grid = theme_grid(window, self.inspector.expanded, self.state.results().len());
+        let grid = theme_grid(window, self.inspector.expanded(), self.state.results().len());
         let search = gallery.search.focus_handle(cx).is_focused(window);
         let searching = search && !gallery.search.read(cx).text().trim().is_empty();
         if search && !gallery.search_focused {
@@ -429,7 +429,7 @@ impl AppearancePage {
                 window.focus(gallery.themes.reveal(selected), cx);
             }
         }
-        let available = super::HeaderLayout::new(window).wallpaper_width;
+        let available = self.inspector.wallpaper_width(window);
         let pictures = if available < 248. {
             1
         } else if available < 324. {
@@ -651,7 +651,7 @@ impl AppearancePage {
         let themes = row == Row::Theme;
         let small = Row::Theme.uses_arrows(window);
         let paged = count > self.gallery.strip(row).capacity;
-        let separate = !themes && paged && super::HeaderLayout::new(window).wallpaper_width < 340.;
+        let separate = !themes && paged && self.inspector.wallpaper_width(window) < 340.;
         div()
             .flex()
             .items_center()
@@ -696,7 +696,7 @@ impl AppearancePage {
             .when(!themes, |d| {
                 d.child(
                     self.wallpaper
-                        .render(&self.state, paged, p, window, cx)
+                        .render(self, paged, p, window, cx)
                         .when(!separate, gpui::Styled::flex_1)
                         .when(separate, |d| d.w_full().flex_none())
                         .min_w_0(),
@@ -814,9 +814,10 @@ impl AppearancePage {
             let available = f32::from(window.viewport_size().height);
             height = height.min(78. + (available - 640.) * 0.5);
         }
+        let style = colors.surface_style(self.state.visuals());
         let sample = match compact {
-            Some(h) => desktop_scene(image, colors, (h - 8.) * 16. / 9.),
-            None => desktop_scene(image, colors, width.min(height * 16. / 9.))
+            Some(h) => styled_desktop_scene(image, colors, (h - 8.) * 16. / 9., style),
+            None => styled_desktop_scene(image, colors, width.min(height * 16. / 9.), style)
                 .w_full()
                 .h(px(height)),
         };

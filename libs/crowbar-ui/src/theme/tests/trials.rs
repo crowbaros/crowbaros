@@ -46,6 +46,28 @@ fn event(stream: &mut UnixStream, sequence: u64, active: Option<ActiveTheme>) {
 }
 
 #[test]
+fn a_palette_trial_follows_saved_style_changes_even_if_its_snapshot_has_an_older_style() {
+    use crowbar_theme::style::Style;
+    let fx = TempStore::new("trial-style");
+    let socket = fx.root.join("launcher");
+    let listener = UnixListener::bind(&socket).unwrap();
+    let (tx, rx) = async_channel::bounded(1);
+    let mut saved = fx.store.load_active();
+    let pair = super::super::trials::Shared::new(Some(0), saved.clone(), tx);
+    let _worker = pair.clone().follow(fx.store.clone(), socket).unwrap();
+    let mut stream = connect(&listener);
+    let mut trial = make_active(builtin::nullkeel_light(), false);
+    trial.visuals.style = Style::Glass;
+    event(&mut stream, 1, Some(trial.clone()));
+    trial.visuals = saved.visuals;
+    assert_eq!(next(&rx), trial);
+    saved.visuals.style = Style::Minimal;
+    assert!(pair.saved(Some(1), saved.clone()));
+    trial.visuals = saved.visuals;
+    assert_eq!(next(&rx), trial);
+}
+
+#[test]
 fn native_trials_follow_the_saved_studio_switch_and_cancel_to_the_latest_choice() {
     let fx = TempStore::new("native-preview");
     let socket = fx.root.join("launcher");

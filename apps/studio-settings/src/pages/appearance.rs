@@ -8,6 +8,7 @@ mod gallery;
 mod history;
 mod inspector;
 mod pictures;
+mod styles;
 mod wallpaper;
 
 use crate::Settings;
@@ -218,6 +219,8 @@ impl Tools<'_, '_> {
         );
         let focused = focus.is_focused(self.window);
         let button = quiet_action(button, self.palette)
+            .border_t_0()
+            .border_b_0()
             .when(content_width(self.window) < 400., crate::layout::small)
             .when(focused, |b| focus_ring(b, self.palette));
         crate::scroll::target(button, focused)
@@ -339,15 +342,22 @@ impl AppearanceState {
         self.catalog.iter().find(|entry| latest.choice().matches_theme(entry))
     }
 
-    fn accents(&self, theme: Option<&Design>) -> Accents {
-        let Some(latest) = self.latest_revision() else {
-            return Accents::default();
-        };
-        let settings = self
-            .selection
+    fn personalization(&self) -> Option<&Personalization> {
+        self.selection
             .personalization
             .as_ref()
-            .map_or_else(|| latest.choice().personalization(), |draft| &draft.values);
+            .map(|draft| &draft.values)
+            .or_else(|| self.latest_revision().map(|saved| saved.choice().personalization()))
+    }
+
+    fn visuals(&self) -> crowbar_theme::style::StyleSettings {
+        self.personalization().map_or_default(|prefs| prefs.visuals)
+    }
+
+    fn accents(&self, theme: Option<&Design>) -> Accents {
+        let (Some(latest), Some(settings)) = (self.latest_revision(), self.personalization()) else {
+            return Accents::default();
+        };
         match theme {
             Some(design) => settings.accents(design),
             None => settings.saved_accents(latest.choice()),
@@ -363,7 +373,7 @@ impl AppearanceState {
         Some(self.accents(theme).resolve(colors, self.displayed().studio))
     }
 
-    fn change_accents(&mut self, edit: impl FnOnce(&mut Personalization)) {
+    fn change_personalization(&mut self, edit: impl FnOnce(&mut Personalization)) {
         let Some(latest) = self.external.as_ref().or(self.revision.as_ref()) else {
             return;
         };
@@ -380,9 +390,9 @@ impl AppearanceState {
 
     fn set_theme_accent(&mut self, value: Option<Accent>) {
         if let Some(design) = self.chosen_design().cloned() {
-            self.change_accents(|prefs| prefs.set_accent(&design, value));
+            self.change_personalization(|prefs| prefs.set_accent(&design, value));
         } else if let Some(latest) = self.latest_revision().cloned() {
-            self.change_accents(|prefs| prefs.set_saved_accent(latest.choice(), value));
+            self.change_personalization(|prefs| prefs.set_saved_accent(latest.choice(), value));
         }
     }
 
@@ -913,6 +923,7 @@ impl AppearancePage {
             self.state.status = HISTORY_BLOCKED.into();
             cx.notify();
         } else {
+            self.inspector.styles.choices.hide();
             self.scroll.scroll_to_item(0);
             self.history = Some(history::Browser::open(self.state.paths.clone(), window, cx));
         }
@@ -1168,7 +1179,7 @@ impl AppearancePage {
     fn show_switch_descriptions(&self, window: &Window) -> bool {
         !short_window(window)
             || window.viewport_size().height >= px(620.)
-                && !self.inspector.expanded
+                && !self.inspector.expanded()
                 && self.state.results.as_ref().is_some_and(|indices| indices.len() <= 3)
     }
 
@@ -1274,6 +1285,7 @@ impl AppearancePage {
 
 impl SettingsPage for AppearancePage {
     fn on_leave(&mut self, cx: &mut Context<Settings>) {
+        self.inspector.styles.choices.hide();
         if let Some(history) = self.history.take() {
             history.close(cx);
         }
@@ -1284,7 +1296,18 @@ impl SettingsPage for AppearancePage {
             self.history_command(history.escape(), window, cx);
             return true;
         }
-        self.dismiss_details(window, cx) || self.dismiss_search(window, cx)
+        self.close_choices(window, cx)
+            || self.inspector.styles.collapse(window, cx)
+            || self.dismiss_details(window, cx)
+            || self.dismiss_search(window, cx)
+    }
+
+    fn close_choices(&mut self, window: &mut Window, cx: &mut Context<Settings>) -> bool {
+        self.inspector.styles.choices.close(window, cx)
+    }
+
+    fn prepare_render(&mut self, _: Palette, window: &mut Window, _: &FocusHandle, _: &mut Context<Settings>) {
+        self.inspector.styles.choices.prepare(window);
     }
 
     fn refresh(&mut self, cx: &mut Context<Settings>) -> bool {

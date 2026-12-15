@@ -12,12 +12,13 @@ use crate::{
     ActiveTheme, Appearance, SCHEMA_VERSION, ThemeColors,
     personalization::{Accent, Accents, Resolved},
     preferences::{AppearanceIdentity, AppearancePreferences, Wallpaper},
+    style::StyleField,
     validate_filename, validate_slug, wallpaper,
 };
 pub use favorites::ThemeFavorite;
 use files::invalid;
 use history::Before;
-pub use history::{AppearanceField, ChangeSource, HistoryEntry, HistoryPlan, HistoryValues};
+pub use history::{ChangeSource, HistoryEntry, HistoryPlan, HistoryValues};
 pub use personalization::{AccentChange, Personalization, PersonalizationDraft};
 use rustix::fs::{CWD, RenameFlags, renameat_with};
 use serde::{Deserialize, Serialize};
@@ -29,6 +30,31 @@ use std::{
     path::{Path, PathBuf},
     time::SystemTime,
 };
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum AppearanceField {
+    Theme,
+    Accent,
+    Wallpaper,
+    Studio,
+    ReducedMotion,
+    #[serde(untagged)]
+    Visual(StyleField),
+}
+
+impl AppearanceField {
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Theme => "theme",
+            Self::Accent => "accent",
+            Self::Wallpaper => "wallpaper",
+            Self::Studio => "Studio Mode",
+            Self::ReducedMotion => "reduced motion",
+            Self::Visual(field) => field.label(),
+        }
+    }
+}
 
 const VERSION: u32 = 2;
 pub const APPEARANCE_DIRECTORY: &str = "appearance";
@@ -241,6 +267,7 @@ impl SavedAppearance {
             background_path: None,
             background_revision: self.background.revision.clone(),
             colors: self.effective_colors(),
+            visuals: self.personalization.visuals,
             generation: self.generation,
         }
     }

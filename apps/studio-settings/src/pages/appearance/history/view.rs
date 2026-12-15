@@ -11,6 +11,7 @@ use crate::{
 };
 use chrono::{DateTime, Local};
 use crowbar_actions::appearance::{ChangeSource, HistoryEntry, WallpaperOrigin};
+use crowbar_theme::style::{StyleField, StyleSettings};
 use crowbar_ui::compact::{accent_caption, focus_ring, signal};
 use gpui::{Context, Div, FocusHandle, FontWeight, KeyDownEvent, Role, Stateful, Window, div, prelude::*, px, rgb};
 
@@ -78,8 +79,28 @@ fn switches(entry: &HistoryEntry) -> String {
     )
 }
 
+fn style_summary(settings: StyleSettings, other: StyleSettings) -> String {
+    let mut labels = vec![
+        StyleField::Style.value(settings).to_owned(),
+        StyleField::Density.value(settings).to_owned(),
+    ];
+    for field in StyleField::ALL.into_iter().skip(2) {
+        let inherited = field.value(StyleSettings::default());
+        if field.value(settings) != inherited || field.value(other) != inherited {
+            labels.push(format!("{}: {}", field.label(), field.value(settings)));
+        }
+    }
+    labels.join(" · ")
+}
+
+fn shared_style(page: &Comparison) -> bool {
+    page.current.entry.revision != page.selected.entry.revision
+        && page.current.entry.after.visuals == page.selected.entry.after.visuals
+        && !page.current.entry.after.visuals.is_default()
+}
+
 fn card(
-    card: &Card,
+    page: &Comparison,
     current: bool,
     p: Palette,
     accent_index: usize,
@@ -95,6 +116,11 @@ fn card(
         ((available - 12.) / 2. - 28.).min(430.)
     };
     let side = if current { "Current" } else { "Selected" };
+    let (card, compared) = if current {
+        (&page.current, &page.selected)
+    } else {
+        (&page.selected, &page.current)
+    };
     let entry = &card.entry;
     let other = card
         .other_accents()
@@ -159,14 +185,19 @@ fn card(
         )
         .child(
             div().flex().justify_center().my_2().child(
-                crowbar_ui::desktop_scene(card.artwork.clone(), desktop, width)
-                    .id(if current { "current-sample" } else { "selected-sample" })
-                    .role(Role::Image)
-                    .aria_label(if card.artwork.is_some() {
-                        format!("{side} desktop with bundled artwork")
-                    } else {
-                        format!("{side} desktop color sample")
-                    }),
+                crowbar_ui::styled_desktop_scene(
+                    card.artwork.clone(),
+                    desktop,
+                    width,
+                    desktop.surface_style(entry.after.visuals),
+                )
+                .id(if current { "current-sample" } else { "selected-sample" })
+                .role(Role::Image)
+                .aria_label(if card.artwork.is_some() {
+                    format!("{side} desktop with bundled artwork")
+                } else {
+                    format!("{side} desktop color sample")
+                }),
             ),
         )
         .child(
@@ -198,6 +229,16 @@ fn card(
                     .aria_label(format!("Accent: {}", accent.explanation()))
                     .flex_1(),
                 ),
+        )
+        .when(
+            entry.after.visuals != compared.entry.after.visuals
+                || entry.revision == compared.entry.revision && !entry.after.visuals.is_default(),
+            |d| {
+                let summary = style_summary(entry.after.visuals, compared.entry.after.visuals);
+                let id = if current { "current-style" } else { "selected-style" };
+                let label = format!("{side} style: {summary}");
+                d.child(status(id, summary, p.text).aria_label(label))
+            },
         )
         .when_some(entry.after.masked_accent(), |d, local| {
             let id = if current { "current-local" } else { "selected-local" };
@@ -508,7 +549,7 @@ impl Browser {
             }
             let compare = compare.when(!compact || (can_browse && self.prompt.is_none()), |d| d.child(browse));
             let cards = div().flex().gap_3().when(stacked, gpui::Styled::flex_col).child(card(
-                &page.current,
+                page,
                 true,
                 p,
                 self.accent_index,
@@ -548,7 +589,7 @@ impl Browser {
                 )
             } else {
                 cards.when(stacked, gpui::Styled::flex_col_reverse).child(card(
-                    &page.selected,
+                    page,
                     false,
                     p,
                     self.accent_index,
@@ -557,6 +598,15 @@ impl Browser {
                     shared,
                 ))
             }));
+            if shared_style(page) {
+                let summary = style_summary(page.current.entry.after.visuals, page.selected.entry.after.visuals);
+                panel = panel.child(
+                    status("history-common-style", format!("Shared style · {summary}"), p.muted)
+                        .w_full()
+                        .text_center()
+                        .text_size(px(13.)),
+                );
+            }
             if shared {
                 let text = format!("Shared settings · {}", switches(&page.current.entry));
                 panel = panel.child(

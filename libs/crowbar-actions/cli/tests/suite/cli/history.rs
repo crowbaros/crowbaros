@@ -809,3 +809,61 @@ fn a_masked_accent_edit_remains_visible_in_history_before_unlocking() {
     assert_eq!(undo["accent"], first["accent"]);
     assert_eq!(undo["theme_accent"], first["theme_accent"]);
 }
+
+#[test]
+fn style_flags_and_action_input_edit_the_same_controls_and_history_names_the_source() {
+    let home = TempHome::new("desktop-style");
+    let help = run(&home, &["appearance", "set", "--help"], None);
+    let flags = [
+        ("--style", "glass"),
+        ("--density", "compact"),
+        ("--bar-height", "small"),
+        ("--dock-icons", "large"),
+        ("--corners", "square"),
+        ("--frame-border", "bold"),
+        ("--shadow", "soft"),
+        ("--opacity", "tinted"),
+    ];
+    let mut args = vec!["appearance", "set"];
+    for (flag, value) in flags {
+        assert!(help.contains(flag), "{flag} missing from {help}");
+        args.extend([flag, value]);
+    }
+    let first = result(&home, &args);
+    for (flag, value) in flags {
+        let name = flag[2..].replace('-', "_");
+        assert_eq!(first["visuals"][name], value);
+    }
+    let changed = result(
+        &home,
+        &[
+            "appearance",
+            "set",
+            "--input",
+            r#"{"visuals":{"corners":"inherit","style":"soft"}}"#,
+        ],
+    );
+    assert_eq!(changed["visuals"]["corners"], "inherit");
+    assert_eq!(changed["visuals"]["dock_icons"], "large");
+    let summary = run(&home, &["appearance", "get"], None);
+    assert!(
+        summary.contains("Style: Soft") && summary.contains("Dock icons: Large"),
+        "{summary}"
+    );
+    let report = run(&home, &["appearance", "history"], None);
+    assert!(
+        report.contains("Style Glass → Soft") && report.contains("Corners Square → Inherit"),
+        "{report}"
+    );
+    let undone = result(&home, &["theme", "undo"]);
+    assert_eq!(undone["visuals"], first["visuals"]);
+    for bad in [
+        "--style=invalid",
+        "--bar-height=100",
+        "--dock-icons=huge",
+        "--opacity=0",
+    ] {
+        refused(&home, &["appearance", "set", bad], ErrorKind::InvalidInput);
+    }
+    assert_eq!(result(&home, &["appearance", "get"])["revision"], 3);
+}

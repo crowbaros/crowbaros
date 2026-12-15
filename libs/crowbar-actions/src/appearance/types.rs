@@ -8,6 +8,7 @@ use crowbar_theme::{
     ThemeStore,
     personalization::{Accent, Resolved},
     store::{PersonalizationDraft, SavedAppearance},
+    style::{StyleEdits, StyleSettings},
     wallpaper::Origin,
 };
 use serde::{Deserialize, Serialize};
@@ -36,6 +37,8 @@ pub enum WallpaperKind {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Appearance {
     pub revision: u64,
+    #[serde(default)]
+    pub visuals: StyleSettings,
     pub theme_id: String,
     pub personal_theme: bool,
     pub accent: Resolved<Accent>,
@@ -62,6 +65,7 @@ impl Appearance {
         let pixels = saved.wallpaper_info();
         Self {
             revision: saved.revision(),
+            visuals: saved.personalization().visuals,
             theme_id: identity.theme_id,
             personal_theme: saved.personal_theme(),
             accent: saved.accent(),
@@ -209,10 +213,24 @@ impl From<AccentEdit> for String {
     }
 }
 
+fn visual_edits<'de, D: serde::Deserializer<'de>>(deserializer: D) -> Result<StyleEdits, D::Error> {
+    let value = serde_json::Value::deserialize(deserializer)?;
+    if value.as_object().is_none_or(serde_json::Map::is_empty) {
+        return Err(serde::de::Error::custom("Supply a style setting to change."));
+    }
+    serde_json::from_value(value).map_err(serde::de::Error::custom)
+}
+
 /// Typed arguments for `appearance set`. At least one field must be specified.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct AppearanceSetArgs {
+    #[serde(
+        default,
+        skip_serializing_if = "StyleEdits::is_empty",
+        deserialize_with = "visual_edits"
+    )]
+    pub visuals: StyleEdits,
     #[serde(default)]
     pub theme: Option<Theme>,
     #[serde(default)]
@@ -243,7 +261,8 @@ pub struct AppearanceSetArgs {
 
 impl AppearanceSetArgs {
     pub fn is_empty(&self) -> bool {
-        self.theme.is_none()
+        self.visuals.is_empty()
+            && self.theme.is_none()
             && self.wallpaper.is_none()
             && self.studio.is_none()
             && self.reduced_motion.is_none()

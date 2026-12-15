@@ -659,3 +659,183 @@ fn the_thread_window_list_scrolls_to_keyboard_focus_and_rechecks_the_action(cx: 
     actions.simulate_keystrokes("tab enter");
     assert!(model.read_with(cx, |m, _| m.active_popover.is_none()));
 }
+
+#[gpui::test]
+fn visual_density_and_bar_height_leave_every_control_inside_the_reserved_strip(cx: &mut TestAppContext) {
+    use crate::ui::BAR_HEIGHT;
+    use crowbar_theme::style::{Density, Size};
+
+    let (model, mut win) = bar(cx);
+    for (density, height, pixels) in [
+        (Density::Comfortable, Size::Inherit, 24.),
+        (Density::Compact, Size::Inherit, 20.),
+        (Density::Spacious, Size::Inherit, 24.),
+        (Density::Spacious, Size::Small, 20.),
+        (Density::Compact, Size::Medium, 22.),
+        (Density::Compact, Size::Large, 24.),
+    ] {
+        model.update(&mut win, |m, cx| {
+            let mut catalog = crate::theme_catalog::fallback(true, None).saved.catalog;
+            catalog.active.visuals.density = density;
+            catalog.active.visuals.bar_height = height;
+            m.themes = Some(catalog);
+            cx.refresh_windows();
+        });
+        for width in [213., 356., 640., 1280.] {
+            let report = resized(&mut win, width);
+            no_overlaps(&mut win, &report, width);
+            assert!(report.find(Role::Button, CLOCK).is_some());
+            let surface = win.debug_bounds("Desktop bar surface").unwrap();
+            assert_eq!(surface.size, size(px(width), px(pixels)));
+            assert_eq!(surface.top(), px(0.));
+            assert_eq!(win.update(|w, _| w.viewport_size().height), px(BAR_HEIGHT));
+        }
+    }
+}
+
+#[gpui::test]
+fn bar_material_preserves_text_contrast_and_keeps_the_chosen_opacity(cx: &mut TestAppContext) {
+    use crowbar_theme::{
+        personalization::Source,
+        style::{Opacity, Style},
+    };
+
+    let (model, mut win) = bar(cx);
+    for (muted, opacity, expected) in [
+        (0x242424, Opacity::Inherit, 90),
+        (0x767676, Opacity::Glass, 100),
+        (0x242424, Opacity::Tinted, 96),
+        (0x242424, Opacity::Opaque, 100),
+    ] {
+        let style = model.update(&mut win, |m, cx| {
+            let mut catalog = crate::theme_catalog::fallback(true, None).saved.catalog;
+            catalog.active.visuals.style = Style::Glass;
+            catalog.active.visuals.opacity = opacity;
+            catalog.active.colors.canvas = 0xffffff;
+            catalog.active.colors.text = 0;
+            catalog.active.colors.muted = muted;
+            catalog.active.colors.focus = 0x080808;
+            m.themes = Some(catalog);
+            cx.refresh_windows();
+            m.surface_style()
+        });
+        assert_eq!(style.opacity.value, expected);
+        if muted == 0x767676 {
+            assert_eq!(style.opacity.choice, 90);
+            assert_eq!(style.opacity.source, Source::Fallback);
+        }
+        resized(&mut win, 640.);
+        win.update(|w, _| {
+            let scale = w.scale_factor();
+            let background = w
+                .painted_quads()
+                .into_iter()
+                .find(|q| q.bounds.size.width == px(640.).scale(scale))
+                .unwrap()
+                .background
+                .as_solid()
+                .unwrap();
+            assert!((background.a - f32::from(expected) / 100.).abs() < 0.001);
+        });
+    }
+}
+
+#[gpui::test]
+fn the_timer_stays_readable_on_glass_over_dark_and_light_wallpapers(cx: &mut TestAppContext) {
+    use crowbar_theme::{
+        ThemeStore, contrast_ratio, mix,
+        style::{Opacity, StyleSettings},
+    };
+    use gpui::{Styled, rgb};
+
+    let root = tempfile::tempdir().unwrap();
+    let system = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../libs/crowbar-theme");
+    let themes = ThemeStore::new(root.path().to_owned(), system).list_themes();
+    assert!(themes.iter().any(|t| t.id == "catppuccin-latte"));
+    let model = test_model(LauncherClient::default(), cx);
+    let fit = model.read_with(cx, |m, _| super::Layout::fit(m, 1280., 4, 0, true));
+    let mut timer = super::QuickTimer::default();
+    timer.toggle(cx.executor().now());
+    let palettes = themes
+        .iter()
+        .map(|t| (t.id.as_str(), super::Palette::from_colors(&t.colors)));
+    let studio = super::Palette::from_colors(&crowbar_theme::ThemeColors::studio_neutral());
+    let mut dim = Vec::new();
+    for (id, p) in palettes.chain([("studio", studio)]) {
+        for opacity in [Opacity::Glass, Opacity::Tinted, Opacity::Opaque] {
+            let style = p.surface_style(StyleSettings {
+                opacity,
+                ..Default::default()
+            });
+            let mut button = super::timer_button(timer, fit, p, style.opacity.value).unwrap();
+            let color = button.text_style().color.unwrap();
+            let ink = [p.accent, p.focus, p.text]
+                .into_iter()
+                .find(|c| color == rgb(*c).into())
+                .unwrap();
+            let fill = |backdrop| mix(backdrop, p.canvas, f64::from(style.opacity.value) / 100.);
+            for bg in [fill(0), fill(0xffffff), p.surface, p.surface_elevated] {
+                let ratio = contrast_ratio(ink, bg);
+                if ratio < 4.5 {
+                    dim.push(format!("{id} {opacity:?}: {ink:06x} on {bg:06x} is {ratio:.3}"));
+                }
+            }
+        }
+    }
+    assert!(dim.is_empty(), "{}", dim.join("\n"));
+}
+
+#[gpui::test]
+fn the_timer_paints_solid_fills_on_hover_stacked_pause_and_completion(cx: &mut TestAppContext) {
+    use super::Phase;
+    use crowbar_theme::style::Style;
+    use gpui::{point, rgb};
+
+    let (model, mut win) = bar(cx);
+    let (palette, running) = model.update(cx, |m, cx| {
+        let mut catalog = crate::theme_catalog::fallback(true, None).saved.catalog;
+        catalog.active.visuals.style = Style::Glass;
+        m.themes = Some(catalog);
+        assert_eq!(m.surface_style().opacity.value, 90);
+        let _ = m.agent.handle_event(AgentEvent::Activity {
+            working: vec!["notes".into()],
+            waiting: Vec::new(),
+        });
+        m.timer.toggle(cx.background_executor().now());
+        (m.palette(), m.timer.phase)
+    });
+    let scale = win.update(|w, _| w.scale_factor());
+    for (width, phase, name, fill) in [
+        (1280., running, "Timer running, 05:00", None),
+        (213., Phase::Paused, "Timer paused, 05:00", Some(palette.surface)),
+        (1280., Phase::Finished, "Timer complete", Some(palette.surface)),
+    ] {
+        model.update(cx, |m, cx| {
+            m.timer.phase = phase;
+            cx.refresh_windows();
+        });
+        win.simulate_mouse_move(point(px(0.), px(0.)), None, Default::default());
+        let report = resized(&mut win, width);
+        let timer = report.find(Role::Button, name).unwrap();
+        let center = timer.center_logical(scale).unwrap();
+        if phase == Phase::Paused {
+            let clock = report.find(Role::Button, CLOCK).unwrap().bounds.unwrap();
+            assert!(timer.bounds.unwrap().y0 >= clock.y1);
+        }
+        for hovered in [false, true] {
+            if hovered {
+                win.simulate_mouse_move(center, None, Default::default());
+                win.run_until_parked();
+            }
+            let expected = if hovered { Some(palette.surface_elevated) } else { fill };
+            win.update(|w, _| {
+                let painted = w
+                    .painted_quads()
+                    .into_iter()
+                    .find(|q| q.bounds.contains(&center.scale(scale)) && q.bounds.size.width < px(width).scale(scale))
+                    .and_then(|q| q.background.as_solid());
+                assert_eq!(painted, expected.map(|c| rgb(c).into()), "{name} hover={hovered}");
+            });
+        }
+    }
+}

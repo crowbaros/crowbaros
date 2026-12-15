@@ -90,7 +90,7 @@ fn the_accent_inspector_follows_the_draft_and_returns_focus_on_escape(cx: &mut T
     focused(cx, Role::Switch, "Lock across themes");
     source(cx, "#49d7e8 · Theme default");
     keypress(cx, "escape");
-    focused(cx, Role::Button, "Accent & details");
+    focused(cx, Role::Button, "Customize");
     keypress(cx, "ctrl-z");
     assert_eq!(appearance::get(&paths).unwrap(), locked);
 }
@@ -543,7 +543,7 @@ fn studio_masks_the_locked_accent_and_preserves_the_local_choice_through_save(cx
     assert_eq!(palette(cx), crate::theme::Palette::studio_neutral());
 
     keypress(cx, "escape");
-    focused(cx, Role::Button, "Accent & details");
+    focused(cx, Role::Button, "Customize");
     click_control(cx, Role::Switch, "Studio Mode");
     keypress(cx, "ctrl-i");
     source(cx, "#ff8c42 · Locked across themes");

@@ -160,6 +160,13 @@ desktop trial checks its design's adjustment and the lock again on Keep,
 including a wallpaper trial. An ordinary wallpaper change preserves
 accent edits saved while the picture loads.
 
+[Desktop style and density](../../libs/crowbar-theme/README.md#desktop-style-and-density)
+apply across designs. The style supplies the shape and materials. The
+density supplies spacing and sizes. Each override has its own history
+field, so a change to the dock icon size can coexist with a change to the
+bar height. The shell and preview cards use the same opacity check on
+the displayed palette. A solid fallback leaves the saved value intact.
+
 ## Storage and first save
 
 The [versioned store](../../libs/crowbar-theme/README.md#saved-revisions)
@@ -167,7 +174,8 @@ lives in the person's CrowbarOS configuration directory. An account without
 a store reads the embedded defaults as revision zero. Each save records
 the theme ID, installed or personal origin, name, tone, unmasked palette,
 selected background, wallpaper choice, personal accents, the accent lock,
-Studio Mode and reduced motion.
+desktop style, density, overrides, Studio Mode and reduced motion.
+Records without style settings use Crowbar and Comfortable density.
 The record binds any displayed pixels to their own origin and revision.
 No source image path goes in the record.
 
@@ -187,7 +195,7 @@ No source image path goes in the record.
    blocks publication, including recovery. A display can fall back to
    embedded Nullkeel Dark while the person [repairs the store](../../libs/crowbar-theme/README.md#recovery).
 
-As variants, style, placement, further locks, app choices, profiles,
+As variants, placement, further locks, app choices, profiles,
 rules and accessibility settings arrive, extend the record of intent.
 The resolved snapshot and app configs remain reproducible outputs.
 

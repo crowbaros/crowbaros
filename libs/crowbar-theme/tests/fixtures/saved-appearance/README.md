@@ -70,16 +70,18 @@ without the driver.
    with a second image. A file size limit on one command interrupts the
    first save during staging. History stays empty. The launcher and shell
    read the defaults.
-2. Studio Settings selects the second picture by keyboard. A writer
-   holding the lock prevents Save. The draft survives. After retry,
+2. Studio Settings chooses Classic, Compact density and large dock
+   icons, then selects the second picture by keyboard. A writer holding
+   the lock prevents Save. The draft survives. After retry,
    the person changes only reduced motion and turns Studio Mode on and
    off. At each revision, compare Settings, the shell's transferred
    pixels, the frame command sent to a test peer, a newly opened Viewer,
    the terminal query and the generated Foot and Ghostty background colors.
 3. Preview Light and verify the command's trial ID. Cancel and check the
    returned revision. Repeat with a connected editor killed during Preview.
-   Both paths must restore Harbor before expiry. Check the desktop revision,
-   saved history, file contents, permissions and modification times.
+   Both paths must keep the style choices and restore Harbor before expiry.
+   Check the desktop revision, saved history, file contents, permissions
+   and modification times.
 4. Refuse a missing design. Apply Nord from the command line while
    Settings has a different draft. Saving the stale draft must fail.
    Discover the actions with `crowbar describe` and use the Agent's
@@ -87,7 +89,8 @@ without the driver.
 5. Remove a managed palette to simulate incomplete application updates.
    Restart the launcher and shell peers. Check the repaired palette,
    Harbor's second picture and the motion choice. Stop both peers and
-   run recovery from the terminal.
+   run recovery from the terminal. Verify the original desktop style,
+   density and overrides return.
 
 The check uses GPUI test windows, the launcher's request handlers and
 a synthetic Agent thread hint. A live conversation, a real Fulcrum

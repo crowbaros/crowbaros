@@ -258,7 +258,20 @@ impl Workspaces {
     }
 }
 
-fn timer_button(timer: QuickTimer, fit: Layout, p: Palette) -> Option<Stateful<Div>> {
+fn timer_ink(p: Palette, opacity: u8) -> u32 {
+    let fill = |backdrop| crowbar_theme::mix(backdrop, p.canvas, f64::from(opacity) / 100.);
+    let surfaces = [fill(0), fill(0xffffff), p.surface, p.surface_elevated];
+    [p.accent, p.focus]
+        .into_iter()
+        .find(|&ink| {
+            surfaces
+                .into_iter()
+                .all(|bg| crowbar_theme::contrast_ratio(ink, bg) >= 4.5)
+        })
+        .unwrap_or(p.text)
+}
+
+fn timer_button(timer: QuickTimer, fit: Layout, p: Palette, opacity: u8) -> Option<Stateful<Div>> {
     let compact = fit.timer <= 48.;
     let (label, value) = match timer.phase {
         Phase::Ready => return None,
@@ -268,7 +281,7 @@ fn timer_button(timer: QuickTimer, fit: Layout, p: Palette) -> Option<Stateful<D
     };
     let finished = timer.phase == Phase::Finished;
     let paused = timer.phase == Phase::Paused;
-    let color = crowbar_ui::compact::signal(p.ui);
+    let color = timer_ink(p, opacity);
     let name = if finished {
         label.to_owned()
     } else {
@@ -293,10 +306,8 @@ fn timer_button(timer: QuickTimer, fit: Layout, p: Palette) -> Option<Stateful<D
         .cursor_pointer()
         .text_color(rgb(color))
         .font_weight(FontWeight::SEMIBOLD)
-        .when(finished || paused && fit.timer == 0., |d| {
-            d.bg(rgba((color << 8) | 0x18))
-        })
-        .hover(move |s| s.bg(rgba((color << 8) | 0x25)))
+        .when(finished || paused && fit.timer == 0., |d| d.bg(rgb(p.surface)))
+        .hover(move |s| s.bg(rgb(p.surface_elevated)))
         .when(paused && fit.timer > 0., |d| {
             d.child(
                 div()
@@ -484,8 +495,13 @@ impl Render for Bar {
             "Connecting to the compositor…".into()
         };
         let calendar = m.popover::<calendar::CalendarPopover>().is_some();
-        let timer = if calendar { None } else { timer_button(m.timer, fit, p) }
-            .map(|t| t.on_click(cx.listener(|this, _, _, cx| calendar::toggle(this.model.clone(), cx))));
+        let style = m.surface_style();
+        let timer = if calendar {
+            None
+        } else {
+            timer_button(m.timer, fit, p, style.opacity.value)
+        }
+        .map(|t| t.on_click(cx.listener(|this, _, _, cx| calendar::toggle(this.model.clone(), cx))));
         let (before, after, below) = if fit.timer == 0. {
             (None, None, timer)
         } else if fit.timer_left {
@@ -494,6 +510,8 @@ impl Render for Bar {
             (None, timer, None)
         };
         let stacked = below.is_some();
+        let height = f32::from(style.bar_height);
+        let half = px((height / 2.).min(11.));
         let launcher = m.popover::<launcher::Launcher>().is_some();
         let yolo_open = m.popover::<yolo::YoloPopover>().is_some();
         let shield = yolo::switch(m.agent.state().yolo_mode(), yolo_open, p)
@@ -562,7 +580,9 @@ impl Render for Bar {
             m.lock_time.clone()
         };
         div()
-            .size_full()
+            .debug_selector(|| "Desktop bar surface".to_string())
+            .w_full()
+            .h(px(height))
             .flex()
             .items_center()
             .px(px(fit.pad))
@@ -571,9 +591,11 @@ impl Render for Bar {
             .text_size(px(11.5))
             .line_height(px(15.))
             .text_color(rgb(p.text))
-            .bg(rgb(p.canvas))
-            .border_b_1()
-            .border_color(rgb(crowbar_theme::mix(p.canvas, p.text, 0.16)))
+            .bg(p.surface_fill(style))
+            .when(height > 20. && (!stacked || height > 22.), |d| {
+                d.border_b(px(f32::from(style.frame_border)))
+                    .border_color(rgb(crowbar_theme::mix(p.canvas, p.text, 0.16)))
+            })
             .child(
                 div()
                     .flex_none()
@@ -614,11 +636,11 @@ impl Render for Bar {
                             .aria_label(format!("Calendar, {}", m.clock))
                             .font_weight(FontWeight::SEMIBOLD)
                             .whitespace_nowrap()
-                            .when(stacked, |d| d.h(px(11.)).line_height(px(11.)).text_size(px(10.)))
+                            .when(stacked, |d| d.h(half).line_height(half).text_size(px(10.)))
                             .child(time)
                             .on_click(cx.listener(|this, _, _, cx| calendar::toggle(this.model.clone(), cx))),
                     )
-                    .when_some(below, |d, t| d.child(t.line_height(px(11.)))),
+                    .when_some(below, |d, t| d.child(t.h(half).line_height(half))),
             )
             .child(Self::tools(m, fit, width, p, after, cx))
     }

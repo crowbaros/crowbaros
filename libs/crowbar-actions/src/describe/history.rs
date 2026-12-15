@@ -9,9 +9,17 @@ fn revision() -> Value {
 }
 
 fn fields() -> Value {
+    let mut fields = vec![
+        json!("theme"),
+        json!("accent"),
+        json!("wallpaper"),
+        json!("studio"),
+        json!("reduced-motion"),
+    ];
+    fields.extend(crowbar_theme::style::StyleField::ALL.map(|field| json!(field)));
     json!({
         "type": "array",
-        "items": { "type": "string", "enum": ["theme", "accent", "wallpaper", "studio", "reduced-motion"] }
+        "items": { "type": "string", "enum": fields }
     })
 }
 
@@ -41,7 +49,7 @@ fn choices() -> Value {
         "type": "object",
         "additionalProperties": false,
         "required": [
-            "theme_id", "personal_theme", "accent", "theme_accent", "background", "background_revision",
+            "theme_id", "personal_theme", "accent", "theme_accent", "visuals", "background", "background_revision",
             "wallpaper", "picture", "studio", "reduced_motion"
         ],
         "properties": {
@@ -49,6 +57,7 @@ fn choices() -> Value {
             "personal_theme": { "type": "boolean" },
             "accent": settings::accent_schema(),
             "theme_accent": settings::theme_accent_schema(),
+            "visuals": settings::visuals_schema(),
             "background": { "type": ["string", "null"] },
             "background_revision": { "type": ["string", "null"] },
             "wallpaper": { "type": "string", "enum": settings::wallpaper_slugs() },

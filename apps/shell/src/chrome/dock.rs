@@ -228,6 +228,8 @@ impl Render for Dock {
             return div().size_full();
         }
         let p = m.palette();
+        let style = m.surface_style();
+        let border = f32::from(style.frame_border);
         let apps = m.apps.clone();
         let icons = m.icons.clone();
         let snapshot = m.snapshot.clone();
@@ -322,7 +324,7 @@ impl Render for Dock {
                 } else {
                     p.muted
                 },
-                20.,
+                fit.icon(),
             ))
             .child(div().h(px(4.)))
             .on_hover(
@@ -583,12 +585,18 @@ impl Render for Dock {
                     .flex()
                     .items_center()
                     .gap(px(fit.gap))
-                    .px(px(DOCK_INSET - 1.))
-                    .py(px(3.))
-                    .rounded(px(11.))
-                    .bg(rgb(p.canvas))
-                    .border_1()
+                    .px(px(DOCK_INSET - border))
+                    .py(px(4. - border))
+                    .rounded(px(f32::from(style.corners)))
+                    .bg(p.surface_fill(style))
+                    .border(px(border))
                     .border_color(rgb(p.line))
+                    .when(style.shadow > 0, |d| {
+                        d.shadow(vec![
+                            BoxShadow::new(px(0.), px(1.), rgba(0x00000030).into())
+                                .blur_radius(px(f32::from(style.shadow))),
+                        ])
+                    })
                     .child(applications)
                     .when(fit.paged(), |d| d.child(self.arrow(false, fit, p, cx)))
                     .children(app_slots)

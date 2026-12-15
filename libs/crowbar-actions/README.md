@@ -778,6 +778,35 @@ When selecting a preset, an explicit accent or lock request conflicts
 with a concurrent edit to that choice, even if the request was to
 inherit an already inherited accent or release an absent lock.
 
+### Desktop style and density
+
+Choose the shape and spacing independently of the palette. A style
+change keeps individual overrides. Use `inherit` to return a control
+to the selected style or density.
+
+```sh
+crowbar appearance set --style glass --density compact --dock-icons large
+crowbar appearance set --input '{"visuals":{"bar_height":"medium","opacity":"opaque"}}'
+crowbar appearance set --dock-icons inherit
+crowbar appearance get --json
+```
+
+| Flag | Key in `visuals` | Values |
+| --- | --- | --- |
+| `--style` | `style` | `crowbar`, `minimal`, `glass`, `sharp`, `soft`, `classic` |
+| `--density` | `density` | `compact`, `comfortable`, `spacious` |
+| `--bar-height` | `bar_height` | `inherit`, `small`, `medium`, `large` |
+| `--dock-icons` | `dock_icons` | `inherit`, `small`, `medium`, `large` |
+| `--frame-border` | `frame_border` | `inherit`, `none`, `thin`, `bold` |
+| `--corners` | `corners` | `inherit`, `square`, `rounded`, `soft` |
+| `--shadow` | `shadow` | `inherit`, `none`, `soft`, `deep` |
+| `--opacity` | `opacity` | `inherit`, `opaque`, `tinted`, `glass` |
+
+Send one or more choices in `visuals`. Omitted keys keep their saved
+values. An empty object, `null` and unknown settings are refused. The
+reply and the before and after choices in history include all eight
+settings. Undo checks for later edits to each control separately.
+
 ### Recover a readable desktop
 
 Run `crowbar appearance reset` from a terminal, including a text console
@@ -787,7 +816,8 @@ with no protected ask showing, **Super+Ctrl+Shift+R** also restores the
 frames and shell immediately.
 
 The new revision uses embedded Nullkeel Dark and Signal Feather. It
-clears personal accent adjustments and the lock, turns off Studio Mode,
+restores Crowbar style and Comfortable density, clears style overrides,
+personal accent adjustments and the lock, turns off Studio Mode,
 retains reduced motion and pauses appearance rules. The desktop uses
 its standard opaque surfaces, frame geometry, fonts, sizes, icons and
 cursor. Personal themes and their files stay in place. A trial ends

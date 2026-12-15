@@ -434,3 +434,44 @@ fn action_discovery_explains_both_the_displayed_accent_and_its_saved_choice() {
             .contains(&json!("accent"))
     );
 }
+
+#[test]
+fn visual_settings_are_sparse_in_edits_and_complete_in_saved_choices() {
+    let set = descriptor_for(ActionId::AppearanceSet);
+    let input = &set.input_schema["properties"]["visuals"];
+    assert_eq!(input["minProperties"], 1);
+    assert_eq!(input["additionalProperties"], false);
+    let props = &input["properties"];
+    assert_eq!(
+        props["style"]["enum"],
+        json!(["crowbar", "minimal", "glass", "sharp", "soft", "classic"])
+    );
+    assert_eq!(props["density"]["enum"], json!(["compact", "comfortable", "spacious"]));
+    let saved = &set.output_schema["properties"]["visuals"];
+    assert_eq!(saved["properties"], *props);
+    assert!(
+        set.output_schema["required"]
+            .as_array()
+            .unwrap()
+            .contains(&json!("visuals"))
+    );
+    let history = descriptor_for(ActionId::AppearanceHistory);
+    let entry = &history.output_schema["properties"]["entries"]["items"]["properties"];
+    for side in ["before", "after"] {
+        assert_eq!(entry[side]["properties"]["visuals"], *saved);
+        assert!(entry[side]["required"].as_array().unwrap().contains(&json!("visuals")));
+    }
+    for field in crowbar_theme::style::StyleField::ALL {
+        let key = serde_json::to_value(field).unwrap();
+        let name = key.as_str().unwrap().replace('-', "_");
+        assert!(entry["fields"]["items"]["enum"].as_array().unwrap().contains(&key));
+        assert!(saved["required"].as_array().unwrap().contains(&json!(name)));
+        for value in props[&name]["enum"].as_array().unwrap() {
+            let edit = json!({"visuals":{&name:value}});
+            let choice: crate::appearance::AppearanceSetArgs = serde_json::from_value(edit).unwrap();
+            assert_eq!(choice.visuals.fields().collect::<Vec<_>>(), [field]);
+        }
+    }
+    let bytes = serde_json::to_vec_pretty(&describe()).unwrap().len() + 1;
+    assert!(bytes <= 256 * 1024, "Action discovery uses {bytes} bytes");
+}

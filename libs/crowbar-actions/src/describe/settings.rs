@@ -73,6 +73,27 @@ pub(super) fn theme_accent_schema() -> Value {
     json!({ "type": ["string", "null"], "pattern": "^#[0-9a-f]{6}$", "description": "This theme's adjustment, even under a lock. Null means inherited." })
 }
 
+fn visual_properties() -> Value {
+    let size = json!({"type":"string","enum":["inherit","small","medium","large"]});
+    json!({
+        "style": {"type":"string","enum":["crowbar","minimal","glass","sharp","soft","classic"]},
+        "density": {"type":"string","enum":["compact","comfortable","spacious"]},
+        "bar_height": size,
+        "dock_icons": size,
+        "frame_border": {"type":"string","enum":["inherit","none","thin","bold"]},
+        "corners": {"type":"string","enum":["inherit","square","rounded","soft"]},
+        "shadow": {"type":"string","enum":["inherit","none","soft","deep"]},
+        "opacity": {"type":"string","enum":["inherit","opaque","tinted","glass"]}
+    })
+}
+
+pub(super) fn visuals_schema() -> Value {
+    json!({
+        "type":"object", "additionalProperties":false, "properties":visual_properties(),
+        "required":["style","density","bar_height","dock_icons","frame_border","corners","shadow","opacity"]
+    })
+}
+
 pub(super) fn appearance_output_schema() -> Value {
     let pixels = json!({ "type": ["string", "null"], "pattern": "^[0-9a-f]{32}$" });
     json!({
@@ -82,6 +103,7 @@ pub(super) fn appearance_output_schema() -> Value {
             "theme_id": theme_id_schema(),
             "accent": accent_schema(),
             "theme_accent": theme_accent_schema(),
+            "visuals": visuals_schema(),
             "personal_theme": { "type": "boolean", "description": "Whether the saved design is a personal theme." },
             "background": { "type": ["string", "null"], "minLength": 1, "maxLength": 255, "description": "Saved background filename in the theme." },
             "background_revision": pixels,
@@ -113,7 +135,7 @@ pub(super) fn appearance_output_schema() -> Value {
                 "description": "Whether the active revision has separate wallpaper pixels."
             }
         },
-        "required": ["revision", "theme_id", "personal_theme", "accent", "theme_accent", "background", "background_revision", "selected_background", "wallpaper_origin", "wallpaper_revision", "wallpaper_pinned", "theme", "wallpaper", "studio", "reduced_motion", "custom_wallpaper", "automation_paused"],
+        "required": ["revision", "theme_id", "personal_theme", "accent", "theme_accent", "visuals", "background", "background_revision", "selected_background", "wallpaper_origin", "wallpaper_revision", "wallpaper_pinned", "theme", "wallpaper", "studio", "reduced_motion", "custom_wallpaper", "automation_paused"],
         "additionalProperties": false
     })
 }
@@ -225,7 +247,7 @@ pub(super) fn describe(id: ActionId, action: Action) -> ActionDescriptor {
             thing: id.thing().to_string(),
             act: id.act().to_string(),
             summary: "Read the person's desktop appearance settings.".to_string(),
-            description: "Read the saved revision and theme ID, the displayed and chosen accent with their sources, the theme's own adjustment, its family and background, the built-in wallpaper choice, the origin and revision of separate wallpaper pixels, Studio Mode and reduced motion. Studio Mode preserves the saved design. The optional trial field describes only the caller's temporary preview.".to_string(),
+            description: "Read the saved revision and theme ID, the displayed and chosen accent with their sources, the theme's own adjustment, its family and background, desktop style, density and overrides, the built-in wallpaper choice, the origin and revision of separate wallpaper pixels, Studio Mode and reduced motion. Studio Mode preserves the saved design. The optional trial field describes only the caller's temporary preview.".to_string(),
             mutates: false,
             needs_root: false,
             input_schema: json!({
@@ -243,7 +265,7 @@ pub(super) fn describe(id: ActionId, action: Action) -> ActionDescriptor {
             thing: id.thing().into(),
             act: id.act().into(),
             summary: "Restore a readable desktop and pause appearance rules.".into(),
-            description: "Restore embedded Nullkeel Dark and Signal Feather, turn off Studio Mode and pause appearance rules. Clear all local accents and the accent lock. Keep reduced motion, personal themes, pins and history. Works without a running desktop. Reports application settings separately.".into(),
+            description: "Restore embedded Nullkeel Dark and Signal Feather, turn off Studio Mode and pause appearance rules. Clear all local accents and the accent lock. Restore Crowbar style and Comfortable density and clear style overrides. Keep reduced motion, personal themes, pins and history. Works without a running desktop. Reports application settings separately.".into(),
             mutates: true,
             needs_root: false,
             input_schema: super::empty_input_schema(),
@@ -263,7 +285,7 @@ pub(super) fn describe(id: ActionId, action: Action) -> ActionDescriptor {
             thing: id.thing().to_string(),
             act: id.act().to_string(),
             summary: "Change the person's desktop appearance settings.".to_string(),
-            description: "Change at least one setting. Set accent to a color like #ff8c42 or use inherit to clear this theme's adjustment. Lock the chosen accent across themes with lock_accent or unlock to reveal the local choice. Setting theme or wallpaper selects a built-in design for the edit. Setting wallpaper clears the separate picture. Save one revision, then update app theme files as needed.".to_string(),
+            description: "Change at least one setting. The visuals object controls style, density and overrides across themes. Set accent to a color like #ff8c42 or use inherit to clear this theme's adjustment. Lock the chosen accent across themes with lock_accent or unlock to reveal the local choice. Setting theme or wallpaper selects a built-in design for the edit. Setting wallpaper clears the separate picture. Save one revision, then update app theme files as needed.".to_string(),
             mutates: true,
             needs_root: false,
             input_schema: json!({
@@ -286,6 +308,11 @@ pub(super) fn describe(id: ActionId, action: Action) -> ActionDescriptor {
                         ]
                     },
                     "lock_accent": { "type": "boolean", "description": "True keeps the chosen accent across themes. False releases it." },
+                    "visuals": {
+                        "type":"object", "additionalProperties":false, "minProperties":1,
+                        "properties":visual_properties(),
+                        "description":"Style and density apply across themes. Omit a setting to keep it. Use inherit on an override to follow the style or density."
+                    },
                     "expected_revision": { "type": "integer", "minimum": 0, "maximum": u64::MAX, "description": "Use the revision from appearance get to reject a stale edit. Zero means no saved choice. Include a setting to change." },
                     "studio": {
                         "type": "boolean",

@@ -71,11 +71,9 @@ impl ThemeTrial {
                 .map(str::to_owned)
         });
         let mut active = ActiveTheme::from_theme(self.design().clone(), studio, background);
-        active.colors = self
-            .prepared
-            .expected
-            .choice()
-            .personalization()
+        let personalization = self.prepared.expected.choice().personalization();
+        active.visuals = personalization.visuals;
+        active.colors = personalization
             .accents(self.design())
             .colors(&self.design().colors, studio);
         active.background_revision = self.wallpaper.as_ref().map(|info| info.revision.clone());

@@ -162,6 +162,25 @@ the lock separately for later changes. **Reset theme** in Settings
 clears the selected design's adjustment. Desktop [recovery](#recovery)
 clears all adjustments and the lock.
 
+### Desktop style and density
+
+[`StyleSettings`](src/style.rs) keeps the style, density and individual
+overrides across palette changes. The default is Crowbar at Comfortable
+density. The style supplies borders, corners, shadows and surface opacity.
+Density supplies gaps, bar and title heights and dock icon size. An
+override stays in effect until the person selects **Inherit** or
+**Reset style**. A solid background protects contrast without changing
+the requested opacity.
+
+Records without style settings load with the defaults. Update readers
+and writers together. A build that predates these settings will reject
+a record containing a style choice or a change to one in history.
+
+The [edit](src/style/edits.rs) names only the settings to write. A draft
+follows saved changes to the other controls. A later edit to the same
+control needs review before saving or undoing a change. Restore brings
+back the style, density and overrides at the selected revision.
+
 ### Pictures across themes
 
 A personal picture or an image with an unverified origin stays pinned

@@ -9,8 +9,9 @@ pub(super) fn preview(
     image: Option<&Thumbnail>,
     p: Palette,
     width: f32,
+    style: crowbar_theme::style::SurfaceStyle,
 ) -> gpui::Stateful<Div> {
-    crowbar_ui::desktop_scene(image.map(|tile| tile.image.clone()), p, width)
+    crowbar_ui::styled_desktop_scene(image.map(|tile| tile.image.clone()), p, width, style)
         .id("desktop-preview")
         .role(Role::Status)
         .aria_label(format!("Desktop preview: {title} · {label}"))
