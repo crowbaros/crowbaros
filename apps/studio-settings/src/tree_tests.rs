@@ -44,6 +44,7 @@ pub(crate) fn add_harbor(paths: &crowbar_actions::appearance::AppearancePaths) -
 #[cfg(test)]
 pub(crate) mod tests {
     use std::fs;
+    use std::sync::atomic::{AtomicBool, Ordering};
     use std::sync::{Arc, Mutex, mpsc::Sender};
 
     use crowbar_actions::appearance::{AppearancePaths, NoAnimations};
@@ -147,9 +148,19 @@ pub(crate) mod tests {
         }
     }
 
-    struct FakeNetwork;
+    #[derive(Default)]
+    struct FakeNetwork {
+        unavailable: Arc<AtomicBool>,
+    }
+
     impl NetworkBackend for FakeNetwork {
         fn fetch(&self) -> NetworkSnapshot {
+            if self.unavailable.load(Ordering::SeqCst) {
+                return NetworkSnapshot {
+                    ethernet: Vec::new(),
+                    wifi: WifiState::Unavailable("No adapter".into()),
+                };
+            }
             NetworkSnapshot {
                 ethernet: vec![EthernetInterface {
                     name: "eth0".into(),
@@ -206,9 +217,16 @@ pub(crate) mod tests {
         }
     }
 
-    struct FakeBluetooth;
+    #[derive(Default)]
+    struct FakeBluetooth {
+        unavailable: Arc<AtomicBool>,
+    }
+
     impl BluetoothBackend for FakeBluetooth {
         fn fetch(&self) -> BluetoothState {
+            if self.unavailable.load(Ordering::SeqCst) {
+                return BluetoothState::Unavailable("No adapter".into());
+            }
             BluetoothState::Available {
                 adapter: BluetoothAdapter {
                     path: "/org/bluez/hci0".into(),
@@ -270,6 +288,17 @@ pub(crate) mod tests {
         fn forget(&self, _: &str, _: &str) -> Result<(), BluetoothError> {
             Ok(())
         }
+    }
+
+    pub(super) fn removable_adapters(backends: &mut Backends) -> Arc<AtomicBool> {
+        let unavailable = Arc::new(AtomicBool::new(false));
+        backends.network = Arc::new(FakeNetwork {
+            unavailable: unavailable.clone(),
+        });
+        backends.bluetooth = Arc::new(FakeBluetooth {
+            unavailable: unavailable.clone(),
+        });
+        unavailable
     }
 
     struct FakeAudio;
@@ -346,8 +375,8 @@ pub(crate) mod tests {
                 input: Mutex::new(InputSettings::default()),
                 power: Mutex::new(PowerSettings::default()),
             }),
-            network: Arc::new(FakeNetwork),
-            bluetooth: Arc::new(FakeBluetooth),
+            network: Arc::new(FakeNetwork::default()),
+            bluetooth: Arc::new(FakeBluetooth::default()),
             audio: Arc::new(FakeAudio),
             collect_storage: Arc::new(|| {
                 let vol: Volume = serde_json::from_value(serde_json::json!({

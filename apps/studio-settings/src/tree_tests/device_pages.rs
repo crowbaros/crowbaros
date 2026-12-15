@@ -587,3 +587,71 @@ fn the_display_status_fits_beside_the_actions_in_a_compact_window() {
         }
     }
 }
+
+fn remove_focused_adapter(cx: &mut TestAppContext, page: &str, role: Role, control: &str, steps: usize) {
+    use std::sync::atomic::Ordering;
+    let dir = tempfile::tempdir().unwrap();
+    let (paths, mut backends) = fake_backends(&dir);
+    let missing = super::tests::removable_adapters(&mut backends);
+    cx.update(crate::bind_settings_keys);
+    cx.update(bind_text_input_keys);
+    let (view, cx) = cx.add_window_view(|w, cx| Settings::new(paths, backends, w, cx));
+    resize(cx, 980., 720.);
+    click_control(cx, Role::Tab, page);
+    if role == Role::PasswordInput {
+        click_control(cx, Role::Button, "Connect to CoffeeShop");
+    }
+    resize(cx, 640., 400.);
+    click_control(cx, Role::Button, "Refresh");
+    for _ in 0..steps {
+        keypress(cx, "shift-tab");
+    }
+    focused(cx, role, control);
+    missing.store(true, Ordering::SeqCst);
+    cx.update(|window, cx| {
+        view.update(cx, |this, cx| {
+            let prior = window.focused(cx).unwrap();
+            this.reload(&crate::Reload, window, cx);
+            assert!(this.footer_refresh_focus.is_focused(window));
+            for _ in 0..steps {
+                window.focus_prev(cx);
+            }
+            assert!(prior.is_focused(window));
+        });
+    });
+    cx.run_until_parked();
+    assert!(assert_window_tree(cx).find(role, control).is_none());
+    focused(cx, Role::Button, "Refresh");
+    keypress(cx, "escape");
+    focused(cx, Role::Button, "Refresh");
+    missing.store(false, Ordering::SeqCst);
+    keypress(cx, "f5");
+    assert!(assert_window_tree(cx).find(Role::Button, "Scan").is_some());
+    assert!(
+        assert_window_tree(cx)
+            .find(Role::PasswordInput, "Wi-Fi passphrase")
+            .is_none()
+    );
+    keypress(cx, "ctrl-l");
+    focused(cx, Role::Tab, page);
+}
+
+#[gpui::test]
+fn losing_bluetooth_during_refresh_returns_focus_from_power(cx: &mut TestAppContext) {
+    remove_focused_adapter(cx, "Bluetooth", Role::Switch, "Bluetooth power", 1);
+}
+
+#[gpui::test]
+fn losing_bluetooth_during_refresh_returns_focus_from_scan(cx: &mut TestAppContext) {
+    remove_focused_adapter(cx, "Bluetooth", Role::Button, "Scan", 2);
+}
+
+#[gpui::test]
+fn losing_wifi_during_refresh_returns_focus_from_scan(cx: &mut TestAppContext) {
+    remove_focused_adapter(cx, "Network", Role::Button, "Scan", 1);
+}
+
+#[gpui::test]
+fn losing_wifi_during_refresh_dismisses_the_focused_prompt(cx: &mut TestAppContext) {
+    remove_focused_adapter(cx, "Network", Role::PasswordInput, "Wi-Fi passphrase", 1);
+}
