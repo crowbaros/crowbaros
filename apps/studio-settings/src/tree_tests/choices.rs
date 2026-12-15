@@ -886,3 +886,55 @@ fn suspend_explains_the_saved_preference_before_and_after_selection(cx: &mut Tes
     prefs.suspend_after_secs = 900;
     assert_eq!(bridge.load_power_config().unwrap(), prefs);
 }
+
+#[gpui::test]
+fn changing_lists_with_the_pointer_keeps_the_second_row_in_view_after_dismissal(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let (paths, backends) = fake_backends(&dir);
+    let bridge = backends.settings_bridge.clone();
+    let before = bridge.load_input_config().unwrap();
+    cx.update(crate::bind_settings_keys);
+    let (view, cx) = cx.add_window_view(|w, cx| Settings::new(paths, backends, w, cx));
+    let scroll = cx.read(|cx| view.read(cx).navigation.content.clone());
+    resize(cx, 980., 720.);
+    click_control(cx, Role::Tab, "Input");
+    resize(cx, 213., 133.);
+    let first = "Keyboard layout: English (US)";
+    let second = "Repeat rate: 25 keys/s";
+    for key in ["f5", "ctrl-l", "escape"] {
+        keypress(cx, "home");
+        click_control(cx, Role::Button, first);
+        keypress(cx, "end");
+        let viewport = scroll.bounds();
+        while cx.debug_bounds("Repeat rate").unwrap().bottom() > viewport.bottom() {
+            let before = scroll.offset();
+            super::compact::wheel(cx, -0.5);
+            assert_ne!(scroll.offset(), before);
+        }
+        let original = cx.debug_bounds("Repeat rate").unwrap();
+        assert!(original.top() >= viewport.top());
+        click_control(cx, Role::Button, second);
+        in_view(cx, &scroll, Role::RadioButton, second);
+        keypress(cx, key);
+        match key {
+            "ctrl-l" => {
+                keypress(cx, "escape");
+                focused(cx, Role::Button, "Settings pages: Input");
+            }
+            "escape" => focused(cx, Role::Button, second),
+            _ => focused(cx, Role::Button, "Refresh"),
+        }
+        let current = cx.debug_bounds("Repeat rate").unwrap();
+        assert!(
+            current.top() >= viewport.top() && current.bottom() <= viewport.bottom(),
+            "{key}: {current:?} in {viewport:?}, was {original:?}"
+        );
+        assert!(
+            !assert_window_tree(cx)
+                .controls
+                .iter()
+                .any(|c| c.role == Role::RadioButton)
+        );
+    }
+    assert_eq!(bridge.load_input_config().unwrap(), before);
+}
