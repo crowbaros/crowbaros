@@ -360,7 +360,8 @@ class Spelling(PinFixture):
                 self.downloads[self.source + name] = content
 
     def stage(self, root, env):
-        return subprocess.run(['sh', self.install, root], env=dict(os.environ, DESKTOP=str(self.desktop), LC_ALL='C', **env),
+        return subprocess.run(['sh', self.install, root], cwd=self.here,
+                              env=dict(os.environ, DESKTOP='desktop', LC_ALL='C', **env),
                               capture_output=True, text=True)
 
     def test_the_reviewed_list_and_the_three_upstream_pins(self):

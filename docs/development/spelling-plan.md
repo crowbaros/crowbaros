@@ -140,7 +140,8 @@ thread and only when the menu opens.
 
 The parser rejected empty input, a nonnumeric entry count and an incomplete
 affix group. It accepted a single entry with a header declaring 12,345.
-Check the data against the pins before parsing. Upstream considers the API
+At runtime the engine must verify the files against the build pins before
+parsing them. Upstream considers the API
 alpha. Pin the version if selected. MPL-2.0 requires preserving notices and
 making the covered source and any changes to those files available to
 recipients of binaries. Use would need explicit review of a crate-specific
