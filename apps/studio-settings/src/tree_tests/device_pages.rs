@@ -1,12 +1,8 @@
+use super::compact::{focused, resize, visible};
 use super::tests::{click_control, fake_backends, keypress};
 use crate::{Settings, pages::PageId};
 use crowbar_ui::{assert_window_tree, bind_text_input_keys, capture_window_tree};
-use gpui::{Role, TestAppContext, VisualTestContext, px, size};
-
-fn resize(cx: &mut VisualTestContext, width: f32, height: f32) {
-    cx.simulate_resize(size(px(width), px(height)));
-    cx.run_until_parked();
-}
+use gpui::{Role, TestAppContext, VisualTestContext};
 
 fn one_refresh(cx: &mut VisualTestContext) {
     let tree = assert_window_tree(cx);
@@ -16,7 +12,7 @@ fn one_refresh(cx: &mut VisualTestContext) {
         .filter(|c| c.role == Role::Button && c.name == "Refresh")
         .count();
     assert_eq!(buttons, 1);
-    super::compact::visible(cx, Role::Button, "Refresh");
+    visible(cx, Role::Button, "Refresh");
     let refresh = tree.find(Role::Button, "Refresh").unwrap();
     let bottom = cx.update(|w, _| f64::from(f32::from(w.viewport_size().height) * w.scale_factor()));
     assert!(refresh.bounds.unwrap().y0 > bottom * 0.7);
@@ -105,13 +101,13 @@ fn the_display_draft_owns_the_footer_until_it_is_undone(cx: &mut TestAppContext)
     let tree = assert_window_tree(cx);
     assert!(tree.find(Role::Button, "Refresh").is_none());
     assert!(!tree.find(Role::Button, "Apply changes").unwrap().disabled);
-    super::compact::visible(cx, Role::Button, "Undo");
-    super::compact::visible(cx, Role::Button, "Apply changes");
+    visible(cx, Role::Button, "Undo");
+    visible(cx, Role::Button, "Apply changes");
     click_control(cx, Role::Button, "Undo");
     one_refresh(cx);
     assert!(assert_window_tree(cx).find(Role::Button, "Apply changes").is_none());
     keypress(cx, "ctrl-l");
-    super::compact::visible(cx, Role::Tab, "Displays");
+    visible(cx, Role::Tab, "Displays");
 }
 
 #[gpui::test]
@@ -129,7 +125,7 @@ fn a_read_in_progress_and_a_failure_share_the_footer_refresh(cx: &mut TestAppCon
     });
     cx.run_until_parked();
     one_refresh(cx);
-    super::compact::visible(cx, Role::Status, message);
+    visible(cx, Role::Status, message);
     click_control(cx, Role::Button, "Refresh");
     assert!(assert_window_tree(cx).find(Role::Status, message).is_none());
     resize(cx, 213., 133.);
@@ -141,7 +137,7 @@ fn a_read_in_progress_and_a_failure_share_the_footer_refresh(cx: &mut TestAppCon
     keypress(cx, "f5");
     let reading = assert_window_tree(cx);
     assert!(reading.find(Role::Button, "Refresh").unwrap().disabled);
-    super::compact::visible(cx, Role::Status, "Reading system summary…");
+    visible(cx, Role::Status, "Reading system summary…");
     view.update(cx, |this, cx| {
         this.pages.about.state.async_state.finish_load_failed(message);
         cx.notify();
@@ -149,12 +145,12 @@ fn a_read_in_progress_and_a_failure_share_the_footer_refresh(cx: &mut TestAppCon
     cx.run_until_parked();
     one_refresh(cx);
     click_control(cx, Role::Button, "Error details");
-    super::compact::visible(cx, Role::Alert, message);
+    visible(cx, Role::Alert, message);
     click_control(cx, Role::Button, "Refresh");
     one_refresh(cx);
     assert!(assert_window_tree(cx).find(Role::Button, "Error details").is_none());
     keypress(cx, "ctrl-l");
-    super::compact::visible(cx, Role::Tab, "About");
+    visible(cx, Role::Tab, "About");
 }
 
 #[gpui::test]
@@ -186,4 +182,69 @@ fn a_failed_display_draft_cannot_be_discarded_by_an_error_action(cx: &mut TestAp
     assert!(cx.read(|cx| view.read(cx).pages.displays.state.dirty()));
     click_control(cx, Role::Button, "Undo");
     one_refresh(cx);
+}
+
+#[gpui::test]
+fn the_refresh_key_retries_a_system_error_from_its_details(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let (paths, backends) = fake_backends(&dir);
+    cx.update(crate::bind_settings_keys);
+    let (view, cx) = cx.add_window_view(|w, cx| Settings::new(paths, backends, w, cx));
+    resize(cx, 980., 720.);
+    click_control(cx, Role::Tab, "About");
+    resize(cx, 213., 133.);
+    view.update(cx, |this, cx| {
+        this.pages.about.state.async_state.finish_load_failed("Unavailable");
+        cx.notify();
+    });
+    cx.run_until_parked();
+    click_control(cx, Role::Button, "Error details");
+    keypress(cx, "f5");
+    one_refresh(cx);
+    focused(cx, Role::Button, "Settings pages: About");
+    assert!(assert_window_tree(cx).find(Role::Button, "Error details").is_none());
+}
+
+#[gpui::test]
+fn widening_error_details_keeps_focus_on_refresh(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let (paths, backends) = fake_backends(&dir);
+    cx.update(crate::bind_settings_keys);
+    let (view, cx) = cx.add_window_view(|w, cx| Settings::new(paths, backends, w, cx));
+    resize(cx, 980., 720.);
+    click_control(cx, Role::Tab, "About");
+    resize(cx, 213., 133.);
+    view.update(cx, |this, cx| {
+        this.pages.about.state.async_state.finish_load_failed("Unavailable");
+        cx.notify();
+    });
+    cx.run_until_parked();
+    click_control(cx, Role::Button, "Error details");
+    keypress(cx, "tab");
+    focused(cx, Role::Button, "Refresh");
+    resize(cx, 980., 720.);
+    focused(cx, Role::Button, "Refresh");
+    keypress(cx, "enter");
+    assert!(assert_window_tree(cx).find(Role::Status, "Unavailable").is_none());
+}
+
+#[gpui::test]
+fn refreshing_after_undo_shows_the_display_read_in_progress(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let (paths, backends) = fake_backends(&dir);
+    cx.update(crate::bind_settings_keys);
+    let (view, cx) = cx.add_window_view(|w, cx| Settings::new(paths, backends, w, cx));
+    resize(cx, 980., 720.);
+    click_control(cx, Role::Tab, "Displays");
+    click_control(cx, Role::RadioButton, "Scale 150%");
+    click_control(cx, Role::Button, "Undo");
+    resize(cx, 213., 133.);
+    visible(cx, Role::Status, "Display changes reset.");
+    view.update(cx, |this, cx| {
+        assert!(this.pages.displays.state.begin_refresh().is_some());
+        cx.notify();
+    });
+    cx.run_until_parked();
+    visible(cx, Role::Status, "Reading displays…");
+    assert!(assert_window_tree(cx).find(Role::Button, "Refresh").unwrap().disabled);
 }

@@ -169,6 +169,24 @@ mod tests {
     use super::*;
 
     #[test]
+    fn retry_reports_loading_until_the_read_finishes() {
+        let mut state = AsyncState::new();
+        assert!(state.begin_refresh());
+        state.finish_load_failed("Read failed");
+        assert!(state.begin_refresh());
+        assert!(state.is_initial_loading());
+        assert_eq!(state.error(), None);
+        state.finish_ready(1);
+        assert!(state.begin_mutation("Updating"));
+        assert!(!state.begin_refresh());
+        assert_eq!(state.status, "Updating");
+        state.finish_mutation_ok(2, "Updated");
+        assert!(state.begin_refresh());
+        assert_eq!(state.value(), Some(&2));
+        assert!(state.status.is_empty());
+    }
+
+    #[test]
     fn lifecycle_transitions_preserve_ready_data_on_refresh_and_lock_when_busy() {
         let mut state: AsyncState<Vec<u32>> = AsyncState::new();
         assert!(state.is_idle());
