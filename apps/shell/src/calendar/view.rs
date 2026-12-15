@@ -6,9 +6,10 @@ use crate::{
     model::{ActivePopover, Model, Popover, clear_active_popover_if, close_active_popover},
     quick_timer::{Phase, QuickTimer},
     theme::Palette,
-    ui::{BAR_HEIGHT, Close, NextMonth, PrevMonth, hint, icon, layer},
+    ui::{BAR_HEIGHT, Close, NextMonth, PrevMonth, hint, layer},
 };
 use chrono::Datelike;
+use crowbar_ui::Icon;
 use crowbar_ui::{
     FocusPool, bind_activate,
     compact::{focus_ring, signal},
@@ -208,16 +209,16 @@ impl CalendarPopover {
                 .child(name.to_owned()),
             Control::Previous | Control::Next => {
                 let chevron = if id == Control::Previous {
-                    "chevron-left"
+                    Icon::ChevronLeft
                 } else {
-                    "chevron-right"
+                    Icon::ChevronRight
                 };
                 hint(
                     control
                         .role(Role::Button)
                         .w(px(if compact { 26. } else { 28. }))
                         .hover(move |s| s.bg(rgb(p.surface)))
-                        .child(icon(chevron, p.text, 16.)),
+                        .child(p.icon(chevron, p.text, 16.)),
                     name.into(),
                     p,
                 )

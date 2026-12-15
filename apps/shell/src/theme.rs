@@ -31,6 +31,13 @@ impl std::ops::DerefMut for Palette {
 }
 
 impl Palette {
+    pub(crate) fn from_active(active: &crowbar_theme::ActiveTheme, fonts: &crowbar_ui::FontBook) -> Self {
+        Self {
+            ui: crowbar_ui::UiPalette::from_book(active, fonts),
+            ansi: active.colors.ansi,
+        }
+    }
+
     pub(crate) fn from_colors(c: &crowbar_theme::ThemeColors) -> Self {
         let is_dark =
             crowbar_theme::contrast_ratio(0xffffff, c.canvas) >= crowbar_theme::contrast_ratio(0x000000, c.canvas);

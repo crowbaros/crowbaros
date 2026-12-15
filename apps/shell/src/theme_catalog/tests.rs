@@ -1234,3 +1234,33 @@ fn a_retired_trial_in_the_old_watch_queue_cannot_advance_the_new_watch_counter()
     queued.trial_sequence = Some(1);
     assert!(gate.accepts_snapshot(&queued));
 }
+
+#[gpui::test]
+fn icon_choices_reach_the_shell_and_clear_on_recovery(cx: &mut gpui::TestAppContext) {
+    use crate::{apply_appearance, tests::test_model};
+    use crowbar_theme::icons::{FolderColor, IconEdits, Treatment};
+
+    let service = Service::new();
+    let (watcher, mut stream, _frames) = service.start();
+    let model = test_model(service.client.clone(), cx);
+    let mut saved = choice(1, Theme::Dark);
+    IconEdits {
+        treatment: Some(Treatment::Duotone),
+        folder: Some(FolderColor::Rose),
+        lock: Some(true),
+        ..Default::default()
+    }
+    .apply(&mut saved.catalog.active.icons);
+    event(&mut stream, 1, 1);
+    service.reply(&saved);
+    cx.update(|cx| assert!(apply_appearance(&model, take(&watcher), cx)));
+    let palette = model.read_with(cx, |m, _| m.palette().ui);
+    assert_eq!(palette.icons.treatment, Treatment::Duotone);
+    assert_eq!(palette.icons.folder, palette.folder_ink(FolderColor::Rose));
+    event(&mut stream, 2, 2);
+    service.reply(&choice(2, Theme::Dark));
+    cx.update(|cx| assert!(apply_appearance(&model, take(&watcher), cx)));
+    let reset = model.read_with(cx, |m, _| m.palette().ui);
+    assert_eq!(reset.icons.treatment, Treatment::Outline);
+    assert_eq!(reset.icons.folder, reset.folder_ink(FolderColor::Accent));
+}

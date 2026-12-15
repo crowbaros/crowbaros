@@ -7,7 +7,7 @@ use crate::{
     quick_settings,
     ui::{BAR_HEIGHT, Close, icon, layer},
 };
-use crowbar_ui::{FocusPool, compact::signal, is_activate_key};
+use crowbar_ui::{FocusPool, Icon, compact::signal, is_activate_key};
 use gpui::{layer_shell::Anchor, layer_shell::*, prelude::*, *};
 
 #[derive(Clone, Debug, Eq, Hash, PartialEq)]
@@ -22,15 +22,16 @@ enum Action {
 }
 
 impl Action {
-    fn icon(&self) -> Option<&'static str> {
-        match self {
-            Self::Apps => Some("apps"),
-            Self::Themes => Some("palette"),
-            Self::Lock => Some("lock"),
-            Self::Agent => Some("robot"),
-            Self::Settings => Some("settings"),
-            Self::Workspace(_) | Self::Thread(_) => None,
-        }
+    fn icon(&self, p: crate::theme::Palette) -> Option<(&'static str, Svg)> {
+        let symbol = match self {
+            Self::Apps => Icon::Apps,
+            Self::Themes => Icon::Palette,
+            Self::Lock => Icon::Lock,
+            Self::Agent => return Some(("robot", icon("robot", p.text, 14.))),
+            Self::Settings => Icon::Settings,
+            Self::Workspace(_) | Self::Thread(_) => return None,
+        };
+        Some((symbol.name(), p.icon(symbol, p.text, 14.)))
     }
 }
 
@@ -228,7 +229,7 @@ impl Menu {
 }
 
 fn shortcut(
-    symbol: &'static str,
+    (symbol, glyph): (&'static str, Svg),
     title: String,
     labeled: bool,
     focused: bool,
@@ -249,7 +250,7 @@ fn shortcut(
         .border_color(transparent_black())
         .cursor_pointer()
         .text_color(rgb(p.text))
-        .child(icon(symbol, p.text, 14.))
+        .child(glyph)
         .when(focused, |d| {
             d.border_dashed()
                 .border_color(rgb(accent))
@@ -308,7 +309,7 @@ impl Render for Menu {
             }
             let keyboard = action.clone();
             let ink = if row.selected { accent } else { p.text };
-            let item = if let Some(symbol) = action.icon() {
+            let item = if let Some(symbol) = action.icon(p) {
                 shortcut(symbol, row.title, labeled, focused, p)
             } else if let Action::Workspace(id) = &action {
                 super::Workspace::from_model(self.model.read(cx), *id)
@@ -353,7 +354,7 @@ impl Render for Menu {
                     .when(row.attention, |d| {
                         d.child(div().size(px(5.)).rounded_full().bg(rgb(accent)))
                     })
-                    .when(row.selected, |d| d.child(icon("check", ink, 14.)))
+                    .when(row.selected, |d| d.child(p.icon(Icon::Check, ink, 14.)))
             };
             let item = item
                 .track_focus(&handle)
@@ -480,7 +481,7 @@ pub(super) fn toggle(model: Entity<Model>, cx: &mut App) {
 
 #[cfg(test)]
 mod tests {
-    use super::shortcut;
+    use super::{Action, shortcut};
     use crate::theme::{Palette, Preferences, Theme};
     use gpui::{Styled, rgb};
 
@@ -492,7 +493,13 @@ mod tests {
                 ..Default::default()
             });
             for focused in [false, true] {
-                let mut button = shortcut("lock", "Lock".into(), true, focused, palette);
+                let mut button = shortcut(
+                    Action::Lock.icon(palette).unwrap(),
+                    "Lock".into(),
+                    true,
+                    focused,
+                    palette,
+                );
                 assert_eq!(button.text_style().color, Some(rgb(palette.text).into()));
             }
         }

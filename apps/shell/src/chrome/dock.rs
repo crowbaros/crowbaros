@@ -10,6 +10,7 @@ pub(crate) use layout::{DockFit, dock_layer_width};
 use menu::toggle_shelf_menu;
 pub(crate) use menu::{toggle_dock_menu, toggle_minimized_overflow};
 
+use crowbar_ui::Icon;
 use gpui::{prelude::*, *};
 
 use crate::{
@@ -20,7 +21,7 @@ use crate::{
     launcher,
     model::{LAUNCH_PULSE, Model, activate_app, focus_window, launch_app, move_app},
     theme,
-    ui::{DOCK_HEIGHT, DOCK_LAYER_HEIGHT, icon, layer_display_size},
+    ui::{DOCK_HEIGHT, DOCK_LAYER_HEIGHT, layer_display_size},
 };
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -172,19 +173,19 @@ fn render_shelf_glyph(
     apps: &[crate::catalog::AppEntry],
     icons: &crate::icons::Icons,
     mark: &ImageSource,
-    color: u32,
+    p: theme::Palette,
     size: f32,
 ) -> AnyElement {
     match icon_kind {
         crate::dock::ShelfIcon::App(id) => match apps.iter().find(|a| a.id == *id) {
-            Some(app) => app_icon(app, icons, color, size),
-            None => icon("application", color, size).into_any_element(),
+            Some(app) => app_icon(app, icons, p.ui, p.text, size),
+            None => p.icon(Icon::Application, p.text, size).into_any_element(),
         },
         crate::dock::ShelfIcon::AgentMark => img(mark.clone())
             .size(px((size * 0.85).round()))
             .object_fit(ObjectFit::Contain)
             .into_any_element(),
-        crate::dock::ShelfIcon::Generic => icon("application", color, size).into_any_element(),
+        crate::dock::ShelfIcon::Generic => p.icon(Icon::Application, p.text, size).into_any_element(),
     }
 }
 
@@ -210,7 +211,7 @@ impl Render for DockDrag {
             .border_1()
             .border_color(rgb(p.focus))
             .opacity(0.9)
-            .child(app_icon(&self.icon, &self.icons, p.text, 20.))
+            .child(app_icon(&self.icon, &self.icons, p.ui, p.text, 20.))
     }
 }
 
@@ -317,8 +318,8 @@ impl Render for Dock {
             .rounded(px(7.))
             .cursor_pointer()
             .hover(move |s| s.bg(rgb(p.surface)))
-            .child(icon(
-                "apps",
+            .child(p.icon(
+                Icon::Apps,
                 if self.hovered.as_ref().is_some_and(|h| h.target == Target::Applications) {
                     p.text
                 } else {
@@ -375,7 +376,7 @@ impl Render for Dock {
                 .flex()
                 .items_center()
                 .justify_center()
-                .child(app_icon(&app, &icons, p.text, fit.icon()));
+                .child(app_icon(&app, &icons, p.ui, p.text, fit.icon()));
             let glyph = glyph.when_some(pulse, Styled::opacity);
             let drag = DockDrag {
                 id: id.clone(),
@@ -439,7 +440,7 @@ impl Render for Dock {
                 let focus_addr = entry.address.clone();
                 let menu_address = entry.address.clone();
                 let offset = fit.shelf_offset(shelf_index);
-                let glyph = render_shelf_glyph(&entry.icon, &apps, &icons, &mark, p.text, fit.icon());
+                let glyph = render_shelf_glyph(&entry.icon, &apps, &icons, &mark, p, fit.icon());
                 let indicator = div().h(px(4.)).flex().items_center().justify_center().child(
                     div()
                         .size(px(4.))

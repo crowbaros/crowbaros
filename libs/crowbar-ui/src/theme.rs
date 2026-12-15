@@ -108,7 +108,7 @@ impl UiPalette {
         Self::from_book(active, &crate::FontBook::default())
     }
 
-    fn from_book(active: &ActiveTheme, fonts: &crate::FontBook) -> Self {
+    pub fn from_book(active: &ActiveTheme, fonts: &crate::FontBook) -> Self {
         let colors = if active.studio {
             Self::studio_neutral()
         } else {

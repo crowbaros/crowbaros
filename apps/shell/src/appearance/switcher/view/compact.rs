@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: MIT
 
 use super::{Control, Filter, Layout, ThemeSwitcher, label, row};
-use crate::ui::{hint, icon};
+use crate::ui::hint;
+use crowbar_ui::Icon;
 use crowbar_ui::compact::search_field;
 use gpui::{prelude::*, *};
 
@@ -67,7 +68,7 @@ impl ThemeSwitcher {
                                 .w(px(26.))
                                 .px_0()
                                 .aria_label("Wallpapers")
-                                .child(icon("image", p.text, 15.)),
+                                .child(p.icon(Icon::Image, p.text, 15.)),
                             "Wallpapers".into(),
                             p,
                         )

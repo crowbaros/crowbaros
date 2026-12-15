@@ -1,13 +1,14 @@
 // SPDX-License-Identifier: MIT
 mod layout;
 
-use super::{Change, Control, DeviceRead, Drag, Level, QuickSettingsPopover};
+use super::{Change, Control, DeviceRead, Drag, Level, OsdKind, QuickSettingsPopover};
 use crate::{
     model::Popover,
     quick_status::QuickStatus,
     theme::Palette,
-    ui::{BAR_HEIGHT, Close, hint, icon},
+    ui::{BAR_HEIGHT, Close, hint},
 };
+use crowbar_ui::Icon;
 use crowbar_ui::{
     bind_activate,
     compact::{focus_ring, signal},
@@ -44,20 +45,21 @@ impl Control {
         }
     }
 
-    fn icon(self, status: &QuickStatus) -> &'static str {
+    pub(super) fn icon(self, status: &QuickStatus) -> Icon {
         match self {
-            Self::Level(Level::Volume) | Self::Mute if status.audio.muted => "muted",
-            Self::Level(Level::Volume) | Self::Mute => "volume",
-            Self::Level(Level::Brightness) => "brightness",
-            Self::Microphone => "microphone",
-            Self::Wifi => "wifi",
-            Self::Bluetooth => "bluetooth",
-            Self::Settings => "settings",
-            Self::Lock => "lock",
-            Self::Power | Self::Off => "power",
-            Self::Back => "chevron-left",
-            Self::Suspend => "suspend",
-            Self::Reboot => "reboot",
+            Self::Level(Level::Volume) | Self::Mute => OsdKind::Volume.icon(status.audio.muted),
+            Self::Level(Level::Brightness) => Icon::Brightness,
+            Self::Microphone => OsdKind::Microphone.icon(status.audio.mic_muted),
+            Self::Wifi if !status.wifi.powered => Icon::WifiOff,
+            Self::Wifi => Icon::Wifi,
+            Self::Bluetooth if !status.bluetooth.powered => Icon::BluetoothOff,
+            Self::Bluetooth => Icon::Bluetooth,
+            Self::Settings => Icon::Settings,
+            Self::Lock => Icon::Lock,
+            Self::Power | Self::Off => Icon::Power,
+            Self::Back => Icon::ChevronLeft,
+            Self::Suspend => Icon::Suspend,
+            Self::Reboot => Icon::Reboot,
         }
     }
 }
@@ -282,7 +284,7 @@ impl QuickSettingsPopover {
             .when(handle.is_focused(w) && w.last_input_was_keyboard(), |d| {
                 focus_ring(d, p.ui)
             })
-            .child(icon(
+            .child(p.icon(
                 id.icon(status),
                 if id == Control::Mute && status.audio.muted {
                     signal(p.ui)
@@ -417,8 +419,8 @@ impl QuickSettingsPopover {
                         if volume {
                             d.child(self.action(Control::Mute, w, cx).size(button).justify_center())
                         } else {
-                            d.child(div().flex().size(button).items_center().justify_center().child(icon(
-                                "brightness",
+                            d.child(div().flex().size(button).items_center().justify_center().child(p.icon(
+                                Icon::Brightness,
                                 p.text,
                                 16.,
                             )))
@@ -532,14 +534,14 @@ impl QuickSettingsPopover {
                     self.action(id, w, cx)
                         .bg(rgb(p.surface))
                         .child(div().flex_1())
-                        .child(icon("chevron-right", p.muted, 14.))
+                        .child(p.icon(Icon::ChevronRight, p.muted, 14.))
                         .into_any_element()
                 }
                 Control::Level(level) => self.level_row(level, w, cx).into_any_element(),
                 Control::Suspend | Control::Reboot | Control::Off => self
                     .action(id, w, cx)
                     .child(div().flex_1())
-                    .child(icon("chevron-right", p.muted, 13.))
+                    .child(p.icon(Icon::ChevronRight, p.muted, 13.))
                     .into_any_element(),
                 _ => self.action(id, w, cx).into_any_element(),
             };
@@ -619,7 +621,7 @@ impl Render for QuickSettingsPopover {
         } else {
             header = header.child(self.action(Control::Lock, window, cx)).child(
                 self.action(Control::Power, window, cx)
-                    .child(icon("chevron-down", p.muted, 12.)),
+                    .child(p.icon(Icon::ChevronDown, p.muted, 12.)),
             );
         }
         if self.viewport != viewport {

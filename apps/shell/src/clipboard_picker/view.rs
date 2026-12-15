@@ -4,8 +4,9 @@ use super::{Kind, MAX_ROWS, Operation, Picker, ROW_GAP, ROW_HEIGHT, Row};
 use crate::{
     model::Popover,
     theme::Palette,
-    ui::{Close, LayerArea, Next, Previous, hint, icon},
+    ui::{Close, LayerArea, Next, Previous, hint},
 };
+use crowbar_ui::Icon;
 use crowbar_ui::{
     TextInput,
     compact::{shortcut, signal},
@@ -230,7 +231,7 @@ impl Picker {
                     w.focus(&this.input.focus_handle(cx), cx);
                 }),
             )
-            .child(icon("search", p.muted, if layout.compact { 16. } else { 18. }))
+            .child(p.icon(Icon::Search, p.muted, if layout.compact { 16. } else { 18. }))
             .child(div().flex_1().min_w_0().child(self.input.clone()))
             .when(!self.query.is_empty(), |d| {
                 let reset = div()
@@ -245,7 +246,7 @@ impl Picker {
                     .rounded(px(6.))
                     .cursor_pointer()
                     .hover(move |s| s.bg(rgb(p.surface)))
-                    .child(icon("close", p.muted, 15.))
+                    .child(p.icon(Icon::Close, p.muted, 15.))
                     .on_click(cx.listener(move |this, _, w, cx| {
                         if this.revision == revision && !this.input.read(cx).is_composing() {
                             this.input.update(cx, TextInput::clear);

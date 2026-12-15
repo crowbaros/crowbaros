@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: MIT
 
-use super::{Overlay, Palette, Pt, Screen, Sheet, button, icon, panel};
+use super::{Overlay, Palette, Pt, Screen, Sheet, button, panel};
 use crate::{
     screenshot::{
         SHORTCUT_HEIGHT,
@@ -9,6 +9,7 @@ use crate::{
     },
     ui::palette_keycap,
 };
+use crowbar_ui::Icon;
 use gpui::{prelude::*, *};
 
 impl Overlay {
@@ -75,7 +76,7 @@ impl Overlay {
                     .size(px(button_size))
                     .px_0()
                     .aria_keyshortcuts("Escape")
-                    .child(icon("close", p.muted, 14.))
+                    .child(p.icon(Icon::Close, p.muted, 14.))
                     .on_click(cx.listener(|s, event, w, cx| {
                         if super::controls::fresh(event) {
                             s.close_sheet(w, cx);

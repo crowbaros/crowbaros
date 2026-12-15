@@ -9,7 +9,8 @@
 - `quiet-signal.png`: exact pixels from `docs/branding/crowbaros-brand-kit/wallpapers/quiet-signal-4k.png`, the approved Quiet Signal wallpaper.
 - `logo-horizontal-primary.png`: exact pixels from `docs/branding/crowbaros-brand-kit/logos/png/crowbaros-horizontal-primary@2x.png`, the approved outlined CrowbarOS horizontal primary logo.
 - `logo-horizontal-frost.png`: exact pixels from `docs/branding/crowbaros-brand-kit/logos/png/crowbaros-horizontal-frost@2x.png`, the approved outlined CrowbarOS horizontal Frost logo for neutral Studio Mode.
-- Small SVG controls: original functional 24×24 geometry authored for this shell, 1.7 px rounded strokes. These are interface icons, not replacements for the brand mark.
+- The small SVGs here are the shell's original 24 × 24 drawings for the lock screen, the Agent and its controls. Their appearance stays fixed across icon treatments.
+- The [shared interface family](../../../libs/crowbar-ui/assets/icons/README.md) supplies app symbols, status indicators and controls, including the dock, launcher, Quick Settings and screenshot tools.
 - The harnesses' marks live in `libs/crowbar-ui/assets/harness-marks/`, which Lever Settings shares. Its README says where each came from.
 
 PNG metadata records the pre-existing origin. No new generated artwork was used.

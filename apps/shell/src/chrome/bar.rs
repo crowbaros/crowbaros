@@ -4,6 +4,7 @@ mod menu;
 
 use std::fmt::Write as _;
 
+use crowbar_ui::Icon;
 use gpui::{prelude::*, *};
 use layout::{APP, CHIP, Group, Layout, SHIELD, THREAD, TOOL};
 
@@ -328,7 +329,7 @@ fn timer_button(timer: QuickTimer, fit: Layout, p: Palette, opacity: u8) -> Opti
             )
         })
         .when(!compact && !paused, |d| {
-            d.child(icon(if finished { "check" } else { "clock" }, color, 13.))
+            d.child(p.icon(if finished { Icon::Check } else { Icon::Clock }, color, 13.))
         })
         .child(div().whitespace_nowrap().child(value));
     Some(button)
@@ -458,21 +459,21 @@ impl Bar {
             .when(matches!(fit.group, Group::None | Group::Workspaces), |d| {
                 d.child(
                     button("theme-switcher", "Quick Themes", APP, p.surface, Some(themes))
-                        .child(icon("palette", p.muted, 15.))
+                        .child(p.icon(Icon::Palette, p.muted, 15.))
                         .on_click(
                             cx.listener(|this, _, _, cx| appearance::toggle_theme_switcher(this.model.clone(), cx)),
                         ),
                 )
                 .child(
                     button("lock", "Lock", TOOL, p.surface, None)
-                        .child(icon("lock", p.muted, 13.5))
+                        .child(p.icon(Icon::Lock, p.muted, 13.5))
                         .on_click(move |_, _, _| lock.lock(true)),
                 )
             })
             .when(fit.group != Group::All, |d| {
                 d.child(
                     button("quick-settings", "Quick Settings", TOOL, p.surface, Some(quick))
-                        .child(icon("settings", if quick { p.accent } else { p.muted }, 13.5))
+                        .child(p.icon(Icon::Settings, if quick { p.accent } else { p.muted }, 13.5))
                         .on_click(cx.listener(|this, _, _, cx| quick_settings::toggle(this.model.clone(), cx))),
                 )
             })
@@ -563,7 +564,7 @@ impl Render for Bar {
                         )
                     },
                 )
-                .child(icon("chevron-down", p.on_accent, 10.))
+                .child(p.icon(Icon::ChevronDown, p.on_accent, 10.))
                 .when(using || elsewhere, |d| {
                     d.child(
                         div()

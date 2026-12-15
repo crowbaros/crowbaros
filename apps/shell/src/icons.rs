@@ -4,17 +4,18 @@
 use gpui::{prelude::*, *};
 use std::{collections::HashMap, sync::Arc};
 
-use crate::{catalog, launcher_client, ui::icon};
+use crate::{catalog, launcher_client};
+use crowbar_ui::{Icon, UiPalette};
 
 /// An app's icon: the shell's own for one of Base's apps, in `color`; the
 /// one its entry names, in its own colours; or the generic one.
-pub(crate) fn app_icon(app: &catalog::AppEntry, icons: &Icons, color: u32, size: f32) -> AnyElement {
-    if let Some(name) = app.builtin_icon() {
-        return icon(name, color, size).into_any_element();
+pub(crate) fn app_icon(app: &catalog::AppEntry, icons: &Icons, p: UiPalette, color: u32, size: f32) -> AnyElement {
+    if let Some(symbol) = app.builtin_icon() {
+        return p.icon(symbol, color, size).into_any_element();
     }
     match icons.get(&app.icon_name) {
         Some((_, image)) => img(image.clone()).size(px(size)).into_any_element(),
-        None => icon("application", color, size).into_any_element(),
+        None => p.icon(Icon::Application, color, size).into_any_element(),
     }
 }
 

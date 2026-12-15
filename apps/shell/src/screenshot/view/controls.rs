@@ -1,11 +1,12 @@
 // SPDX-License-Identifier: MIT
 
-use super::{Overlay, Palette, Picker, Pt, Screen, Sheet, button, card, hint, icon, strip};
+use super::{Overlay, Palette, Picker, Pt, Screen, Sheet, button, card, hint, strip};
 use crate::{
     capture::PixelRect,
     screenshot::{coords, picker::Mode},
     ui::palette_keycap,
 };
+use crowbar_ui::Icon;
 use gpui::{prelude::*, *};
 
 pub(super) fn fresh(event: &ClickEvent) -> bool {
@@ -51,7 +52,7 @@ impl Overlay {
             .gap(px(4.))
             .h(height)
             .child(picker.mode.name())
-            .child(icon("chevron-down", p.muted, 12.))
+            .child(p.icon(Icon::ChevronDown, p.muted, 12.))
             .on_click(cx.listener(|s, event, _, cx| {
                 if fresh(event)
                     && !s.busy
@@ -82,7 +83,7 @@ impl Overlay {
                     .items_center()
                     .justify_center()
                     .when(picker.annotate, |el| {
-                        el.bg(rgb(p.accent)).child(icon("check", p.on_accent, 12.))
+                        el.bg(rgb(p.accent)).child(p.icon(Icon::Check, p.on_accent, 12.))
                     }),
             )
             .child("Edit first")
@@ -98,7 +99,7 @@ impl Overlay {
         let cancel = button("capture-cancel", "Cancel", p, false)
             .aria_keyshortcuts("Escape")
             .h(height)
-            .when(small, |el| el.w(height).px_0().child(icon("close", p.text, 14.)))
+            .when(small, |el| el.w(height).px_0().child(p.icon(Icon::Close, p.text, 14.)))
             .when(!small, |el| el.child("Cancel"))
             .on_click(cx.listener(|s, event, w, cx| {
                 if fresh(event) {
