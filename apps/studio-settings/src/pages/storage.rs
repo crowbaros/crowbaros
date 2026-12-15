@@ -1,14 +1,16 @@
 // SPDX-License-Identifier: MIT
 
-use super::common::{PageAction, message_card, page_action_button, page_header, tab_focus};
-use super::{SettingsPage, StorageCollector};
+mod details;
+
+use super::common::{PageAction, fresh_click, message_card, page_action_button, page_header, reveal_group, tab_focus};
+use super::{SettingsPage, SnapshotAction, StorageCollector, choices};
 use crate::Settings;
 use crate::async_state::AsyncState;
+use crate::layout::{self, Layout};
 use crate::storage::{Action, StorageReport, valid_label};
-use crate::system_info::format_bytes;
 use crate::theme::Palette;
-use crowbar_ui::{FONT_MONO, TEXT_BODY, TEXT_LABEL, TextInput, card, divider, section_header};
-use gpui::{Context, Div, Entity, FocusHandle, Focusable, Window, div, prelude::*, px, rgb};
+use crowbar_ui::{TEXT_BODY, TextInput, TextInputStyle, compact::search_field};
+use gpui::{Context, Div, Entity, FocusHandle, Focusable, Role, Stateful, Window, div, prelude::*, px, rgb};
 use std::sync::Arc;
 
 struct RestoreButton {
@@ -20,19 +22,60 @@ struct RestoreButton {
 pub(crate) struct StoragePage {
     state: AsyncState<StorageReport>,
     collect: StorageCollector,
+    execute: SnapshotAction,
     name: Entity<TextInput>,
     create_focus: FocusHandle,
     restore: Vec<RestoreButton>,
+    staged: Option<String>,
 }
 
 impl StoragePage {
-    pub(crate) fn new(collect: StorageCollector, cx: &mut Context<Settings>) -> Self {
+    pub(crate) fn new(collect: StorageCollector, execute: SnapshotAction, cx: &mut Context<Settings>) -> Self {
         Self {
             state: AsyncState::new(),
             collect,
-            name: cx.new(|cx| TextInput::new("Snapshot name", 48, cx).with_aria_label("Snapshot name")),
+            execute,
+            name: cx.new(|cx| {
+                TextInput::new("Snapshot name", 48, cx)
+                    .with_style(TextInputStyle::Bare)
+                    .with_text_size(13.)
+                    .with_line_height(20.)
+                    .with_aria_label("Snapshot name")
+            }),
             create_focus: tab_focus(cx),
             restore: Vec::new(),
+            staged: None,
+        }
+    }
+
+    pub(crate) fn compact_notice(&self, window: &Window) -> Option<&str> {
+        if self.state.is_loading() {
+            Some("Reading…")
+        } else if self.state.busy {
+            Some("Awaiting reply…")
+        } else if self.state.error().is_some() {
+            None
+        } else if self.staged.is_some() {
+            Some("Restore pending")
+        } else if let Some(target) = self.restore.iter().find(|entry| entry.focus.is_focused(window)) {
+            Some(&target.label)
+        } else if !self.state.status.is_empty() {
+            Some("Snapshot created")
+        } else {
+            None
+        }
+    }
+
+    pub(crate) fn snapshot_result(&self) -> Option<String> {
+        if !self.state.status.is_empty() {
+            return Some(self.state.status.clone());
+        }
+        self.staged.as_ref().map(|name| format!("Restore {name} at next boot"))
+    }
+
+    fn remember_restore(&mut self, report: &StorageReport) {
+        if let Ok(inventory) = &report.inventory {
+            self.staged.clone_from(&inventory.pending);
         }
     }
 
@@ -40,7 +83,7 @@ impl StoragePage {
         let Some(inventory) = self.state.value().and_then(|r| r.inventory.as_ref().ok()) else {
             return;
         };
-        if inventory.pending.is_some() || self.state.is_in_flight() {
+        if self.staged.is_some() || self.state.is_in_flight() {
             return;
         }
         let exists = inventory.snapshots.iter().any(|s| s.label == name);
@@ -54,36 +97,40 @@ impl StoragePage {
             None
         };
         if let Some(reason) = reason {
+            self.state.status.clear();
             self.state.error = Some(reason.into());
             cx.notify();
             return;
         }
         self.state.begin_mutation(action.waiting(&name));
         let collect = Arc::clone(&self.collect);
+        let execute = Arc::clone(&self.execute);
         let task = cx.background_executor().spawn(async move {
-            let outcome = action.execute(&name);
+            let outcome = execute(action, &name);
             (outcome, collect(), name)
         });
         cx.spawn(async move |this, cx| {
             let (outcome, report, name) = task.await;
             let _ = this.update(cx, |this, cx| {
                 let page = &mut this.pages.storage;
-                let status = match action {
-                    Action::Create => format!("Created '{name}'."),
-                    Action::Rollback => format!("Rollback to '{name}' is staged for the next boot."),
+                let status = match (&outcome, action) {
+                    (Err(_), _) => String::new(),
+                    (Ok(()), Action::Create) => format!("Created '{name}'."),
+                    (Ok(()), Action::Rollback) => format!("Restore {name} at next boot"),
                 };
                 match report {
-                    Ok(report) => page
-                        .state
-                        .finish_mutation_ok(report, if outcome.is_ok() { status } else { String::new() }),
-                    Err(e) => page
-                        .state
-                        .finish_mutation_err(e, if outcome.is_ok() { status } else { String::new() }),
+                    Ok(report) => {
+                        page.remember_restore(&report);
+                        page.state.finish_mutation_ok(report, status);
+                    }
+                    Err(e) => page.state.finish_mutation_err(e, status),
                 }
                 if let Err(e) = outcome {
                     page.state.error = Some(e);
                 } else if matches!(action, Action::Create) {
                     page.name.update(cx, crowbar_ui::TextInput::clear);
+                } else {
+                    page.staged = Some(name);
                 }
                 cx.notify();
             });
@@ -101,14 +148,15 @@ impl SettingsPage for StoragePage {
     fn prepare_render(&mut self, p: Palette, window: &mut Window, fallback: &FocusHandle, cx: &mut Context<Settings>) {
         let inventory = self.state.value().and_then(|r| r.inventory.as_ref().ok());
         let snapshots = inventory.map_or(&[][..], |i| i.snapshots.as_slice());
+        let pending = self.staged.is_some();
         let same_list = self.restore.len() == snapshots.len()
-            && self
-                .restore
-                .iter()
-                .zip(snapshots)
-                .all(|(button, snapshot)| button.label == snapshot.label && button.created == snapshot.created);
-        let lost_input = inventory.is_none()
-            && (self.name.focus_handle(cx).is_focused(window) || self.create_focus.is_focused(window));
+            && self.restore.iter().zip(snapshots).all(|(button, snapshot)| {
+                button.label == snapshot.label && button.created == snapshot.created && button.focus.tab_stop != pending
+            });
+        let name = self.name.focus_handle(cx).tab_stop(!pending);
+        self.create_focus = self.create_focus.clone().tab_stop(!pending);
+        let lost_input =
+            (inventory.is_none() || pending) && (name.is_focused(window) || self.create_focus.is_focused(window));
         if lost_input || (!same_list && self.restore.iter().any(|button| button.focus.is_focused(window))) {
             window.focus(fallback, cx);
         }
@@ -118,13 +166,13 @@ impl SettingsPage for StoragePage {
                 .map(|snapshot| RestoreButton {
                     label: snapshot.label.clone(),
                     created: snapshot.created.clone(),
-                    focus: tab_focus(cx),
+                    focus: cx.focus_handle().tab_stop(!pending),
                 })
                 .collect();
         }
         self.name.update(cx, |input, _| {
             input.set_palette(p);
-            input.set_disabled(self.state.is_in_flight() || inventory.is_none_or(|i| i.pending.is_some()));
+            input.set_disabled(self.state.is_in_flight() || inventory.is_none() || pending);
         });
     }
 
@@ -142,13 +190,14 @@ impl SettingsPage for StoragePage {
         cx.spawn(async move |this, cx| {
             let result = task.await;
             let _ = this.update(cx, |this, cx| {
-                let state = &mut this.pages.storage.state;
+                let page = &mut this.pages.storage;
                 match result {
                     Ok(report) => {
                         log::info!("STUDIO event=storage-loaded volumes={}", report.volumes.len());
-                        state.finish_ready(report);
+                        page.remember_restore(&report);
+                        page.state.finish_ready(report);
                     }
-                    Err(error) => state.finish_load_failed(error),
+                    Err(error) => page.state.finish_load_failed(error),
                 }
                 cx.notify();
             });
@@ -162,11 +211,10 @@ impl SettingsPage for StoragePage {
     }
 
     fn footer_status(&self) -> String {
-        if !self.state.status.is_empty() {
-            return self.state.status.clone();
-        }
         if self.state.is_loading() {
             "Reading storage…".into()
+        } else if let Some(result) = self.snapshot_result() {
+            result
         } else if let Some(report) = self.state.value() {
             match report.volumes.len() {
                 1 => "1 mounted volume".into(),
@@ -184,7 +232,7 @@ impl SettingsPage for StoragePage {
     fn render(&self, p: Palette, window: &Window, cx: &Context<Settings>) -> Div {
         let page = div().flex().flex_col().gap_4().children(page_header(
             "Storage & Snapshots",
-            "Disk space and the layout of your system volume.",
+            "Available space on mounted volumes and snapshots of your system files.",
             None,
             p,
             window,
@@ -193,129 +241,137 @@ impl SettingsPage for StoragePage {
             return if self.state.is_loading() {
                 page.child(message_card(p, "Reading mounted volumes…"))
             } else {
-                page
+                page.child(message_card(p, "Choose Refresh to read storage again."))
             };
         };
-        let mut snapshots = card(p).p_4().gap_2().child(section_header("System snapshots", None, p));
-        if let Some(root) = report.root().filter(|root| root.fstype == "btrfs") {
-            let path = &root.fsroot;
-            let layout = match root.subvolume_id() {
-                Some(5) => format!("Btrfs top level (ID 5) · mounted root {path}"),
-                Some(id) => format!("Btrfs subvolume ID {id} · mounted root {path}"),
-                None => format!("Btrfs mounted root {path}"),
-            };
-            snapshots = snapshots.child(div().font_family(FONT_MONO).text_size(px(TEXT_LABEL)).child(layout));
-        }
-        snapshots = snapshots.child(
-            div()
-                .text_size(px(TEXT_BODY))
-                .text_color(rgb(p.muted))
-                .child(report.snapshot_status()),
-        );
-        match &report.inventory {
-            Err(reason) => snapshots = snapshots.child(reason.clone()),
-            Ok(inventory) => {
-                let enabled = !self.state.is_in_flight() && inventory.pending.is_none();
-                if let Some(name) = &inventory.pending {
-                    snapshots = snapshots.child(format!("Next boot: restore '{name}'. Your home will be preserved."));
-                }
-                snapshots = snapshots.child(
-                    div()
-                        .flex()
-                        .items_center()
-                        .gap_2()
-                        .child(crate::scroll::target(
-                            div().flex_1().child(self.name.clone()),
-                            self.name.focus_handle(cx).is_focused(window),
-                        ))
-                        .child(
-                            page_action_button(
-                                PageAction {
-                                    id: "snapshot-create".into(),
-                                    focus: &self.create_focus,
-                                    label: "Create snapshot…".into(),
-                                    p,
-                                    primary: true,
-                                    enabled,
-                                },
-                                window,
-                                cx,
-                                |this, _, cx| {
-                                    let name = this.pages.storage.name.read(cx).text().to_owned();
-                                    this.pages.storage.start(Action::Create, name, cx);
-                                },
-                            )
-                            .map(|button| crate::scroll::target(button, self.create_focus.is_focused(window))),
-                        ),
-                );
-                if inventory.snapshots.is_empty() {
-                    snapshots = snapshots.child("No system snapshots yet.");
-                }
-                for (snapshot, button) in inventory.snapshots.iter().zip(&self.restore) {
-                    let focus = &button.focus;
-                    let name = snapshot.label.clone();
-                    let size = snapshot
-                        .exclusive_bytes
-                        .map_or_else(|| "Size delta unavailable".into(), |n| format!("{n} bytes exclusive"));
-                    snapshots = snapshots.child(divider(p)).child(
-                        div()
-                            .flex()
-                            .items_center()
-                            .justify_between()
-                            .gap_2()
-                            .child(
-                                div().flex().flex_col().child(name.clone()).child(
-                                    div()
-                                        .text_color(rgb(p.muted))
-                                        .text_size(px(TEXT_LABEL))
-                                        .child(format!("{} · {size}", snapshot.created)),
-                                ),
-                            )
-                            .child(
-                                page_action_button(
-                                    PageAction {
-                                        id: focus.into(),
-                                        focus,
-                                        label: "Restore…".into(),
-                                        p,
-                                        primary: false,
-                                        enabled,
-                                    },
-                                    window,
-                                    cx,
-                                    move |this, _, cx| this.pages.storage.start(Action::Rollback, name.clone(), cx),
-                                )
-                                .map(|button| crate::scroll::target(button, focus.is_focused(window)))
-                                .aria_label(format!("Restore snapshot {}", snapshot.label)),
-                            ),
-                    );
-                }
-            }
-        }
-        let mut mounts = card(p).p_4().gap_2().child(section_header("Mounted volumes", None, p));
-        for volume in &report.volumes {
-            let capacity = match (volume.avail, volume.size) {
-                (Some(avail), Some(size)) => format!("{} available of {}", format_bytes(avail), format_bytes(size)),
-                (_, Some(size)) => format!("{} total", format_bytes(size)),
-                _ => "Capacity unavailable".into(),
-            };
-            mounts = mounts.child(divider(p)).child(
+        let page = page.child(details::volumes(report, p, window));
+        let stacked = choices::stacked(window);
+        let mut snapshots = details::section(p, window).child(details::layout(report, stacked, p));
+        if let Some(name) = &self.staged {
+            let pending = format!("Restore {name} at next boot");
+            snapshots = snapshots.child(
                 div()
-                    .flex()
-                    .flex_col()
-                    .gap_1()
-                    .child(
-                        div()
-                            .font_family(FONT_MONO)
-                            .text_size(px(TEXT_LABEL))
-                            .child(format!("{} · {}", volume.target, volume.fstype)),
-                    )
-                    .child(div().text_size(px(TEXT_BODY)).text_color(rgb(p.muted)).child(capacity)),
+                    .id("pending-restore")
+                    .role(Role::Status)
+                    .aria_label(pending.clone())
+                    .aria_description("Your home will be preserved.")
+                    .text_size(px(TEXT_BODY))
+                    .child(pending)
+                    .child(div().text_color(rgb(p.muted)).child("Your home will be preserved.")),
             );
         }
-        if report.volumes.is_empty() {
-            mounts = mounts.child("No disk-backed mounts reported.");
+        let inventory = match &report.inventory {
+            Err(reason) => return page.child(snapshots.child(details::message(reason, "snapshots-unavailable", p))),
+            Ok(data) => data,
+        };
+        let enabled = !self.state.is_in_flight() && self.staged.is_none();
+        let compact = Layout::fit(window) == Layout::Compact;
+        let space = Layout::height(window) - Layout::PAGE_BAR - Layout::ACTIONS;
+        let naming = self.name.focus_handle(cx).is_focused(window);
+        let creating = self.create_focus.is_focused(window);
+        let input = search_field(&self.name, None, p, window, cx)
+            .debug_selector(|| "Snapshot input".into())
+            .when(!enabled, |d| {
+                d.cursor_default().capture_any_mouse_down(|event, w, cx| {
+                    if event.button == gpui::MouseButton::Left {
+                        w.prevent_default();
+                        cx.stop_propagation();
+                    }
+                })
+            })
+            .pr_2()
+            .when(compact, |d| d.h(px(28_f32.min(space))))
+            .when(stacked, gpui::Styled::w_full)
+            .when(!stacked, gpui::Styled::flex_1)
+            .map(|d| crate::scroll::target(d, naming));
+        let create = page_action_button(
+            PageAction {
+                id: "snapshot-create".into(),
+                focus: &self.create_focus,
+                label: "Create snapshot…".into(),
+                p,
+                primary: true,
+                enabled,
+            },
+            window,
+            cx,
+            |this, _, cx| {
+                let name = this.pages.storage.name.read(cx).text().to_owned();
+                this.pages.storage.start(Action::Create, name, cx);
+            },
+        )
+        .debug_selector(|| "Create snapshot".into())
+        .map(snapshot_button)
+        .when(compact, layout::small)
+        .map(|d| crate::scroll::target(d, creating));
+        let form = div()
+            .debug_selector(|| "Snapshot form".into())
+            .flex()
+            .min_w_0()
+            .items_center()
+            .gap_2()
+            .when(stacked, |d| d.flex_col().items_start().gap_1())
+            .child(input)
+            .child(create);
+        snapshots = snapshots.child(reveal_group(form, naming || creating, cx));
+        if inventory.snapshots.is_empty() {
+            snapshots = snapshots.child(details::message("No system snapshots yet.", "no-snapshots", p));
         }
-        page.child(snapshots).child(mounts)
+        let numbered = compact && space < 67. && inventory.snapshots.len() > 1;
+        for (index, (entry, button)) in inventory.snapshots.iter().zip(&self.restore).enumerate() {
+            let focus = &button.focus;
+            let name = entry.label.clone();
+            let (title, caption) = if numbered {
+                let number = index + 1;
+                (format!("#{number} {name}"), format!("Restore #{number}…"))
+            } else {
+                (name.clone(), "Restore…".to_owned())
+            };
+            let accessible_name = if numbered {
+                format!("{caption} {name}")
+            } else {
+                format!("Restore snapshot {name}")
+            };
+            let focused = focus.is_focused(window);
+            let restore = page_action_button(
+                PageAction {
+                    id: focus.into(),
+                    focus,
+                    label: caption.clone().into(),
+                    p,
+                    primary: false,
+                    enabled,
+                },
+                window,
+                cx,
+                move |this, _, cx| {
+                    this.navigation.browsing = false;
+                    this.navigation.reveal = true;
+                    this.pages.storage.start(Action::Rollback, name.clone(), cx);
+                },
+            )
+            .debug_selector(move || {
+                if focused && !numbered {
+                    "Focused restore".into()
+                } else {
+                    caption
+                }
+            })
+            .map(snapshot_button)
+            .when(compact, layout::small)
+            .map(|button| crate::scroll::target(button, focused))
+            .aria_label(accessible_name);
+            snapshots = snapshots.child(details::snapshot(entry, title, restore, focused, stacked, p, cx));
+        }
+        page.child(snapshots)
     }
+}
+
+fn snapshot_button(button: Stateful<Div>) -> Stateful<Div> {
+    fresh_click(button)
+        .h(px(28.))
+        .px_2()
+        .rounded(px(6.))
+        .flex_none()
+        .whitespace_nowrap()
 }

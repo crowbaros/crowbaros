@@ -113,7 +113,7 @@ impl StorageReport {
                 Some(true) => {
                     "System files and /home share a Btrfs subvolume. Rolling it back would also roll back files in /home."
                 }
-                Some(false) if self.inventory.is_ok() => "System snapshots exclude /home.",
+                Some(false) if self.inventory.is_ok() => "Snapshots exclude /home.",
                 Some(false) => "/home is on a separate subvolume or filesystem.",
                 None => "The location of /home could not be verified. Snapshot creation and rollback are unavailable.",
             },

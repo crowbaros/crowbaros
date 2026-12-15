@@ -10,6 +10,7 @@ mod device_pages;
 mod displays;
 mod history;
 mod sound;
+mod storage;
 
 pub(crate) fn publish_accent(
     paths: &crowbar_actions::appearance::AppearancePaths,
@@ -383,6 +384,7 @@ pub(crate) mod tests {
             network: Arc::new(FakeNetwork::default()),
             bluetooth: Arc::new(FakeBluetooth::default()),
             audio: Arc::new(FakeAudio),
+            snapshot_action: Arc::new(|_, _| panic!("unexpected snapshot action")),
             collect_storage: Arc::new(|| {
                 let vol: Volume = serde_json::from_value(serde_json::json!({
                     "target": "/",

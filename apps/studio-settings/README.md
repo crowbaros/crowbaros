@@ -411,25 +411,49 @@ see **Version**. In narrow windows, values wrap below their labels.
 
 ## Storage & Snapshots
 
-Open **Storage** to see mounted disks, free space, the Btrfs root and its
-read-only system snapshots. Studio Settings lists snapshots through
-[`crowbar-actions`](../../libs/crowbar-actions/README.md) (`snapshots list`),
-which asks Base's root helper with no password and no `sudo` rule. Each entry
-shows its creation time and the space Btrfs charges exclusively to it. Btrfs
-may temporarily have no size estimate while it rescans quotas.
+Open **Storage** to see the available space and total size of each
+mounted volume. The root volume comes first. In a narrow window the
+figures appear below the mount point and file system. Volumes on the
+same Btrfs file system can share space.
 
-Enter a unique name and choose **Create snapshot…**, or choose **Restore…**
-beside the snapshot you want. Names start with a letter or digit and can
-also contain hyphens and underscores, up to 48 ASCII characters. Studio
-Settings calls `snapshots create` or `snapshots restore` in `crowbar-actions`,
-and Base's root helper raises Fulcrum's ask with the exact change: no
-terminal and no password. Press `Ctrl+Alt+Enter` or click **Yes** once the
-ask is ready; `Escape` or **No** cancels and changes nothing. Studio Settings
-refreshes the inventory after the person answers.
+**System snapshots** shows the root layout and explains whether
+snapshots exclude `/home`. Each entry shows its creation time and the
+space Btrfs charges exclusively to it. **Exclusive size unknown**
+means Btrfs has no estimate, which can happen during a quota rescan.
 
-A staged restore takes effect at the next boot. The person's home stays
-mounted from its permanent subvolume, including changes made after staging.
-Older shared-home images can display storage usage but cannot stage a restore.
+Tab to **Snapshot name** and enter a unique name of up to 48 ASCII
+characters. Start with a letter or digit. The rest can include letters,
+digits, hyphens and underscores. Choose **Create snapshot…** to make a
+read-only snapshot. To restore one, choose **Restore…** beside or below
+its name. The creation time and exclusive size follow. Tab and Shift+Tab
+bring each name and its button into view together when they fit. In
+very short windows, the names and buttons in a list of snapshots have
+matching numbers.
+
+Studio Settings lists snapshots through
+[`crowbar-actions`](../../libs/crowbar-actions/README.md) (`snapshots list`).
+Reading the list requires no password or `sudo` rule. For `snapshots create`
+and `snapshots restore`, Base’s root helper opens Fulcrum’s ask with the
+exact change. Press `Ctrl+Alt+Enter` or click **Yes** once the ask is ready.
+Press `Escape` or choose **No** to cancel. A cancelled creation keeps the
+name so you can try again.
+
+Studio Settings refreshes the list after you answer. In a small window,
+if it cannot reread the mounted volumes, open **Error details** to check
+which change succeeded. Press `F5` to read the list again.
+
+Studio Settings names the snapshot scheduled for the next boot. In a
+small window the footer shows **Restore pending**. Creation and restore
+stay disabled until the pending restore clears.
+Your home stays on its permanent subvolume, including changes made after
+you requested the restore. Older images that share a subvolume with
+`/home` can display storage usage but cannot stage a restore.
+
+![Three mounted volumes above the Btrfs layout and empty snapshot list in One Light](docs/assets/storage-overview.webp)
+
+| Root volume | Snapshot scope | Snapshot name |
+| --- | --- | --- |
+| ![Available and total space on the root volume in One Light](docs/assets/storage-space.webp) | ![The Btrfs top level and the message that snapshots exclude /home in One Dark](docs/assets/storage-scope.webp) | ![Focus in the name field with Create snapshot on its own line in One Light](docs/assets/storage-name.webp) |
 
 ## Controls and preferences
 
