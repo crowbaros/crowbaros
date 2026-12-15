@@ -8,8 +8,31 @@ use std::sync::{
     Arc, Mutex,
     atomic::{AtomicBool, Ordering},
 };
+use std::time::Duration;
 
-type Save = Arc<dyn Fn(SpellingEdit) + Send + Sync>;
+/// Retry opening a local subscription on a worker until it starts or its owner cancels.
+pub fn subscribe<W: Send + 'static>(cx: &App, mut start: impl FnMut() -> Option<W> + Send + 'static) -> gpui::Task<W> {
+    let executor = cx.background_executor().clone();
+    cx.background_executor().spawn(async move {
+        let mut delay = Duration::from_millis(200);
+        loop {
+            if let Some(handle) = start() {
+                return handle;
+            }
+            executor.timer(delay).await;
+            delay = (delay * 2).min(Duration::from_secs(5));
+        }
+    })
+}
+
+/// A personal edit was superseded before dispatch or could not be saved.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum SaveError {
+    Outdated,
+    Failed,
+}
+
+type Save = Arc<dyn Fn(SpellingEdit) -> Result<(), SaveError> + Send + Sync>;
 
 struct Vocabulary {
     words: Vec<String>,
@@ -53,11 +76,14 @@ impl Dictionary {
     }
 
     /// Save an explicit menu choice off the UI thread. Only a published snapshot changes the checker.
-    pub fn change(&self, edit: SpellingEdit, cx: &App) {
-        if self.is_current() {
-            let save = self.0.save.clone();
-            cx.background_executor().spawn(async move { save(edit) }).detach();
-        }
+    pub fn change(&self, edit: SpellingEdit, cx: &App) -> gpui::Task<Result<(), SaveError>> {
+        let dictionary = self.clone();
+        cx.background_executor().spawn(async move {
+            if !dictionary.is_current() {
+                return Err(SaveError::Outdated);
+            }
+            (dictionary.0.save)(edit)
+        })
     }
 }
 
@@ -99,7 +125,7 @@ impl Drop for Settings {
 pub fn install<W: 'static>(
     watch: W,
     updates: async_channel::Receiver<Option<SpellingSnapshot>>,
-    save: impl Fn(SpellingEdit) + Send + Sync + 'static,
+    save: impl Fn(SpellingEdit) -> Result<(), SaveError> + Send + Sync + 'static,
     cx: &mut App,
 ) {
     let save: Save = Arc::new(save);
@@ -130,6 +156,30 @@ mod tests {
     use gpui::AppContext as _;
 
     #[gpui::test]
+    fn startup_watch_failures_back_off_until_the_subscription_opens(cx: &mut gpui::TestAppContext) {
+        let (tx, rx) = async_channel::unbounded();
+        let mut attempts = 0;
+        let task = cx.update(|cx| {
+            subscribe(cx, move || {
+                attempts += 1;
+                tx.try_send(attempts).unwrap();
+                (attempts == 3).then_some(attempts)
+            })
+        });
+        cx.run_until_parked();
+        assert_eq!(rx.try_recv(), Ok(1));
+        for (delay, attempt) in [(200, 2), (400, 3)] {
+            cx.executor().advance_clock(Duration::from_millis(delay - 1));
+            cx.run_until_parked();
+            assert!(rx.try_recv().is_err());
+            cx.executor().advance_clock(Duration::from_millis(1));
+            cx.run_until_parked();
+            assert_eq!(rx.try_recv(), Ok(attempt));
+        }
+        assert_eq!(cx.foreground_executor().block_test(task), 3);
+    }
+
+    #[gpui::test]
     fn a_field_open_before_the_subscription_receives_every_change(cx: &mut gpui::TestAppContext) {
         let field = cx.new(|cx| {
             Dictionary::observe(cx, |states: &mut Vec<bool>, cx| {
@@ -140,7 +190,7 @@ mod tests {
         let (tx, rx) = async_channel::bounded(1);
         let state = |enabled| Some(SpellingSnapshot { enabled, words: vec![] });
         tx.try_send(state(true)).unwrap();
-        cx.update(|cx| install((), rx, |_| {}, cx));
+        cx.update(|cx| install((), rx, |_| Ok(()), cx));
         cx.run_until_parked();
         for enabled in [true, false, true] {
             tx.try_send(state(enabled)).unwrap();
@@ -162,10 +212,17 @@ mod tests {
             })
         };
         tx.try_send(state(true, &[])).unwrap();
-        cx.update(|cx| install((), rx, move |edit| save.try_send(edit).unwrap(), cx));
+        cx.update(|cx| {
+            install(
+                (),
+                rx,
+                move |edit| save.try_send(edit).map_err(|_| SaveError::Failed),
+                cx,
+            );
+        });
         let first = cx.update(|cx| Dictionary::current(cx).unwrap());
-        cx.update(|cx| first.change(SpellingEdit::Add("Northwind".into()), cx));
-        cx.run_until_parked();
+        let save = cx.update(|cx| first.change(SpellingEdit::Add("Northwind".into()), cx));
+        assert_eq!(cx.foreground_executor().block_test(save), Ok(()));
         assert_eq!(edits.try_recv().unwrap(), SpellingEdit::Add("Northwind".into()));
         assert!(first.is_current());
         assert!(first.0.words.is_empty());
@@ -178,14 +235,19 @@ mod tests {
         cx.run_until_parked();
         assert!(!second.is_current());
         assert!(cx.update(|cx| Dictionary::current(cx)).is_none());
-        cx.update(|cx| second.change(SpellingEdit::Remove("Northwind".into()), cx));
-        cx.run_until_parked();
+        let stale = cx.update(|cx| second.change(SpellingEdit::Remove("Northwind".into()), cx));
+        assert_eq!(cx.foreground_executor().block_test(stale), Err(SaveError::Outdated));
         assert!(edits.try_recv().is_err());
         tx.try_send(state(true, &["Northwind"])).unwrap();
         cx.run_until_parked();
         let third = cx.update(|cx| Dictionary::current(cx).unwrap());
         assert!(third.is_current());
         assert!(!second.is_current());
+        drop(edits);
+        let failed = cx.update(|cx| third.change(SpellingEdit::Remove("Northwind".into()), cx));
+        assert_eq!(cx.foreground_executor().block_test(failed), Err(SaveError::Failed));
+        assert!(third.is_current());
+        assert_eq!(third.0.words, ["Northwind"]);
         tx.try_send(None).unwrap();
         cx.run_until_parked();
         assert!(!third.is_current());

@@ -44,22 +44,17 @@ impl SpellingControl {
 
     fn watch(paths: SpellingPaths, cx: &mut Context<Settings>) {
         let (tx, rx) = async_channel::bounded(1);
-        let subscribe = cx
-            .background_executor()
-            .spawn(async move { SpellingWatcher::spawn_with(paths, move |_| tx.force_send(()).is_ok()) });
-        cx.spawn(async move |this, cx| {
-            let Ok(handle) = subscribe.await else { return };
-            if this
-                .update(cx, |_, cx| cx.on_release(move |_, _| drop(handle)).detach())
-                .is_err()
-            {
-                return;
-            }
+        let subscribe = crowbar_ui::spelling::subscribe(cx, move || {
+            let tx = tx.clone();
+            SpellingWatcher::spawn_with(paths.clone(), move |_| tx.force_send(()).is_ok()).ok()
+        });
+        let task = cx.spawn(async move |this, cx| {
+            let _handle = subscribe.await;
             while rx.recv().await.is_ok() {
                 if this
                     .update(cx, |this, cx| {
                         if this.page == PageId::Input {
-                            this.pages.input.spelling.refresh(cx);
+                            this.pages.input.spelling.observe(cx);
                         }
                     })
                     .is_err()
@@ -67,16 +62,26 @@ impl SpellingControl {
                     break;
                 }
             }
-        })
-        .detach();
+        });
+        cx.on_release(move |_, _| drop(task)).detach();
     }
 
     pub(super) fn refresh(&mut self, cx: &mut Context<Settings>) {
-        if !self.state.begin_refresh() {
-            self.refresh_again = true;
-        } else {
-            self.run(None, cx);
+        if self.state.can_refresh() {
+            self.state.error = None;
         }
+        self.observe(cx);
+    }
+
+    fn observe(&mut self, cx: &mut Context<Settings>) {
+        if self.state.is_in_flight() {
+            self.refresh_again = true;
+            return;
+        }
+        let previous = self.state.error.take();
+        self.state.begin_refresh();
+        self.state.error = previous;
+        self.run(None, cx);
     }
 
     fn run(&mut self, change: Option<bool>, cx: &mut Context<Settings>) {
@@ -105,12 +110,14 @@ impl SpellingControl {
                         state.finish_mutation_err("Could not save the spelling setting. Try again.", "");
                     }
                 } else if let Some(value) = saved {
+                    let previous = state.error.take();
                     state.finish_ready(value);
+                    state.error = previous;
                 } else {
                     state.finish_unavailable("Spelling settings unavailable. Choose Refresh to try again.");
                 }
                 if std::mem::take(&mut control.refresh_again) {
-                    control.refresh(cx);
+                    control.observe(cx);
                 }
                 cx.notify();
             });
@@ -170,5 +177,40 @@ impl SpellingControl {
                     .text_color(rgb(p.muted))
                     .child(detail),
             )
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use crate::{Settings, tree_tests::tests::fake_backends};
+
+    #[gpui::test]
+    fn a_watch_update_during_a_failed_save_keeps_the_error_until_retry(cx: &mut gpui::TestAppContext) {
+        let dir = tempfile::tempdir().unwrap();
+        let (paths, backends) = fake_backends(&dir);
+        let lock = paths.config_dir().join("spelling.lock");
+        std::fs::create_dir(&lock).unwrap();
+        let (view, cx) = cx.add_window_view(|w, cx| Settings::new(paths, backends, w, cx));
+        view.update(cx, |this, cx| {
+            let control = &mut this.pages.input.spelling;
+            assert!(control.state.begin_mutation(""));
+            control.run(Some(false), cx);
+            control.observe(cx);
+        });
+        cx.run_until_parked();
+        std::fs::remove_dir(lock).unwrap();
+        view.update(cx, |this, cx| {
+            let control = &mut this.pages.input.spelling;
+            assert!(control.state.value().unwrap().enabled);
+            assert!(control.state.error().is_some());
+            assert!(control.state.begin_mutation(""));
+            control.run(Some(false), cx);
+        });
+        cx.run_until_parked();
+        cx.read(|cx| {
+            let state = &view.read(cx).pages.input.spelling.state;
+            assert!(!state.value().unwrap().enabled);
+            assert!(state.error().is_none());
+        });
     }
 }

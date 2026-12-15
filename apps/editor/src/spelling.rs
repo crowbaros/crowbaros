@@ -10,13 +10,13 @@ pub(super) fn install(cx: &mut gpui::App) {
     let Ok(paths) = SpellingPaths::for_user() else { return };
     let (sender, updates) = async_channel::bounded(1);
     let watch_paths = paths.clone();
-    let task = cx
-        .background_executor()
-        .spawn(async move { subscribe(watch_paths, move |snapshot| sender.force_send(snapshot).is_ok()) });
+    let task = crowbar_ui::spelling::subscribe(cx, move || {
+        let sender = sender.clone();
+        subscribe(watch_paths.clone(), move |snapshot| sender.force_send(snapshot).is_ok()).ok()
+    });
     cx.spawn(async move |cx| {
-        if let Ok(watch) = task.await {
-            cx.update(|cx| crowbar_ui::spelling::install(watch, updates, move |edit| change(&paths, edit), cx));
-        }
+        let watch = task.await;
+        cx.update(|cx| crowbar_ui::spelling::install(watch, updates, move |edit| change(&paths, edit), cx));
     })
     .detach();
 }
@@ -33,11 +33,13 @@ fn subscribe(
     })
 }
 
-fn change(paths: &SpellingPaths, edit: SpellingEdit) {
-    let _ = match edit {
+fn change(paths: &SpellingPaths, edit: SpellingEdit) -> Result<(), crowbar_ui::spelling::SaveError> {
+    match edit {
         SpellingEdit::Add(word) => spelling::add(paths, &SpellingWordArgs { word }),
         SpellingEdit::Remove(word) => spelling::remove(paths, &SpellingWordArgs { word }),
-    };
+    }
+    .map(drop)
+    .map_err(|_| crowbar_ui::spelling::SaveError::Failed)
 }
 
 #[cfg(test)]
@@ -57,7 +59,15 @@ mod tests {
         };
         let (watch, next) = listen();
         assert!(next().enabled);
-        change(&paths, SpellingEdit::Add("Northwind".into()));
+        let lock = home.path().join("config/spelling.lock");
+        std::fs::create_dir_all(&lock).unwrap();
+        assert_eq!(
+            change(&paths, SpellingEdit::Add("Northwind".into())),
+            Err(crowbar_ui::spelling::SaveError::Failed)
+        );
+        assert!(spelling::snapshot(&paths).unwrap().words.is_empty());
+        std::fs::remove_dir(lock).unwrap();
+        change(&paths, SpellingEdit::Add("Northwind".into())).unwrap();
         assert_eq!(next().words, ["Northwind"]);
         assert_eq!(spelling::snapshot(&paths).unwrap().words, ["Northwind"]);
         spelling::set(&paths, &SpellingSetArgs { enabled: false }).unwrap();
@@ -67,7 +77,7 @@ mod tests {
         spelling::set(&paths, &SpellingSetArgs { enabled: true }).unwrap();
         let (_watch, next) = listen();
         assert_eq!(next().words, ["Northwind"]);
-        change(&paths, SpellingEdit::Remove("northwind".into()));
+        change(&paths, SpellingEdit::Remove("northwind".into())).unwrap();
         assert!(next().words.is_empty());
         assert!(spelling::snapshot(&paths).unwrap().words.is_empty());
     }

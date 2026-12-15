@@ -27,7 +27,9 @@ pub(crate) fn install(launcher: &LauncherClient, cx: &mut gpui::App) {
         stop,
         updates,
         move |edit| {
-            let _ = writer.done(&Request::ChangeSpelling { edit });
+            writer
+                .done(&Request::ChangeSpelling { edit })
+                .map_err(|_| crowbar_ui::spelling::SaveError::Failed)
         },
         cx,
     );
@@ -68,13 +70,15 @@ fn follow(launcher: &LauncherClient, stop: &UnixStream, updates: &Updates, delay
         }
         let bytes = read_buffered_bounded_bytes(&mut reader, MAX_SPELLING_REPLY_BYTES, true)?;
         let next = match serde_json::from_slice::<Reply<SpellingSnapshot>>(&bytes)? {
-            Reply::Accepted(saved) => Some(saved),
+            Reply::Accepted(saved) => {
+                *delay = RETRY;
+                Some(saved)
+            }
             Reply::Refused(_) => None,
         };
         if updates.force_send(next).is_err() {
             return Ok(());
         }
-        *delay = RETRY;
         initial = None;
     }
 }
@@ -84,6 +88,27 @@ mod tests {
     use super::*;
     use crowbar_protocol::launcher::MAX_SHELL_REQUEST_BYTES;
     use std::{io::Read, os::unix::net::UnixListener, sync::mpsc};
+
+    #[test]
+    fn a_refused_watch_does_not_reset_the_retry_delay() {
+        let home = tempfile::tempdir().unwrap();
+        let path = home.path().join("socket");
+        let listener = UnixListener::bind(&path).unwrap();
+        let client = LauncherClient::with_socket(path);
+        let (_stop, worker) = UnixStream::pair().unwrap();
+        let (sender, updates) = async_channel::bounded(1);
+        let serve = std::thread::spawn(move || {
+            let (mut stream, _) = listener.accept().unwrap();
+            stream.set_read_timeout(Some(TIMEOUT)).unwrap();
+            read_buffered_bounded_bytes(&mut BufReader::new(&stream), MAX_SHELL_REQUEST_BYTES, false).unwrap();
+            write_json_line(&mut stream, &Reply::<SpellingSnapshot>::refused("Busy")).unwrap();
+        });
+        let mut delay = Duration::from_secs(4);
+        assert!(follow(&client, &worker, &sender, &mut delay).is_err());
+        serve.join().unwrap();
+        assert!(updates.try_recv().unwrap().is_none());
+        assert_eq!(delay, Duration::from_secs(4));
+    }
 
     #[test]
     fn a_lost_connection_clears_the_dictionary_until_a_fresh_snapshot_arrives() {
