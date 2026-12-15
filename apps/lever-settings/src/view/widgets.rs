@@ -571,14 +571,8 @@ pub(super) fn named_action(
     ghost_icon_action(id, text.into(), label, danger, enabled, ctx, on_click)
         .h(px(32.))
         .rounded(px(8.))
-        .text_color(rgb(if danger { ctx.palette.danger } else { ctx.palette.text }))
-        .when(!enabled, |button| disabled_button(button, ctx.palette))
+        .text_color(rgb(if danger { ctx.palette.danger } else { ctx.palette.focus }))
         .font_weight(FontWeight::SEMIBOLD)
-        .border_color(rgb(if ctx.focused && enabled {
-            ctx.palette.focus
-        } else {
-            ctx.palette.line
-        }))
 }
 
 /// Quiet borderless ghost action with an explicit AccessKit `aria_label` (used
@@ -678,12 +672,11 @@ pub(crate) fn dropdown_wrap(
 fn disabled_button(button: Stateful<Div>, palette: UiPalette) -> Stateful<Div> {
     button
         .bg(rgb(palette.surface_elevated))
-        .border_color(rgb(palette.line))
+        .border_color(gpui::transparent_black())
         .text_color(rgb(palette.muted))
         .opacity(if palette.is_dark { 0.58 } else { 0.72 })
 }
 
-/// Subtle bordered control reserved for primary or explicit confirmation actions.
 pub(crate) fn subtle_button(
     id: impl Into<SharedString>,
     label: impl Into<SharedString>,
@@ -695,12 +688,12 @@ pub(crate) fn subtle_button(
 ) -> Stateful<Div> {
     let palette = ctx.palette;
     let label = label.into();
-    let (bg, fg, border) = if primary {
-        (palette.accent, palette.on_accent, palette.accent)
+    let (bg, fg) = if primary {
+        (rgb(palette.accent), palette.on_accent)
     } else if danger {
-        (palette.danger, palette.on_danger(), palette.danger)
+        (rgb(palette.danger), palette.on_danger())
     } else {
-        (palette.canvas, palette.text, palette.line)
+        (rgb(palette.focus).opacity(0.09), palette.text)
     };
     let el = div()
         .id(id.into())
@@ -710,9 +703,12 @@ pub(crate) fn subtle_button(
         .flex_none()
         .px(px(12.0))
         .rounded(px(8.0))
-        .bg(rgb(bg))
+        .bg(bg)
         .border_1()
-        .border_color(rgb(if ctx.focused && enabled { palette.focus } else { border }))
+        .border_color(gpui::transparent_black())
+        .when(ctx.focused && enabled && !primary && !danger, |d| {
+            d.border_color(rgb(palette.focus))
+        })
         .flex()
         .items_center()
         .justify_center()
@@ -788,11 +784,8 @@ pub(crate) fn select_trigger(
         .rounded(px(8.0))
         .bg(rgb(palette.canvas))
         .border_1()
-        .border_color(rgb(if open || (ctx.focused && enabled) {
-            palette.focus
-        } else {
-            palette.line
-        }))
+        .border_color(gpui::transparent_black())
+        .when(open || (ctx.focused && enabled), |d| d.border_color(rgb(palette.focus)))
         .flex()
         .items_center()
         .justify_between()

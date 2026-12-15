@@ -255,6 +255,12 @@ The 24px bar stays quiet and carries no window taskbar; the dock is the primary 
 - **Crowded docks** keep Applications on the left and the minimized count, when present, on the right. Shrink the app and window slots together down to 20px. If they still do not fit, page through them with arrows or move by whole slots with the wheel. Keep the item with an open menu in view.
 - **Dock menus** keep the windows together above the app commands. Use the running dot, minimized ring and current-window dash when listing several windows from one app. Show shared details once. Keep the commands in reach while a long list scrolls by whole rows. Give keyboard focus a tinted background and keep each secondary action beside its window.
 
+### Lever and Lever Settings
+
+Group related controls with space, aligned labels and a quiet fill for the current choice. Let more space separate groups. Keep the Model picker, menus and lists free of rules between rows or columns. Reserve visible edges for a field, a floating panel, a resize handle or a focus indicator. Keep keyboard focus distinct from selection.
+
+Give the main action the strongest fill. Use short text actions for secondary choices and familiar icons for repeated actions. Keep hover and focus visible across the full target. Put a warning or a lock beside the reason a choice is limited. The switch shows the person's own choice.
+
 ### Screenshot controls
 
 Keep capture mode, **Edit first**, shortcuts and Cancel in a fixed order along one edge of the frozen display. Give **Edit first** its own checkbox. Show the effect of a quick capture and reserve the filled button for confirming a selection. Hide the controls during a drag and put the dimensions outside the region when space permits. Space moves the controls to the opposite edge.

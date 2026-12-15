@@ -451,14 +451,6 @@ fn render_setup(
         );
     }
 
-    pane = pane.child(
-        div()
-            .mx(px(16.))
-            .mt(px(if roomy { 10. } else { 2. }))
-            .h(px(1.))
-            .bg(gpui::rgba((palette.line << 8) | 0x50)),
-    );
-
     let accent_trig_focus = view.focus_for("detail-accent-trigger", cx);
     let accent_trig_focused = accent_trig_focus.is_focused(window);
     let accent_trigger = attach_activation_custom_border(
@@ -485,13 +477,11 @@ fn render_setup(
             )
             .child(Icon::Expand(view.editor() == Some(&Editor::Accent)).draw(14., palette.muted))
             .border_1()
-            .border_color(rgb(
-                if view.editor() == Some(&Editor::Accent) || (accent_trig_focused && connected) {
-                    palette.focus
-                } else {
-                    palette.line
-                },
-            ))
+            .border_color(gpui::transparent_black())
+            .when(
+                view.editor() == Some(&Editor::Accent) || (accent_trig_focused && connected),
+                |d| d.border_color(rgb(palette.focus)),
+            )
             .when(connected, |d| d.cursor_pointer().hover(|s| s.opacity(0.85))),
         &accent_trig_focus,
         accent_trig_focused,
@@ -507,7 +497,7 @@ fn render_setup(
             div()
                 .w_full()
                 .px(px(16.0))
-                .pt(px(if roomy { 10. } else { 4. }))
+                .pt(px(if roomy { 20. } else { 8. }))
                 .pb(px(if roomy { 8. } else { 0. }))
                 .flex()
                 .flex_col()
