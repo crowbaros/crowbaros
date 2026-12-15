@@ -6,7 +6,9 @@ description: Use on CrowbarOS when the person says “Run the council” or asks
 # Council
 
 Give three reviewers the same change to read independently. The parent
-thread weighs their findings and gives the person one answer.
+thread weighs their findings and gives the person one answer. Use this
+for “Run the council on this change”. A request for a second opinion
+alone does not call for three reviewers.
 
 ## Choose the reviewers
 
