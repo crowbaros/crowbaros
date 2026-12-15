@@ -99,9 +99,10 @@ impl<T> AsyncState<T> {
         if self.is_in_flight() {
             return false;
         }
-        if matches!(self.data, AsyncData::Idle) {
+        if matches!(self.data, AsyncData::Idle | AsyncData::Failed(_)) {
             self.data = AsyncData::Loading;
         }
+        self.status.clear();
         self.refreshing = true;
         self.error = None;
         true

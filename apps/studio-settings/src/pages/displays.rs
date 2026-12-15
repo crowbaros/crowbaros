@@ -346,12 +346,12 @@ impl DisplaysState {
     pub(crate) fn footer_status(&self) -> String {
         if !self.async_state.status.is_empty() {
             self.async_state.status.clone()
+        } else if self.async_state.is_loading() {
+            "Reading displays…".into()
         } else if self.async_state.unavailable().is_some() {
             "Display controls unavailable".into()
         } else if self.dirty() {
             "Pending display changes · not applied".into()
-        } else if self.async_state.is_loading() {
-            "Reading displays…".into()
         } else {
             "Display settings up to date".into()
         }

@@ -110,7 +110,6 @@ impl SettingsPage for StoragePage {
         if !self.state.begin_refresh() {
             return false;
         }
-        self.state.status.clear();
         let collect = Arc::clone(&self.collect);
         let task = cx.background_executor().spawn(async move { collect() });
         cx.notify();

@@ -406,7 +406,11 @@ impl Settings {
         page_action_button(
             PageAction {
                 id: "error-reload".into(),
-                focus: &self.reload_focus,
+                focus: if self.page == PageId::Appearance {
+                    &self.reload_focus
+                } else {
+                    &self.footer_refresh_focus
+                },
                 label: active.reload_label().into(),
                 p,
                 primary: false,
@@ -469,6 +473,9 @@ impl Settings {
         );
         let handle = &self.navigation.message;
         div()
+            .when(self.page != PageId::Appearance, |panel| {
+                panel.on_action(cx.listener(Self::reload))
+            })
             .flex()
             .flex_col()
             .flex_1()
