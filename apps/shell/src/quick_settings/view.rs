@@ -272,9 +272,9 @@ impl QuickSettingsPopover {
             .h(px(layout.action))
             .px(px(if layout.compact { 5. } else { 7. }))
             .when(disabled, |d| d.opacity(0.65))
-            .when(!disabled, |d| {
-                d.cursor_pointer()
-                    .hover(move |style| style.bg(rgba((p.text << 8) | 0x12)))
+            .when(!disabled, |d| d.cursor_pointer())
+            .when(!disabled && w.is_window_hovered(), |d| {
+                d.hover(move |style| style.bg(rgba((p.text << 8) | 0x12)))
             })
             .when(handle.is_focused(w) && w.last_input_was_keyboard(), |d| {
                 focus_ring(d, p.ui)
