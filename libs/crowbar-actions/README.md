@@ -875,8 +875,13 @@ In one request, `reset` clears the local `interface`, `monospace` or
 `both` first. Then `pairing` chooses the families and explicit role
 settings take precedence. Locks apply last. Editing a role under an
 existing lock changes its local value. Include the corresponding lock
-flag with `true` to lock the edited value as well. Omit unused keys.
-An empty `typography` object, unknown keys and null values are refused.
+flag with `true` to lock the edited value as well. On a theme with no
+local choice, a partial edit starts from the bundled defaults. To keep
+a locked family while changing its size across themes, specify the
+family, size and weight together with the lock flag.
+
+Omit unused keys. An empty `typography` object, unknown keys and null
+values are refused.
 
 In the response, `typography.interface` and `typography.monospace` each
 give the requested `family`, `size`, `weight` and `source`. A source of

@@ -211,9 +211,10 @@ two families separately.
 The sample names the face in use. If an optional family is missing or
 cannot draw the sample text reliably, the app uses the corresponding
 Crowbar face and remembers your choice. Both Crowbar families work
-offline. After installing a font, reopen the app to check it again.
-If a family lacks the exact weight you chose, the app requests the
-closest match.
+offline. The app checks all three weights, including the ones it
+uses for emphasis. When an exact weight is missing, it checks the
+closest match. After installing a font, reopen the app to check it
+again. The shell checks for installed fonts when it starts.
 
 | Inter missing | Inter installed |
 | --- | --- |

@@ -133,8 +133,11 @@ historical behavior evidence, not a current Fedora workflow.
   picker. Notifications measure the displayed fonts again when they
   change. The timer uses monospace digits. When the clock and timer
   share a single narrow column, both use 10px text to fit the bar.
-  A font change alone sends no frame command to Fulcrum. The lock
-  screen and protected confirmation prompts keep their own text.
+  The shell checks installed fonts at startup. A saved change takes
+  effect immediately for fonts it found. To pick up a new installation,
+  start a new session. A font change alone sends no frame command to
+  Fulcrum. The lock screen and protected confirmation prompts keep
+  their own text.
 - The dock shows Applications, then the person's pinned apps in pin order,
   then the apps that run and are not pinned, in the order they started. Each
   app keeps its slot while it stays, is drawn with its entry's icon, and
