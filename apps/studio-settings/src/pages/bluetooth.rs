@@ -4,12 +4,13 @@
 use crate::Settings;
 use crate::async_state::AsyncState;
 use crate::bluetooth::{BluetoothAdapter, BluetoothBackend, BluetoothDevice, BluetoothError, BluetoothState};
-use crate::pages::SettingsPage;
-use crate::pages::common::{message_card, page_button, page_header, tab_focus, toggled, unavailable_card};
+use crate::layout::Layout;
+use crate::pages::common::{PageAction, device_button, message_card, page_header, tab_focus, toggled};
+use crate::pages::{SettingsPage, choices};
 use crate::theme::Palette;
 use crowbar_ui::{
-    FONT_MONO, TEXT_BODY, TEXT_LABEL, TEXT_SECTION, TEXT_TECHNICAL, action_chip, badge, card, divider, section_header,
-    toggle_pill,
+    FONT_MONO, TEXT_BODY, TEXT_LABEL, TEXT_SECTION, TEXT_SUPPORTING, TEXT_TECHNICAL, action_chip, badge, card, divider,
+    section_header, toggle_pill,
 };
 use gpui::{Context, Div, FocusHandle, FontWeight, Role, Window, div, prelude::*, px, rgb};
 use std::sync::Arc;
@@ -57,6 +58,24 @@ impl BluetoothPageState {
         }
     }
 
+    pub(crate) fn compact_notice(&self) -> Option<&'static str> {
+        if self.async_state.is_loading() {
+            return Some("Reading…");
+        }
+        if self.async_state.busy {
+            return Some("Working…");
+        }
+
+        Some(match self.async_state.value()? {
+            BluetoothState::NoAdapter => "No adapter",
+            BluetoothState::Unavailable(_) => "Unavailable",
+            BluetoothState::Available { adapter, .. } if !adapter.powered => "Bluetooth off",
+            BluetoothState::Available { adapter, .. } if adapter.discovering => "Scanning…",
+            BluetoothState::Available { devices, .. } if devices.iter().any(|d| d.connected) => "Connected",
+            BluetoothState::Available { .. } => "Bluetooth on",
+        })
+    }
+
     pub(crate) fn footer_status(&self) -> String {
         if !self.async_state.status.is_empty() {
             self.async_state.status.clone()
@@ -68,13 +87,16 @@ impl BluetoothPageState {
                     let connected = devices.iter().filter(|d| d.connected).count();
                     if !adapter.powered {
                         "Bluetooth is off".into()
+                    } else if adapter.discovering {
+                        "Scanning for nearby devices.".into()
                     } else if connected > 0 {
                         format!("Bluetooth on · {connected} connected")
                     } else {
                         "Bluetooth on · Ready".into()
                     }
                 }
-                BluetoothState::Unavailable(_) => "No Bluetooth adapter detected".into(),
+                BluetoothState::NoAdapter => "No Bluetooth adapter detected".into(),
+                BluetoothState::Unavailable(_) => "Bluetooth unavailable".into(),
             }
         } else {
             "Bluetooth ready".into()
@@ -137,128 +159,125 @@ impl BluetoothPage {
         .detach();
     }
 
-    fn adapter_card(&self, adapter: &BluetoothAdapter, p: Palette, window: &Window, cx: &Context<Settings>) -> Div {
-        let adapter_path_power = adapter.path.clone();
-        let next_power = !adapter.powered;
-        let adapter_path_scan = adapter.path.clone();
-        let next_discover = !adapter.discovering;
-        let power_focused = self.power_focus.is_focused(window);
-        let scan_focus_click = self.scan_focus.clone();
-        let power_focus_click = self.power_focus.clone();
-        let busy = self.state.async_state.busy;
-
-        card(p).child(
-            div()
-                .flex()
-                .items_center()
-                .justify_between()
-                .gap_4()
-                .child(
+    fn adapter_card(&self, adapter: &BluetoothAdapter, p: Palette, w: &Window, cx: &Context<Settings>) -> Div {
+        let enabled = !self.state.async_state.is_in_flight();
+        let powered = adapter.powered;
+        let scanning = adapter.discovering;
+        let name = if adapter.alias.trim().is_empty() {
+            &adapter.name
+        } else {
+            &adapter.alias
+        };
+        let details = if adapter.address.is_empty() {
+            name.clone()
+        } else {
+            format!("{name} · {}", adapter.address)
+        };
+        let switch = choices::control(&self.power_focus, p, w, enabled)
+            .role(Role::Switch)
+            .aria_label("Bluetooth power")
+            .aria_description(details)
+            .aria_toggled(toggled(powered))
+            .min_h(px(26.))
+            .px(px(4.))
+            .py_0()
+            .gap_1()
+            .flex_none()
+            .font_weight(FontWeight::SEMIBOLD)
+            .child(if powered { "On" } else { "Off" })
+            .child(toggle_pill(powered, p));
+        let power_path = adapter.path.clone();
+        let switch = choices::activate(switch, enabled, cx, move |this, w, cx| {
+            w.focus(&this.pages.bluetooth.power_focus, cx);
+            this.navigation.browsing = false;
+            this.navigation.reveal = true;
+            let path = power_path.clone();
+            this.pages.bluetooth.mutate_bluetooth(
+                if powered { "power-off" } else { "power-on" },
+                if powered {
+                    "Turning Bluetooth off…"
+                } else {
+                    "Turning Bluetooth on…"
+                },
+                if powered {
+                    "Bluetooth turned off."
+                } else {
+                    "Bluetooth turned on."
+                },
+                move |b| b.set_powered(&path, !powered),
+                cx,
+            );
+        });
+        let controls = div()
+            .debug_selector(|| "Bluetooth controls".into())
+            .flex()
+            .items_center()
+            .gap_2()
+            .flex_none()
+            .child(switch)
+            .when(powered, |row| {
+                let scan_path = adapter.path.clone();
+                row.child(device_button(
+                    PageAction {
+                        id: (&self.scan_focus).into(),
+                        focus: &self.scan_focus,
+                        label: if scanning { "Stop scan" } else { "Scan" }.into(),
+                        p,
+                        primary: false,
+                        enabled,
+                    },
+                    w,
+                    cx,
+                    move |this, _, cx| {
+                        let path = scan_path.clone();
+                        this.pages.bluetooth.mutate_bluetooth(
+                            if scanning { "stop-discovery" } else { "start-discovery" },
+                            if scanning {
+                                "Stopping Bluetooth scan…"
+                            } else {
+                                "Scanning for Bluetooth devices…"
+                            },
+                            if scanning {
+                                "Bluetooth scan stopped."
+                            } else {
+                                "Scanning for nearby devices."
+                            },
+                            move |b| b.set_discovery(&path, !scanning),
+                            cx,
+                        );
+                    },
+                ))
+            });
+        let stacked = choices::stacked(w);
+        let info = div()
+            .flex()
+            .flex_col()
+            .min_w_0()
+            .when(!stacked, gpui::Styled::flex_1)
+            .child(
+                div()
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .text_size(px(TEXT_SECTION))
+                    .child(name.clone()),
+            )
+            .when(!adapter.address.is_empty(), |d| {
+                d.child(
                     div()
-                        .flex()
-                        .flex_col()
-                        .gap_1()
-                        .child(
-                            div()
-                                .flex()
-                                .items_center()
-                                .gap_2()
-                                .child(
-                                    div()
-                                        .text_size(px(TEXT_SECTION))
-                                        .font_weight(FontWeight::SEMIBOLD)
-                                        .child(adapter.alias.clone()),
-                                )
-                                .child(badge(if adapter.powered { "On" } else { "Off" }, p, adapter.powered)),
-                        )
-                        .child(
-                            div()
-                                .font_family(FONT_MONO)
-                                .text_size(px(TEXT_TECHNICAL))
-                                .text_color(rgb(p.muted))
-                                .child(adapter.address.clone()),
-                        ),
+                        .font_family(FONT_MONO)
+                        .text_color(rgb(p.muted))
+                        .text_size(px(TEXT_SUPPORTING))
+                        .child(adapter.address.clone()),
                 )
-                .child(
-                    div()
-                        .flex()
-                        .items_center()
-                        .gap_3()
-                        .child(
-                            page_button(
-                                "bluetooth-scan",
-                                &self.scan_focus,
-                                if adapter.discovering { "Stop scan" } else { "Scan" },
-                                p,
-                                window,
-                                adapter.discovering,
-                                adapter.powered && !busy,
-                            )
-                            .h(px(34.))
-                            .px_3()
-                            .on_click(cx.listener(move |this, _, w, cx| {
-                                w.focus(&scan_focus_click, cx);
-                                let path = adapter_path_scan.clone();
-                                this.pages.bluetooth.mutate_bluetooth(
-                                    if next_discover {
-                                        "start-discovery"
-                                    } else {
-                                        "stop-discovery"
-                                    },
-                                    if next_discover {
-                                        "Scanning for Bluetooth devices…"
-                                    } else {
-                                        "Stopping Bluetooth scan…"
-                                    },
-                                    if next_discover {
-                                        "Scanning for nearby devices."
-                                    } else {
-                                        "Bluetooth scan stopped."
-                                    },
-                                    move |b| b.set_discovery(&path, next_discover),
-                                    cx,
-                                );
-                            })),
-                        )
-                        .child(
-                            toggle_pill(adapter.powered, p)
-                                .id("bluetooth-power-toggle")
-                                .role(Role::Switch)
-                                .aria_label("Bluetooth power")
-                                .aria_toggled(toggled(adapter.powered))
-                                .track_focus(&self.power_focus)
-                                .map(|toggle| crate::scroll::target(toggle, power_focused))
-                                .border_2()
-                                .border_color(rgb(if power_focused {
-                                    p.focus
-                                } else if adapter.powered {
-                                    p.accent
-                                } else {
-                                    p.line
-                                }))
-                                .cursor_pointer()
-                                .on_click(cx.listener(move |this, _, w, cx| {
-                                    w.focus(&power_focus_click, cx);
-                                    let path = adapter_path_power.clone();
-                                    this.pages.bluetooth.mutate_bluetooth(
-                                        if next_power { "power-on" } else { "power-off" },
-                                        if next_power {
-                                            "Turning Bluetooth on…"
-                                        } else {
-                                            "Turning Bluetooth off…"
-                                        },
-                                        if next_power {
-                                            "Bluetooth turned on."
-                                        } else {
-                                            "Bluetooth turned off."
-                                        },
-                                        move |b| b.set_powered(&path, next_power),
-                                        cx,
-                                    );
-                                })),
-                        ),
-                ),
-        )
+            });
+        let content = div()
+            .flex()
+            .gap_1()
+            .min_w_0()
+            .when(stacked, gpui::Styled::flex_col)
+            .when(!stacked, |d| d.flex_row_reverse().items_start().gap_4())
+            .child(controls)
+            .child(info);
+        section(p, w).child(content)
     }
 
     fn devices_card(
@@ -410,6 +429,41 @@ impl BluetoothPage {
     }
 }
 
+fn section(p: Palette, w: &Window) -> Div {
+    if Layout::fit(w) == Layout::Compact {
+        div().flex().flex_col().min_w_0().line_height(px(16.)).gap_1()
+    } else {
+        card(p)
+    }
+}
+
+fn guidance(p: Palette, w: &Window, title: &'static str, reason: &str) -> Div {
+    section(p, w).child(
+        div()
+            .id("bluetooth-guidance")
+            .debug_selector(|| "Bluetooth guidance".into())
+            .role(Role::Group)
+            .aria_label(title)
+            .aria_description(reason.to_owned())
+            .flex()
+            .flex_col()
+            .min_w_0()
+            .gap_1()
+            .child(
+                div()
+                    .text_size(px(TEXT_SECTION))
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .child(title),
+            )
+            .child(
+                div()
+                    .text_size(px(TEXT_BODY))
+                    .text_color(rgb(p.muted))
+                    .child(reason.to_owned()),
+            ),
+    )
+}
+
 impl SettingsPage for BluetoothPage {
     fn on_enter(&mut self, cx: &mut Context<Settings>) {
         if self.state.async_state.is_idle() {
@@ -420,6 +474,8 @@ impl SettingsPage for BluetoothPage {
     fn prepare_render(&mut self, _: Palette, window: &mut Window, fallback: &FocusHandle, cx: &mut Context<Settings>) {
         if !matches!(self.state.async_state.value(), Some(BluetoothState::Available { .. }))
             && (self.scan_focus.is_focused(window) || self.power_focus.is_focused(window))
+            || (self.scan_focus.is_focused(window)
+                && matches!(self.state.async_state.value(),Some(BluetoothState::Available {adapter,..}) if !adapter.powered))
         {
             window.focus(fallback, cx);
         }
@@ -442,7 +498,7 @@ impl SettingsPage for BluetoothPage {
                             devices.len()
                         );
                     }
-                    BluetoothState::Unavailable(_) => {
+                    BluetoothState::NoAdapter | BluetoothState::Unavailable(_) => {
                         log::info!("STUDIO event=bluetooth-loaded state=unavailable devices=0");
                     }
                 }
@@ -469,7 +525,7 @@ impl SettingsPage for BluetoothPage {
     fn render(&self, p: Palette, window: &Window, cx: &Context<Settings>) -> Div {
         let page = div().flex().flex_col().gap_5().children(page_header(
             "Bluetooth",
-            "Pair and connect wireless headphones, keyboards, and accessories through BlueZ.",
+            "Choose a device to pair, connect or disconnect.",
             None,
             p,
             window,
@@ -484,12 +540,13 @@ impl SettingsPage for BluetoothPage {
         };
 
         match state {
-            BluetoothState::Unavailable(reason) => page.child(unavailable_card(
-                "Bluetooth unavailable",
-                reason,
-                "BlueZ is running and ready. Connect a Bluetooth adapter to pair and manage wireless devices here.",
+            BluetoothState::NoAdapter => page.child(guidance(
                 p,
+                window,
+                "No Bluetooth adapter",
+                "Connect an adapter, then choose Refresh.",
             )),
+            BluetoothState::Unavailable(reason) => page.child(guidance(p, window, "Bluetooth unavailable", reason)),
             BluetoothState::Available { adapter, devices } => page
                 .child(self.adapter_card(adapter, p, window, cx))
                 .child(self.devices_card(adapter, devices, p, cx)),

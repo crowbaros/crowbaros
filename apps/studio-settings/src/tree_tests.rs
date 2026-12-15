@@ -233,7 +233,7 @@ pub(crate) mod tests {
     impl BluetoothBackend for FakeBluetooth {
         fn fetch(&self) -> BluetoothState {
             if self.unavailable.load(Ordering::SeqCst) {
-                return BluetoothState::Unavailable("No adapter".into());
+                return BluetoothState::NoAdapter;
             }
             BluetoothState::Available {
                 adapter: BluetoothAdapter {

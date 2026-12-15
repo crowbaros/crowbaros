@@ -155,8 +155,9 @@ fn the_short_bluetooth_page_distinguishes_a_missing_adapter_from_an_unavailable_
     resize(cx, 213., 133.);
     let reason = "Bluetooth service (bluetoothd) is not running.";
     *radio.state.lock().unwrap() = BluetoothState::Unavailable(reason.into());
+    focused(cx, Role::Button, "Settings pages: Bluetooth");
     keypress(cx, "f5");
-    focused(cx, Role::Button, "Refresh");
+    focused(cx, Role::Button, "Settings pages: Bluetooth");
     fits(cx, &scroll, "Bluetooth guidance");
     visible(cx, Role::Status, "Unavailable");
     assert_eq!(description(cx, Role::Group, "Bluetooth unavailable"), reason);

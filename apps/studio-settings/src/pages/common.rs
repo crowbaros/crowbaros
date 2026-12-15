@@ -3,10 +3,7 @@
 
 use crate::Settings;
 use crate::theme::Palette;
-use crowbar_ui::{
-    ButtonVariant, TEXT_BODY, TEXT_SUPPORTING, TEXT_TITLE, action_button, badge, button as ui_button, card,
-    section_header,
-};
+use crowbar_ui::{ButtonVariant, TEXT_BODY, TEXT_SUPPORTING, TEXT_TITLE, action_button, badge, card, section_header};
 use gpui::{
     Context, Div, ElementId, FocusHandle, FontWeight, SharedString, Stateful, Toggled, Window, div, prelude::*, px, rgb,
 };
@@ -19,32 +16,6 @@ pub(crate) fn toggled(on: bool) -> Toggled {
 /// Creates a page-local keyboard tab stop.
 pub(crate) fn tab_focus(cx: &mut Context<Settings>) -> FocusHandle {
     cx.focus_handle().tab_stop(true)
-}
-
-/// Renders a themed button bound to a page-local [`FocusHandle`].
-pub(crate) fn page_button(
-    id: impl Into<ElementId>,
-    focus: &FocusHandle,
-    label: impl Into<SharedString>,
-    p: Palette,
-    window: &Window,
-    primary: bool,
-    enabled: bool,
-) -> Stateful<Div> {
-    ui_button(
-        id,
-        focus,
-        label,
-        p,
-        window,
-        if primary {
-            ButtonVariant::Primary
-        } else {
-            ButtonVariant::Secondary
-        },
-        enabled,
-    )
-    .map(|button| crate::scroll::target(button, focus.is_focused(window)))
 }
 
 pub(crate) struct PageAction<'a> {
@@ -81,6 +52,29 @@ pub(crate) fn page_action_button(
             let _ = entity.update(cx, |this, cx| on_activate(this, w, cx));
         },
     )
+}
+
+pub(super) fn device_button(
+    spec: PageAction<'_>,
+    window: &Window,
+    cx: &Context<Settings>,
+    action: impl Fn(&mut Settings, &mut Window, &mut Context<Settings>) + 'static,
+) -> Stateful<Div> {
+    let focus = spec.focus;
+    let handle = focus.clone();
+    page_action_button(spec, window, cx, move |this, w, cx| {
+        w.focus(&handle, cx);
+        this.navigation.reveal = true;
+        this.navigation.browsing = false;
+        action(this, w, cx);
+        cx.notify();
+    })
+    .map(fresh_click)
+    .map(crate::layout::small)
+    .when(crate::layout::Layout::short(window), |button| {
+        button.h(px(22.)).line_height(px(15.))
+    })
+    .map(|button| crate::scroll::target(button, focus.is_focused(window)))
 }
 
 pub(super) fn reveal_group(group: Div, focused: bool, cx: &Context<Settings>) -> Div {

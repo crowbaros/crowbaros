@@ -770,12 +770,12 @@ fn remove_focused_adapter(cx: &mut TestAppContext, page: &str, role: Role, contr
 
 #[gpui::test]
 fn losing_bluetooth_during_refresh_returns_focus_from_power(cx: &mut TestAppContext) {
-    remove_focused_adapter(cx, "Bluetooth", Role::Switch, "Bluetooth power", 1);
+    remove_focused_adapter(cx, "Bluetooth", Role::Switch, "Bluetooth power", 2);
 }
 
 #[gpui::test]
 fn losing_bluetooth_during_refresh_returns_focus_from_scan(cx: &mut TestAppContext) {
-    remove_focused_adapter(cx, "Bluetooth", Role::Button, "Scan", 2);
+    remove_focused_adapter(cx, "Bluetooth", Role::Button, "Scan", 1);
 }
 
 #[gpui::test]
@@ -981,7 +981,11 @@ fn lose_control_while_closing(cx: &mut TestAppContext, page: PageId, role: Role,
     super::displays::change_scale(cx, "150%");
     click_control(cx, Role::Tab, page.label());
     click_control(cx, Role::Button, "Refresh");
-    let steps = if page == PageId::Network { 3 } else { 1 };
+    let steps = match page {
+        PageId::Network => 3,
+        PageId::Bluetooth => 2,
+        _ => 1,
+    };
     for _ in 0..steps {
         keypress(cx, "shift-tab");
     }

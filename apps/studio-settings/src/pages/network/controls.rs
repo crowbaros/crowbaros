@@ -7,7 +7,7 @@ use crate::Settings;
 use crate::layout;
 use crate::network::{WifiNetwork, WifiState, WifiStation, signal_quality};
 use crate::pages::choices;
-use crate::pages::common::{PageAction, fresh_click, page_action_button, reveal_group, tab_focus, toggled};
+use crate::pages::common::{PageAction, device_button, reveal_group, tab_focus, toggled};
 use crate::theme::Palette;
 use crowbar_ui::{FONT_MONO, TEXT_BODY, TEXT_SUPPORTING, compact::search_field};
 use gpui::{Context, Div, FocusHandle, Focusable, FontWeight, Role, Stateful, Window, div, prelude::*, px, rgb};
@@ -153,7 +153,7 @@ impl NetworkPage {
                 .flex()
                 .flex_col()
                 .min_w_0()
-                .gap(px(if ui.short() { 2. } else { 4. }))
+                .gap(px(if layout::Layout::short(w) { 2. } else { 4. }))
                 .children(
                     self.rows
                         .iter()
@@ -171,10 +171,6 @@ struct Controls<'a> {
 }
 
 impl Controls<'_> {
-    fn short(&self) -> bool {
-        layout::Layout::height(self.w) < layout::Layout::PAGE_BAR + layout::Layout::ACTIONS + 90.
-    }
-
     fn paired(&self) -> bool {
         self.w.viewport_size().width >= px(456.)
     }
@@ -187,8 +183,7 @@ impl Controls<'_> {
         enabled: bool,
         action: impl Fn(&mut Settings, &mut Window, &mut Context<Settings>) + 'static,
     ) -> Stateful<Div> {
-        let handle = focus.clone();
-        page_action_button(
+        device_button(
             PageAction {
                 id: focus.into(),
                 focus,
@@ -199,18 +194,8 @@ impl Controls<'_> {
             },
             self.w,
             self.cx,
-            move |this, w, cx| {
-                w.focus(&handle, cx);
-                this.navigation.reveal = true;
-                this.navigation.browsing = false;
-                action(this, w, cx);
-                cx.notify();
-            },
+            action,
         )
-        .map(fresh_click)
-        .map(layout::small)
-        .when(self.short(), |button| button.h(px(22.)).line_height(px(15.)))
-        .map(|button| crate::scroll::target(button, focus.is_focused(self.w)))
     }
 
     fn scan(&self, focus: &FocusHandle, scanning: bool) -> impl IntoElement {
@@ -260,7 +245,7 @@ impl Controls<'_> {
         let security = net.security.label();
         let signal = net.signal_label();
         let details = format!("{state} · {security} · {signal}");
-        let short = self.short();
+        let short = layout::Layout::short(self.w);
         let paired = self.paired();
         let caption = if short && open {
             format!("{state} · {security}")
@@ -376,7 +361,7 @@ impl Controls<'_> {
         let can_submit = page.state.can_submit_passphrase(input.is_empty(), input.is_composing());
         let typing = page.passphrase_input.focus_handle(cx).is_focused(w);
         let paired = self.paired();
-        let short = self.short() && !paired;
+        let short = layout::Layout::short(self.w) && !paired;
         let low = layout::Layout::height(w) < layout::Layout::PAGE_BAR + layout::Layout::ACTIONS + 71.;
         let fit = |button: Stateful<Div>| button.when(short && low, |b| b.h(px(20.)));
         let field = search_field(&page.passphrase_input, None, p, w, cx)
