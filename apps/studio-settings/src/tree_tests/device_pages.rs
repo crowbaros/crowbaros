@@ -456,7 +456,8 @@ fn refresh_keeps_focus_off_a_replacement_for_the_selected_snapshot(cx: &mut Test
             0 => (),
             1 => snapshots[0].label = "after-update".into(),
             2 => snapshots[0].label = "after-restart".into(),
-            _ => snapshots.clear(),
+            3 => snapshots.clear(),
+            _ => report.inventory = Err("The snapshot list could not be read.".into()),
         }
         Ok(report)
     });
@@ -479,13 +480,16 @@ fn refresh_keeps_focus_off_a_replacement_for_the_selected_snapshot(cx: &mut Test
     focused(cx, Role::Button, "Refresh");
     keypress(cx, "shift-tab");
     focused(cx, Role::Button, "Restore snapshot after-update");
-    cx.update(|window, cx| {
-        view.update(cx, |this, cx| {
-            this.reload(&crate::Reload, window, cx);
-            window.focus_prev(cx);
+    let tab_back_during_refresh = |cx: &mut VisualTestContext| {
+        cx.update(|window, cx| {
+            view.update(cx, |this, cx| {
+                this.reload(&crate::Reload, window, cx);
+                window.focus_prev(cx);
+            });
         });
-    });
-    cx.run_until_parked();
+        cx.run_until_parked();
+    };
+    tab_back_during_refresh(cx);
     let tree = capture_window_tree(cx).unwrap();
     let report = crowbar_ui::audit_tree(Some(&tree)).unwrap();
     let replacement = report.find(Role::Button, "Restore snapshot after-restart").unwrap();
@@ -502,6 +506,11 @@ fn refresh_keeps_focus_off_a_replacement_for_the_selected_snapshot(cx: &mut Test
             .find(Role::Button, "Restore snapshot after-restart")
             .is_none()
     );
+    focused(cx, Role::Button, "Refresh");
+    keypress(cx, "shift-tab");
+    focused(cx, Role::Button, "Create snapshot…");
+    tab_back_during_refresh(cx);
+    assert!(assert_window_tree(cx).find(Role::TextInput, "Snapshot name").is_none());
     focused(cx, Role::Button, "Refresh");
     keypress(cx, "ctrl-l");
     focused(cx, Role::Tab, "Storage");
