@@ -3,6 +3,7 @@
 
 mod about;
 mod accents;
+mod bluetooth;
 mod choices;
 mod compact;
 mod default_apps;
@@ -232,7 +233,7 @@ pub(crate) mod tests {
     impl BluetoothBackend for FakeBluetooth {
         fn fetch(&self) -> BluetoothState {
             if self.unavailable.load(Ordering::SeqCst) {
-                return BluetoothState::Unavailable("No adapter".into());
+                return BluetoothState::NoAdapter;
             }
             BluetoothState::Available {
                 adapter: BluetoothAdapter {
@@ -2745,9 +2746,17 @@ pub(crate) mod tests {
             bt.find(Role::Switch, "Bluetooth power").and_then(|n| n.toggled),
             Some(Toggled::True)
         );
+        assert!(bt.find(Role::Button, "Forget Studio Headphones").is_none());
+        click_control(cx, Role::Button, "Studio Headphones");
+        let bt = assert_window_tree(cx);
         assert!(bt.find(Role::Button, "Forget Studio Headphones").is_some());
         assert!(bt.find(Role::Button, "Connect to Studio Headphones").is_some());
-        assert!(bt.find(Role::Button, "Pair with Desk Mouse").is_some());
+        click_control(cx, Role::Button, "Desk Mouse");
+        assert!(
+            assert_window_tree(cx)
+                .find(Role::Button, "Pair with Desk Mouse")
+                .is_some()
+        );
 
         click_control(cx, Role::Tab, "Input");
         let input = assert_window_tree(cx);

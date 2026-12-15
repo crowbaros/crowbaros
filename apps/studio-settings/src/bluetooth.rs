@@ -54,6 +54,7 @@ pub(crate) enum BluetoothState {
         adapter: BluetoothAdapter,
         devices: Vec<BluetoothDevice>,
     },
+    NoAdapter,
     Unavailable(String),
 }
 
@@ -123,7 +124,7 @@ pub(crate) fn parse_bluez_objects(objects: &ManagedObjects) -> BluetoothState {
     adapters.sort_by_key(|(path, _)| *path);
 
     let Some((adapter_path, adapter_props)) = adapters.into_iter().next() else {
-        return BluetoothState::Unavailable("No Bluetooth adapter detected on this machine.".into());
+        return BluetoothState::NoAdapter;
     };
 
     let name = get_string(adapter_props, bluez::ADAPTER_NAME).unwrap_or_else(|| "Bluetooth".into());
@@ -475,10 +476,7 @@ mod tests {
             OwnedObjectPath::try_from("/org/bluez").unwrap(),
             HashMap::from([("org.bluez.AgentManager1".into(), HashMap::new())]),
         );
-        match parse_bluez_objects(&objects) {
-            BluetoothState::Unavailable(msg) => assert!(msg.contains("No Bluetooth adapter")),
-            BluetoothState::Available { .. } => panic!("expected unavailable without hci adapter"),
-        }
+        assert_eq!(parse_bluez_objects(&objects), BluetoothState::NoAdapter);
     }
 
     #[test]

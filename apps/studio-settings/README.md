@@ -244,7 +244,8 @@ work from a terminal too.
 
 On pages such as Sound and About, choose **Refresh** or press **F5**
 to read the current settings again. The footer shows progress.
-Pressing F5 from a control inside the page moves focus to **Refresh**.
+Pressing F5 from a control inside the page moves focus to **Refresh**,
+except when a [Bluetooth](#bluetooth) device or its action has focus.
 If no Bluetooth or Wi-Fi adapter remains available, focus moves from
 its controls to **Refresh**. The same applies to a Restore button when
 the snapshot list changes. If the window is asking whether to discard
@@ -366,6 +367,39 @@ to read the device list again.
 | Default output | Another output | Default microphone |
 | --- | --- | --- |
 | ![Studio Speakers at 65% with Mute off in One Light](docs/assets/sound-output.webp) | ![Muted HDMI Output at 125% with Set default focused in One Dark](docs/assets/sound-default.webp) | ![Muted Headset Mic at 42% with the volume bar focused in One Light](docs/assets/sound-microphone.webp) |
+
+## Bluetooth
+
+If the page says **No Bluetooth adapter**, connect an adapter and
+choose **Refresh**. If Bluetooth is unavailable, the page explains why.
+
+Turn Bluetooth on and choose **Scan** to look for nearby devices.
+**Stop scan** asks the adapter to stop searching. Choose **Refresh**
+to see the latest results and check whether the adapter is still
+scanning. In a short window, scroll past the devices for the
+adapter’s name and address.
+
+Connected devices come first, followed by paired devices and then
+other available devices. Each row shows the battery level when known.
+If two devices have the same name, check their addresses.
+
+Click a device or Tab to it and press Enter or Space. Only one device
+shows its actions at a time. Tab to **Pair**, **Connect** or **Disconnect**.
+**Forget** removes a pairing. Press Escape to close the actions and
+return to the device. In a small window, closing the actions also
+reveals the full name if it was shortened.
+
+**Refresh** and F5 keep focus on the device or action when the list
+changes order or a device at the same address reports a new name.
+If the pairing or connection changes, focus returns to the device.
+If it disappears, focus moves to **Refresh** or, during a close
+confirmation, **Keep editing**.
+
+![One Light showing the Bluetooth switch, Scan and four example devices with their connection and battery details](docs/assets/bluetooth-devices.webp)
+
+| No adapter | Connected device | Available device |
+| --- | --- | --- |
+| ![One Light showing how to check for an adapter with Refresh](docs/assets/bluetooth-adapter.webp) | ![Studio Headphones at 85% battery with Disconnect and Forget in One Dark](docs/assets/bluetooth-connected.webp) | ![Focus on Pair below Workshop and Conference Room Speaker in One Light](docs/assets/bluetooth-pair.webp) |
 
 ## Input and Power
 

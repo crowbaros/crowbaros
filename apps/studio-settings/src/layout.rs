@@ -35,6 +35,10 @@ impl Layout {
         }
     }
 
+    pub(crate) fn short(window: &Window) -> bool {
+        Self::height(window) < Self::PAGE_BAR + Self::ACTIONS + 90.
+    }
+
     pub(crate) fn inset(self, window: &Window) -> f32 {
         match self {
             Self::Sidebar => 24.,

@@ -282,6 +282,9 @@ impl Settings {
         }
         if self.close_guard.confirming_close {
             self.dismiss_close_confirmation(window, cx);
+        } else if self.pages.active(self.page).keep_focus_on_refresh(window) {
+            self.navigation.browsing = false;
+            self.navigation.reveal = true;
         } else if self.page != PageId::Appearance && self.navigation.reader.contains_focused(window, cx) {
             window.focus(&self.footer_refresh_focus, cx);
         }
@@ -714,10 +717,15 @@ impl Render for Settings {
                             window,
                             cx,
                             |this, w, cx| {
-                                w.focus(&this.footer_refresh_focus, cx);
+                                if !this.pages.active(this.page).keep_focus_on_refresh(w) {
+                                    w.focus(&this.footer_refresh_focus, cx);
+                                }
                                 this.reload(&Reload, w, cx);
                             },
                         )
+                        .when(active.keep_focus_on_refresh(window), |button| {
+                            button.on_mouse_down(gpui::MouseButton::Left, |_, w, _| w.prevent_default())
+                        })
                         .when(compact, layout::small)
                         .when(!compact, |button| {
                             crowbar_ui::compact::quiet_action(button, p)
