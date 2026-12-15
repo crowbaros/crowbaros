@@ -35,6 +35,13 @@ fn row(win: &mut VisualTestContext, role: Role, label: &str) -> Bounds<Pixels> {
             && frame.bottom() >= bounds.bottom(),
         "{label} {bounds:?} outside {frame:?}"
     );
+    if !matches!(label, "Lock" | "Power" | "Back") {
+        let area = body(win);
+        assert!(
+            bounds.top() >= area.top() && bounds.bottom() <= area.bottom(),
+            "{label} {bounds:?} outside {area:?}"
+        );
+    }
     if matches!(role, Role::Slider | Role::Switch | Role::Button) {
         assert!(bounds.size.height >= px(24.), "{label}: {bounds:?}");
     }
@@ -55,7 +62,7 @@ fn the_first_level_fits_before_scrolling_or_focusing_it(cx: &mut TestAppContext)
         assert!(slider.size.width >= px(122.) && slider.left() >= mute.right());
         let value = win.debug_bounds("Volume readout").unwrap();
         assert!(
-            value.right() <= slider.right() && value.bottom() <= slider.top(),
+            value.right() <= slider.right() && value.bottom() <= slider.top() && value.top() >= body(&mut win).top(),
             "{width}x{height} {value:?} vs {slider:?}"
         );
         for name in ["Lock", "Power"] {
@@ -425,4 +432,62 @@ fn switch_progress_fits_beside_the_device_name() {
         panel.update(&mut cx, |_, cx| cx.notify());
         win.run_until_parked();
     }
+}
+
+#[gpui::test]
+fn the_idle_scrollbar_stands_out_against_the_panel(cx: &mut TestAppContext) {
+    use crate::theme::Theme;
+    let (model, mut win) = open(devices(), cx);
+    resize(&mut win, 213., 133.);
+    for theme in [Theme::Light, Theme::Dark] {
+        model.update(cx, |m, _| m.preferences.theme = theme);
+        cx.update(|cx| cx.refresh_windows());
+        win.run_until_parked();
+        let track = win.debug_bounds("Quick Settings scroll track").unwrap();
+        win.update(|w, cx| {
+            let scale = w.scale_factor();
+            let canvas = model.read(cx).palette().canvas;
+            let grip = w
+                .painted_quads()
+                .iter()
+                .find(|q| {
+                    let b = q.bounds;
+                    b.origin.x.0 >= f32::from(track.left()) * scale
+                        && b.right().0 <= f32::from(track.right()) * scale
+                        && b.size.height.0 >= 16. * scale
+                        && b.size.width.0 >= 4. * scale
+                })
+                .and_then(|q| q.background.as_solid())
+                .unwrap();
+            let ink = u32::from(gpui::rgb(canvas).blend(grip.to_rgb())) >> 8;
+            let contrast = crowbar_theme::contrast_ratio(canvas, ink);
+            assert!(
+                contrast >= 3.,
+                "{theme:?}: {ink:06x} against {canvas:06x} gives {contrast:.2}"
+            );
+        });
+    }
+}
+
+#[gpui::test]
+fn wheeling_over_the_scrollbar_moves_the_list_and_clears_slider_focus(cx: &mut TestAppContext) {
+    let requests = with_devices(cx, |win| {
+        resize(win, 213., 133.);
+        win.simulate_keystrokes("tab");
+        let position = win.debug_bounds("Quick Settings scroll track").unwrap().center();
+        win.simulate_mouse_move(position, None, Default::default());
+        for (step, name, role) in [(-20., "Studio Settings", Role::Button), (20., "Volume", Role::Slider)] {
+            win.simulate_event(ScrollEvent {
+                position,
+                delta: ScrollDelta::Lines(point(0., step)),
+                ..Default::default()
+            });
+            win.run_until_parked();
+            row(win, role, name);
+            win.simulate_keystrokes("left");
+            win.run_until_parked();
+        }
+        assert_eq!(level(win, "Volume"), 65.);
+    });
+    assert!(requests.is_empty());
 }
