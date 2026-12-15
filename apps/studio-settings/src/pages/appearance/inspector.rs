@@ -408,6 +408,7 @@ impl AppearancePage {
         } = super::HeaderLayout::new(window);
         let available = super::content_width(window);
         let compact = available < 456.;
+        let sidebar = crate::layout::Layout::fit(window) == crate::layout::Layout::Sidebar;
         let caption = if available < 336. && ready && !state.load_error && !changed {
             label.clone()
         } else {
@@ -446,7 +447,7 @@ impl AppearancePage {
                     .gap_2()
                     .min_h(px(if tight { 16. } else { 22. }))
                     .when(stack, |d| d.flex_col().items_start().gap_1())
-                    .when_some(state.preview_scope().filter(|_| !compact), |d, preview| {
+                    .when_some(state.preview_scope().filter(|_| sidebar), |d, preview| {
                         let scope = preview.label();
                         let signal = crowbar_ui::compact::signal(p);
                         d.child(
