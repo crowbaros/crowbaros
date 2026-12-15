@@ -373,7 +373,9 @@ impl HarnessStatus {
             .flex()
             .items_center()
             .gap(px(5.))
-            .child(div().flex_none().size(px(8.)).rounded_full().bg(rgb(self.tone)))
+            .when(!compact, |row| {
+                row.child(div().flex_none().size(px(8.)).rounded_full().bg(rgb(self.tone)))
+            })
             .child(
                 div()
                     .min_w_0()

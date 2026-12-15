@@ -406,10 +406,11 @@ fn the_switch_target_extends_beyond_the_track_without_selecting_the_harness(cx: 
 }
 
 #[gpui::test]
-fn instance_switches_stay_centred_beside_short_and_long_names(cx: &mut TestAppContext) {
+fn instance_switches_align_with_status_below_short_and_long_names(cx: &mut TestAppContext) {
     for scene in ["harnesses", "many-models"] {
         let (_, window) = open(scene, cx);
         let tree = assert_window_tree(window);
+        let scale = f64::from(window.update(|w, _| w.scale_factor()));
         let rows = tree.controls.iter().filter(|c| c.role == Role::ListItem);
         assert_eq!(rows.clone().count(), 3);
         for row in rows {
@@ -421,7 +422,7 @@ fn instance_switches_stay_centred_beside_short_and_long_names(cx: &mut TestAppCo
                 .unwrap();
             let bounds = row.bounds.unwrap();
             assert!(
-                (bounds.y0 + bounds.y1 - switch.y0 - switch.y1).abs() < 3.,
+                (7. ..=11.).contains(&((bounds.y1 - switch.y1) / scale)) && switch.y0 >= bounds.y0 + 28. * scale,
                 "{name} {bounds:?} {switch:?}"
             );
             assert!(switch.x1 < bounds.x1);
@@ -945,7 +946,7 @@ fn a_long_account_name_gets_room_to_wrap_at_the_minimum_width(cx: &mut TestAppCo
     let normal = top("harnesses");
     let long = top("many-models");
     assert!((16. ..=30.).contains(&(long[0] - normal[0])), "{normal:?} {long:?}");
-    assert!((32. ..=50.).contains(&(long[1] - normal[1])), "{normal:?} {long:?}");
+    assert!((16. ..=30.).contains(&(long[1] - normal[1])), "{normal:?} {long:?}");
 }
 
 #[gpui::test]

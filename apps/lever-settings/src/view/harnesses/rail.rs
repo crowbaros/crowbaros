@@ -62,7 +62,7 @@ pub(super) fn render_left_rail(
             .flex_none()
             .rounded(px(RADIUS_CONTROL))
             .px(px(8.))
-            .py(px(10.0))
+            .py(px(8.))
             .when(selected, |d| d.bg(gpui::rgba(palette.selection_bg())))
             .when(!selected, |d| d.hover(move |s| s.bg(rgb(palette.surface))))
             .cursor_pointer()
@@ -97,13 +97,21 @@ pub(super) fn render_left_rail(
                                 FontWeight::SEMIBOLD
                             })
                             .text_color(rgb(palette.text))
-                            .line_clamp(3)
+                            .line_clamp(2)
                             .overflow_hidden()
                             .child(inst.config.name.clone()),
                     )
-                    .child(status.line(true, palette)),
-            )
-            .child(toggle);
+                    .child(
+                        div()
+                            .w_full()
+                            .flex()
+                            .items_center()
+                            .justify_between()
+                            .gap(px(6.))
+                            .child(status.line(true, palette))
+                            .child(toggle),
+                    ),
+            );
 
         rail = rail.child(attach_activation(
             row,
