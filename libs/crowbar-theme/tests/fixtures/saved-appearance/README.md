@@ -54,7 +54,12 @@ python3 libs/crowbar-theme/tests/fixtures/saved-appearance/journey.py
 ```
 
 [The driver](journey.py) gets the programs and test executables from
-Cargo's JSON output. It starts the participants in a private directory
+Cargo's JSON output. The Interface job runs it when a participating
+package or one of its inputs changes and on the weekly run. It passes
+`--interface-packages` to reuse the same Cargo features as the app tests.
+The command-line checks use Theme Studio's headless build.
+
+The driver starts the participants in a private directory
 with a temporary home and sockets. The clients use the normal read-only
 system catalog and a private personal catalog. Five test functions marked
 `appearance_journey_*` need this driver. Ordinary Settings tests also

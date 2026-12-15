@@ -1,5 +1,6 @@
 # SPDX-License-Identifier: MIT
 
+import argparse
 import hashlib
 import json
 import os
@@ -23,17 +24,21 @@ PEERS = {
     "viewer": ("crowbaros-viewer", "tests"),
     "editor": ("crowbar-launcher", "trials::connections"),
 }
+COMMANDS = {"crowbar-cli": "crowbar", "crowbaros-theme-studio": "crowbaros-theme-studio"}
 
 
-def binaries():
+def binaries(interface):
     result = {}
-    for command, packages in [
-        (["test", "--no-run"], sorted({name for name, _ in PEERS.values()})),
-        (["build"], ["crowbar-cli", "crowbaros-theme-studio"]),
+    peers = {name: name for name, _ in PEERS.values()}
+    for command, targets in [
+        (["test", "--no-run", "--all-features"], peers),
+        (["build", "--profile", "test", "--no-default-features"], COMMANDS),
     ]:
-        args = ["cargo", *command, "--locked", "--all-features", "--bins", "--message-format=json-render-diagnostics"]
-        for package in packages:
+        args = ["cargo", *command, "--locked", "--message-format=json-render-diagnostics"]
+        for package in sorted(set(interface).union(targets)):
             args.extend(["-p", package])
+        for name in sorted(targets.values()):
+            args.extend(["--bin", name])
         for line in subprocess.check_output(args, cwd=ROOT).splitlines():
             item = json.loads(line)
             if item.get("executable") and item["target"]["kind"] == ["bin"]:
@@ -66,6 +71,7 @@ class Account:
         self.root = root
         self.programs = programs
         self.listener = listener
+        self.connected = set()
         self.home = root / "home"
         self.config = self.home / ".config"
         self.config.mkdir(parents=True)
@@ -106,6 +112,7 @@ class Account:
         with subprocess.Popen(args, cwd=self.root, env=self.env, stdout=subprocess.DEVNULL) as child:
             try:
                 connection, _ = self.listener.accept()
+                self.connected.add(role)
                 with connection, connection.makefile("rwb", buffering=0) as stream:
                     connection.settimeout(15 if role == "shell" else 35)
                     yield stream
@@ -163,7 +170,9 @@ class Account:
         active = desktop["active"]
         current = self.cli("appearance", "get")
         assert "trial" not in current
-        assert current["revision"] == desktop["revision"] == revision
+        assert current["revision"] == desktop["revision"] == revision, (
+            f"Expected revision {revision}, command read {current['revision']}, shell read {desktop['revision']}"
+        )
         assert current["theme_id"] == active["theme_id"] == theme
         assert current["reduced_motion"] == desktop["motion"] == (revision <= 1)
         assert current["studio"] == active["studio"] == (revision == 3)
@@ -280,12 +289,16 @@ class Account:
         assert reset["revision"] == 7 and reset["theme_id"] == "nullkeel-dark"
         assert reset["automation_paused"] and not reset["reduced_motion"]
         print("Restart restored the missing Foot palette. Offline recovery retained the motion preference.")
+        assert self.connected == PEERS.keys(), f"Missing peers: {sorted(PEERS.keys() - self.connected)}"
+        print(f"Revision {reset['revision']} reached with peers {', '.join(sorted(self.connected))}.")
 
 
 def main():
     if not __debug__:
         raise SystemExit("Run without Python optimization so assertions are checked.")
-    programs = binaries()
+    parser = argparse.ArgumentParser(description="Check the saved appearance from creation through recovery.")
+    parser.add_argument("--interface-packages", nargs="+", default=[], help="Share Cargo features with Interface tests")
+    programs = binaries(parser.parse_args().interface_packages)
     with tempfile.TemporaryDirectory(prefix="appearance-") as folder, socket.socket(socket.AF_UNIX) as listener:
         Account(Path(folder), programs, listener).exercise()
 

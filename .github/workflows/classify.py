@@ -25,6 +25,14 @@ ROOT = Path(__file__).resolve().parents[2]
 
 DOC_PREFIXES = (b"docs/", b"compositor/docs/", b".impeccable/")
 DOC_EXACT = {b"LICENSE"}
+APPEARANCE_PARTICIPANTS = {
+    "crowbar-cli",
+    "crowbar-launcher",
+    "crowbaros-shell",
+    "crowbaros-studio-settings",
+    "crowbaros-theme-studio",
+    "crowbaros-viewer",
+}
 GLOBAL_FILES = {
     b"Cargo.toml",
     b"Cargo.lock",
@@ -292,6 +300,7 @@ def classify(repo_root, env):
             "boot": "true",
             "rust_packages": " ".join(non_gpui_all),
             "interface_packages": " ".join(gpui_all),
+            "saved_appearance": "true",
         }, []
 
     code = False
@@ -412,6 +421,7 @@ def classify(repo_root, env):
         "boot": "true" if boot else "false",
         "rust_packages": " ".join(rust_pkgs),
         "interface_packages": " ".join(iface_pkgs),
+        "saved_appearance": "true" if affected & APPEARANCE_PARTICIPANTS else "false",
     }, logs
 
 
