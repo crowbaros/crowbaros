@@ -2,7 +2,7 @@
 use crate::state::LeverSettingsState;
 use crate::view::icons::Icon;
 use crate::view::widgets::{
-    WidgetCtx, attach_activation, ghost_action, ghost_icon_action, settings_row, subtle_button, switch,
+    DISABLED_TEXT, WidgetCtx, attach_activation, ghost_action, ghost_icon_action, settings_row, subtle_button, switch,
 };
 use crate::view::{Editor, LeverSettingsView};
 use crowbar_protocol::lever::HarnessInstanceStatus;
@@ -479,8 +479,8 @@ fn model_preferences(
         summary = format!("{summary} · Compaction {mode}");
     }
     let key = format!("model-preferences-{id}");
-    let disclosure = window.use_keyed_state(key.clone(), cx, |_, _| false);
-    let expanded = *disclosure.read(cx);
+    let expanded = view.expanded_model_preferences.contains(id);
+    let instance = id.clone();
     let focus = view.focus_for(&key, cx);
     let button = attach_activation(
         div()
@@ -507,12 +507,12 @@ fn model_preferences(
         true,
         false,
         palette,
-        move |_, cx| {
-            disclosure.update(cx, |expanded, cx| {
-                *expanded = !*expanded;
-                cx.notify();
-            });
-        },
+        view.action_cb(cx, move |this, _, cx| {
+            if !this.expanded_model_preferences.remove(&instance) {
+                this.expanded_model_preferences.insert(instance.clone());
+            }
+            cx.notify();
+        }),
     );
     let mut section = div().w_full().flex().flex_col().mb(px(4.)).child(button);
     if !expanded {
@@ -580,26 +580,7 @@ fn compaction_row(
         let key = format!("harness-compaction-{id}-{label}");
         let focus = view.focus_for(&key, cx);
         choices = choices.child(attach_activation(
-            div()
-                .id(key)
-                .role(Role::Button)
-                .aria_label(format!("Background compaction {label}"))
-                .aria_selected(selected)
-                .h(px(28.))
-                .px(px(8.))
-                .rounded(px(6.))
-                .flex()
-                .items_center()
-                .text_size(px(TEXT_SUPPORTING))
-                .text_color(rgb(if selected { palette.text } else { palette.muted }))
-                .when(selected, |d| {
-                    d.bg(gpui::rgba(palette.selection_bg()))
-                        .font_weight(FontWeight::SEMIBOLD)
-                })
-                .when(enabled, gpui::Styled::cursor_pointer)
-                .when(enabled && !selected, |d| d.hover(move |s| s.bg(rgb(palette.surface))))
-                .when(!enabled, |d| d.opacity(0.5))
-                .child(label),
+            compaction_choice(key, label, selected, enabled, palette),
             &focus,
             focus.is_focused(window),
             enabled,
@@ -619,4 +600,51 @@ fn compaction_row(
     )
     .pt(px(4.))
     .pb(px(12.))
+}
+
+fn compaction_choice(
+    key: String,
+    label: &'static str,
+    selected: bool,
+    enabled: bool,
+    palette: UiPalette,
+) -> gpui::Stateful<Div> {
+    div()
+        .id(key)
+        .role(Role::Button)
+        .aria_label(format!("Background compaction {label}"))
+        .aria_selected(selected)
+        .h(px(28.))
+        .px(px(8.))
+        .rounded(px(6.))
+        .flex()
+        .items_center()
+        .text_size(px(TEXT_SUPPORTING))
+        .text_color(rgb(if selected { palette.text } else { palette.muted }))
+        .when(selected, |d| {
+            d.bg(gpui::rgba(palette.selection_bg()))
+                .font_weight(FontWeight::SEMIBOLD)
+        })
+        .when(enabled, gpui::Styled::cursor_pointer)
+        .when(enabled && !selected, |d| d.hover(move |s| s.bg(rgb(palette.surface))))
+        .when(!enabled, |d| d.opacity(DISABLED_TEXT))
+        .child(label)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn disabled_compaction_choices_remain_readable_on_the_segment_track() {
+        use crowbar_ui::crowbar_theme::{builtin::builtin_themes, contrast_ratio};
+        for theme in builtin_themes() {
+            let p = UiPalette::from_theme(&theme);
+            let mut button = compaction_choice("compaction-off".into(), "Off", false, false, p);
+            let opacity = button.style().opacity.unwrap_or(1.);
+            let text = u32::from(rgb(p.canvas).blend(rgb(p.muted).opacity(opacity))) >> 8;
+            let ratio = contrast_ratio(text, p.canvas);
+            assert!(ratio >= 4., "{} {ratio}", theme.id);
+        }
+    }
 }

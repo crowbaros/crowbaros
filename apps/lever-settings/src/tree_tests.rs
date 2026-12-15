@@ -1511,6 +1511,26 @@ fn replacing_a_secret_stops_when_the_keyring_locks_lever_stops_or_the_target_cha
 }
 
 #[gpui::test]
+fn plain_and_masked_placeholders_start_with_the_field_text(cx: &mut TestAppContext) {
+    let (_, window) = open("sensitive-set", cx);
+    click(window, Role::Tab, "Environment");
+    click(window, Role::Button, "Add variable");
+    click(window, Role::Switch, "Mark environment variable sensitive");
+    let tree = crowbar_ui::capture_window_tree(window).unwrap();
+    for (role, label, placeholder) in [
+        (Role::TextInput, "Variable name", "VARIABLE_NAME"),
+        (Role::PasswordInput, "Secret value", "Secret value"),
+    ] {
+        let (_, node) = tree
+            .nodes
+            .iter()
+            .find(|(_, n)| n.role() == role && n.label() == Some(label))
+            .unwrap();
+        assert_eq!(node.placeholder(), Some(placeholder));
+    }
+}
+
+#[gpui::test]
 fn secret_values_are_masked_and_cannot_become_plain_text(cx: &mut TestAppContext) {
     cx.update(crate::bind_settings_keys);
     let (view, window) = open("sensitive-set", cx);
@@ -2228,5 +2248,8 @@ fn background_compaction_uses_the_harness_default_until_changed(cx: &mut TestApp
     assert_eq!(selected(window, "On"), Some(true));
     assert_eq!(selected(window, "Default"), Some(false));
     click(window, Role::Button, "Background compaction Off");
+    assert_eq!(selected(window, "Off"), Some(true));
+    click(window, Role::Tab, "Setup");
+    click(window, Role::Tab, "Models");
     assert_eq!(selected(window, "Off"), Some(true));
 }

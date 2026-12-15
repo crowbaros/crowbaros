@@ -64,12 +64,15 @@ directly to Lever over the person socket (`$XDG_RUNTIME_DIR/crowbar-lever/person
   removal. OpenCode also has a **Free hosted Models** switch.
 - **Models** lists names and IDs. Choose which Models appear in the picker,
   star favourites, change their order, or add a Model by ID. Point to a row
-  or focus it with Tab to reach its ordering arrows. A Model added by ID
-  also has a remove action on that row. **Refresh**
+  or focus it with Tab to reach its ordering arrows. Press Space to move the
+  focused Model one place. The arrow stays in view and switches direction
+  at the end of the list. A Model added by ID also has a remove action on
+  that row. **Refresh**
   checks the selected instance. When a harness chooses its own Model,
   **Harness default** lets you clear a saved Model for new threads or titles.
   The harness can still take work. Expand the row below the count to
-  adjust suggestions and, where available, background compaction.
+  adjust suggestions and, where available, background compaction. The row
+  stays open for that harness until you collapse it or close the window.
 - **Suggest next message** on the **Models** tab starts on for each
   harness. When supported, the harness predicts a follow-up for the empty
   message box. This can use extra tokens even if you ignore the prediction.

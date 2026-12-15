@@ -638,7 +638,7 @@ pub(crate) fn dropdown_wrap(
         )
 }
 
-const DISABLED_TEXT: f32 = 0.86;
+pub(super) const DISABLED_TEXT: f32 = 0.86;
 
 fn disabled_button(button: Stateful<Div>, palette: UiPalette) -> Stateful<Div> {
     button

@@ -11,7 +11,7 @@ pub(super) fn make_input(
     cx: &mut Context<LeverSettingsView>,
 ) -> Entity<TextInput> {
     cx.new(|cx| {
-        let input = TextInput::new(format!("\u{2009}{placeholder}"), max_len, cx).with_aria_label(label);
+        let input = TextInput::new(placeholder, max_len, cx).with_aria_label(label);
         styled_input(input, mono, palette)
     })
 }
@@ -24,8 +24,7 @@ pub(super) fn make_masked_input(
 ) -> Entity<TextInput> {
     cx.new(|cx| {
         styled_input(
-            TextInput::new_masked(format!("\u{2009}{placeholder}"), max_len, cx)
-                .with_aria_label(placeholder.to_owned()),
+            TextInput::new_masked(placeholder, max_len, cx).with_aria_label(placeholder.to_owned()),
             true,
             palette,
         )
