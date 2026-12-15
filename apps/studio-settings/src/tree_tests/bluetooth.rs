@@ -367,7 +367,7 @@ fn actions_recheck_the_adapter_and_device_before_writing(cx: &mut TestAppContext
     click_control(cx, Role::Button, "Connect to Studio Headphones");
     assert!(radio.requests().is_empty());
     keypress(cx, "f5");
-    click_control(cx, Role::Button, "Other");
+    visible(cx, Role::Button, "Forget Other");
     radio.change(|_, devices| devices[0].address = "02:00:00:00:00:16".into());
     click_control(cx, Role::Button, "Forget Other");
     assert!(radio.requests().is_empty());
@@ -436,6 +436,57 @@ fn refreshing_a_moved_device_keeps_its_focused_action_and_updates_battery(cx: &m
     let tree = assert_window_tree(cx);
     assert!(tree.find(Role::Button, "Forget Studio Headphones").is_none());
     assert!(tree.find(Role::Button, "Pair with Desk Mouse").is_none());
+    assert!(radio.requests().is_empty());
+}
+
+#[gpui::test]
+fn refreshing_a_renamed_device_keeps_the_open_action_focused(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let (view, radio, cx) = open(cx, &dir, |_| {});
+    let scroll = cx.read(|cx| view.read(cx).navigation.content.clone());
+    resize(cx, 213., 133.);
+    for key in ["tab", "tab", "tab", "tab", "enter", "tab", "tab"] {
+        keypress(cx, key);
+    }
+    focused(cx, Role::Button, "Forget Studio Headphones");
+    let action = assert_window_tree(cx)
+        .find(Role::Button, "Forget Studio Headphones")
+        .unwrap()
+        .id;
+    for name in ["02:00:00:00:00:10", "Office Headphones"] {
+        radio.change(|_, devices| devices[0].name = name.into());
+        if name == "Office Headphones" {
+            click_control(cx, Role::Button, "Refresh");
+        } else {
+            keypress(cx, "f5");
+        }
+        let label = format!("Forget {name}");
+        focused(cx, Role::Button, &label);
+        assert_eq!(assert_window_tree(cx).find(Role::Button, &label).unwrap().id, action);
+        fits(cx, &scroll, "Selected Bluetooth device");
+    }
+    assert!(radio.requests().is_empty());
+    keypress(cx, "escape");
+    focused(cx, Role::Button, "Office Headphones");
+}
+
+#[gpui::test]
+fn a_reused_path_without_an_address_cannot_inherit_a_different_devices_actions(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let (_, radio, cx) = open(cx, &dir, |radio| {
+        radio.change(|_, devices| devices[0].address.clear());
+    });
+    click_control(cx, Role::Button, "Studio Headphones");
+    keypress(cx, "tab");
+    focused(cx, Role::Button, "Connect to Studio Headphones");
+    radio.change(|_, devices| devices[0].name = "Office Headphones".into());
+    keypress(cx, "f5");
+    focused(cx, Role::Button, "Refresh");
+    assert!(
+        assert_window_tree(cx)
+            .find(Role::Button, "Connect to Office Headphones")
+            .is_none()
+    );
     assert!(radio.requests().is_empty());
 }
 
