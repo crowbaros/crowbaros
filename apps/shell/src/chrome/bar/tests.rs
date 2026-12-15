@@ -659,3 +659,36 @@ fn the_thread_window_list_scrolls_to_keyboard_focus_and_rechecks_the_action(cx: 
     actions.simulate_keystrokes("tab enter");
     assert!(model.read_with(cx, |m, _| m.active_popover.is_none()));
 }
+
+#[gpui::test]
+fn visual_density_and_bar_height_leave_every_control_inside_the_reserved_strip(cx: &mut TestAppContext) {
+    use crate::ui::BAR_HEIGHT;
+    use crowbar_theme::style::{Density, Size};
+
+    let (model, mut win) = bar(cx);
+    for (density, height, pixels) in [
+        (Density::Comfortable, Size::Inherit, 24.),
+        (Density::Compact, Size::Inherit, 20.),
+        (Density::Spacious, Size::Inherit, 24.),
+        (Density::Spacious, Size::Small, 20.),
+        (Density::Compact, Size::Medium, 22.),
+        (Density::Compact, Size::Large, 24.),
+    ] {
+        model.update(&mut win, |m, cx| {
+            let mut catalog = crate::theme_catalog::fallback(true, None).saved.catalog;
+            catalog.active.visuals.density = density;
+            catalog.active.visuals.bar_height = height;
+            m.themes = Some(catalog);
+            cx.refresh_windows();
+        });
+        for width in [213., 356., 640., 1280.] {
+            let report = resized(&mut win, width);
+            no_overlaps(&mut win, &report, width);
+            assert!(report.find(Role::Button, CLOCK).is_some());
+            let surface = win.debug_bounds("Desktop bar surface").unwrap();
+            assert_eq!(surface.size, size(px(width), px(pixels)));
+            assert_eq!(surface.top(), px(0.));
+            assert_eq!(win.update(|w, _| w.viewport_size().height), px(BAR_HEIGHT));
+        }
+    }
+}
