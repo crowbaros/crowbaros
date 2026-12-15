@@ -361,7 +361,7 @@ fn build_category_states(
                 .map(|mime| user_mime.get_default(mime).or_else(|| system_mime.get_default(mime)))
                 .collect();
             let current = defaults[0];
-            let varies_by_type = defaults.iter().flatten().any(|id| Some(*id) != current);
+            let varies_by_type = defaults.iter().any(|id| *id != current);
 
             let mut candidates: Vec<AppCandidate> = installed
                 .iter()
@@ -377,7 +377,7 @@ fn build_category_states(
                 .collect();
 
             candidates.sort_by_key(|a| a.name.to_lowercase());
-            for group in candidates.chunk_by_mut(|a, b| a.name.eq_ignore_ascii_case(&b.name)) {
+            for group in candidates.chunk_by_mut(|a, b| a.name.to_lowercase() == b.name.to_lowercase()) {
                 let ambiguous = group.len() > 1;
                 for app in group {
                     if ambiguous || matches!(app.name.as_str(), "Not set" | "No apps available" | "Varies by type") {
