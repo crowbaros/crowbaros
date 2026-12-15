@@ -79,7 +79,7 @@ impl HeaderLayout {
         let short = narrow && short_window(window) && available >= 568.;
         let stack = narrow && !short;
         let width = if available < 456. {
-            (available * 0.4).min(140.)
+            ((available - 8.) * 0.4).clamp(1., 140.)
         } else if short {
             212.
         } else {

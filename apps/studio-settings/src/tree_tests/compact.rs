@@ -728,13 +728,10 @@ fn the_wallpaper_name_fits_beside_the_compact_preview() {
             len: caption.len(),
             ..Default::default()
         };
-        f64::from(
-            f32::from(
-                w.text_system()
-                    .shape_line(caption.to_owned().into(), px(13.), &[run], None)
-                    .width(),
-            ) * w.scale_factor(),
-        )
+        let line = w
+            .text_system()
+            .shape_line(caption.to_owned().into(), px(13.), &[run], None);
+        f64::from(f32::from(line.width()) * w.scale_factor())
     });
     let width = status.bounds.unwrap().width();
     assert!(width >= needed, "{caption} needs {needed}, has {width}");

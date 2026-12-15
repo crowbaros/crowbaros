@@ -404,7 +404,13 @@ impl AppearancePage {
             width,
             ..
         } = super::HeaderLayout::new(window);
-        let compact = super::content_width(window) < 456.;
+        let available = super::content_width(window);
+        let compact = available < 456.;
+        let caption = if available < 336. && ready && !state.load_error && !changed {
+            label.clone()
+        } else {
+            detail.clone()
+        };
         let tight = compact && super::compact_content_height(state, window) < 96.;
         let width = if tight { width.min(56.) } else { width };
         let summary = div()
@@ -472,13 +478,13 @@ impl AppearancePage {
                                 )
                             })
                             .child(
-                                status("active-design", detail.clone(), p.muted)
+                                status("active-design", caption.clone(), p.muted)
                                     .when(!compact && changed && ready && !state.load_error, |item| {
                                         item.flex_shrink_0().max_w(gpui::relative(0.52))
                                     })
                                     .text_size(px(if tight { 12. } else { 13. }))
                                     .aria_label(saved)
-                                    .aria_description(detail.clone())
+                                    .aria_description(caption)
                                     .tooltip(move |_, cx| cx.new(|_| super::Hint(detail.clone().into(), p)).into()),
                             ),
                     ),
@@ -520,7 +526,7 @@ impl AppearancePage {
                     self.inspector.accents.render(state, p, window, cx),
                     self.theme_tools(p, window, cx),
                     p,
-                    super::content_width(window),
+                    available,
                 ))
             })
     }
