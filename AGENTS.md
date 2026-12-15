@@ -60,35 +60,18 @@ sides hold.
 - CI is [`.github/workflows/ci.yml`](.github/workflows/ci.yml). It runs on every
   pull request and every push to `main`, and on `main` as each week starts.
   A failure then is a week of Void's updates meeting `main`: whoever sees it
-  first fixes it, before other work. Its `changes` job decides which jobs
-  a change needs, and `CI passed` passes when they all do. `CI passed` is the
-  one check `main`'s ruleset requires. A change to docs alone runs only those
-  two.
-- Before you push code, run the format check, lint, and tests below for each
-  crate you changed, and any crate that calls an API you changed (`cargo fmt
-  --all --check`, `cargo clippy --locked --all-targets --all-features -p <pkg>
-  -- -D warnings`, `cargo test --locked --all-features -p <pkg>`). CI runs them
-  for every affected crate in the workspace, so leave the rest to it. Don't
-  build Base, or a crate you did not touch, to check a change CI covers.
-- CI's `changes` job reads the root Cargo workspace (`Cargo.toml`) to select
-  only the jobs a change can affect: `Lab scripts`, `Rust` (Lever, Base's
-  services, and non-GPUI libraries), `Interface` (the GPUI apps and
-  `crowbar-ui`), and `Compositor` (Fulcrum, which keeps its own Cargo project
-  and lockfile). The `Rust` and `Interface` jobs run `cargo fmt
-  --all --check`, `cargo clippy --locked --all-targets --all-features -- -D
-  warnings`, and `cargo test --locked --all-features`. `Compositor` runs the
-  format check, lint, and tests with default features and with
-  `--features nested` (`.github/workflows/compositor.yml`). Each job uses
-  Cargo dependencies cached from `main`. A crate added to the workspace must
-  pass the format check, lint, and tests.
-- Architecture and static guardrails: keep dependencies within the layers in
-  [`docs/architecture.md`](docs/architecture.md), opt every workspace crate
-  into `[workspace.lints]` via `[lints] workspace = true`, format with the
-  single root [`rustfmt.toml`](rustfmt.toml), and use `#[expect(..., reason =
-  "...")]` rather than `#[allow]`. CI's `Guardrails` job runs `cargo fmt --all
-  --check`, `cargo deny check` (root [`deny.toml`](deny.toml) and
-  [`compositor/deny.toml`](compositor/deny.toml)), `cargo machete` (both
-  workspaces), and `cargo test --locked -p xtask` (layering and config hygiene).
+  first fixes it, before other work. Every run checks the workflow and its
+  [classifier](.github/workflows/classify.py) in `What changed`. The classifier
+  selects the other jobs, including tests that read a changed document.
+  `CI passed` is the check `main` requires.
+- Before pushing code, run the [crate checks](docs/architecture.md#running-the-checks)
+  for each crate you changed and each caller of an API you changed. Leave
+  unrelated crates and Base to CI.
+- [Guardrails](docs/architecture.md#lints-and-formatting) owns formatting for
+  both workspaces, dependency checks and the `xtask` suite. Rust, Interface
+  and Compositor lint the test targets and what ships. The
+  [classifier guide](docs/architecture.md#the-ci-classifier) explains which
+  changes run which tests.
 - A failing guardrail names the pattern the change left. Fix the code: put it
   where the pattern says. When that is beyond the task, keep working: add the
   narrowest exception that lets the check pass, write its reason in the entry,
