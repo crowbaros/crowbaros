@@ -30,11 +30,11 @@ sides hold.
 
 ## Branches and pull requests
 
-- Claim an issue before you start work on it. It is free when its only
-  assignee, if any, is the person you work for, and no open pull request
-  names it. Assign it to them with
-  `gh issue edit <n> --add-assignee <their login>`. When someone else holds
-  it, ask the person you work for before you start.
+- Before working on an issue, check it with
+  `python3 .github/workflows/issue_check.py <number> <their-login>`.
+  [Claim it](docs/agents/issue-tracker.md#claiming-an-issue) for the
+  person you work for when available. Ask them before taking work
+  someone else holds.
 - `main` changes only through a pull request from a short-lived branch.
 - Commit locally as you go. Push, open a pull request, or merge only when the
   person you work for asks.
