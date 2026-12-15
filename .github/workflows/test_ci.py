@@ -2,7 +2,8 @@
 workspace: `.github/workflows/classify.py` (which decides which jobs and
 packages a change needs), `ci.yml` / `compositor.yml` structure, and the boot
 job's step that gives the files its cached build was made from an old time."""
-import importlib.util
+from contextlib import redirect_stdout
+import io
 import json
 import os
 import re
@@ -15,8 +16,10 @@ import tempfile
 import time
 import tomllib
 import unittest
+from unittest.mock import patch
 
 import check_python
+import classify
 
 # Isolate git from host/system config so tests match CI runner defaults.
 GIT_ENV = {'GIT_CONFIG_GLOBAL': os.devnull, 'GIT_CONFIG_SYSTEM': os.devnull,
@@ -28,13 +31,6 @@ WORKFLOW = WORKFLOW_DIR / 'ci.yml'
 COMPOSITOR_WORKFLOW = WORKFLOW_DIR / 'compositor.yml'
 CLASSIFY = WORKFLOW_DIR / 'classify.py'
 REPO_ROOT = WORKFLOW_DIR.parents[1]
-
-
-def load_classify():
-    spec = importlib.util.spec_from_file_location('classify', CLASSIFY)
-    mod = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(mod)
-    return mod
 
 
 def step_script(name, workflow=WORKFLOW):
@@ -101,7 +97,7 @@ class Changes(unittest.TestCase):
         self.git('commit', '-q', '-m', 'a change')
         return self.git('rev-parse', 'HEAD')
 
-    def needs(self, **event):
+    def needs(self, *, cli=False, **event):
         """What classify.py reports for a pull request, push, or weekly schedule."""
         self.output.write_text('')
         env = dict(
@@ -113,10 +109,16 @@ class Changes(unittest.TestCase):
             BEFORE=event.get('before', ''),
             AFTER=event.get('after', ''),
         )
-        self.log = subprocess.run(
-            [sys.executable, '.github/workflows/classify.py'],
-            cwd=self.repo, env=env, check=True, capture_output=True, text=True,
-        ).stdout
+        if cli:
+            self.log = subprocess.run(
+                [sys.executable, '.github/workflows/classify.py'],
+                cwd=self.repo, env=env, check=True, capture_output=True, text=True,
+            ).stdout
+        else:
+            env['CLASSIFY_REPO'] = str(self.repo)
+            with patch.dict(os.environ, env, clear=True), redirect_stdout(io.StringIO()) as log:
+                classify.main()
+            self.log = log.getvalue()
         return dict(line.split('=', 1) for line in self.output.read_text().splitlines())
 
     def test_docs_alone_need_no_job(self):
@@ -125,19 +127,18 @@ class Changes(unittest.TestCase):
             'README.md': 'CrowbarOS, again\n',
             'lever/client/README.md': 'The terminal client docs\n',
         })
-        self.assertEqual(self.needs(base=self.first, head=head), {
+        self.assertEqual(self.needs(cli=True, base=self.first, head=head), {
             'code': 'false', 'lab_scripts': 'false', 'compositor': 'false',
             'boot': 'false', 'rust_packages': '', 'interface_packages': '', 'saved_appearance': 'false',
         })
 
     def test_the_saved_appearance_journey_runs_for_its_participants_and_inputs(self):
-        mod = load_classify()
         driver = 'libs/crowbar-theme/tests/fixtures/saved-appearance/journey.py'
         journey = runpy.run_path(str(REPO_ROOT / driver))
         peers = {package for package, _ in journey['PEERS'].values()}
-        self.assertEqual(mod.APPEARANCE_PARTICIPANTS, peers.union(journey['COMMANDS']))
-        dirs = {name: path for path, name in mod.load_workspace_graph(REPO_ROOT)[0].items()}
-        sources = [f'{dirs[name]}/src/main.rs' for name in sorted(mod.APPEARANCE_PARTICIPANTS)]
+        self.assertEqual(classify.APPEARANCE_PARTICIPANTS, peers.union(journey['COMMANDS']))
+        dirs = {name: path for path, name in classify.load_workspace_graph(REPO_ROOT)[0].items()}
+        sources = [f'{dirs[name]}/src/main.rs' for name in sorted(classify.APPEARANCE_PARTICIPANTS)]
         before = self.first
         for path in [*sources, driver, 'libs/crowbar-actions/src/appearance/themes.rs',
                      'apps/shell/assets/nightwatch.png']:
@@ -157,9 +158,8 @@ class Changes(unittest.TestCase):
         self.assertIn(f'python3 {driver} --interface-packages', step_script('Check saved appearance'))
 
     def test_the_root_license_runs_the_theme_notice_checks_and_their_dependents(self):
-        mod = load_classify()
-        _, rev_deps, gpui = mod.load_workspace_graph(REPO_ROOT)
-        affected = mod.transitive_dependents({'crowbar-theme'}, rev_deps)
+        _, rev_deps, gpui = classify.load_workspace_graph(REPO_ROOT)
+        affected = classify.transitive_dependents({'crowbar-theme'}, rev_deps)
         head = self.commit({'LICENSE': 'Updated notice\n'})
         self.assertEqual(self.needs(base=self.first, head=head), {
             'code': 'true', 'lab_scripts': 'false', 'compositor': 'false', 'boot': 'false',
@@ -244,8 +244,7 @@ class Changes(unittest.TestCase):
             WORKFLOW.read_text())
         self.assertIn('cargo test --locked -p xtask --all-features',
                       step_script('Check formatting, bans, unused deps, and layering'))
-        mod = load_classify()
-        dir_to_pkg, _, _ = mod.load_workspace_graph(REPO_ROOT)
+        dir_to_pkg, _, _ = classify.load_workspace_graph(REPO_ROOT)
         scanned_dirs = sorted(d for d in dir_to_pkg if d.startswith('apps/'))
         self.assertGreater(len(scanned_dirs), 4)
         for app_dir in scanned_dirs:
@@ -268,8 +267,7 @@ class Changes(unittest.TestCase):
         self.assertIn('crowbar-actions', needs['rust_packages'].split())
 
     def test_a_file_a_crate_embeds_from_outside_itself_runs_that_crate(self):
-        mod = load_classify()
-        dir_to_pkg, rev_deps, _ = mod.load_workspace_graph(REPO_ROOT)
+        dir_to_pkg, rev_deps, _ = classify.load_workspace_graph(REPO_ROOT)
         members = sorted(dir_to_pkg, key=len, reverse=True)
         embed = re.compile(r'include_(?:str|bytes)!\(\s*"([^"]+)"')
         embed_from_manifest = re.compile(
@@ -290,17 +288,17 @@ class Changes(unittest.TestCase):
                 for target in targets:
                     owner = next((m for m in members if target.startswith(f'{m}/')), None)
                     if owner is not None:
-                        runs_with_owner = mod.transitive_dependents({dir_to_pkg[owner]}, rev_deps)
+                        runs_with_owner = classify.transitive_dependents({dir_to_pkg[owner]}, rev_deps)
                         if dir_to_pkg[member] not in runs_with_owner:
                             unreached.append(f'{relative} embeds {target}')
                         continue
-                    if target.startswith(mod.CONTRACTS.decode()):
+                    if target.startswith(classify.CONTRACTS.decode()):
                         continue
                     embedded.setdefault(target.encode(), set()).add(dir_to_pkg[member])
         self.assertEqual(unreached, [], 'a crate embeds a file of a crate it does not depend on, '
                                         'so a change to that file would not run the crate that reads it')
-        self.assertEqual({k: set(v) for k, v in mod.EMBEDDED_READERS.items()}, embedded)
-        for path, readers in mod.EMBEDDED_READERS.items():
+        self.assertEqual({k: set(v) for k, v in classify.EMBEDDED_READERS.items()}, embedded)
+        for path, readers in classify.EMBEDDED_READERS.items():
             with self.subTest(path=path):
                 before = self.git('rev-parse', 'HEAD')
                 head = self.commit({path.decode(): 'changed\n'})
@@ -315,10 +313,9 @@ class Changes(unittest.TestCase):
         self.assertIn('crowbaros-shell', needs['interface_packages'].split())
 
     def test_a_directory_a_crates_tests_read_runs_that_crate(self):
-        mod = load_classify()
-        dir_to_pkg, _, _ = mod.load_workspace_graph(REPO_ROOT)
+        dir_to_pkg, _, _ = classify.load_workspace_graph(REPO_ROOT)
         pkg_to_dir = {pkg: d for d, pkg in dir_to_pkg.items()}
-        for prefix, readers in mod.TEST_READ_PREFIXES.items():
+        for prefix, readers in classify.TEST_READ_PREFIXES.items():
             directory = prefix.decode().rstrip('/')
             self.assertTrue((REPO_ROOT / directory).is_dir(), directory)
             for reader in readers:
@@ -334,10 +331,9 @@ class Changes(unittest.TestCase):
                     self.assertIn(reader, needs['rust_packages'].split())
 
     def test_a_document_a_crates_tests_read_runs_that_crate(self):
-        mod = load_classify()
-        dir_to_pkg, _, _ = mod.load_workspace_graph(REPO_ROOT)
+        dir_to_pkg, _, _ = classify.load_workspace_graph(REPO_ROOT)
         pkg_to_dir = {pkg: d for d, pkg in dir_to_pkg.items()}
-        for path, readers in mod.DOCS_TESTS_READ.items():
+        for path, readers in classify.DOCS_TESTS_READ.items():
             name = Path(path.decode()).name
             for reader in readers:
                 with self.subTest(path=path, reader=reader):
@@ -356,7 +352,6 @@ class Changes(unittest.TestCase):
         self.assertEqual(self.needs(base=before, head=head)['code'], 'false')
 
     def test_a_source_a_python_unit_test_reads_runs_the_lab_scripts(self):
-        mod = load_classify()
         read = set()
         scripts = [path for folder in ('base', 'lab/void', 'lab/void/scenarios')
                    for path in sorted((REPO_ROOT / folder).glob('*.py'))]
@@ -365,7 +360,7 @@ class Changes(unittest.TestCase):
                 for path in (name, f'base/{name}'):
                     if (REPO_ROOT / path).is_file():
                         read.add(path.encode())
-        self.assertEqual(mod.SCRIPT_TEST_SOURCES, read)
+        self.assertEqual(classify.SCRIPT_TEST_SOURCES, read)
         for path in sorted(read):
             with self.subTest(path=path):
                 before = self.git('rev-parse', 'HEAD')
@@ -386,18 +381,16 @@ class Changes(unittest.TestCase):
                 self.assertEqual(self.needs(base=before, head=head)['lab_scripts'], 'true')
 
     def test_a_dependency_for_one_target_alone_still_counts(self):
-        mod = load_classify()
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
             (root / 'Cargo.toml').write_text('[workspace]\nmembers = ["a", "b"]\n')
             for name, deps in (('a', ''), ('b', '[target."cfg(target_os = \\"linux\\")".dependencies]\na = { path = "../a" }\n')):
                 (root / name).mkdir()
                 (root / name / 'Cargo.toml').write_text(f'[package]\nname = "{name}"\n{deps}')
-            _, rev_deps, _ = mod.load_workspace_graph(root)
+            _, rev_deps, _ = classify.load_workspace_graph(root)
             self.assertEqual(rev_deps['a'], {'b'})
 
     def test_a_crate_that_takes_itself_for_its_own_tests_is_not_its_own_dependent(self):
-        mod = load_classify()
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
             (root / 'Cargo.toml').write_text('[workspace]\nmembers = ["a"]\n')
@@ -406,11 +399,10 @@ class Changes(unittest.TestCase):
                 '[package]\nname = "a"\n[features]\ntest-support = []\n'
                 '[dev-dependencies]\na = { path = ".", features = ["test-support"] }\n'
             )
-            _, rev_deps, _ = mod.load_workspace_graph(root)
+            _, rev_deps, _ = classify.load_workspace_graph(root)
             self.assertEqual(rev_deps['a'], set())
 
     def test_a_workspace_member_written_as_a_pattern_is_every_crate_it_matches(self):
-        mod = load_classify()
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
             (root / 'Cargo.toml').write_text('[workspace]\nmembers = ["apps/*", "lib"]\n')
@@ -421,12 +413,11 @@ class Changes(unittest.TestCase):
             ):
                 (root / folder).mkdir(parents=True)
                 (root / folder / 'Cargo.toml').write_text(f'[package]\nname = "{name}"\n[dependencies]\n{deps}')
-            dir_to_pkg, rev_deps, _ = mod.load_workspace_graph(root)
+            dir_to_pkg, rev_deps, _ = classify.load_workspace_graph(root)
             self.assertEqual(dir_to_pkg, {'apps/one': 'one', 'apps/two': 'two', 'lib': 'lib'})
             self.assertEqual(rev_deps['lib'], {'one'})
 
     def test_a_dependency_taken_from_the_workspace_table_keeps_its_package_name(self):
-        mod = load_classify()
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
             (root / 'Cargo.toml').write_text(
@@ -436,7 +427,7 @@ class Changes(unittest.TestCase):
             for name, deps in (('app', 'gpui = { workspace = true }\n'), ('lib', 'serde = { workspace = true }\n')):
                 (root / name).mkdir()
                 (root / name / 'Cargo.toml').write_text(f'[package]\nname = "{name}"\n[dependencies]\n{deps}')
-            _, _, gpui_pkgs = mod.load_workspace_graph(root)
+            _, _, gpui_pkgs = classify.load_workspace_graph(root)
             self.assertEqual(gpui_pkgs, {'app'})
 
     def test_the_stub_model_base_installs_runs_the_boot_check(self):
@@ -447,14 +438,13 @@ class Changes(unittest.TestCase):
         self.assertEqual(needs['boot'], 'true')
 
     def test_each_contract_runs_every_crate_that_reads_it(self):
-        mod = load_classify()
         contracts = sorted(
-            f'{mod.CONTRACTS.decode()}{entry.name}/'
-            for entry in (REPO_ROOT / mod.CONTRACTS.decode()).iterdir() if entry.is_dir()
+            f'{classify.CONTRACTS.decode()}{entry.name}/'
+            for entry in (REPO_ROOT / classify.CONTRACTS.decode()).iterdir() if entry.is_dir()
         )
-        self.assertEqual(sorted(contract.decode() for contract in mod.CONTRACT_READERS), contracts)
+        self.assertEqual(sorted(contract.decode() for contract in classify.CONTRACT_READERS), contracts)
 
-        dir_to_pkg, _, gpui_pkgs = mod.load_workspace_graph(REPO_ROOT)
+        dir_to_pkg, _, gpui_pkgs = classify.load_workspace_graph(REPO_ROOT)
         members = sorted(dir_to_pkg, key=len, reverse=True)
         readers = {contract: set() for contract in contracts}
         for member in members:
@@ -470,7 +460,7 @@ class Changes(unittest.TestCase):
         head = self.first
         for contract in contracts:
             with self.subTest(contract=contract):
-                self.assertEqual(sorted(mod.CONTRACT_READERS[contract.encode()]), sorted(readers[contract]))
+                self.assertEqual(sorted(classify.CONTRACT_READERS[contract.encode()]), sorted(readers[contract]))
                 before, head = head, self.commit({f'{contract}changed': 'changed\n'})
                 needs = self.needs(base=before, head=head)
                 self.assertEqual(needs['code'], 'true')
@@ -480,9 +470,9 @@ class Changes(unittest.TestCase):
                 self.assertEqual(needs['rust_packages'].split(), sorted(readers[contract] - gpui_pkgs))
                 self.assertEqual(needs['interface_packages'].split(), sorted(readers[contract] & gpui_pkgs))
 
-        self.assertEqual(readers[f'{mod.CONTRACTS.decode()}settings-bridge/'],
+        self.assertEqual(readers[f'{classify.CONTRACTS.decode()}settings-bridge/'],
                          {'crowbar-actions', 'crowbar-protocol', 'crowbaros-shell'})
-        elsewhere = self.commit({f'{mod.CONTRACTS.decode()}other/message.json': '{}\n'})
+        elsewhere = self.commit({f'{classify.CONTRACTS.decode()}other/message.json': '{}\n'})
         needs = self.needs(base=head, head=elsewhere)
         self.assertEqual(needs['compositor'], 'true')
         self.assertEqual(needs['rust_packages'], '')
@@ -490,8 +480,7 @@ class Changes(unittest.TestCase):
         self.assertEqual(needs['lab_scripts'], 'true')
 
     def test_fulcrums_workspace_manifest_runs_what_builds_on_its_wire(self):
-        mod = load_classify()
-        _, rev_deps, _ = mod.load_workspace_graph(REPO_ROOT)
+        _, rev_deps, _ = classify.load_workspace_graph(REPO_ROOT)
         before = self.git('rev-parse', 'HEAD')
         head = self.commit({'compositor/Cargo.toml': '[workspace]\n'})
         needs = self.needs(base=before, head=head)
@@ -517,8 +506,7 @@ class Changes(unittest.TestCase):
         client = tomllib.loads((REPO_ROOT / 'lever/client/Cargo.toml').read_text())
         for section in ('dependencies', 'dev-dependencies', 'build-dependencies'):
             self.assertNotIn('crowbar-lever', client.get(section, {}))
-        mod = load_classify()
-        _, rev_deps, _ = mod.load_workspace_graph(REPO_ROOT)
+        _, rev_deps, _ = classify.load_workspace_graph(REPO_ROOT)
         self.assertEqual(rev_deps['crowbar-agent'], {'crowbar-lever'})
         self.assertEqual(rev_deps['crowbar-lever'], set())
 
@@ -699,8 +687,7 @@ class Changes(unittest.TestCase):
         self.assertEqual(needs['interface_packages'], '')
 
     def test_workflow_lists_match_actual_workspace_members(self):
-        mod = load_classify()
-        dir_to_pkg, _, gpui_pkgs = mod.load_workspace_graph(REPO_ROOT)
+        dir_to_pkg, _, gpui_pkgs = classify.load_workspace_graph(REPO_ROOT)
         all_pkgs = set(dir_to_pkg.values())
         expected_rust = sorted(all_pkgs - gpui_pkgs)
         expected_iface = sorted(gpui_pkgs)
@@ -902,7 +889,7 @@ class Changes(unittest.TestCase):
 
     def test_a_push_that_moves_code_into_docs_is_read_the_same(self):
         after = self.commit(moves=[('compositor/src/main.rs', 'compositor/docs/main.rs')])
-        needs = self.needs(before=self.first, after=after)
+        needs = self.needs(cli=True, before=self.first, after=after)
         self.assertEqual(needs['code'], 'true')
         self.assertEqual(needs['compositor'], 'true')
         self.assertEqual(needs['boot'], 'true')
@@ -924,7 +911,7 @@ class Changes(unittest.TestCase):
 
     def test_a_file_whose_name_is_not_text_is_read_by_its_path(self):
         head = self.commit({os.fsdecode(b'base/half-a-letter-\xc2'): 'print("Base")\n'})
-        needs = self.needs(base=self.first, head=head)
+        needs = self.needs(cli=True, base=self.first, head=head)
         self.assertEqual(needs['code'], 'true')
         self.assertEqual(needs['boot'], 'true')
         self.assertIn('code: base/half-a-letter-?\n', self.log)
@@ -935,7 +922,7 @@ class Changes(unittest.TestCase):
             'compositor/src/b\n##[set-output name=code;]false': 'fn main() {}\n',
             '::add-mask::false': 'a file at the top, named as a command\n',
         })
-        needs = self.needs(base=self.first, head=head)
+        needs = self.needs(cli=True, base=self.first, head=head)
         self.assertEqual(needs['code'], 'true')
         self.assertEqual(needs['compositor'], 'true')
         self.assertEqual(needs['boot'], 'true')
@@ -946,10 +933,10 @@ class Changes(unittest.TestCase):
 
     def test_a_git_that_fails_fails_the_job(self):
         with self.assertRaises(subprocess.CalledProcessError):
-            self.needs(base=self.first, head='0' * 40)
+            self.needs(cli=True, base=self.first, head='0' * 40)
 
     def test_a_push_with_no_commit_before_it_runs_every_job(self):
-        needs = self.needs(before='0' * 40, after=self.first)
+        needs = self.needs(cli=True, before='0' * 40, after=self.first)
         self.assertEqual(needs['code'], 'true')
         self.assertEqual(needs['lab_scripts'], 'true')
         self.assertEqual(needs['compositor'], 'true')
@@ -960,7 +947,7 @@ class Changes(unittest.TestCase):
 
     def test_the_weeks_run_runs_every_job(self):
         head = self.commit({'docs/VISION.md': 'The vision, amended\n'})
-        needs = self.needs(event='schedule', after=head)
+        needs = self.needs(cli=True, event='schedule', after=head)
         self.assertEqual(needs['code'], 'true')
         self.assertEqual(needs['lab_scripts'], 'true')
         self.assertEqual(needs['compositor'], 'true')
