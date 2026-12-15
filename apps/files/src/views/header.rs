@@ -3,13 +3,11 @@
 //! and view/sort/inspector controls.
 
 use crate::{
-    FilesApp, FocusPath, GoBack, GoForward,
-    assets::icon,
-    fs_model,
+    FilesApp, FocusPath, GoBack, GoForward, fs_model,
     state::{Location, Overlay, PromptMode},
 };
 use crowbar_ui::{
-    RADIUS_PREVIEW, TEXT_BODY, TEXT_LABEL, TEXT_SUPPORTING, Titlebar, UiPalette, titlebar, window_controls,
+    Icon, RADIUS_PREVIEW, TEXT_BODY, TEXT_LABEL, TEXT_SUPPORTING, Titlebar, UiPalette, titlebar, window_controls,
 };
 use gpui::{Context, MouseButton, Window, div, prelude::*, px, rgb};
 
@@ -23,7 +21,7 @@ pub(crate) fn render_header(app: &FilesApp, window: &Window, p: UiPalette, cx: &
     let sort_open = matches!(ctrl.overlay, Some(Overlay::SortMenu));
     let hover_bg = crowbar_theme::mix(p.surface, p.text, 0.09);
 
-    let header_btn = |id: &'static str, ic: &'static str, active: bool| {
+    let header_btn = |id: &'static str, ic: Icon, active: bool| {
         div()
             .id(id)
             .size(px(30.))
@@ -34,7 +32,7 @@ pub(crate) fn render_header(app: &FilesApp, window: &Window, p: UiPalette, cx: &
             .cursor_pointer()
             .when(active, |d| d.bg(rgb(p.canvas)).border_1().border_color(rgb(p.line)))
             .hover(move |s| s.bg(rgb(hover_bg)))
-            .child(icon(ic, if active { p.text } else { p.muted }, 15.))
+            .child(p.icon(ic, if active { p.text } else { p.muted }, 15.))
     };
 
     let trailing = div()
@@ -49,12 +47,12 @@ pub(crate) fn render_header(app: &FilesApp, window: &Window, p: UiPalette, cx: &
             )),
         )
         .child(
-            header_btn("btn-sort", "sort", sort_open).on_click(cx.listener(|this, _, _, cx| {
+            header_btn("btn-sort", Icon::Sort, sort_open).on_click(cx.listener(|this, _, _, cx| {
                 this.toggle_simple_overlay(Overlay::SortMenu, cx);
             })),
         )
         .child(
-            header_btn("btn-inspector", "panel-right", ctrl.saved.show_inspector).on_click(cx.listener(
+            header_btn("btn-inspector", Icon::PanelRight, ctrl.saved.show_inspector).on_click(cx.listener(
                 |this, _, _, cx| {
                     this.toggle_inspector(cx);
                 },
@@ -76,8 +74,8 @@ pub(crate) fn render_header(app: &FilesApp, window: &Window, p: UiPalette, cx: &
     if in_header_prompt {
         let is_path_prompt = matches!(ctrl.prompt, Some(PromptMode::Path));
         let prefix_icon = match ctrl.prompt {
-            Some(PromptMode::Search) => "search",
-            _ => "folder",
+            Some(PromptMode::Search) => Icon::Search,
+            _ => Icon::Folder,
         };
         let prompt_box = div()
             .flex_1()
@@ -91,7 +89,7 @@ pub(crate) fn render_header(app: &FilesApp, window: &Window, p: UiPalette, cx: &
             .border_1()
             .border_color(rgb(p.focus))
             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-            .child(icon(prefix_icon, p.muted, 13.5))
+            .child(p.icon(prefix_icon, p.muted, 13.5))
             .child(
                 div()
                     .flex_1()
@@ -136,7 +134,7 @@ pub(crate) fn render_header(app: &FilesApp, window: &Window, p: UiPalette, cx: &
                                 this.on_go_back(&GoBack, w, cx);
                             }))
                     })
-                    .child(icon("arrow-left", if can_back { p.muted } else { p.line }, 13.)),
+                    .child(p.icon(Icon::ArrowLeft, if can_back { p.muted } else { p.line }, 13.)),
             )
             .child(
                 div()
@@ -154,7 +152,7 @@ pub(crate) fn render_header(app: &FilesApp, window: &Window, p: UiPalette, cx: &
                                 this.on_go_forward(&GoForward, w, cx);
                             }))
                     })
-                    .child(icon("arrow-right", if can_fwd { p.muted } else { p.line }, 13.)),
+                    .child(p.icon(Icon::ArrowRight, if can_fwd { p.muted } else { p.line }, 13.)),
             );
     }
 

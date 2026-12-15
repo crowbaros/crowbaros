@@ -2,14 +2,14 @@
 //! Center pane views (List, Grid, Miller Columns), inline rename/new-folder prompt bar, and footer
 //! notice bar. Reads strictly from cached state snapshots with zero paint-time disk I/O.
 
+use super::elide_end;
 use crate::{
     FilesApp,
-    assets::{elide_end, icon},
     fs_model::{self, Entry},
     layout::{GRID_GAP, GRID_PADDING, GRID_TILE},
     state::{ClipboardOp, Location, PromptMode, ViewMode},
 };
-use crowbar_ui::{TEXT_BODY, TEXT_LABEL, TEXT_SUPPORTING, TEXT_TECHNICAL, UiPalette};
+use crowbar_ui::{Icon, TEXT_BODY, TEXT_LABEL, TEXT_SUPPORTING, TEXT_TECHNICAL, UiPalette};
 use gpui::{AnyElement, Context, Div, MouseButton, MouseDownEvent, ObjectFit, div, img, prelude::*, px, rgb, rgba};
 use std::{collections::HashSet, path::Path};
 
@@ -37,18 +37,14 @@ fn drop_target<E: InteractiveElement>(
 
 /// List and Columns rows show an icon, never a thumbnail: each row would decode its image whole.
 fn render_entry_icon(entry: &Entry, p: UiPalette, selected: bool, size_px: f32) -> Div {
-    let color = if entry.is_dir || selected {
-        p.signal_fg()
-    } else {
-        p.muted
-    };
+    let color = if selected { p.signal_fg() } else { p.muted };
     div()
         .size(px(size_px + 2.))
         .flex_shrink_0()
         .flex()
         .items_center()
         .justify_center()
-        .child(icon(entry.icon_name(), color, size_px))
+        .child(entry.icon(p, color, size_px))
 }
 
 fn render_list_pane(app: &FilesApp, pane_idx: usize, p: UiPalette, cx: &mut Context<FilesApp>) -> AnyElement {
@@ -227,11 +223,7 @@ fn render_grid_pane(app: &FilesApp, pane_idx: usize, p: UiPalette, cx: &mut Cont
                 .flex()
                 .items_center()
                 .justify_center()
-                .child(icon(
-                    entry.icon_name(),
-                    if entry.is_dir { p.signal_fg() } else { p.muted },
-                    40.,
-                ))
+                .child(entry.icon(p, p.muted, 40.))
         };
 
         grid = grid.child(
@@ -348,7 +340,7 @@ fn render_columns_pane(app: &FilesApp, pane_idx: usize, p: UiPalette, cx: &mut C
                                 .text_color(rgb(if is_on_path { p.text } else { p.muted }))
                                 .child(entry.name.clone()),
                         )
-                        .when(entry.is_dir, |d| d.child(icon("chevron-right", p.muted, 12.)))
+                        .when(entry.is_dir, |d| d.child(p.icon(Icon::ChevronRight, p.muted, 12.)))
                         .on_click(cx.listener(move |this, _, w, cx| {
                             if target.is_dir {
                                 this.navigate_in_pane(pane_idx, Location::Directory(target.path.clone()), None, w, cx);
@@ -434,11 +426,7 @@ fn render_columns_pane(app: &FilesApp, pane_idx: usize, p: UiPalette, cx: &mut C
                         .child(entry.name.clone()),
                 )
                 .when(entry.is_dir, |d| {
-                    d.child(icon(
-                        "chevron-right",
-                        if selected { p.signal_fg() } else { p.muted },
-                        12.,
-                    ))
+                    d.child(p.icon(Icon::ChevronRight, if selected { p.signal_fg() } else { p.muted }, 12.))
                 })
                 .on_mouse_down(
                     MouseButton::Left,
@@ -713,7 +701,7 @@ pub(crate) fn render_footer_notice(app: &FilesApp, p: UiPalette, cx: &mut Contex
                     div()
                         .id("dismiss-notice")
                         .cursor_pointer()
-                        .child(icon("close", p.muted, 12.))
+                        .child(p.icon(Icon::Close, p.muted, 12.))
                         .on_click(cx.listener(|this, _, _, cx| {
                             this.dismiss_notice(cx);
                         })),

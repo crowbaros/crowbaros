@@ -1,6 +1,5 @@
 // SPDX-License-Identifier: MIT
 mod app;
-mod assets;
 mod cache;
 mod controller;
 mod fs_model;
@@ -13,7 +12,6 @@ mod transfer;
 mod views;
 
 pub(crate) use app::FilesApp;
-use assets::Assets;
 use crowbar_protocol::picker::{PICK, Picker};
 use crowbar_ui::{bind_text_input_keys, bootstrap_app};
 use gpui::{
@@ -226,7 +224,7 @@ fn main() -> std::process::ExitCode {
 
     let saved = SavedState::load();
 
-    let app = gpui_platform::application().with_assets(Assets);
+    let app = gpui_platform::application();
     app.run(crowbar_ui::with_user_theme(move |cx: &mut App| {
         bootstrap_app(cx);
 

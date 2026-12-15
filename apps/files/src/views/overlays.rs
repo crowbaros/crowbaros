@@ -4,14 +4,13 @@
 
 use crate::{
     FilesApp,
-    assets::icon,
     fs_model::{
         Entry, SortField, SortOrder,
         archive::{Action, Format},
     },
     state::{Overlay, QuickPreviewContent, ViewMode},
 };
-use crowbar_ui::{TEXT_BODY, TEXT_LABEL, TEXT_SECTION, TEXT_SUPPORTING, TEXT_TECHNICAL, UiPalette};
+use crowbar_ui::{Icon, TEXT_BODY, TEXT_LABEL, TEXT_SECTION, TEXT_SUPPORTING, TEXT_TECHNICAL, UiPalette};
 use gpui::{
     AnyElement, Context, Div, FontWeight, MouseButton, ObjectFit, Stateful, div, img, prelude::*, px, rgb, rgba,
 };
@@ -69,7 +68,7 @@ fn render_view_menu(app: &FilesApp, p: UiPalette, cx: &mut Context<FilesApp>) ->
                         .flex()
                         .items_center()
                         .gap(px(8.))
-                        .child(icon(mode.icon(), if active { p.signal_fg() } else { p.muted }, 13.5))
+                        .child(p.icon(mode.icon(), if active { p.signal_fg() } else { p.muted }, 13.5))
                         .child(mode.label()),
                 )
                 .child(
@@ -103,7 +102,7 @@ fn render_view_menu(app: &FilesApp, p: UiPalette, cx: &mut Context<FilesApp>) ->
                         .flex()
                         .items_center()
                         .gap(px(8.))
-                        .child(icon("split", if is_split { p.signal_fg() } else { p.muted }, 13.5))
+                        .child(p.icon(Icon::Split, if is_split { p.signal_fg() } else { p.muted }, 13.5))
                         .child("Split pane"),
                 )
                 .child(
@@ -624,7 +623,7 @@ fn render_quick_preview(
                 .items_center()
                 .justify_center()
                 .gap(px(12.))
-                .child(icon(entry.icon_name(), p.signal_fg(), 56.))
+                .child(entry.icon(p, p.signal_fg(), 56.))
                 .child(
                     div()
                         .text_size(p.interface.px(TEXT_BODY))
@@ -699,7 +698,7 @@ fn render_quick_preview(
                                 .rounded(px(4.))
                                 .cursor_pointer()
                                 .hover(move |s| s.bg(rgb(p.surface)))
-                                .child(icon("close", p.muted, 14.))
+                                .child(p.icon(Icon::Close, p.muted, 14.))
                                 .on_click(cx.listener(|this, _, _, cx| this.dismiss_overlay(cx))),
                         ),
                 )
@@ -798,7 +797,7 @@ fn render_help(p: UiPalette, cx: &mut Context<FilesApp>) -> Stateful<Div> {
                             div()
                                 .id("close-help")
                                 .cursor_pointer()
-                                .child(icon("close", p.muted, 14.))
+                                .child(p.icon(Icon::Close, p.muted, 14.))
                                 .on_click(cx.listener(|this, _, _, cx| this.dismiss_overlay(cx))),
                         ),
                 )

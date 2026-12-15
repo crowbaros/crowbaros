@@ -2,12 +2,12 @@
 //! Left navigation sidebar: Pinned folders, Home directories, Views (Recents/Trash), Drives,
 //! and footer shortcuts/new-folder buttons.
 
+use super::elide_end;
 use crate::{
     FilesApp, NewFolder,
-    assets::{elide_end, icon},
     state::{Location, Overlay},
 };
-use crowbar_ui::{TEXT_BODY, TEXT_SUPPORTING, UiPalette};
+use crowbar_ui::{Icon, TEXT_BODY, TEXT_SUPPORTING, UiPalette};
 use gpui::{Context, Div, div, prelude::*, px, rgb};
 
 pub(crate) fn render_sidebar(app: &FilesApp, p: UiPalette, cx: &mut Context<FilesApp>) -> Div {
@@ -55,7 +55,7 @@ pub(crate) fn render_sidebar(app: &FilesApp, p: UiPalette, cx: &mut Context<File
                     .cursor_pointer()
                     .when(is_active, |d| d.bg(rgb(highlight)))
                     .hover(move |s| s.bg(rgb(highlight)))
-                    .child(icon("pin", if is_active { p.signal_fg() } else { p.muted }, 13.5))
+                    .child(p.icon(Icon::Pin, if is_active { p.signal_fg() } else { p.muted }, 13.5))
                     .child(
                         div()
                             .flex_1()
@@ -108,7 +108,7 @@ pub(crate) fn render_sidebar(app: &FilesApp, p: UiPalette, cx: &mut Context<File
                 .cursor_pointer()
                 .when(is_active, |d| d.bg(rgb(highlight)))
                 .hover(move |s| s.bg(rgb(highlight)))
-                .child(icon(item.icon, if is_active { p.signal_fg() } else { p.muted }, 14.))
+                .child(p.icon(super::icons::folder(&item.label), p.icons.folder, 14.))
                 .child(
                     div()
                         .flex_1()
@@ -127,9 +127,9 @@ pub(crate) fn render_sidebar(app: &FilesApp, p: UiPalette, cx: &mut Context<File
     }
 
     list = list.child(section_header("Views", false));
-    let views: [(&'static str, &'static str, Location); 2] = [
-        ("Recents", "clock", Location::Recents),
-        ("Trash", "trash", Location::Trash),
+    let views = [
+        ("Recents", Icon::Clock, Location::Recents),
+        ("Trash", Icon::Trash, Location::Trash),
     ];
     for (idx, (label, ic, target)) in views.into_iter().enumerate() {
         if app.picker.is_some() && target.is_trash() {
@@ -149,7 +149,7 @@ pub(crate) fn render_sidebar(app: &FilesApp, p: UiPalette, cx: &mut Context<File
                 .cursor_pointer()
                 .when(is_active, |d| d.bg(rgb(highlight)))
                 .hover(move |s| s.bg(rgb(highlight)))
-                .child(icon(ic, if is_active { p.signal_fg() } else { p.muted }, 14.))
+                .child(p.icon(ic, if is_active { p.signal_fg() } else { p.muted }, 14.))
                 .child(
                     div()
                         .flex_1()
@@ -181,7 +181,7 @@ pub(crate) fn render_sidebar(app: &FilesApp, p: UiPalette, cx: &mut Context<File
                 .cursor_pointer()
                 .when(is_active, |d| d.bg(rgb(highlight)))
                 .hover(move |s| s.bg(rgb(highlight)))
-                .child(icon(drive.icon, if is_active { p.signal_fg() } else { p.muted }, 14.))
+                .child(p.icon(Icon::Drive, if is_active { p.signal_fg() } else { p.muted }, 14.))
                 .child(
                     div()
                         .flex_1()
@@ -233,7 +233,7 @@ pub(crate) fn render_sidebar(app: &FilesApp, p: UiPalette, cx: &mut Context<File
                             .cursor_pointer()
                             .when(help_open, |d| d.bg(rgb(p.surface)))
                             .hover(move |s| s.bg(rgb(p.surface)))
-                            .child(icon("help", if help_open { p.text } else { p.muted }, 15.))
+                            .child(p.icon(Icon::Help, if help_open { p.text } else { p.muted }, 15.))
                             .on_click(cx.listener(|this, _, _, cx| {
                                 this.toggle_simple_overlay(Overlay::Help, cx);
                             })),
@@ -248,7 +248,7 @@ pub(crate) fn render_sidebar(app: &FilesApp, p: UiPalette, cx: &mut Context<File
                             .rounded(px(4.))
                             .cursor_pointer()
                             .hover(move |s| s.bg(rgb(p.surface)))
-                            .child(icon("folder-plus", p.muted, 14.5))
+                            .child(p.icon(Icon::FolderPlus, p.muted, 14.5))
                             .on_click(cx.listener(|this, _, w, cx| {
                                 this.on_new_folder(&NewFolder, w, cx);
                             })),

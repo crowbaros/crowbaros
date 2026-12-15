@@ -1,9 +1,7 @@
 // SPDX-License-Identifier: MIT
 //! Directory listing, sidebar home/drive discovery, recents, and recursive search.
 
-use super::entry::{
-    Entry, FileCategory, SidebarEntry, SortField, SortOrder, classify, format_size, sort_entries, special_folder_icon,
-};
+use super::entry::{Entry, FileCategory, SidebarEntry, SortField, SortOrder, classify, format_size, sort_entries};
 use std::{
     collections::VecDeque,
     fs::{self, Metadata},
@@ -132,12 +130,7 @@ pub(crate) fn home_folders(home: &Path) -> Vec<SidebarEntry> {
         }
         let path = item.path();
         if fs::metadata(&path).is_ok_and(|m| m.is_dir()) {
-            let icon = special_folder_icon(&name).unwrap_or("folder");
-            dirs.push(SidebarEntry {
-                label: name,
-                icon,
-                path,
-            });
+            dirs.push(SidebarEntry { label: name, path });
         }
     }
     dirs.sort_by_key(|a| a.label.to_lowercase());
@@ -147,7 +140,7 @@ pub(crate) fn home_folders(home: &Path) -> Vec<SidebarEntry> {
 pub(crate) fn drives() -> Vec<SidebarEntry> {
     let mut out = vec![SidebarEntry {
         label: "System".into(),
-        icon: "drive",
+
         path: PathBuf::from("/"),
     }];
     let Ok(mounts) = fs::read_to_string("/proc/mounts") else {
@@ -162,11 +155,7 @@ pub(crate) fn drives() -> Vec<SidebarEntry> {
             let p = PathBuf::from(&decoded);
             if p.is_dir() && !out.iter().any(|e| e.path == p) {
                 let label = p.file_name().and_then(|n| n.to_str()).unwrap_or(&decoded).to_string();
-                out.push(SidebarEntry {
-                    label,
-                    icon: "drive",
-                    path: p,
-                });
+                out.push(SidebarEntry { label, path: p });
             }
         }
     }

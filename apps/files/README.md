@@ -151,5 +151,6 @@ Files' source is MIT ([LICENSE](LICENSE)). Its text field is `crowbar-ui`'s
 which adapts GPUI 0.2.2's input example and keeps its Apache-2.0 terms
 ([licenses/GPUI-APACHE-2.0](licenses/GPUI-APACHE-2.0)). Files uses the
 Manrope and IBM Plex Mono fonts `crowbar-ui` embeds, which keep their OFL notices in
-[`libs/crowbar-ui/fonts/`](../../libs/crowbar-ui/fonts/). Its icons are original
-([assets/README.md](assets/README.md)).
+[`libs/crowbar-ui/fonts/`](../../libs/crowbar-ui/fonts/). Files draws the [shared interface icons](../../libs/crowbar-ui/assets/icons/README.md).
+Folders keep their selected color in the sidebar, list, columns, grid,
+inspector and quick preview. The file picker follows the same settings.
