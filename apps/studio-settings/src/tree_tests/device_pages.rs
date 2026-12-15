@@ -690,7 +690,8 @@ fn clicking_a_network_at_the_end_reveals_its_form_once(cx: &mut TestAppContext) 
     keypress(cx, "down");
     assert!(scroll.offset().y < before);
     keypress(cx, "home");
-    assert!(scroll.offset().y < before);
+    assert!(scroll.offset().y < gpui::px(0.));
+    focused(cx, Role::PasswordInput, "Wi-Fi passphrase");
     wheel(cx, -100.);
     assert_eq!(scroll.offset().y, -scroll.max_offset().y);
     focused(cx, Role::Group, "Network settings");
@@ -700,5 +701,10 @@ fn clicking_a_network_at_the_end_reveals_its_form_once(cx: &mut TestAppContext) 
             .find(Role::PasswordInput, "Wi-Fi passphrase")
             .is_none()
     );
+    focused(cx, Role::Button, "Scan");
+    keypress(cx, "end");
+    click_control(cx, Role::Button, "Connect to Example 20");
+    focused(cx, Role::PasswordInput, "Wi-Fi passphrase");
+    click_control(cx, Role::Button, "Cancel");
     focused(cx, Role::Button, "Scan");
 }
