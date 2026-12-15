@@ -76,6 +76,48 @@ class NotificationCardsReadTheirOwnLog(unittest.TestCase):
         self.assertNotIn('wait_logged(session, ', body)
 
 
+class StudioSettingsNavigation(unittest.TestCase):
+    pages = ['displays', 'network', 'sound', 'bluetooth', 'input', 'power', 'defaults', 'about', 'storage']
+
+    def setUp(self):
+        self.session = Mock()
+        self.actions = []
+        self.session.key.side_effect = lambda *keys: self.actions.append('+'.join(keys))
+        self.session.capture.side_effect = self.actions.append
+        self.session.click.side_effect = lambda x, y: self.actions.append((x, y))
+        self.session.app_log.return_value = ''
+        self.session.shell_log.return_value = ''
+        self.session.snapshot.return_value = {'clients': [{'class': 'foot'}], 'active': {'address': ''}}
+        self.session.person.return_value = ('person', '/home/person')
+        self.session.run.return_value = ''
+        self.session.wait.return_value = {'class': 'com.crowbaros.StudioSettings', 'theme': 'light'}
+
+    def visits(self, theme):
+        prefix = '05' if theme == 'light' else '06'
+        steps = []
+        for suffix, page in zip(['', *'abcdefgh'], self.pages, strict=True):
+            steps.extend(['ctrl+l', 'tab', 'ret', f'{prefix}{suffix}-settings-{page}-{theme}'])
+            if theme == 'light' and page == 'sound':
+                steps.extend(['tab'] * 7 + ['left', 'tab', 'spc'])
+        return steps
+
+    def test_the_light_pass_gets_back_to_the_sidebar_from_mute_before_bluetooth(self):
+        apps.studio_settings_pages_flow(self.session, {'class': 'com.crowbaros.StudioSettings'},
+                                        {'crowbaros-studio-settings': 'digest'})
+        self.assertEqual(self.actions, [(720, 935), '04-restored-after-reboot', *self.visits('light')])
+
+    def test_dark_captures_precede_the_first_save_and_the_gallery_has_keyboard_focus(self):
+        with patch.object(shell, 'bar_follows_workspaces'):
+            apps.studio_settings_appearance_flow(self.session, {'address': 'terminal'})
+        self.assertIn('ctrl+l', self.actions)
+        first = self.actions.index('ctrl+l')
+        self.assertEqual(self.actions[first:], [
+            *self.visits('dark'), 'ctrl+l', *(['shift+tab'] * len(self.pages)), 'ret',
+            'ctrl+f', 'ret', 'right', 'ctrl+s', '03-settings-saved', 'right', 'ctrl+z', 'ctrl+q', (720, 935),
+        ])
+        self.session.run.assert_not_called()
+
+
 class StudioPicker(unittest.TestCase):
     def test_waits_for_files_and_for_each_decoded_picture_before_continuing(self):
         session = Mock()
