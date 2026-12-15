@@ -144,7 +144,7 @@ fn a_read_in_progress_and_a_failure_share_the_footer_refresh(cx: &mut TestAppCon
     keypress(cx, "f5");
     let reading = assert_window_tree(cx);
     assert!(reading.find(Role::Button, "Refresh").unwrap().disabled);
-    visible(cx, Role::Status, "Reading system summary…");
+    visible(cx, Role::Status, "Reading details…");
     view.update(cx, |this, cx| {
         this.pages.about.state.async_state.finish_load_failed(message);
         cx.notify();
@@ -673,7 +673,6 @@ fn the_first_lines_of_system_pages_leave_room_for_the_scrollbar() {
 
 #[test]
 fn the_display_status_fits_beside_the_actions_in_a_compact_window() {
-    use gpui::{TextRun, font, px};
     let platform = gpui_platform::current_platform(true);
     let mut app = TestAppContext::build_with_text_system(gpui::TestDispatcher::new(0), None, platform.text_system());
     app.update(crowbar_ui::load_fonts);
@@ -692,34 +691,39 @@ fn the_display_status_fits_beside_the_actions_in_a_compact_window() {
         }
         for width in [209., 213., 284.] {
             resize(cx, width, 133.);
-            let tree = capture_window_tree(cx).unwrap();
-            let report = crowbar_ui::audit_tree(Some(&tree)).unwrap();
-            let status = report.controls.iter().find(|c| c.role == Role::Status).unwrap();
-            let caption = &status.name;
-            let needed = cx.update(|w, _| {
-                let run = TextRun {
-                    font: font(crowbar_ui::FONT_UI),
-                    len: caption.len(),
-                    ..Default::default()
-                };
-                let line = w
-                    .text_system()
-                    .shape_line(caption.clone().into(), px(12.), &[run], None);
-                f64::from(f32::from(line.width()) * w.scale_factor())
-            });
-            let available = status.bounds.unwrap().width();
-            assert!(available >= needed, "{caption} needs {needed}, has {available}");
-            let (_, node) = tree.nodes.iter().find(|(id, _)| *id == status.id).unwrap();
-            assert_eq!(
-                node.description(),
-                Some(if draft {
+            compact_status_fits(
+                cx,
+                if draft {
                     "Pending display changes · not applied"
                 } else {
                     "Display settings up to date"
-                })
+                },
             );
         }
     }
+}
+
+pub(super) fn compact_status_fits(cx: &mut VisualTestContext, description: &str) {
+    use gpui::{TextRun, font, px};
+    let tree = capture_window_tree(cx).unwrap();
+    let report = crowbar_ui::audit_tree(Some(&tree)).unwrap();
+    let status = report.controls.iter().find(|c| c.role == Role::Status).unwrap();
+    let caption = &status.name;
+    let needed = cx.update(|w, _| {
+        let run = TextRun {
+            font: font(crowbar_ui::FONT_UI),
+            len: caption.len(),
+            ..Default::default()
+        };
+        let line = w
+            .text_system()
+            .shape_line(caption.clone().into(), px(12.), &[run], None);
+        f64::from(f32::from(line.width()) * w.scale_factor())
+    });
+    let available = status.bounds.unwrap().width();
+    assert!(available >= needed, "{caption} needs {needed}, has {available}");
+    let (_, node) = tree.nodes.iter().find(|(id, _)| *id == status.id).unwrap();
+    assert_eq!(node.description(), Some(description));
 }
 
 fn remove_focused_adapter(cx: &mut TestAppContext, page: &str, role: Role, control: &str, steps: usize) {

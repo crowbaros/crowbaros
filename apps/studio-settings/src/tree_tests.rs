@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MIT
 //! Window-tree audit and tree-driven click tests for Studio Settings (#542).
 
+mod about;
 mod accents;
 mod choices;
 mod compact;

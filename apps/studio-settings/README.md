@@ -309,6 +309,20 @@ time it starts. In a small window, look for this status beside **Refresh**.
 | --- | --- |
 | ![English (UK) has focus while the check mark stays on English (US)](docs/assets/keyboard-layouts.webp) | ![Screen lock set to Never in One Light](docs/assets/power-timers.webp) |
 
+## About
+
+Open **About** to see the computer name, operating system, kernel,
+processor, memory use, graphics and root storage. Choose **Refresh** or
+press **F5** to read the details again.
+
+Press **End** to see the software Studio Settings uses. The version
+appears just above it. If only **Software** fits, press **Page Up** to
+see **Version**. In narrow windows, values wrap below their labels.
+
+| Studio Settings in One Light | Software at 300% in One Dark |
+| --- | --- |
+| ![The Studio Settings version and software](docs/assets/about-settings.webp) | ![The software details wrap above Refresh](docs/assets/about-software.webp) |
+
 ## Storage & Snapshots
 
 Open **Storage** to see mounted disks, free space, the Btrfs root and its
