@@ -1128,6 +1128,10 @@ impl AppearancePage {
         }
     }
 
+    pub(crate) fn question_fallback(&self, window: &Window) -> Option<&FocusHandle> {
+        self.history.as_ref()?.question_fallback(window)
+    }
+
     pub(crate) fn ready_comparison(&self) -> Option<&FocusHandle> {
         self.history.as_ref()?.ready_comparison()
     }

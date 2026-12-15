@@ -45,17 +45,6 @@ pub(super) struct Browser {
     invalidated: bool,
 }
 
-impl super::AppearancePage {
-    pub(crate) fn question_fallback(&self, window: &Window) -> Option<&FocusHandle> {
-        let history = self.history.as_ref()?;
-        let controls = &history.controls;
-        (history.confirming()
-            && crate::layout::Layout::fit(window) == crate::layout::Layout::Sidebar
-            && (controls.cancel.is_focused(window) || controls.confirm.is_focused(window)))
-        .then_some(&controls.compare)
-    }
-}
-
 impl Browser {
     pub(super) fn open(paths: AppearancePaths, window: &mut Window, cx: &mut Context<Settings>) -> Self {
         let mut history = Self {
@@ -197,6 +186,14 @@ impl Browser {
         if lost_prompt || lost_undo || lost_page || lost_accent || lost_action {
             window.focus(&controls.compare, cx);
         }
+    }
+
+    pub(super) fn question_fallback(&self, window: &Window) -> Option<&FocusHandle> {
+        let controls = &self.controls;
+        (self.confirming()
+            && crate::layout::Layout::fit(window) == crate::layout::Layout::Sidebar
+            && (controls.cancel.is_focused(window) || controls.confirm.is_focused(window)))
+        .then_some(&controls.compare)
     }
 
     pub(super) fn ready_comparison(&self) -> Option<&FocusHandle> {
