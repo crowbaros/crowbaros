@@ -561,7 +561,7 @@ impl SettingsPage for DisplaysPage {
         let in_flight = self.state.async_state.is_in_flight();
         let mut page = div().flex().flex_col().gap_4().children(page_header(
             "Displays",
-            "Choose a resolution, scale and layout. Changes take effect when you apply them.",
+            "Changes take effect when you apply them.",
             None,
             p,
             window,
@@ -600,26 +600,28 @@ impl SettingsPage for DisplaysPage {
         let rows = self
             .choices
             .rows(|this| &mut this.pages.displays.choices, !in_flight, p, window, cx);
-        page = page.child(overview(data, p));
+        let compact = Layout::fit(window) == Layout::Compact;
+        page = page.child(overview(data, p, compact));
         if many {
             page = page.child(arrangement(data, !in_flight, p, window, cx));
         }
         let mut controls = card(p).p_2().gap(px(6.));
         if many {
-            controls = controls.child(
-                rows.row(
-                    &self.display,
-                    data.outputs[selected].name.clone(),
-                    data.outputs
-                        .iter()
-                        .enumerate()
-                        .map(|(i, output)| (output.name.clone(), i == selected)),
-                    |this, index, cx| {
-                        this.pages.displays.state.select_display(index);
-                        cx.notify();
-                    },
-                ),
-            );
+            controls = controls.child(rows.row(
+                &self.display,
+                data.numbered(selected),
+                data.outputs.iter().enumerate().map(|(i, output)| {
+                    let mut label = data.numbered(i);
+                    if !data.drafts[i].matches_output(output) {
+                        label.push_str(" · Pending");
+                    }
+                    (label, i == selected)
+                }),
+                |this, index, cx| {
+                    this.pages.displays.state.select_display(index);
+                    cx.notify();
+                },
+            ));
         }
         let modes = data.modes();
         let options = modes
@@ -662,11 +664,15 @@ impl SettingsPage for DisplaysPage {
                 }
             }));
         }
-        page.child(controls).child(details(data, p))
+        page.child(controls).when(compact, |d| d.child(details(data, p)))
     }
 }
 
 impl DisplaysData {
+    fn numbered(&self, index: usize) -> String {
+        format!("{} · {}", index + 1, self.outputs[index].name)
+    }
+
     fn modes(&self) -> Vec<DisplayMode> {
         let output = &self.outputs[self.selected];
         let live = OutputDraft::from_output(output).mode();
@@ -696,10 +702,29 @@ fn mode_label(mode: DisplayMode) -> String {
     format!("{}×{} · {}", mode.width, mode.height, format_refresh(mode.refresh))
 }
 
-fn overview(data: &DisplaysData, p: Palette) -> Div {
+fn comparison(data: &DisplaysData) -> Option<String> {
+    let live = &data.outputs[data.selected];
+    let draft = &data.drafts[data.selected];
+    let mut previous = Vec::new();
+    if live.scale != draft.scale {
+        previous.push(format_scale(live.scale));
+    }
+    if (live.width, live.height) != (draft.width, draft.height) {
+        previous.push(format!("{}×{}", live.width, live.height));
+    }
+    if live.refresh != draft.refresh {
+        previous.push(format_refresh(live.refresh));
+    }
+    if (live.x, live.y) != (draft.x, draft.y) {
+        previous.push(format!("({}, {})", live.x, live.y));
+    }
+    let kind = if data.needs_refresh { "Last read" } else { "Active" };
+    (!previous.is_empty()).then(|| format!("Pending changes. {kind} · {}", previous.join(" · ")))
+}
+
+fn overview(data: &DisplaysData, p: Palette, compact: bool) -> Div {
     let output = &data.outputs[data.selected];
     let draft = &data.drafts[data.selected];
-    let modified = !draft.matches_output(output);
     let value = format_scale(draft.scale);
     let mode = mode_label(draft.mode());
     let title = format!("{}, {value}, {mode}", output.name);
@@ -723,10 +748,13 @@ fn overview(data: &DisplaysData, p: Palette) -> Div {
                         .text_size(px(TEXT_SECTION))
                         .child(output.name.clone()),
                 )
-                .child(div().text_size(px(TEXT_LABEL)).child(value)),
+                .when(compact, |d| d.child(div().text_size(px(TEXT_LABEL)).child(value))),
         )
-        .child(div().text_size(px(TEXT_LABEL)).text_color(rgb(p.muted)).child(mode));
-    let mut details = div()
+        .when(compact, |d| {
+            d.child(div().text_size(px(TEXT_LABEL)).text_color(rgb(p.muted)).child(mode))
+        })
+        .when(!compact, |d| d.child(details(data, p)));
+    let overview = div()
         .flex()
         .flex_col()
         .gap_1()
@@ -734,23 +762,17 @@ fn overview(data: &DisplaysData, p: Palette) -> Div {
         .child(summary)
         .id("display-overview")
         .role(Role::Group)
-        .aria_label(title);
-    if modified {
-        let live = OutputDraft::from_output(output);
-        let kind = if data.needs_refresh { "Last read" } else { "Active" };
-        let mut status = format!(
-            "Pending changes. {kind} · {} · {}",
-            format_scale(live.scale),
-            mode_label(live.mode())
-        );
-        if live.x != draft.x || live.y != draft.y {
-            status.push_str(&format!(" · ({}, {})", live.x, live.y));
-        }
-        details = details
-            .aria_description(status.clone())
-            .child(div().text_size(px(TEXT_SUPPORTING)).child(status));
-    }
-    div().child(details)
+        .aria_label(title)
+        .when_some(comparison(data), |d, status| {
+            d.aria_description(status.clone()).child(
+                div()
+                    .debug_selector(|| "Display comparison".into())
+                    .text_size(px(TEXT_SUPPORTING))
+                    .line_height(px(16.))
+                    .child(status),
+            )
+        });
+    div().child(overview)
 }
 
 fn details(data: &DisplaysData, p: Palette) -> Div {
@@ -795,15 +817,12 @@ fn arrangement(data: &DisplaysData, enabled: bool, p: Palette, window: &Window, 
                 .enumerate()
                 .map(|(index, (output, rect))| {
                     let selected = data.selected == index;
-                    let label = if rect.width >= 96. && output.name.chars().count() <= 10 {
-                        output.name.clone()
-                    } else {
-                        (index + 1).to_string()
-                    };
+                    let label = (index + 1).to_string();
                     let node = div()
                         .id(("display-node", index))
                         .role(Role::RadioButton)
                         .aria_label(format!("Display {}", output.name))
+                        .aria_description(data.numbered(index))
                         .aria_toggled(toggled(selected))
                         .aria_disabled(!enabled)
                         .absolute()
