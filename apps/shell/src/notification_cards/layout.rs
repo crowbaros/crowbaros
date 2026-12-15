@@ -1,7 +1,10 @@
 // SPDX-License-Identifier: MIT
 
 use super::{Beside, Card, Place};
-use crate::ui::{BAR_HEIGHT, DOCK_HEIGHT};
+use crate::{
+    notifications::MAX_CARDS,
+    ui::{BAR_HEIGHT, DOCK_HEIGHT},
+};
 use gpui::{App, FontWeight, Pixels, Size, TextRun, WindowTextSystem, font, px};
 
 pub(super) const WIDTH: f32 = 320.;
@@ -94,6 +97,8 @@ fn line_count(
 pub(super) struct Layout {
     pub display: Size<Pixels>,
     pub spacing: Spacing,
+    pub pad_x: f32,
+    edge: f32,
     pub rows: Vec<Lines>,
     pub inline: bool,
 }
@@ -107,7 +112,13 @@ pub(super) fn right(agent: Option<Beside>) -> f32 {
 impl Layout {
     pub(super) fn fit(cards: &[Card], display: Size<Pixels>, cx: &App) -> Self {
         let system = WindowTextSystem::new(cx.text_system().clone());
-        let width = px((Self::width(display) - 2. * (PAD_X + BORDER)).max(1.));
+        let width = Self::width(display);
+        let pad_x = if width < WIDTH { 8. } else { PAD_X };
+        let width = px((width - 2. * (pad_x + BORDER)).max(1.));
+        let space = f32::from(display.height) - BAR_HEIGHT - DOCK_HEIGHT;
+        let count = MAX_CARDS as f32;
+        let spare = space - count * (APP_LINE + 2. * BORDER);
+        let edge = (spare / (count + 1.)).floor().clamp(1., EDGE);
         let rows = cards
             .iter()
             .map(|card| {
@@ -131,10 +142,12 @@ impl Layout {
         let mut layout = Self {
             display,
             rows,
+            edge,
+            pad_x,
             spacing: REGULAR,
             inline: false,
         };
-        layout.fit_height();
+        layout.fit_height(space - 2. * edge);
         layout
     }
 
@@ -147,17 +160,19 @@ impl Layout {
             + self.spacing.gap * self.rows.len().saturating_sub(1) as f32
     }
 
-    fn fit_height(&mut self) {
-        let available = f32::from(self.display.height) - BAR_HEIGHT - DOCK_HEIGHT - 2. * EDGE;
+    fn fit_height(&mut self, available: f32) {
         if self.rows.is_empty() || self.height() <= available {
             return;
         }
         self.spacing = COMPACT;
+        self.spacing.gap = self.spacing.gap.min(self.edge);
+        let count = self.rows.len() as f32;
+        let padding = |excess: f32| COMPACT.pad - (excess.max(0.) / (2. * count)).ceil();
         let mut excess = self.height() - available;
-        for limit in (1..SUMMARY_LINES + BODY_LINES).rev() {
+        'shorten: for limit in (1..SUMMARY_LINES + BODY_LINES).rev() {
             for row in self.rows.iter_mut().rev() {
-                if excess <= 0. {
-                    return;
+                if excess <= 0. || (limit == 1 && padding(excess) >= 1.) {
+                    break 'shorten;
                 }
                 if row.summary + row.body > limit {
                     let height = row.height(self.spacing);
@@ -166,24 +181,19 @@ impl Layout {
                 }
             }
         }
-        if excess > 0. {
-            let per_card = (available - self.spacing.gap * (self.rows.len() - 1) as f32) / self.rows.len() as f32;
-            let text = APP_LINE + self.spacing.row_gap + SUMMARY_LINE;
-            let content = if per_card >= text + 2. * (BORDER + 2.) {
-                text
-            } else {
-                self.inline = true;
-                self.rows.fill(Lines::default());
-                APP_LINE
-            };
-            self.spacing.pad = ((per_card - content) / 2. - BORDER).floor().clamp(0., COMPACT.pad);
+        if padding(excess) < 1. {
+            self.inline = true;
+            self.rows.fill(Lines::default());
+            excess = self.height() - available;
         }
+        self.spacing.pad = padding(excess).max(0.);
     }
 
     pub(super) fn place(&self, agent: Option<Beside>) -> Option<Place> {
         (!self.rows.is_empty()).then(|| Place {
             width: Self::width(self.display),
             height: self.height(),
+            top: BAR_HEIGHT + self.edge,
             right: right(agent),
         })
     }

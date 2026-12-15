@@ -917,17 +917,21 @@ historical behavior evidence, not a current Fedora workflow.
   cards down. A peer has 2 s to state its version, and at most four may be
   stating theirs at once. The shell answers when a card goes, so the app hears why.
 - Notifications appear as [plain-text cards](docs/assets/notifications.webp)
-  at the top right, 12 pixels below the bar. Each names the app and shows
-  up to two lines of summary and four of body text. On a
-  [short desktop](docs/assets/notifications-compact.webp), the cards use
-  fewer lines to fit above the dock. The newest comes first. A fourth card
-  pushes out the oldest one that is not critical. When all three are
-  critical the shell drops the new one.
+  at the top right, usually 12 pixels below the bar. Each names the app
+  and shows up to two lines of summary and four of body text. The newest
+  comes first. A fourth card pushes out the oldest one that is not critical.
+  When all three are critical the shell drops the new one.
+- On a [short desktop](docs/assets/notifications-compact.webp), the shell
+  tightens spacing and trims messages to fit above the dock. At 300% scale on
+  a 640×400 display, [one short message](docs/assets/notification-single-small.webp)
+  can show its summary and body. A [stack of three](docs/assets/notifications-three-small.webp)
+  shows one line per app with the summary beside the name.
 - A card stays 8 s, a low-urgency one 5 s, and an app may ask for 1 to 30 s.
-  A critical card says “Click to dismiss” and has no timeout. Clicking
-  dismisses only the card you pressed. If the app replaces it before you
-  release the button, the replacement stays up. A double-click leaves the
-  next card in place. The app can also withdraw a card.
+  A critical card has no timeout. It shows “Click to dismiss” or a × when
+  space is tight. Click anywhere on the card to dismiss it. If the app
+  replaces it before you release the button, the replacement stays up.
+  A double-click leaves the next card in place. The app can also withdraw
+  a card.
 - Cards take no keyboard focus, have no buttons or actions and keep no
   history. They sit left of the drawer while it is up, or over it at the
   display's edge when it is too wide to leave a card room. Locking takes
