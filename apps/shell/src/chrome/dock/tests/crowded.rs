@@ -74,7 +74,7 @@ fn a_full_dock_with_a_minimized_shelf_fits_between_the_display_margins() {
                 pill <= width - 16.,
                 "{apps} apps and {minimized} minimized windows take {pill} of {width}"
             );
-            assert!(fit.slot >= 20. && fit.icon() >= 11.);
+            assert!(fit.slot >= 20. && fit.icon() >= 14.);
         }
     }
 }
@@ -503,6 +503,24 @@ fn double_click(cx: &mut TestAppContext, count: usize, index: usize, replacement
         click_count,
     });
     win.run_until_parked();
+    if screen_x.is_some() {
+        peer.set_nonblocking(true).unwrap();
+        assert_eq!(
+            peer.read(&mut [0; 4]).unwrap_err().kind(),
+            std::io::ErrorKind::WouldBlock
+        );
+        peer.set_nonblocking(false).unwrap();
+        if replacement == "App 3" {
+            win.executor().advance_clock(Duration::from_millis(401));
+        } else {
+            position.x += px(10.);
+        }
+        win.simulate_click(position, Default::default());
+        win.run_until_parked();
+        let fresh: serde_json::Value = serde_json::from_str(&read_frame(&mut peer)).unwrap();
+        assert_eq!(fresh, serde_json::json!({"op":"focus_window","id":"0x1"}));
+        peer.write_all(&framed(r#"{"reply":"ok"}"#)).unwrap();
+    }
     model.update(win, |m, _| m.compositor = CompositorClient::disconnected());
     assert_eq!(peer.read(&mut [0; 4]).unwrap(), 0, "unexpected second request");
 }

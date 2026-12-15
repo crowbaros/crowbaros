@@ -393,7 +393,7 @@ mod tests {
             let fit = DockFit::new(slots, 0, Some(display));
             assert!(fit.pill_width() <= display - 16., "{display}: {fit:?}");
             assert!(fit.layer_width(Some(display)) <= display);
-            assert!(fit.icon() >= 11.);
+            assert!(fit.icon() >= 14.);
         }
         assert_eq!(DockFit::new(4, 0, Some(1024.)), DockFit::new(4, 0, None));
     }

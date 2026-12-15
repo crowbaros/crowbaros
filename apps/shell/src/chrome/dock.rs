@@ -257,7 +257,7 @@ impl Render for Dock {
             }
             hover.label(m, &shelf_entries, fit)
         });
-        self.paging.keep_press(fit, changed);
+        self.paging.layout(fit, changed);
         if m.dock_first != fit.first {
             self.model.update(cx, |m, _| m.dock_first = fit.first);
         }
@@ -567,8 +567,8 @@ impl Render for Dock {
                 div()
                     .id("dock")
                     .capture_any_mouse_down(cx.listener(move |this, event, w, cx| {
-                        this.paging.press(event, fit, w, cx);
-                        this.paging.keep_press(fit, this.model.read(cx).dock_first != fit.first);
+                        let current = this.model.read(cx).dock_first == fit.first;
+                        this.paging.press(event, current.then_some(fit), w, cx);
                     }))
                     .when(fit.paged(), |d| {
                         d.on_scroll(cx.listener(move |this, event, _, cx| {

@@ -3,7 +3,6 @@
 use super::{Dock, DockFit};
 use crate::{theme::Palette, ui::icon};
 use gpui::{prelude::*, *};
-
 use std::time::{Duration, Instant};
 
 #[derive(Clone, Copy)]
@@ -30,7 +29,11 @@ pub(super) struct Paging {
 }
 
 impl Paging {
-    pub(super) fn press(&mut self, event: &MouseDownEvent, fit: DockFit, w: &Window, cx: &App) {
+    pub(super) fn press(&mut self, event: &MouseDownEvent, fit: Option<DockFit>, w: &Window, cx: &App) {
+        let Some(fit) = fit else {
+            self.pressed = None;
+            return;
+        };
         let press = Press {
             fit,
             at: cx.background_executor().now(),
@@ -44,7 +47,7 @@ impl Paging {
         self.pressed = (!repeated).then_some(press);
     }
 
-    pub(super) fn keep_press(&mut self, fit: DockFit, resized: bool) {
+    pub(super) fn layout(&mut self, fit: DockFit, resized: bool) {
         if resized || self.pressed.is_some_and(|press| press.fit != fit) {
             self.pressed = None;
         }
