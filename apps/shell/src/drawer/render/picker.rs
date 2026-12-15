@@ -353,7 +353,7 @@ fn settings_control(id: &'static str, has_switch: bool, column: f32, p: Palette)
         })
 }
 
-fn picker_footer_action(button: Stateful<Div>, intent: AgentIntent, cx: &mut Context<AgentSurface>) -> Stateful<Div> {
+fn picker_action(button: Stateful<Div>, intent: AgentIntent, cx: &mut Context<AgentSurface>) -> Stateful<Div> {
     let activate = move |this: &mut AgentSurface, w: &mut Window, cx: &mut Context<AgentSurface>| {
         if matches!(intent, AgentIntent::Pick(Run::Settings)) {
             this.close_picker(false, w, cx);
@@ -598,7 +598,7 @@ impl AgentSurface {
                     .as_deref()
                     .and_then(|id| controller.state.free_models_instance(id));
                 let switch = free.map(|inst| {
-                    picker_footer_action(
+                    picker_action(
                         free_models_switch("model-picker-free-models", inst, p).child(tracked(
                             &self.frame,
                             "toggle-free-models".into(),
@@ -611,7 +611,7 @@ impl AgentSurface {
                         cx,
                     )
                 });
-                let settings = picker_footer_action(
+                let settings = picker_action(
                     settings_control("model-picker-settings", switch.is_some(), column, p).child(tracked(
                         &self.frame,
                         "picker-settings".into(),
@@ -885,22 +885,18 @@ impl AgentSurface {
                 .flex()
                 .items_center()
                 .gap(px(if compact { 3. } else { 4. }))
-                .tab_index(0)
-                .cursor_pointer()
                 .text_size(px(style::SMALL))
-                .focus(move |s| s.border_color(rgb(p.focus)))
                 .child(tracked(&self.frame, control.into(), false))
-                .on_click(cx.listener(move |this, _, w, cx| {
-                    if live {
-                        this.toggle_picker(w, cx);
-                    }
-                }))
-                .on_action(cx.listener(move |this, _: &SendMessage, w, cx| {
-                    cx.stop_propagation();
-                    if live {
-                        this.toggle_picker(w, cx);
-                    }
-                }))
+                .when(live, |chip| {
+                    chip.tab_index(0)
+                        .cursor_pointer()
+                        .focus(move |s| s.border_color(rgb(p.focus)))
+                        .on_click(cx.listener(|this, _, w, cx| this.toggle_picker(w, cx)))
+                        .on_action(cx.listener(|this, _: &SendMessage, w, cx| {
+                            cx.stop_propagation();
+                            this.toggle_picker(w, cx);
+                        }))
+                })
         };
         div()
             .flex_1()
@@ -915,7 +911,7 @@ impl AgentSurface {
                     .tooltip(move |_, cx| cx.new(|_| style::Tip::new(description.clone(), p)).into())
                     .bg(rgb(fill))
                     .text_color(rgb(p.muted))
-                    .hover(move |s| s.text_color(rgb(p.text)))
+                    .when(live, |chip| chip.hover(move |s| s.text_color(rgb(p.text))))
                     .when(self.picker_open, |c| c.text_color(rgb(p.text)))
                     .when_some(harness, |c, mark| {
                         c.child(thread_list::harness_icon(&mark, 14., fill, p))
@@ -945,7 +941,7 @@ impl AgentSurface {
                         .flex_none()
                         .bg(rgb(fill))
                         .text_color(rgb(p.muted))
-                        .hover(move |s| s.text_color(rgb(p.text)))
+                        .when(live, |chip| chip.hover(move |s| s.text_color(rgb(p.text))))
                         .child(name)
                         .child(
                             div()
@@ -1138,10 +1134,8 @@ impl AgentSurface {
                         .font_weight(FontWeight::MEDIUM)
                         .hover(move |s| s.bg(rgb(p.surface)))
                 })
-                .map(|b| picker_tab(b, &[&models_scroll, &lists_scroll, &panel_scroll], window, cx))
                 .border_1()
                 .border_color(transparent_black())
-                .focus(move |s| s.border_color(rgb(p.focus)))
                 .child(
                     div()
                         .flex_1()
@@ -1166,16 +1160,11 @@ impl AgentSurface {
                 )
                 .when(on, |r| r.child(div().flex_none().child(icon("check", p.focus, 14.))))
                 .child(tracked(&self.frame, control, false))
-                .on_click({
-                    let run = run.clone();
-                    cx.listener(move |this, _, w, cx| {
-                        this.dispatch_intent(AgentIntent::Pick(run.clone()), w, cx);
-                    })
+                .when(!locked, |button| {
+                    let button = picker_tab(button, &[&models_scroll, &lists_scroll, &panel_scroll], window, cx)
+                        .focus(move |s| s.border_color(rgb(p.focus)));
+                    picker_action(button, AgentIntent::Pick(run), cx)
                 })
-                .on_action(cx.listener(move |this, _: &SendMessage, w, cx| {
-                    cx.stop_propagation();
-                    this.dispatch_intent(AgentIntent::Pick(run.clone()), w, cx);
-                }))
         };
 
         let height = f32::from(window.viewport_size().height);
@@ -1571,25 +1560,18 @@ impl AgentSurface {
                     .when(!locked, |c| {
                         c.cursor_pointer().hover(move |s| s.text_color(rgb(p.text)))
                     })
-                    .map(|b| picker_tab(b, &[&panel_scroll], window, cx))
                     .border_1()
                     .border_color(transparent_black())
-                    .focus(move |s| s.border_color(rgb(p.focus)))
                     .child(label)
                     .when(on, |c| {
                         c.child(icon("check", if caution { p.warning() } else { p.focus }, 12.))
                     })
                     .child(tracked(&self.frame, control, false))
-                    .on_click({
-                        let run = run.clone();
-                        cx.listener(move |this, _, w, cx| {
-                            this.dispatch_intent(AgentIntent::Pick(run.clone()), w, cx);
-                        })
+                    .when(!locked, |button| {
+                        let button = picker_tab(button, &[&panel_scroll], window, cx)
+                            .focus(move |s| s.border_color(rgb(p.focus)));
+                        picker_action(button, AgentIntent::Pick(run), cx)
                     })
-                    .on_action(cx.listener(move |this, _: &SendMessage, w, cx| {
-                        cx.stop_propagation();
-                        this.dispatch_intent(AgentIntent::Pick(run.clone()), w, cx);
-                    }))
             };
 
         let effort = state.shown_effort();
@@ -1669,7 +1651,7 @@ impl AgentSurface {
             button
         };
         let hosted = switch.map(|inst| {
-            picker_footer_action(
+            picker_action(
                 free_models_switch("picker-free-models", inst, p)
                     .map(|b| source_tab(b, cx))
                     .child(tracked(&self.frame, "toggle-free-models".into(), false)),
@@ -1680,7 +1662,7 @@ impl AgentSurface {
                 cx,
             )
         });
-        let settings = picker_footer_action(
+        let settings = picker_action(
             settings_control("picker-settings", hosted.is_some(), column, p)
                 .map(|b| source_tab(b, cx))
                 .child(tracked(&self.frame, "picker-settings".into(), false)),

@@ -1543,6 +1543,93 @@ fn picker_for_move(cx: &mut gpui::TestAppContext) -> (gpui::Entity<super::AgentS
 }
 
 #[gpui::test]
+fn a_locked_picker_skips_disabled_choices_and_ignores_clicks(cx: &mut gpui::TestAppContext) {
+    use crate::agent::wire::parse_agent_event;
+    use gpui::{Role, px, size};
+    use serde_json::json;
+    let (view, win) = picker_for_move(cx);
+    win.simulate_resize(size(px(480.), px(800.)));
+    win.update(|w, cx| {
+        view.read(cx).model.clone().update(cx, |m, _| {
+            m.agent.handle_event(
+                parse_agent_event(&json!({"reply":"resumed", "thread":"parent",
+                "instance":"work", "model":"example", "mode":"accept-edits", "working":true,
+                "turns":[{"turn":1,"message":"Check the work","state":"working"}]}))
+                .unwrap(),
+            );
+            assert!(m.agent.state().mode_locked());
+        });
+        w.refresh();
+    });
+    win.run_until_parked();
+    for _ in 0..8 {
+        win.simulate_keystrokes("tab");
+        let tree = crowbar_ui::capture_window_tree(win).unwrap();
+        let (_, node) = tree.nodes.iter().find(|(id, _)| *id == tree.focus).unwrap();
+        assert!(!node.is_disabled(), "Tab landed on {:?}", node.label());
+        if node.label() == Some("Lever Settings") {
+            break;
+        }
+    }
+    let tree = crowbar_ui::capture_window_tree(win).unwrap();
+    assert!(
+        tree.nodes
+            .iter()
+            .any(|(id, n)| *id == tree.focus && n.label() == Some("Lever Settings"))
+    );
+    let scale = f64::from(win.update(|w, _| w.scale_factor()));
+    for label in ["Example", "Ask first"] {
+        let (_, node) = tree
+            .nodes
+            .iter()
+            .find(|(_, n)| n.role() == Role::Button && n.label() == Some(label) && n.is_disabled())
+            .unwrap();
+        let b = node.bounds().unwrap();
+        win.simulate_click(
+            gpui::point(
+                px((b.x0.midpoint(b.x1) / scale) as f32),
+                px((b.y0.midpoint(b.y1) / scale) as f32),
+            ),
+            Default::default(),
+        );
+        win.run_until_parked();
+        view.read_with(win, |v, cx| {
+            assert!(v.picker_open);
+            assert!(v.model.read(cx).agent.state().error().is_none());
+        });
+    }
+}
+
+#[gpui::test]
+fn offline_model_and_mode_labels_stay_out_of_the_tab_order(cx: &mut gpui::TestAppContext) {
+    let (view, win) = picker_for_move(cx);
+    win.update(|w, cx| {
+        view.update(cx, |v, cx| {
+            v.close_picker(false, w, cx);
+            v.model.update(cx, |m, _| {
+                m.agent.handle_event(crate::agent::AgentEvent::Disconnected);
+            });
+        });
+    });
+    win.run_until_parked();
+    let tree = crowbar_ui::capture_window_tree(win).unwrap();
+    assert!(
+        tree.nodes
+            .iter()
+            .any(|(_, n)| n.is_disabled() && n.label() == Some("Accept edits"))
+    );
+    for _ in 0..tree.nodes.len() {
+        win.simulate_keystrokes("tab");
+        let next = crowbar_ui::capture_window_tree(win).unwrap();
+        let (_, node) = next.nodes.iter().find(|(id, _)| *id == next.focus).unwrap();
+        assert!(!node.is_disabled(), "Tab landed on {:?}", node.label());
+        if next.focus == tree.focus {
+            break;
+        }
+    }
+}
+
+#[gpui::test]
 fn a_narrow_search_gives_the_model_and_provider_their_own_lines(cx: &mut gpui::TestAppContext) {
     use gpui::{Role, px, size};
     let (view, win) = picker_for_move(cx);
