@@ -168,7 +168,7 @@ pub(super) fn snapshot(
         .child(title)
         .child(action);
     div()
-        .id(format!("snapshot-{}", entry.label))
+        .id(format!("snapshot-entry-{}", entry.label))
         .role(Role::Group)
         .aria_label(format!("Snapshot {}", entry.label))
         .aria_description(format!("{date} · {size}"))

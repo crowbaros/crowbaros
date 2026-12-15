@@ -327,6 +327,12 @@ impl SettingsPage for StoragePage {
             } else {
                 (name.clone(), "Restore…".to_owned())
             };
+            let accessible_name = if numbered {
+                format!("{caption} {name}")
+            } else {
+                format!("Restore snapshot {name}")
+            };
+            let focused = focus.is_focused(window);
             let restore = page_action_button(
                 PageAction {
                     id: focus.into(),
@@ -344,20 +350,18 @@ impl SettingsPage for StoragePage {
                     this.pages.storage.start(Action::Rollback, name.clone(), cx);
                 },
             )
-            .debug_selector(move || caption)
+            .debug_selector(move || {
+                if focused && !numbered {
+                    "Focused restore".into()
+                } else {
+                    caption
+                }
+            })
             .map(snapshot_button)
             .when(compact, layout::small)
-            .map(|button| crate::scroll::target(button, focus.is_focused(window)))
-            .aria_label(format!("Restore snapshot {}", entry.label));
-            snapshots = snapshots.child(details::snapshot(
-                entry,
-                title,
-                restore,
-                focus.is_focused(window),
-                stacked,
-                p,
-                cx,
-            ));
+            .map(|button| crate::scroll::target(button, focused))
+            .aria_label(accessible_name);
+            snapshots = snapshots.child(details::snapshot(entry, title, restore, focused, stacked, p, cx));
         }
         page.child(snapshots)
     }
