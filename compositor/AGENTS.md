@@ -59,8 +59,6 @@ refused it, and the matching list in `lab/void/compositor_check.py`.
 
 ## Reaching Base
 
-A compositor change reaches Base when its pull request merges.
-Until November 18, 2026, Fulcrum was its own repository and Base built a pinned
-commit.
-That repository, `crowbaros/fulcrum`, is archived; its pull requests stay
-readable there.
+A compositor change reaches Base when its pull request merges. Pull requests
+from before Fulcrum's code lived in this repository are in the archived
+`crowbaros/fulcrum` repository.

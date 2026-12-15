@@ -45,7 +45,8 @@ sides hold.
 - Fill in the [pull request template](.github/pull_request_template.md). Under
   Verification, say what you ran and what you saw, and name what you could not
   run. End with the model and harness that did the work.
-- Merge when the `CI passed` check is green, then delete the branch.
+- Once asked to merge, merge when the `CI passed` check is green, then delete
+  the branch.
 - CI in github runs again on `main` after every merge, and catches two changes that pass
   alone but fail together. When `main` fails, fixing it comes before other
   work: the person whose merge came last opens a pull request with the fix and
@@ -70,10 +71,13 @@ sides hold.
   only the jobs a change can affect: `Lab scripts`, `Rust` (Lever, Base's
   services, and non-GPUI libraries), `Interface` (the GPUI apps and
   `crowbar-ui`), and `Compositor` (Fulcrum, which keeps its own Cargo project
-  and lockfile). Every Rust job runs `cargo fmt
+  and lockfile). The `Rust` and `Interface` jobs run `cargo fmt
   --all --check`, `cargo clippy --locked --all-targets --all-features -- -D
-  warnings`, and `cargo test --locked --all-features` with Cargo dependencies
-  cached from `main`. A crate added to the workspace must pass all three.
+  warnings`, and `cargo test --locked --all-features`. `Compositor` runs the
+  format check, lint, and tests with default features and with
+  `--features nested` (`.github/workflows/compositor.yml`). Each job uses
+  Cargo dependencies cached from `main`. A crate added to the workspace must
+  pass the format check, lint, and tests.
 - Architecture and static guardrails: keep dependencies within the layers in
   [`docs/architecture.md`](docs/architecture.md), opt every workspace crate
   into `[workspace.lints]` via `[lints] workspace = true`, format with the
@@ -96,10 +100,11 @@ sides hold.
   KVM, after a merge that changes `base/`, `compositor/`, `lever/`,
   `libs/`, or an app Base ships, and as each week starts.
   Its logs are the run's `base-boot-logs` artifact. A boot that fails on
-  `main` is fixed first, as above. An agent runs the check itself only when
-  the person it works for asks, and need not report it. GitHub does not
-  support a VM inside its runners, so if the job stops working, run the check
-  yourself, show its `.lab/base/boot-<time>.log`, and open an issue.
+  `main` is fixed first, as above. An agent runs the check itself when the
+  person it works for asks, and need not report it. It also runs the check
+  without being asked when the `Base boots` job itself stops working, since
+  GitHub does not support a VM inside its runners: then show the check's
+  `.lab/base/boot-<time>.log` and open an issue.
 - A bug fix comes with a test that fails without the fix.
 - CI cannot draw a window or run the graphical guest, so the lab checks are
   the person's to ask for, never a gate on a pull request. An agent runs
