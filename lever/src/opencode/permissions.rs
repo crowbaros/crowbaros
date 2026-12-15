@@ -30,12 +30,10 @@ const DENY: &str = "deny";
 
 /// The settings documents OpenCode reads for every directory, in its order,
 /// with the environment the harness is given (`env`, where a key is set
-/// there) over Lever's own. `content` is `OPENCODE_CONFIG_CONTENT` as the
-/// harness would have it before Lever adds to it.
-pub(crate) fn person_settings(env: &[(String, String)], content: Option<&str>) -> Vec<Value> {
+/// there) over Lever's own.
+pub(crate) fn person_settings(env: &[(String, String)]) -> Vec<Value> {
     settings_files(env)
         .map(|(path, doc)| ask_first_settings(doc, env, path.parent()))
-        .chain(content.and_then(parse_jsonc))
         .collect()
 }
 
@@ -467,17 +465,36 @@ fn environment_reference(reference: &str, env: &[(String, String)]) -> Option<St
     configured_var(env, name)
 }
 
-fn file_reference(reference: &str, env: &[(String, String)], directory: Option<&Path>) -> Option<String> {
+fn permission_reference(
+    reference: &str,
+    env: &[(String, String)],
+    directory: Option<&Path>,
+) -> Option<(String, String)> {
+    if let Some(value) = environment_reference(reference, env) {
+        return Some((reference.to_owned(), value));
+    }
     let file = reference.strip_prefix("{file:")?.strip_suffix('}')?;
-    let path = if let Some(relative) = file.strip_prefix("~/") {
-        PathBuf::from(env_var(env, "HOME")?).join(relative)
+    if file.contains(['{', '}']) {
+        return None;
+    }
+    let (path, inline) = if let Some(relative) = file.strip_prefix("~/") {
+        (
+            PathBuf::from(env_var(env, "HOME")?).join(relative),
+            reference.to_owned(),
+        )
     } else if Path::new(file).is_absolute() {
-        PathBuf::from(file)
+        (PathBuf::from(file), reference.to_owned())
     } else {
-        directory?.join(file)
+        let path = std::path::absolute(directory?.join(file)).ok()?;
+        let name = path.to_str()?;
+        if name.contains(['{', '}']) {
+            return None;
+        }
+        let inline = format!("{{file:{name}}}");
+        (path, inline)
     };
     let bytes = crowbar_fs::read_regular_bounded(&path, 4096).ok()?;
-    Some(std::str::from_utf8(&bytes).ok()?.trim().to_string())
+    Some((inline, std::str::from_utf8(&bytes).ok()?.trim().to_owned()))
 }
 
 fn resolve_permission_effects(section: &mut Value, lookup: &impl Fn(&str) -> Option<String>) {
@@ -508,49 +525,55 @@ fn resolve_permission_effects(section: &mut Value, lookup: &impl Fn(&str) -> Opt
     }
 }
 
-fn wildcard_resource(mut pattern: &str, lookup: &impl Fn(&str) -> Option<String>) -> Option<bool> {
-    let mut resolved = true;
-    let mut wildcard = false;
-    while !pattern.is_empty() {
-        if pattern.starts_with('*') {
-            wildcard = true;
-            pattern = pattern.trim_start_matches('*');
+fn resource_pattern(mut rest: &str, lookup: &impl Fn(&str) -> Option<(String, String)>) -> Option<String> {
+    let mut pattern = String::with_capacity(rest.len());
+    let mut wildcard = true;
+    let mut nonempty = false;
+    while let Some(start) = rest.find('{') {
+        let (literal, reference) = rest.split_at(start);
+        pattern.push_str(literal);
+        wildcard &= literal.trim_matches('*').is_empty();
+        nonempty |= !literal.is_empty();
+        if !reference.starts_with("{env:") && !reference.starts_with("{file:") {
+            wildcard = false;
+            pattern.push('{');
+            rest = &reference[1..];
             continue;
         }
-        if !pattern.starts_with("{env:") && !pattern.starts_with("{file:") {
-            return Some(false);
+        let (token, tail) = reference.split_at(reference.find('}')? + 1);
+        let (inline, value) = lookup(token)?;
+        if value.contains("{env:") || value.contains("{file:") {
+            return None;
         }
-        let Some(end) = pattern.find('}') else {
-            return Some(false);
-        };
-        match lookup(&pattern[..=end]) {
-            Some(value) if !value.trim_matches('*').is_empty() => return Some(false),
-            Some(value) => wildcard |= !value.is_empty(),
-            None => resolved = false,
-        }
-        pattern = &pattern[end + 1..];
+        wildcard &= value.trim_matches('*').is_empty();
+        nonempty |= !value.is_empty();
+        pattern.push_str(&inline);
+        rest = tail;
     }
-    resolved.then_some(wildcard)
+    if wildcard && (nonempty || !rest.is_empty()) && rest.trim_matches('*').is_empty() {
+        return Some("*".into());
+    }
+    pattern.push_str(rest);
+    Some(pattern)
 }
 
-fn resolve_ask_first_rules(section: &mut Value, lookup: &impl Fn(&str) -> Option<String>) {
+fn resolve_ask_first_rules(section: &mut Value, lookup: &impl Fn(&str) -> Option<(String, String)>) {
     resolve_permission_effects(section, &|effect| {
         if !effect.contains("{env:") && !effect.contains("{file:") {
             return None;
         }
         Some(
             lookup(effect)
+                .map(|(_, value)| value)
                 .filter(|value| matches!(value.as_str(), ALLOW | ASK | DENY))
                 .unwrap_or_else(|| DENY.to_owned()),
         )
     });
-    let resource = |mut pattern: String, effect: &mut Value| {
-        match wildcard_resource(&pattern, lookup) {
-            Some(true) => "*".clone_into(&mut pattern),
-            Some(false) => {}
-            None => *effect = Value::from(DENY),
-        }
-        pattern
+    let resource = |pattern: String, effect: &mut Value| {
+        resource_pattern(&pattern, lookup).unwrap_or_else(|| {
+            *effect = Value::from(DENY);
+            pattern
+        })
     };
     if let Some(actions) = section.get_mut("permission").and_then(Value::as_object_mut) {
         for rules in actions.values_mut().filter_map(Value::as_object_mut) {
@@ -573,8 +596,7 @@ fn resolve_ask_first_rules(section: &mut Value, lookup: &impl Fn(&str) -> Option
 }
 
 fn ask_first_settings(mut doc: Value, env: &[(String, String)], directory: Option<&Path>) -> Value {
-    let lookup =
-        |reference: &str| environment_reference(reference, env).or_else(|| file_reference(reference, env, directory));
+    let lookup = |reference: &str| permission_reference(reference, env, directory);
     resolve_ask_first_rules(&mut doc, &lookup);
     for name in [ASK_FIRST_AGENT, ASK_FIRST_GENERAL_SUBAGENT, ASK_FIRST_EXPLORE_SUBAGENT] {
         if let Some(agent) = doc.get_mut("agent").and_then(|a| a.get_mut(name)) {
@@ -595,14 +617,8 @@ fn opencode_config(
     let mut map = Map::new();
     if let Some(doc) = existing.and_then(parse_jsonc) {
         map = doc.as_object().cloned().unwrap_or_default();
-        if documents.last() != Some(&doc) {
-            documents.push(doc);
-        }
+        documents.push(ask_first_settings(doc, env, None));
     }
-    let documents: Vec<_> = documents
-        .into_iter()
-        .map(|doc| ask_first_settings(doc, env, None))
-        .collect();
     let person_docs = documents.as_slice();
     if let Some(enabled) = background_compaction
         && let Some(compaction) = map.entry("compaction").or_insert_with(|| json!({})).as_object_mut()

@@ -624,9 +624,14 @@ fn the_persons_settings_are_read_where_opencode_reads_them() {
         ("OPENCODE_CONFIG".to_string(), named.display().to_string()),
         ("OPENCODE_CONFIG_DIR".to_string(), String::new()),
     ];
-    let documents = person_settings(&env, Some(r#"{"permission":{"bash":{"d":"deny"}}}"#));
+    let documents = person_settings(&env);
+    let config: Value = serde_json::from_str(&opencode_config_content(
+        Some(r#"{"permission":{"bash":{"d":"deny"}}}"#),
+        &documents,
+    ))
+    .unwrap();
     assert_eq!(
-        ask_first_permission(&documents)["bash"],
+        config["agent"][ASK_FIRST_AGENT]["permission"]["bash"],
         json!({ "*": "ask", "a": "deny", "b": "deny", "c": "deny", "d": "deny" })
     );
     std::fs::remove_dir_all(&dir).unwrap();
@@ -1166,20 +1171,21 @@ fn an_environment_allow_keeps_ask_first_for_mutations_in_any_catalog() {
 #[test]
 fn file_and_agent_permissions_use_the_last_instance_effect() {
     let spec = sensor_catalog(3);
-    let person = [json!({
+    let inline = json!({
         "permissions":[{"action":"crowbar_*","effect":"{env:SENSOR_POLICY}"}],
         "agent": {
             ASK_FIRST_GENERAL_SUBAGENT: {
                 "permission":{"crowbar_sensor_read_0002":{"*":"{env:GENERAL_POLICY}"}}
             }
         }
-    })];
+    })
+    .to_string();
     let extra = [
         ("SENSOR_POLICY".into(), "deny".into()),
         ("SENSOR_POLICY".into(), "allow".into()),
         ("GENERAL_POLICY".into(), "deny".into()),
     ];
-    let (env, _) = build_harness_env_with_mcp(&extra, None, &person, false, None, Some(&spec)).unwrap();
+    let (env, _) = build_harness_env_with_mcp(&extra, Some(&inline), &[], false, None, Some(&spec)).unwrap();
     let config: Value = serde_json::from_str(&expanded_config(&env)).unwrap();
     let agents = &config["agent"];
     assert_eq!(
@@ -1213,7 +1219,7 @@ fn file_effects_keep_ask_first_and_personal_refusals_across_catalog_sizes() {
         ("OPENCODE_CONFIG_DIR".into(), settings.display().to_string()),
         ("OPENCODE_CONFIG".into(), String::new()),
     ];
-    let person = person_settings(&extra, None);
+    let person = person_settings(&extra);
     for count in [3, 2048] {
         let spec = sensor_catalog(count);
         let existing = json!({
@@ -1244,21 +1250,25 @@ fn only_small_regular_files_with_permission_effects_can_supply_rules() {
     std::fs::write(dir.join("limit"), format!("allow{}", " ".repeat(4091))).unwrap();
     std::fs::write(dir.join("oversized"), format!("allow{}", " ".repeat(4092))).unwrap();
     std::fs::write(dir.join("other"), "unrelated data").unwrap();
+    std::fs::write(dir.join("{env:POLICY_NAME}"), "allow").unwrap();
     let extra = [
         ("HOME".into(), dir.display().to_string()),
         ("UNRESOLVED_FIXTURE".into(), "unrelated data".into()),
+        ("POLICY_NAME".into(), "missing".into()),
     ];
-    let person = [json!({"permission":{"bash":{
+    let inline = json!({"permission":{"bash":{
         "one":"{file:~/limit}", "two":"{file:~/oversized}", "three":"{file:~/other}",
-        "four":"{file:~/missing}", "five":"{file:~/}", "six":"{env:UNRESOLVED_FIXTURE}"
-    }}})];
-    let (env, _) = build_harness_env_with_mcp(&extra, None, &person, false, None, None).unwrap();
+        "four":"{file:~/missing}", "five":"{file:~/}", "six":"{env:UNRESOLVED_FIXTURE}",
+        "seven":"{file:~/{env:POLICY_NAME}}"
+    }}})
+    .to_string();
+    let (env, _) = build_harness_env_with_mcp(&extra, Some(&inline), &[], false, None, None).unwrap();
     let content = expanded_config(&env);
-    assert!(!content.contains("unrelated data"));
     let config: Value = serde_json::from_str(&content).unwrap();
+    assert!(!config["agent"].to_string().contains("unrelated data"));
     assert_eq!(
         config["agent"][ASK_FIRST_AGENT]["permission"]["bash"],
-        json!({"*":"ask","one":"allow","two":"deny","three":"deny","four":"deny","five":"deny","six":"deny"})
+        json!({"*":"ask","one":"allow","two":"deny","three":"deny","four":"deny","five":"deny","six":"deny","seven":"deny"})
     );
     std::fs::remove_dir_all(dir).unwrap();
 }
@@ -1289,16 +1299,17 @@ fn a_configured_wildcard_resource_matches_the_literal_for_both_permission_format
         ("POLICY".into(), "allow".into()),
     ];
     for pattern in ["{env:PATTERN}", "{file:~/resource}"] {
-        let person = [json!({
+        let inline = json!({
             "permission":{"crowbar_*":{pattern:"{env:POLICY}"}},
             "agent":{ASK_FIRST_GENERAL_SUBAGENT:{"permissions":[
                 {"action":"crowbar_sensor_read_0001", "resource":pattern, "effect":"deny"},
                 {"action":"crowbar_sensor_read_0002", "resource":pattern, "effect":"allow"}
             ]}}
-        })];
+        })
+        .to_string();
         for count in [3, 2048] {
             let spec = sensor_catalog(count);
-            let (env, _) = build_harness_env_with_mcp(&extra, None, &person, false, None, Some(&spec)).unwrap();
+            let (env, _) = build_harness_env_with_mcp(&extra, Some(&inline), &[], false, None, Some(&spec)).unwrap();
             let config: Value = serde_json::from_str(&expanded_config(&env)).unwrap();
             for agent in [ASK_FIRST_AGENT, ASK_FIRST_GENERAL_SUBAGENT] {
                 let rules = &config["agent"][agent]["permission"];
@@ -1316,12 +1327,12 @@ fn a_configured_wildcard_resource_matches_the_literal_for_both_permission_format
 
 #[test]
 fn expanding_a_resource_keeps_rule_order_and_specific_exceptions() {
-    let person = [json!({
+    let inline = json!({
         "permission":{"bash":{"*":"deny", "first":"deny", "{env:STAR}":"allow", "ls":"allow","{env:FOLDER}/run":"allow", "rm *":"deny"}},
         "permissions":[{"action":"edit","resource":"{env:STAR}*","effect":"allow"}]
-    })];
+    }).to_string();
     let extra = [("STAR".into(), "*".into()), ("FOLDER".into(), "project".into())];
-    let (env, _) = build_harness_env_with_mcp(&extra, None, &person, false, None, None).unwrap();
+    let (env, _) = build_harness_env_with_mcp(&extra, Some(&inline), &[], false, None, None).unwrap();
     let config: Value = serde_json::from_str(&expanded_config(&env)).unwrap();
     let rules = &config["agent"][ASK_FIRST_AGENT]["permission"];
     assert_eq!(
@@ -1332,20 +1343,105 @@ fn expanding_a_resource_keeps_rule_order_and_specific_exceptions() {
 }
 
 #[test]
+fn relative_permission_resources_keep_their_settings_directory() {
+    let dir = std::env::temp_dir().join(format!("lever-resources-{}", sys::random_hex(6)));
+    let settings = dir.join("settings");
+    std::fs::create_dir_all(&settings).unwrap();
+    std::fs::write(settings.join("name"), "fixture-command\n").unwrap();
+    std::fs::write(settings.join("folder"), "fixture-folder\n").unwrap();
+    std::fs::write(dir.join("name"), "*").unwrap();
+    let extra = [
+        ("HOME".into(), dir.display().to_string()),
+        ("OPENCODE_CONFIG_DIR".into(), settings.display().to_string()),
+        ("OPENCODE_CONFIG".into(), String::new()),
+    ];
+    let name = format!("{{file:{}}}", settings.join("name").display());
+    let folder = format!("{{file:{}}}", settings.join("folder").display());
+    let doc = json!({
+        "permission":{"bash":{"*":"deny", "{file:name}":"allow", "run {file:folder}/*":"allow"}},
+        "permissions":[{"action":"edit","resource":"{file:folder}/run","effect":"allow"}],
+        "agent":{ASK_FIRST_GENERAL_SUBAGENT:{"permissions":[
+            {"action":"shell","resource":"{file:name}","effect":"deny"}
+        ]}}
+    });
+    std::fs::write(settings.join("opencode.json"), doc.to_string()).unwrap();
+    let inline = json!({"permission":{"edit":{"{file:name}":"allow"}}}).to_string();
+    let person = person_settings(&extra);
+    for count in [3, 2048] {
+        let spec = sensor_catalog(count);
+        let (env, _) = build_harness_env_with_mcp(&extra, Some(&inline), &person, false, None, Some(&spec)).unwrap();
+        let expanded = expanded_config(&env);
+        assert!(!expanded.contains("fixture-command") && !expanded.contains("fixture-folder"));
+        let config: Value = serde_json::from_str(&expanded).unwrap();
+        assert_eq!(config["permission"]["edit"]["{file:name}"], "allow");
+        for agent in [ASK_FIRST_AGENT, ASK_FIRST_GENERAL_SUBAGENT, ASK_FIRST_EXPLORE_SUBAGENT] {
+            let rules = &config["agent"][agent]["permission"];
+            assert_eq!(rules["bash"]["*"], "deny");
+            assert_eq!(
+                rules["bash"][&name],
+                if agent == ASK_FIRST_GENERAL_SUBAGENT {
+                    "deny"
+                } else {
+                    "allow"
+                }
+            );
+            assert_eq!(rules["bash"][format!("run {folder}/*")], "allow");
+            assert!(rules["bash"].get("{file:name}").is_none());
+            if agent != ASK_FIRST_EXPLORE_SUBAGENT {
+                assert_eq!(rules["edit"][format!("{folder}/run")], "allow");
+                assert_eq!(rules["edit"]["{file:name}"], "deny");
+            }
+        }
+    }
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn nested_permission_resources_cannot_allow_a_change() {
+    let extra = [
+        ("NESTED".into(), "{file:~/pattern}".into()),
+        ("DIR".into(), "/fixture".into()),
+        ("FILE".into(), "/fixture/pattern".into()),
+    ];
+    let inline = json!({
+        "permission":{"bash":{"{env:NESTED}":"allow","{file:{env:DIR}/pattern}":"allow"}},
+        "permissions":[
+            {"action":"edit","resource":"{file:{env:FILE}}","effect":"allow"},
+            {"action":"edit","resource":"{env:NESTED}*","effect":"allow"}
+        ]
+    })
+    .to_string();
+    for count in [3, 2048] {
+        let spec = sensor_catalog(count);
+        let (env, _) = build_harness_env_with_mcp(&extra, Some(&inline), &[], false, None, Some(&spec)).unwrap();
+        let config: Value = serde_json::from_str(&expanded_config(&env)).unwrap();
+        for agent in [ASK_FIRST_AGENT, ASK_FIRST_GENERAL_SUBAGENT] {
+            for key in ["bash", "edit"] {
+                let rules = config["agent"][agent]["permission"][key].as_object().unwrap();
+                assert_eq!(rules["*"], "ask");
+                assert_eq!(rules.values().filter(|v| *v == "deny").count(), 2, "{key}");
+                assert!(!rules.values().any(|v| v == "allow"));
+            }
+        }
+    }
+}
+
+#[test]
 fn an_empty_or_unresolved_resource_cannot_grant_blanket_access() {
     let extra = [
         ("EMPTY".into(), String::new()),
         ("SPECIFIC".into(), "project/file".into()),
     ];
-    let person = [json!({
+    let inline = json!({
         "permission":{"crowbar_sensor_read_0001":{"*":"deny","{env:EMPTY}":"allow"}},
         "permissions":[
             {"action":"shell","resource":"{file:relative}","effect":"allow"},
             {"action":"edit","resource":"{env:SPECIFIC}","effect":"allow"}
         ]
-    })];
+    })
+    .to_string();
     let spec = sensor_catalog(3);
-    let (env, _) = build_harness_env_with_mcp(&extra, None, &person, false, None, Some(&spec)).unwrap();
+    let (env, _) = build_harness_env_with_mcp(&extra, Some(&inline), &[], false, None, Some(&spec)).unwrap();
     let raw = env.iter().find(|(k, _)| k == "OPENCODE_CONFIG_CONTENT").unwrap();
     assert!(!raw.1.contains("project/file"));
     let config: Value = serde_json::from_str(&expanded_config(&env)).unwrap();

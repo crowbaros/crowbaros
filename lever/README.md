@@ -1476,10 +1476,12 @@ Lever checks for that wildcard before applying the rules in order.
 Specific names and paths stay in OpenCode's references.
 
 Use an absolute path or `~/` in inline settings. In a settings file,
-a relative path starts in that file's directory. Lever reads regular
-files up to 4 KiB. Ask first denies a rule it cannot resolve, including
-an inline path that depends on the project. Other modes keep the
-person's own settings.
+a [relative path](../docs/development/lever-action-resource-sources-2026-12-15.md)
+starts in that file's directory. Lever keeps that directory when it
+passes a named resource to OpenCode. It reads regular files up to 4 KiB.
+Ask first denies rules with nested references or references it cannot
+resolve, including an inline path that depends on the project. Other
+modes keep the person's own settings.
 
 If the OpenCode settings exceed 128 KiB in one environment entry, Lever
 splits the Ask first and top-level permissions across bounded entries.

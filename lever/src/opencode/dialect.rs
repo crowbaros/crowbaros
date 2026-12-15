@@ -86,7 +86,7 @@ impl AcpDialect for OpenCodeAcpDialect {
             std::sync::atomic::Ordering::Relaxed,
         );
         let existing_config = configured_var(&config.env, "OPENCODE_CONFIG_CONTENT");
-        let person = person_settings(&config.env, existing_config.as_deref());
+        let person = person_settings(&config.env);
         build_harness_env_with_mcp(
             &config.env,
             existing_config.as_deref(),
