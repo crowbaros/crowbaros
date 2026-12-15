@@ -596,3 +596,30 @@ fn a_menu_uses_the_dock_width_at_a_fractional_paging_boundary(cx: &mut TestAppCo
         "{menu_offset:?} {icon_offset:?}"
     );
 }
+
+#[gpui::test]
+fn a_late_resize_cancels_a_press_even_when_the_dock_returns_to_the_same_width(cx: &mut TestAppContext) {
+    use gpui::MouseButton;
+    let (dock, win) = with_display(cx, 4, 0, 1280);
+    let position = button(win, "App 0");
+    let initial = win.update(|w, _| w.viewport_size());
+    let stale = super::super::dock_layer_width(4, 1, Some(1280.));
+    win.simulate_mouse_move(position, None, Default::default());
+    win.simulate_mouse_down(position, MouseButton::Right, Default::default());
+    win.simulate_resize(size(px(stale), initial.height));
+    win.run_until_parked();
+    win.simulate_resize(initial);
+    win.run_until_parked();
+    win.simulate_mouse_up(position, MouseButton::Right, Default::default());
+    win.run_until_parked();
+    win.update(|_, cx| assert!(dock.read(cx).model.read(cx).active_popover.is_none()));
+    win.simulate_mouse_down(position, MouseButton::Right, Default::default());
+    win.simulate_mouse_up(position, MouseButton::Right, Default::default());
+    win.run_until_parked();
+    win.update(|_, cx| {
+        assert_eq!(
+            dock.read(cx).model.read(cx).dock_menu_for,
+            Some(crate::dock::Target::App("app-0.desktop".into()))
+        )
+    });
+}
