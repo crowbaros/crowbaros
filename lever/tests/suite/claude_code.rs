@@ -5,8 +5,8 @@ use crate::common;
 
 use common::fake_fulcrum::FakeFulcrum;
 use common::{
-    RunningLever, TempDir, handshake, my_uid, read_frame, read_until, resume, stub_claude_bin, text_of, turn_events,
-    write_frame,
+    RunningLever, TempDir, handshake, live_log_entries, my_uid, read_frame, read_until, resume, stub_claude_bin,
+    text_of, turn_events, write_frame,
 };
 use serde_json::{Value, json};
 use std::os::unix::net::UnixStream;
@@ -103,33 +103,6 @@ fn send_to(
         sent["thread"].as_str().unwrap().to_string(),
         sent["turn"].as_u64().unwrap(),
     )
-}
-
-fn read_log_entries(path: &Path) -> Vec<Value> {
-    let bytes = std::fs::read(path).unwrap_or_default();
-    let complete = bytes
-        .iter()
-        .rposition(|&b| b == b'\n')
-        .map_or(&[][..], |end| &bytes[..end]);
-    std::str::from_utf8(complete)
-        .unwrap()
-        .lines()
-        .filter(|l| !l.trim().is_empty())
-        .map(|l| serde_json::from_str(l).unwrap())
-        .collect()
-}
-
-#[test]
-fn read_log_entries_leaves_out_a_last_line_still_being_written() {
-    let dir = TempDir::new();
-    let log_path = dir.0.join("stub.log");
-    let mut torn = b"{\"event\":\"spawn\"}\n{\"event\":\"steer_queued\",\"text\":\"".to_vec();
-    torn.extend_from_slice(&"\u{e9}".as_bytes()[..1]);
-    std::fs::write(&log_path, torn).unwrap();
-
-    let entries = read_log_entries(&log_path);
-
-    assert_eq!(entries, vec![json!({"event": "spawn"})]);
 }
 
 fn assert_no_claude_internals(value: &Value, forbidden: &[&str]) {
@@ -370,7 +343,7 @@ fn claude_requests_support_once_always_with_session_scope_and_no_settings_writes
     let ev2 = turn_events(&mut person, &thread, turn2);
     assert_eq!(text_of(&ev2), "bash2 done");
 
-    let logs = read_log_entries(&log_path);
+    let logs = live_log_entries(&log_path);
     let upd_entry = logs
         .iter()
         .find(|e| e["event"] == "updated_permissions")
@@ -837,7 +810,7 @@ fn claude_stop_cancels_queued_steer_and_normal_completion_cancels_before_drain()
     let wait_log_event = |target_event: &str, min_count: usize| {
         let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
         while std::time::Instant::now() < deadline {
-            let count = read_log_entries(&log_path)
+            let count = live_log_entries(&log_path)
                 .into_iter()
                 .filter(|e| e["event"].as_str() == Some(target_event))
                 .count();
@@ -871,7 +844,7 @@ fn claude_stop_cancels_queued_steer_and_normal_completion_cancels_before_drain()
     );
     assert_eq!(ev1.last().unwrap()["event"], "stopped", "{ev1:?}");
 
-    let logs1 = read_log_entries(&log_path);
+    let logs1 = live_log_entries(&log_path);
     assert!(
         logs1
             .iter()
@@ -908,7 +881,7 @@ fn claude_stop_cancels_queued_steer_and_normal_completion_cancels_before_drain()
     let ev3 = turn_events(&mut person, &thread, 3);
     assert!(text_of(&ev3).contains("Ran after cancel!"), "{ev3:?}");
 
-    let logs2 = read_log_entries(&log_path);
+    let logs2 = live_log_entries(&log_path);
     assert!(
         logs2
             .iter()
@@ -1081,7 +1054,7 @@ fn claude_resumes_same_uuid_after_lever_restart_and_falls_back_afresh_when_missi
         let ev2 = turn_events(&mut person, &thread, t2);
         assert_eq!(text_of(&ev2), "S: model=default mode=default effort= prior_turns=1");
 
-        let logs = read_log_entries(&log_path);
+        let logs = live_log_entries(&log_path);
         let spawns: Vec<&Value> = logs
             .iter()
             .filter(|e| e["event"] == "spawn" && e["no_session_persistence"] == false)
@@ -1306,7 +1279,7 @@ fn claude_crowbar_mcp_keeps_auth_off_argv_and_env_and_auto_allows_root_without_d
     assert_eq!(text_of(&ev), "MCP complete");
     assert!(workdir.join("mcpdemo").is_dir());
 
-    let logs = read_log_entries(&log_path);
+    let logs = live_log_entries(&log_path);
     let thread_spawn = logs
         .iter()
         .find(|e| e["event"] == "spawn" && e["no_session_persistence"] == false)
@@ -1370,7 +1343,7 @@ fn claude_mid_turn_exit_ends_turn_withdraws_request_and_cleans_0600_mcp_config()
     let ev = turn_events(&mut person, &thread, turn);
     assert_eq!(ev.last().unwrap()["event"], "interrupted", "{ev:?}");
 
-    let logs = read_log_entries(&log_path);
+    let logs = live_log_entries(&log_path);
     let mcp_path = logs
         .iter()
         .find(|e| e["event"] == "spawn" && e["no_session_persistence"] == false)
@@ -1469,8 +1442,8 @@ fn claude_two_instances_keep_separate_config_dir_and_sign_in() {
     let (t2, turn2) = send_to(&mut person, None, Some("claude-work"), "hi two", &workdir);
     assert_eq!(turn_events(&mut person, &t2, turn2).last().unwrap()["event"], "done");
 
-    let logs1 = read_log_entries(&log_one);
-    let logs2 = read_log_entries(&log_two);
+    let logs1 = live_log_entries(&log_one);
+    let logs2 = live_log_entries(&log_two);
     assert_eq!(logs1.last().unwrap()["claude_config_dir"], cfg_one.to_str().unwrap());
     assert_eq!(logs2.last().unwrap()["claude_config_dir"], cfg_two.to_str().unwrap());
 }
@@ -1547,7 +1520,7 @@ fn claude_wire_protocol_never_exposes_claude_names_modes_or_internal_ids() {
         }
     }
 
-    let logs = read_log_entries(&log_path);
+    let logs = live_log_entries(&log_path);
     let session_uuid = logs
         .iter()
         .find(|e| e["event"] == "spawn" && e["no_session_persistence"] == false)
@@ -1639,7 +1612,7 @@ fn claude_threads_first_title_is_written_by_its_small_model_in_a_run_that_saves_
     };
     assert_eq!(row["title"], "Fixing the drawer flicker");
 
-    let runs = read_log_entries(&dir.0.join("stub.log.titles"));
+    let runs = live_log_entries(&dir.0.join("stub.log.titles"));
     let spawn = runs
         .iter()
         .find(|e| e["event"] == "spawn")
@@ -1667,7 +1640,7 @@ fn claude_threads_first_title_is_written_by_its_small_model_in_a_run_that_saves_
         "{runs:?}"
     );
     assert!(
-        read_log_entries(&log)
+        live_log_entries(&log)
             .iter()
             .filter(|e| e["event"] == "spawn")
             .all(|e| e["no_session_persistence"] == false || e["session_id"] == "00000000-0000-4000-8000-000000000000")
@@ -1996,7 +1969,7 @@ fn claude_review_verifies_the_session_and_rechecks_before_a_followup() {
     let sent = call(&mut peer, json!({"op":"send","thread":child,"text":"Withhold this"}));
     assert_eq!(sent["reply"], "sent", "{sent}");
     assert_eq!(turn_events(&mut peer, child, 3).last().unwrap()["event"], "failed");
-    let log = read_log_entries(&dir.0.join("log"));
+    let log = live_log_entries(&dir.0.join("log"));
     assert!(!json!(log).to_string().contains("Withhold this"));
     let launches: Vec<_> = log
         .iter()
@@ -2059,7 +2032,7 @@ fn claude_review_withholds_the_brief_when_any_check_fails() {
         let task = read_until(&mut peer, |v| v["event"] == "task" && v["task"]["ended"].is_number());
         assert_eq!(task["task"]["state"], "failed", "{script} {task}");
         assert!(
-            !read_log_entries(&dir.0.join("log"))
+            !live_log_entries(&dir.0.join("log"))
                 .iter()
                 .any(|v| v["text"] == "Review fixture"),
             "{script}"
@@ -2079,7 +2052,7 @@ fn claude_review_rechecks_folder_and_policy_after_the_tool_check() {
         review(&mut peer, &parent, "hold");
         let log = dir.0.join("log");
         common::wait_until("local tool check", || {
-            read_log_entries(&log).iter().any(|v| v["text"] == "/cost")
+            live_log_entries(&log).iter().any(|v| v["text"] == "/cost")
         });
         let work = dir.0.join("work");
         if change == "replaced" {
@@ -2097,7 +2070,7 @@ fn claude_review_rechecks_folder_and_policy_after_the_tool_check() {
         std::fs::remove_file(hold).unwrap();
         let task = read_until(&mut watcher, |v| v["event"] == "task" && v["task"]["ended"].is_number());
         assert_eq!(task["task"]["state"], "failed", "{task}");
-        assert!(!read_log_entries(&log).iter().any(|v| v["text"] == "Review fixture"));
+        assert!(!live_log_entries(&log).iter().any(|v| v["text"] == "Review fixture"));
     }
 }
 
@@ -2117,7 +2090,7 @@ fn claude_review_denies_permission_updates_and_stop_reaches_the_child() {
     let receipt = review(&mut peer, &parent, "stop");
     let log = dir.0.join("log");
     common::wait_until("denied permission", || {
-        read_log_entries(&log).iter().any(|v| {
+        live_log_entries(&log).iter().any(|v| {
             v["event"] == "permission"
                 && v["answer"]["behavior"] == "deny"
                 && v["answer"]["updatedPermissions"].is_null()
@@ -2144,7 +2117,7 @@ fn claude_review_stop_during_verification_ends_the_process_without_a_brief() {
     let receipt = review(&mut peer, &parent, "opening");
     let log = dir.0.join("log");
     common::wait_until("local tool check", || {
-        read_log_entries(&log).iter().any(|v| v["text"] == "/cost")
+        live_log_entries(&log).iter().any(|v| v["text"] == "/cost")
     });
     let pid = review_pid(&log);
     let stop = call(&mut peer, json!({"op":"stop","thread":receipt["child"]}));
@@ -2152,11 +2125,11 @@ fn claude_review_stop_during_verification_ends_the_process_without_a_brief() {
     let task = read_until(&mut watcher, |v| v["event"] == "task" && v["task"]["ended"].is_number());
     assert_eq!(task["task"]["state"], "stopped", "{task}");
     common::wait_until("stopped verification process", || !common::alive(pid));
-    assert!(!read_log_entries(&log).iter().any(|v| v["text"] == "Review fixture"));
+    assert!(!live_log_entries(&log).iter().any(|v| v["text"] == "Review fixture"));
 }
 
 fn review_pid(log: &Path) -> u32 {
-    let entry = read_log_entries(log)
+    let entry = live_log_entries(log)
         .into_iter()
         .find(|v| v["text"] == "/cost")
         .unwrap();
@@ -2191,7 +2164,7 @@ fn claude_review_cannot_restart_a_missing_session_for_a_followup() {
     let task = read_until(&mut peer, |v| v["event"] == "task" && v["task"]["ended"].is_number());
     assert_eq!(task["task"]["state"], "done", "{task}");
     let log = dir.0.join("log");
-    let entries = read_log_entries(&log);
+    let entries = live_log_entries(&log);
     let brief = entries.iter().find(|v| v["text"] == "Review fixture").unwrap();
     let sid = brief["session_id"].as_str().unwrap();
     std::fs::remove_file(dir.0.join("account/stub-sessions").join(format!("{sid}.json"))).unwrap();
@@ -2199,7 +2172,7 @@ fn claude_review_cannot_restart_a_missing_session_for_a_followup() {
     let sent = call(&mut peer, json!({"op":"send","thread":child,"text":"Withhold this"}));
     assert_eq!(sent["reply"], "sent", "{sent}");
     assert_eq!(turn_events(&mut peer, child, 2).last().unwrap()["event"], "failed");
-    let entries = read_log_entries(&log);
+    let entries = live_log_entries(&log);
     assert!(entries.iter().any(|v| v["resumed"] == true && v["session_id"] == sid));
     assert!(!entries.iter().any(|v| v["text"] == "Withhold this"));
     assert_eq!(entries.iter().filter(|v| v["text"] == "/cost").count(), 1);
@@ -2234,7 +2207,7 @@ fn claude_review_resumes_after_temporary_replacement_with_opencode_during_verifi
     let sent = call(&mut peer, json!({"op":"send","thread":child,"text":"Withhold this"}));
     assert_eq!(sent["reply"], "sent", "{sent}");
     common::wait_until("local tool check", || {
-        read_log_entries(&log).iter().filter(|v| v["text"] == "/cost").count() == 2
+        live_log_entries(&log).iter().filter(|v| v["text"] == "/cost").count() == 2
     });
     let path = dir.0.join("settings.json");
     let original = std::fs::read(&path).unwrap();
@@ -2257,7 +2230,7 @@ fn claude_review_resumes_after_temporary_replacement_with_opencode_during_verifi
     std::fs::remove_file(hold).unwrap();
     let stopped = turn_events(&mut watcher, child, 2);
     assert_eq!(stopped.last().unwrap()["event"], "failed", "{stopped:?}");
-    assert!(!read_log_entries(&log).iter().any(|v| v["text"] == "Withhold this"));
+    assert!(!live_log_entries(&log).iter().any(|v| v["text"] == "Withhold this"));
     std::fs::write(&path, original).unwrap();
     wait_for_instance_state(&mut peer, "work", "signed-in");
     call(&mut peer, json!({"op":"models","instance":"work","cwd":"/tmp"}));
@@ -2309,7 +2282,7 @@ fn claude_parent_alone_can_submit_and_cancel_on_its_own_turn() {
         events.iter().any(|e| e.to_string().contains("Native reply")),
         "{events:?}"
     );
-    let calls: Vec<_> = read_log_entries(&dir.0.join("log"))
+    let calls: Vec<_> = live_log_entries(&dir.0.join("log"))
         .into_iter()
         .filter(|v| v["event"] == "mcp")
         .map(|v| json!([v["id"], v["allowed"], v["ok"]]))
@@ -2386,7 +2359,7 @@ fn claude_parent_refusal_retires_the_call_before_a_tool_result() {
         );
         assert_eq!(reply["reply"], "ok", "{reply}");
         turn_events(&mut peer, &parent, n);
-        let entries = read_log_entries(&dir.0.join("log"));
+        let entries = live_log_entries(&dir.0.join("log"));
         let result = entries
             .iter()
             .find(|v| v["event"] == "mcp" && v["id"] == "ask")
@@ -2456,7 +2429,7 @@ fn check_stopped_prompt(hold_submit_on_turn: Option<u64>) {
     assert_eq!(turn, 2);
     if hold_submit_on_turn.is_some() {
         common::wait_until("command started before its prompt callback", || {
-            read_log_entries(&dir.0.join("log"))
+            live_log_entries(&dir.0.join("log"))
                 .iter()
                 .any(|v| v["event"] == "holding_submit")
         });
@@ -2473,7 +2446,7 @@ fn check_stopped_prompt(hold_submit_on_turn: Option<u64>) {
         let turn = send(&mut peer, text);
         assert_eq!(turn_events(&mut peer, &parent, turn).last().unwrap()["event"], "done");
     }
-    let log = read_log_entries(&dir.0.join("log"));
+    let log = live_log_entries(&dir.0.join("log"));
     assert!(log.iter().any(|v| v["event"] == "spawn" && v["resumed"] == true));
     let calls: Vec<_> = log
         .iter()
@@ -2493,7 +2466,7 @@ fn claude_parent_listing_before_initialization_waits_for_the_cli_version() {
         let (parent, turn) = send_to(&mut peer, None, Some("claude-code"), "Initialize", &dir.0);
         let mut path = None;
         common::wait_until("main session configuration", || {
-            path = read_log_entries(&dir.0.join("log"))
+            path = live_log_entries(&dir.0.join("log"))
                 .into_iter()
                 .find(|v| v["event"] == "spawn" && v["no_session_persistence"] == false)
                 .and_then(|v| v["mcp_config_path"].as_str().map(str::to_owned));
@@ -2587,7 +2560,7 @@ fn claude_promotion_keeps_the_verified_session_and_checks_a_followup_after_the_p
     assert_eq!(send(&mut peer, "Withheld")["reply"], "sent");
     assert_eq!(turn_events(&mut peer, child, 3).last().unwrap()["event"], "failed");
     assert!(
-        !json!(read_log_entries(&dir.0.join("log")))
+        !json!(live_log_entries(&dir.0.join("log")))
             .to_string()
             .contains("Withheld")
     );

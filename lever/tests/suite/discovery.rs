@@ -881,10 +881,8 @@ fn lever_started_session_and_its_subagent_are_never_duplicated_by_discovery() {
     let events = turn_events(&mut peer, &lever_tid, turn);
     assert_eq!(events.last().unwrap()["event"], "done");
 
-    let lever_sid = std::fs::read_to_string(&rpc_log)
-        .unwrap()
-        .lines()
-        .filter_map(|line| serde_json::from_str::<Value>(line).ok())
+    let lever_sid = required_log_entries(&rpc_log)
+        .into_iter()
         .find_map(|v| {
             if v["method"] == "session/prompt" {
                 v["params"]["sessionId"].as_str().map(str::to_string)

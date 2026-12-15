@@ -16,7 +16,7 @@ fn reviewer(dir: &TempDir, model: &str) -> Value {
 }
 
 fn session_starts(log: &Path) -> usize {
-    crate::common::rpc_sent(log)
+    crate::common::live_log_entries(log)
         .iter()
         .filter(|r| {
             matches!(

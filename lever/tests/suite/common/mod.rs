@@ -767,10 +767,8 @@ pub(crate) fn ask_lever(peer: &mut UnixStream, op: Value) -> Value {
 /// The answers the stub harness gave Lever's requests, in its log: the
 /// option each chose, or `cancelled`.
 pub(crate) fn stub_heard(log: &Path) -> Vec<String> {
-    std::fs::read_to_string(log)
-        .unwrap_or_default()
-        .lines()
-        .filter_map(|line| serde_json::from_str::<Value>(line).ok())
+    live_log_entries(log)
+        .into_iter()
         .filter(|v| v.get("method").is_none())
         .filter_map(|v| v.pointer("/result/outcome").cloned())
         .map(|o| {
@@ -784,13 +782,7 @@ pub(crate) fn stub_heard(log: &Path) -> Vec<String> {
 
 /// The modes Lever set on the stub's sessions, in its log, as the harness's values.
 pub(crate) fn stub_modes_set(log: &Path) -> Vec<String> {
-    std::fs::read_to_string(log)
-        .unwrap_or_default()
-        .lines()
-        .filter_map(|line| serde_json::from_str::<Value>(line).ok())
-        .filter(|v| v["method"] == "session/set_config_option" && v["params"]["configId"] == "mode")
-        .map(|v| v["params"]["value"].as_str().unwrap_or("").to_string())
-        .collect()
+    stub_config_set(log, "mode")
 }
 
 pub(crate) fn ask_script(dir: &Path) -> PathBuf {
@@ -835,21 +827,17 @@ pub(crate) fn alive(pid: u32) -> bool {
 /// What the stub harness was asked to set of `config` on its sessions, in its
 /// log, in order.
 pub(crate) fn stub_config_set(log: &Path, config: &str) -> Vec<String> {
-    std::fs::read_to_string(log)
-        .unwrap_or_default()
-        .lines()
-        .filter_map(|line| serde_json::from_str::<Value>(line).ok())
+    live_log_entries(log)
+        .into_iter()
         .filter(|v| v["method"] == "session/set_config_option" && v["params"]["configId"] == config)
-        .filter_map(|v| v["params"]["value"].as_str().map(str::to_string))
+        .map(|v| v["params"]["value"].as_str().expect("configuration value").to_string())
         .collect()
 }
 
 /// The prompts the stub harness was sent, in its log, each as one text.
 pub(crate) fn stub_prompts(log: &Path) -> Vec<String> {
-    std::fs::read_to_string(log)
-        .unwrap_or_default()
-        .lines()
-        .filter_map(|line| serde_json::from_str::<Value>(line).ok())
+    live_log_entries(log)
+        .into_iter()
         .filter(|v| v["method"] == "session/prompt")
         .map(|v| {
             v["params"]["prompt"]
@@ -881,13 +869,87 @@ pub(crate) fn stub_extra(script: &Path, more: &[&str]) -> Vec<String> {
     extra
 }
 
-/// The harness's JSON-RPC traffic as the stub logged what it was sent.
-pub(crate) fn rpc_sent(log: &Path) -> Vec<Value> {
-    std::fs::read_to_string(log)
-        .unwrap_or_default()
-        .lines()
-        .filter_map(|l| serde_json::from_str(l).ok())
+pub(crate) fn session_ids(entries: &[Value], method: &str) -> Vec<String> {
+    entries
+        .iter()
+        .filter(|v| v["method"] == method)
+        .map(|v| v["params"]["sessionId"].as_str().expect("session ID").to_string())
         .collect()
+}
+
+fn log_entries(path: &Path) -> io::Result<Vec<Value>> {
+    let bytes = std::fs::read(path)?;
+    Ok(bytes
+        .split_inclusive(|&byte| byte == b'\n')
+        .take_while(|line| line.ends_with(b"\n"))
+        .enumerate()
+        .map(|(index, line)| {
+            serde_json::from_slice(line).unwrap_or_else(|error| panic!("{}:{}: {error}", path.display(), index + 1))
+        })
+        .collect())
+}
+
+pub(crate) fn live_log_entries(path: &Path) -> Vec<Value> {
+    match log_entries(path) {
+        Ok(entries) => entries,
+        Err(error) if error.kind() == io::ErrorKind::NotFound => Vec::new(),
+        Err(error) => panic!("{}: {error}", path.display()),
+    }
+}
+
+pub(crate) fn required_log_entries(path: &Path) -> Vec<Value> {
+    log_entries(path).unwrap_or_else(|error| panic!("{}: {error}", path.display()))
+}
+
+#[test]
+#[should_panic(expected = "stub.log:")]
+fn log_records_require_an_expected_file() {
+    let dir = TempDir::new();
+    required_log_entries(&dir.0.join("stub.log"));
+}
+
+#[test]
+fn log_records_wait_for_the_newline_even_when_the_next_character_is_torn() {
+    let dir = TempDir::new();
+    let log = dir.0.join("stub.log");
+    assert!(live_log_entries(&log).is_empty());
+    let records = "{\"event\":\"spawn\"}\n{\"event\":\"steer_queued\",\"text\":\"é\"}\n";
+    for end in [records.find('é').unwrap() + 1, records.len() - 1] {
+        std::fs::write(&log, &records.as_bytes()[..end]).unwrap();
+        assert_eq!(live_log_entries(&log), [json!({"event": "spawn"})]);
+    }
+    std::fs::write(&log, records).unwrap();
+    assert_eq!(
+        live_log_entries(&log),
+        [json!({"event":"spawn"}), json!({"event":"steer_queued","text":"é"})]
+    );
+}
+
+#[test]
+#[should_panic(expected = "stub.log:2:")]
+fn log_records_report_the_path_and_line_of_a_malformed_complete_record() {
+    let dir = TempDir::new();
+    let log = dir.0.join("stub.log");
+    std::fs::write(&log, b"{}\n{broken}\n{}\n").unwrap();
+    live_log_entries(&log);
+}
+
+#[test]
+#[should_panic(expected = "stub.log:2:")]
+fn log_records_reject_invalid_utf8_in_a_complete_record() {
+    let dir = TempDir::new();
+    let log = dir.0.join("stub.log");
+    std::fs::write(&log, b"{}\n\"\xc3\"\n").unwrap();
+    live_log_entries(&log);
+}
+
+#[test]
+#[should_panic(expected = "stub.log:")]
+fn log_records_surface_read_errors() {
+    let dir = TempDir::new();
+    let log = dir.0.join("stub.log");
+    std::fs::create_dir(&log).unwrap();
+    live_log_entries(&log);
 }
 
 #[test]

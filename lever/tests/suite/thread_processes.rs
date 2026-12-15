@@ -164,7 +164,7 @@ fn two_threads_get_two_harnesses_and_each_action_reaches_the_right_one() {
     assert_eq!(rec_b["turns"][0]["state"], "stopped");
     assert_eq!(rec_b["turns"][0]["answer"], "B-after-ask.");
 
-    let sent = rpc_sent(&rpc_log);
+    let sent = live_log_entries(&rpc_log);
     let session_of = |text: &str| -> String {
         sent.iter()
             .find(|m| {
@@ -276,7 +276,7 @@ fn idle_thread_harness_stops_while_other_stays_alive_and_next_message_picks_up_s
     assert_eq!(rec_a["turns"][1]["answer"], "Second answer.");
     assert_eq!(rec_a["turns"][1]["notes"], json!([]), "session/load picked up intact");
 
-    let sent = rpc_sent(&rpc_log);
+    let sent = live_log_entries(&rpc_log);
     let loads: Vec<&Value> = sent.iter().filter(|m| m["method"] == "session/load").collect();
     assert_eq!(loads.len(), 1, "expected one session/load on pick-up: {loads:?}");
 

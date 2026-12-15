@@ -3,7 +3,7 @@
 use crate::common;
 
 use common::*;
-use serde_json::{Value, json};
+use serde_json::json;
 use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
 
@@ -726,20 +726,10 @@ fn deleting_a_moved_thread_deletes_retired_sessions_and_warns_when_unsupported()
     let del2 = read_until(&mut client, |f| f["reply"] == "deleted");
     assert!(del2["warning"].is_null(), "{del2}");
 
-    let rpc_log = std::fs::read_to_string(dir.0.join("rpc.jsonl")).unwrap();
-    let prompted_sids: Vec<String> = rpc_log
-        .lines()
-        .filter_map(|l| serde_json::from_str::<Value>(l).ok())
-        .filter(|v| v["method"] == "session/prompt")
-        .filter_map(|v| v["params"]["sessionId"].as_str().map(str::to_string))
-        .collect();
+    let rpc_log = required_log_entries(&dir.0.join("rpc.jsonl"));
+    let prompted_sids = session_ids(&rpc_log, "session/prompt");
     assert_eq!(prompted_sids.len(), 3, "{prompted_sids:?}");
-    let deleted_sids: Vec<String> = rpc_log
-        .lines()
-        .filter_map(|l| serde_json::from_str::<Value>(l).ok())
-        .filter(|v| v["method"] == "session/delete")
-        .filter_map(|v| v["params"]["sessionId"].as_str().map(str::to_string))
-        .collect();
+    let deleted_sids = session_ids(&rpc_log, "session/delete");
     for sid in &prompted_sids {
         assert!(deleted_sids.contains(sid), "missing {sid} in {deleted_sids:?}");
     }
@@ -924,13 +914,8 @@ fn reassigned_session_id_is_never_deleted_when_old_moved_thread_is_deleted() {
     let del = read_until(&mut client, |f| f["reply"] == "deleted");
     assert_eq!(del["thread"], t1);
 
-    let rpc_log = std::fs::read_to_string(&rpc_log_path).unwrap();
-    let deleted_sids: Vec<String> = rpc_log
-        .lines()
-        .filter_map(|l| serde_json::from_str::<Value>(l).ok())
-        .filter(|v| v["method"] == "session/delete")
-        .filter_map(|v| v["params"]["sessionId"].as_str().map(str::to_string))
-        .collect();
+    let rpc_log = required_log_entries(&rpc_log_path);
+    let deleted_sids = session_ids(&rpc_log, "session/delete");
     assert!(
         !deleted_sids.contains(&"ses-reused-live".to_string()),
         "must not delete session owned by thread 2: {deleted_sids:?}"
@@ -1109,10 +1094,8 @@ fn stopping_first_project_turn_before_output_preserves_handoff() {
     assert_eq!(read_until(&mut client, |f| f.get("reply").is_some())["reply"], "sent");
     let deadline = Instant::now() + Duration::from_secs(5);
     loop {
-        let prompt_count = std::fs::read_to_string(&rpc_log_path)
-            .unwrap_or_default()
-            .lines()
-            .filter_map(|l| serde_json::from_str::<Value>(l).ok())
+        let prompt_count = live_log_entries(&rpc_log_path)
+            .into_iter()
             .filter(|v| v["method"] == "session/prompt")
             .count();
         if prompt_count >= 2 {
@@ -1196,13 +1179,8 @@ fn partial_delete_retries_only_remaining_session_and_warns_on_missing_retired() 
         let ok = read_until(&mut client, |f| f["reply"] == "deleted");
         assert!(ok["warning"].is_null(), "{ok}");
 
-        let rpc_log = std::fs::read_to_string(&rpc_log_path).unwrap();
-        let deleted_sids: Vec<String> = rpc_log
-            .lines()
-            .filter_map(|l| serde_json::from_str::<Value>(l).ok())
-            .filter(|v| v["method"] == "session/delete")
-            .filter_map(|v| v["params"]["sessionId"].as_str().map(str::to_string))
-            .collect();
+        let rpc_log = required_log_entries(&rpc_log_path);
+        let deleted_sids = session_ids(&rpc_log, "session/delete");
         assert_eq!(
             deleted_sids,
             vec![
@@ -1257,13 +1235,8 @@ fn partial_delete_retries_only_remaining_session_and_warns_on_missing_retired() 
         let ok = read_until(&mut client, |f| f["reply"] == "deleted");
         assert!(ok["warning"].as_str().is_some(), "expected warning: {ok}");
 
-        let rpc_log = std::fs::read_to_string(&rpc_log_path).unwrap();
-        let deleted_sids: Vec<String> = rpc_log
-            .lines()
-            .filter_map(|l| serde_json::from_str::<Value>(l).ok())
-            .filter(|v| v["method"] == "session/delete")
-            .filter_map(|v| v["params"]["sessionId"].as_str().map(str::to_string))
-            .collect();
+        let rpc_log = required_log_entries(&rpc_log_path);
+        let deleted_sids = session_ids(&rpc_log, "session/delete");
         assert_eq!(
             deleted_sids,
             vec!["ses-retired-gone-1".to_string(), "ses-retired-gone-2".to_string()]
@@ -1319,13 +1292,8 @@ fn partial_delete_retries_only_remaining_session_and_warns_on_missing_retired() 
         let ok = read_until(&mut client, |f| f["reply"] == "deleted");
         assert!(ok["warning"].as_str().is_some(), "warning must survive retry: {ok}");
 
-        let rpc_log = std::fs::read_to_string(&rpc_log_path).unwrap();
-        let deleted_sids: Vec<String> = rpc_log
-            .lines()
-            .filter_map(|l| serde_json::from_str::<Value>(l).ok())
-            .filter(|v| v["method"] == "session/delete")
-            .filter_map(|v| v["params"]["sessionId"].as_str().map(str::to_string))
-            .collect();
+        let rpc_log = required_log_entries(&rpc_log_path);
+        let deleted_sids = session_ids(&rpc_log, "session/delete");
         assert_eq!(
             deleted_sids,
             vec![
@@ -1552,10 +1520,8 @@ fn mcp_make_project_rejected_after_stop_leaves_folder_and_thread_unchanged() {
 
     let deadline = Instant::now() + Duration::from_secs(5);
     loop {
-        let prompt_sent = std::fs::read_to_string(&rpc_log_path)
-            .unwrap_or_default()
-            .lines()
-            .filter_map(|l| serde_json::from_str::<Value>(l).ok())
+        let prompt_sent = live_log_entries(&rpc_log_path)
+            .into_iter()
             .any(|v| v["method"] == "session/prompt");
         if prompt_sent {
             break;
@@ -1637,10 +1603,8 @@ fn a_session_left_in_the_old_folder_does_not_set_the_new_folders_models() {
     .unwrap();
     let models = read_until(&mut client, |f| f.get("reply").is_some());
     assert_eq!(models["reply"], "models", "{models}");
-    let opened_there = std::fs::read_to_string(&rpc_log_path)
-        .unwrap()
-        .lines()
-        .filter_map(|line| serde_json::from_str::<Value>(line).ok())
+    let opened_there = required_log_entries(&rpc_log_path)
+        .into_iter()
         .any(|rpc| rpc["method"] == "session/new" && rpc["params"]["cwd"] == project.to_str().unwrap());
     assert!(
         opened_there,
@@ -1702,11 +1666,7 @@ fn failed_delete_and_rejected_model_preserve_pending_session_reset() {
     .unwrap();
     let bad_model = read_until(&mut client, |f| f.get("reply").is_some());
     assert_eq!(bad_model["code"], "invalid-model", "{bad_model}");
-    let rpc_after_bad = std::fs::read_to_string(&rpc_log_path).unwrap();
-    let rpcs: Vec<Value> = rpc_after_bad
-        .lines()
-        .filter_map(|line| serde_json::from_str(line).ok())
-        .collect();
+    let rpcs = required_log_entries(&rpc_log_path);
     let thread_session = rpcs
         .iter()
         .find(|rpc| rpc["method"] == "session/prompt")
@@ -1716,7 +1676,7 @@ fn failed_delete_and_rejected_model_preserve_pending_session_reset() {
         !rpcs
             .iter()
             .any(|rpc| rpc["method"] == "session/close" && rpc["params"]["sessionId"] == thread_session),
-        "rejected set-model flushed pending reset early: {rpc_after_bad}"
+        "rejected set-model flushed pending reset early: {rpcs:?}"
     );
 
     let db = rusqlite::Connection::open(lever.state.join("lever.sqlite")).unwrap();

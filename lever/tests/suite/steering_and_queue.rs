@@ -69,7 +69,7 @@ fn a_message_sent_while_a_turn_works_is_steered_into_it_where_the_harness_can() 
         "{kept}"
     );
 
-    let sent = rpc_sent(&rpc_log);
+    let sent = live_log_entries(&rpc_log);
     assert_eq!(sent.iter().filter(|m| m["method"] == "session/prompt").count(), 1);
     let steer = sent
         .iter()
@@ -217,7 +217,9 @@ fn a_harness_that_cannot_steer_is_never_asked_to_and_messages_wait_in_order() {
         .collect();
     assert_eq!(messages, ["slow work", "Change of plan", "Then this"], "{record}");
     assert!(
-        !rpc_sent(&rpc_log).iter().any(|m| m["method"] == "_session/steering"),
+        !live_log_entries(&rpc_log)
+            .iter()
+            .any(|m| m["method"] == "_session/steering"),
         "a harness that does not say it can steer is never asked to"
     );
 
