@@ -397,3 +397,38 @@ fn history_names_a_shared_style_once_and_keeps_it_on_the_single_current_card(cx:
     keypress(cx, "left");
     assert_eq!(summary(cx), ["Current style: Soft · Spacious · Dock icons: Small"]);
 }
+
+#[gpui::test]
+fn the_reset_style_focus_ring_clears_the_full_screen_frame(cx: &mut TestAppContext) {
+    let root = tempfile::tempdir().unwrap();
+    let (paths, backends) = fake_backends(&root);
+    appearance::set(
+        &paths,
+        &AppearanceSetArgs {
+            visuals: StyleEdits {
+                style: Some(Style::Glass),
+                ..Default::default()
+            },
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    cx.update(crate::bind_settings_keys);
+    let (_, cx) = cx.add_window_view(|w, cx| Settings::new(paths, backends, w, cx));
+    super::compact::resize(cx, 213., 133.);
+    for key in ["f11", "ctrl-shift-i", "tab", "tab", "enter"] {
+        keypress(cx, key);
+    }
+    focused(cx, Role::Button, "Fine-tune style");
+    for _ in 0..7 {
+        keypress(cx, "tab");
+    }
+    super::compact::focused(cx, Role::Button, "Reset style");
+    let button = assert_window_tree(cx)
+        .find(Role::Button, "Reset style")
+        .unwrap()
+        .bounds
+        .unwrap();
+    let scale = cx.update(|w, _| f64::from(w.scale_factor()));
+    assert!(button.y1 + 6. * scale <= 133. * scale, "{button:?} at {scale}×");
+}

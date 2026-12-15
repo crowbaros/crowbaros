@@ -219,6 +219,8 @@ impl Tools<'_, '_> {
         );
         let focused = focus.is_focused(self.window);
         let button = quiet_action(button, self.palette)
+            .border_t_0()
+            .border_b_0()
             .when(content_width(self.window) < 400., crate::layout::small)
             .when(focused, |b| focus_ring(b, self.palette));
         crate::scroll::target(button, focused)
