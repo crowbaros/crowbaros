@@ -464,10 +464,12 @@ impl Render for Dock {
                         .on_hover(cx.listener(move |this, entered: &bool, _, cx| {
                             this.hover(target.clone(), offset, *entered, cx);
                         }))
-                        .on_click(self.click(cx, move |this, _, cx| {
-                            this.hovered = None;
-                            cx.notify();
-                            focus_window(&this.model, &focus_addr, cx);
+                        .on_click(self.click(cx, move |this, event, cx| {
+                            if event.is_keyboard() || event.click_count() == 1 {
+                                this.hovered = None;
+                                cx.notify();
+                                focus_window(&this.model, &focus_addr, cx);
+                            }
                         }))
                         .on_aux_click(self.click(cx, move |this, event, cx| {
                             if event.is_right_click() {
