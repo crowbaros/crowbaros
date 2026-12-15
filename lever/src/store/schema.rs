@@ -5,7 +5,7 @@ use std::path::Path;
 
 /// The version of the schema this Lever writes. A database whose stored
 /// version is newer was written by a newer Lever and is not opened.
-pub(super) const SCHEMA_VERSION: u32 = 23;
+pub(super) const SCHEMA_VERSION: u32 = 24;
 
 fn stored_text(conn: &Connection) -> Option<String> {
     conn.query_row("SELECT value FROM meta WHERE key = 'schema_version'", [], |r| {
@@ -428,6 +428,19 @@ pub(super) fn initialize(conn: &Connection, path: &Path, now: i64) -> Result<(),
              CHECK ((child_thread IS NULL) = (child_turn IS NULL)),
              CHECK (state <> 'refused' OR child_thread IS NULL),
              CHECK ((state IN ('starting','working')) = (ended_at IS NULL))
+         );
+         CREATE TABLE IF NOT EXISTS promotions (
+             child_thread TEXT PRIMARY KEY NOT NULL REFERENCES threads(id) ON DELETE CASCADE,
+             parent_thread TEXT NOT NULL,
+             parent_turn INTEGER NOT NULL,
+             group_id TEXT NOT NULL,
+             task_id TEXT NOT NULL,
+             kind TEXT NOT NULL,
+             instance TEXT NOT NULL,
+             model TEXT NOT NULL,
+             effort TEXT NOT NULL,
+             cwd TEXT NOT NULL,
+             access TEXT NOT NULL
          );"
     ).map_err(|e| format!("could not open task history: {e}"))?;
     ensure_column(&migration, "task_groups", "purpose", "TEXT")?;
@@ -504,7 +517,8 @@ pub(super) fn recover_tasks(conn: &Connection, now: i64) -> Result<(), String> {
             (SELECT child_thread FROM tasks WHERE ended_at IS NULL AND stop_scope='thread'
              UNION ALL SELECT t.child_thread FROM tasks t JOIN threads c ON c.id=t.child_thread
                        JOIN task_groups g ON g.id=t.group_id JOIN threads p ON p.id=g.parent_thread
-                       WHERE p.archived=1 AND c.waits_stopped=1)",
+                       WHERE p.archived=1 AND c.waits_stopped=1
+                         AND c.id NOT IN (SELECT child_thread FROM promotions))",
         [],
     )
     .map_err(failed)?;

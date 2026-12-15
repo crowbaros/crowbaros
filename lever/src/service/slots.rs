@@ -936,7 +936,7 @@ impl Service {
                 && self
                     .instance_config(instance_id)
                     .is_some_and(|inst| inst.prompt_suggestions)
-                && matches!(self.recorded().task_for_child(thread), Ok(None))
+                && matches!(self.recorded().review_thread(thread), Ok(None))
         });
         let background_compaction = if thread_id.is_some() && review.is_none() {
             self.background_compaction_for(instance_id)

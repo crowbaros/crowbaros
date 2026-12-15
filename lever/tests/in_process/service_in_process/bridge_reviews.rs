@@ -266,3 +266,22 @@ fn a_changed_research_session_keeps_the_catalog_update_but_never_gets_the_brief(
     );
     svc.shutdown(&mut log).unwrap();
 }
+
+#[test]
+fn a_thread_cannot_make_an_assignment_independent_through_either_client_socket() {
+    let dir = TempDir::new();
+    let (mut svc, _handle, mut log, _db, thread, _, _) = caller(&dir, HarnessKind::OpenCode);
+    let promote = json!({"op":"promote","thread":thread,"task":"assignment"});
+    for person in [true, false] {
+        let peer = crowbar_lever::channel::PeerProcess {
+            pid: std::process::id(),
+            start_time: None,
+        };
+        let refusal = svc
+            .handle_request_from(3, person, false, Some(peer), &promote, &mut log)
+            .reply
+            .unwrap();
+        assert_eq!(refusal["code"], "unauthorized", "{refusal}");
+    }
+    svc.shutdown(&mut log).unwrap();
+}

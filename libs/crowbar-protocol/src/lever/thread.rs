@@ -12,8 +12,14 @@ use super::words::{
 };
 use serde::{Deserialize, Serialize};
 
+pub const PROMOTION_EXPLANATION: &str = "Work here and in attached threads will continue with the same read-only access. \
+    Stopping the parent will no longer stop this branch. Stop it here or use Super+Escape to stop all work. \
+    The parent keeps the original task and can still receive its result once.";
+
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct TaskParent {
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub independent: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub activity: Option<ParentActivity>,
     #[serde(default, skip_serializing_if = "TaskKind::is_review")]
@@ -71,6 +77,8 @@ pub struct TaskChild {
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct TaskSummary {
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub independent: bool,
     #[serde(default, skip_serializing_if = "TaskKind::is_review")]
     pub kind: TaskKind,
     pub id: String,
@@ -123,10 +131,13 @@ impl TaskSummary {
             && self.position == previous.position
             && self != previous
             && (self.child.is_none() || self.child == previous.child)
+            && (!previous.independent || self.independent || self.child.is_none())
             && if previous.state.is_active() {
                 !(previous.state == TaskState::Working && self.state == TaskState::Starting)
             } else {
-                self.state == previous.state && previous.child.is_some() && self.child.is_none()
+                self.state == previous.state
+                    && previous.child.is_some()
+                    && (self.child.is_none() || (self.independent && !previous.independent))
             }
     }
 }

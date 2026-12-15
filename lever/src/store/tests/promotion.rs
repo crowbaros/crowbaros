@@ -1,0 +1,163 @@
+use super::*;
+use crate::harness::REVIEW_ACCESS;
+
+fn branch() -> Store {
+    let store = store_in_temp("promotion");
+    begin_thread(&store, "parent", "Parent");
+    for (parent, child) in [
+        ("parent", "branch"),
+        ("parent", "sibling"),
+        ("branch", "child"),
+        ("child", "leaf"),
+        ("child", "independent"),
+    ] {
+        begin_thread(&store, child, child);
+        store
+            .conn
+            .execute(
+                "UPDATE threads SET mode=?2,model='example',effort='high' WHERE id=?1",
+                params![child, REVIEW_ACCESS.id()],
+            )
+            .unwrap();
+        store
+            .conn
+            .execute(
+                "INSERT INTO task_groups (id,parent_thread,parent_turn,caller_key,request_hash,delivery,created_at)
+             VALUES (?1,?2,1,?1,'hash','collecting',10)",
+                params![child, parent],
+            )
+            .unwrap();
+        store.conn.execute(
+            "INSERT INTO tasks (id,group_id,position,instance,model,effort,cwd,access,state,created_at,child_thread,child_turn)
+             VALUES (?1,?1,0,'claude-code','example','high','/tmp',?2,'working',10,?1,1)",
+            params![child,REVIEW_ACCESS.id()],
+        ).unwrap();
+    }
+    store
+}
+
+fn expect_branch(store: &Store, root: &str, expected: &[&str]) {
+    let mut attached = store.attached_children(root, None).unwrap();
+    attached.sort();
+    assert_eq!(attached, expected);
+}
+
+fn expect_scope(store: &Store, child: &str, stop: Option<&str>, delivery: &str) {
+    let saved = store
+        .conn
+        .query_row(
+            "SELECT t.stop_scope,g.delivery FROM tasks t JOIN task_groups g ON g.id=t.group_id WHERE t.id=?1",
+            [child],
+            |r| Ok((r.get::<_, Option<String>>(0)?, r.get::<_, String>(1)?)),
+        )
+        .unwrap();
+    assert_eq!(saved.0.as_deref(), stop, "{child}");
+    assert_eq!(saved.1, delivery, "{child}");
+}
+
+#[test]
+fn stop_follows_the_promoted_root_through_descendants_until_the_next_independent_thread() {
+    let store = branch();
+    let path = store.path().to_owned();
+    expect_branch(&store, "parent", &["branch", "child", "independent", "leaf", "sibling"]);
+    let origin = store.task_parent("branch").unwrap().unwrap();
+    for id in ["independent", "branch"] {
+        let (_, task) = store.promote(id, id).unwrap().unwrap();
+        assert!(task.independent);
+        assert_eq!(task.state.as_str(), "working");
+        assert!(store.promote(id, id).unwrap().is_none());
+    }
+    expect_branch(&store, "parent", &["sibling"]);
+    expect_branch(&store, "branch", &["child", "leaf"]);
+    assert_eq!(store.attached_children("parent", Some(1)).unwrap(), ["sibling"]);
+    assert!(store.attached_children("branch", Some(2)).unwrap().is_empty());
+    assert_eq!(store.active_reviews("parent").unwrap().len(), 1);
+    store.stop_tasks(Some("parent"), Some(1), Some(1)).unwrap();
+    expect_scope(&store, "sibling", Some("thread"), "suppressed");
+    expect_scope(&store, "branch", None, "suppressed");
+    for id in ["child", "leaf", "independent"] {
+        expect_scope(&store, id, None, "collecting");
+    }
+    store.stop_tasks(Some("branch"), None, None).unwrap();
+    for id in ["branch", "child", "leaf"] {
+        expect_scope(&store, id, Some("thread"), "suppressed");
+    }
+    expect_scope(&store, "independent", None, "suppressed");
+    assert!(store.promote("leaf", "leaf").unwrap().is_none());
+    store.close().unwrap();
+    let store = Store::open(&path, 30).unwrap();
+    expect_branch(&store, "parent", &["sibling"]);
+    expect_branch(&store, "branch", &["child", "leaf"]);
+    let mut source = store.task_parent("branch").unwrap().unwrap();
+    assert!(source.independent);
+    source.independent = false;
+    assert_eq!(source, origin);
+    for id in ["branch", "child", "leaf", "sibling"] {
+        assert_eq!(store.task_for_child(id).unwrap().unwrap().1.state.as_str(), "stopped");
+    }
+    assert_eq!(
+        store.task_for_child("independent").unwrap().unwrap().1.state.as_str(),
+        "interrupted"
+    );
+    store.close().unwrap();
+    std::fs::remove_dir_all(path.parent().unwrap()).unwrap();
+}
+
+#[test]
+fn archive_holds_only_attached_waits_and_global_stop_reaches_every_root() {
+    let store = branch();
+    store.promote("branch", "branch").unwrap().unwrap();
+    let held = |id| {
+        store
+            .conn
+            .query_row("SELECT waits_stopped FROM threads WHERE id=?1", [id], |r| {
+                r.get::<_, bool>(0)
+            })
+            .unwrap()
+    };
+    store.archive_thread("parent", true).unwrap();
+    assert!(held("sibling"));
+    assert!(!held("branch") && !held("child") && !held("leaf"));
+    store.promote("independent", "independent").unwrap().unwrap();
+    store.archive_thread("branch", true).unwrap();
+    assert!(held("child") && held("leaf"));
+    assert!(!held("independent"));
+    store.stop_tasks(None, None, None).unwrap();
+    expect_scope(&store, "independent", Some("thread"), "suppressed");
+}
+
+#[test]
+fn promotion_rechecks_the_target_and_never_claims_a_ready_return() {
+    let store = branch();
+    for update in [
+        "mode='unrestricted'",
+        "harness_instance='other'",
+        "model='other'",
+        "cwd='/'",
+        "effort='low'",
+        "archived=1",
+    ] {
+        store
+            .conn
+            .execute(&format!("UPDATE threads SET {update} WHERE id='branch'"), [])
+            .unwrap();
+        assert!(store.promote("branch", "branch").unwrap().is_none(), "{update}");
+        store.conn.execute("UPDATE threads SET mode=?1,harness_instance='claude-code',model='example',cwd='/tmp',effort='high',archived=0 WHERE id='branch'",[REVIEW_ACCESS.id()]).unwrap();
+    }
+    store.finish_turn("branch", 1, &TurnState::Done, None, 19).unwrap();
+    let result = store.finish_task("branch", 1, 20).unwrap().unwrap();
+    let mut task = result.assignment.1;
+    assert!(result.ready.is_some());
+    expect_scope(&store, "branch", None, "ready");
+    assert!(store.promote("branch", "sibling").unwrap().is_none());
+    let (_, promoted) = store.promote("branch", "branch").unwrap().unwrap();
+    assert!(promoted.supersedes(&task));
+    assert!(!task.supersedes(&promoted));
+    task.independent = true;
+    assert_eq!(task, promoted);
+    assert!(store.finish_task("branch", 1, 21).unwrap().is_none());
+    expect_scope(&store, "branch", None, "ready");
+    store.stop_tasks(Some("parent"), None, None).unwrap();
+    expect_scope(&store, "branch", None, "suppressed");
+    assert_eq!(store.task_for_child("branch").unwrap().unwrap().1, task);
+}

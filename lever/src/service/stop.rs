@@ -159,6 +159,8 @@ impl Service {
     pub(super) fn stop_attached(&mut self, children: &[String], log: &mut Log) -> Vec<Broadcast> {
         let mut broadcasts = Vec::new();
         for child in children {
+            self.cancel_reviews(Some(child), None);
+            broadcasts.extend(self.cancel_suggestions(Some(child)));
             broadcasts.extend(self.stop_thread(child, None, log));
         }
         broadcasts

@@ -1,6 +1,7 @@
 mod antigravity;
 mod groups;
 mod opencode;
+mod promotion;
 mod research;
 
 use crate::common::{RunningLever, TempDir, handshake, my_uid, read_until, resume, text_of, turn_events, write_frame};

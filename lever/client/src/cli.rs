@@ -36,6 +36,7 @@ usage: crowbar-agent                          talk with the Agent, a line at a t
        crowbar-agent modes [--harness ID]     list access choices for this folder
        crowbar-agent models [--harness ID]    list the Models a harness offers
        crowbar-agent tasks THREAD             show delegated work for a thread
+       crowbar-agent promote THREAD           make a child and its attached work independent
        crowbar-agent reviewers THREAD [--harness ID]
                                               check read-only review and research choices
        crowbar-agent review THREAD TURN --harness ID --model MODEL --effort LEVEL [--key KEY] BRIEF
@@ -136,6 +137,9 @@ pub(crate) enum Command {
         instance: Option<String>,
     },
     Tasks {
+        thread: String,
+    },
+    Promote {
         thread: String,
     },
     Assign(ReviewRequest, Assignment),
@@ -444,12 +448,17 @@ pub(crate) fn command(args: &[String]) -> Result<Command, String> {
                 Command::Models { instance }
             });
         }
-        if first == "tasks" {
+        if matches!(first, "tasks" | "promote") {
             return match &args[1..] {
                 [thread] if !thread.trim().is_empty() && !thread.starts_with('-') => {
-                    Ok(Command::Tasks { thread: thread.clone() })
+                    let thread = thread.clone();
+                    Ok(if first == "promote" {
+                        Command::Promote { thread }
+                    } else {
+                        Command::Tasks { thread }
+                    })
                 }
-                _ => Err("Use tasks THREAD.".into()),
+                _ => Err(format!("Use {first} THREAD.")),
             };
         }
         if matches!(first, "review" | "research") {
@@ -1404,6 +1413,10 @@ mod tests {
             &["tasks"][..],
             &["tasks", " "][..],
             &["tasks", "thread", "other"][..],
+            &["promote"][..],
+            &["promote", " "][..],
+            &["promote", "--yes"][..],
+            &["promote", "thread", "yes"][..],
             &["review"][..],
             &[
                 "review",

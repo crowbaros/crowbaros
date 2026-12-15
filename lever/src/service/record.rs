@@ -19,7 +19,7 @@ use crate::store::{
 };
 use crowbar_protocol::lever::{
     Event as WireEvent, NoteWire, ParentActivity, QueuedState, RequestState, ReviewReceipt, SubagentState, TaskChild,
-    TaskHistory, TaskSummary, TurnOrigin, TurnState,
+    TaskHistory, TaskParent, TaskSummary, TurnOrigin, TurnState,
 };
 use std::collections::{HashMap, HashSet};
 use std::time::{Duration, Instant};
@@ -402,6 +402,10 @@ impl<'a> Recorded<'a> {
         self.store.task_for_child(thread)
     }
 
+    pub(super) fn review_thread(&self, thread: &str) -> Result<Option<(TaskParent, String)>, String> {
+        self.store.review_thread(thread)
+    }
+
     pub(super) fn review_evidence(
         &self,
         thread: &str,
@@ -618,6 +622,14 @@ impl<'a> Recorder<'a> {
 
     pub(super) fn stop_new_waits(&mut self, thread: Option<&str>) -> Result<(), String> {
         self.store.set_waits_stopped(thread, true)
+    }
+
+    pub(super) fn promote(&mut self, thread: &str, task: &str) -> Result<Option<Broadcast>, String> {
+        let Some((parent, summary)) = self.store.promote(thread, task)? else {
+            return Ok(None);
+        };
+        self.turns.remember_parent(thread, None);
+        Ok(Some(task_event(parent, summary)))
     }
 
     pub(super) fn cancel_task(&mut self, child: &TaskChild) -> Result<(), String> {
@@ -914,6 +926,7 @@ impl<'a> Recorder<'a> {
             .into_iter()
             .map(|(thread, mut task)| {
                 task.child = None;
+                task.independent = false;
                 task_event(thread, task)
             })
             .collect())

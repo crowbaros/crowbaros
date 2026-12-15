@@ -1,5 +1,6 @@
 use super::{
-    NewThread, ReviewGroup, ReviewPlan, ReviewResult, ReviewReturn, Store, TASK_COLUMNS, TurnOrigin, task_summary,
+    NewThread, REVIEW_THREADS, ReviewGroup, ReviewPlan, ReviewResult, ReviewReturn, Store, TASK_COLUMNS, TurnOrigin,
+    task_summary,
 };
 use crate::harness::{REVIEW_ACCESS, ReviewSession};
 use crate::observation::Observation;
@@ -107,7 +108,8 @@ impl Store {
         self.conn
             .prepare(
                 "SELECT DISTINCT t.child_thread FROM task_groups g JOIN tasks t ON t.group_id=g.id
-             WHERE g.parent_thread=?1 AND (t.ended_at IS NULL
+             WHERE g.parent_thread=?1 AND t.child_thread NOT IN (SELECT child_thread FROM promotions)
+                AND (t.ended_at IS NULL
                  OR EXISTS (SELECT 1 FROM turns c WHERE c.thread_id=t.child_thread AND c.state='working')
                  OR EXISTS (SELECT 1 FROM queued q WHERE q.thread_id=t.child_thread
                      AND q.state IN ('queued','steering','confirming')))",
@@ -123,8 +125,9 @@ impl Store {
         let saved = self
             .conn
             .execute(
-                "UPDATE turns SET review_source=?3 WHERE thread_id=?1 AND turn_number=?2 AND state='working'
-             AND review_source IS NULL AND EXISTS (SELECT 1 FROM tasks WHERE child_thread=?1 AND access=turns.mode)",
+                &format!("{REVIEW_THREADS}
+                 UPDATE turns SET review_source=?3 WHERE thread_id=?1 AND turn_number=?2 AND state='working'
+                 AND review_source IS NULL AND EXISTS (SELECT 1 FROM reviews WHERE child_thread=?1 AND access=turns.mode)"),
                 params![
                     thread,
                     turn as i64,
@@ -203,7 +206,7 @@ impl Store {
     pub(crate) fn review_session(&self, thread: &str, instance: &str) -> Result<Option<ReviewSession>, String> {
         self.conn
             .query_row(
-                "SELECT instance,model,effort,cwd,access FROM tasks WHERE child_thread=?1 ORDER BY child_turn DESC LIMIT 1",
+                &format!("{REVIEW_THREADS} SELECT instance,model,effort,cwd,access FROM reviews WHERE child_thread=?1"),
                 [thread],
                 |row| {
                     Ok((
@@ -242,6 +245,7 @@ impl Store {
              JOIN tasks t ON t.child_thread=c.id AND t.child_turn=(SELECT max(child_turn) FROM tasks WHERE child_thread=c.id)
              JOIN task_groups g ON g.id=t.group_id
              WHERE c.id=?1 AND g.parent_thread=?2 AND t.ended_at IS NOT NULL
+               AND NOT EXISTS (SELECT 1 FROM promotions WHERE child_thread=c.id)
                AND c.archived=0 AND c.waits_stopped=0 AND c.needs_history=0 AND c.needs_handoff=0
                AND c.cwd=?3 AND t.cwd=c.cwd AND c.harness_instance=?4 AND t.instance=c.harness_instance
                AND c.session_instance=c.harness_instance AND c.session_continuation_key=?5 AND c.harness_session_id<>''

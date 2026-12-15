@@ -106,6 +106,10 @@ pub enum ClientRequest {
     ReviewParent {
         thread: String,
     },
+    Promote {
+        thread: String,
+        task: String,
+    },
     ReviewEvidence {
         thread: String,
     },

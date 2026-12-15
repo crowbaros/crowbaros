@@ -772,13 +772,13 @@ impl Service {
     ) -> RequestOutcome {
         let mut client = client;
         if let Some(thread) = request.thread.as_deref() {
-            let assignment = match self.recorded().task_for_child(thread) {
+            let assignment = match self.recorded().review_thread(thread) {
                 Ok(assignment) => assignment,
                 Err(err) => return error_outcome(ErrorCode::StorageError, &err),
             };
             if let Some(expected) = &request.recheck {
-                if assignment.as_ref().is_none_or(|(parent, task)| {
-                    &task.id != expected || !self.recorded().review_available(parent, thread)
+                if assignment.as_ref().is_none_or(|(source, _)| {
+                    &source.task != expected || !self.recorded().review_available(&source.thread, thread)
                 }) {
                     return error_outcome(ErrorCode::Refused, "This assignment is no longer available.");
                 }
@@ -789,24 +789,29 @@ impl Service {
                     );
                 }
             }
-            if let Some((parent, task)) = &assignment {
+            if let Some((source, instance)) = &assignment {
                 if client.caller == SendCaller::Thread {
                     return error_outcome(
                         ErrorCode::Unauthorized,
                         "Only the person can send a reviewer a message.",
                     );
                 }
-                if let Some(instance) = self.instance_config(&task.instance)
+                if let Some(instance) = self.instance_config(instance)
                     && let Err(message) = crate::factory::check_review_program(instance)
                 {
                     return error_outcome(ErrorCode::Refused, message);
                 }
-                match self.recorded().review_count(parent, Some(thread)) {
-                    Ok(n) if n >= MAX_ACTIVE_REVIEWS => {
-                        return error_outcome(ErrorCode::Refused, "Three other reviews are working for this parent.");
+                if !source.independent {
+                    match self.recorded().review_count(&source.thread, Some(thread)) {
+                        Ok(n) if n >= MAX_ACTIVE_REVIEWS => {
+                            return error_outcome(
+                                ErrorCode::Refused,
+                                "Three other reviews are working for this parent.",
+                            );
+                        }
+                        Err(err) => return error_outcome(ErrorCode::StorageError, &err),
+                        Ok(_) => {}
                     }
-                    Err(err) => return error_outcome(ErrorCode::StorageError, &err),
-                    Ok(_) => {}
                 }
                 if !request.images.is_empty()
                     || !request.documents.is_empty()

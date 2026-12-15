@@ -686,7 +686,7 @@ impl TurnTracker {
     }
 
     pub(super) fn remember_parent(&mut self, child: &str, assignment: Option<&(String, TaskSummary)>) {
-        if let Some((parent, task)) = assignment {
+        if let Some((parent, task)) = assignment.filter(|(_, task)| !task.independent) {
             self.task_parents.insert(
                 child.to_owned(),
                 (parent.clone(), task.state.is_active().then_some(task.turn)),
@@ -707,11 +707,18 @@ impl TurnTracker {
     }
 
     pub(super) fn known_children(&self, thread: &str, turn: Option<u64>) -> Vec<String> {
-        self.task_parents
-            .iter()
-            .filter(|(_, (parent, active))| parent == thread && (turn.is_none() || turn == *active))
-            .map(|(child, _)| child.clone())
-            .collect()
+        let mut children = Vec::new();
+        let mut seen = HashSet::from([thread]);
+        let mut pending = vec![(thread, turn)];
+        while let Some((owner, requested)) = pending.pop() {
+            for (child, (parent, active)) in &self.task_parents {
+                if parent == owner && (requested.is_none() || requested == *active) && seen.insert(child) {
+                    children.push(child.clone());
+                    pending.push((child, None));
+                }
+            }
+        }
+        children
     }
 
     /// Whether a thread has active work on its current harness session that
@@ -1066,7 +1073,7 @@ impl Service {
             || record.being_deleted(thread)
             || record.archived(thread) != Ok(false)
             || record.latest_turn(thread) != Ok(Some((candidate.turn, TurnState::Done, None)))
-            || record.task_for_child(thread).ok()?.is_some()
+            || record.review_thread(thread).ok()?.is_some()
             || !record.attached_children(thread, None).ok()?.is_empty()
         {
             return None;

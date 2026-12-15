@@ -38,6 +38,7 @@ fn sockets_that_take(request: &ClientRequest) -> &'static [Socket] {
         | ClientRequest::Watch
         | ClientRequest::List { .. }
         | ClientRequest::Resume { .. }
+        | ClientRequest::Promote { .. }
         | ClientRequest::Tasks { .. }
         | ClientRequest::ReadTurns { .. }
         | ClientRequest::ReadText { .. }
@@ -125,6 +126,10 @@ fn one_request_of_each_kind(folder: &Path) -> Vec<ClientRequest> {
         },
         ClientRequest::Resume { thread: thread() },
         ClientRequest::ReviewParent { thread: thread() },
+        ClientRequest::Promote {
+            thread: thread(),
+            task: "assigned".into(),
+        },
         ClientRequest::ReviewEvidence { thread: thread() },
         ClientRequest::Recheck {
             thread: thread(),
