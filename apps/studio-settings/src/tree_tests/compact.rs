@@ -126,3 +126,108 @@ fn a_draft_survives_resizing_and_the_close_prompt_stays_in_reach(cx: &mut TestAp
     assert!(!cx.read(|cx| view.read(cx).pages.appearance.state.has_unsaved_edits()));
     assert!(assert_window_tree(cx).find(Role::Button, "Save changes").is_none());
 }
+
+fn focused_control(cx: &mut VisualTestContext) -> (Role, String) {
+    let tree = capture_window_tree(cx).unwrap();
+    let report = crowbar_ui::audit_tree(Some(&tree)).unwrap();
+    let focused = report
+        .controls
+        .iter()
+        .find(|c| c.id == tree.focus)
+        .expect("focused control");
+    (focused.role, focused.name.clone())
+}
+
+#[gpui::test]
+fn the_compact_gallery_keeps_the_focused_choice_between_navigation_and_save(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let (paths, backends) = fake_backends(&dir);
+    cx.update(crate::bind_settings_keys);
+    cx.update(bind_text_input_keys);
+    let (_, cx) = cx.add_window_view(|w, cx| Settings::new(paths, backends, w, cx));
+    resize(cx, 213., 133.);
+    keypress(cx, "right");
+    for (width, height) in [(213., 133.), (316., 94.), (396., 215.), (636., 294.)] {
+        resize(cx, width, height);
+        let label = "Theme: Nullkeel Light";
+        focused(cx, Role::RadioButton, label);
+        let tree = assert_window_tree(cx);
+        let card = tree.find(Role::RadioButton, label).unwrap().bounds.unwrap();
+        let save = tree.find(Role::Button, "Save changes").unwrap().bounds.unwrap();
+        let menu = tree
+            .find(Role::Button, "Settings pages: Appearance")
+            .unwrap()
+            .bounds
+            .unwrap();
+        let scale = cx.update(|w, _| f64::from(w.scale_factor()));
+        assert!(
+            card.width() >= 104. * scale && card.y0 >= menu.y1 && card.y1 <= save.y0,
+            "{width} {card:?} {menu:?} {save:?}"
+        );
+        keypress(cx, "down");
+        let (role, wallpaper) = focused_control(cx);
+        assert!(wallpaper.starts_with("Wallpaper: "), "{wallpaper}");
+        visible(cx, role, &wallpaper);
+        keypress(cx, "up");
+        focused(cx, Role::RadioButton, label);
+    }
+    keypress(cx, "ctrl-z");
+    focused(cx, Role::RadioButton, "Theme: Nullkeel Dark");
+}
+
+#[gpui::test]
+fn search_and_inspection_are_in_view_on_a_narrow_desktop(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let (paths, backends) = fake_backends(&dir);
+    cx.update(crate::bind_settings_keys);
+    cx.update(bind_text_input_keys);
+    let (_, cx) = cx.add_window_view(|w, cx| Settings::new(paths, backends, w, cx));
+    resize(cx, 213., 133.);
+    keypress(cx, "ctrl-f");
+    focused(cx, Role::TextInput, "Search themes");
+    cx.simulate_input("warm");
+    cx.run_until_parked();
+    visible(cx, Role::Button, "Clear search");
+    keypress(cx, "enter");
+    focused(cx, Role::RadioButton, "Theme: Warm Paper");
+    keypress(cx, "ctrl-i");
+    focused(cx, Role::Button, "Accent & details");
+    let mut reached_switch = false;
+    for _ in 0..28 {
+        keypress(cx, "tab");
+        let (role, name) = focused_control(cx);
+        visible(cx, role, &name);
+        if name == "Reduced motion preference" {
+            reached_switch = true;
+            break;
+        }
+    }
+    assert!(reached_switch);
+}
+
+#[gpui::test]
+fn accented_choices_leave_space_for_their_labels_in_a_small_window(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let (paths, backends) = fake_backends(&dir);
+    cx.update(crate::bind_settings_keys);
+    let (_, cx) = cx.add_window_view(|w, cx| Settings::new(paths, backends, w, cx));
+    resize(cx, 213., 356.);
+    keypress(cx, "ctrl-i");
+    for _ in 0..20 {
+        keypress(cx, "tab");
+        if focused_control(cx).1.starts_with("Accent: ") {
+            break;
+        }
+    }
+    for name in ["Default", "Blue", "Orange", "Green", "Violet", "Rose"] {
+        let label = format!("Accent: {name}");
+        focused(cx, Role::RadioButton, &label);
+        let tree = assert_window_tree(cx);
+        let rect = tree.find(Role::RadioButton, &label).unwrap().bounds.unwrap();
+        assert!(
+            rect.width() >= 44. * cx.update(|w, _| f64::from(w.scale_factor())),
+            "{name} {rect:?}"
+        );
+        keypress(cx, "right");
+    }
+}
