@@ -765,7 +765,9 @@ fn dock_material_and_frame_weight_leave_the_icons_and_input_strip_in_place(cx: &
     let (dock, win) = with_display(cx, 4, 0, 1280);
     let model = win.update(|_, cx| dock.read(cx).model.clone());
     let app = button(win, "App 0");
-    let initial = win.update(|_, cx| dock.read(cx).input_region);
+    win.update(gpui::Window::simulate_next_frame);
+    win.run_until_parked();
+    let initial = win.update(|_, cx| dock.read(cx).input_region.unwrap());
     for (style, radius, border, opacity) in [
         (Style::Sharp, 0., 1., 1.),
         (Style::Soft, 14., 0., 1.),
@@ -787,15 +789,19 @@ fn dock_material_and_frame_weight_leave_the_icons_and_input_strip_in_place(cx: &
         win.run_until_parked();
         assert_eq!(button(win, "App 0"), app);
         win.update(|w, cx| {
-            assert_eq!(dock.read(cx).input_region, initial);
+            assert_eq!(dock.read(cx).input_region, Some(initial));
             let scale = w.scale_factor();
-            let pill = w
-                .painted_quads()
-                .into_iter()
+            let quads = w.painted_quads();
+            let pill = quads
+                .iter()
                 .find(|q| q.bounds.size.height == px(40.).scale(scale) && q.bounds.size.width > px(180.).scale(scale))
                 .unwrap();
             assert_eq!(pill.corner_radii.top_left, px(radius).scale(scale));
-            assert_eq!(pill.border_widths.left, px(border).scale(scale));
+            let outline = quads.iter().find(|q| q.bounds == pill.bounds && q.border_color.a > 0.);
+            assert_eq!(
+                outline.map_or_default(|q| q.border_widths.left),
+                px(border).scale(scale)
+            );
             assert!((pill.background.as_solid().unwrap().a - opacity).abs() < 0.001);
         });
     }
