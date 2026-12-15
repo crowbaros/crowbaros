@@ -287,7 +287,6 @@ pub(super) fn render_models_section(
                                     div()
                                         .w_full()
                                         .truncate()
-                                        .text_ellipsis_middle()
                                         .font_family(FONT_MONO)
                                         .text_size(px(TEXT_TECHNICAL))
                                         .text_color(rgb(palette.muted))
@@ -408,7 +407,7 @@ pub(super) fn render_models_section(
         );
     }
 
-    section
+    section.pb(px(12.))
 }
 
 fn model_preferences(

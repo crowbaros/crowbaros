@@ -107,7 +107,7 @@ pub(super) fn detail_scroll(
                 if remaining <= px(1.) || clip.size.height < px(40.) {
                     return;
                 }
-                let edge = px(SCROLL_EDGE).min(remaining);
+                let edge = px(8.).min(remaining);
                 let bounds = gpui::Bounds::new(
                     point(clip.left(), clip.bottom() - edge),
                     gpui::size(clip.size.width - px(8.), edge),
