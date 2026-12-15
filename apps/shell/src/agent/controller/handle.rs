@@ -310,6 +310,7 @@ impl AgentController {
             && !self.state.list_view()
             && !self.state.needs_first_run_card()
             && !self.in_hand.confirm_delete()
+            && !self.confirm_promotion()
     }
 
     /// Handles an intent from the person or shell.

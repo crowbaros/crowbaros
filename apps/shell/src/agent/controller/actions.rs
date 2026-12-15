@@ -398,6 +398,7 @@ impl AgentController {
                     return false;
                 };
                 effects.push(AgentEffect::SendLeverCommand(AgentCommand::Promote { thread, task }));
+                effects.push(AgentEffect::Focus(FocusTarget::Composer));
             }
             ThreadAction::CancelPromotion => {
                 if self.confirm_promotion() {

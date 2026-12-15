@@ -538,8 +538,8 @@ impl AgentSurface {
     }
 
     fn answering_thread(&self, thread: &str, cx: &App) -> bool {
-        let state = self.model.read(cx).agent.state();
-        state.connected() && !state.list_view() && state.thread() == Some(thread)
+        let agent = &self.model.read(cx).agent;
+        agent.composer_visible() && agent.state().connected() && agent.state().thread() == Some(thread)
     }
 
     fn cancel_question_auto_advance(&mut self) {
@@ -547,7 +547,11 @@ impl AgentSurface {
     }
 
     fn focus_composer(&self, window: &mut Window, cx: &mut Context<Self>) {
-        window.focus(&self.input.focus_handle(cx), cx);
+        if self.model.read(cx).agent.composer_visible() {
+            window.focus(&self.input.focus_handle(cx), cx);
+        } else {
+            window.focus(&self.focus, cx);
+        }
     }
 
     pub(crate) fn schedule_question_auto_advance(
@@ -696,7 +700,7 @@ impl AgentSurface {
                 if let Some(window) = window {
                     match target {
                         FocusTarget::Surface => window.focus(&self.focus, cx),
-                        FocusTarget::Composer => window.focus(&self.input.focus_handle(cx), cx),
+                        FocusTarget::Composer => self.focus_composer(window, cx),
                         // Only focus project_name_input on ProjectStep::Name; earlier steps focus the popup search.
                         FocusTarget::ProjectName if self.project_step == ProjectStep::Name => {
                             window.focus(&self.project_name_input.focus_handle(cx), cx);

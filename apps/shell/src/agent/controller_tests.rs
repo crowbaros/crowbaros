@@ -8648,7 +8648,12 @@ fn promotion_confirms_the_open_assignment_once_and_preserves_an_unfinished_answe
     assert!(act(&mut ctrl, ThreadAction::AskPromotion("other".into())).is_empty());
     assert!(!act(&mut ctrl, ask.clone()).contains(&command));
     assert!(ctrl.render_snapshot().confirm_promotion);
+    assert!(!ctrl.composer_visible());
     assert!(ctrl.handle_intent(AgentIntent::Enter).is_empty());
+    assert!(
+        ctrl.handle_intent(AgentIntent::QuestionAdvance { request: "same".into() })
+            .is_empty()
+    );
     assert!(!ctrl.pending_question().unwrap().sending);
     assert!(!ctrl.handle_intent(AgentIntent::Dismiss).contains(&command));
     assert!(!ctrl.render_snapshot().confirm_promotion);
@@ -8660,7 +8665,10 @@ fn promotion_confirms_the_open_assignment_once_and_preserves_an_unfinished_answe
     assert!(act(&mut ctrl, confirm.clone()).is_empty());
     act(&mut ctrl, ask.clone());
     assert!(act(&mut ctrl, ThreadAction::ConfirmPromotion("other".into())).is_empty());
-    assert!(act(&mut ctrl, confirm.clone()).contains(&command));
+    let confirmed = act(&mut ctrl, confirm.clone());
+    assert!(confirmed.contains(&command));
+    assert!(confirmed.contains(&AgentEffect::Focus(FocusTarget::Composer)));
+    assert!(ctrl.composer_visible());
     assert!(act(&mut ctrl, confirm).is_empty());
     assert!(ctrl.state().attached_parent().is_some());
     ctrl.handle_event(parse_agent_event(&json!({"event":"threads","threads":[

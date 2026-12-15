@@ -3770,10 +3770,10 @@ fn a_waiting_review_can_be_opened_above_the_conversation_without_scrolling_back(
     model.read_with(win, |m, _| assert_eq!(m.agent.state().thread(), Some("child")));
 }
 
-#[gpui::test]
-fn a_short_review_keeps_its_question_close_to_the_conversation(cx: &mut gpui::TestAppContext) {
+fn waiting_review_window(
+    cx: &mut gpui::TestAppContext,
+) -> (gpui::Entity<super::AgentSurface>, &mut gpui::VisualTestContext) {
     use crate::agent::{AgentIntent, ThreadAction, wire::parse_agent_event};
-    use gpui::{px, size};
     use serde_json::json;
     cx.update(crate::ui::bind_keys);
     cx.update(crate::composer::bind);
@@ -3789,8 +3789,104 @@ fn a_short_review_keeps_its_question_close_to_the_conversation(cx: &mut gpui::Te
                     "questions":[{"id":"which","prompt":"Which files?", "options":[{"id":"first","label":"Tests"}]}]}]}]
         })).unwrap());
     });
-    let (view, win) =
-        cx.add_window_view(|_, cx| super::AgentSurface::new(model, "Virtual-1".into(), 0., 440., false, cx));
+    cx.add_window_view(|_, cx| super::AgentSurface::new(model, "Virtual-1".into(), 0., 440., false, cx))
+}
+
+fn click_review_control(view: &gpui::Entity<super::AgentSurface>, win: &mut gpui::VisualTestContext, control: &str) {
+    let button = view.read_with(win, |v, _| {
+        v.frame
+            .borrow()
+            .controls
+            .iter()
+            .find(|(id, _, _)| id == control)
+            .unwrap_or_else(|| panic!("Missing {control}"))
+            .1
+    });
+    let viewport = win.update(|w, _| w.viewport_size());
+    assert!(
+        button.bottom() <= viewport.height && button.right() <= viewport.width,
+        "{button:?}"
+    );
+    win.simulate_click(button.center(), Default::default());
+    win.run_until_parked();
+}
+
+#[gpui::test]
+fn asking_to_detach_cancels_a_single_choice_before_auto_submit(cx: &mut gpui::TestAppContext) {
+    use gpui::{Focusable, px, size};
+    let (view, win) = waiting_review_window(cx);
+    win.simulate_resize(size(px(480.), px(720.)));
+    win.update(|w, cx| w.focus(&view.read(cx).input.focus_handle(cx), cx));
+    win.simulate_keystrokes("alt-1");
+    win.run_until_parked();
+    assert!(view.read_with(win, |v, _| v.question_advance_task.is_some()));
+    click_review_control(&view, win, "ask-promotion");
+    win.executor().advance_clock(std::time::Duration::from_millis(220));
+    win.run_until_parked();
+    view.read_with(win, |v, cx| {
+        let agent = &v.model.read(cx).agent;
+        assert!(agent.confirm_promotion());
+        let question = agent.pending_question().unwrap();
+        assert!(question.is_complete && !question.sending);
+    });
+}
+
+#[gpui::test]
+fn stop_during_detach_keeps_escape_available(cx: &mut gpui::TestAppContext) {
+    use gpui::{Focusable, px, size};
+    let (view, win) = waiting_review_window(cx);
+    win.simulate_resize(size(px(480.), px(720.)));
+    win.run_until_parked();
+    click_review_control(&view, win, "ask-promotion");
+    click_review_control(&view, win, "stop");
+    assert!(view.read_with(win, |v, cx| v.model.read(cx).agent.confirm_promotion()));
+    win.simulate_keystrokes("escape");
+    win.run_until_parked();
+    win.update(|w, cx| {
+        let v = view.read(cx);
+        assert!(!v.model.read(cx).agent.confirm_promotion());
+        assert!(v.input.focus_handle(cx).is_focused(w));
+    });
+}
+
+#[gpui::test]
+fn confirming_detach_by_keyboard_returns_to_the_unfinished_answer(cx: &mut gpui::TestAppContext) {
+    use gpui::{Focusable, px, size};
+    let (view, win) = waiting_review_window(cx);
+    win.simulate_resize(size(px(480.), px(720.)));
+    win.update(|w, cx| {
+        let input = view.read(cx).input.clone();
+        w.focus(&input.focus_handle(cx), cx);
+        input.update(cx, |input, cx| input.set_text("Include docs", cx));
+    });
+    win.run_until_parked();
+    click_review_control(&view, win, "ask-promotion");
+    for _ in 0..20 {
+        win.simulate_keystrokes("tab");
+        let tree = crowbar_ui::capture_window_tree(win).unwrap();
+        if tree
+            .nodes
+            .iter()
+            .any(|(id, n)| *id == tree.focus && n.label() == Some("Make independent"))
+        {
+            win.simulate_keystrokes("enter");
+            break;
+        }
+    }
+    win.run_until_parked();
+    win.update(|w, cx| {
+        let v = view.read(cx);
+        let controller = &v.model.read(cx).agent;
+        assert!(!controller.confirm_promotion());
+        assert_eq!(controller.pending_question().unwrap().custom_answer, "Include docs");
+        assert!(v.input.focus_handle(cx).is_focused(w));
+    });
+}
+
+#[gpui::test]
+fn a_short_review_keeps_its_question_close_to_the_conversation(cx: &mut gpui::TestAppContext) {
+    use gpui::{px, size};
+    let (view, win) = waiting_review_window(cx);
     for (width, height) in [(360., 960.), (360., 480.), (360., 720.), (396., 480.), (480., 720.)] {
         win.simulate_resize(size(px(width), px(height)));
         win.run_until_parked();
@@ -3834,24 +3930,7 @@ fn a_short_review_keeps_its_question_close_to_the_conversation(cx: &mut gpui::Te
             identity.y0 >= stop.y0 && identity.y1 <= stop.y1,
             "{identity:?} {stop:?}"
         );
-        let click = |win: &mut gpui::VisualTestContext, key: &str| {
-            let button = view.read_with(win, |v, _| {
-                v.frame
-                    .borrow()
-                    .controls
-                    .iter()
-                    .find(|(id, _, _)| id == key)
-                    .unwrap_or_else(|| panic!("Missing {key}"))
-                    .1
-            });
-            assert!(
-                button.bottom() <= px(height) && button.right() <= px(width),
-                "{button:?}"
-            );
-            win.simulate_click(button.center(), Default::default());
-            win.run_until_parked();
-        };
-        click(win, "ask-promotion");
+        click_review_control(&view, win, "ask-promotion");
         view.read_with(win, |v, cx| {
             assert!(v.model.read(cx).agent.confirm_promotion());
             let frame = v.frame.borrow();
@@ -3872,7 +3951,7 @@ fn a_short_review_keeps_its_question_close_to_the_conversation(cx: &mut gpui::Te
             win.simulate_keystrokes("escape");
             win.run_until_parked();
         } else {
-            click(win, "cancel-promotion");
+            click_review_control(&view, win, "cancel-promotion");
         }
         view.read_with(win, |v, cx| {
             let agent = &v.model.read(cx).agent;

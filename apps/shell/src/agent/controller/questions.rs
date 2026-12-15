@@ -166,6 +166,9 @@ impl AgentController {
     }
 
     pub(super) fn question_advance(&mut self, request: String, effects: &mut Vec<AgentEffect>) {
+        if self.confirm_promotion() {
+            return;
+        }
         let Some((req_id, questions, sending)) = active_structured_question(&self.state)
             .map(|(req, sending)| (req.id.clone(), req.questions.clone(), sending))
         else {
