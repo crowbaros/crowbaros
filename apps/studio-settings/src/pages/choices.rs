@@ -1,0 +1,229 @@
+use super::common::{fresh_click, tab_focus, toggled};
+use crate::{Next, Previous, Settings, layout, scroll, theme::Palette};
+use crowbar_ui::{TEXT_LABEL, bind_activate, compact::signal};
+use gpui::{
+    Context, Div, FocusHandle, FontWeight, KeyDownEvent, Stateful, Window, div, prelude::*, px, rgb, transparent_black,
+};
+use std::rc::Rc;
+
+pub(super) struct Field {
+    name: &'static str,
+    focus: FocusHandle,
+}
+
+impl Field {
+    pub(super) fn new(name: &'static str, cx: &mut Context<Settings>) -> Self {
+        Self {
+            name,
+            focus: tab_focus(cx),
+        }
+    }
+}
+
+struct List {
+    trigger: FocusHandle,
+    items: Vec<FocusHandle>,
+}
+
+#[derive(Default)]
+pub(super) struct Choices(Option<List>);
+
+type Owner = fn(&mut Settings) -> &mut Choices;
+
+impl Choices {
+    pub(super) fn close(&mut self, window: &mut Window, cx: &mut Context<Settings>) -> bool {
+        let Some(list) = self.0.take() else { return false };
+        window.focus(&list.trigger, cx);
+        cx.notify();
+        true
+    }
+
+    pub(super) fn hide(&mut self) {
+        self.0 = None;
+    }
+
+    pub(super) fn rows<'a>(
+        &'a self,
+        owner: Owner,
+        enabled: bool,
+        p: Palette,
+        w: &'a Window,
+        cx: &'a Context<'a, Settings>,
+    ) -> Rows<'a> {
+        Rows {
+            choices: self,
+            owner,
+            enabled,
+            p,
+            w,
+            cx,
+        }
+    }
+}
+
+pub(super) struct Rows<'a> {
+    choices: &'a Choices,
+    owner: Owner,
+    enabled: bool,
+    p: Palette,
+    w: &'a Window,
+    cx: &'a Context<'a, Settings>,
+}
+
+pub(super) fn activate(
+    row: Stateful<Div>,
+    enabled: bool,
+    cx: &Context<Settings>,
+    action: impl Fn(&mut Settings, &mut Window, &mut Context<Settings>) + 'static,
+) -> Stateful<Div> {
+    let weak = cx.weak_entity();
+    bind_activate(fresh_click(row), enabled, move |w, cx| {
+        let _ = weak.update(cx, |this, cx| action(this, w, cx));
+    })
+}
+
+pub(super) fn control(focus: &FocusHandle, p: Palette, w: &Window, enabled: bool) -> Stateful<Div> {
+    let focused = focus.is_focused(w);
+    div()
+        .id(focus)
+        .track_focus(focus)
+        .aria_disabled(!enabled)
+        .map(|row| scroll::target(row, focused))
+        .flex()
+        .items_center()
+        .min_w_0()
+        .min_h(px(32.))
+        .px(px(7.))
+        .py(px(4.))
+        .gap(px(6.))
+        .rounded(px(6.))
+        .text_size(px(TEXT_LABEL))
+        .border_2()
+        .border_color(transparent_black())
+        .when(focused, |d| d.border_dashed().border_color(rgb(p.focus)))
+        .when(enabled, |d| {
+            d.cursor_pointer().hover(move |s| s.bg(rgb(p.surface_elevated)))
+        })
+        .when(!enabled, |d| d.opacity(0.5))
+}
+
+impl Rows<'_> {
+    pub(super) fn row(
+        &self,
+        field: &Field,
+        value: String,
+        options: impl IntoIterator<Item = String>,
+        choose: impl Fn(&mut Settings, usize, &mut Context<Settings>) + 'static,
+    ) -> Div {
+        let Self {
+            owner,
+            p,
+            w,
+            cx,
+            enabled,
+            ..
+        } = *self;
+        let name = field.name;
+        let list = self.choices.0.as_ref().filter(|list| list.trigger == field.focus);
+        let open = list.is_some();
+        let options = options.into_iter().collect::<Vec<_>>();
+        let count = options.len();
+        let selected = options.iter().position(|option| option == &value);
+        let focus = field.focus.clone();
+        let stacked = w.viewport_size().width < px(356.);
+        let main = control(&focus, p, w, enabled)
+            .role(gpui::Role::Button)
+            .aria_label(format!("{name}: {value}"))
+            .aria_expanded(open)
+            .child(
+                div()
+                    .flex()
+                    .flex_1()
+                    .min_w_0()
+                    .justify_between()
+                    .gap(px(8.))
+                    .when(stacked, |d| d.flex_col().gap(px(1.)))
+                    .child(div().font_weight(FontWeight::SEMIBOLD).child(name))
+                    .child(div().min_w_0().text_color(rgb(p.muted)).child(value)),
+            )
+            .child(layout::disclosure(open));
+        let trigger = activate(main, enabled, cx, move |this, w, cx| {
+            let choices = owner(this);
+            if open {
+                choices.close(w, cx);
+            } else {
+                let items: Vec<_> = (0..count).map(|_| cx.focus_handle()).collect();
+                w.focus(&items[selected.unwrap_or(0)], cx);
+                choices.0 = Some(List {
+                    trigger: focus.clone(),
+                    items,
+                });
+            }
+            this.navigation.reveal = true;
+            cx.notify();
+        });
+        let group = div().flex().flex_col().min_w_0().child(trigger);
+        let Some(list) = list else { return group };
+        let apply = Rc::new(choose);
+        let entries = options.into_iter().enumerate().map(|(index, label)| {
+            let chosen = selected == Some(index);
+            let row = control(&list.items[index], p, w, enabled)
+                .role(gpui::Role::RadioButton)
+                .aria_label(format!("{name}: {label}"))
+                .aria_toggled(toggled(chosen))
+                .child(div().flex_1().min_w_0().child(label))
+                .when(chosen, |d| {
+                    d.font_weight(FontWeight::SEMIBOLD)
+                        .child(div().text_color(rgb(signal(p))).child("✓"))
+                });
+            let apply = apply.clone();
+            activate(row, enabled, cx, move |this, w, cx| {
+                if owner(this).close(w, cx) {
+                    this.navigation.reveal = true;
+                    if !chosen {
+                        apply(this, index, cx);
+                    }
+                }
+            })
+        });
+        group.child(
+            div()
+                .id("settings-choice-options")
+                .role(gpui::Role::RadioGroup)
+                .aria_label(name)
+                .flex()
+                .flex_col()
+                .pl(px(8.))
+                .on_action(cx.listener(move |this, _: &Next, w, cx| {
+                    owner(this).close(w, cx);
+                    w.focus_next(cx);
+                    cx.stop_propagation();
+                }))
+                .on_action(cx.listener(move |this, _: &Previous, w, cx| {
+                    owner(this).close(w, cx);
+                    w.focus_prev(cx);
+                    cx.stop_propagation();
+                }))
+                .on_key_down(cx.listener(move |this, event: &KeyDownEvent, w, cx| {
+                    if event.keystroke.modifiers.modified() {
+                        return;
+                    }
+                    let Some(list) = &owner(this).0 else { return };
+                    let Some(index) = list.items.iter().position(|f| f.is_focused(w)) else {
+                        return;
+                    };
+                    let next = match event.keystroke.key.as_str() {
+                        "up" => index.saturating_sub(1),
+                        "down" => (index + 1).min(count - 1),
+                        "home" | "pageup" => 0,
+                        "end" | "pagedown" => count - 1,
+                        _ => return,
+                    };
+                    w.focus(&list.items[next], cx);
+                    cx.stop_propagation();
+                    cx.notify();
+                }))
+                .children(entries),
+        )
+    }
+}

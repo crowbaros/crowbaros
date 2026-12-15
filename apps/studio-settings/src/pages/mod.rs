@@ -4,6 +4,7 @@
 pub(crate) mod about;
 pub(crate) mod appearance;
 pub(crate) mod bluetooth;
+mod choices;
 pub(crate) mod common;
 pub(crate) mod default_apps;
 pub(crate) mod displays;
@@ -216,7 +217,7 @@ impl Pages {
             sound: sound::SoundPage::new(backends.audio),
             bluetooth: bluetooth::BluetoothPage::new(backends.bluetooth, cx),
             input: input::InputPage::new(input_paths, Arc::clone(&backends.settings_bridge), cx),
-            power: power::PowerPage::new(power_paths, backends.settings_bridge),
+            power: power::PowerPage::new(power_paths, backends.settings_bridge, cx),
             default_apps: default_apps::DefaultAppsPage::new(backends.default_apps_paths),
             storage: storage::StoragePage::new(backends.collect_storage, cx),
             about: about::AboutPage::new(backends.collect_system_info),

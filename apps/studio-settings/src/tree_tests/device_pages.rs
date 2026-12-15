@@ -379,6 +379,20 @@ fn refreshing_after_undo_shows_the_display_read_in_progress(cx: &mut TestAppCont
     assert!(assert_window_tree(cx).find(Role::Button, "Refresh").unwrap().disabled);
 }
 
+fn tab_to_natural_scrolling(cx: &mut VisualTestContext) {
+    for label in [
+        "Keyboard layout: English (US)",
+        "Repeat rate: 25 keys/s",
+        "Repeat delay: 200 ms",
+        "Pointer speed: Default",
+    ] {
+        keypress(cx, "tab");
+        focused(cx, Role::Button, label);
+    }
+    keypress(cx, "tab");
+    focused(cx, Role::Switch, "Natural scrolling");
+}
+
 fn natural_in_view(cx: &mut VisualTestContext) -> bool {
     let tree = assert_window_tree(cx);
     let switch = tree.find(Role::Switch, "Natural scrolling").unwrap();
@@ -469,8 +483,7 @@ fn the_page_thumb_and_wheel_can_browse_away_from_a_focused_switch(cx: &mut TestA
     assert!(natural_in_view(cx));
     wheel(cx, 24.);
     assert!(!natural_in_view(cx));
-    keypress(cx, "tab");
-    focused(cx, Role::Switch, "Natural scrolling");
+    tab_to_natural_scrolling(cx);
     assert!(natural_in_view(cx));
     wheel(cx, 24.);
     assert!(!natural_in_view(cx));
@@ -518,15 +531,13 @@ fn a_switch_scrolled_out_of_sight_cannot_be_activated_by_enter(cx: &mut TestAppC
     click_control(cx, Role::Tab, "Input");
     resize(cx, 640., 240.);
     let before = cx.read(|cx| view.read(cx).pages.input.state.current());
-    keypress(cx, "tab");
-    focused(cx, Role::Switch, "Natural scrolling");
+    tab_to_natural_scrolling(cx);
     wheel(cx, 24.);
     assert!(!natural_in_view(cx));
     keypress(cx, "enter");
     assert_eq!(cx.read(|cx| view.read(cx).pages.input.state.current()), before);
     assert!(!natural_in_view(cx));
-    keypress(cx, "tab");
-    focused(cx, Role::Switch, "Natural scrolling");
+    tab_to_natural_scrolling(cx);
     keypress(cx, "home");
     assert!(!natural_in_view(cx));
     keypress(cx, "space");

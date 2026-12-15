@@ -7,6 +7,7 @@
 use crate::Settings;
 use crate::async_state::{AsyncData, AsyncState};
 use crate::pages::SettingsPage;
+use crate::pages::choices::{self, Choices, Field};
 use crate::pages::common::{message_card, page_header, tab_focus, toggled};
 use crate::theme::Palette;
 use crowbar_actions::fulcrum::FulcrumBridge;
@@ -14,9 +15,7 @@ use crowbar_actions::input::{
     self, Input, InputPaths, InputSetArgs, InputSettings, LAYOUTS, POINTER_SPEEDS, REPEAT_DELAYS, REPEAT_RATES,
 };
 use crowbar_actions::watch::InputSnapshot;
-use crowbar_ui::{
-    FONT_MONO, TEXT_LABEL, TEXT_SUPPORTING, TEXT_TECHNICAL, action_chip, card, divider, section_header, toggle_pill,
-};
+use crowbar_ui::{TEXT_SUPPORTING, card, toggle_pill};
 use gpui::{Context, Div, FocusHandle, FontWeight, Role, Window, div, prelude::*, px, rgb};
 use std::sync::Arc;
 
@@ -171,6 +170,11 @@ pub(crate) struct InputPage {
     pub(crate) state: InputState,
     paths: InputPaths,
     bridge: Arc<dyn FulcrumBridge>,
+    choices: Choices,
+    layout: Field,
+    rate: Field,
+    delay: Field,
+    speed: Field,
     natural_scroll_focus: FocusHandle,
 }
 
@@ -180,6 +184,11 @@ impl InputPage {
             state: InputState::new(),
             paths,
             bridge,
+            choices: Choices::default(),
+            layout: Field::new("Keyboard layout", cx),
+            rate: Field::new("Repeat rate", cx),
+            delay: Field::new("Repeat delay", cx),
+            speed: Field::new("Pointer speed", cx),
             natural_scroll_focus: tab_focus(cx),
         }
     }
@@ -282,10 +291,30 @@ impl SettingsPage for InputPage {
         self.state.async_state.error().map(str::to_string)
     }
 
+    fn on_leave(&mut self, _: &mut Context<Settings>) {
+        self.choices.hide();
+    }
+
+    fn cancel_escape(&mut self, window: &mut Window, cx: &mut Context<Settings>) -> bool {
+        self.choices.close(window, cx)
+    }
+
+    fn prepare_render(
+        &mut self,
+        _: Palette,
+        window: &mut Window,
+        refresh: &gpui::FocusHandle,
+        _: &mut Context<Settings>,
+    ) {
+        if refresh.is_focused(window) {
+            self.choices.hide();
+        }
+    }
+
     fn render(&self, p: Palette, window: &Window, cx: &Context<Settings>) -> Div {
         let page = div().flex().flex_col().gap_4().children(page_header(
             "Input",
-            "Keyboard layout, key repeat, and pointer feel.",
+            "Keyboard and pointer settings.",
             self.state.live(),
             p,
             window,
@@ -299,273 +328,119 @@ impl SettingsPage for InputPage {
             return page.child(message_card(p, "Choose Refresh to read input settings again."));
         };
         let current = &data.settings;
-
-        let keyboard_card = card(p)
-            .p_4()
-            .gap_3()
-            .child(section_header(
-                "Keyboard",
-                Some("Applied immediately to active Wayland apps through Fulcrum."),
-                p,
-            ))
-            .child(divider(p))
-            .child(
-                div()
-                    .flex()
-                    .flex_col()
-                    .gap_2()
-                    .child(
-                        div()
-                            .flex()
-                            .items_center()
-                            .justify_between()
-                            .child(
-                                div()
-                                    .text_size(px(TEXT_LABEL))
-                                    .font_weight(FontWeight::SEMIBOLD)
-                                    .child("Keyboard layout"),
-                            )
-                            .child(
-                                div()
-                                    .font_family(FONT_MONO)
-                                    .text_size(px(TEXT_TECHNICAL))
-                                    .text_color(rgb(p.muted))
-                                    .child(format!("xkb: {}", current.layout)),
-                            ),
-                    )
-                    .child(
-                        div()
-                            .flex()
-                            .flex_wrap()
-                            .gap_2()
-                            .children(LAYOUTS.into_iter().enumerate().map(|(i, (code, label))| {
-                                let selected = current.layout == code;
-                                let change = InputSetArgs {
-                                    layout: Some(code.to_string()),
-                                    ..Default::default()
-                                };
-                                action_chip(("input-layout", i), label, p, selected)
-                                    .role(Role::RadioButton)
-                                    .aria_label(format!("Keyboard layout: {label}"))
-                                    .aria_toggled(toggled(selected))
-                                    .on_click(cx.listener(move |this, _, _, cx| {
-                                        this.pages.input.apply_change(change.clone(), cx);
-                                    }))
-                            })),
-                    ),
-            )
-            .child(divider(p))
-            .child(
-                div()
-                    .flex()
-                    .items_center()
-                    .justify_between()
-                    .gap_3()
-                    .child(
-                        div()
-                            .flex()
-                            .flex_col()
-                            .gap_1()
-                            .child(
-                                div()
-                                    .text_size(px(TEXT_LABEL))
-                                    .font_weight(FontWeight::SEMIBOLD)
-                                    .child("Repeat rate"),
-                            )
-                            .child(
-                                div()
-                                    .font_family(FONT_MONO)
-                                    .text_size(px(TEXT_TECHNICAL))
-                                    .text_color(rgb(p.muted))
-                                    .child(format!("{} keys / sec", current.repeat_rate)),
-                            ),
-                    )
-                    .child(
-                        div()
-                            .flex()
-                            .flex_wrap()
-                            .gap_2()
-                            .children(REPEAT_RATES.into_iter().enumerate().map(|(i, rate)| {
-                                let selected = current.repeat_rate == rate;
-                                let change = InputSetArgs {
-                                    repeat_rate: Some(rate),
-                                    ..Default::default()
-                                };
-                                action_chip(("input-rate", i), format!("{rate}/s"), p, selected)
-                                    .role(Role::RadioButton)
-                                    .aria_label(format!("Repeat rate: {rate}/s"))
-                                    .aria_toggled(toggled(selected))
-                                    .on_click(cx.listener(move |this, _, _, cx| {
-                                        this.pages.input.apply_change(change.clone(), cx);
-                                    }))
-                            })),
-                    ),
-            )
-            .child(divider(p))
-            .child(
-                div()
-                    .flex()
-                    .items_center()
-                    .justify_between()
-                    .gap_3()
-                    .child(
-                        div()
-                            .flex()
-                            .flex_col()
-                            .gap_1()
-                            .child(
-                                div()
-                                    .text_size(px(TEXT_LABEL))
-                                    .font_weight(FontWeight::SEMIBOLD)
-                                    .child("Repeat delay"),
-                            )
-                            .child(
-                                div()
-                                    .font_family(FONT_MONO)
-                                    .text_size(px(TEXT_TECHNICAL))
-                                    .text_color(rgb(p.muted))
-                                    .child(format!("{} ms before repeating", current.repeat_delay)),
-                            ),
-                    )
-                    .child(
-                        div()
-                            .flex()
-                            .flex_wrap()
-                            .gap_2()
-                            .children(REPEAT_DELAYS.into_iter().enumerate().map(|(i, delay)| {
-                                let selected = current.repeat_delay == delay;
-                                let change = InputSetArgs {
-                                    repeat_delay: Some(delay),
-                                    ..Default::default()
-                                };
-                                action_chip(("input-delay", i), format!("{delay} ms"), p, selected)
-                                    .role(Role::RadioButton)
-                                    .aria_label(format!("Repeat delay: {delay} ms"))
-                                    .aria_toggled(toggled(selected))
-                                    .on_click(cx.listener(move |this, _, _, cx| {
-                                        this.pages.input.apply_change(change.clone(), cx);
-                                    }))
-                            })),
-                    ),
+        let enabled = !self.state.async_state.is_in_flight();
+        let rows = self
+            .choices
+            .rows(|this| &mut this.pages.input.choices, enabled, p, window, cx);
+        let layout = LAYOUTS
+            .iter()
+            .find(|(id, _)| *id == current.layout)
+            .map_or_else(|| current.layout.clone(), |(_, label)| (*label).to_owned());
+        let speed = POINTER_SPEEDS
+            .iter()
+            .find(|(offset, _)| *offset == current.pointer_speed)
+            .map_or_else(
+                || format!("{:+}", current.pointer_speed),
+                |(_, label)| (*label).to_owned(),
             );
-
-        let nat = current.natural_scroll;
-        let next_nat = InputSetArgs {
-            natural_scroll: Some(!nat),
-            ..Default::default()
-        };
-        let nat_focus = self.natural_scroll_focus.is_focused(window);
-        let nat_focus_click = self.natural_scroll_focus.clone();
-
-        let pointer_card = card(p)
-            .p_4()
-            .gap_3()
-            .child(section_header(
-                "Pointer & Scrolling",
-                Some("Mouse and touchpad sensitivity and scroll direction."),
-                p,
+        let keyboard = card(p)
+            .p_2()
+            .gap(px(2.))
+            .child(rows.row(
+                &self.layout,
+                layout,
+                LAYOUTS.map(|(_, name)| name.to_owned()),
+                |this, index, cx| {
+                    this.pages.input.apply_change(
+                        InputSetArgs {
+                            layout: Some(LAYOUTS[index].0.into()),
+                            ..Default::default()
+                        },
+                        cx,
+                    );
+                },
             ))
-            .child(divider(p))
-            .child(
-                div()
-                    .flex()
-                    .items_center()
-                    .justify_between()
-                    .gap_3()
-                    .child(
-                        div()
-                            .flex()
-                            .flex_col()
-                            .gap_1()
-                            .child(
-                                div()
-                                    .text_size(px(TEXT_LABEL))
-                                    .font_weight(FontWeight::SEMIBOLD)
-                                    .child("Pointer speed"),
-                            )
-                            .child(
-                                div()
-                                    .font_family(FONT_MONO)
-                                    .text_size(px(TEXT_TECHNICAL))
-                                    .text_color(rgb(p.muted))
-                                    .child(format!("Offset {:+}", current.pointer_speed)),
-                            ),
-                    )
-                    .child(
-                        div()
-                            .flex()
-                            .flex_wrap()
-                            .gap_2()
-                            .children(POINTER_SPEEDS.into_iter().enumerate().map(|(i, (speed, label))| {
-                                let selected = current.pointer_speed == speed;
-                                let change = InputSetArgs {
-                                    pointer_speed: Some(speed),
-                                    ..Default::default()
-                                };
-                                action_chip(("input-speed", i), label, p, selected)
-                                    .role(Role::RadioButton)
-                                    .aria_label(format!("Pointer speed: {label}"))
-                                    .aria_toggled(toggled(selected))
-                                    .on_click(cx.listener(move |this, _, _, cx| {
-                                        this.pages.input.apply_change(change.clone(), cx);
-                                    }))
-                            })),
-                    ),
-            )
-            .child(divider(p))
-            .child(
-                div()
-                    .id("input-natural-scroll")
-                    .role(Role::Switch)
-                    .aria_label("Natural scrolling")
-                    .aria_description("Content tracks finger movement instead of scrollbar direction.")
-                    .aria_toggled(toggled(nat))
-                    .track_focus(&self.natural_scroll_focus)
-                    .map(|row| crate::scroll::target(row, nat_focus))
-                    .flex()
-                    .items_center()
-                    .gap_4()
-                    .py_2()
-                    .px_2()
-                    .rounded(px(8.))
-                    .border_2()
-                    .border_color(rgb(if nat_focus { p.focus } else { p.surface }))
-                    .cursor_pointer()
-                    .hover(|s| s.opacity(0.9))
-                    .child(
-                        div()
-                            .flex_1()
-                            .min_w(px(0.))
-                            .flex()
-                            .flex_col()
-                            .gap_1()
-                            .child(
-                                div()
-                                    .text_size(px(TEXT_LABEL))
-                                    .font_weight(FontWeight::SEMIBOLD)
-                                    .child("Natural scrolling"),
-                            )
-                            .child(
-                                div()
-                                    .text_size(px(TEXT_SUPPORTING))
-                                    .text_color(rgb(p.muted))
-                                    .child("Content tracks finger movement instead of scrollbar direction."),
-                            ),
-                    )
-                    .child(
-                        div()
-                            .text_size(px(TEXT_SUPPORTING))
-                            .text_color(rgb(p.muted))
-                            .child(if nat { "On" } else { "Off" }),
-                    )
-                    .child(toggle_pill(nat, p))
-                    .on_click(cx.listener(move |this, _, w, cx| {
-                        w.focus(&nat_focus_click, cx);
-                        this.pages.input.apply_change(next_nat.clone(), cx);
-                    })),
-            );
+            .child(rows.row(
+                &self.rate,
+                format!("{} keys/s", current.repeat_rate),
+                REPEAT_RATES.map(|rate| format!("{rate} keys/s")),
+                |this, index, cx| {
+                    this.pages.input.apply_change(
+                        InputSetArgs {
+                            repeat_rate: Some(REPEAT_RATES[index]),
+                            ..Default::default()
+                        },
+                        cx,
+                    );
+                },
+            ))
+            .child(rows.row(
+                &self.delay,
+                format!("{} ms", current.repeat_delay),
+                REPEAT_DELAYS.map(|delay| format!("{delay} ms")),
+                |this, index, cx| {
+                    this.pages.input.apply_change(
+                        InputSetArgs {
+                            repeat_delay: Some(REPEAT_DELAYS[index]),
+                            ..Default::default()
+                        },
+                        cx,
+                    );
+                },
+            ));
 
-        page.child(keyboard_card).child(pointer_card)
+        let natural = current.natural_scroll;
+        let switch = choices::control(&self.natural_scroll_focus, p, window, enabled)
+            .role(Role::Switch)
+            .aria_label("Natural scrolling")
+            .aria_description("Move content in the same direction as your fingers.")
+            .aria_toggled(toggled(natural))
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .child("Natural scrolling"),
+            )
+            .child(toggle_pill(natural, p));
+        let pointer = card(p)
+            .p_2()
+            .gap(px(2.))
+            .child(rows.row(
+                &self.speed,
+                speed,
+                POINTER_SPEEDS.map(|(_, name)| name.to_owned()),
+                |this, index, cx| {
+                    this.pages.input.apply_change(
+                        InputSetArgs {
+                            pointer_speed: Some(POINTER_SPEEDS[index].0),
+                            ..Default::default()
+                        },
+                        cx,
+                    );
+                },
+            ))
+            .child(choices::activate(switch, enabled, cx, |this, w, cx| {
+                let page = &mut this.pages.input;
+                page.choices.hide();
+                w.focus(&page.natural_scroll_focus, cx);
+                this.navigation.reveal = true;
+                page.apply_change(
+                    InputSetArgs {
+                        natural_scroll: Some(!page.state.current().natural_scroll),
+                        ..Default::default()
+                    },
+                    cx,
+                );
+            }))
+            .child(
+                div()
+                    .px(px(9.))
+                    .text_size(px(TEXT_SUPPORTING))
+                    .text_color(rgb(p.muted))
+                    .child("Natural scrolling moves content in the same direction as your fingers."),
+            );
+        page.child(keyboard).child(pointer)
     }
 }
 
