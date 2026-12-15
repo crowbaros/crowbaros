@@ -133,6 +133,10 @@ repair, desktop actions and recovery in a copy when those environments
 exist under [H7](hone-plan.md#beyond-the-first-campaigns). Check outcomes
 independently. A prompt containing the right words proves delivery alone.
 
+[Two proposed instruction comparisons](hone-agent-rules.md) cover the
+engineering checklist and the guidance a parent gets with a result.
+They include controls and decision thresholds for a future campaign.
+
 ### A first comparison
 
 Take a qualified H2 workload. Hold the harness, Model, effort, instructions,
