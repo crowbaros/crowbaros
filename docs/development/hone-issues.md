@@ -32,6 +32,12 @@ H0d and H0e can proceed together. A missing provider is a recorded limit
 on H0e. It cannot become a simulated pass for H0f. Start H1 only with a
 qualified backend.
 
+H0 checks that the adapter preserves the ordinary review and its evidence.
+Keep the full child answer separate from the excerpt the parent received.
+If the parent fetched more, record what it could see at each step. A
+scripted retrieval test and a live qualification run answer different
+questions. Neither establishes the [first review baseline](hone-plan.md#how-to-adjust-levers-defaults).
+
 ## H1. Run a campaign locally
 
 Use ordinary Python modules and the standard library where practical.
@@ -54,6 +60,12 @@ reports. Write state atomically. Finalize attempts separately. Keep
 mutable caches outside the record. A later SQLite index must be rebuildable.
 A developer must be able to inspect, export and recompute a result without
 a server. The [architecture](../architecture.md#hone) governs access.
+
+For a Lever run, distinguish what Lever offered, what the harness made
+visible and what the Agent used. Check that H1 can represent a skill
+offered but unread, a shortened description and a harness that gives no
+evidence of use. Retain the applicable guidance and limits for each
+participant within the approved scope. Missing evidence stays unknown.
 
 ## H2. Qualify the review benchmark
 
@@ -82,7 +94,7 @@ tested in an independent copy.
 
 | ID | Needs | Outcome and acceptance check |
 | --- | --- | --- |
-| H3a | H2c, sensitivity demonstrated | **Characterize current practice.** Compare eligible harnesses directly and through Lever where conditions can be matched. Establish repeatability, costs and what each reviewer could actually see. |
+| H3a | H2c, sensitivity demonstrated | **Establish the first review baseline.** Freeze and repeat the implemented Lever defaults on paired cases and controls. Record what each reviewer and parent could see, variation and total costs. Compare direct harness runs where conditions match. |
 | H3b | H3a | **Decide what to supply.** Compare required guidance alone, current and concise guidance, supplied versus discoverable architecture, vision and glossary, then a targeted review skill. Isolate effects before combining them. |
 | H3c | H3b | **Decide where to spend compute.** Compare one reviewer, higher effort, repeated attempts, more context, optional delegation, an explicit council and independent verification. Measure equal budgets and best quality within separately declared ceilings. Report unsupported combinations. |
 | H3d | H3b, H3c | **Record the decision.** Publish sanitized, dated research findings through project review. State the recommended action, scope, negative findings and limitations. Invite independent replication. If sensitivity is inadequate, return to H2 before H4. |
@@ -101,6 +113,25 @@ Preserve the final report and underlying independent findings so we can
 distinguish discovery from selection. A reviewer may find a real defect
 outside the answer key. Adjudicate it independently before updating a
 benchmark version.
+
+### Which Lever choices to test
+
+Choose the comparison that could change the next decision. Run only
+the comparisons needed to settle that question.
+
+| Choice | Compare under the same authority | What would reveal a problem |
+| --- | --- | --- |
+| [Answers](lever-issues.md#l43-read-the-rest-of-an-assigned-answer-on-demand) | Short return alone, optional further reading and the full assigned answer within a declared budget | A confirmed finding appears late in the child answer but disappears from the parent’s report. Check retrieval, duplicated reads, retained evidence and cost. |
+| [Skills](lever-issues.md#l44-load-only-the-crowbaros-guide-the-work-needs) | One guide against a precise description and references on demand | A relevant skill is missed, a nearby task triggers it unnecessarily or a crowded catalog hides the distinction. Record availability, visible description, activation and outcome separately. |
+| [Returns](lever-issues.md#l45-return-research-to-the-work-that-asked-for-it) and [goals](lever-issues.md#l47-keep-the-goal-through-a-handoff-or-restart) | A generic summary against a return tied to the remaining goal. Vary the completion condition separately. | The parent stops after a fact arrives, loses a correction on handoff, asks again for granted access or continues past a required decision. Count a correct stop as success. |
+| [Capacity](lever-issues.md#l46-show-available-capacity-before-delegation) and [limits](lever-issues.md#l26-show-and-limit-resource-use-by-project) | Same enforced resources with and without a relevant planning signal in an isolated trial | Avoidable refusals, idle time, abandoned work or spending beyond the declared limit. Separate unknown usage from zero. |
+| [Discovery](lever-issues.md#l48-keep-uncommon-os-actions-discoverable-as-the-catalog-grows) | Direct tools against deferred discovery on supported harnesses | A rare action becomes unreachable, a wrong tool is selected or extra lookups erase the saving. Include ordinary tasks needing none of those tools. |
+| Verification and delegation | Required checks alone against additional checks. Separately compare one reviewer, higher effort, discretionary help and a requested council. | Repeated lookups, duplicate findings, unnecessary interruptions or more work without more confirmed defects. Preserve all required checks in each arm. |
+
+Use H3 for comparisons the review cases can support. Test continuing a
+repair, desktop actions and recovery in a copy when those environments
+exist under [H7](hone-plan.md#beyond-the-first-campaigns). Check outcomes
+independently. A prompt containing the right words proves delivery alone.
 
 ### A first comparison
 

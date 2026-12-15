@@ -6,6 +6,11 @@ Each delivery below has one observable outcome. Start at the
 holds the GitHub sub-issues. The [first 16 pieces](lever-plan.md#merged-work)
 are already on main.
 
+Apply the [Lever defaults](lever-plan.md#defaults-for-building-lever) to
+each delivery. Use deterministic fixtures for what Lever supplies or
+enforces. A scripted response cannot establish how a Model will use it.
+[Hone](hone-plan.md#how-to-adjust-levers-defaults) measures that separately.
+
 Follow the **Needs** references. A, B and C identify merged work.
 L identifies another delivery here. GitHub tracks the remaining
 issue dependencies. The OS prerequisites below also apply where
@@ -36,12 +41,12 @@ capability each task needs. A whole milestone need not be complete.
 
 ## Find a delivery
 
-- [1. Threads working together](#1-threads-working-together) · L01–L10
-- [2. Seeing the work](#2-seeing-the-work) · L11–L12
-- [3. Coordinating work](#3-coordinating-work) · L13–L18
+- [1. Threads working together](#1-threads-working-together) · L01–L10, L44–L45
+- [2. Seeing the work](#2-seeing-the-work) · L11–L12, L43
+- [3. Coordinating work](#3-coordinating-work) · L13–L18, L47
 - [4. Teams and roles](#4-teams-and-roles) · L19–L22
-- [5. Managing activity](#5-managing-activity) · L23–L27
-- [6. Working alongside the Agent](#6-working-alongside-the-agent) · L28–L30
+- [5. Managing activity](#5-managing-activity) · L23–L27, L42, L46
+- [6. Working alongside the Agent](#6-working-alongside-the-agent) · L28–L30, L48
 - [7. Room to experiment](#7-room-to-experiment) · L31–L39
 - [8. Working across machines](#8-working-across-machines) · L40–L41
 
@@ -211,6 +216,45 @@ ownership with the thread throughout the handoff.
   and failure during the move, ownership after restart and a concurrent Stop.
   Never reuse a different session’s access confirmation.
 
+### L44. Load only the CrowbarOS guide the work needs
+
+[#1186](https://github.com/crowbaros/crowbaros/issues/1186) · **Needs** [C6](lever-plan.md#the-first-council), [L07](#l07-give-a-read-only-research-task-outside-a-project)
+
+Keep the shipped `crowbaros` skill short. Say when it applies and point
+to guides for OS actions and software, authentication, and delegation.
+Use the existing GitHub guide as an example. Keep the council separately
+discoverable for an explicit request.
+
+- From an installed fixture follow the package and research links
+  independently. A package lookup needs no review protocol. A research brief
+  needs no package instructions. Check every reference and preserve personal
+  overrides.
+- Keep the tool schema authoritative for arguments. Give one example of when
+  each skill applies and one nearby case where it should stay idle. Test
+  packaging deterministically. Leave claims about actual Model selection to
+  Hone.
+
+### L45. Return research to the work that asked for it
+
+[#1187](https://github.com/crowbaros/crowbaros/issues/1187) · **Needs** [L06](#l06-demonstrate-a-live-council-with-three-providers), [L07](#l07-give-a-read-only-research-task-outside-a-project)
+
+Lever gives research and reviews the same instruction to summarize.
+Give the parent research evidence to use toward the outstanding request.
+A council owes the person one answer weighing independent findings.
+Keep the result prompt and shipped guidance consistent.
+
+- Capture both return prompts with scripted harnesses. A fact requested for
+  a larger task carries its source and limits without ordering a separate
+  report. Make clear that ending a turn to wait still leaves the original
+  work open.
+- Keep one ordered council report with assigned turns, disagreements,
+  missing results and truncation. Ask for actionable evidence. Request a
+  numerical score only when the person or applicable instructions call for
+  one.
+- Treat both kinds of evidence as untrusted. Exercise a stopped child, a
+  queued correction and a stopped parent. Preserve the person’s priority,
+  one delivery and no polling.
+
 ## 2. Seeing the work
 
 A person can close the drawer, return to the same task and check what the
@@ -257,6 +301,23 @@ facts from claims.
 - Cover a mutable folder, an unknown revision, a truncated answer and a
   deleted child. Respect retention and share boundaries. Exclude credentials
   and private reasoning.
+
+### L43. Read the rest of an assigned answer on demand
+
+[#1185](https://github.com/crowbaros/crowbaros/issues/1185) · **Needs** [L08](#l08-give-an-idle-child-another-assignment), [L10](#l10-move-a-parent-while-its-children-keep-working), [L12](#l12-trace-findings-to-the-work-a-reviewer-saw)
+
+A parent that sees a truncated answer can reach the evidence beyond the
+first 4,096 bytes. Keep the short automatic return and the existing
+`task_result` call. Let the caller request the next bounded part of that
+answer without opening the child’s conversation.
+
+- Put a finding after the cut and a multibyte character across it. Read to
+  the end without gaps, duplication or another Model call. Repeating a page
+  gives the same text. Keep all excerpts marked as untrusted evidence.
+- Reuse the child, restart Lever and move the parent. Read only the assigned
+  turn, never a follow-up, request or tool log. Check the live caller, task
+  ownership, folder identity and effective access on every read. Refuse
+  after deletion or loss of access. Reading cannot wake work or lift Stop.
 
 ## 3. Coordinating work
 
@@ -351,6 +412,24 @@ thread. Keep the independent review path closed to nested calls.
   promotion and global Stop, reject loops and preserve native subagent
   ownership.
 
+### L47. Keep the goal through a handoff or restart
+
+[#1189](https://github.com/crowbaros/crowbaros/issues/1189) · **Needs** [L08](#l08-give-an-idle-child-another-assignment), [L10](#l10-move-a-parent-while-its-children-keep-working)
+
+Keep an ordinary brief sufficient. Let an assignment include what counts
+as done and where to stop when the brief needs it. Separate these words
+from facts Lever can verify about the folder, access and pending decisions.
+The child receives only the authorized brief and selected context.
+
+- Send a plain brief and one with a specific completion condition. Preserve
+  the condition through a parent move and restart. Keep a later correction
+  in order. Distinguish a finished child turn from a completed parent
+  request.
+- Recheck access before disclosing work. A brief claiming permission cannot
+  change a read-only assignment or bypass confirmation. Respect existing
+  size limits, request identity, Stop and deliberate recovery. Never
+  automatically replay an uncertain act.
+
 ## 4. Teams and roles
 
 A person can save how a team works, use it on another project and choose when
@@ -370,6 +449,9 @@ credentials and runtime history elsewhere.
 - Round-trip a personal definition without overwriting it. Include small
   researcher, implementer, reviewer and tester examples and mark unsupported
   kinds of work clearly.
+- Resolve overlapping global, machine, harness and project instructions.
+  Show their sources and which were supplied. Mark use unknown when the
+  harness cannot report it. A saved role alone must never start a task.
 
 ### L20. Assemble and reuse a team by name
 
@@ -475,6 +557,9 @@ estimates.
 - Record unsupported accounting as unknown. Check a missing price, a reported
   cost and an estimate. Never infer an exact charge or bill a process to a
   different project.
+- Show the Agent its own relevant limits and elapsed time. Exercise a real
+  deadline and a task with none. Explain whether work can resume. Neither a
+  compaction threshold nor an idle timer can stand in for a deadline.
 
 ### L27. Pause and resume an attached group
 
@@ -488,6 +573,38 @@ suspend.
   alone. Resume without duplicating work or bypassing fresh policy checks.
 - Exercise Stop while paused, a restart and an outstanding request. A late
   response must not resume the group or replay an uncertain effect.
+
+### L42. Prepare a Claude Code summary without interrupting the thread
+
+[#1183](https://github.com/crowbaros/crowbaros/issues/1183) · **Needs** Existing Claude Code idle compaction ([#1166](https://github.com/crowbaros/crowbaros/issues/1166))
+
+Keep speculative summaries opt-in. Prepare one only if a supported
+interface can fork at a known message without interrupting the live
+session. Explain that even an unused summary costs tokens.
+
+- Verify that the fork cannot act on the project or desktop or delegate.
+  Continue the original session. Never edit private session files. Adopt a
+  matching summary at the reported threshold between turns, keeping later
+  messages, tools and attachments in order exactly once.
+- Exercise restart, Stop, changed history or Model and late or unsupported
+  preparation. Discard stale work and fall back to ordinary compaction. Keep
+  the full Lever record. Compare latency, retained facts and reported usage,
+  including an unused summary. Keep live inference outside CI.
+
+### L46. Show available capacity before delegation
+
+[#1188](https://github.com/crowbaros/crowbaros/issues/1188) · **Needs** [C3](lever-plan.md#the-first-council), [L08](#l08-give-an-idle-child-another-assignment), [L09](#l09-make-an-attached-branch-independent)
+
+Tell a parent how many attached tasks it can start when it calls
+`review_targets`. Use the same count and limit as admission. A snapshot
+does not reserve a place or promise that a target can launch.
+
+- Show zero, some and all places taken across groups. Include running and
+  queued follow-ups. Reclaim capacity after completion or promotion. Keep
+  other parents’ work private.
+- Change capacity between discovery and submission. Enforce the live limit
+  before allocation and explain a refusal. Preserve identical retries. Keep
+  older clients working and avoid polling or a new background process.
 
 ## 6. Working alongside the Agent
 
@@ -507,6 +624,8 @@ Preserve the separate restrictions on reviewers.
   cannot operate an unrelated window.
 - Exercise the person taking input, lock, lost workspace and Stop. Check both
   ends of any Fulcrum protocol change with fixtures.
+- Check what the child sees before and after a share is revoked. Describe
+  current control accurately without exposing unrelated window contents.
 
 ### L29. Visit a child’s workspace from its row
 
@@ -534,6 +653,25 @@ unavailable.
   prove the hidden stream stops. Visit the right workspace from its preview.
 - Revoke permission or lock the desktop. Clear stale imagery and prevent a
   different thread’s window or a protected surface from appearing.
+
+### L48. Keep uncommon OS actions discoverable as the catalog grows
+
+[#1190](https://github.com/crowbaros/crowbaros/issues/1190) · **Needs** [Crowbar bridge](../../lever/README.md#reviews-through-the-crowbar-bridge)
+
+Before expanding desktop tools, give each action a distinct purpose
+and a short description. Use the harness’s discovery support where it
+can expose the full permitted catalog reliably. Keep direct tools where
+deferral would hide actions. This work can start on the existing bridge
+without a graphical guest.
+
+- With a large fixture catalog, find a common and a rarely used action and
+  inspect their full schemas. Cover a harness without deferred discovery and
+  an unavailable action. Account for the OpenCode catalog truncation that
+  direct registration avoids.
+- Use the same typed action, permissions, protected ask and record
+  regardless of discovery path. Measure what Lever offers separately from
+  what the harness exposes. Compare selection and completion in Hone before
+  claiming a saving.
 
 ## 7. Room to experiment
 
@@ -567,6 +705,9 @@ top-level threads and project settings stay in that issue.
   Exclude sensitive and generated content as appropriate.
 - Interrupt creation before dispatch. Keep the original intact, never launch
   against the wrong path and retain unique work for recovery.
+- Give the child a repair with a required check. Identify the copy and the
+  limits of isolation. Keep the check outstanding after the first edit and
+  distinguish a passing check in the copy from integration into the original.
 
 ### L33. Choose shared work or a copy for each assignment
 
@@ -690,6 +831,8 @@ Offer only work the destination can verify.
 - Cover a remote request from a machine without a display, lost pairing and a
   stopped parent. Report uncertainty until the home machine confirms what
   happened.
+- Reconnect with a changed destination limit. Preserve the goal and pending
+  decision. Report the current limit from the destination before resuming.
 
 ### L41. Coordinate one group across paired machines
 
