@@ -45,6 +45,10 @@ impl Field {
         }
     }
 
+    pub(super) fn focus(&self, window: &mut Window, cx: &mut Context<Settings>) {
+        window.focus(&self.focus, cx);
+    }
+
     pub(super) fn is_focused(&self, window: &Window) -> bool {
         self.focus.is_focused(window)
     }

@@ -8,14 +8,14 @@ use crate::displays::{
     format_scale, logical_size, project_diagram,
 };
 use crate::fulcrum::FulcrumControl;
+use crate::layout::Layout;
+use crate::pages::choices::{self, Choices, Field};
 use crate::pages::common::{message_card, page_header, toggled, unavailable_card};
 use crate::pages::{FooterMode, SettingsPage};
 use crate::theme::Palette;
 use crowbar_actions::displays::{DisplayMode, OutputDraft, OutputInfo};
-use crowbar_ui::{
-    FONT_MONO, TEXT_SECTION, TEXT_SELECTION_LABEL, TEXT_SUPPORTING, TEXT_TECHNICAL, action_chip, badge, card,
-};
-use gpui::{Context, Div, FontWeight, Role, Window, div, prelude::*, px, rgb};
+use crowbar_ui::{TEXT_LABEL, TEXT_SECTION, TEXT_SUPPORTING, card};
+use gpui::{Context, Div, FocusHandle, FontWeight, Role, Window, div, prelude::*, px, rgb};
 use std::sync::Arc;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -383,13 +383,23 @@ impl DisplaysState {
 pub(crate) struct DisplaysPage {
     pub(crate) state: DisplaysState,
     fulcrum: Arc<dyn FulcrumControl>,
+    display: Field,
+    scale: Field,
+    resolution: Field,
+    position: Field,
+    choices: Choices,
 }
 
 impl DisplaysPage {
-    pub(crate) fn new(fulcrum: Arc<dyn FulcrumControl>) -> Self {
+    pub(crate) fn new(fulcrum: Arc<dyn FulcrumControl>, cx: &mut Context<Settings>) -> Self {
         Self {
             state: DisplaysState::new(),
             fulcrum,
+            display: Field::new("Display", cx),
+            scale: Field::new("Scale", cx),
+            resolution: Field::new("Resolution", cx),
+            position: Field::new("Position", cx),
+            choices: Choices::default(),
         }
     }
 }
@@ -527,11 +537,34 @@ impl SettingsPage for DisplaysPage {
         self.state.async_state.error().map(str::to_string)
     }
 
+    fn on_leave(&mut self, _: &mut Context<Settings>) {
+        self.choices.hide();
+    }
+
+    fn close_choices(&mut self, window: &mut Window, cx: &mut Context<Settings>) -> bool {
+        self.choices.close(window, cx)
+    }
+
+    fn prepare_render(&mut self, _: Palette, window: &mut Window, fallback: &FocusHandle, cx: &mut Context<Settings>) {
+        self.choices.prepare(window);
+        let data = self.state.async_state.value();
+        let count = data.map_or(0, |d| d.outputs.len());
+        if count < 2 && (self.display.is_focused(window) || self.position.is_focused(window))
+            || count == 0 && self.scale.is_focused(window)
+            || self.resolution.is_focused(window)
+                && data.is_none_or(|d| {
+                    d.outputs.is_empty() || d.modes().iter().all(|mode| *mode == d.drafts[d.selected].mode())
+                })
+        {
+            window.focus(fallback, cx);
+        }
+    }
+
     fn render(&self, p: Palette, window: &Window, cx: &Context<Settings>) -> Div {
         let in_flight = self.state.async_state.is_in_flight();
         let mut page = div().flex().flex_col().gap_4().children(page_header(
             "Displays",
-            "Resolution, scale, and layout for connected monitors.",
+            "Changes take effect when you apply them.",
             None,
             p,
             window,
@@ -564,406 +597,287 @@ impl SettingsPage for DisplaysPage {
             return page.child(message_card(p, "No displays reported by Fulcrum."));
         }
 
-        let selected = data.selected.min(data.outputs.len() - 1);
-        let stage_w = 540.0f32;
-        let stage_h = 114.0f32;
-        let rects = project_diagram(&data.drafts, stage_w, stage_h, 10.0);
-
-        let mut stage = div().w(px(stage_w)).h(px(stage_h)).relative();
-        for (i, ((output, draft), rect)) in data.outputs.iter().zip(&data.drafts).zip(rects).enumerate() {
-            let is_selected = i == selected;
-            let (lw, lh) = logical_size(draft.width, draft.height, draft.scale);
-            let modified = !draft.matches_output(output);
-            stage = stage.child(
-                div()
-                    .id(("display-node", i))
-                    .role(Role::RadioButton)
-                    .aria_label(format!("Display {}", output.name))
-                    .aria_toggled(toggled(is_selected))
-                    .absolute()
-                    .left(px(rect.x))
-                    .top(px(rect.y))
-                    .w(px(rect.width))
-                    .h(px(rect.height))
-                    .rounded(px(8.))
-                    .border_2()
-                    .border_color(rgb(if is_selected { p.focus } else { p.line }))
-                    .bg(rgb(p.canvas))
-                    .px_2()
-                    .py_1()
-                    .flex()
-                    .flex_col()
-                    .items_center()
-                    .justify_center()
-                    .gap(px(2.))
-                    .overflow_hidden()
-                    .cursor_pointer()
-                    .hover(|s| s.opacity(0.9))
-                    .child(
-                        div()
-                            .text_size(px(12.))
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .text_color(rgb(if is_selected { p.text } else { p.muted }))
-                            .child(output.name.clone()),
-                    )
-                    .child(
-                        div()
-                            .font_family(FONT_MONO)
-                            .text_size(px(TEXT_SELECTION_LABEL))
-                            .text_color(rgb(p.muted))
-                            .child(format!("{lw}×{lh}")),
-                    )
-                    .child(
-                        div()
-                            .font_family(FONT_MONO)
-                            .text_size(px(TEXT_SELECTION_LABEL))
-                            .text_color(rgb(if modified { p.accent } else { p.muted }))
-                            .child(format_scale(draft.scale)),
-                    )
-                    .on_click(cx.listener(move |this, _, _, cx| {
-                        this.pages.displays.state.select_display(i);
-                        cx.notify();
-                    })),
-            );
-        }
-
-        let mut arrangement = div()
-            .flex()
-            .flex_col()
-            .gap_2()
-            .child(
-                div()
-                    .flex()
-                    .items_center()
-                    .justify_between()
-                    .flex_wrap()
-                    .gap_x_3()
-                    .gap_y_1()
-                    .child(
-                        div()
-                            .text_size(px(14.))
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .child("Arrangement"),
-                    )
-                    .child(
-                        div()
-                            .text_size(px(11.))
-                            .text_color(rgb(p.muted))
-                            .max_w_full()
-                            .debug_selector(|| "Display count".into())
-                            .child(if data.outputs.len() == 1 {
-                                "1 display connected".to_string()
-                            } else {
-                                format!(
-                                    "{} displays connected · click a display to configure",
-                                    data.outputs.len()
-                                )
-                            }),
-                    ),
-            )
-            .child(
-                div()
-                    .w_full()
-                    .h(px(126.))
-                    .rounded(px(12.))
-                    .bg(rgb(p.surface))
-                    .border_1()
-                    .border_color(rgb(p.line))
-                    .flex()
-                    .items_center()
-                    .justify_center()
-                    .overflow_hidden()
-                    .child(stage),
-            );
-
-        if data.outputs.len() >= 2 {
-            let anchor_idx = if selected == 0 { 1 } else { 0 };
-            let anchor_name = data.outputs[anchor_idx].name.clone();
-            let selected_name = data.outputs[selected].name.clone();
-            arrangement = arrangement.child(
-                div()
-                    .flex()
-                    .items_center()
-                    .justify_between()
-                    .gap_3()
-                    .child(
-                        div()
-                            .text_size(px(12.))
-                            .text_color(rgb(p.muted))
-                            .child(format!("Place {selected_name} relative to {anchor_name}")),
-                    )
-                    .child(
-                        div()
-                            .flex()
-                            .gap_2()
-                            .children(RelativeSide::ALL.into_iter().enumerate().map(|(si, side)| {
-                                let phrase = match side {
-                                    RelativeSide::Left => "left of",
-                                    RelativeSide::Right => "right of",
-                                    RelativeSide::Above => "above",
-                                    RelativeSide::Below => "below",
-                                };
-                                div()
-                                    .id(("display-side", si))
-                                    .role(Role::Button)
-                                    .aria_label(format!("Place {selected_name} {phrase} {anchor_name}"))
-                                    .aria_disabled(in_flight)
-                                    .h(px(30.))
-                                    .px_3()
-                                    .rounded(px(8.))
-                                    .border_1()
-                                    .border_color(rgb(p.line))
-                                    .bg(rgb(p.surface))
-                                    .flex()
-                                    .items_center()
-                                    .justify_center()
-                                    .text_size(px(12.))
-                                    .font_weight(FontWeight::SEMIBOLD)
-                                    .text_color(rgb(p.text))
-                                    .when(in_flight, |d| d.opacity(0.45))
-                                    .when(!in_flight, |d| d.cursor_pointer().hover(|s| s.opacity(0.85)))
-                                    .child(side.label())
-                                    .on_click(cx.listener(move |this, _, window, cx| {
-                                        if this.pages.displays.state.arrange_selected(side) {
-                                            if this.close_guard.confirming_close {
-                                                this.dismiss_close_confirmation(window, cx);
-                                            } else {
-                                                cx.notify();
-                                            }
-                                        }
-                                    }))
-                            })),
-                    ),
-            );
-        }
-
-        page = page.child(arrangement);
-
-        let output = &data.outputs[selected];
+        let selected = data.selected;
         let draft = &data.drafts[selected];
-        let (lw, lh) = logical_size(draft.width, draft.height, draft.scale);
-        let modified = !draft.matches_output(output);
-        let identity_text = if output.identity.trim().is_empty() {
-            "Connected display".to_string()
-        } else {
-            output.identity.clone()
-        };
-
-        page = page.child(
-            card(p)
-                .px_4()
-                .py_3()
-                .gap_2()
-                .child(
-                    div()
-                        .flex()
-                        .items_center()
-                        .justify_between()
-                        .gap_3()
-                        .child(
-                            div()
-                                .flex()
-                                .items_center()
-                                .gap_3()
-                                .child(
-                                    div()
-                                        .text_size(px(TEXT_SECTION))
-                                        .font_weight(FontWeight::SEMIBOLD)
-                                        .child(output.name.clone()),
-                                )
-                                .child(
-                                    div()
-                                        .font_family(FONT_MONO)
-                                        .text_size(px(TEXT_TECHNICAL))
-                                        .text_color(rgb(p.muted))
-                                        .child(identity_text),
-                                ),
-                        )
-                        .child(badge(if modified { "Pending" } else { "Active" }, p, modified)),
-                )
-                .child(
-                    div()
-                        .flex()
-                        .flex_wrap()
-                        .gap_4()
-                        .font_family(FONT_MONO)
-                        .text_size(px(TEXT_TECHNICAL))
-                        .text_color(rgb(p.text))
-                        .child(format!(
-                            "Mode: {}×{} @ {}",
-                            draft.width,
-                            draft.height,
-                            format_refresh(draft.refresh)
-                        ))
-                        .child(format!("Logical: {lw}×{lh}"))
-                        .child(format!("Position: ({}, {})", draft.x, draft.y)),
-                ),
-        );
-
-        let current_scale = draft.scale;
-        page = page.child(
-            div()
-                .flex()
-                .flex_col()
-                .gap_2()
-                .child(
-                    div()
-                        .flex()
-                        .items_center()
-                        .justify_between()
-                        .child(
-                            div()
-                                .text_size(px(TEXT_SECTION))
-                                .font_weight(FontWeight::SEMIBOLD)
-                                .child("Scale"),
-                        )
-                        .child(
-                            div()
-                                .text_size(px(TEXT_TECHNICAL))
-                                .text_color(rgb(p.muted))
-                                .child("Interface size in 25% steps"),
-                        ),
-                )
-                .child(
-                    div()
-                        .flex()
-                        .flex_wrap()
-                        .gap_2()
-                        .children(SCALES.into_iter().enumerate().map(|(si, scale)| {
-                            let is_active = current_scale == scale;
-                            action_chip(("display-scale", si), format_scale(scale), p, is_active)
-                                .role(Role::RadioButton)
-                                .aria_label(format!("Scale {}", format_scale(scale)))
-                                .aria_toggled(toggled(is_active))
-                                .aria_disabled(in_flight)
-                                .when(in_flight, |d| d.opacity(0.45))
-                                .on_click(cx.listener(move |this, _, window, cx| {
-                                    if this.pages.displays.state.set_scale(selected, scale) {
-                                        if this.close_guard.confirming_close {
-                                            this.dismiss_close_confirmation(window, cx);
-                                        } else {
-                                            cx.notify();
-                                        }
-                                    }
-                                }))
-                        })),
-                ),
-        );
-
-        let current_mode = draft.mode();
-        let live_mode = DisplayMode {
-            width: output.width,
-            height: output.height,
-            refresh: output.refresh,
-        };
-        let modes = dedup_sorted_modes(&output.modes, current_mode);
-        let mut mode_list = div()
-            .rounded(px(12.))
-            .border_1()
-            .border_color(rgb(p.line))
-            .bg(rgb(p.surface))
-            .overflow_hidden()
-            .flex()
-            .flex_col();
-
-        for (mi, mode) in modes.into_iter().enumerate() {
-            let is_selected = mode == current_mode;
-            let is_live = mode == live_mode;
-            mode_list = mode_list.child(
-                div()
-                    .id(("display-mode", mi))
-                    .role(Role::RadioButton)
-                    .aria_label(format!(
-                        "{} × {} @ {}",
-                        mode.width,
-                        mode.height,
-                        format_refresh(mode.refresh)
-                    ))
-                    .aria_toggled(toggled(is_selected))
-                    .aria_disabled(in_flight)
-                    .px_4()
-                    .py_3()
-                    .when(mi > 0, |d| d.border_t_1().border_color(rgb(p.line)))
-                    .when(is_selected, |d| d.bg(rgb(p.canvas)))
-                    .flex()
-                    .items_center()
-                    .justify_between()
-                    .when(in_flight, |d| d.opacity(0.45))
-                    .when(!in_flight, |d| d.cursor_pointer().hover(|s| s.opacity(0.88)))
-                    .child(
-                        div()
-                            .flex()
-                            .items_center()
-                            .gap_3()
-                            .child(
-                                div()
-                                    .text_size(px(13.))
-                                    .font_weight(if is_selected {
-                                        FontWeight::BOLD
-                                    } else {
-                                        FontWeight::SEMIBOLD
-                                    })
-                                    .child(format!("{} × {}", mode.width, mode.height)),
-                            )
-                            .child(
-                                div()
-                                    .font_family(FONT_MONO)
-                                    .text_size(px(TEXT_SUPPORTING))
-                                    .text_color(rgb(p.muted))
-                                    .child(format_refresh(mode.refresh)),
-                            ),
-                    )
-                    .child(
-                        div()
-                            .flex()
-                            .items_center()
-                            .gap_2()
-                            .when(is_selected, |d| {
-                                d.child(div().size(px(7.)).rounded_full().bg(rgb(p.accent)))
-                            })
-                            .child(
-                                div()
-                                    .text_size(px(11.))
-                                    .font_weight(FontWeight::SEMIBOLD)
-                                    .text_color(rgb(if is_selected { p.text } else { p.muted }))
-                                    .child(if is_selected {
-                                        "Selected"
-                                    } else if is_live {
-                                        "Current"
-                                    } else {
-                                        ""
-                                    }),
-                            ),
-                    )
-                    .on_click(cx.listener(move |this, _, window, cx| {
-                        if this.pages.displays.state.set_mode(selected, mode) {
-                            if this.close_guard.confirming_close {
-                                this.dismiss_close_confirmation(window, cx);
-                            } else {
-                                cx.notify();
-                            }
-                        }
-                    })),
-            );
+        let many = data.outputs.len() > 1;
+        let rows = self
+            .choices
+            .rows(|this| &mut this.pages.displays.choices, !in_flight, p, window, cx);
+        let compact = Layout::fit(window) == Layout::Compact;
+        page = page.child(overview(data, p, window));
+        if many {
+            page = page.child(arrangement(data, !in_flight, p, window, cx));
         }
+        let mut controls = card(p).p_2().gap(px(6.));
+        if many {
+            controls = controls.child(rows.row(
+                &self.display,
+                data.numbered(selected),
+                data.outputs.iter().enumerate().map(|(i, output)| {
+                    let mut label = data.numbered(i);
+                    if !data.drafts[i].matches_output(output) {
+                        label.push_str(" · Pending");
+                    }
+                    (label, i == selected)
+                }),
+                |this, index, cx| {
+                    this.pages.displays.state.select_display(index);
+                    cx.notify();
+                },
+            ));
+        }
+        let modes = data.modes();
+        let options = modes
+            .iter()
+            .map(|&mode| (mode_label(mode), draft.mode() == mode))
+            .collect::<Vec<_>>();
+        controls = controls
+            .child(rows.row(
+                &self.scale,
+                format_scale(draft.scale),
+                SCALES.map(|scale| (format_scale(scale), draft.scale == scale)),
+                move |this, index, cx| {
+                    if this.pages.displays.state.set_scale(selected, SCALES[index]) {
+                        this.close_guard.keep_editing();
+                        cx.notify();
+                    }
+                },
+            ))
+            .child(rows.row(
+                &self.resolution,
+                mode_label(draft.mode()),
+                options,
+                move |this, index, cx| {
+                    if this.pages.displays.state.set_mode(selected, modes[index]) {
+                        this.close_guard.keep_editing();
+                        cx.notify();
+                    }
+                },
+            ));
+        if many {
+            let placements = data.placements();
+            let value = placements.iter().find(|(_, selected)| *selected).map_or_else(
+                || format!("Custom ({}, {})", draft.x, draft.y),
+                |(value, _)| value.clone(),
+            );
+            controls = controls.child(rows.row(&self.position, value, placements, |this, index, cx| {
+                if this.pages.displays.state.arrange_selected(RelativeSide::ALL[index]) {
+                    this.close_guard.keep_editing();
+                    cx.notify();
+                }
+            }));
+        }
+        page.child(controls).when(compact, |d| d.child(details(data, p)))
+    }
+}
 
-        page.child(
+impl DisplaysData {
+    fn numbered(&self, index: usize) -> String {
+        format!("{} · {}", index + 1, self.outputs[index].name)
+    }
+
+    fn modes(&self) -> Vec<DisplayMode> {
+        let output = &self.outputs[self.selected];
+        let live = OutputDraft::from_output(output).mode();
+        let mut modes = dedup_sorted_modes(&output.modes, live);
+        let draft = self.drafts[self.selected].mode();
+        if !modes.contains(&draft) {
+            modes = dedup_sorted_modes(&modes, draft);
+        }
+        modes
+    }
+
+    fn placements(&self) -> [(String, bool); 4] {
+        let anchor = &self.outputs[usize::from(self.selected == 0)].name;
+        RelativeSide::ALL.map(|side| {
+            let label = match side {
+                RelativeSide::Left | RelativeSide::Right => format!("{} of {anchor}", side.label()),
+                RelativeSide::Above | RelativeSide::Below => format!("{} {anchor}", side.label()),
+            };
+            let draft = &self.drafts[self.selected];
+            (
+                label,
+                side.position(&self.drafts, self.selected) == Some((draft.x, draft.y)),
+            )
+        })
+    }
+}
+
+fn mode_label(mode: DisplayMode) -> String {
+    format!("{}×{} · {}", mode.width, mode.height, format_refresh(mode.refresh))
+}
+
+fn comparison(data: &DisplaysData, stacked: bool) -> Option<String> {
+    let live = &data.outputs[data.selected];
+    let draft = &data.drafts[data.selected];
+    let mut previous = Vec::new();
+    if live.scale != draft.scale {
+        previous.push(format_scale(live.scale));
+    }
+    if (live.width, live.height) != (draft.width, draft.height) {
+        previous.push(format!("{}×{}", live.width, live.height));
+    }
+    if live.refresh != draft.refresh {
+        previous.push(format_refresh(live.refresh));
+    }
+    if (live.x, live.y) != (draft.x, draft.y) {
+        previous.push(format!("Position ({}, {})", live.x, live.y));
+    }
+    let kind = if data.needs_refresh { "Unverified" } else { "Active" };
+    if stacked && previous.len() > 1 {
+        let heading = if live.scale != draft.scale {
+            format!("{kind} · {}", previous.remove(0))
+        } else if data.needs_refresh {
+            kind.into()
+        } else {
+            "Active settings".into()
+        };
+        return Some(format!("{heading}\n{}", previous.join(" · ")));
+    }
+    (!previous.is_empty()).then(|| format!("{kind} · {}", previous.join(" · ")))
+}
+
+fn overview(data: &DisplaysData, p: Palette, window: &Window) -> Div {
+    let compact = Layout::fit(window) == Layout::Compact;
+    let output = &data.outputs[data.selected];
+    let draft = &data.drafts[data.selected];
+    let value = format_scale(draft.scale);
+    let mode = mode_label(draft.mode());
+    let title = format!("{}, {value}, {mode}", output.name);
+    let status = comparison(data, choices::stacked(window));
+    let tight = compact && status.is_some();
+    let summary = div()
+        .debug_selector(|| "Display summary".into())
+        .flex()
+        .flex_col()
+        .min_w_0()
+        .gap(px(1.))
+        .line_height(px(if tight { 15. } else { 17. }))
+        .child(
             div()
                 .flex()
-                .flex_col()
-                .gap_2()
+                .flex_wrap()
+                .gap_x_2()
+                .items_center()
                 .child(
                     div()
-                        .text_size(px(14.))
+                        .min_w_0()
                         .font_weight(FontWeight::SEMIBOLD)
-                        .child("Resolution & refresh rate"),
+                        .text_size(px(TEXT_SECTION))
+                        .child(output.name.clone()),
                 )
-                .child(mode_list),
+                .when(compact, |d| d.child(div().text_size(px(TEXT_LABEL)).child(value))),
         )
-        .child(div().text_size(px(12.)).text_color(rgb(p.muted)).child(
-            "Applied display settings take effect immediately and are remembered for this monitor across sessions.",
-        ))
+        .when(compact, |d| {
+            d.child(div().text_size(px(TEXT_LABEL)).text_color(rgb(p.muted)).child(mode))
+        })
+        .when(!compact, |d| d.child(details(data, p)));
+    let overview = div()
+        .flex()
+        .flex_col()
+        .gap(px(if tight { 1. } else { 4. }))
+        .min_w_0()
+        .child(summary)
+        .id("display-overview")
+        .role(Role::Group)
+        .aria_label(title)
+        .when_some(status, |d, status| {
+            d.aria_description(format!("Pending changes. {status}")).child(
+                div()
+                    .debug_selector(|| "Display comparison".into())
+                    .text_size(px(TEXT_SUPPORTING))
+                    .line_height(px(if tight { 14. } else { 16. }))
+                    .child(status),
+            )
+        });
+    div().child(overview)
+}
+
+fn details(data: &DisplaysData, p: Palette) -> Div {
+    let output = &data.outputs[data.selected];
+    let draft = &data.drafts[data.selected];
+    let (width, height) = logical_size(draft.width, draft.height, draft.scale);
+    let mut fields = Vec::new();
+    if !output.identity.trim().is_empty() {
+        fields.push(output.identity.clone());
     }
+    fields.push(format!("Logical size {width}×{height}"));
+    if data.outputs.len() > 1 || (draft.x, draft.y) != (output.x, output.y) {
+        fields.push(format!("Position ({}, {})", draft.x, draft.y));
+    }
+    let label = fields.join(" · ");
+    div().child(
+        div()
+            .id("display-details")
+            .role(Role::Group)
+            .aria_label(label.clone())
+            .min_w_0()
+            .text_size(px(TEXT_SUPPORTING))
+            .text_color(rgb(p.muted))
+            .child(label),
+    )
+}
+
+fn arrangement(data: &DisplaysData, enabled: bool, p: Palette, window: &Window, cx: &Context<Settings>) -> Div {
+    let layout = Layout::fit(window);
+    let width = (f32::from(window.viewport_size().width) - layout.sidebar() - 2. * layout.inset(window)).max(1.);
+    let height = if layout == Layout::Compact { 56. } else { 112. };
+    let rects = project_diagram(&data.drafts, width, height, 4.);
+    div()
+        .debug_selector(|| "Display arrangement".into())
+        .w_full()
+        .h(px(height))
+        .relative()
+        .children(
+            data.outputs
+                .iter()
+                .zip(rects)
+                .enumerate()
+                .map(|(index, (output, rect))| {
+                    let selected = data.selected == index;
+                    let label = (index + 1).to_string();
+                    let node = div()
+                        .id(("display-node", index))
+                        .role(Role::RadioButton)
+                        .aria_label(format!("Display {}", output.name))
+                        .aria_description(data.numbered(index))
+                        .aria_toggled(toggled(selected))
+                        .aria_disabled(!enabled)
+                        .absolute()
+                        .left(px(rect.x))
+                        .top(px(rect.y))
+                        .w(px(rect.width))
+                        .h(px(rect.height))
+                        .rounded(px(5.))
+                        .border_2()
+                        .border_color(rgb(if selected { p.focus } else { p.line }))
+                        .bg(rgb(if selected { p.surface_elevated } else { p.surface }))
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .overflow_hidden()
+                        .when(rect.width >= 20. && rect.height >= 20., |d| {
+                            d.child(
+                                div()
+                                    .text_size(px(TEXT_SUPPORTING))
+                                    .font_weight(FontWeight::SEMIBOLD)
+                                    .child(label),
+                            )
+                        })
+                        .when(enabled, |d| {
+                            d.cursor_pointer().hover(move |s| s.bg(rgb(p.surface_elevated)))
+                        })
+                        .when(!enabled, |d| d.opacity(0.5));
+                    choices::activate(node, enabled, cx, move |this, w, cx| {
+                        let page = &mut this.pages.displays;
+                        page.choices.hide();
+                        page.state.select_display(index);
+                        page.display.focus(w, cx);
+                        this.navigation.reveal = true;
+                        cx.notify();
+                    })
+                }),
+        )
 }
 
 #[cfg(test)]

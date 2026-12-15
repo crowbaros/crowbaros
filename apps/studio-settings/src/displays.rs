@@ -21,6 +21,20 @@ pub(crate) enum RelativeSide {
 impl RelativeSide {
     pub(crate) const ALL: [Self; 4] = [Self::Left, Self::Right, Self::Above, Self::Below];
 
+    pub(crate) fn position(self, drafts: &[OutputDraft], selected: usize) -> Option<(i32, i32)> {
+        let anchor = drafts.get(usize::from(selected == 0))?;
+        let screen = drafts.get(selected)?;
+        let (aw, ah) = logical_size(anchor.width, anchor.height, anchor.scale);
+        let (w, h) = logical_size(screen.width, screen.height, screen.scale);
+        let (x, y) = (anchor.x, anchor.y);
+        Some(match self {
+            Self::Left => (x.checked_sub(w)?, y),
+            Self::Right => (x.checked_add(aw)?, y),
+            Self::Above => (x, y.checked_sub(h)?),
+            Self::Below => (x, y.checked_add(ah)?),
+        })
+    }
+
     pub(crate) fn label(self) -> &'static str {
         match self {
             Self::Left => "Left",
@@ -68,20 +82,13 @@ pub(crate) fn format_refresh(mhz: i32) -> String {
     if mhz <= 0 {
         return "Default".into();
     }
-    if mhz % 1000 == 0 {
-        return format!("{} Hz", mhz / 1000);
-    }
-    let formatted = format!("{:.2}", f64::from(mhz) / 1000.0);
-    let trimmed = formatted.trim_end_matches('0').trim_end_matches('.');
-    format!("{trimmed} Hz")
+    format!("{} Hz", f64::from(mhz) / 1000.0)
 }
 
 pub(crate) fn logical_size(width: i32, height: i32, scale_120: i32) -> (i32, i32) {
-    let scale = if scale_120 > 0 { scale_120 } else { 120 };
-    (
-        ((i64::from(width) * 120) / i64::from(scale)).max(1) as i32,
-        ((i64::from(height) * 120) / i64::from(scale)).max(1) as i32,
-    )
+    let scale = i64::from(if scale_120 > 0 { scale_120 } else { 120 });
+    let logical = |pixels: i32| ((i64::from(pixels) * 120 + scale / 2) / scale).max(1) as i32;
+    (logical(width), logical(height))
 }
 
 pub(crate) fn dedup_sorted_modes(modes: &[DisplayMode], current: DisplayMode) -> Vec<DisplayMode> {
@@ -105,32 +112,38 @@ pub(crate) fn dedup_sorted_modes(modes: &[DisplayMode], current: DisplayMode) ->
     list
 }
 
-/// Repositions `selected` relative to the anchor output (index 0, or index 1
-/// when index 0 itself is selected) and normalizes the layout origin to (0, 0).
+fn origin(drafts: &[OutputDraft]) -> (i32, i32) {
+    drafts
+        .iter()
+        .fold((i32::MAX, i32::MAX), |(x, y), d| (x.min(d.x), y.min(d.y)))
+}
+
 pub(crate) fn arrange_relative(drafts: &mut [OutputDraft], selected: usize, side: RelativeSide) {
-    if drafts.len() < 2 || selected >= drafts.len() {
+    let Some(position) = side.position(drafts, selected) else {
+        return;
+    };
+    let before = (drafts[selected].x, drafts[selected].y);
+    if position == before {
         return;
     }
-    let anchor = if selected == 0 { 1 } else { 0 };
-    let (anchor_w, anchor_h) = logical_size(drafts[anchor].width, drafts[anchor].height, drafts[anchor].scale);
-    let (sel_w, sel_h) = logical_size(drafts[selected].width, drafts[selected].height, drafts[selected].scale);
-    let (ax, ay) = (drafts[anchor].x, drafts[anchor].y);
-    let (nx, ny) = match side {
-        RelativeSide::Left => (ax - sel_w, ay),
-        RelativeSide::Right => (ax + anchor_w, ay),
-        RelativeSide::Above => (ax, ay - sel_h),
-        RelativeSide::Below => (ax, ay + anchor_h),
+    let (left, top) = origin(drafts);
+    (drafts[selected].x, drafts[selected].y) = position;
+    let (x, y) = origin(drafts);
+    if (x, y) == (left, top) {
+        return;
+    }
+    let shifted = |d: &OutputDraft| {
+        Some((
+            left.checked_add_unsigned(d.x.abs_diff(x))?,
+            top.checked_add_unsigned(d.y.abs_diff(y))?,
+        ))
     };
-    drafts[selected].x = nx;
-    drafts[selected].y = ny;
-
-    let min_x = drafts.iter().map(|d| d.x).min().unwrap_or(0);
-    let min_y = drafts.iter().map(|d| d.y).min().unwrap_or(0);
-    if min_x != 0 || min_y != 0 {
-        for d in drafts.iter_mut() {
-            d.x -= min_x;
-            d.y -= min_y;
-        }
+    let Some(positions) = drafts.iter().map(shifted).collect::<Option<Vec<_>>>() else {
+        (drafts[selected].x, drafts[selected].y) = before;
+        return;
+    };
+    for (draft, position) in drafts.iter_mut().zip(positions) {
+        (draft.x, draft.y) = position;
     }
 }
 
@@ -165,8 +178,8 @@ pub(crate) fn project_diagram(drafts: &[OutputDraft], canvas_w: f32, canvas_h: f
         .map(|(x, y, w, h)| DiagramRect {
             x: offset_x + (x - min_x) * factor,
             y: offset_y + (y - min_y) * factor,
-            width: (w * factor).max(48.0),
-            height: (h * factor).max(36.0),
+            width: w * factor,
+            height: h * factor,
         })
         .collect()
 }
@@ -234,7 +247,8 @@ mod tests {
 
         assert_eq!(format_refresh(60000), "60 Hz");
         assert_eq!(format_refresh(120000), "120 Hz");
-        assert_eq!(format_refresh(59951), "59.95 Hz");
+        assert_eq!(format_refresh(59950), "59.95 Hz");
+        assert_eq!(format_refresh(59951), "59.951 Hz");
         assert_eq!(format_refresh(59900), "59.9 Hz");
         assert_eq!(format_refresh(0), "Default");
     }
@@ -244,6 +258,10 @@ mod tests {
         assert_eq!(logical_size(3840, 2160, 120), (3840, 2160));
         assert_eq!(logical_size(3840, 2160, 150), (3072, 1728));
         assert_eq!(logical_size(3840, 2160, 240), (1920, 1080));
+        assert_eq!(logical_size(2560, 1440, 180), (1707, 960));
+        assert_eq!(logical_size(1440, 2560, 180), (960, 1707));
+        assert_eq!(logical_size(1365, 767, 240), (683, 384));
+        assert_eq!(logical_size(640, 400, 330), (233, 145));
         assert_eq!(logical_size(1280, 720, 0), (1280, 720));
     }
 
@@ -321,6 +339,81 @@ mod tests {
         arrange_relative(&mut drafts, 1, RelativeSide::Right);
         assert_eq!((drafts[0].x, drafts[0].y), (0, 0));
         assert_eq!((drafts[1].x, drafts[1].y), (1920, 0));
+    }
+
+    #[test]
+    fn keeping_a_relative_position_preserves_the_origin_on_both_axes() {
+        for (x, y, side) in [
+            (680, 480, RelativeSide::Left),
+            (1320, 480, RelativeSide::Right),
+            (1000, 240, RelativeSide::Above),
+            (1000, 720, RelativeSide::Below),
+        ] {
+            let first = sample_output("DP-1", 640, 480, 1000, 480, 240);
+            let other = sample_output("DP-2", 320, 240, x, y, 120);
+            let mut drafts = [OutputDraft::from_output(&first), OutputDraft::from_output(&other)];
+            let before = drafts.clone();
+            arrange_relative(&mut drafts, 1, side);
+            assert_eq!(drafts, before);
+        }
+    }
+
+    #[test]
+    fn changing_position_and_back_returns_to_the_same_offset_desktop() {
+        for (x, y) in [(1920, 80), (-1920, -80)] {
+            let first = sample_output("DP-1", 2560, 1440, x, y, 180);
+            let second = sample_output("DP-2", 1920, 1080, x + 1707, y, 120);
+            let mut drafts = [OutputDraft::from_output(&first), OutputDraft::from_output(&second)];
+            let original = drafts.clone();
+            arrange_relative(&mut drafts, 1, RelativeSide::Below);
+            assert_eq!((drafts[1].x, drafts[1].y), (x, y + 960));
+            assert_eq!(drafts[0], original[0]);
+            for side in [RelativeSide::Above, RelativeSide::Left, RelativeSide::Right] {
+                arrange_relative(&mut drafts, 1, side);
+                assert_eq!(origin(&drafts), (x, y));
+                assert_eq!(side.position(&drafts, 1), Some((drafts[1].x, drafts[1].y)));
+            }
+            assert_eq!(drafts, original);
+        }
+    }
+
+    #[test]
+    fn moving_a_screen_cannot_shift_another_past_the_coordinate_limit() {
+        let mut drafts = [
+            sample_output("DP-1", 1920, 1080, 0, 0, 120),
+            sample_output("DP-2", 1920, 1080, 1920, 0, 120),
+            sample_output("DP-3", 640, 480, i32::MAX - 640, 0, 120),
+        ]
+        .map(|o| OutputDraft::from_output(&o));
+        let original = drafts.clone();
+        arrange_relative(&mut drafts, 1, RelativeSide::Left);
+        assert_eq!(drafts, original);
+    }
+
+    #[test]
+    fn a_small_diagram_keeps_each_screen_in_proportion_inside_the_stage() {
+        let drafts = [
+            sample_output("DP-1", 3840, 2160, 0, 0, 120),
+            sample_output("HDMI-A-1", 1920, 1080, 3840, 0, 240),
+            sample_output("DP-2", 800, 600, 4800, 0, 240),
+        ]
+        .map(|o| OutputDraft::from_output(&o));
+        for (width, height) in [(165., 56.), (260., 96.), (900., 120.)] {
+            let rects = project_diagram(&drafts, width, height, 4.);
+            assert_eq!(rects.len(), drafts.len());
+            for rect in &rects {
+                assert!(rect.x >= 3.99 && rect.y >= 3.99);
+                assert!(
+                    rect.x + rect.width <= width - 3.99 && rect.y + rect.height <= height - 3.99,
+                    "{rect:?} in {width} by {height}"
+                );
+            }
+            assert!(
+                rects
+                    .windows(2)
+                    .all(|pair| (pair[0].x + pair[0].width - pair[1].x).abs() < 0.01)
+            );
+        }
     }
 
     #[test]

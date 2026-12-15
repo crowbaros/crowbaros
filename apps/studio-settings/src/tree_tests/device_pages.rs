@@ -102,7 +102,7 @@ fn the_display_draft_owns_the_footer_until_it_is_undone(cx: &mut TestAppContext)
     let (_, cx) = cx.add_window_view(|w, cx| Settings::new(paths, backends, w, cx));
     resize(cx, 980., 720.);
     click_control(cx, Role::Tab, "Displays");
-    click_control(cx, Role::RadioButton, "Scale 150%");
+    super::displays::change_scale(cx, "150%");
     keypress(cx, "f5");
     resize(cx, 213., 133.);
     let tree = assert_window_tree(cx);
@@ -168,7 +168,7 @@ fn a_failed_display_draft_cannot_be_discarded_by_an_error_action(cx: &mut TestAp
     let (view, cx) = cx.add_window_view(|w, cx| Settings::new(paths, backends, w, cx));
     resize(cx, 980., 720.);
     click_control(cx, Role::Tab, "Displays");
-    click_control(cx, Role::RadioButton, "Scale 150%");
+    super::displays::change_scale(cx, "150%");
     let message = "The display did not accept the requested scale.";
     view.update(cx, |this, cx| {
         this.pages
@@ -270,9 +270,9 @@ fn compact_display_errors_explain_an_unverified_partial_apply_through_undo(cx: &
     let (view, cx) = cx.add_window_view(|w, cx| Settings::new(paths, backends, w, cx));
     resize(cx, 980., 720.);
     click_control(cx, Role::Tab, "Displays");
-    click_control(cx, Role::RadioButton, "Scale 150%");
+    super::displays::change_scale(cx, "150%");
     click_control(cx, Role::RadioButton, "Display HDMI-A-1");
-    click_control(cx, Role::RadioButton, "Scale 125%");
+    super::displays::change_scale(cx, "125%");
     resize(cx, 213., 133.);
     click_control(cx, Role::Button, "Apply changes");
     let details = |cx: &mut VisualTestContext| {
@@ -290,6 +290,10 @@ fn compact_display_errors_explain_an_unverified_partial_apply_through_undo(cx: &
         assert_eq!(alert.name, description);
         alert.name.clone()
     };
+    assert_eq!(
+        super::displays::summary_description(cx, "HDMI-A-1, 125%, 1920×1080 · 60 Hz").as_deref(),
+        Some("Pending changes. Unverified · 100%")
+    );
     let applied = details(cx);
     assert!(assert_window_tree(cx).find(Role::Button, "Refresh").is_none());
     keypress(cx, "end");
@@ -366,7 +370,7 @@ fn refreshing_after_undo_shows_the_display_read_in_progress(cx: &mut TestAppCont
     let (view, cx) = cx.add_window_view(|w, cx| Settings::new(paths, backends, w, cx));
     resize(cx, 980., 720.);
     click_control(cx, Role::Tab, "Displays");
-    click_control(cx, Role::RadioButton, "Scale 150%");
+    super::displays::change_scale(cx, "150%");
     click_control(cx, Role::Button, "Undo");
     resize(cx, 213., 133.);
     visible(cx, Role::Status, "Display changes reset.");
@@ -659,7 +663,7 @@ fn the_first_lines_of_system_pages_leave_room_for_the_scrollbar() {
     let dir = tempfile::tempdir().unwrap();
     let (paths, backends) = fake_backends(&dir);
     let (_, cx) = app.add_window_view(|w, cx| Settings::new(paths, backends, w, cx));
-    for (page, label) in [("Default Apps", "Web Browser"), ("Displays", "Display count")] {
+    for (page, label) in [("Default Apps", "Web Browser"), ("Displays", "Display summary")] {
         resize(cx, 980., 720.);
         click_control(cx, Role::Tab, page);
         for width in [209., 213., 284., 316., 456., 640.] {
@@ -684,7 +688,7 @@ fn the_display_status_fits_beside_the_actions_in_a_compact_window() {
     click_control(cx, Role::Tab, "Displays");
     for draft in [true, false] {
         if draft {
-            click_control(cx, Role::RadioButton, "Scale 150%");
+            super::displays::change_scale(cx, "150%");
         } else {
             keypress(cx, "ctrl-z");
             keypress(cx, "f5");
@@ -981,7 +985,7 @@ fn lose_control_while_closing(cx: &mut TestAppContext, page: PageId, role: Role,
     let (view, cx) = cx.add_window_view(|w, cx| Settings::new(paths, backends, w, cx));
     resize(cx, 980., 720.);
     click_control(cx, Role::Tab, "Displays");
-    click_control(cx, Role::RadioButton, "Scale 150%");
+    super::displays::change_scale(cx, "150%");
     click_control(cx, Role::Tab, page.label());
     click_control(cx, Role::Button, "Refresh");
     keypress(cx, "shift-tab");

@@ -758,7 +758,7 @@ fn returning_from_navigation_or_a_close_prompt_leaves_the_choices_ready_to_open(
     let (_, cx) = cx.add_window_view(|w, cx| Settings::new(paths, backends, w, cx));
     resize(cx, 980., 720.);
     click_control(cx, Role::Tab, "Displays");
-    click_control(cx, Role::RadioButton, "Scale 150%");
+    super::displays::change_scale(cx, "150%");
     for (page, field) in [
         ("Input", "Keyboard layout: English (US)"),
         ("Power", "Screen lock: 5 minutes"),

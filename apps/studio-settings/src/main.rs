@@ -250,8 +250,11 @@ impl Settings {
         if self.pages.any_save_busy() {
             return;
         }
-        if self.pages.active_mut(self.page).save(cx) && self.close_guard.confirming_close {
-            self.dismiss_close_confirmation(window, cx);
+        if self.pages.active_mut(self.page).save(cx) {
+            self.pages.active_mut(self.page).close_choices(window, cx);
+            if self.close_guard.confirming_close {
+                self.dismiss_close_confirmation(window, cx);
+            }
         }
     }
 
@@ -260,6 +263,7 @@ impl Settings {
             return;
         }
         if self.pages.active_mut(self.page).undo(cx) {
+            self.pages.active_mut(self.page).close_choices(window, cx);
             if self.close_guard.confirming_close {
                 self.dismiss_close_confirmation(window, cx);
             }
