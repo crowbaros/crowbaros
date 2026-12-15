@@ -186,7 +186,7 @@ impl Rows<'_> {
             .role(gpui::Role::Button)
             .aria_label(format!("{name}: {value}"))
             .aria_expanded(open)
-            .when_some(field.description, |d, description| d.aria_description(description))
+            .when_some(field.description, gpui::StatefulInteractiveElement::aria_description)
             .child(
                 div()
                     .flex()
@@ -201,7 +201,7 @@ impl Rows<'_> {
                     }),
             )
             .child(layout::disclosure(open));
-        let top: Rc<Cell<Pixels>> = list.map(|l| l.top.clone()).unwrap_or_default();
+        let top: Rc<Cell<Pixels>> = list.map_or_default(|item| item.top.clone());
         let position = top.clone();
         let trigger = activate(main, enabled, cx, move |this, w, cx| {
             if open {
