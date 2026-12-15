@@ -231,3 +231,60 @@ fn accented_choices_leave_space_for_their_labels_in_a_small_window(cx: &mut Test
         keypress(cx, "right");
     }
 }
+
+#[gpui::test]
+fn a_wheel_can_reach_the_last_page_without_moving_the_selection(cx: &mut TestAppContext) {
+    use gpui::{ScrollDelta, ScrollEvent, ScrollSource, TouchPhase, point};
+    let dir = tempfile::tempdir().unwrap();
+    let (paths, backends) = fake_backends(&dir);
+    cx.update(crate::bind_settings_keys);
+    let (view, cx) = cx.add_window_view(|w, cx| Settings::new(paths, backends, w, cx));
+    resize(cx, 213., 133.);
+    keypress(cx, "ctrl-l");
+    focused(cx, Role::Tab, "Appearance");
+    cx.simulate_event(ScrollEvent {
+        position: point(px(60.), px(80.)),
+        delta: ScrollDelta::Lines(point(0., -30.)),
+        modifiers: Default::default(),
+        touch_phase: TouchPhase::Moved,
+        source: ScrollSource::Pointer,
+    });
+    cx.run_until_parked();
+    visible(cx, Role::Tab, "Storage");
+    assert_eq!(cx.read(|cx| view.read(cx).page), PageId::Appearance);
+    click_control(cx, Role::Tab, "Storage");
+    assert_eq!(cx.read(|cx| view.read(cx).page), PageId::Storage);
+}
+
+#[gpui::test]
+fn compact_history_reveals_the_selected_design_and_the_restore_prompt(cx: &mut TestAppContext) {
+    use crowbar_actions::appearance;
+    let dir = tempfile::tempdir().unwrap();
+    let (paths, backends) = fake_backends(&dir);
+    super::add_harbor(&paths);
+    appearance::apply_theme(&paths, "harbor", Some("harbor-west.png")).unwrap();
+    appearance::reset(&paths).unwrap();
+    let store = paths.theme_store();
+    let before = store.display_appearance().unwrap();
+    cx.update(crate::bind_settings_keys);
+    let (_, cx) = cx.add_window_view(|w, cx| Settings::new(paths, backends, w, cx));
+    resize(cx, 213., 133.);
+    keypress(cx, "ctrl-h");
+    for (width, height) in [(213., 133.), (316., 94.), (396., 215.), (636., 294.)] {
+        resize(cx, width, height);
+        visible(cx, Role::Status, "Selected · Revision 2 · Harbor");
+        keypress(cx, "right");
+        visible(cx, Role::Status, "Selected · Revision 1 · Nullkeel Dark");
+        keypress(cx, "left");
+        keypress(cx, "enter");
+        focused(cx, Role::Button, "Cancel");
+        visible(cx, Role::Button, "Confirm restore");
+        keypress(cx, "tab");
+        focused(cx, Role::Button, "Confirm restore");
+        keypress(cx, "escape");
+        visible(cx, Role::Status, "Selected · Revision 2 · Harbor");
+    }
+    keypress(cx, "escape");
+    focused(cx, Role::Button, "History");
+    assert_eq!(store.display_appearance().unwrap(), before);
+}
