@@ -324,6 +324,32 @@ mod tests {
     }
 
     #[test]
+    fn a_small_diagram_keeps_each_screen_in_proportion_inside_the_stage() {
+        let drafts = [
+            sample_output("DP-1", 3840, 2160, 0, 0, 120),
+            sample_output("HDMI-A-1", 1920, 1080, 3840, 0, 240),
+            sample_output("DP-2", 800, 600, 4800, 0, 240),
+        ]
+        .map(|o| OutputDraft::from_output(&o));
+        for (width, height) in [(165., 56.), (260., 96.), (900., 120.)] {
+            let rects = project_diagram(&drafts, width, height, 4.);
+            assert_eq!(rects.len(), drafts.len());
+            for rect in &rects {
+                assert!(rect.x >= 3.99 && rect.y >= 3.99);
+                assert!(
+                    rect.x + rect.width <= width - 3.99 && rect.y + rect.height <= height - 3.99,
+                    "{rect:?} in {width} by {height}"
+                );
+            }
+            assert!(
+                rects
+                    .windows(2)
+                    .all(|pair| (pair[0].x + pair[0].width - pair[1].x).abs() < 0.01)
+            );
+        }
+    }
+
+    #[test]
     fn project_diagram_fits_and_centers_displays() {
         let out0 = sample_output("DP-1", 1920, 1080, 0, 0, 120);
         let out1 = sample_output("HDMI-A-1", 1920, 1080, 1920, 0, 120);

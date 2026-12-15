@@ -7,6 +7,7 @@ mod choices;
 mod compact;
 mod default_apps;
 mod device_pages;
+mod displays;
 mod history;
 
 pub(crate) fn publish_accent(
