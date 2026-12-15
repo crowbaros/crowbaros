@@ -494,3 +494,48 @@ fn a_pointer_press_cannot_forget_a_replacement_on_the_same_row(cx: &mut TestAppC
         )]
     );
 }
+
+#[gpui::test]
+fn a_scan_press_cannot_stop_discovery_that_started_during_the_click(cx: &mut TestAppContext) {
+    use gpui::{Modifiers, MouseButton};
+    let dir = tempfile::tempdir().unwrap();
+    let (_, radio, cx) = open(cx, &dir, |_| {});
+    resize(cx, 213., 133.);
+    let tree = assert_window_tree(cx);
+    let scan = tree.find(Role::Button, "Scan").unwrap();
+    let position = scan.center_logical(cx.update(|w, _| w.scale_factor())).unwrap();
+    cx.simulate_mouse_move(position, None, Modifiers::none());
+    cx.simulate_mouse_down(position, MouseButton::Left, Modifiers::none());
+    radio.change(|adapter, _| adapter.discovering = true);
+    keypress(cx, "f5");
+    visible(cx, Role::Button, "Stop scan");
+    cx.simulate_mouse_up(position, MouseButton::Left, Modifiers::none());
+    cx.run_until_parked();
+    assert!(radio.requests().is_empty());
+    radio.reply(|adapter, _| adapter.discovering = false);
+    click_control(cx, Role::Button, "Stop scan");
+    assert_eq!(radio.requests(), [Request::Discovery("/org/bluez/hci0".into(), false)]);
+}
+
+#[gpui::test]
+fn a_power_press_cannot_reverse_an_external_power_change(cx: &mut TestAppContext) {
+    use gpui::{Modifiers, MouseButton};
+    let dir = tempfile::tempdir().unwrap();
+    let (_, radio, cx) = open(cx, &dir, |_| {});
+    resize(cx, 213., 133.);
+    let tree = assert_window_tree(cx);
+    let power = tree.find(Role::Switch, "Bluetooth power").unwrap();
+    let position = power.center_logical(cx.update(|w, _| w.scale_factor())).unwrap();
+    cx.simulate_mouse_move(position, None, Modifiers::none());
+    cx.simulate_mouse_down(position, MouseButton::Left, Modifiers::none());
+    radio.change(|adapter, _| adapter.powered = false);
+    keypress(cx, "f5");
+    assert!(assert_window_tree(cx).find(Role::Button, "Scan").is_none());
+    cx.simulate_mouse_up(position, MouseButton::Left, Modifiers::none());
+    cx.run_until_parked();
+    assert!(radio.requests().is_empty());
+    assert!(assert_window_tree(cx).find(Role::Button, "Studio Headphones").is_none());
+    radio.reply(|adapter, _| adapter.powered = true);
+    click_control(cx, Role::Switch, "Bluetooth power");
+    assert_eq!(radio.requests(), [Request::Power("/org/bluez/hci0".into(), true)]);
+}
