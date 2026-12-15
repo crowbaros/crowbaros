@@ -458,7 +458,7 @@ impl Render for Settings {
             return frame.child(self.frame_top(p, window, cx));
         }
         if self.navigation.panel == Some(Panel::Error)
-            && let Some(message) = self.pages.active(self.page).error()
+            && let Some(message) = self.page_error(layout)
         {
             return frame.child(self.error_details(message, p, window, cx));
         }
@@ -513,7 +513,7 @@ impl Render for Settings {
         let can_primary = active.can_primary();
         let primary_label = active.primary_label();
         let can_refresh = active.can_refresh();
-        let active_error = active.error();
+        let active_error = self.page_error(layout);
         let status = active.footer_status();
         let show_footer = (compact && active_error.is_some())
             || self.page != PageId::Appearance

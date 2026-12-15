@@ -429,6 +429,16 @@ impl Settings {
         .map(crate::pages::common::fresh_click)
     }
 
+    pub(crate) fn page_error(&self, layout: Layout) -> Option<String> {
+        let page = self.pages.active(self.page);
+        let message = page.error()?;
+        if layout == Layout::Compact && self.page == PageId::Displays {
+            Some(format!("{}\n{message}", page.footer_status()))
+        } else {
+            Some(message)
+        }
+    }
+
     pub(crate) fn error_action(&self, message: String, p: Palette, w: &Window, cx: &Context<Self>) -> Div {
         let button = page_action_button(
             PageAction {

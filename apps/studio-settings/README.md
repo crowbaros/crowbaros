@@ -269,7 +269,9 @@ On **Displays**, **Undo** and **Apply changes** take the place of
 means the display still uses its current settings. Choose **Apply**
 to use the draft or **Undo** to discard it. F5 leaves the draft alone.
 If Settings cannot read the displays, editing or undoing a draft keeps
-the warning visible. Use **Refresh** after Undo to check the displays again.
+the warning visible. In a small window, **Error details** takes the place
+of the status and includes the result of the last display operation.
+Use **Refresh** after Undo to check the displays again.
 
 | Current display settings | Pending display change |
 | --- | --- |

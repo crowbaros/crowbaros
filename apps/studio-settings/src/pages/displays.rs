@@ -551,7 +551,13 @@ impl SettingsPage for DisplaysPage {
         }
 
         let Some(data) = self.state.async_state.value() else {
-            return page.child(message_card(p, "No displays reported by Fulcrum."));
+            let retry = "Choose Refresh to read display settings again.";
+            return page.child(
+                message_card(p, retry)
+                    .id("display-retry")
+                    .role(Role::Status)
+                    .aria_label(retry),
+            );
         };
 
         if data.outputs.is_empty() {
