@@ -1,12 +1,18 @@
-use std::{collections::HashMap, rc::Rc};
+use std::{
+    collections::{HashMap, HashSet},
+    rc::Rc,
+};
 
 use fulcrum_sys::gles::{Gles, Texture};
 
 use crate::{model::ids::SurfaceId, xcursor::CursorImage};
 
+type FrameKey = (crate::model::scene::Tile, (i32, i32));
+
 pub struct Renderer {
     pub(crate) gles: Gles,
-    pub(crate) frames: HashMap<(crate::model::scene::Tile, (i32, i32)), Texture>,
+    pub(crate) frames: HashMap<FrameKey, Texture>,
+    pub(crate) output_frames: HashMap<u64, HashSet<FrameKey>>,
     pub(crate) icons: HashMap<SurfaceId, (u64, Texture)>,
     /// Each surface's texture of copied pixels, with the content serial and
     /// the count of the surface's commits it was uploaded at.

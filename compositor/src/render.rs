@@ -32,6 +32,7 @@ impl Renderer {
             gles,
             textures: HashMap::new(),
             frames: HashMap::new(),
+            output_frames: HashMap::new(),
             icons: HashMap::new(),
             cursors: HashMap::new(),
             agent_pointer: None,
@@ -93,18 +94,23 @@ impl Renderer {
         }
         self.icons
             .retain(|id, _| state.window_stack().iter().any(|w| w.surface == *id));
-        self.frames.retain(|key, _| {
-            scene
-                .elements
-                .iter()
-                .any(|e| matches!(e, Element::Frame { tile, rect } if *key == (*tile, tile.size(*rect))))
+        self.output_frames
+            .retain(|number, _| state.outputs().iter().any(|o| o.number == *number));
+        let mut visible = scene.output.map(|number| {
+            let keys = self.output_frames.entry(number).or_default();
+            keys.clear();
+            keys
         });
         let mut has_ask = false;
         for element in &scene.elements {
             match element {
                 Element::Frame { rect, tile } => {
                     let size = tile.size(*rect);
-                    if let std::collections::hash_map::Entry::Vacant(entry) = self.frames.entry((*tile, size)) {
+                    let key = (*tile, size);
+                    if let Some(keys) = &mut visible {
+                        keys.insert(key);
+                    }
+                    if let std::collections::hash_map::Entry::Vacant(entry) = self.frames.entry(key) {
                         let piece = tile.image(size);
                         match self.gles.upload(piece.width, piece.height, &piece.pixels) {
                             Ok(texture) => {
@@ -154,6 +160,8 @@ impl Renderer {
                 _ => {}
             }
         }
+        self.frames
+            .retain(|key, _| self.output_frames.values().any(|keys| keys.contains(key)));
         // Keep the cached ask card texture until the ask closes, even when drawing outputs without it.
         if !has_ask && state.ask_rendered_image().is_none() {
             self.ask_card = None;
@@ -466,4 +474,73 @@ pub fn render_output_with_cursor_offscreen(state: &State, output: u64, renderer:
 pub fn render_output_offscreen(state: &State, output: u64, renderer: &mut Renderer) -> io::Result<Image> {
     let scene = state.scene(output).ok_or_else(|| io::Error::other("no such output"))?;
     renderer.draw_to_image(state, &scene)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::model::{frame::HEIGHT, scene::FrameStyle};
+
+    #[test]
+    fn alternating_outputs_reuse_their_frame_textures_until_the_last_user_leaves() {
+        let Some(gles) = fulcrum_sys::skip::surfaceless_gles() else {
+            return;
+        };
+        let mut renderer = Renderer::new(gles);
+        let mut state = State::new().unwrap();
+        let first = state.add_output("TEST-1", (400, 300), 60_000);
+        let second = state.add_output("TEST-2", (600, 450), 60_000);
+        state.set_output_scale(second, 180).unwrap();
+        let decorate = |scene: &mut Scene, scale| {
+            let style = FrameStyle {
+                border: 1,
+                radius: 10,
+                shadow: 8,
+            };
+            style.decorate(
+                Rect::new(40, 40, 200, 100),
+                HEIGHT,
+                0xff49_d7e8,
+                0xff21_262c,
+                &mut scene.elements,
+            );
+            for element in &mut scene.elements {
+                if let Element::Frame { tile, rect } = element {
+                    tile.rescale(*rect, |r| crate::scene::scale_rect(r, scale));
+                    *rect = crate::scene::scale_rect(*rect, scale);
+                }
+            }
+        };
+        let mut a = state.scene(first).unwrap();
+        let mut b = state.scene(second).unwrap();
+        decorate(&mut a, 120);
+        decorate(&mut b, 180);
+        let image = renderer.draw_to_image(&state, &a).unwrap();
+        assert_eq!(image.pixel(100, 50), Some(0xff21_262c));
+        let count = renderer.frames.len();
+        assert_eq!(count, 8);
+        let bar = renderer
+            .frames
+            .values()
+            .find(|t| t.width == 1 && t.height > HEIGHT)
+            .unwrap();
+        let marker = 0xff77_22aa;
+        renderer
+            .gles
+            .update(bar, &vec![marker; bar.height as usize], 1, (0, 0, 1, bar.height));
+        renderer.draw_to_image(&state, &state.scene(second).unwrap()).unwrap();
+        assert_eq!(renderer.frames.len(), count);
+        for _ in 0..3 {
+            let other = renderer.draw_to_image(&state, &b).unwrap();
+            assert_eq!(other.pixel(150, 75), Some(0xff21_262c));
+            let again = renderer.draw_to_image(&state, &a).unwrap();
+            assert_eq!(again.pixel(100, 50), Some(marker));
+            assert_eq!(renderer.frames.len(), 2 * count);
+        }
+        state.remove_output(second);
+        renderer.draw_to_image(&state, &a).unwrap();
+        assert_eq!(renderer.frames.len(), count);
+        renderer.draw_to_image(&state, &state.scene(first).unwrap()).unwrap();
+        assert!(renderer.frames.is_empty());
+    }
 }

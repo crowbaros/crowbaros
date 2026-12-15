@@ -132,6 +132,7 @@ impl State {
                 self.push_tree(layer.surface, to_output((layer.rect.x, layer.rect.y)), &mut elements, 0);
             }
             return Some(Scene {
+                output: Some(number),
                 size: output.logical_size(),
                 background: crate::lock::LOCKED_BACKGROUND,
                 elements,
@@ -302,6 +303,7 @@ impl State {
             }
         }
         Some(Scene {
+            output: Some(number),
             size: output_logical,
             background: self.theme_colors.background(),
             elements,
@@ -431,6 +433,7 @@ impl State {
             }
         }
         let scene = Scene {
+            output: Some(number),
             size: output.logical_size(),
             background: self.theme_colors.background(),
             elements,
@@ -547,6 +550,7 @@ impl State {
             rect.overlaps(&bounds)
         });
         let scene = Scene {
+            output: None,
             size: (dst_w as i32, dst_h as i32),
             background: self.theme_colors.background(),
             elements,

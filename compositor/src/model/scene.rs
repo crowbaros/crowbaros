@@ -109,6 +109,7 @@ impl Element {
 #[doc(hidden)]
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Scene {
+    pub(crate) output: Option<u64>,
     pub size: (i32, i32),
     pub background: u32,
     pub elements: Vec<Element>,
