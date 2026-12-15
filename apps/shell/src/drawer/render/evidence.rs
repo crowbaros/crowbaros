@@ -232,11 +232,7 @@ impl AgentSurface {
                 | ThreadAction::CancelPromotion
         );
         let click = action.clone();
-        let hover = if matches!(action, ThreadAction::DraftRecheck(_)) {
-            style::mix(style::block_fill(p), p.accent, 0.21)
-        } else {
-            style::hover_fill(p)
-        };
+        let hover = style::hover_fill(p);
         div()
             .id(SharedString::from(id.clone()))
             .role(Role::Button)
@@ -522,10 +518,15 @@ impl AgentSurface {
         let observed = evidence
             .filter(|e| e.checked.is_some())
             .and_then(|e| recheck_target(e).source.as_ref());
+        let fill = if caution {
+            style::mix(style::block_fill(p), p.warning(), 0.06)
+        } else {
+            style::block_fill(p)
+        };
         let (symbol, color) = if !state.connected() {
             ("clock", p.muted)
         } else if caution {
-            ("alert", p.warning())
+            ("alert", crowbar_theme::ensure_contrast(p.warning(), fill, 4.5))
         } else if observed.is_some_and(|s| s.revision.is_some()) {
             ("check", p.success())
         } else if observed.is_some() {
@@ -543,7 +544,7 @@ impl AgentSurface {
         let mut panel = div()
             .w_full()
             .rounded(px(style::RADIUS_M))
-            .bg(rgb(style::block_fill(p)))
+            .bg(rgb(fill))
             .px(px(12.))
             .py(px(8.))
             .flex()
@@ -618,23 +619,17 @@ impl AgentSurface {
                     "Edit a message to this reviewer about turn {} before sending",
                     recheck_target(record).turn
                 );
+                let action = ThreadAction::DraftRecheck(child.into());
+                let available = enabled && state.can_send();
+                let recheck = if caution {
+                    self.primary_button("draft-recheck", "Draft recheck", action, available, p, cx)
+                } else {
+                    self.evidence_action(action, "Draft recheck".into(), available, p, cx)
+                };
                 actions = actions.child(
-                    self.evidence_action(
-                        ThreadAction::DraftRecheck(child.into()),
-                        "Draft recheck".into(),
-                        enabled && state.can_send(),
-                        p,
-                        cx,
-                    )
-                    .aria_description(tip.clone())
-                    .min_h(px(28.))
-                    .px(px(10.))
-                    .when(caution && enabled && state.can_send(), |b| {
-                        let fill = style::mix(style::block_fill(p), p.accent, 0.14);
-                        b.bg(rgb(fill))
-                            .text_color(rgb(crowbar_theme::ensure_contrast(p.accent, fill, 4.5)))
-                    })
-                    .tooltip(move |_, cx| cx.new(|_| style::Tip::new(tip.clone(), p)).into()),
+                    recheck
+                        .aria_description(tip.clone())
+                        .tooltip(move |_, cx| cx.new(|_| style::Tip::new(tip.clone(), p)).into()),
                 );
             } else if !controller.confirm_promotion && !controller.draft.is_empty() && controller.pending_ask.is_none()
             {
