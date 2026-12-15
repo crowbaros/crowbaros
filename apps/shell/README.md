@@ -138,6 +138,14 @@ historical behavior evidence, not a current Fedora workflow.
   workspace, click to restore or right-click for Restore and Close. Close puts
   away the popped-out Agent window. After five icons, `+N` opens a scrollable
   list of the remaining windows. Hover or focus a row to reveal Close.
+  A double-click on a shelf icon restores just that window.
+- When the dock fills up, use the arrows to page through the apps and
+  minimized windows, or scroll the wheel over the dock to move by whole
+  icons. Applications stays on the left and the minimized count stays on
+  the right when there are more than five minimized windows. An open menu
+  keeps its icon in view as the display changes.
+  [Apps at 300%](docs/assets/dock-pages-apps.webp) ·
+  [Windows at 300%](docs/assets/dock-pages-windows.webp)
 - In dock menus, Up and Down move between rows. Left and Right move between a
   window and its secondary action. Tab and Shift+Tab visit every action.
   Home and End reach the first and last rows. Press Enter or Space to act,

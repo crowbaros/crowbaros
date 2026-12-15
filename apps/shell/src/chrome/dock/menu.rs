@@ -123,11 +123,7 @@ impl Menu {
             &model.dock.minimized_order,
             &model.snapshot,
         );
-        let fit = super::dock_fit_with_shelf(
-            model.dock.slots.len(),
-            dock::shelf_slot_count(entries.len()),
-            display_width,
-        );
+        let fit = super::DockFit::for_model(model, &entries, display_width, Some(target));
         let label = target.label(model, &entries, fit)?;
         match target {
             Target::Applications => return None,
@@ -315,7 +311,6 @@ pub(super) struct DockMenu {
 impl Popover for DockMenu {
     fn close(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         clear_active_popover_if(&self.model, ActivePopover::is::<Self>, cx);
-        self.model.update(cx, |m, _| m.dock_menu_for = None);
         window.remove_window();
         cx.refresh_windows();
     }
@@ -606,7 +601,7 @@ impl Render for DockMenu {
     fn render(&mut self, w: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let model = self.model.read(cx);
         let p = model.palette();
-        let Some(mut menu) = Menu::for_target(&self.target, model, Some(f32::from(w.viewport_size().width))) else {
+        let Some(mut menu) = Menu::for_target(&self.target, model, super::display_width(w, cx)) else {
             cx.defer_in(w, Self::close);
             return div().size_full().into_any_element();
         };
@@ -720,10 +715,11 @@ fn toggle(model: Entity<Model>, target: Target, cx: &mut App) {
     let Some(first) = menu.rows.into_iter().next() else {
         return;
     };
-    let (namespace, app) = match &target {
-        Target::App(id) => ("dock-menu", Some(id.clone())),
-        Target::Window(_) => ("dock-shelf-menu", None),
-        Target::Overflow => ("dock-minimized", None),
+    let menu_for = target.clone();
+    let namespace = match &target {
+        Target::App(_) => "dock-menu",
+        Target::Window(_) => "dock-shelf-menu",
+        Target::Overflow => "dock-minimized",
         Target::Applications => return,
     };
     let owner = model.clone();
@@ -755,7 +751,7 @@ fn toggle(model: Entity<Model>, target: Target, cx: &mut App) {
         Ok(w) => {
             model.update(cx, |m, _| {
                 m.active_popover = Some(ActivePopover::new(w));
-                m.dock_menu_for = app;
+                m.dock_menu_for = Some(menu_for);
             });
             cx.refresh_windows();
         }

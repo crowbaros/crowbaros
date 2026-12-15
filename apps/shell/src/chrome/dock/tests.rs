@@ -1,8 +1,9 @@
 // SPDX-License-Identifier: MIT
 mod compact;
+mod crowded;
 
-use super::{DOCK_WIDTH, Dock, compositor, dock_fit, shelf_slot_offset};
-use crate::{launcher_client::LauncherClient, tests::test_model};
+use super::{Dock, DockFit, compositor};
+use crate::{launcher_client::LauncherClient, tests::test_model, ui::DOCK_WIDTH};
 use gpui::{TestAppContext, point, px};
 
 fn minimized(address: &str) -> compositor::Client {
@@ -20,17 +21,14 @@ fn a_restored_window_loses_its_dock_label_without_another_mouse_event(cx: &mut T
     let model = test_model(LauncherClient::default(), cx);
     model.update(cx, |m, _| m.snapshot.clients.push(minimized("studio")));
     let (dock, win) = cx.add_window_view(|_, _| Dock {
-        model: model.clone(),
-        hovered: None,
-        width: DOCK_WIDTH,
         drawn: true,
-        pulse_redraw: None,
+        ..Dock::new(model.clone(), DOCK_WIDTH)
     });
     win.run_until_parked();
     let center = win.update(|w, _| {
         let size = w.viewport_size();
         point(
-            size.width / 2. + px(shelf_slot_offset(0, 1, 0, dock_fit(0, None))),
+            size.width / 2. + px(DockFit::new(0, 1, None).shelf_offset(0)),
             size.height - px(24.),
         )
     });
@@ -49,10 +47,10 @@ fn a_restored_window_loses_its_dock_label_without_another_mouse_event(cx: &mut T
 fn labels_follow_window_identity_and_position_even_when_titles_match(cx: &mut TestAppContext) {
     use super::{Hover, Target};
     let model = test_model(LauncherClient::default(), cx);
-    let fit = dock_fit(0, None);
+    let fit = DockFit::new(0, 2, None);
     let hover = Hover {
         target: Target::Window("second".into()),
-        offset: shelf_slot_offset(0, 2, 1, fit),
+        offset: fit.shelf_offset(1),
     };
     model.update(cx, |m, _| {
         m.snapshot.clients = vec![minimized("first"), minimized("second")];
@@ -74,10 +72,10 @@ fn labels_follow_window_identity_and_position_even_when_titles_match(cx: &mut Te
 fn the_overflow_label_counts_only_windows_still_in_the_overflow(cx: &mut TestAppContext) {
     use super::{Hover, Target};
     let model = test_model(LauncherClient::default(), cx);
-    let fit = dock_fit(0, None);
+    let fit = DockFit::new(0, 7, None);
     let hover = Hover {
         target: Target::Overflow,
-        offset: shelf_slot_offset(0, 6, 5, fit),
+        offset: fit.shelf_offset(5),
     };
     model.update(cx, |m, _| {
         m.snapshot.clients = (0..7).map(|i| minimized(&i.to_string())).collect();

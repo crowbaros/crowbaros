@@ -1,8 +1,12 @@
 // SPDX-License-Identifier: MIT
+mod layout;
 mod menu;
+mod paging;
 #[cfg(test)]
 mod tests;
 
+use layout::{DOCK_INSET, SHELF_INSET};
+pub(crate) use layout::{DockFit, dock_layer_width};
 use menu::toggle_shelf_menu;
 pub(crate) use menu::{toggle_dock_menu, toggle_minimized_overflow};
 
@@ -10,12 +14,13 @@ use gpui::{prelude::*, *};
 
 use crate::{
     compositor,
+    dock::Target,
     drawer::bar_mark_asset,
     icons::app_icon,
     launcher,
     model::{LAUNCH_PULSE, Model, activate_app, focus_window, launch_app, move_app},
     theme,
-    ui::{DOCK_LAYER_HEIGHT, DOCK_WIDTH, icon},
+    ui::{DOCK_LAYER_HEIGHT, icon, layer_display_size},
 };
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -24,6 +29,20 @@ pub(crate) enum DockPinState {
     Minimized { attention: bool },
     Running { attention: bool },
     Focused { attention: bool },
+}
+
+impl DockPinState {
+    fn description(self) -> Option<&'static str> {
+        match self {
+            Self::Idle => None,
+            Self::Minimized { attention: false } => Some("Minimized"),
+            Self::Minimized { attention: true } => Some("Minimized · Needs attention"),
+            Self::Running { attention: false } => Some("Running"),
+            Self::Running { attention: true } => Some("Running · Needs attention"),
+            Self::Focused { attention: false } => Some("Current app"),
+            Self::Focused { attention: true } => Some("Current app · Needs attention"),
+        }
+    }
 }
 
 /// How an app in the dock shows: idle, all-minimized, running, or with the
@@ -42,14 +61,6 @@ pub(crate) fn dock_pin_state(windows: &[&compositor::Client], active: &composito
     }
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
-enum Target {
-    Applications,
-    App(String),
-    Window(String),
-    Overflow,
-}
-
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) struct Hover {
     target: Target,
@@ -63,26 +74,42 @@ struct Label {
 }
 
 impl Target {
+    fn item(&self, model: &Model, shelf: &[crate::dock::ShelfEntry]) -> Option<usize> {
+        match self {
+            Self::App(id) => model.dock.slots.iter().position(|slot| slot == id),
+            Self::Window(address) => crate::dock::shelf_split(shelf)
+                .0
+                .iter()
+                .position(|entry| &entry.address == address)
+                .map(|index| model.dock.slots.len() + index),
+            Self::Applications | Self::Overflow => None,
+        }
+    }
+
     fn label(&self, model: &Model, shelf: &[crate::dock::ShelfEntry], fit: DockFit) -> Option<Label> {
+        if fit.paged()
+            && self
+                .item(model, shelf)
+                .is_some_and(|index| !fit.range().contains(&index))
+        {
+            return None;
+        }
         let slots = &model.dock.slots;
-        let count = crate::dock::shelf_slot_count(shelf.len());
-        let app_offset = |index| slot_offset_with_shelf(slots.len(), count, index, fit);
-        let shelf_offset = |index| shelf_slot_offset(slots.len(), count, index, fit);
         let (visible, overflow) = crate::dock::shelf_split(shelf);
         let (offset, title, place) = match self {
-            Self::Applications => (app_offset(0), "Applications".into(), None),
+            Self::Applications => (fit.app_offset(0), "Applications".into(), None),
             Self::App(id) => {
                 let index = slots.iter().position(|slot| slot == id)?;
                 let app = model.apps.iter().find(|app| &app.id == id)?;
-                (app_offset(index + 1), app.name.clone(), None)
+                (fit.app_offset(index + 1), app.name.clone(), None)
             }
             Self::Window(address) => {
                 let index = visible.iter().position(|entry| &entry.address == address)?;
                 let entry = &visible[index];
-                (shelf_offset(index), entry.title.clone(), Some(entry.place()))
+                (fit.shelf_offset(index), entry.title.clone(), Some(entry.place()))
             }
             Self::Overflow if !overflow.is_empty() => (
-                shelf_offset(visible.len()),
+                fit.shelf_offset(visible.len()),
                 format!("{} more minimized", overflow.len()),
                 None,
             ),
@@ -100,15 +127,16 @@ impl Hover {
 }
 
 pub(crate) struct Dock {
-    pub(crate) model: Entity<Model>,
+    model: Entity<Model>,
     pub(crate) hovered: Option<Hover>,
+    paging: paging::Paging,
     /// The width the dock's layer was last asked to take.
-    pub(crate) width: f32,
+    width: f32,
     /// Whether the dock has drawn a frame, so the compositor has configured
     /// its layer. A layer resized before then is placed at its first size.
-    pub(crate) drawn: bool,
+    drawn: bool,
     /// The redraw that steps the pulses of apps started from the dock.
-    pub(crate) pulse_redraw: Option<Task<()>>,
+    pulse_redraw: Option<Task<()>>,
 }
 
 const PULSE_LOOP: std::time::Duration = std::time::Duration::from_millis(1200);
@@ -136,125 +164,6 @@ pub(crate) fn pulse_redraw_in(elapsed: impl IntoIterator<Item = std::time::Durat
     let step = PULSE_STEP.as_nanos();
     let wait = step - oldest.as_nanos() % step;
     Some(std::time::Duration::from_nanos(u64::try_from(wait).unwrap_or(u64::MAX)))
-}
-
-/// Each slot's width and the gap between slots.
-const SLOT_WIDTH: f32 = 36.;
-const SLOT_GAP: f32 = 4.;
-/// The dock's padding and border, each side, around its slots.
-const DOCK_INSET: f32 = 6.;
-const SHELF_INSET: f32 = 5.;
-
-/// The least a slot shrinks to on a narrow display.
-const MIN_SLOT_WIDTH: f32 = 20.;
-/// What the dock leaves of its display on each side.
-const DOCK_MARGIN: f32 = 8.;
-
-/// How big the dock's slots are: full size, or smaller on a display too
-/// narrow for all of them.
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub(crate) struct DockFit {
-    pub(crate) slot: f32,
-    pub(crate) gap: f32,
-}
-
-impl DockFit {
-    /// How big an app's icon is in a slot of this size.
-    pub(crate) fn icon(self) -> f32 {
-        (20. * self.slot / SLOT_WIDTH).round()
-    }
-}
-
-/// The slots' size for `slots` apps besides Applications and `shelf_slots`
-/// minimized shelf slots on a display of `display_width`, or full size where
-/// its width is not known.
-pub(crate) fn dock_fit_with_shelf(slots: usize, shelf_slots: usize, display_width: Option<f32>) -> DockFit {
-    let full = DockFit {
-        slot: SLOT_WIDTH,
-        gap: SLOT_GAP,
-    };
-    let Some(display) = display_width else {
-        return full;
-    };
-    let room = display - 2. * (DOCK_MARGIN + DOCK_INSET);
-    let inset = if shelf_slots > 0 { SHELF_INSET } else { 0. };
-    let total_slots = (1 + slots + shelf_slots) as f32;
-    let gaps = if shelf_slots > 0 {
-        (1 + slots + shelf_slots) as f32
-    } else {
-        slots as f32
-    };
-    let needed = total_slots * SLOT_WIDTH + gaps * SLOT_GAP + inset;
-    if needed <= room {
-        return full;
-    }
-    let scale = ((room - inset) / (needed - inset)).clamp(MIN_SLOT_WIDTH / SLOT_WIDTH, 1.);
-    DockFit {
-        slot: (SLOT_WIDTH * scale).floor(),
-        gap: (SLOT_GAP * scale).floor(),
-    }
-}
-
-/// The slots' size for `slots` apps besides Applications on a display of
-/// `display_width`, or full size where its width is not known.
-#[cfg(test)]
-pub(crate) fn dock_fit(slots: usize, display_width: Option<f32>) -> DockFit {
-    dock_fit_with_shelf(slots, 0, display_width)
-}
-
-/// How wide the dock's pill is with `slots` apps besides Applications and
-/// `shelf_slots` minimized shelf slots.
-pub(crate) fn dock_pill_width_with_shelf(slots: usize, shelf_slots: usize, fit: DockFit) -> f32 {
-    let total_slots = (1 + slots + shelf_slots) as f32;
-    let (gaps, inset) = if shelf_slots > 0 {
-        ((1 + slots + shelf_slots) as f32, SHELF_INSET)
-    } else {
-        (slots as f32, 0.)
-    };
-    total_slots * fit.slot + gaps * fit.gap + inset + 2. * DOCK_INSET
-}
-
-/// How wide the dock's pill is with `slots` apps besides Applications.
-#[cfg(test)]
-pub(crate) fn dock_pill_width(slots: usize, fit: DockFit) -> f32 {
-    dock_pill_width_with_shelf(slots, 0, fit)
-}
-
-/// How wide the dock's layer is with `shelf_slots` minimized shelf slots, with
-/// room either side for the name of the item under the pointer, and no wider
-/// than its display.
-pub(crate) fn dock_layer_width_with_shelf(slots: usize, shelf_slots: usize, display_width: Option<f32>) -> f32 {
-    let fit = dock_fit_with_shelf(slots, shelf_slots, display_width);
-    let width = (dock_pill_width_with_shelf(slots, shelf_slots, fit) + 120.).max(DOCK_WIDTH);
-    display_width.map_or(width, |display| width.min(display))
-}
-
-/// How wide the dock's layer is, with room either side for the name of the
-/// app under the pointer, and no wider than its display.
-pub(crate) fn dock_layer_width(slots: usize, display_width: Option<f32>) -> f32 {
-    dock_layer_width_with_shelf(slots, 0, display_width)
-}
-
-/// How far the centre of app slot `index` (Applications is 0) is from the
-/// centre of the dock when `shelf_slots` shelf slots are present.
-pub(crate) fn slot_offset_with_shelf(slots: usize, shelf_slots: usize, index: usize, fit: DockFit) -> f32 {
-    DOCK_INSET + index as f32 * (fit.slot + fit.gap) + fit.slot / 2.
-        - dock_pill_width_with_shelf(slots, shelf_slots, fit) / 2.
-}
-
-/// How far the centre of slot `index` (Applications is 0) is from the
-/// centre of the dock.
-#[cfg(test)]
-pub(crate) fn slot_offset(slots: usize, index: usize, fit: DockFit) -> f32 {
-    slot_offset_with_shelf(slots, 0, index, fit)
-}
-
-/// How far the centre of minimized shelf slot `shelf_index` is from the centre
-/// of the dock.
-pub(crate) fn shelf_slot_offset(slots: usize, shelf_slots: usize, shelf_index: usize, fit: DockFit) -> f32 {
-    let shelf_start = DOCK_INSET + (1 + slots) as f32 * (fit.slot + fit.gap) + SHELF_INSET + fit.gap;
-    shelf_start + shelf_index as f32 * (fit.slot + fit.gap) + fit.slot / 2.
-        - dock_pill_width_with_shelf(slots, shelf_slots, fit) / 2.
 }
 
 fn render_shelf_glyph(
@@ -304,6 +213,12 @@ impl Render for DockDrag {
     }
 }
 
+fn display_width(window: &Window, cx: &App) -> Option<f32> {
+    layer_display_size(window, cx)
+        .map(|display| f32::from(display.width))
+        .filter(|width| *width >= 1.)
+}
+
 impl Render for Dock {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let m = self.model.read(cx);
@@ -331,22 +246,25 @@ impl Render for Dock {
             .collect();
         let menu_for = m.dock_menu_for.clone();
 
-        let display_width = window
-            .display(cx)
-            .map(|display| f32::from(display.bounds().size.width))
-            .filter(|width| *width >= 1.);
-        let fit = dock_fit_with_shelf(slots.len(), shelf_slots, display_width);
-        let width = dock_layer_width_with_shelf(slots.len(), shelf_slots, display_width);
+        let display_width = display_width(window, cx);
+        let fit = DockFit::for_model(m, &shelf_entries, display_width, menu_for.as_ref());
+        let width = fit.layer_width(display_width);
+        let viewport = window.viewport_size();
+        let changed = (width - self.width).abs() > 0.5;
+        let needs_resize = changed || (width - f32::from(window.bounds().size.width)).abs() >= 1.;
         let tip = self.hovered.as_ref().and_then(|hover| {
-            if m.active_popover.is_some() || cx.has_active_drag() || (width - self.width).abs() > 0.5 {
+            if m.active_popover.is_some() || cx.has_active_drag() || changed {
                 return None;
             }
             hover.label(m, &shelf_entries, fit)
         });
+        self.paging.layout(fit, needs_resize);
+        if m.dock_first != fit.first {
+            self.model.update(cx, |m, _| m.dock_first = fit.first);
+        }
         if tip.is_none() {
             self.hovered = None;
         }
-        let viewport = window.viewport_size();
         if !self.drawn {
             let dock = cx.entity();
             window.on_next_frame(move |_, cx| {
@@ -355,7 +273,7 @@ impl Render for Dock {
                     cx.notify();
                 });
             });
-        } else if (width - self.width).abs() > 0.5 {
+        } else if needs_resize {
             self.width = width;
             cx.defer_in(window, move |_, window, _| {
                 window.resize(size(px(width), px(DOCK_LAYER_HEIGHT)));
@@ -376,9 +294,11 @@ impl Render for Dock {
         }
 
         let slot_count = slots.len();
-        let start = slot_offset_with_shelf(slot_count, shelf_slots, 0, fit);
+        let start = fit.app_offset(0);
         let applications = div()
             .id("dock-apps")
+            .role(Role::Button)
+            .aria_label("Applications")
             .w(px(fit.slot))
             .h(px(32.))
             .flex()
@@ -404,15 +324,16 @@ impl Render for Dock {
             )
             .drag_over::<DockDrag>(move |s, _, _, _| s.bg(rgb(p.surface)))
             .on_drop(cx.listener(|this, drag: &DockDrag, _, cx| move_app(&this.model, &drag.id, 0, cx)))
-            .on_click(cx.listener(|this, _, _, cx| launcher::toggle(this.model.clone(), cx)));
+            .on_click(self.click(cx, |this, _, cx| launcher::toggle(this.model.clone(), cx)));
 
-        let app_slots = slots.into_iter().enumerate().filter_map(|(index, id)| {
+        let shown = slots.into_iter().enumerate().skip(fit.first).take(fit.visible);
+        let app_slots = shown.filter_map(|(index, id)| {
             let app = apps.iter().find(|a| a.id == id)?.clone();
             let windows = crate::dock::windows_of(&pins, &apps, &id, &snapshot);
             let state = dock_pin_state(&windows, &snapshot.active);
             let pulse = pulses.get(&id).copied().and_then(launch_pulse_opacity);
             let is_focused = matches!(state, DockPinState::Focused { .. });
-            let offset = slot_offset_with_shelf(slot_count, shelf_slots, index + 1, fit);
+            let offset = fit.app_offset(index + 1);
             let indicator = div()
                 .h(px(4.))
                 .flex()
@@ -459,6 +380,9 @@ impl Render for Dock {
             Some(
                 div()
                     .id(SharedString::from(format!("dock-{id}")))
+                    .role(Role::Button)
+                    .aria_label(app.name.clone())
+                    .when_some(state.description(), StatefulInteractiveElement::aria_description)
                     .w(px(fit.slot))
                     .h(px(32.))
                     .flex()
@@ -468,7 +392,7 @@ impl Render for Dock {
                     .gap(px(2.))
                     .rounded(px(7.))
                     .cursor_pointer()
-                    .when(is_focused || menu_for.as_deref() == Some(id.as_str()), |d| {
+                    .when(is_focused || menu_for.as_ref() == Some(&target), |d| {
                         d.bg(rgb(p.surface))
                     })
                     .hover(move |s| s.bg(rgb(p.surface)))
@@ -482,8 +406,8 @@ impl Render for Dock {
                     .on_drop(
                         cx.listener(move |this, drag: &DockDrag, _, cx| move_app(&this.model, &drag.id, index, cx)),
                     )
-                    .on_click(cx.listener(move |this, _, _, cx| activate_app(&this.model, &click_id, cx)))
-                    .on_aux_click(cx.listener(move |this, event: &ClickEvent, _, cx| {
+                    .on_click(self.click(cx, move |this, _, cx| activate_app(&this.model, &click_id, cx)))
+                    .on_aux_click(self.click(cx, move |this, event, cx| {
                         if event.is_middle_click() {
                             launch_app(&this.model, &aux_id, cx);
                         } else if event.is_right_click() {
@@ -500,10 +424,13 @@ impl Render for Dock {
             let mut items = Vec::with_capacity(shelf_slots + 1);
             items.push(div().flex_none().w(px(SHELF_INSET)).into_any_element());
             for (shelf_index, entry) in visible_shelf.iter().enumerate() {
+                if !fit.range().contains(&(slot_count + shelf_index)) {
+                    continue;
+                }
                 let target = Target::Window(entry.address.clone());
                 let focus_addr = entry.address.clone();
                 let menu_address = entry.address.clone();
-                let offset = shelf_slot_offset(slot_count, shelf_slots, shelf_index, fit);
+                let offset = fit.shelf_offset(shelf_index);
                 let glyph = render_shelf_glyph(&entry.icon, &apps, &icons, &mark, p.text, fit.icon());
                 let indicator = div().h(px(4.)).flex().items_center().justify_center().child(
                     div()
@@ -515,6 +442,8 @@ impl Render for Dock {
                 items.push(
                     div()
                         .id(SharedString::from(format!("dock-shelf-{}", entry.address)))
+                        .role(Role::Button)
+                        .aria_label(format!("Restore {} · {}", entry.title, entry.place()))
                         .w(px(fit.slot))
                         .h(px(32.))
                         .flex()
@@ -524,6 +453,7 @@ impl Render for Dock {
                         .gap(px(2.))
                         .rounded(px(7.))
                         .cursor_pointer()
+                        .when(menu_for.as_ref() == Some(&target), |d| d.bg(rgb(p.surface)))
                         .hover(move |s| s.bg(rgb(p.surface)))
                         .child(
                             div()
@@ -538,12 +468,15 @@ impl Render for Dock {
                         .on_hover(cx.listener(move |this, entered: &bool, _, cx| {
                             this.hover(target.clone(), offset, *entered, cx);
                         }))
-                        .on_click(cx.listener(move |this, _, _, cx| {
+                        .on_click(self.click(cx, move |this, event, cx| {
+                            if !event.is_keyboard() {
+                                this.paging.restored();
+                            }
                             this.hovered = None;
                             cx.notify();
                             focus_window(&this.model, &focus_addr, cx);
                         }))
-                        .on_aux_click(cx.listener(move |this, event: &ClickEvent, _, cx| {
+                        .on_aux_click(self.click(cx, move |this, event, cx| {
                             if event.is_right_click() {
                                 this.hovered = None;
                                 toggle_shelf_menu(this.model.clone(), menu_address.clone(), cx);
@@ -552,13 +485,18 @@ impl Render for Dock {
                         .into_any_element(),
                 );
             }
+            if fit.paged() {
+                items.push(self.arrow(true, fit, p, cx).into_any_element());
+            }
             if !overflow_shelf.is_empty() {
                 let overflow_count = overflow_shelf.len();
-                let overflow_offset = shelf_slot_offset(slot_count, shelf_slots, visible_shelf.len(), fit);
+                let overflow_offset = fit.shelf_offset(visible_shelf.len());
                 items.push(
                     div()
                         .id("dock-shelf-overflow")
-                        .w(px(fit.slot))
+                        .role(Role::Button)
+                        .aria_label(format!("{overflow_count} more minimized"))
+                        .w(px(fit.count_width()))
                         .h(px(32.))
                         .flex()
                         .items_center()
@@ -576,7 +514,7 @@ impl Render for Dock {
                         .on_hover(cx.listener(move |this, entered: &bool, _, cx| {
                             this.hover(Target::Overflow, overflow_offset, *entered, cx);
                         }))
-                        .on_click(cx.listener(move |this, _, _, cx| {
+                        .on_click(self.click(cx, move |this, _, cx| {
                             this.hovered = None;
                             toggle_minimized_overflow(this.model.clone(), cx);
                         }))
@@ -627,6 +565,15 @@ impl Render for Dock {
             .child(
                 div()
                     .id("dock")
+                    .capture_any_mouse_down(cx.listener(move |this, event, w, cx| {
+                        let current = this.model.read(cx).dock_first == fit.first;
+                        this.paging.press(event, current.then_some(fit), w, cx);
+                    }))
+                    .when(fit.paged(), |d| {
+                        d.on_scroll(cx.listener(move |this, event, _, cx| {
+                            this.scroll(event, fit, cx);
+                        }))
+                    })
                     .flex()
                     .items_center()
                     .gap(px(fit.gap))
@@ -637,13 +584,28 @@ impl Render for Dock {
                     .border_1()
                     .border_color(rgb(p.line))
                     .child(applications)
+                    .when(fit.paged(), |d| d.child(self.arrow(false, fit, p, cx)))
                     .children(app_slots)
+                    .when(fit.paged() && shelf_slots == 0, |d| {
+                        d.child(self.arrow(true, fit, p, cx))
+                    })
                     .children(shelf_elements),
             )
     }
 }
 
 impl Dock {
+    pub(crate) fn new(model: Entity<Model>, width: f32) -> Self {
+        Self {
+            model,
+            width,
+            hovered: None,
+            paging: Default::default(),
+            drawn: false,
+            pulse_redraw: None,
+        }
+    }
+
     fn hover(&mut self, target: Target, offset: f32, entered: bool, cx: &mut Context<Self>) {
         let hover = Hover { target, offset };
         let next = if entered && self.model.read(cx).active_popover.is_none() {

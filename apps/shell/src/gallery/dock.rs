@@ -191,8 +191,7 @@ pub(crate) fn run_dock(args: Vec<String>) -> anyhow::Result<()> {
             let slot_count = m.dock.slots.len();
             let shelf_entries =
                 dock::minimized_shelf_entries(&m.dock.pins, &m.apps, &m.dock.minimized_order, &m.snapshot);
-            let shelf_slots = dock::shelf_slot_count(shelf_entries.len());
-            chrome::dock_layer_width_with_shelf(slot_count, shelf_slots, Some(display_width))
+            chrome::dock_layer_width(slot_count, shelf_entries.len(), Some(display_width))
         });
         let dock_model = model.clone();
         let _ = cx.open_window(
@@ -205,15 +204,7 @@ pub(crate) fn run_dock(args: Vec<String>) -> anyhow::Result<()> {
                 Some(DOCK_HEIGHT),
                 KeyboardInteractivity::None,
             ),
-            move |_, cx| {
-                cx.new(|_| chrome::Dock {
-                    model: dock_model,
-                    hovered: None,
-                    width: dock_width,
-                    drawn: false,
-                    pulse_redraw: None,
-                })
-            },
+            move |_, cx| cx.new(|_| chrome::Dock::new(dock_model, dock_width)),
         );
         if scene == "overflow" {
             chrome::toggle_minimized_overflow(model.clone(), cx);
