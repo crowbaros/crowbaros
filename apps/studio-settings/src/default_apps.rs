@@ -429,6 +429,15 @@ mod tests {
     }
 
     #[test]
+    fn split_file_types_with_no_installed_handler_say_no_apps_are_available() {
+        let user = MimeApps::parse("[Default Applications]\ntext/plain=missing.desktop\ntext/markdown=gone.desktop\n");
+        let states = build_category_states(&user, &MimeApps::default(), &[]);
+        let editor = states.iter().find(|s| s.category == AppCategory::TextEditor).unwrap();
+        assert!(!editor.has_alternatives());
+        assert_eq!(editor.current_label(), "No apps available");
+    }
+
+    #[test]
     fn mimeapps_roundtrip_preserves_unrelated_sections_and_keys() {
         let initial = "\
 [Default Applications]

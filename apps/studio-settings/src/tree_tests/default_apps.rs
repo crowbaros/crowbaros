@@ -423,3 +423,48 @@ fn a_failed_default_write_leaves_the_choice_available_for_retry(cx: &mut TestApp
             .contains("x-scheme-handler/http=firefox.desktop")
     );
 }
+
+#[gpui::test]
+fn all_six_app_purposes_stay_with_their_values_and_only_choices_take_tab(cx: &mut TestAppContext) {
+    use crate::default_apps::AppCategory;
+
+    let dir = tempfile::tempdir().unwrap();
+    let (paths, backends) = fake_backends(&dir);
+    let apps = &backends.default_apps_paths.desktop_dirs[0];
+    fs::write(
+        apps.join("terminal.desktop"),
+        "[Desktop Entry]\nName=Foot\nCategories=TerminalEmulator;\n",
+    )
+    .unwrap();
+    let mime = backends.default_apps_paths.user_mimeapps.clone().unwrap();
+    fs::write(&mime, "[Default Applications]\nx-scheme-handler/http=firefox.desktop\n").unwrap();
+    cx.update(crate::bind_settings_keys);
+    let (_, cx) = cx.add_window_view(|w, cx| Settings::new(paths, backends, w, cx));
+    resize(cx, 980., 720.);
+    click_control(cx, Role::Tab, "Default Apps");
+    for (width, height) in [(980., 720.), (213., 133.)] {
+        resize(cx, width, height);
+        let tree = crowbar_ui::capture_window_tree(cx).unwrap();
+        let report = crowbar_ui::audit_tree(Some(&tree)).unwrap();
+        for category in AppCategory::ALL {
+            let (role, name) = match category {
+                AppCategory::Browser => (Role::Group, "Firefox"),
+                AppCategory::Terminal => (Role::Button, "Not set"),
+                _ => (Role::Group, "No apps available"),
+            };
+            let field = report.find(role, &format!("{}: {name}", category.label())).unwrap();
+            let node = &tree.nodes.iter().find(|(id, _)| *id == field.id).unwrap().1;
+            assert_eq!(node.description(), Some(category.description()));
+        }
+    }
+    keypress(cx, "tab");
+    keypress(cx, "tab");
+    focused(cx, Role::Button, "Terminal: Not set");
+    keypress(cx, "enter");
+    focused(cx, Role::RadioButton, "Terminal: Foot");
+    keypress(cx, "tab");
+    focused(cx, Role::Button, "Refresh");
+    keypress(cx, "shift-tab");
+    focused(cx, Role::Button, "Terminal: Not set");
+    assert!(!fs::read_to_string(mime).unwrap().contains("terminal.desktop"));
+}
