@@ -2032,15 +2032,25 @@ pub(crate) mod tests {
         mut saved: impl FnMut(u64),
         switch: impl FnOnce(),
     ) {
+        use crowbar_theme::style::{Density, Size, Style, StyleSettings};
+
         let dir = tempfile::tempdir().unwrap();
         let (_, backends) = fake_backends(&dir);
         let store = paths.theme_store();
         let harbor = store.get_theme("harbor").unwrap();
         assert!(store.saved_appearance().unwrap().is_none());
         cx.update(crate::bind_settings_keys);
+        cx.update(bind_text_input_keys);
         let (view, cx) = cx.add_window_view(|window, cx| Settings::new(paths, backends, window, cx));
         cx.simulate_resize(size(px(980.), px(720.)));
         cx.run_until_parked();
+        cx.simulate_keystrokes("ctrl-shift-i");
+        super::styles::choose(cx, "Style", "Classic");
+        super::styles::choose(cx, "Density", "Compact");
+        click_control(cx, Role::Button, "Fine-tune style");
+        super::styles::choose(cx, "Dock icons", "Large");
+        cx.simulate_keystrokes("ctrl-i ctrl-f");
+        keypress(cx, "enter");
         cx.simulate_keystrokes("end down right");
         let held = store.lock_appearance().unwrap();
         cx.simulate_keystrokes("ctrl-s");
@@ -2072,6 +2082,15 @@ pub(crate) mod tests {
             assert_eq!(current.colors(), &harbor.colors);
             assert_eq!(current.preferences().reduced_motion, revision == 1);
             assert_eq!(current.preferences().studio, studio);
+            assert_eq!(
+                current.personalization().visuals,
+                StyleSettings {
+                    style: Style::Classic,
+                    density: Density::Compact,
+                    dock_icons: Size::Large,
+                    ..Default::default()
+                }
+            );
             assert_eq!(current.identity(&store).selected_background(), Some("harbor-west.png"));
             let info = current.wallpaper_info().unwrap();
             assert_eq!(picture.get_or_insert_with(|| info.clone()), info);

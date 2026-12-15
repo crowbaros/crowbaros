@@ -174,6 +174,10 @@ class Account:
             f"Expected revision {revision}, command read {current['revision']}, shell read {desktop['revision']}"
         )
         assert current["theme_id"] == active["theme_id"] == theme
+        if revision:
+            assert current["visuals"] == active["visuals"] == {
+                **self.defaults, "style": "classic", "density": "compact", "dock_icons": "large",
+            }
         assert current["reduced_motion"] == desktop["motion"] == (revision <= 1)
         assert current["studio"] == active["studio"] == (revision == 3)
         assert current["background"] == active["background"]
@@ -225,6 +229,7 @@ class Account:
         preview = json.loads(shell.readline())
         assert preview["trial"] and preview["active"]["theme_id"] == "nullkeel-light"
         assert preview["revision"] == committed["revision"]
+        assert preview["active"]["visuals"] == committed["visuals"]
         current = self.cli("appearance", "get")
         if receipt is not None:
             trial = current.pop("trial")
@@ -261,13 +266,13 @@ class Account:
         self.create_theme()
         self.interrupt_first_save()
         with self.desktop() as shell:
-            self.saved(shell, 0, "nullkeel-dark")
+            self.defaults = self.saved(shell, 0, "nullkeel-dark")["visuals"]
             with self.peer("settings") as settings:
                 for revision in range(1, 5):
                     assert int(settings.readline()) == revision
                     current = self.saved(shell, revision, "harbor")
                     settings.write(b"+")
-                print("Settings retried a blocked first save. Shell, frame commands, Viewer and terminal agreed through motion and Studio Mode.")
+                print("Settings retried a blocked first save. Style, density and dock icons survived motion and Studio Mode changes.")
                 assert settings.readline() == b"draft\n"
                 self.previews(shell, current)
                 self.run("crowbar", "theme", "apply", "missing-design", "--json", error="invalid-input")
@@ -288,6 +293,7 @@ class Account:
         reset = self.cli("appearance", "reset")
         assert reset["revision"] == 7 and reset["theme_id"] == "nullkeel-dark"
         assert reset["automation_paused"] and not reset["reduced_motion"]
+        assert reset["visuals"] == self.defaults
         print("Restart restored the missing Foot palette. Offline recovery retained the motion preference.")
         assert self.connected == PEERS.keys(), f"Missing peers: {sorted(PEERS.keys() - self.connected)}"
         print(f"Revision {reset['revision']} reached with peers {', '.join(sorted(self.connected))}.")

@@ -15,7 +15,7 @@ fn focused(cx: &mut VisualTestContext, role: Role, name: &str) {
     assert!(!focus.hidden && focus.bounds.is_some(), "{name}");
 }
 
-fn choose(cx: &mut VisualTestContext, field: &str, value: &str) {
+pub(super) fn choose(cx: &mut VisualTestContext, field: &str, value: &str) {
     let label = format!("{field}: {value}");
     let tree = assert_window_tree(cx);
     let prefix = format!("{field}: ");
