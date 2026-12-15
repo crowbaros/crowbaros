@@ -8,8 +8,8 @@ use crate::pages::SettingsPage;
 use crate::pages::choices::{Choices, Field};
 use crate::pages::common::{message_card, page_header};
 use crate::theme::Palette;
-use crowbar_ui::{TEXT_SUPPORTING, card};
-use gpui::{Context, Div, FocusHandle, Window, div, prelude::*, px, rgb};
+use crowbar_ui::card;
+use gpui::{Context, Div, FocusHandle, Window, div, prelude::*, px};
 
 /// Pure, GPUI-independent state machine for the Default Apps page.
 pub(crate) struct DefaultAppsState {
@@ -68,7 +68,7 @@ impl DefaultAppsState {
         } else if self.async_state.error().is_some() {
             None
         } else if self.async_state.status.is_empty() {
-            Some("Apps loaded")
+            Some("Saves on selection")
         } else {
             Some("Saved")
         }
@@ -80,7 +80,7 @@ impl DefaultAppsState {
         } else if self.async_state.is_loading() {
             "Scanning default applications…".into()
         } else {
-            format!("{} default app categories", self.categories().len())
+            "Your choices take effect immediately.".into()
         }
     }
 }
@@ -211,10 +211,7 @@ impl SettingsPage for DefaultAppsPage {
         ));
 
         if self.state.async_state.is_initial_loading() {
-            return page.child(message_card(
-                p,
-                "Scanning installed applications and MIME associations…",
-            ));
+            return page.child(message_card(p, "Scanning installed apps…"));
         }
 
         let rows = self.choices.rows(
@@ -250,15 +247,7 @@ impl SettingsPage for DefaultAppsPage {
                         page.update_default_app(category, app.desktop_id.clone(), app.name.clone(), cx);
                     },
                 )
-            }))
-            .child(
-                div()
-                    .debug_selector(|| "App choices".into())
-                    .px(px(9.))
-                    .text_size(px(TEXT_SUPPORTING))
-                    .text_color(rgb(p.muted))
-                    .child("Your choices take effect immediately."),
-            );
+            }));
 
         page.child(list_card)
     }
