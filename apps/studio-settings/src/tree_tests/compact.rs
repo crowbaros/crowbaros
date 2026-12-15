@@ -736,3 +736,43 @@ fn the_wallpaper_name_fits_beside_the_compact_preview() {
     let width = status.bounds.unwrap().width();
     assert!(width >= needed, "{caption} needs {needed}, has {width}");
 }
+
+#[gpui::test]
+fn the_compact_inspector_has_room_to_read_the_picture_source(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let (paths, backends) = fake_backends(&dir);
+    let harbor = super::add_harbor(&paths);
+    crowbar_actions::appearance::apply_theme(&paths, &harbor.id, Some("harbor-west.png")).unwrap();
+    cx.update(crate::bind_settings_keys);
+    let (_, cx) = cx.add_window_view(|w, cx| Settings::new(paths, backends, w, cx));
+    resize(cx, 213., 420.);
+    keypress(cx, "ctrl-i");
+    for _ in 0..24 {
+        keypress(cx, "tab");
+        if focused_control(cx).1 == "Reset theme" {
+            break;
+        }
+    }
+    focused(cx, Role::Button, "Reset theme");
+    let tree = assert_window_tree(cx);
+    let scale = cx.update(|w, _| f64::from(w.scale_factor()));
+    let variant = tree
+        .find(Role::Status, "Variant: Dark · Personal · harbor")
+        .unwrap()
+        .bounds
+        .unwrap();
+    let picture = tree
+        .find(Role::Status, "Wallpaper: harbor-west.png · Saved choice")
+        .unwrap()
+        .bounds
+        .unwrap();
+    let reset = tree.find(Role::Button, "Reset theme").unwrap().bounds.unwrap();
+    assert!(
+        variant.width() >= 160. * scale && picture.width() >= 160. * scale,
+        "{variant:?} {picture:?}"
+    );
+    assert!(
+        variant.y1 <= picture.y0 && picture.height() >= 30. * scale && picture.y1 <= reset.y0,
+        "{variant:?} {picture:?} {reset:?}"
+    );
+}
