@@ -7,8 +7,8 @@ use crate::pages::common::{message_card, page_header};
 use crate::pages::{SettingsPage, SystemInfoCollector};
 use crate::system_info::SystemSummary;
 use crate::theme::Palette;
-use crowbar_ui::{FONT_MONO, TEXT_BODY, TEXT_LABEL, TEXT_TECHNICAL, card, divider, section_header};
-use gpui::{Context, Div, Window, div, prelude::*, px, rgb};
+use crowbar_ui::{FONT_MONO, TEXT_LABEL, TEXT_TECHNICAL, card, section_header};
+use gpui::{Context, Div, Role, SharedString, Window, div, prelude::*, px, rgb};
 use std::sync::Arc;
 
 /// Pure, GPUI-independent state machine for the About / System page.
@@ -29,6 +29,10 @@ impl AboutState {
 
     pub(crate) fn finish_refresh(&mut self, summary: SystemSummary) {
         self.async_state.finish_ready(summary);
+    }
+
+    pub(crate) fn compact_notice(&self) -> Option<&'static str> {
+        (self.async_state.value().is_some() && !self.async_state.is_loading()).then_some("Details loaded")
     }
 
     pub(crate) fn footer_status(&self) -> String {
@@ -54,6 +58,37 @@ impl AboutPage {
             collect_system_info,
         }
     }
+}
+
+fn detail(label: &'static str, value: SharedString, stacked: bool, p: Palette) -> impl IntoElement {
+    div()
+        .id(label)
+        .role(Role::Group)
+        .aria_label(label)
+        .aria_description(value.clone())
+        .flex()
+        .min_w_0()
+        .items_start()
+        .gap(px(12.))
+        .when(stacked, |row| row.flex_col().gap(px(2.)))
+        .child(
+            div()
+                .when(!stacked, |d| d.w(px(142.)).flex_shrink_0())
+                .text_size(px(TEXT_LABEL))
+                .text_color(rgb(p.muted))
+                .child(label),
+        )
+        .child(
+            div()
+                .debug_selector(move || label.into())
+                .min_w_0()
+                .when(!stacked, gpui::Styled::flex_1)
+                .when(stacked, gpui::Styled::w_full)
+                .font_family(FONT_MONO)
+                .text_size(px(TEXT_TECHNICAL))
+                .text_color(rgb(p.text))
+                .child(value),
+        )
 }
 
 impl SettingsPage for AboutPage {
@@ -103,89 +138,33 @@ impl SettingsPage for AboutPage {
             window,
         ));
 
+        let stacked = window.viewport_size().width < px(456.);
+        let group = || card(p).p(px(if stacked { 10. } else { 16. })).gap(px(10.));
         let sys_card = if let Some(info) = self.state.async_state.value() {
-            let rows: [(&'static str, String); 7] = [
-                ("Hostname", info.hostname.clone()),
-                ("Operating System", info.os_name.clone()),
-                ("Kernel", info.kernel.clone()),
-                ("Processor", info.cpu.clone()),
-                ("Memory", info.memory.clone()),
-                ("Graphics", info.gpu.clone()),
-                ("Root Storage", info.disk.clone()),
-            ];
-            let mut c = card(p).p_4().gap_2().child(section_header("This Machine", None, p));
-            for (label, value) in rows {
-                c = c.child(divider(p)).child(
-                    div()
-                        .py_1()
-                        .flex()
-                        .items_center()
-                        .justify_between()
-                        .gap_4()
-                        .child(div().text_size(px(TEXT_LABEL)).text_color(rgb(p.muted)).child(label))
-                        .child(
-                            div()
-                                .debug_selector(move || match label {
-                                    "Operating System" => "Operating system".into(),
-                                    "Root Storage" => "Root storage".into(),
-                                    _ => label.into(),
-                                })
-                                .font_family(FONT_MONO)
-                                .text_size(px(TEXT_TECHNICAL))
-                                .text_color(rgb(p.text))
-                                .child(value),
-                        ),
-                );
-            }
-            c
+            group().children(
+                [
+                    ("Hostname", &info.hostname),
+                    ("Operating system", &info.os_name),
+                    ("Kernel", &info.kernel),
+                    ("Processor", &info.cpu),
+                    ("Memory", &info.memory),
+                    ("Graphics", &info.gpu),
+                    ("Root storage", &info.disk),
+                ]
+                .into_iter()
+                .map(|(name, value)| detail(name, value.clone().into(), stacked, p)),
+            )
         } else {
-            message_card(p, "Reading hardware and OS summary…")
+            message_card(p, "Reading system details…")
         };
-
-        let app_card = card(p)
-            .p_4()
-            .gap_3()
+        let app_card = group()
             .child(section_header(
                 "Studio Settings",
-                Some("Your workspace, with room to make it your own."),
+                Some("Use Ctrl+L to choose a page and Tab to reach its controls."),
                 p,
             ))
-            .child(divider(p))
-            .child(
-                div()
-                    .flex()
-                    .flex_col()
-                    .gap_2()
-                    .text_size(px(TEXT_BODY))
-                    .text_color(rgb(p.muted))
-                    .child("Configure Appearance, Displays, Network, Sound, Bluetooth, Input, Power, and Default Apps in one native Wayland surface.")
-                    .child("Keyboard: Tab and Shift+Tab move focus. Enter or Space activates a control. Ctrl+S saves or applies; Ctrl+Z undoes; Ctrl+Q closes."),
-            )
-            .child(divider(p))
-            .child(
-                div()
-                    .flex()
-                    .items_center()
-                    .justify_between()
-                    .child(
-                        div()
-                            .debug_selector(|| "Version".into())
-                            .text_size(px(TEXT_LABEL))
-                            .child(format!(
-                                "CrowbarOS · Studio Settings {}",
-                                env!("CARGO_PKG_VERSION")
-                            )),
-                    )
-                    .child(
-                        div()
-                            .debug_selector(|| "Software".into())
-                            .font_family(FONT_MONO)
-                            .text_size(px(TEXT_TECHNICAL))
-                            .text_color(rgb(p.muted))
-                            .child("Rust / GPUI 0.3.15 / Wayland"),
-                    ),
-            );
-
+            .child(detail("Version", env!("CARGO_PKG_VERSION").into(), stacked, p))
+            .child(detail("Software", "Rust / GPUI 0.3.15 / Wayland".into(), stacked, p));
         page.child(sys_card).child(app_card)
     }
 }
