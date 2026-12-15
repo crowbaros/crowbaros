@@ -349,15 +349,45 @@ impl AgentState {
         self.instance_offers.contains_key(instance)
     }
 
-    /// Whether `target_instance`'s cached offer is known and does not support `mode`.
-    pub(super) fn instance_offer_lacks_mode(&self, target_instance: &str, mode: &str) -> bool {
-        if let Some(offer) = self.instance_offers.get(target_instance) {
-            return !offer.modes.iter().any(|m| m.id == mode);
+    pub(crate) fn cancels_pending_move(&self, target: &str) -> bool {
+        self.pending_move()
+            .is_some_and(|pending| pending.from_instance == target || self.session_instance() == Some(target))
+    }
+
+    pub(crate) fn mode_after_move(&self, target: &str) -> Option<&str> {
+        use crowbar_protocol::lever::{AccessMode, CHOOSE_ACCESS, CONFIGURED_ACCESS};
+
+        let pending = self.pending_move();
+        let original = pending.and_then(|pm| pm.pre_pending_mode.as_deref());
+        if self.cancels_pending_move(target) {
+            return original.or(self.mode.as_deref());
         }
-        if self.offer_known && self.offer_instance.as_deref() == Some(target_instance) {
-            return !self.modes.iter().any(|m| m.id == mode);
+        if self.configured_access(Some(target)) || self.configured_access(self.thread_instance()) {
+            return Some(CHOOSE_ACCESS);
         }
-        false
+        let mode = if pending.is_some_and(|pm| pm.mode_changed_to.is_some()) {
+            original.or(self.mode.as_deref())?
+        } else {
+            self.mode.as_deref()?
+        };
+        if matches!(mode, CHOOSE_ACCESS | CONFIGURED_ACCESS) || AccessMode::parse(mode).is_some() {
+            return Some(CHOOSE_ACCESS);
+        }
+        if mode == "ask-first" {
+            return Some(mode);
+        }
+        let modes = self
+            .instance_offers
+            .get(target)
+            .map(|offer| offer.modes.as_slice())
+            .or_else(|| {
+                (self.offer_known && self.offer_instance.as_deref() == Some(target)).then_some(self.modes.as_slice())
+            })?;
+        Some(if modes.iter().any(|m| m.id == mode) {
+            mode
+        } else {
+            "ask-first"
+        })
     }
 
     pub(crate) fn offered_model_label(&self, instance: Option<&str>, id: &str) -> Option<String> {

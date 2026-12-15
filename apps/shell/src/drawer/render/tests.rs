@@ -1148,11 +1148,11 @@ fn picker_move_hint_predicts_mode_tightening_and_back_to_session_instance() {
     assert_eq!(harness_position(&state, "custom-acp"), None);
     assert_eq!(
         picker_move_hint(&state, Some("claude-code"), Some("Claude Code"), false).as_deref(),
-        Some("Pick a Model to stay on Claude Code.")
+        Some("Pick a Model to stay on Claude Code. “Ask first” becomes “Accept edits”.")
     );
     assert_eq!(
         picker_move_hint(&state, Some("custom-acp"), Some("Custom ACP"), false).as_deref(),
-        Some("Pick a Model to move to Custom ACP. Mode will be Ask first.")
+        Some("Pick a Model to move to Custom ACP.")
     );
 
     let mut new_thread_state = agent::AgentState::new(true);
@@ -1217,7 +1217,7 @@ fn picker_move_hint_predicts_mode_tightening_and_back_to_session_instance() {
     );
     assert_eq!(
         picker_move_hint(&new_thread_state, Some("claude-code"), Some("Claude Code"), false).as_deref(),
-        Some("Pick a Model to stay on Claude Code.")
+        Some("Pick a Model to stay on Claude Code. “Ask first” becomes “Accept edits”.")
     );
 
     let mut fallback_only = agent::AgentState::new(true);
@@ -1275,7 +1275,44 @@ fn picker_move_hint_predicts_mode_tightening_and_back_to_session_instance() {
     assert_eq!(fallback_only.session_instance(), Some("claude-code"));
     assert_eq!(
         picker_move_hint(&fallback_only, Some("claude-code"), Some("Claude Code"), false).as_deref(),
-        Some("Pick a Model to stay on Claude Code.")
+        Some("Pick a Model to stay on Claude Code. “Ask first” becomes “Accept edits”.")
+    );
+}
+
+#[test]
+fn a_pending_move_from_configured_access_restores_it_only_on_the_original_harness() {
+    use super::picker::picker_move_hint;
+    use crate::agent::{AgentEvent, wire::parse_agent_event};
+    use serde_json::json;
+    let mut state = agent::AgentState::new(true);
+    state.set_connected_for_test(true);
+    state.apply(
+        AgentEvent::Instances(
+            serde_json::from_value(json!({"instances":[
+                {"id":"home","name":"Home","kind":"codex","program":"codex","enabled":true,"state":"signed-in"},
+                {"id":"work","name":"Work","kind":"opencode","program":"opencode","enabled":true,"state":"signed-in"},
+                {"id":"other","name":"Other","kind":"claude-code","program":"claude","enabled":true,"state":"signed-in"}
+            ]}))
+            .unwrap(),
+        ),
+        true,
+    );
+    state.apply(
+        parse_agent_event(&json!({
+            "reply":"resumed","thread":"thread","instance":"work","session_instance":"home",
+            "mode":"choose-access","pending_move":{"from_instance":"home","to_instance":"work",
+                "mode_changed_to":"choose-access","pre_pending_mode":"unrestricted"}
+        }))
+        .unwrap(),
+        true,
+    );
+    assert_eq!(
+        picker_move_hint(&state, Some("home"), Some("Home"), false).as_deref(),
+        Some("Pick a Model to stay on Home. “Choose access” becomes “Full access”.")
+    );
+    assert_eq!(
+        picker_move_hint(&state, Some("other"), Some("Other"), false).as_deref(),
+        Some("Pick a Model to move to Other. Choose access before sending.")
     );
 }
 
@@ -1693,6 +1730,60 @@ fn search_identifies_each_harness_and_the_access_change_before_a_pick(cx: &mut g
             }
             assert!(reached, "Missing {label} at {width} × {height}");
         }
+    }
+}
+
+#[gpui::test]
+fn pending_move_search_shows_when_staying_or_redirecting_restores_full_access(cx: &mut gpui::TestAppContext) {
+    use crate::agent::{AgentEvent, wire::parse_agent_event};
+    use gpui::{Focusable, Role, px, size};
+    use serde_json::json;
+    let (view, win) = picker_for_move(cx);
+    win.simulate_resize(size(px(360.), px(480.)));
+    win.update(|w, cx| {
+        view.read(cx).model.clone().update(cx, |m, _| {
+            m.agent.handle_event(AgentEvent::Instances(serde_json::from_value(json!({"instances":[
+                {"id":"home","name":"Home","kind":"opencode","program":"opencode","enabled":true,"state":"signed-in"},
+                {"id":"narrow","name":"Limited","kind":"acp","program":"limited","enabled":true,"state":"ready"},
+                {"id":"other","name":"Other","kind":"opencode","program":"opencode","enabled":true,"state":"signed-in"}
+            ]})).unwrap()));
+            m.agent.handle_event(
+                parse_agent_event(&json!({
+                    "reply":"resumed","thread":"parent","instance":"narrow","session_instance":"home",
+                    "mode":"ask-first","model":"limited",
+                    "pending_move":{"from_instance":"home","to_instance":"narrow",
+                        "mode_changed_to":"ask-first","pre_pending_mode":"full-access"},
+                    "turns":[{"turn":1,"state":"done","message":"Check","answer":"Done"}]
+                }))
+                .unwrap(),
+            );
+            for instance in ["home", "other"] {
+                m.agent.handle_event(
+                    parse_agent_event(&json!({
+                        "reply":"models","instance":instance,"supported":true,
+                        "models":[{"id":"shared","name":"Shared"}],
+                        "modes":[{"id":"ask-first","name":"Ask first"},{"id":"full-access","name":"Full access"}]
+                    }))
+                    .unwrap(),
+                );
+            }
+        });
+        let search = view.read(cx).picker_search.clone();
+        search.update(cx, |input, cx| input.set_text("shared", cx));
+        w.focus(&search.focus_handle(cx), cx);
+    });
+    win.run_until_parked();
+    for (name, action) in [("Home", "stay on"), ("Other", "move to")] {
+        win.simulate_keystrokes("tab");
+        win.update(gpui::Window::simulate_next_frame);
+        let tree = crowbar_ui::capture_window_tree(win).unwrap();
+        let (_, result) = tree.nodes.iter().find(|(id, _)| *id == tree.focus).unwrap();
+        let hint = format!("Pick a Model to {action} {name}.\n“Ask first” becomes “Full access”.");
+        assert_eq!(result.label(), Some(format!("Shared · {name}").as_str()));
+        assert_eq!(result.description(), Some(hint.as_str()));
+        assert!(tree.nodes.iter().any(|(_, node)| node.role() == Role::Status
+            && node.label() == Some(hint.as_str())
+            && node.bounds().is_some_and(|b| b.height() >= 34.)));
     }
 }
 

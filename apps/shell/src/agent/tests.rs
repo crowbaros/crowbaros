@@ -6852,7 +6852,7 @@ fn instance_unusable_covers_all_seven_states_and_precedence() {
 }
 
 #[test]
-fn move_tightens_mode_uses_current_mode_after_explicit_mode_change_on_pending_move() {
+fn redirecting_a_pending_move_respects_an_explicit_mode_choice_but_cancelling_restores_the_original() {
     use crowbar_protocol::lever::{HarnessKind, InstanceState, PendingMoveWire};
 
     let mode_info = |id: &str| ModeInfo {
@@ -6950,9 +6950,11 @@ fn move_tightens_mode_uses_current_mode_after_explicit_mode_change_on_pending_mo
         true,
     );
 
-    assert!(state.move_tightens_mode("opencode-2"));
-    assert!(state.move_tightens_mode("acp-only"));
+    assert_eq!(state.mode_after_move("opencode-2"), Some("ask-first"));
+    assert_eq!(state.mode_after_move("acp-only"), Some("ask-first"));
+    assert_eq!(state.mode_after_move("claude-code"), Some("accept-edits"));
 
+    assert_eq!(state.mode_after_move("uncached"), None);
     let mut explicit_pending = tightened_pending;
     explicit_pending.mode_changed_to = None;
     state.apply(
@@ -6971,8 +6973,9 @@ fn move_tightens_mode_uses_current_mode_after_explicit_mode_change_on_pending_mo
         true,
     );
 
-    assert!(!state.move_tightens_mode("opencode-2"));
-    assert!(state.move_tightens_mode("acp-only"));
+    assert_eq!(state.mode_after_move("opencode-2"), Some("plan"));
+    assert_eq!(state.mode_after_move("acp-only"), Some("ask-first"));
+    assert_eq!(state.mode_after_move("claude-code"), Some("accept-edits"));
 
     state.apply(
         AgentEvent::ThreadUpdated {
@@ -6990,8 +6993,9 @@ fn move_tightens_mode_uses_current_mode_after_explicit_mode_change_on_pending_mo
         true,
     );
 
-    assert!(!state.move_tightens_mode("opencode-2"));
-    assert!(!state.move_tightens_mode("acp-only"));
+    assert_eq!(state.mode_after_move("opencode-2"), Some("ask-first"));
+    assert_eq!(state.mode_after_move("acp-only"), Some("ask-first"));
+    assert_eq!(state.mode_after_move("claude-code"), Some("accept-edits"));
 }
 
 #[test]

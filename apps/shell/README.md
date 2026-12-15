@@ -562,8 +562,11 @@ historical behavior evidence, not a current Fedora workflow.
   will change. When browsing a destination, expand **Current settings**
   to adjust effort and mode. This row reads **Current** in short windows
   with a setting to show and **Next message** during a pending move.
-  Browsing back to the live session during a pending move shows
-  which harness the thread will stay on.
+  Picking a Model on the original harness during a pending move restores
+  the mode the thread had there. The picker shows any change in access.
+  When moving to a third harness, Lever tries the original mode if it
+  tightened access automatically, or the mode you explicitly picked.
+  Some moves require a fresh choice of access before sending.
   Picking a Model sends `set-model` with that instance. While a turn works, other
   harnesses are dimmed and locked until the turn ends. When a
   thread moves between harnesses, a centered heading appears in the

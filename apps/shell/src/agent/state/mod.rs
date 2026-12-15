@@ -605,25 +605,6 @@ impl AgentState {
             .any(|i| i.config.id == active && i.config.enabled && i.state != InstanceState::Off)
     }
 
-    /// Whether moving the active thread to `target_instance` would tighten the
-    /// thread's mode to `ask-first`, based on `target_instance`'s cached offer.
-    pub(crate) fn move_tightens_mode(&self, target_instance: &str) -> bool {
-        let effective_mode = self
-            .thread_instance
-            .pending_move
-            .as_ref()
-            .filter(|pm| pm.mode_changed_to.is_some())
-            .and_then(|pm| pm.pre_pending_mode.as_deref())
-            .or(self.mode.as_deref());
-        let Some(mode) = effective_mode else {
-            return false;
-        };
-        if mode == "ask-first" {
-            return false;
-        }
-        self.instance_offer_lacks_mode(target_instance, mode)
-    }
-
     pub(super) fn set_session_instance(&mut self, session_instance: String) -> bool {
         if self.thread_instance.session.as_deref() == Some(session_instance.as_str()) {
             return false;

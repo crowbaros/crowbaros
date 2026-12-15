@@ -212,24 +212,21 @@ pub(crate) fn picker_move_hint(
     if state.thread_instance() == Some(target_id) {
         return None;
     }
-    if state
-        .pending_move()
-        .is_some_and(|pm| pm.from_instance == target_id || state.session_instance() == Some(target_id))
-    {
-        return Some(format!("Pick a Model to stay on {target_name}."));
-    }
-    let mut text = format!("Pick a Model to move to {target_name}.");
+    let action = if state.cancels_pending_move(target_id) {
+        "stay on"
+    } else {
+        "move to"
+    };
+    let mut text = format!("Pick a Model to {action} {target_name}.");
     let separator = if stacked { "\n" } else { " " };
-    if state.configured_access(Some(target_id)) || state.configured_access(state.thread_instance()) {
-        text.push_str(separator);
-        text.push_str("Choose access before sending.");
-    } else if state.move_tightens_mode(target_id) {
-        text.push_str(separator);
-        if let Some(mode) = state.shown_mode().filter(|mode| mode != "ask-first") {
+    if let Some(next) = state.mode_after_move(target_id) {
+        if next == crowbar_protocol::lever::CHOOSE_ACCESS {
+            text.push_str(separator);
+            text.push_str("Choose access before sending.");
+        } else if let Some(mode) = state.shown_mode().filter(|mode| mode != next) {
             let current = agent::mode_name(&mode, state.modes());
-            let _ = write!(text, "“{current}” becomes “Ask first”.");
-        } else {
-            text.push_str("Mode will be Ask first.");
+            let next = agent::mode_name(next, &[]);
+            let _ = write!(text, "{separator}“{current}” becomes “{next}”.");
         }
     }
     Some(text)

@@ -634,7 +634,7 @@ mod tests {
                 "picker-move" => {
                     assert_eq!(state.active_instance(), Some("claude-code"), "{name}");
                     assert!(state.picker_offers("opencode"), "{name}");
-                    assert!(state.move_tightens_mode("opencode"), "{name}");
+                    assert_eq!(state.mode_after_move("opencode"), Some("ask-first"), "{name}");
                 }
                 "thread-moved" => {
                     assert_eq!(state.moves().len(), 1, "{name}");
