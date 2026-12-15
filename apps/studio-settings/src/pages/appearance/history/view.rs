@@ -79,10 +79,7 @@ fn switches(entry: &HistoryEntry) -> String {
     )
 }
 
-fn style_summary(settings: StyleSettings, other: StyleSettings) -> Option<String> {
-    if settings.is_default() && other.is_default() {
-        return None;
-    }
+fn style_summary(settings: StyleSettings, other: StyleSettings) -> String {
     let mut labels = vec![
         StyleField::Style.value(settings).to_owned(),
         StyleField::Density.value(settings).to_owned(),
@@ -93,7 +90,13 @@ fn style_summary(settings: StyleSettings, other: StyleSettings) -> Option<String
             labels.push(format!("{}: {}", field.label(), field.value(settings)));
         }
     }
-    Some(labels.join(" · "))
+    labels.join(" · ")
+}
+
+fn shared_style(page: &Comparison) -> bool {
+    page.current.entry.revision != page.selected.entry.revision
+        && page.current.entry.after.visuals == page.selected.entry.after.visuals
+        && !page.current.entry.after.visuals.is_default()
 }
 
 fn card(
@@ -227,11 +230,14 @@ fn card(
                     .flex_1(),
                 ),
         )
-        .when_some(
-            style_summary(entry.after.visuals, compared.entry.after.visuals),
-            |d, summary| {
+        .when(
+            entry.after.visuals != compared.entry.after.visuals
+                || entry.revision == compared.entry.revision && !entry.after.visuals.is_default(),
+            |d| {
+                let summary = style_summary(entry.after.visuals, compared.entry.after.visuals);
                 let id = if current { "current-style" } else { "selected-style" };
-                d.child(status(id, summary.clone(), p.text).aria_label(format!("{side} style: {summary}")))
+                let label = format!("{side} style: {summary}");
+                d.child(status(id, summary, p.text).aria_label(label))
             },
         )
         .when_some(entry.after.masked_accent(), |d, local| {
@@ -592,6 +598,15 @@ impl Browser {
                     shared,
                 ))
             }));
+            if shared_style(page) {
+                let summary = style_summary(page.current.entry.after.visuals, page.selected.entry.after.visuals);
+                panel = panel.child(
+                    status("history-common-style", format!("Shared style · {summary}"), p.muted)
+                        .w_full()
+                        .text_center()
+                        .text_size(px(13.)),
+                );
+            }
             if shared {
                 let text = format!("Shared settings · {}", switches(&page.current.entry));
                 panel = panel.child(

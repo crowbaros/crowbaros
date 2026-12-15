@@ -346,3 +346,41 @@ fn keyboard_navigation_reveals_the_whole_preview_in_a_short_viewport(cx: &mut Te
     keypress(cx, "tab");
     focused(cx, Role::Button, "Style: Classic");
 }
+
+#[gpui::test]
+fn history_names_a_shared_style_once_and_keeps_it_on_the_single_current_card(cx: &mut TestAppContext) {
+    let root = tempfile::tempdir().unwrap();
+    let (paths, backends) = fake_backends(&root);
+    for edit in [
+        AppearanceSetArgs {
+            visuals: StyleEdits {
+                style: Some(Style::Soft),
+                density: Some(Density::Spacious),
+                dock_icons: Some(Size::Small),
+                ..Default::default()
+            },
+            ..Default::default()
+        },
+        AppearanceSetArgs {
+            theme: Some(appearance::Theme::Light),
+            ..Default::default()
+        },
+    ] {
+        appearance::set(&paths, &edit).unwrap();
+    }
+    cx.update(crate::bind_settings_keys);
+    let (_, cx) = cx.add_window_view(|w, cx| Settings::new(paths, backends, w, cx));
+    super::compact::resize(cx, 980., 720.);
+    keypress(cx, "ctrl-h");
+    let summary = |cx: &mut VisualTestContext| {
+        assert_window_tree(cx)
+            .controls
+            .iter()
+            .filter(|item| item.role == Role::Status && item.name.contains("Dock icons: Small"))
+            .map(|item| item.name.clone())
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(summary(cx), ["Shared style · Soft · Spacious · Dock icons: Small"]);
+    keypress(cx, "left");
+    assert_eq!(summary(cx), ["Current style: Soft · Spacious · Dock icons: Small"]);
+}
