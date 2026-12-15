@@ -1462,9 +1462,20 @@ fn a_narrow_picker_names_the_destination_and_keeps_settings_in_reach(cx: &mut gp
         };
         let harness = bounds(Role::Button, "OpenCode");
         let provider = bounds(Role::Button, "OpenCode Zen");
+        let current = tree
+            .nodes
+            .iter()
+            .find(|(_, n)| n.role() == Role::Button && n.description() == Some("Current harness"))
+            .unwrap();
+        assert_eq!(current.1.label(), Some("Work"));
+        assert_eq!(current.1.toggled(), Some(gpui::Toggled::False));
+        assert!(tree.nodes.iter().any(|(_, n)| {
+            n.role() == Role::Button && n.label() == Some("OpenCode") && n.toggled() == Some(gpui::Toggled::True)
+        }));
         assert!(harness.width() >= 88. * scale, "{harness:?}");
         assert!(bounds(Role::Heading, "Harness").x0 <= harness.x0 + 8. * scale);
         if width < 400. {
+            assert!(bounds(Role::Heading, "Harness").y1 <= harness.y0);
             assert!(harness.y1 <= provider.y0);
         } else {
             assert!(harness.x1 <= provider.x0);

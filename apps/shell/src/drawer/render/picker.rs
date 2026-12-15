@@ -1122,8 +1122,8 @@ impl AgentSurface {
             .flex()
             .gap(px(2.))
             .when(stacked, |d| d.w_full().items_center().flex_wrap())
-            .when(!stacked, |d| d.w(px((column * 0.25).clamp(130., 160.))).flex_col())
-            .child(heading("Harness").when(stacked, |h| h.pb(px(0.))));
+            .when(!stacked, |d| d.w(px((column * 0.26).clamp(144., 160.))).flex_col())
+            .child(heading("Harness").when(stacked, gpui::Styled::w_full));
         let stays_on = state
             .thread_harness_name()
             .filter(|name| !name.trim().is_empty())
@@ -1132,6 +1132,7 @@ impl AgentSurface {
         for inst in &harnesses {
             let id = inst.config.id.clone();
             let offers = state.picker_offers(&id);
+            let is_current = Some(id.as_str()) == active;
             let on = !searching && Some(id.as_str()) == harness_id;
             let says = if !offers {
                 if locked {
@@ -1149,13 +1150,18 @@ impl AgentSurface {
             } else {
                 inst.config.name.clone()
             };
-            let tip = says.clone();
+            let tip = if is_current {
+                format!("{says} · Current harness")
+            } else {
+                says.clone()
+            };
             let pick = id.clone();
             harness_rail = harness_rail.child(
                 div()
                     .id(SharedString::from(format!("picker-harness-{id}")))
                     .role(Role::Button)
                     .aria_label(says)
+                    .when(is_current, |r| r.aria_description("Current harness"))
                     .aria_toggled(if on { Toggled::True } else { Toggled::False })
                     .aria_disabled(!offers)
                     .relative()
@@ -1196,8 +1202,12 @@ impl AgentSurface {
                             .min_w_0()
                             .truncate()
                             .text_ellipsis_middle()
+                            .when(!stacked, gpui::Styled::flex_1)
                             .child(inst.config.name.clone()),
                     )
+                    .when(is_current, |r| {
+                        r.child(div().flex_none().child(icon("check", p.focus, 14.)))
+                    })
                     .child(tracked(&self.frame, format!("picker-harness:{id}"), false))
                     .tooltip(move |_, cx| cx.new(|_| style::Tip::new(tip.clone(), p)).into())
                     .on_click({
@@ -1617,7 +1627,11 @@ impl AgentSurface {
                 div()
                     .id("agent-picker-lists")
                     .track_scroll(&lists_scroll)
-                    .min_h(px(MIN_LISTS_ROOM))
+                    .min_h(px(if stacked {
+                        MIN_LISTS_ROOM + PICKER_HEADING + 6.
+                    } else {
+                        MIN_LISTS_ROOM - style::CONTROL
+                    }))
                     .w_full()
                     .max_h(px(lists_room))
                     .overflow_y_scroll()
