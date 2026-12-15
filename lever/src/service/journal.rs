@@ -38,6 +38,7 @@ struct RequestEnd {
 
 #[derive(PartialEq, Eq)]
 pub(super) enum PendingStop {
+    AllQueues,
     Queue(String),
     Review(TaskChild),
     Waits(Option<String>),
@@ -53,6 +54,7 @@ pub(super) enum PendingStop {
 impl PendingStop {
     fn covers(&self, id: &str) -> bool {
         match self {
+            Self::AllQueues => true,
             Self::Queue(thread) => thread == id,
             Self::Review(child) => child.thread == id,
             Self::Waits(thread) | Self::NewWaits(thread) => thread.as_deref().is_none_or(|t| t == id),

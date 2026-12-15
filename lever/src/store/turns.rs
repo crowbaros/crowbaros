@@ -701,6 +701,17 @@ impl Store {
         })
     }
 
+    pub(crate) fn queued_threads(&self) -> Result<Vec<String>, String> {
+        let failed = |e| format!("could not find threads with waiting messages: {e}");
+        self.conn
+            .prepare("SELECT DISTINCT thread_id FROM queued WHERE state='queued'")
+            .map_err(failed)?
+            .query_map([], |row| row.get(0))
+            .map_err(failed)?
+            .collect::<Result<_, _>>()
+            .map_err(failed)
+    }
+
     /// Waiting messages in send order. The thread record also includes dropped
     /// messages and those with uncertain delivery.
     pub fn queued_of(&self, thread_id: &str, include_history: bool) -> Result<Vec<(u64, QueuedRecord)>, String> {

@@ -2930,9 +2930,10 @@ affected threads until it saves the Stop.
 
 For global stop (from the mark's Stop control or `Super+Escape`),
 `{"op":"stop-all"}` interrupts every thread currently working, waiting on a
-request or Share card, queued to drain, or with pending steers across the
-service, without revoking any active Fulcrum Shares or Allowances, holds every
-thread's waits, suppresses outstanding task returns and replies
+request or Share card, or with pending steers or queued messages. It drops
+messages even when a failed move or an unavailable harness keeps them waiting.
+It preserves active Fulcrum Shares and Allowances, holds every thread's waits,
+suppresses outstanding task returns and replies
 `{"reply":"ok","stopped":[...]}` when it saves the Stop.
 
 #### `answer`

@@ -549,6 +549,10 @@ impl<'a> Recorded<'a> {
         )
     }
 
+    pub(super) fn queued_threads(&self) -> Result<Vec<String>, String> {
+        self.store.queued_threads()
+    }
+
     /// The first of a thread's messages that wait behind a turn, with the
     /// turn it waits behind.
     pub(super) fn next_queued(&self, thread_id: &str) -> Result<Option<(u64, QueuedRecord)>, String> {
