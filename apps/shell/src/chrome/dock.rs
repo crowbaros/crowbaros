@@ -20,7 +20,7 @@ use crate::{
     launcher,
     model::{LAUNCH_PULSE, Model, activate_app, focus_window, launch_app, move_app},
     theme,
-    ui::{DOCK_LAYER_HEIGHT, icon, layer_display_size},
+    ui::{DOCK_HEIGHT, DOCK_LAYER_HEIGHT, icon, layer_display_size},
 };
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -251,6 +251,12 @@ impl Render for Dock {
         let fit = DockFit::for_model(m, &shelf_entries, display_width, menu_for.as_ref());
         let width = fit.layer_width(display_width);
         let viewport = window.viewport_size();
+        let top = (viewport.height - px(DOCK_HEIGHT)).max(px(0.)).ceil();
+        let region = Bounds::from_corners(point(px(0.), top), point(viewport.width.ceil(), viewport.height.ceil()));
+        if self.input_region != Some(region) {
+            self.input_region = Some(region);
+            window.set_input_region(Some(self.input_region.as_slice()));
+        }
         let changed = (width - self.width).abs() > 0.5;
         let needs_resize = changed || (width - f32::from(window.bounds().size.width)).abs() >= 1.;
         let tip = self.hovered.as_ref().and_then(|hover| {
