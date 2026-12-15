@@ -655,3 +655,50 @@ fn losing_wifi_during_refresh_returns_focus_from_scan(cx: &mut TestAppContext) {
 fn losing_wifi_during_refresh_dismisses_the_focused_prompt(cx: &mut TestAppContext) {
     remove_focused_adapter(cx, "Network", Role::PasswordInput, "Wi-Fi passphrase", 1);
 }
+
+#[gpui::test]
+fn clicking_a_network_at_the_end_reveals_its_form_once(cx: &mut TestAppContext) {
+    use crate::network::WifiState;
+    let dir = tempfile::tempdir().unwrap();
+    let (paths, backends) = fake_backends(&dir);
+    cx.update(crate::bind_settings_keys);
+    cx.update(bind_text_input_keys);
+    let (view, cx) = cx.add_window_view(|w, cx| Settings::new(paths, backends, w, cx));
+    resize(cx, 980., 720.);
+    click_control(cx, Role::Tab, "Network");
+    let scroll = view.update(cx, |this, cx| {
+        let snapshot = this.pages.network.state.async_state.value_mut().unwrap();
+        let WifiState::Available(station) = &mut snapshot.wifi else {
+            unreachable!()
+        };
+        let network = station.networks.last().unwrap().clone();
+        station.networks = (1..=20)
+            .map(|index| crate::network::WifiNetwork {
+                path: format!("/example/{index}"),
+                ssid: format!("Example {index}"),
+                ..network.clone()
+            })
+            .collect();
+        cx.notify();
+        this.navigation.content.clone()
+    });
+    resize(cx, 640., 240.);
+    keypress(cx, "end");
+    click_control(cx, Role::Button, "Connect to Example 20");
+    focused(cx, Role::PasswordInput, "Wi-Fi passphrase");
+    let before = scroll.offset().y;
+    keypress(cx, "down");
+    assert!(scroll.offset().y < before);
+    keypress(cx, "home");
+    assert!(scroll.offset().y < before);
+    wheel(cx, -100.);
+    assert_eq!(scroll.offset().y, -scroll.max_offset().y);
+    focused(cx, Role::Group, "Network settings");
+    keypress(cx, "escape");
+    assert!(
+        assert_window_tree(cx)
+            .find(Role::PasswordInput, "Wi-Fi passphrase")
+            .is_none()
+    );
+    focused(cx, Role::Button, "Scan");
+}

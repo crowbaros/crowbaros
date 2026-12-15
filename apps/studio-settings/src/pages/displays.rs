@@ -1364,6 +1364,26 @@ mod tests {
     }
 
     #[test]
+    fn a_failed_display_read_does_not_claim_the_settings_are_up_to_date() {
+        let mut state = DisplaysState::new();
+        for ready in [false, true] {
+            if ready {
+                let prev = state.begin_refresh().unwrap();
+                state.finish_refresh(Ok(vec![output("DP-1", 120)]), prev.as_deref());
+                assert_eq!(state.compact_notice(), Some("Up to date"));
+            }
+            let prev = state.begin_refresh().unwrap();
+            state.finish_refresh(Err(DisplayError::Failed("No reply".into())), prev.as_deref());
+            assert_eq!(state.footer_status(), "Could not read display settings.");
+            assert_eq!(state.compact_notice(), None);
+            assert_eq!(state.async_state.value().is_some(), ready);
+        }
+        let prev = state.begin_refresh().unwrap();
+        state.finish_refresh(Ok(vec![output("DP-1", 120)]), prev.as_deref());
+        assert_eq!(state.footer_status(), "Display settings up to date");
+    }
+
+    #[test]
     fn displays_state_surfaces_unavailable_desktop_cleanly() {
         let mut state = DisplaysState::new();
         let prev = state.begin_refresh().unwrap();
