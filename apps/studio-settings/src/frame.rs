@@ -488,7 +488,11 @@ impl Settings {
                     .flex_none()
                     .bg(rgb(p.surface))
                     .child(small(back))
-                    .child(small(self.reload_button(p, w, cx))),
+                    .when(
+                        self.pages.active(self.page).footer_mode() == crate::pages::FooterMode::Refresh
+                            || self.page == PageId::Appearance,
+                        |row| row.child(small(self.reload_button(p, w, cx))),
+                    ),
             )
             .child(
                 div()

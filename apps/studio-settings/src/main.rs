@@ -268,7 +268,7 @@ impl Settings {
     }
 
     fn reload(&mut self, _: &Reload, window: &mut Window, cx: &mut Context<Self>) {
-        if self.pages.any_save_busy() {
+        if self.pages.any_save_busy() || !self.pages.active(self.page).can_refresh() {
             return;
         }
         if self.pages.active_mut(self.page).refresh(cx) && self.close_guard.confirming_close {
@@ -314,7 +314,13 @@ impl Settings {
         let save_busy = self.pages.any_save_busy();
         div()
             .id("studio-settings")
-            .key_context("StudioSettings")
+            .key_context(
+                if self.page != PageId::Appearance && !self.close_guard.confirming_close {
+                    "StudioSettings SystemPage"
+                } else {
+                    "StudioSettings"
+                },
+            )
             .track_focus(&self.root)
             .capture_key_down(cx.listener(|this, _, _, _| this.navigation.browsing = false))
             .capture_any_mouse_down(cx.listener(|this, _, _, _| this.navigation.browsing = true))
@@ -459,6 +465,15 @@ impl Render for Settings {
         let save_busy = self.pages.any_save_busy();
         let active = self.pages.active(self.page);
         let footer_mode = active.footer_mode();
+        if self.page != PageId::Appearance && !self.close_guard.confirming_close {
+            if footer_mode == FooterMode::Refresh
+                && (self.save_focus.is_focused(window) || self.undo_focus.is_focused(window))
+            {
+                window.focus(&self.footer_refresh_focus, cx);
+            } else if footer_mode == FooterMode::SaveUndo && self.footer_refresh_focus.is_focused(window) {
+                window.focus(&self.undo_focus, cx);
+            }
+        }
         let live_comparison = if self.page == PageId::Appearance && self.appearance_watch.is_some() {
             self.pages.appearance.ready_comparison()
         } else {
@@ -656,10 +671,13 @@ impl Render for Settings {
                             },
                             window,
                             cx,
-                            |this, w, cx| this.reload(&Reload, w, cx),
+                            |this, w, cx| {
+                                w.focus(&this.footer_refresh_focus, cx);
+                                this.reload(&Reload, w, cx);
+                            },
                         )
                         .when(compact, layout::small)
-                        .when(self.page == PageId::Appearance && !compact, |button| {
+                        .when(!compact, |button| {
                             crowbar_ui::compact::quiet_action(button, p)
                                 .when(self.footer_refresh_focus.is_focused(window), |b| {
                                     crowbar_ui::compact::focus_ring(b, p)
@@ -698,8 +716,8 @@ impl Render for Settings {
                                 PageAction {
                                     id: "footer-save".into(),
                                     focus: &self.save_focus,
-                                    label: if compact && self.page == PageId::Appearance && !save_busy {
-                                        "Save"
+                                    label: if compact && !save_busy {
+                                        if self.page == PageId::Displays { "Apply" } else { "Save" }
                                     } else {
                                         primary_label
                                     }
@@ -759,7 +777,9 @@ impl Render for Settings {
                                             .text_size(px(12.))
                                             .child(error_msg),
                                     )
-                                    .child(self.reload_button(p, window, cx).flex_shrink_0()),
+                                    .when(self.page == PageId::Appearance, |row| {
+                                        row.child(self.reload_button(p, window, cx).flex_shrink_0())
+                                    }),
                             )
                         })
                         .when(show_footer, |d| {
@@ -810,6 +830,7 @@ fn bind_settings_keys(cx: &mut App) {
         KeyBinding::new("shift-tab", Previous, Some("StudioSettings")),
         KeyBinding::new("ctrl-h", AppearanceHistory, Some("StudioSettings")),
         KeyBinding::new("f5", Reload, Some("AppearanceHistory")),
+        KeyBinding::new("f5", Reload, Some("SystemPage")),
         KeyBinding::new("ctrl-f", SearchThemes, Some("StudioSettings")),
         KeyBinding::new("ctrl-i", InspectTheme, Some("StudioSettings")),
         KeyBinding::new("alt-r", ResetTheme, Some("StudioSettings")),
