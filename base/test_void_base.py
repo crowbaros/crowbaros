@@ -886,18 +886,19 @@ class Desktop(BuildFixture):
 
     def test_image_skills_leave_the_persons_own_skill_alone(self):
         skills = self.install_skills()
-        guide = skills / 'crowbaros'
-        self.assertEqual(guide.readlink(), Path('/usr/share/crowbaros/skills/crowbaros'))
-        guide.unlink()
-        guide.symlink_to('../my-guide')
-        self.install_skills()
-        self.assertEqual(guide.readlink(), Path('../my-guide'))
-        guide.unlink()
-        guide.mkdir()
-        (guide / 'SKILL.md').write_text('My guide')
-        self.install_skills()
-        self.assertEqual(list(guide.iterdir()), [guide / 'SKILL.md'])
-        self.assertEqual((guide / 'SKILL.md').read_text(), 'My guide')
+        for name in ('crowbaros', 'council'):
+            guide = skills / name
+            self.assertEqual(guide.readlink(), Path(boot_checks.SYSTEM_SKILLS_DIR) / name)
+            guide.unlink()
+            guide.symlink_to('../my-guide')
+            self.install_skills()
+            self.assertEqual(guide.readlink(), Path('../my-guide'))
+            guide.unlink()
+            guide.mkdir()
+            (guide / 'SKILL.md').write_text('My guide')
+            self.install_skills()
+            self.assertEqual(list(guide.iterdir()), [guide / 'SKILL.md'])
+            self.assertEqual((guide / 'SKILL.md').read_text(), 'My guide')
 
     def test_installed_guides_keep_software_and_delegation_separate(self):
         skills = self.install_skills()
@@ -925,7 +926,8 @@ class Desktop(BuildFixture):
         delegation = topics['Delegation'].read_text()
         self.assertIn('crowbar software', software)
         self.assertNotIn('xbps-install', entry + software)
-        self.assertNotIn('crowbar software', entry + delegation)
+        for command in ('crowbar software', 'xbps-query', 'crowbar vendor-apps'):
+            self.assertNotIn(command, entry + delegation)
         council = (shipped / 'council/SKILL.md').read_text()
         self.assertIn('name: council', council)
         self.assertIn('Run the council', council)
