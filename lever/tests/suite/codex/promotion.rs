@@ -100,6 +100,48 @@ fn a_working_child_keeps_its_assignment_but_leaves_the_parents_stop_across_resta
 }
 
 #[test]
+fn promotion_frees_one_place_and_updates_the_watched_list_while_the_child_works() {
+    let dir = TempDir::new();
+    let (lever, mut peer, parent) = review_parent(&dir.0);
+    let receipt = call(&mut peer, review(&parent, "first", "part 1"));
+    let child = receipt["child"].as_str().unwrap();
+    wait_for_part(&dir.0, 1);
+    for key in ["second", "third"] {
+        assert_eq!(
+            call(&mut peer, review(&parent, key, "wait"))["reply"],
+            "review-accepted"
+        );
+    }
+    let fourth = review(&parent, "fourth", "wait");
+    assert_eq!(call(&mut peer, fourth.clone())["code"], "refused");
+    let mut drawer = handshake(&lever.surface);
+    let row = |list: &Value| {
+        list["threads"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|t| t["thread"] == child)
+            .unwrap()
+            .clone()
+    };
+    let before = row(&call(&mut drawer, json!({"op":"list","watch":true})));
+    assert!(before["parent"].get("independent").is_none());
+    assert_eq!(call(&mut peer, promote(&receipt))["reply"], "ok");
+    let changed = read_until(&mut drawer, |event| {
+        event["event"] == "threads" && row(event)["parent"]["independent"] == true
+    });
+    let promoted = row(&changed);
+    assert_eq!(promoted["working"], true);
+    assert_eq!(promoted["parent"]["task"], receipt["task"]);
+    assert_eq!(call(&mut peer, fourth)["reply"], "review-accepted");
+    assert_eq!(call(&mut peer, review(&parent, "fifth", "wait"))["code"], "refused");
+    assert_eq!(call(&mut peer, json!({"op":"stop","thread":parent}))["reply"], "ok");
+    resume(&mut drawer, child);
+    release(&dir.0, 1);
+    assert_eq!(text_of(&turn_events(&mut drawer, child, 1)), "Finding 1");
+}
+
+#[test]
 fn promotion_on_either_side_of_delivery_preserves_one_original_result_and_no_cancellation_right() {
     for before in [true, false] {
         let dir = TempDir::new();
