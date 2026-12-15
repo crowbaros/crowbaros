@@ -374,8 +374,8 @@ fn sync_with(model: &Entity<Model>, redraw: bool, cx: &mut App) {
     let layout = Layout::fit(model.read(cx).notifications.shown(), display, cx);
     let want = layout.place(agent);
     if let (Some(w), Some(place), Some(previous)) = (window, want, have)
-        && place.top == previous.top
-        && place.right == previous.right
+        && (place.top - previous.top).abs() < 0.5
+        && (place.right - previous.right).abs() < 0.5
     {
         if place != previous {
             model.update(cx, |m, _| m.notify_window = Some((w.into(), place)));
