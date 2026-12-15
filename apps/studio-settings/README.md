@@ -309,10 +309,13 @@ again.
 Sound lists outputs, then microphones. The default device comes first
 in each group. Each device shows its level and a **Mute** switch.
 Choose **Set default** on another device to use it for that group.
+If the first name is too long to fit above the controls in a short window,
+point to the name to read it in full.
 
 Click the volume bar or drag its thumb. The percentage follows the
 pointer. Release to set the level or press Escape before releasing to
-cancel. Muting a device keeps its volume setting.
+cancel. If the bar moves or changes size during a drag, Sound cancels the
+preview. Muting a device keeps its volume setting.
 
 Tab to the volume bar. Left and Down lower the level by five percentage
 points. Right and Up raise it by five, up to 100%. Home sets it to 0%
