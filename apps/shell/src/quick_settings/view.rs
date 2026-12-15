@@ -508,7 +508,7 @@ impl QuickSettingsPopover {
                                 (Role::Status, "Checking devices…", p.muted)
                             };
                             let text = if layout.compact && checking == DeviceRead::Failed {
-                                "Reopen to check devices"
+                                "Device check failed. Reopen."
                             } else {
                                 message
                             };

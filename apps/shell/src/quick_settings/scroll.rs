@@ -93,7 +93,7 @@ impl ControlList {
             .flex()
             .flex_col()
             .min_h_0()
-            .child(content)
+            .child(content.when(last.is_some(), |d| d.pr(px(10.))))
             .on_children_prepainted(move |_, _, cx| {
                 let current = Thumb::read(&scroll);
                 if last != current {
@@ -111,7 +111,9 @@ impl ControlList {
             })
             .when_some(self.thumb, |d, thumb| {
                 let active = self.dragging();
-                d.pr(px(10.)).child(
+                let base = crowbar_theme::mix(p.canvas, p.text, if active { 0.6 } else { 0.4 });
+                let ink = crowbar_theme::ensure_contrast(base, p.canvas, if active { 4.5 } else { 3.1 });
+                d.child(
                     div()
                         .id("quick-scroll")
                         .role(Role::ScrollBar)
@@ -143,7 +145,7 @@ impl ControlList {
                                 .w(px(if active { 6. } else { 4. }))
                                 .h(thumb.height())
                                 .rounded_full()
-                                .bg(rgba((p.text << 8) | if active { 0x99 } else { 0x65 })),
+                                .bg(rgb(ink)),
                         ),
                 )
             })
