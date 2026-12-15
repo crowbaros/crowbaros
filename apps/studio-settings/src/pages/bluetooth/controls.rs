@@ -207,10 +207,10 @@ impl Controls<'_> {
         } else {
             device.name.clone()
         };
-        let mut state = device.status_label().to_owned();
-        if let Some(level) = device.battery_percentage {
-            state.push_str(&format!(" · {level}% battery"));
-        }
+        let state = match device.battery_percentage {
+            Some(level) => format!("{} · {level}% battery", device.status_label()),
+            None => device.status_label().to_owned(),
+        };
         let description = if duplicate || device.address.is_empty() {
             state.clone()
         } else {

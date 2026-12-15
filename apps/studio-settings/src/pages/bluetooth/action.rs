@@ -106,7 +106,7 @@ impl Action {
         match self {
             Self::Power(on) if *on != adapter.powered => backend.set_powered(&adapter.path, *on)?,
             Self::Discovery(scan) if adapter.powered && *scan != adapter.discovering => {
-                backend.set_discovery(&adapter.path, *scan)?
+                backend.set_discovery(&adapter.path, *scan)?;
             }
             Self::Pair(d) if matches(d) && !d.paired && !d.connected => backend.pair(&d.path)?,
             Self::Connect(d) if matches(d) && d.paired && !d.connected => backend.connect(&d.path)?,

@@ -208,7 +208,7 @@ fn keyboard_power_and_discovery_controls_follow_the_reported_state(cx: &mut Test
         radio.change(|adapter, devices| {
             adapter.powered = false;
             devices.clear();
-        })
+        });
     });
     resize(cx, 213., 133.);
     let tree = assert_window_tree(cx);
@@ -553,7 +553,7 @@ fn the_device_name_status_and_actions_stay_together_in_short_windows() {
             devices[1].paired = true;
             devices[1].connected = true;
             devices[1].battery_percentage = Some(100);
-        })
+        });
     });
     let scroll = cx.read(|cx| view.read(cx).navigation.content.clone());
     for (width, height) in [
@@ -606,7 +606,7 @@ fn identical_device_names_keep_their_addresses_and_actions_distinct() {
         radio.change(|_, devices| {
             devices[1].name = devices[0].name.clone();
             devices[1].paired = true;
-        })
+        });
     });
     let scroll = cx.read(|cx| view.read(cx).navigation.content.clone());
     resize(cx, 209., 129.);
