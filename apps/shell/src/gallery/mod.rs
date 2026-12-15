@@ -471,6 +471,41 @@ mod tests {
     };
 
     #[test]
+    fn completed_reviews_account_for_the_work_already_shown() {
+        let review = |name| {
+            let mut controller = AgentController::new(true);
+            for event in scene(name).events {
+                controller.handle_event(event);
+            }
+            controller.render_snapshot()
+        };
+        let now = crate::agent::unix_now();
+        let working = review("review-child");
+        let live = &working.review_parent.as_ref().unwrap().turns()[1].tasks;
+        let done = review("review-proof");
+        let parent = done.review_parent.as_ref().unwrap();
+        for task in live {
+            let finished = parent.turns()[1]
+                .tasks
+                .iter()
+                .find(|other| other.id == task.id)
+                .unwrap();
+            let elapsed = task.ended.unwrap_or(now) - task.started;
+            let total = finished.ended.unwrap() - finished.started;
+            assert!(
+                total >= elapsed,
+                "{} finished in {total}s after showing {elapsed}s",
+                task.id
+            );
+            assert!(finished.ended.unwrap() <= parent.turns()[2].started.unwrap());
+            if done.state.thread() == Some(task.id.as_str()) {
+                let answer = &done.state.turns()[0];
+                assert_eq!(answer.ended.unwrap() - answer.started.unwrap(), total);
+            }
+        }
+    }
+
+    #[test]
     fn every_scene_reaches_a_state_from_its_records() {
         for name in SCENES {
             let scene = scene(name);
