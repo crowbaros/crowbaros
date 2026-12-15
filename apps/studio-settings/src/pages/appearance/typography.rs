@@ -4,7 +4,7 @@ mod fields;
 
 use super::{
     AppearanceState, Settings, Tools,
-    inspector::{self, Editor},
+    editor::{self, Editor},
 };
 use crate::pages::choices::Field;
 use crowbar_theme::{
@@ -16,7 +16,7 @@ use fields::{Fields, Kind};
 use gpui::{Context, Div, Role, Window, div, prelude::*, px, rgb};
 
 fn change(this: &mut Settings, edit: FontEdits, cx: &mut Context<Settings>) {
-    inspector::edit(this, cx, |state| state.edit_fonts(edit));
+    editor::edit(this, cx, |state| state.edit_fonts(edit));
 }
 
 pub(super) struct Controls {

@@ -4,6 +4,7 @@
 mod accents;
 mod catalog;
 mod desktop;
+mod editor;
 mod gallery;
 mod history;
 mod icons;

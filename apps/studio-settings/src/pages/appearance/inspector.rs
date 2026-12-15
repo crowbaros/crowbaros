@@ -1,11 +1,8 @@
 // SPDX-License-Identifier: MIT
 
 use super::{AppearancePage, AppearanceState, Palette, ReadState, Settings, accents, catalog, desktop, tab_focus};
-use super::{Tools, status};
-use crate::pages::{
-    AppStarter,
-    choices::{Choices, Rows},
-};
+use super::{Tools, editor::Editor, status};
+use crate::pages::{AppStarter, choices::Choices};
 use crowbar_actions::apps::AppsStartArgs;
 use gpui::{Context, Div, FocusHandle, FontWeight, Role, Window, div, prelude::*, px, rgb};
 
@@ -21,54 +18,6 @@ pub(crate) enum Section {
     Style,
     Typography,
     Icons,
-}
-
-pub(super) struct Editor<'a, 'b> {
-    pub(super) state: &'a AppearanceState,
-    pub(super) tools: Tools<'a, 'b>,
-    pub(super) rows: Rows<'a>,
-    pub(super) reader: &'a FocusHandle,
-    pub(super) editable: bool,
-    back: &'a FocusHandle,
-}
-
-impl Editor<'_, '_> {
-    pub(super) fn heading(&self, title: &'static str) -> Div {
-        let p = self.tools.palette;
-        div()
-            .flex()
-            .items_center()
-            .flex_wrap()
-            .justify_between()
-            .gap_1()
-            .child(
-                div()
-                    .pl_2()
-                    .text_size(p.interface.px(15.))
-                    .font_weight(p.interface.emphasis())
-                    .child(title),
-            )
-            .child(
-                self.tools
-                    .link("show-details", self.back, "‹ Theme details", true, |this, w, cx| {
-                        this.pages.appearance.show_details(w, cx);
-                        this.navigation.reveal = true;
-                    }),
-            )
-    }
-}
-
-pub(super) fn edit(this: &mut Settings, cx: &mut Context<Settings>, apply: impl FnOnce(&mut AppearanceState)) {
-    let state = &mut this.pages.appearance.state;
-    if state.in_flight() || state.load_error || this.close_guard.confirming_close {
-        return;
-    }
-    apply(state);
-    state.mark_changed();
-    state.log_preview();
-    this.navigation.reveal = true;
-    this.close_guard.keep_editing();
-    cx.notify();
 }
 
 pub(super) struct Inspector {

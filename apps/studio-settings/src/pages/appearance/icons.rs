@@ -2,7 +2,7 @@
 
 use super::{
     Palette, Settings,
-    inspector::{self, Editor},
+    editor::{self, Editor},
     tab_focus, toggled,
 };
 use crate::pages::choices::{Field, Rows};
@@ -96,7 +96,7 @@ impl Controls {
                                 let inspector = &mut this.pages.appearance.inspector;
                                 inspector.choices.hide();
                                 w.focus(&inspector.icons.lock, cx);
-                                inspector::edit(this, cx, |state| {
+                                editor::edit(this, cx, |state| {
                                     state.edit_icons(IconEdits {
                                         lock: Some(!locked),
                                         ..Default::default()
@@ -257,6 +257,6 @@ fn choice<T: Copy + PartialEq + std::fmt::Debug + 'static>(
         label(current),
         options.map(|item| (label(item), current == item)),
         |i| option(i).map(&preview),
-        move |this, i, cx| inspector::edit(this, cx, |state| state.edit_icons(edit(option(i)))),
+        move |this, i, cx| editor::edit(this, cx, |state| state.edit_icons(edit(option(i)))),
     )
 }

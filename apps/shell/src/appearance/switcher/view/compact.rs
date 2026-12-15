@@ -42,8 +42,14 @@ impl ThemeSwitcher {
                 .text_size(px(12.));
             heading
                 .child(
-                    self.small_action(Control::Themes, "‹ Themes", true, w, cx)
-                        .aria_label("Themes"),
+                    self.small_action(
+                        Control::Themes,
+                        ButtonLabel::leading(Icon::ChevronLeft, "Themes"),
+                        true,
+                        w,
+                        cx,
+                    )
+                    .aria_label("Themes"),
                 )
                 .child(title)
         } else {

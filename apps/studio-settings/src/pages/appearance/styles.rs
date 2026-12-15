@@ -2,7 +2,7 @@
 
 use super::{
     Palette, Settings, Tools,
-    inspector::{self, Editor},
+    editor::{self, Editor},
     pictures::Thumbnail,
     tab_focus,
 };
@@ -71,7 +71,7 @@ fn options(field: StyleField) -> Vec<StyleEdits> {
 }
 
 fn edit_style(this: &mut Settings, edit: impl FnOnce(&mut StyleSettings), cx: &mut Context<Settings>) {
-    inspector::edit(this, cx, |state| {
+    editor::edit(this, cx, |state| {
         state.change_personalization(|prefs| edit(&mut prefs.visuals));
     });
 }
