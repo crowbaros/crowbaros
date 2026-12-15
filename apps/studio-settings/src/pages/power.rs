@@ -286,12 +286,12 @@ impl SettingsPage for PowerPage {
         self.choices.hide();
     }
 
-    fn cancel_escape(&mut self, window: &mut Window, cx: &mut Context<Settings>) -> bool {
+    fn close_choices(&mut self, window: &mut Window, cx: &mut Context<Settings>) -> bool {
         self.choices.close(window, cx)
     }
 
-    fn prepare_render(&mut self, _: Palette, window: &mut Window, _: &gpui::FocusHandle, cx: &mut Context<Settings>) {
-        self.choices.prepare(window, cx);
+    fn prepare_render(&mut self, _: Palette, window: &mut Window, _: &gpui::FocusHandle, _: &mut Context<Settings>) {
+        self.choices.prepare(window);
     }
 
     fn render(&self, p: Palette, window: &Window, cx: &Context<Settings>) -> Div {

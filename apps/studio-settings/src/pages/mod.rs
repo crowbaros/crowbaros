@@ -180,8 +180,11 @@ pub(crate) trait SettingsPage {
     }
     fn footer_status(&self) -> String;
     fn error(&self) -> Option<String>;
-    fn cancel_escape(&mut self, _window: &mut Window, _cx: &mut Context<Settings>) -> bool {
+    fn close_choices(&mut self, _window: &mut Window, _cx: &mut Context<Settings>) -> bool {
         false
+    }
+    fn cancel_escape(&mut self, window: &mut Window, cx: &mut Context<Settings>) -> bool {
+        self.close_choices(window, cx)
     }
     fn clear_transient_status(&mut self) {}
     fn render(&self, p: Palette, window: &Window, cx: &Context<Settings>) -> Div;

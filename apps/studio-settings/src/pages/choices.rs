@@ -1,5 +1,5 @@
 use super::common::{fresh_click, tab_focus, toggled};
-use crate::{Next, Previous, Settings, layout, scroll, theme::Palette};
+use crate::{Settings, layout, scroll, theme::Palette};
 use crowbar_ui::{TEXT_LABEL, bind_activate, compact::signal};
 use gpui::{
     Context, Div, FocusHandle, FontWeight, KeyDownEvent, Pixels, Point, ScrollHandle, Stateful, Window, div,
@@ -63,9 +63,9 @@ impl Choices {
         }
     }
 
-    pub(super) fn prepare(&mut self, window: &Window, cx: &Context<Settings>) {
+    pub(super) fn prepare(&mut self, window: &Window) {
         if let Some(list) = &self.0
-            && !list.reader.contains_focused(window, cx)
+            && !list.reader.is_focused(window)
             && !list.items.iter().any(|item| item.is_focused(window))
         {
             self.hide();
@@ -231,16 +231,6 @@ impl Rows<'_> {
                 .flex()
                 .flex_col()
                 .pl(px(8.))
-                .on_action(cx.listener(move |this, _: &Next, w, cx| {
-                    owner(this).close(w, cx);
-                    w.focus_next(cx);
-                    cx.stop_propagation();
-                }))
-                .on_action(cx.listener(move |this, _: &Previous, w, cx| {
-                    owner(this).close(w, cx);
-                    w.focus_prev(cx);
-                    cx.stop_propagation();
-                }))
                 .on_key_down(cx.listener(move |this, event: &KeyDownEvent, w, cx| {
                     if event.keystroke.modifiers.modified() {
                         return;
