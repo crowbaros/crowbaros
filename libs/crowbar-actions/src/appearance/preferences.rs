@@ -7,7 +7,7 @@ use super::types::{
     AppearanceSetArgs, Motion, NoAnimations,
 };
 use crate::error::ActionError;
-use crowbar_theme::store::{AppearanceLock, PersonalizationDraft, SavedAppearance, WallpaperEdit};
+use crowbar_theme::store::{AppearanceLock, DesignKey, PersonalizationDraft, SavedAppearance, WallpaperEdit};
 
 /// Apply a partial appearance update (`appearance set`) using CrowbarOS's
 /// default [`NoAnimations`] motion adapter.
@@ -82,11 +82,7 @@ impl AppearanceSetArgs {
                 AccentEdit::Set(color) => Some(color),
                 AccentEdit::Inherit => None,
             };
-            if let Some(design) = &selected {
-                next.set_accent(design, value);
-            } else {
-                next.set_saved_accent(base, value);
-            }
+            next.set_accent(DesignKey::selected(base, selected.as_ref()), value);
         }
         if let Some(lock) = self.lock_accent {
             if !lock {
@@ -95,7 +91,7 @@ impl AppearanceSetArgs {
                 next.locked_accent = None;
                 let local = match &selected {
                     Some(design) => next.accents(design).resolve(&design.colors, false),
-                    None => next.saved_accents(base).resolve(base.colors(), false),
+                    None => next.accents(base).resolve(base.colors(), false),
                 };
                 next.locked_accent = Some(local.choice);
             }

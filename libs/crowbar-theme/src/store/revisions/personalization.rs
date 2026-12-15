@@ -21,9 +21,31 @@ use std::{collections::BTreeMap, fmt, io};
 
 const LIMIT: usize = 128;
 
-fn key(id: &str, personal: bool) -> String {
-    let origin = if personal { "personal" } else { "installed" };
-    format!("{origin}:{id}")
+/// The origin and ID shared by a design's accent, font and icon adjustments.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct DesignKey(String);
+
+impl DesignKey {
+    fn new(id: &str, personal: bool) -> Self {
+        let origin = if personal { "personal" } else { "installed" };
+        Self(format!("{origin}:{id}"))
+    }
+
+    pub fn selected(saved: &SavedAppearance, inspected: Option<&Theme>) -> Self {
+        inspected.map_or_else(|| Self::from(saved), Self::from)
+    }
+}
+
+impl From<&Theme> for DesignKey {
+    fn from(theme: &Theme) -> Self {
+        Self::new(&theme.id, !theme.builtin)
+    }
+}
+
+impl From<&SavedAppearance> for DesignKey {
+    fn from(saved: &SavedAppearance) -> Self {
+        Self::new(saved.theme_id(), saved.personal_theme())
+    }
 }
 
 fn valid(key: &str) -> bool {
@@ -68,7 +90,7 @@ impl PersonalizationDraft {
     /// Keep explicit action inputs in the next save even when their values match the reviewed choice.
     pub fn include_requested_accents(&mut self, theme: Option<&Theme>, lock: bool) {
         if let Some(theme) = theme {
-            let id = key(&theme.id, !theme.builtin);
+            let id = DesignKey::from(theme).0;
             let value = self.values.accents.get(&id).copied();
             self.retained.themes.insert(id, value);
         }
@@ -135,10 +157,7 @@ impl PersonalizationDraft {
     pub fn conflicts(&self, latest: &SavedAppearance, inspected: Option<&Theme>) -> Vec<String> {
         let edits = self.edits();
         let updates = AccentChanges::between(&self.reviewed, latest.personalization());
-        let selected = inspected.map_or_else(
-            || key(latest.theme_id(), latest.personal_theme()),
-            |theme| key(&theme.id, !theme.builtin),
-        );
+        let selected = DesignKey::selected(latest, inspected).0;
         let describe = |name: &str, saved: Option<Accent>, draft: Option<Accent>, empty: &str| {
             let color = |value: Option<Accent>| value.map_or_else(|| empty.to_owned(), |v| v.to_string());
             format!("{name} · Saved {} · Draft {}", color(saved), color(draft))
@@ -245,27 +264,15 @@ impl Personalization {
         Ok(())
     }
 
-    fn for_id(&self, id: &str, personal: bool) -> Accents {
+    pub fn accents(&self, design: impl Into<DesignKey>) -> Accents {
         Accents {
             locked: self.locked_accent,
-            adjustment: self.accents.get(&key(id, personal)).copied(),
+            adjustment: self.accents.get(&design.into().0).copied(),
         }
     }
 
-    pub fn accents(&self, theme: &Theme) -> Accents {
-        self.for_id(&theme.id, !theme.builtin)
-    }
-
-    pub fn saved_accents(&self, saved: &SavedAppearance) -> Accents {
-        self.for_id(saved.theme_id(), saved.personal_theme())
-    }
-
-    pub fn set_accent(&mut self, theme: &Theme, accent: Option<Accent>) {
-        self.adjust(key(&theme.id, !theme.builtin), accent);
-    }
-
-    pub fn set_saved_accent(&mut self, saved: &SavedAppearance, accent: Option<Accent>) {
-        self.adjust(key(saved.theme_id(), saved.personal_theme()), accent);
+    pub fn set_accent(&mut self, design: impl Into<DesignKey>, accent: Option<Accent>) {
+        self.adjust(design.into().0, accent);
     }
 
     fn adjust(&mut self, key: String, value: Option<Accent>) {

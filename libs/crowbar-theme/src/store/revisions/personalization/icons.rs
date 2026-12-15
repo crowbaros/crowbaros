@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MIT
 
 use super::{
-    AppearanceField, LIMIT, Personalization, PersonalizationDraft, SavedAppearance, Theme, invalid, key, valid,
+    AppearanceField, DesignKey, LIMIT, Personalization, PersonalizationDraft, SavedAppearance, Theme, invalid, valid,
 };
 use crate::icons::{Adjustments, FolderColor, IconEdits, IconStyle, Icons, Treatment};
 use serde::{Deserialize, Serialize};
@@ -57,25 +57,17 @@ impl StoredIcons {
 
 impl SavedAppearance {
     pub fn icons(&self) -> Icons {
-        self.personalization().saved_icons(self)
+        self.personalization().icons(self)
     }
 }
 
 impl Personalization {
-    pub fn icons(&self, theme: &Theme) -> Icons {
-        self.icons.get(&key(&theme.id, !theme.builtin))
+    pub fn icons(&self, design: impl Into<DesignKey>) -> Icons {
+        self.icons.get(&design.into().0)
     }
 
-    pub fn saved_icons(&self, saved: &SavedAppearance) -> Icons {
-        self.icons.get(&key(saved.theme_id(), saved.personal_theme()))
-    }
-
-    pub fn set_icons(&mut self, theme: &Theme, choices: Icons) {
-        self.icons.set(key(&theme.id, !theme.builtin), choices);
-    }
-
-    pub(in super::super) fn set_saved_icons(&mut self, saved: &SavedAppearance, choices: Icons) {
-        self.icons.set(key(saved.theme_id(), saved.personal_theme()), choices);
+    pub fn set_icons(&mut self, design: impl Into<DesignKey>, choices: Icons) {
+        self.icons.set(design.into().0, choices);
     }
 }
 
@@ -214,10 +206,7 @@ impl PersonalizationDraft {
         if edits.is_empty() {
             return;
         }
-        let scope = theme.map_or_else(
-            || key(saved.theme_id(), saved.personal_theme()),
-            |theme| key(&theme.id, !theme.builtin),
-        );
+        let scope = DesignKey::selected(saved, theme).0;
         let mut icons = self.values.icons.get(&scope);
         let capture = edits.lock == Some(true) && icons.locked.is_none();
         edits.apply(&mut icons);

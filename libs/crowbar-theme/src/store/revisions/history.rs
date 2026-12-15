@@ -309,9 +309,9 @@ impl SavedAppearance {
         let mut next = current.personalization.clone();
         next.visuals = self.personalization.visuals;
         next.locked_accent = selected.locked;
-        next.set_saved_accent(self, selected.adjustment);
-        next.set_saved_typography(self, self.typography());
-        next.set_saved_icons(self, self.icons());
+        next.set_accent(&*self, selected.adjustment);
+        next.set_typography(&*self, self.typography());
+        next.set_icons(&*self, self.icons());
         self.personalization = next;
     }
 

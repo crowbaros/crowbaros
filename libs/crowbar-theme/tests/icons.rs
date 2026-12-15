@@ -183,3 +183,44 @@ fn undo_skips_later_folder_edits_and_restore_keeps_other_designs() {
     assert_eq!(writer.current().icons(), icons);
     assert_eq!(writer.current().personalization().icons(&nord), icons);
 }
+
+#[test]
+fn every_adjustment_targets_the_same_design_even_when_the_catalog_is_unavailable() {
+    use crowbar_theme::{
+        store::DesignKey,
+        typography::{FontEdits, Pairing, Typography},
+    };
+
+    let root = tempfile::tempdir().unwrap();
+    let store = ThemeStore::new(root.path().join("config"), root.path().join("themes"));
+    let base = store.display_appearance().unwrap();
+    let installed = builtin::nullkeel_dark();
+    let mut personal = installed.clone();
+    personal.builtin = false;
+    let key = DesignKey::selected(&base, None);
+    assert_eq!(key, DesignKey::from(&installed));
+    assert_ne!(key, DesignKey::selected(&base, Some(&personal)));
+    let mut values = base.personalization().clone();
+    let mut fonts = Typography::default();
+    FontEdits {
+        pairing: Some(Pairing::Geometric),
+        ..Default::default()
+    }
+    .apply(&mut fonts);
+    let mut icons = Icons::default();
+    IconEdits {
+        folder: Some(FolderColor::Violet),
+        ..Default::default()
+    }
+    .apply(&mut icons);
+    let accent = Some("#46c992".parse().unwrap());
+    values.set_accent(&base, accent);
+    values.set_typography(key, fonts);
+    values.set_icons(&installed, icons);
+    assert_eq!(values.accents(&installed).adjustment, accent);
+    assert_eq!(values.typography(&base), fonts);
+    assert_eq!(values.icons(&base), icons);
+    assert_eq!(values.accents(&personal).adjustment, None);
+    assert_eq!(values.typography(&personal), Typography::default());
+    assert_eq!(values.icons(&personal), Icons::default());
+}

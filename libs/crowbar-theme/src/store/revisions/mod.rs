@@ -19,7 +19,7 @@ pub use favorites::ThemeFavorite;
 use files::invalid;
 use history::Before;
 pub use history::{ChangeSource, HistoryEntry, HistoryPlan, HistoryValues};
-pub use personalization::{AccentChange, FontChange, IconChange, Personalization, PersonalizationDraft};
+pub use personalization::{AccentChange, DesignKey, FontChange, IconChange, Personalization, PersonalizationDraft};
 use rustix::fs::{CWD, RenameFlags, renameat_with};
 use serde::{Deserialize, Serialize};
 use std::{
@@ -336,7 +336,7 @@ impl SavedAppearance {
     }
 
     pub fn accents(&self) -> Accents {
-        self.personalization.saved_accents(self)
+        self.personalization.accents(self)
     }
 
     pub fn accent(&self) -> Resolved<Accent> {

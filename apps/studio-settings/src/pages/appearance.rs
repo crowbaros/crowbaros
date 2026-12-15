@@ -25,7 +25,7 @@ use crowbar_actions::appearance::{
 use crowbar_theme::{
     ActiveTheme, Theme as Design,
     personalization::{Accent, Accents, Resolved},
-    store::Personalization,
+    store::{DesignKey, Personalization},
     typography::{FontEdits, Typography},
 };
 use crowbar_ui::{
@@ -370,34 +370,34 @@ impl AppearanceState {
         self.personalization().map_or_default(|prefs| prefs.visuals)
     }
 
+    fn design_key(&self, theme: Option<&Design>) -> Option<DesignKey> {
+        Some(DesignKey::selected(self.latest_revision()?.choice(), theme))
+    }
+
+    fn chosen_key(&self) -> Option<DesignKey> {
+        self.design_key(self.chosen_design())
+    }
+
     fn typography(&self) -> Typography {
-        let (Some(saved), Some(settings)) = (self.latest_revision(), self.personalization()) else {
-            return Typography::default();
-        };
-        match self.chosen_design() {
-            Some(design) => settings.typography(design),
-            None => settings.saved_typography(saved.choice()),
-        }
+        self.personalization()
+            .zip(self.chosen_key())
+            .map_or_default(|(prefs, key)| prefs.typography(key))
     }
 
     fn edit_fonts(&mut self, edit: FontEdits) {
-        let mut fonts = self.typography();
-        edit.apply(&mut fonts);
-        if let Some(design) = self.chosen_design().cloned() {
-            self.change_personalization(|prefs| prefs.set_typography(&design, fonts));
-        } else if let Some(saved) = self.latest_revision().cloned() {
-            self.change_personalization(|prefs| prefs.set_saved_typography(saved.choice(), fonts));
+        if let Some(key) = self.chosen_key() {
+            self.change_personalization(|prefs| {
+                let mut fonts = prefs.typography(key.clone());
+                edit.apply(&mut fonts);
+                prefs.set_typography(key, fonts);
+            });
         }
     }
 
     fn accents(&self, theme: Option<&Design>) -> Accents {
-        let (Some(latest), Some(settings)) = (self.latest_revision(), self.personalization()) else {
-            return Accents::default();
-        };
-        match theme {
-            Some(design) => settings.accents(design),
-            None => settings.saved_accents(latest.choice()),
-        }
+        self.personalization()
+            .zip(self.design_key(theme))
+            .map_or_default(|(prefs, key)| prefs.accents(key))
     }
 
     fn accent(&self) -> Option<Resolved<Accent>> {
@@ -425,10 +425,8 @@ impl AppearanceState {
     }
 
     fn set_theme_accent(&mut self, value: Option<Accent>) {
-        if let Some(design) = self.chosen_design().cloned() {
-            self.change_personalization(|prefs| prefs.set_accent(&design, value));
-        } else if let Some(latest) = self.latest_revision().cloned() {
-            self.change_personalization(|prefs| prefs.set_saved_accent(latest.choice(), value));
+        if let Some(key) = self.chosen_key() {
+            self.change_personalization(|prefs| prefs.set_accent(key, value));
         }
     }
 

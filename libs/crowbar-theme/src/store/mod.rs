@@ -13,7 +13,7 @@ pub use watch::{ThemeSubscription, ThemeWatcher, WatchHandle};
 pub use applications::{AppFiles, FileStatus};
 pub use revisions::{
     ACTIVE_FILE_NAME, APPEARANCE_DIRECTORY, APPEARANCE_LOCK, AccentChange, AppearanceField, AppearanceLock,
-    ChangeSource, FontChange, HistoryEntry, HistoryPlan, HistoryValues, IconChange, Personalization,
+    ChangeSource, DesignKey, FontChange, HistoryEntry, HistoryPlan, HistoryValues, IconChange, Personalization,
     PersonalizationDraft, SavedAppearance, ThemeFavorite, WallpaperEdit,
 };
 
