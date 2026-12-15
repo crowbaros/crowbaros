@@ -278,3 +278,42 @@ fn the_first_app_and_long_names_leave_room_for_the_scrollbar() {
         focused(cx, Role::Button, "Web Browser: Firefox");
     }
 }
+
+#[test]
+fn default_app_status_fits_during_scans_and_updates() {
+    let platform = gpui_platform::current_platform(true);
+    let mut app = TestAppContext::build_with_text_system(gpui::TestDispatcher::new(0), None, platform.text_system());
+    app.update(crowbar_ui::load_fonts);
+    app.update(crate::bind_settings_keys);
+    let dir = tempfile::tempdir().unwrap();
+    let (paths, backends) = fake_backends(&dir);
+    let (view, cx) = app.add_window_view(|w, cx| Settings::new(paths, backends, w, cx));
+    resize(cx, 980., 720.);
+    click_control(cx, Role::Tab, "Default Apps");
+    resize(cx, 209., 133.);
+    super::device_pages::compact_status_fits(cx, "6 default app categories");
+    view.update(cx, |this, cx| {
+        assert!(this.pages.default_apps.state.begin_refresh());
+        cx.notify();
+    });
+    cx.run_until_parked();
+    super::device_pages::compact_status_fits(cx, "Scanning default applications…");
+    let browser = crate::default_apps::AppCategory::Browser;
+    view.update(cx, |this, cx| {
+        let state = &mut this.pages.default_apps.state;
+        state.finish_refresh(state.categories().to_vec());
+        assert!(state.begin_update(browser, "Second browser"));
+        cx.notify();
+    });
+    cx.run_until_parked();
+    super::device_pages::compact_status_fits(cx, "Setting Web Browser to Second browser…");
+    view.update(cx, |this, cx| {
+        let state = &mut this.pages.default_apps.state;
+        state
+            .finish_update(browser, "Second browser", Ok(state.categories().to_vec()))
+            .unwrap();
+        cx.notify();
+    });
+    cx.run_until_parked();
+    super::device_pages::compact_status_fits(cx, "Default Web Browser set to Second browser.");
+}
