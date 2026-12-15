@@ -15,7 +15,7 @@ use std::cell::Cell;
 
 const SCROLL_EDGE: f32 = 18.;
 
-fn reveal_on_focus(bounds: gpui::Bounds<gpui::Pixels>, window: &mut Window) {
+pub(super) fn reveal_on_focus(bounds: gpui::Bounds<gpui::Pixels>, window: &mut Window) {
     let clip = window.content_mask().bounds;
     if !bounds.is_contained_within(&clip) || bounds.bottom() + px(SCROLL_EDGE) > clip.bottom() {
         window.request_autoscroll(bounds);

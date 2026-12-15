@@ -1086,6 +1086,9 @@ fn tab_scrolls_both_ways_in_the_model_list(cx: &mut TestAppContext) {
                 let tree = assert_window_tree(window);
                 let bounds = tree.find(Role::Switch, &name).unwrap().bounds.unwrap();
                 assert!(bounds.y1 <= (640. - 20. - 12. - 18.) * scale, "{name} {bounds:?}");
+                let id = name.trim_start_matches("Show Model ");
+                let label = tree.find(Role::Label, id).unwrap().bounds.unwrap();
+                assert!(label.y1 <= (640. - 20. - 12. - 16.) * scale, "{id} {label:?}");
             }
             if name == target {
                 seen = true;

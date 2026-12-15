@@ -369,6 +369,13 @@ pub(super) fn render_models_section(
                     8.
                 }))
                 .group("model-row")
+                .when(focused, |d| {
+                    d.on_children_prepainted(|children, window, _| {
+                        if let Some(name) = children.first() {
+                            crate::view::widgets::reveal_on_focus(*name, window);
+                        }
+                    })
+                })
                 .line_height(px(18.))
                 .rounded(px(8.))
                 .hover(move |s| s.bg(rgb(palette.surface_elevated)))
