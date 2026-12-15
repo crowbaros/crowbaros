@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: MIT
 use crowbar_calc::{Error, Value};
 use crowbar_ui::{
-    ButtonVariant, FONT_MONO, FONT_UI, FocusPool, UiPalette, WindowControlFocus, action_button,
-    bootstrap_component_app, watch_component_theme, window_controls,
+    ButtonVariant, FocusPool, UiPalette, WindowControlFocus, action_button, bootstrap_component_app,
+    watch_component_theme, window_controls,
 };
 use crowbaros_calc::{Calculator, Page};
 use gpui::{
@@ -272,10 +272,16 @@ impl Render for Calc {
             .flex_col()
             .gap_2()
             .pb_3()
-            .child(div().text_color(rgb(p.muted)).text_size(px(12.)).child("Expression"))
             .child(
                 div()
-                    .font_family(FONT_MONO)
+                    .text_color(rgb(p.muted))
+                    .text_size(p.interface.px(12.))
+                    .child("Expression"),
+            )
+            .child(
+                div()
+                    .font(p.mono.font())
+                    .text_size(p.mono.px(13.))
                     .child(crowbar_ui::component_input(&self.input, w, cx)),
             )
             .child(
@@ -283,8 +289,8 @@ impl Render for Calc {
                     .id("result")
                     .min_h(px(48.))
                     .overflow_x_scroll()
-                    .font_family(FONT_MONO)
-                    .text_size(px(if valid || self.result.is_none() { 28. } else { 13. }))
+                    .font(p.mono.font())
+                    .text_size(p.mono.px(if valid || self.result.is_none() { 28. } else { 13. }))
                     .text_color(rgb(if matches!(self.result, Some(Err(_))) {
                         p.danger
                     } else {
@@ -322,7 +328,7 @@ impl Render for Calc {
                     div()
                         .flex()
                         .gap_3()
-                        .text_size(px(12.))
+                        .text_size(p.interface.px(12.))
                         .child(div().w(px(32.)).text_color(rgb(p.muted)).child(label))
                         .child(
                             div()
@@ -330,7 +336,8 @@ impl Render for Calc {
                                 .flex_1()
                                 .min_w_0()
                                 .overflow_x_scroll()
-                                .font_family(FONT_MONO)
+                                .font(p.mono.font())
+                                .text_size(p.mono.px(12.))
                                 .child(bases.as_ref().map_or_else(|| "—".into(), |b| b[i].clone())),
                         )
                 }),
@@ -368,7 +375,7 @@ impl Render for Calc {
                 d.child(
                     div()
                         .text_color(rgb(p.muted))
-                        .text_size(px(12.))
+                        .text_size(p.interface.px(12.))
                         .child("Press Enter to keep a calculation here. Select an entry to use it again."),
                 )
             });
@@ -384,12 +391,13 @@ impl Render for Calc {
                 .flex_col()
                 .items_start()
                 .gap_1()
-                .font_family(FONT_MONO)
+                .font(p.mono.font())
+                .text_size(p.mono.px(13.))
                 .text_ellipsis()
                 .child(
                     div()
-                        .font_family(FONT_UI)
-                        .text_size(px(11.))
+                        .font(p.interface.font())
+                        .text_size(p.interface.px(11.))
                         .text_color(rgb(p.muted))
                         .child(if page == Page::Programmer {
                             format!("Programmer · {width}-bit")
@@ -400,7 +408,8 @@ impl Render for Calc {
                 .child(
                     div()
                         .w_full()
-                        .font_family(FONT_MONO)
+                        .font(p.mono.font())
+                        .text_size(p.mono.px(13.))
                         .text_ellipsis()
                         .child(format!("= {val}")),
                 ),
@@ -473,8 +482,8 @@ impl Render for Calc {
             .flex_col()
             .bg(rgb(p.canvas))
             .text_color(rgb(p.text))
-            .font_family(FONT_UI)
-            .text_size(px(13.))
+            .font(p.interface.font())
+            .text_size(p.interface.px(13.))
             .on_action(cx.listener(|m, _: &Standard, w, cx| m.execute(Control::Page(Page::Standard), w, cx)))
             .on_action(cx.listener(|m, _: &Scientific, w, cx| m.execute(Control::Page(Page::Scientific), w, cx)))
             .on_action(cx.listener(|m, _: &Programmer, w, cx| m.execute(Control::Page(Page::Programmer), w, cx)))
@@ -513,13 +522,17 @@ impl Render for Calc {
                             .child(display)
                             .child(keys)
                             .children(non_prog_actions)
-                            .child(div().mt_3().text_size(px(12.)).text_color(rgb(p.muted)).child(
-                                match self.calculator.page {
-                                    Page::Standard => "Type freely · Enter keeps the result · Ctrl+C copies",
-                                    Page::Scientific => "Radians · log is base 10 · ^ raises to a power",
-                                    Page::Programmer => "Unsigned words · NOT and shifts stay within the width",
-                                },
-                            )),
+                            .child(
+                                div()
+                                    .mt_3()
+                                    .text_size(p.interface.px(12.))
+                                    .text_color(rgb(p.muted))
+                                    .child(match self.calculator.page {
+                                        Page::Standard => "Type freely · Enter keeps the result · Ctrl+C copies",
+                                        Page::Scientific => "Radians · log is base 10 · ^ raises to a power",
+                                        Page::Programmer => "Unsigned words · NOT and shifts stay within the width",
+                                    }),
+                            ),
                     )
                     .child(history),
             )
@@ -532,7 +545,7 @@ impl Render for Calc {
                     .items_center()
                     .border_t_1()
                     .border_color(rgb(p.line))
-                    .text_size(px(12.))
+                    .text_size(p.interface.px(12.))
                     .text_color(rgb(p.muted))
                     .child(if self.message.is_empty() {
                         "Alt+1 / 2 / 3 changes mode · Ctrl+L focuses the expression".into()

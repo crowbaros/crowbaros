@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: MIT
 mod workflow;
 use crowbar_ui::{
-    ButtonVariant, FONT_MONO, FONT_UI, FocusPool, UiPalette, WindowControlFocus, action_button,
-    bootstrap_component_app, titlebar, watch_component_theme, window_controls,
+    ButtonVariant, FocusPool, UiPalette, WindowControlFocus, action_button, bootstrap_component_app, titlebar,
+    watch_component_theme, window_controls,
 };
 use crowbaros_software::transactions::Operation;
 use crowbaros_software::{Filter, Package, installed};
@@ -157,7 +157,8 @@ impl Render for Packages {
             .key_context("Packages")
             .bg(rgb(p.canvas))
             .text_color(rgb(p.text))
-            .font_family(FONT_UI)
+            .font(p.interface.font())
+            .text_size(p.interface.px(16.))
             .on_action(cx.listener(|app, _: &Find, w, cx| app.focus_search(w, cx)))
             .on_action(|_: &Quit, w, _| w.remove_window())
             .on_action(|_: &Tab, w, cx| w.focus_next(cx))
@@ -200,17 +201,22 @@ impl Render for Packages {
                                     .child(
                                         div()
                                             .truncate()
-                                            .text_sm()
+                                            .text_size(p.interface.px(14.))
                                             .text_color(rgb(p.muted))
                                             .child(package.description.clone()),
                                     ),
                             )
-                            .child(div().font_family(FONT_MONO).text_xs().child(package.version.clone()))
+                            .child(
+                                div()
+                                    .font(p.mono.font())
+                                    .text_size(p.mono.px(12.))
+                                    .child(package.version.clone()),
+                            )
                             .child(
                                 div()
                                     .w(px(100.))
                                     .text_right()
-                                    .text_sm()
+                                    .text_size(p.interface.px(14.))
                                     .text_color(rgb(p.muted))
                                     .child(reason)
                                     .when(package.state != "Installed", |d| d.child(div().child(package.state))),
@@ -266,13 +272,20 @@ impl Render for Packages {
                             .flex()
                             .items_center()
                             .justify_between()
-                            .child(div().text_xl().child("Installed packages"))
+                            .child(div().text_size(p.interface.px(20.)).child("Installed packages"))
                             .child(self.control(Control::Refresh, w, cx)),
                     )
                     .child(crowbar_ui::component_input(&self.input, w, cx))
                     .child(div().flex().gap_2().children(filters)),
             )
-            .child(div().px_4().pb_2().text_sm().text_color(rgb(p.muted)).child(summary))
+            .child(
+                div()
+                    .px_4()
+                    .pb_2()
+                    .text_size(p.interface.px(14.))
+                    .text_color(rgb(p.muted))
+                    .child(summary),
+            )
             .child(list)
     }
 }

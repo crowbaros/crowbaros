@@ -9,10 +9,8 @@ use crate::{
     layout::{GRID_GAP, GRID_PADDING, GRID_TILE},
     state::{ClipboardOp, Location, PromptMode, ViewMode},
 };
-use crowbar_ui::{FONT_MONO, TEXT_BODY, TEXT_LABEL, TEXT_SUPPORTING, TEXT_TECHNICAL, UiPalette};
-use gpui::{
-    AnyElement, Context, Div, FontWeight, MouseButton, MouseDownEvent, ObjectFit, div, img, prelude::*, px, rgb, rgba,
-};
+use crowbar_ui::{TEXT_BODY, TEXT_LABEL, TEXT_SUPPORTING, TEXT_TECHNICAL, UiPalette};
+use gpui::{AnyElement, Context, Div, MouseButton, MouseDownEvent, ObjectFit, div, img, prelude::*, px, rgb, rgba};
 use std::{collections::HashSet, path::Path};
 
 fn drop_target<E: InteractiveElement>(
@@ -62,7 +60,7 @@ fn render_list_pane(app: &FilesApp, pane_idx: usize, p: UiPalette, cx: &mut Cont
         return div()
             .flex_1()
             .p(px(24.))
-            .text_size(px(TEXT_BODY))
+            .text_size(p.interface.px(TEXT_BODY))
             .text_color(rgb(p.muted))
             .child(err.clone())
             .into_any_element();
@@ -86,7 +84,7 @@ fn render_list_pane(app: &FilesApp, pane_idx: usize, p: UiPalette, cx: &mut Cont
             .flex()
             .items_center()
             .justify_center()
-            .text_size(px(TEXT_BODY))
+            .text_size(p.interface.px(TEXT_BODY))
             .text_color(rgb(p.muted))
             .child(msg)
             .into_any_element();
@@ -145,7 +143,7 @@ fn render_list_pane(app: &FilesApp, pane_idx: usize, p: UiPalette, cx: &mut Cont
                         .min_w(px(0.))
                         .overflow_hidden()
                         .whitespace_nowrap()
-                        .text_size(px(TEXT_BODY))
+                        .text_size(p.interface.px(TEXT_BODY))
                         .text_color(rgb(if selected { p.signal_fg() } else { p.text }))
                         .child(entry.name.clone()),
                 )
@@ -155,8 +153,8 @@ fn render_list_pane(app: &FilesApp, pane_idx: usize, p: UiPalette, cx: &mut Cont
                         .flex_shrink_0()
                         .flex()
                         .justify_end()
-                        .font_family(FONT_MONO)
-                        .text_size(px(TEXT_TECHNICAL))
+                        .font(p.mono.font())
+                        .text_size(p.mono.px(TEXT_TECHNICAL))
                         .text_color(rgb(p.muted))
                         .child(meta_col),
                 )
@@ -166,8 +164,8 @@ fn render_list_pane(app: &FilesApp, pane_idx: usize, p: UiPalette, cx: &mut Cont
                         .flex_shrink_0()
                         .flex()
                         .justify_end()
-                        .font_family(FONT_MONO)
-                        .text_size(px(TEXT_TECHNICAL))
+                        .font(p.mono.font())
+                        .text_size(p.mono.px(TEXT_TECHNICAL))
                         .text_color(rgb(p.muted))
                         .child(date_col),
                 )
@@ -267,7 +265,7 @@ fn render_grid_pane(app: &FilesApp, pane_idx: usize, p: UiPalette, cx: &mut Cont
                         .whitespace_nowrap()
                         .flex()
                         .justify_center()
-                        .text_size(px(TEXT_SUPPORTING))
+                        .text_size(p.interface.px(TEXT_SUPPORTING))
                         .text_color(rgb(if selected { p.signal_fg() } else { p.text }))
                         .child(elide_end(&entry.name, 15)),
                 )
@@ -346,7 +344,7 @@ fn render_columns_pane(app: &FilesApp, pane_idx: usize, p: UiPalette, cx: &mut C
                                 .min_w(px(0.))
                                 .overflow_hidden()
                                 .whitespace_nowrap()
-                                .text_size(px(TEXT_BODY))
+                                .text_size(p.interface.px(TEXT_BODY))
                                 .text_color(rgb(if is_on_path { p.text } else { p.muted }))
                                 .child(entry.name.clone()),
                         )
@@ -364,7 +362,7 @@ fn render_columns_pane(app: &FilesApp, pane_idx: usize, p: UiPalette, cx: &mut C
             col = col.child(
                 div()
                     .p(px(12.))
-                    .text_size(px(TEXT_BODY))
+                    .text_size(p.interface.px(TEXT_BODY))
                     .text_color(rgb(p.muted))
                     .child("Loading…"),
             );
@@ -391,7 +389,7 @@ fn render_columns_pane(app: &FilesApp, pane_idx: usize, p: UiPalette, cx: &mut C
         active_col = active_col.child(
             div()
                 .p(px(12.))
-                .text_size(px(TEXT_BODY))
+                .text_size(p.interface.px(TEXT_BODY))
                 .text_color(rgb(p.muted))
                 .child(err.clone()),
         );
@@ -399,7 +397,7 @@ fn render_columns_pane(app: &FilesApp, pane_idx: usize, p: UiPalette, cx: &mut C
         active_col = active_col.child(
             div()
                 .p(px(12.))
-                .text_size(px(TEXT_BODY))
+                .text_size(p.interface.px(TEXT_BODY))
                 .text_color(rgb(p.muted))
                 .child("Loading…"),
         );
@@ -431,7 +429,7 @@ fn render_columns_pane(app: &FilesApp, pane_idx: usize, p: UiPalette, cx: &mut C
                         .min_w(px(0.))
                         .overflow_hidden()
                         .whitespace_nowrap()
-                        .text_size(px(TEXT_BODY))
+                        .text_size(p.interface.px(TEXT_BODY))
                         .text_color(rgb(if selected { p.signal_fg() } else { p.text }))
                         .child(entry.name.clone()),
                 )
@@ -476,7 +474,7 @@ fn render_columns_pane(app: &FilesApp, pane_idx: usize, p: UiPalette, cx: &mut C
                 next_col = next_col.child(
                     div()
                         .p(px(12.))
-                        .text_size(px(TEXT_BODY))
+                        .text_size(p.interface.px(TEXT_BODY))
                         .text_color(rgb(p.muted))
                         .child("Loading…"),
                 );
@@ -485,7 +483,7 @@ fn render_columns_pane(app: &FilesApp, pane_idx: usize, p: UiPalette, cx: &mut C
                 next_col = next_col.child(
                     div()
                         .p(px(12.))
-                        .text_size(px(TEXT_BODY))
+                        .text_size(p.interface.px(TEXT_BODY))
                         .text_color(rgb(p.muted))
                         .child("No items"),
                 );
@@ -516,7 +514,7 @@ fn render_columns_pane(app: &FilesApp, pane_idx: usize, p: UiPalette, cx: &mut C
                                     .min_w(px(0.))
                                     .overflow_hidden()
                                     .whitespace_nowrap()
-                                    .text_size(px(TEXT_BODY))
+                                    .text_size(p.interface.px(TEXT_BODY))
                                     .text_color(rgb(p.muted))
                                     .child(entry.name.clone()),
                             )
@@ -570,9 +568,12 @@ pub(crate) fn render_pane(app: &FilesApp, pane_idx: usize, p: UiPalette, cx: &mu
                 .bg(rgb(if is_active { p.surface } else { p.canvas }))
                 .border_b_1()
                 .border_color(rgb(p.line))
-                .when(is_dir_path, |d| d.font_family(FONT_MONO).text_size(px(TEXT_TECHNICAL)))
+                .when(is_dir_path, |d| {
+                    d.font(p.mono.font()).text_size(p.mono.px(TEXT_TECHNICAL))
+                })
                 .when(!is_dir_path, |d| {
-                    d.text_size(px(TEXT_SUPPORTING)).font_weight(FontWeight::SEMIBOLD)
+                    d.text_size(p.interface.px(TEXT_SUPPORTING))
+                        .font_weight(p.interface.emphasis())
                 })
                 .text_color(rgb(if is_active { p.signal_fg() } else { p.muted }))
                 .child(label)
@@ -608,8 +609,8 @@ pub(crate) fn render_center_bars(app: &FilesApp, p: UiPalette, cx: &mut Context<
                 .gap(px(10.))
                 .child(
                     div()
-                        .text_size(px(TEXT_LABEL))
-                        .font_weight(FontWeight::SEMIBOLD)
+                        .text_size(p.interface.px(TEXT_LABEL))
+                        .font_weight(p.interface.emphasis())
                         .text_color(rgb(p.signal_fg()))
                         .child(label),
                 )
@@ -624,7 +625,7 @@ pub(crate) fn render_center_bars(app: &FilesApp, p: UiPalette, cx: &mut Context<
                         .bg(rgb(p.canvas))
                         .border_1()
                         .border_color(rgb(p.focus))
-                        .text_size(px(TEXT_BODY))
+                        .text_size(p.interface.px(TEXT_BODY))
                         .text_color(rgb(p.text))
                         .child(app.prompt_input.clone()),
                 )
@@ -636,8 +637,8 @@ pub(crate) fn render_center_bars(app: &FilesApp, p: UiPalette, cx: &mut Context<
                         .rounded(px(4.))
                         .bg(rgb(p.accent))
                         .text_color(rgb(p.on_accent))
-                        .text_size(px(TEXT_SUPPORTING))
-                        .font_weight(FontWeight::SEMIBOLD)
+                        .text_size(p.interface.px(TEXT_SUPPORTING))
+                        .font_weight(p.interface.emphasis())
                         .cursor_pointer()
                         .child("Apply")
                         .on_click(cx.listener(|this, _, w, cx| this.submit_prompt(w, cx))),
@@ -652,7 +653,7 @@ pub(crate) fn render_center_bars(app: &FilesApp, p: UiPalette, cx: &mut Context<
                         .border_1()
                         .border_color(rgb(p.line))
                         .text_color(rgb(p.muted))
-                        .text_size(px(TEXT_SUPPORTING))
+                        .text_size(p.interface.px(TEXT_SUPPORTING))
                         .cursor_pointer()
                         .child("Cancel")
                         .on_click(cx.listener(|this, _, w, cx| this.close_prompt(w, cx))),
@@ -694,7 +695,7 @@ pub(crate) fn render_footer_notice(app: &FilesApp, p: UiPalette, cx: &mut Contex
             .bg(rgb(p.surface))
             .border_t_1()
             .border_color(rgb(p.line))
-            .text_size(px(TEXT_SUPPORTING))
+            .text_size(p.interface.px(TEXT_SUPPORTING))
             .text_color(rgb(p.muted))
             .when_some(ctrl.active_operation, gpui::ParentElement::child)
             .when_some(ctrl.archive_progress.as_ref(), |bar, progress| {

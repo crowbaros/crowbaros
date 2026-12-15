@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MIT
 use crowbar_ui::{
-    ButtonVariant, FONT_MONO, FONT_UI, FocusPool, UiPalette, WindowControlFocus, action_button,
-    bootstrap_component_app, confirm_bar, watch_component_theme, window_controls,
+    ButtonVariant, FocusPool, UiPalette, WindowControlFocus, action_button, bootstrap_component_app, confirm_bar,
+    watch_component_theme, window_controls,
 };
 use crowbaros_monitor::services::{self as service_actions, ServiceAct, ServiceState};
 use crowbaros_monitor::{metrics::*, system::*};
@@ -395,7 +395,7 @@ impl Monitor {
                     .justify_between()
                     .gap_3()
                     .child(label.to_string())
-                    .child(div().font_family(FONT_MONO).child(value)),
+                    .child(div().font(p.mono.font()).text_size(p.mono.px(13.)).child(value)),
             )
             .child(
                 canvas(
@@ -449,7 +449,7 @@ impl Monitor {
             return body.child("Reading system metrics…").into_any_element();
         };
         body = body
-            .child(div().text_size(px(28.)).child("Overview"))
+            .child(div().text_size(self.palette.interface.px(28.)).child("Overview"))
             .child(
                 div()
                     .text_color(rgb(self.palette.muted))
@@ -611,7 +611,8 @@ impl Monitor {
                                             .w(px(100.))
                                             .flex_shrink_0()
                                             .truncate()
-                                            .font_family(FONT_MONO)
+                                            .font(p.mono.font())
+                                            .text_size(p.mono.px(13.))
                                             .child(v)
                                     }),
                                 ),
@@ -638,7 +639,7 @@ impl Monitor {
             .flex()
             .flex_col()
             .gap_3()
-            .child(div().text_size(px(28.)).child("Processes"))
+            .child(div().text_size(p.interface.px(28.)).child("Processes"))
             .child(crowbar_ui::component_input(&self.query, w, cx))
             .child(div().text_color(rgb(p.muted)).child(format!(
                 "{} processes · CPU uses 100% per core · ↑/↓ select · Ctrl+E end · Ctrl+K force quit",
@@ -692,33 +693,43 @@ impl Monitor {
             .flex()
             .flex_col()
             .gap_4()
-            .child(div().text_size(px(28.)).child("Services & Storage"))
+            .child(div().text_size(p.interface.px(28.)).child("Services & Storage"))
             .child(
                 div().text_color(rgb(p.muted)).child(
                     "Each start, stop, or restart waits for your yes · storage and logs refresh every 10 seconds",
                 ),
             )
-            .child(div().text_size(px(16.)).child("Root filesystem"))
-            .child(div().font_family(FONT_MONO).child(d.as_ref().map_or_else(
-                || "Reading storage…".into(),
-                |d| {
-                    if d.storage.is_empty() {
-                        "Reading storage…".into()
-                    } else {
-                        d.storage.clone()
-                    }
-                },
-            )))
-            .child(div().text_size(px(16.)).child("Runit services"))
+            .child(div().text_size(p.interface.px(16.)).child("Root filesystem"))
+            .child(
+                div()
+                    .font(p.mono.font())
+                    .text_size(p.mono.px(13.))
+                    .child(d.as_ref().map_or_else(
+                        || "Reading storage…".into(),
+                        |d| {
+                            if d.storage.is_empty() {
+                                "Reading storage…".into()
+                            } else {
+                                d.storage.clone()
+                            }
+                        },
+                    )),
+            )
+            .child(div().text_size(p.interface.px(16.)).child("Runit services"))
             .child(list)
-            .child(div().text_size(px(16.)).child("Recent system logs"))
-            .child(div().font_family(FONT_MONO).child(d.as_ref().map_or_default(|d| {
-                if d.logs.is_empty() {
-                    "No recent log lines.".into()
-                } else {
-                    d.logs.clone()
-                }
-            })))
+            .child(div().text_size(p.interface.px(16.)).child("Recent system logs"))
+            .child(
+                div()
+                    .font(p.mono.font())
+                    .text_size(p.mono.px(13.))
+                    .child(d.as_ref().map_or_default(|d| {
+                        if d.logs.is_empty() {
+                            "No recent log lines.".into()
+                        } else {
+                            d.logs.clone()
+                        }
+                    })),
+            )
             .into_any_element()
     }
     fn service_row(&mut self, service: &service_actions::Service, w: &Window, cx: &mut Context<Self>) -> gpui::Div {
@@ -760,7 +771,8 @@ impl Monitor {
                     .w(px(220.))
                     .flex_shrink_0()
                     .truncate()
-                    .font_family(FONT_MONO)
+                    .font(p.mono.font())
+                    .text_size(p.mono.px(13.))
                     .child(service.name.clone()),
             )
             .child(
@@ -784,7 +796,7 @@ impl Monitor {
                 d.child(
                     div()
                         .pl(px(20.))
-                        .text_size(px(12.))
+                        .text_size(p.interface.px(12.))
                         .text_color(rgb(p.muted))
                         .child(format!(
                             "Base keeps this up: it is {what}. It can be started here, never stopped or restarted."
@@ -795,7 +807,7 @@ impl Monitor {
                 d.child(
                     div()
                         .pl(px(20.))
-                        .text_size(px(12.))
+                        .text_size(p.interface.px(12.))
                         .text_color(rgb(p.muted))
                         .child("Its name is not one the service actions take, so it cannot be changed here."),
                 )
@@ -838,8 +850,8 @@ impl Render for Monitor {
             .size_full()
             .flex()
             .flex_col()
-            .font_family(FONT_UI)
-            .text_size(px(13.))
+            .font(p.interface.font())
+            .text_size(p.interface.px(13.))
             .bg(rgb(p.canvas))
             .text_color(rgb(p.text))
             .on_action(cx.listener(|m, _: &Overview, w, cx| m.execute(Control::Page(Page::Overview), w, cx)))

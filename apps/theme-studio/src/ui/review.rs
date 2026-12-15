@@ -3,7 +3,7 @@ use crowbar_theme::{
     ThemeColors,
     review::{self, DARK_CONTENT, Frame, LIGHT_CONTENT, Overlay, Sample, Scene},
 };
-use crowbar_ui::{FONT_MONO, RADIUS_CARD, RADIUS_PREVIEW, TEXT_SECTION, TEXT_SUPPORTING};
+use crowbar_ui::{RADIUS_CARD, RADIUS_PREVIEW, TEXT_SECTION, TEXT_SUPPORTING, UiPalette};
 use gpui::{prelude::*, *};
 
 pub(super) struct Sheet {
@@ -57,13 +57,18 @@ impl Sheet {
         true
     }
 
-    pub(super) fn content(&self, w: &Window) -> impl IntoElement {
+    pub(super) fn content(&self, w: &Window, p: UiPalette) -> impl IntoElement {
         let c = &self.variants[self.index].1;
         let checks = review::checks(c);
         let gaps = checks.iter().filter(|pair| !pair.passes()).collect::<Vec<_>>();
         let columns = columns_for(w.viewport_size().width);
         let grid = || div().grid().grid_cols(columns).gap_4().w_full();
-        let heading = |title| div().text_size(px(18.)).font_weight(FontWeight::SEMIBOLD).child(title);
+        let heading = |title| {
+            div()
+                .text_size(p.interface.px(18.))
+                .font_weight(p.interface.emphasis())
+                .child(title)
+        };
         div()
             .id("review-scroll")
             .bg(rgb(c.canvas))
@@ -83,10 +88,10 @@ impl Sheet {
                         "Static scenes · {} of {} pairs below target. Use Left and Right to change the palette, Page Down to see more.",
                         gaps.len(), checks.len()
                     ))
-                    .child(grid().children(review::SCENES.iter().map(|s| scene(s, c))))
+                    .child(grid().children(review::SCENES.iter().map(|s| scene(s, c, p))))
                     .child(heading("Notification fallbacks"))
                     .child("The same notification over light and dark content, paused halfway through a transition or shown immediately.")
-                    .child(grid().children(review::overlays(c).map(overlay)))
+                    .child(grid().children(review::overlays(c).map(|o| overlay(o, p))))
                     .child(heading("Automated contrast checks"))
                     .child(format!("{} of {} pairs below target. Check layout, focus and legibility by eye.", gaps.len(), checks.len()))
                     .child(
@@ -94,8 +99,8 @@ impl Sheet {
                             .flex()
                             .flex_col()
                             .gap_1()
-                            .font_family(FONT_MONO)
-                            .text_size(px(TEXT_SUPPORTING))
+                            .font(p.mono.font())
+                            .text_size(p.mono.px(TEXT_SUPPORTING))
                             .children(gaps.into_iter().map(|pair| div().child(pair.to_string()))),
                     ),
             )
@@ -106,7 +111,7 @@ fn columns_for(width: Pixels) -> u16 {
     ((f32::from(width) / 380.) as u16).clamp(1, 6)
 }
 
-fn scene(scene: &Scene, c: &ThemeColors) -> Div {
+fn scene(scene: &Scene, c: &ThemeColors, p: UiPalette) -> Div {
     let (state, title, edge, ground) = match scene.frame {
         Frame::Active => ("Active", c.text, c.focus, c.canvas),
         Frame::Inactive => ("Inactive", c.muted, c.line, c.canvas),
@@ -129,12 +134,12 @@ fn scene(scene: &Scene, c: &ThemeColors) -> Div {
                 .py_2()
                 .bg(rgb(c.surface))
                 .text_color(rgb(title))
-                .text_size(px(TEXT_SECTION))
-                .font_weight(FontWeight::SEMIBOLD)
+                .text_size(p.interface.px(TEXT_SECTION))
+                .font_weight(p.interface.emphasis())
                 .child(scene.title)
                 .child(
                     div()
-                        .text_size(px(TEXT_SUPPORTING))
+                        .text_size(p.interface.px(TEXT_SUPPORTING))
                         .text_color(rgb(c.muted))
                         .child(state),
                 ),
@@ -145,15 +150,15 @@ fn scene(scene: &Scene, c: &ThemeColors) -> Div {
                 .flex_col()
                 .p_3()
                 .gap_2()
-                .children(scene.rows.iter().map(|row| sample(*row, c, ground))),
+                .children(scene.rows.iter().map(|row| sample(*row, c, ground, p))),
         )
 }
 
-fn sample(row: Sample, c: &ThemeColors, ground: u32) -> Div {
+fn sample(row: Sample, c: &ThemeColors, ground: u32, p: UiPalette) -> Div {
     let inset = || div().min_w_0().px_2().py_1().rounded(px(RADIUS_PREVIEW));
     let note = |text: &'static str| {
         div()
-            .text_size(px(TEXT_SUPPORTING))
+            .text_size(p.interface.px(TEXT_SUPPORTING))
             .text_color(rgb(c.muted))
             .child(text)
     };
@@ -185,7 +190,7 @@ fn sample(row: Sample, c: &ThemeColors, ground: u32) -> Div {
             .border_dashed()
             .border_color(rgb(c.focus)),
         Sample::Status(status, text) => div()
-            .font_weight(FontWeight::SEMIBOLD)
+            .font_weight(p.interface.emphasis())
             .text_color(rgb(status.ink(c).1))
             .child(text),
         Sample::Code(tokens) | Sample::ActiveCode(tokens) => {
@@ -203,13 +208,15 @@ fn sample(row: Sample, c: &ThemeColors, ground: u32) -> Div {
                 ));
             }
             div()
-                .font_family(FONT_MONO)
+                .font(p.mono.font())
+                .text_size(p.mono.px(13.))
                 .when(matches!(row, Sample::ActiveCode(_)), |d| d.bg(rgb(c.surface)))
                 .child(StyledText::new(code).with_highlights(highlights))
         }
-        Sample::Terminal(text) => div().font_family(FONT_MONO).child(text),
+        Sample::Terminal(text) => div().font(p.mono.font()).text_size(p.mono.px(13.)).child(text),
         Sample::TerminalSelection(text) => div()
-            .font_family(FONT_MONO)
+            .font(p.mono.font())
+            .text_size(p.mono.px(13.))
             .bg(rgb(c.line))
             .text_color(rgb(c.terminal_selection_text()))
             .child(text),
@@ -217,8 +224,8 @@ fn sample(row: Sample, c: &ThemeColors, ground: u32) -> Div {
             .grid()
             .grid_cols(8)
             .gap_1()
-            .font_family(FONT_MONO)
-            .text_size(px(TEXT_SUPPORTING))
+            .font(p.mono.font())
+            .text_size(p.mono.px(TEXT_SUPPORTING))
             .children(review::ansi(c).into_iter().enumerate().map(|(i, pair)| {
                 div()
                     .flex()
@@ -252,7 +259,7 @@ fn sample(row: Sample, c: &ThemeColors, ground: u32) -> Div {
     }
 }
 
-fn overlay(sample: Overlay) -> Div {
+fn overlay(sample: Overlay, p: UiPalette) -> Div {
     let material = if sample.opaque { "Opaque" } else { "Translucent" };
     let motion = if sample.instant { "instant" } else { "midpoint" };
     div()
@@ -260,7 +267,7 @@ fn overlay(sample: Overlay) -> Div {
         .flex()
         .flex_col()
         .gap_1()
-        .child(div().font_weight(FontWeight::SEMIBOLD).child(sample.name))
+        .child(div().font_weight(p.interface.emphasis()).child(sample.name))
         .child(format!("{material} · {motion}"))
         .children(
             [(LIGHT_CONTENT, sample.on_light), (DARK_CONTENT, sample.on_dark)].map(|(behind, pair)| {

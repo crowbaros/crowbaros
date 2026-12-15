@@ -9,10 +9,9 @@ use crate::{
     state::{Location, Overlay, PromptMode},
 };
 use crowbar_ui::{
-    FONT_MONO, FONT_UI, RADIUS_PREVIEW, TEXT_BODY, TEXT_LABEL, TEXT_SUPPORTING, Titlebar, UiPalette, titlebar,
-    window_controls,
+    RADIUS_PREVIEW, TEXT_BODY, TEXT_LABEL, TEXT_SUPPORTING, Titlebar, UiPalette, titlebar, window_controls,
 };
-use gpui::{Context, FontWeight, MouseButton, Window, div, prelude::*, px, rgb};
+use gpui::{Context, MouseButton, Window, div, prelude::*, px, rgb};
 
 pub(crate) fn render_header(app: &FilesApp, window: &Window, p: UiPalette, cx: &mut Context<FilesApp>) -> Titlebar {
     let ctrl = &app.controller;
@@ -96,8 +95,11 @@ pub(crate) fn render_header(app: &FilesApp, window: &Window, p: UiPalette, cx: &
             .child(
                 div()
                     .flex_1()
-                    .font_family(if is_path_prompt { FONT_MONO } else { FONT_UI })
-                    .text_size(px(if is_path_prompt { TEXT_SUPPORTING } else { TEXT_BODY }))
+                    .text_size(if is_path_prompt {
+                        p.mono.px(TEXT_SUPPORTING)
+                    } else {
+                        p.interface.px(TEXT_BODY)
+                    })
                     .text_color(rgb(p.text))
                     .child(app.prompt_input.clone()),
             );
@@ -170,8 +172,8 @@ pub(crate) fn render_header(app: &FilesApp, window: &Window, p: UiPalette, cx: &
                 if idx > 0 {
                     crumbs = crumbs.child(
                         div()
-                            .font_family(FONT_MONO)
-                            .text_size(px(TEXT_SUPPORTING))
+                            .font(p.mono.font())
+                            .text_size(p.mono.px(TEXT_SUPPORTING))
                             .text_color(rgb(p.muted))
                             .child("/"),
                     );
@@ -183,13 +185,15 @@ pub(crate) fn render_header(app: &FilesApp, window: &Window, p: UiPalette, cx: &
                         .py(px(3.))
                         .rounded(px(4.))
                         .cursor_pointer()
-                        .when(app.picker.is_none(), |d| d.font_family(FONT_MONO))
-                        .when(app.picker.is_some() && is_last, |d| d.font_weight(FontWeight::SEMIBOLD))
-                        .text_size(px(if app.picker.is_some() {
-                            TEXT_LABEL
+                        .when(app.picker.is_none(), |d| d.font(p.mono.font()))
+                        .when(app.picker.is_some() && is_last, |d| {
+                            d.font_weight(p.interface.emphasis())
+                        })
+                        .text_size(if app.picker.is_some() {
+                            p.interface.px(TEXT_LABEL)
                         } else {
-                            TEXT_SUPPORTING
-                        }))
+                            p.mono.px(TEXT_SUPPORTING)
+                        })
                         .text_color(rgb(if is_last { p.text } else { p.muted }))
                         .hover(move |s| s.bg(rgb(hover_bg)).text_color(rgb(p.text)))
                         .child(label)
@@ -204,8 +208,8 @@ pub(crate) fn render_header(app: &FilesApp, window: &Window, p: UiPalette, cx: &
             crumbs = crumbs.child(
                 div()
                     .px(px(6.))
-                    .text_size(px(TEXT_LABEL))
-                    .font_weight(FontWeight::SEMIBOLD)
+                    .text_size(p.interface.px(TEXT_LABEL))
+                    .font_weight(p.interface.emphasis())
                     .text_color(rgb(p.text))
                     .child("Recents"),
             );
@@ -214,8 +218,8 @@ pub(crate) fn render_header(app: &FilesApp, window: &Window, p: UiPalette, cx: &
             crumbs = crumbs.child(
                 div()
                     .px(px(6.))
-                    .text_size(px(TEXT_LABEL))
-                    .font_weight(FontWeight::SEMIBOLD)
+                    .text_size(p.interface.px(TEXT_LABEL))
+                    .font_weight(p.interface.emphasis())
                     .text_color(rgb(p.text))
                     .child("Trash"),
             );
@@ -226,8 +230,8 @@ pub(crate) fn render_header(app: &FilesApp, window: &Window, p: UiPalette, cx: &
                 .child(
                     div()
                         .px(px(6.))
-                        .text_size(px(TEXT_LABEL))
-                        .font_weight(FontWeight::SEMIBOLD)
+                        .text_size(p.interface.px(TEXT_LABEL))
+                        .font_weight(p.interface.emphasis())
                         .text_color(rgb(p.signal_fg()))
                         .child(format!("Search “{query}”")),
                 )
@@ -238,7 +242,7 @@ pub(crate) fn render_header(app: &FilesApp, window: &Window, p: UiPalette, cx: &
                         .py(px(2.))
                         .rounded(px(4.))
                         .bg(rgb(p.canvas))
-                        .text_size(px(TEXT_SUPPORTING))
+                        .text_size(p.interface.px(TEXT_SUPPORTING))
                         .text_color(rgb(p.muted))
                         .cursor_pointer()
                         .child("Clear")
