@@ -738,6 +738,15 @@ class Changes(unittest.TestCase):
         self.assertIn('cargo test --locked --all-features "${args[@]}"', text)
         self.assertIn('ci-interface-${{ hashFiles(\'Cargo.lock\'', text)
 
+    def test_only_main_clears_fallback_workspace_builds_before_rebuilding_interface(self):
+        job = WORKFLOW.read_text().split('  shell:\n', 1)[1].split('  compositor:\n', 1)[0]
+        guard = ("if: github.event_name != 'pull_request' && steps.cache.outputs.cache-hit != 'true' "
+                 "&& steps.cache.outputs.cache-matched-key != ''")
+        clean = 'run: cargo clean --workspace --locked'
+        self.assertIn(f'{guard}\n        {clean}\n', job)
+        self.assertLess(job.index('Prepare GPUI'), job.index(clean))
+        self.assertLess(job.index(clean), job.index('- name: Lint'))
+
     def test_interface_tracks_fontconfig_without_watching_the_system_library_directory(self):
         step = 'Use the linker defaults for Fontconfig'
         script = step_script(step)
