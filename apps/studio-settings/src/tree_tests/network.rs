@@ -810,3 +810,53 @@ fn a_saved_network_moves_to_the_top_after_a_click_without_losing_its_actions(cx:
     keypress(cx, "tab");
     focused(cx, Role::Button, "Disconnect Library");
 }
+
+#[test]
+fn a_scan_still_in_progress_explains_how_to_read_results() {
+    let platform = gpui_platform::current_platform(true);
+    let mut app = TestAppContext::build_with_text_system(gpui::TestDispatcher::new(0), None, platform.text_system());
+    app.update(crowbar_ui::load_fonts);
+    let dir = tempfile::tempdir().unwrap();
+    let (view, interfaces, cx) = open(&mut app, &dir, |_| {});
+    let scroll = cx.read(|cx| view.read(cx).navigation.content.clone());
+    let mut scanning = interfaces.fetch();
+    station(&mut scanning).scanning = true;
+    *interfaces.outcome.lock().unwrap() = Some(Ok(scanning));
+    resize(cx, 213., 133.);
+    keypress(cx, "tab");
+    keypress(cx, "tab");
+    focused(cx, Role::Button, "Scan");
+    keypress(cx, "enter");
+    assert_eq!(interfaces.requests(), [Request::Scan("/net/connman/iwd/0/1".into())]);
+    visible(cx, Role::Status, "Scanning…");
+    fits_page(cx, &scroll, "Scan guidance");
+    assert!(assert_window_tree(cx).find(Role::Button, "Scanning…").unwrap().disabled);
+    interfaces.update(|st| {
+        st.scanning = false;
+        st.networks[1].ssid = "Library".into();
+    });
+    keypress(cx, "f5");
+    let tree = assert_window_tree(cx);
+    assert!(tree.find(Role::Status, "Choose Refresh to see results.").is_none());
+    assert!(!tree.find(Role::Button, "Scan").unwrap().disabled);
+    assert!(tree.find(Role::Button, "Library").is_some());
+    assert_eq!(interfaces.requests().len(), 1);
+}
+
+#[gpui::test]
+fn a_scan_started_elsewhere_reuses_the_current_results(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let (_, interfaces, cx) = open(cx, &dir, |_| {});
+    interfaces.update(|st| {
+        st.scanning = true;
+        st.networks.clear();
+        st.connected_ssid = None;
+    });
+    click_control(cx, Role::Button, "Scan");
+    assert!(interfaces.requests().is_empty());
+    visible(cx, Role::Status, "Choose Refresh to see results.");
+    let tree = assert_window_tree(cx);
+    assert!(tree.find(Role::Button, "Scanning…").unwrap().disabled);
+    assert!(tree.find(Role::Button, "StudioNet").is_none());
+    assert!(tree.find(Role::Button, "Error details").is_none());
+}
