@@ -109,14 +109,14 @@ impl CategoryState {
     }
 
     pub(crate) fn current_label(&self) -> String {
-        if self.varies_by_type {
+        if self.candidates.is_empty() && (self.current.is_none() || self.varies_by_type) {
+            "No apps available".into()
+        } else if self.varies_by_type {
             "Varies by type".into()
         } else if let Some(app) = self.candidates.iter().find(|app| self.selected(app)) {
             app.name.clone()
         } else if let Some(id) = &self.current {
             format!("{} (unavailable)", id.trim_end_matches(".desktop"))
-        } else if self.candidates.is_empty() {
-            "No apps available".into()
         } else {
             "Not set".into()
         }
