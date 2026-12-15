@@ -38,7 +38,7 @@ enum SendOrigin<'a> {
     Queued {
         from_surface: bool,
         from_person: bool,
-        retry_move: bool,
+        person_retry: bool,
     },
     Wait(&'a WaitRecord),
     TaskResult(&'a ReviewReturn),
@@ -70,7 +70,7 @@ impl SendOrigin<'_> {
                 ..
             }) | Self::Queued {
                 from_person: true,
-                retry_move: true,
+                person_retry: true,
                 ..
             }
         )
@@ -435,7 +435,36 @@ impl Service {
         broadcasts
     }
 
-    fn drain_queue(&mut self, thread_id: &str, retry_move: bool, broadcasts: &mut Vec<Broadcast>, log: &mut Log) {
+    fn uses_review_access(&self, thread: &str, instance: &str, cwd: &str, mode: &str) -> Result<bool, String> {
+        Ok(mode == REVIEW_ACCESS.id()
+            && self
+                .recorded()
+                .review_session(thread, instance)?
+                .is_some_and(|review| review.cwd == cwd))
+    }
+
+    fn needs_access_choice(&self, thread: &str, meta: &ThreadMeta, instance: &str) -> Result<bool, String> {
+        Ok(self.configured_access(instance)
+            && (meta.session_instance.as_deref() != Some(instance)
+                || !self.recorded().source_access(thread, &meta.cwd)?)
+            && !self.uses_review_access(thread, instance, &meta.cwd, &meta.mode)?)
+    }
+
+    fn queue_needs_person(&self, thread: &str) -> Result<bool, String> {
+        let record = self.recorded();
+        let Some(meta) = record.meta(thread)? else {
+            return Ok(false);
+        };
+        if meta.has_pending_move() && record.needs_task_handoff(thread)? {
+            return Ok(true);
+        }
+        let Some(instance) = self.resolve_thread_instance(&meta) else {
+            return Ok(false);
+        };
+        self.needs_access_choice(thread, &meta, &instance)
+    }
+
+    fn drain_queue(&mut self, thread_id: &str, person_retry: bool, broadcasts: &mut Vec<Broadcast>, log: &mut Log) {
         if self.turns.has_working_turn(thread_id) {
             self.turns.drain_done(thread_id);
             return;
@@ -466,8 +495,8 @@ impl Service {
             self.turns.drain_done(thread_id);
             return;
         };
-        if !retry_move {
-            match self.recorded().pending_task_move(thread_id) {
+        if !person_retry || !queued.from_person {
+            match self.queue_needs_person(thread_id) {
                 Ok(false) => {}
                 Ok(true) => {
                     self.turns.drain_done(thread_id);
@@ -492,7 +521,7 @@ impl Service {
         let origin = SendOrigin::Queued {
             from_surface: queued.from_surface || queued.context.is_some(),
             from_person: queued.from_person,
-            retry_move,
+            person_retry,
         };
         let queued_share = self.turns.shares_mut().take_queued_share(&queued.id);
         let effective_share = match queued_share.clone() {
@@ -906,7 +935,7 @@ impl Service {
             if matches!(reply, Some(WireReply::Queued { .. }))
                 && client.caller == SendCaller::Person
                 && !self.thread_busy(thread)
-                && self.recorded().pending_task_move(thread) == Ok(true)
+                && self.queue_needs_person(thread) == Ok(true)
             {
                 self.drain_queue(thread, true, &mut outcome.broadcasts, log);
             }
@@ -1384,33 +1413,19 @@ impl Service {
             ));
         }
 
-        if is_cross_instance_move
+        let moves_tasks = is_cross_instance_move
             && self
                 .recorded()
                 .needs_task_handoff(tid)
-                .map_err(|e| error_outcome(ErrorCode::StorageError, &e))?
+                .map_err(|e| error_outcome(ErrorCode::StorageError, &e))?;
+        if moves_tasks
+            && (!origin.can_choose_access()
+                || !super::delegation::access_covers_review(inst.kind, parsed.requested_mode.unwrap_or(&meta.mode)))
         {
-            if !origin.can_choose_access()
-                || !super::delegation::access_covers_review(inst.kind, parsed.requested_mode.unwrap_or(&meta.mode))
-            {
-                return Err(error_outcome(
-                    ErrorCode::Refused,
-                    "Choose a destination whose access covers the active tasks.",
-                ));
-            }
-            if !busy
-                && matches!(origin, SendOrigin::Client(_))
-                && self
-                    .recorded()
-                    .next_queued(tid)
-                    .map_err(|err| error_outcome(ErrorCode::StorageError, &err))?
-                    .is_some_and(|(_, next)| !next.from_person)
-            {
-                return Err(error_outcome(
-                    ErrorCode::Refused,
-                    "A message from another thread is first in line. Remove it or choose the original harness.",
-                ));
-            }
+            return Err(error_outcome(
+                ErrorCode::Refused,
+                "Choose a destination whose access covers the active tasks.",
+            ));
         }
 
         if let SendOrigin::Client(client) = origin
@@ -1474,6 +1489,26 @@ impl Service {
         if let SendOrigin::Client(client) = origin
             && (self.recorded().has_queued(tid) || steer_pending || self.recorded().task_pending(tid))
         {
+            if !busy
+                && client.caller == SendCaller::Person
+                && self
+                    .recorded()
+                    .next_queued(tid)
+                    .map_err(|err| error_outcome(ErrorCode::StorageError, &err))?
+                    .is_some_and(|(_, next)| !next.from_person)
+                && (moves_tasks
+                    || requested_different_target && parsed.requested_mode.is_some() && inst.kind.configured_access()
+                    || self
+                        .needs_access_choice(tid, &meta, &instance_id)
+                        .map_err(|err| error_outcome(ErrorCode::StorageError, &err))?)
+            {
+                let reason = if is_cross_instance_move {
+                    "A message from another thread is first in line. Remove it or choose the original harness."
+                } else {
+                    "A message from another thread is first in line. Remove it before confirming access."
+                };
+                return Err(error_outcome(ErrorCode::Refused, reason));
+            }
             if requested_different_target {
                 if self.any_free_models_stale_for(&instance_id) {
                     return Err(error_outcome(
@@ -1965,12 +2000,9 @@ impl Service {
                 match self.recorded().access_config(&target.thread_id) {
                     Ok(Some((baseline, cwd))) if cwd == target.cwd => format!("{baseline}/{}", target.mode),
                     Ok(None)
-                        if target.mode == REVIEW_ACCESS.id()
-                            && self
-                                .recorded()
-                                .review_session(&target.thread_id, &target.instance_id)
-                                .map_err(|err| error_outcome(ErrorCode::StorageError, &err))?
-                                .is_some_and(|review| review.cwd == target.cwd) =>
+                        if self
+                            .uses_review_access(&target.thread_id, &target.instance_id, &target.cwd, &target.mode)
+                            .map_err(|err| error_outcome(ErrorCode::StorageError, &err))? =>
                     {
                         target.mode.clone()
                     }

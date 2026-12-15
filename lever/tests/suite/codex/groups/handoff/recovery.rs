@@ -332,3 +332,71 @@ fn a_suppressed_report_still_requires_the_live_childs_original_folder() {
     );
     assert_eq!(call(&mut peer, json!({"op":"stop","thread":parent}))["reply"], "ok");
 }
+
+#[test]
+fn cancelling_an_upgraded_move_waits_for_personal_access_before_sending_the_queue() {
+    for from_person in [true, false] {
+        let dir = TempDir::new();
+        let other = TempDir::new();
+        let (mut lever, _, parent, db) = failed_move(&dir.0, &other.0);
+        lever.kill_and_wait();
+        db.execute_batch(
+            "ALTER TABLE threads DROP COLUMN pending_task_move;
+             ALTER TABLE threads DROP COLUMN access_session_id;
+             ALTER TABLE task_groups DROP COLUMN folder_id;
+             ALTER TABLE promotions DROP COLUMN child_turn;
+             ALTER TABLE promotions DROP COLUMN folder_id;
+             UPDATE meta SET value='24' WHERE key='schema_version';",
+        )
+        .unwrap();
+        db.execute("UPDATE queued SET from_person=?1", [from_person]).unwrap();
+        let (_lever, mut peer) = reopen(&dir.0, &other.0);
+        expect_delivery(&db, "held");
+        select(&mut peer, &parent, "fixture", "fixture");
+        assert!(resume(&mut peer, &parent)["pending_move"].is_null());
+        assert_eq!(claims(&db), 0);
+        let request = json!({"op":"send","thread":parent,"text":"Confirm the source"});
+        let reply = call(&mut peer, request.clone());
+        if from_person {
+            assert_eq!(reply["reply"], "queued", "{reply}");
+            wait_until("the earlier input and the new message to finish", || {
+                db.query_row(
+                    "SELECT count(*) FROM turns WHERE thread_id=?1 AND turn_number>2 AND state='done'",
+                    [&parent],
+                    |row| row.get::<_, i64>(0),
+                )
+                .unwrap()
+                    == 2
+            });
+            assert_eq!(claims(&db), 2);
+        } else {
+            assert_eq!(reply["code"], "refused", "{reply}");
+            assert!(reply["message"].as_str().unwrap().contains("another thread"), "{reply}");
+            assert_eq!(claims(&db), 0);
+            let id: String = db.query_row("SELECT id FROM queued", [], |row| row.get(0)).unwrap();
+            assert_eq!(
+                call(&mut peer, json!({"op":"unqueue","thread":parent,"queued":id}))["reply"],
+                "ok"
+            );
+            assert_eq!(call(&mut peer, request)["turn"], 3);
+            assert_eq!(text_of(&turn_events(&mut peer, &parent, 3)), "answered");
+        }
+        let record = resume(&mut peer, &parent);
+        let turns = record["turns"].as_array().unwrap();
+        assert_eq!(turns.len(), if from_person { 4 } else { 3 });
+        if from_person {
+            assert_eq!(turns[2]["message"], "First queued message");
+        }
+        assert_eq!(turns.last().unwrap()["message"], "Confirm the source");
+        assert!(
+            db.query_row(
+                "SELECT access_instance='fixture' AND access_session_id=harness_session_id FROM threads WHERE id=?1",
+                [&parent],
+                |row| row.get::<_, bool>(0)
+            )
+            .unwrap()
+        );
+        expect_delivery(&db, "held");
+        assert!(!other.0.join("parent-prompts").exists());
+    }
+}

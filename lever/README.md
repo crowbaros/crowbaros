@@ -2040,8 +2040,10 @@ independent child still owes a result.
 
 Each session confirms its own access. After upgrading an older store,
 send the parent a message so its session can confirm access before you
-give it another assignment. You can still read earlier answers in their
-child threads. The bridge withholds results from assignments saved
+give it another assignment. If you cancel a move and the original session
+needs that confirmation, send a message there. Your earlier messages go
+first. If another thread’s message is first, remove it before confirming
+access. You can still read earlier answers in their child threads. The bridge withholds results from assignments saved
 without a verifiable folder identity.
 
 The first ordinary message carries the attached assignments in groups
