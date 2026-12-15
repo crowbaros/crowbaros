@@ -132,6 +132,7 @@ pub(super) fn layout(report: &StorageReport, stacked: bool, p: Palette) -> impl 
 
 pub(super) fn snapshot(
     entry: &Snapshot,
+    name: String,
     action: impl IntoElement,
     focused: bool,
     stacked: bool,
@@ -139,7 +140,7 @@ pub(super) fn snapshot(
     cx: &gpui::Context<crate::Settings>,
 ) -> impl IntoElement {
     let created = entry.created.clone();
-    let label = entry.label.clone();
+    let label = name.clone();
     let date = format!("Created {created}");
     let size = entry.exclusive_bytes.map_or_else(
         || "Exclusive size unknown".to_owned(),
@@ -157,7 +158,7 @@ pub(super) fn snapshot(
                 .w_full()
         })
         .when(!stacked, gpui::Styled::flex_1)
-        .child(entry.label.clone());
+        .child(name);
     let target = div()
         .flex()
         .min_w_0()

@@ -317,14 +317,21 @@ impl SettingsPage for StoragePage {
         if inventory.snapshots.is_empty() {
             snapshots = snapshots.child(details::message("No system snapshots yet.", "no-snapshots", p));
         }
-        for (entry, button) in inventory.snapshots.iter().zip(&self.restore) {
+        let numbered = compact && space < 67. && inventory.snapshots.len() > 1;
+        for (index, (entry, button)) in inventory.snapshots.iter().zip(&self.restore).enumerate() {
             let focus = &button.focus;
             let name = entry.label.clone();
+            let (title, caption) = if numbered {
+                let number = index + 1;
+                (format!("#{number} {name}"), format!("Restore #{number}…"))
+            } else {
+                (name.clone(), "Restore…".to_owned())
+            };
             let restore = page_action_button(
                 PageAction {
                     id: focus.into(),
                     focus,
-                    label: "Restore…".into(),
+                    label: caption.clone().into(),
                     p,
                     primary: false,
                     enabled,
@@ -337,12 +344,14 @@ impl SettingsPage for StoragePage {
                     this.pages.storage.start(Action::Rollback, name.clone(), cx);
                 },
             )
+            .debug_selector(move || caption)
             .map(snapshot_button)
             .when(compact, layout::small)
             .map(|button| crate::scroll::target(button, focus.is_focused(window)))
             .aria_label(format!("Restore snapshot {}", entry.label));
             snapshots = snapshots.child(details::snapshot(
                 entry,
+                title,
                 restore,
                 focus.is_focused(window),
                 stacked,
