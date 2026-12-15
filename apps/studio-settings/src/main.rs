@@ -78,6 +78,13 @@ pub(crate) struct Settings {
 impl Settings {
     fn new(paths: AppearancePaths, backends: Backends, window: &mut Window, cx: &mut Context<Self>) -> Self {
         window.set_window_title("Studio Settings");
+        let handle = window.window_handle();
+        cx.observe_keystrokes(move |this, event, w, _| {
+            if event.action.is_some() && w.window_handle() == handle {
+                this.navigation.browsing = false;
+            }
+        })
+        .detach();
         let (tx, rx) = async_channel::bounded(1);
         let watch_settings = backends.watch_settings;
         let invitation = backends.trial_invitation.clone();
