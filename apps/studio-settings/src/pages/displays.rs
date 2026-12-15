@@ -601,7 +601,7 @@ impl SettingsPage for DisplaysPage {
             .choices
             .rows(|this| &mut this.pages.displays.choices, !in_flight, p, window, cx);
         let compact = Layout::fit(window) == Layout::Compact;
-        page = page.child(overview(data, p, compact));
+        page = page.child(overview(data, p, window));
         if many {
             page = page.child(arrangement(data, !in_flight, p, window, cx));
         }
@@ -702,7 +702,7 @@ fn mode_label(mode: DisplayMode) -> String {
     format!("{}×{} · {}", mode.width, mode.height, format_refresh(mode.refresh))
 }
 
-fn comparison(data: &DisplaysData) -> Option<String> {
+fn comparison(data: &DisplaysData, stacked: bool) -> Option<String> {
     let live = &data.outputs[data.selected];
     let draft = &data.drafts[data.selected];
     let mut previous = Vec::new();
@@ -719,16 +719,27 @@ fn comparison(data: &DisplaysData) -> Option<String> {
         previous.push(format!("({}, {})", live.x, live.y));
     }
     let kind = if data.needs_refresh { "Last read" } else { "Active" };
-    (!previous.is_empty()).then(|| format!("Pending changes. {kind} · {}", previous.join(" · ")))
+    if stacked && previous.len() > 1 {
+        let heading = if live.scale != draft.scale {
+            format!("{kind} · {}", previous.remove(0))
+        } else if data.needs_refresh {
+            "Last read".into()
+        } else {
+            "Active settings".into()
+        };
+        return Some(format!("{heading}\n{}", previous.join(" · ")));
+    }
+    (!previous.is_empty()).then(|| format!("{kind} · {}", previous.join(" · ")))
 }
 
-fn overview(data: &DisplaysData, p: Palette, compact: bool) -> Div {
+fn overview(data: &DisplaysData, p: Palette, window: &Window) -> Div {
+    let compact = Layout::fit(window) == Layout::Compact;
     let output = &data.outputs[data.selected];
     let draft = &data.drafts[data.selected];
     let value = format_scale(draft.scale);
     let mode = mode_label(draft.mode());
     let title = format!("{}, {value}, {mode}", output.name);
-    let status = comparison(data);
+    let status = comparison(data, choices::stacked(window));
     let tight = compact && status.is_some();
     let summary = div()
         .debug_selector(|| "Display summary".into())
@@ -766,7 +777,7 @@ fn overview(data: &DisplaysData, p: Palette, compact: bool) -> Div {
         .role(Role::Group)
         .aria_label(title)
         .when_some(status, |d, status| {
-            d.aria_description(status.clone()).child(
+            d.aria_description(format!("Pending changes. {status}")).child(
                 div()
                     .debug_selector(|| "Display comparison".into())
                     .text_size(px(TEXT_SUPPORTING))
