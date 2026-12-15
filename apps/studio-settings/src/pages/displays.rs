@@ -551,7 +551,10 @@ impl SettingsPage for DisplaysPage {
         let count = data.map_or(0, |d| d.outputs.len());
         if count < 2 && (self.display.is_focused(window) || self.position.is_focused(window))
             || count == 0 && self.scale.is_focused(window)
-            || self.resolution.is_focused(window) && data.is_none_or(|d| d.outputs.is_empty() || d.modes().len() <= 1)
+            || self.resolution.is_focused(window)
+                && data.is_none_or(|d| {
+                    d.outputs.is_empty() || d.modes().iter().all(|mode| *mode == d.drafts[d.selected].mode())
+                })
         {
             window.focus(fallback, cx);
         }
@@ -716,14 +719,14 @@ fn comparison(data: &DisplaysData, stacked: bool) -> Option<String> {
         previous.push(format_refresh(live.refresh));
     }
     if (live.x, live.y) != (draft.x, draft.y) {
-        previous.push(format!("({}, {})", live.x, live.y));
+        previous.push(format!("Position ({}, {})", live.x, live.y));
     }
-    let kind = if data.needs_refresh { "Last read" } else { "Active" };
+    let kind = if data.needs_refresh { "Unverified" } else { "Active" };
     if stacked && previous.len() > 1 {
         let heading = if live.scale != draft.scale {
             format!("{kind} · {}", previous.remove(0))
         } else if data.needs_refresh {
-            "Last read".into()
+            kind.into()
         } else {
             "Active settings".into()
         };
@@ -797,7 +800,7 @@ fn details(data: &DisplaysData, p: Palette) -> Div {
         fields.push(output.identity.clone());
     }
     fields.push(format!("Logical size {width}×{height}"));
-    if data.outputs.len() > 1 {
+    if data.outputs.len() > 1 || (draft.x, draft.y) != (output.x, output.y) {
         fields.push(format!("Position ({}, {})", draft.x, draft.y));
     }
     let label = fields.join(" · ");
@@ -860,7 +863,7 @@ fn arrangement(data: &DisplaysData, enabled: bool, p: Palette, window: &Window, 
                             )
                         })
                         .when(enabled, |d| {
-                            d.cursor_pointer().hover(move |s| s.border_color(rgb(p.focus)))
+                            d.cursor_pointer().hover(move |s| s.bg(rgb(p.surface_elevated)))
                         })
                         .when(!enabled, |d| d.opacity(0.5));
                     choices::activate(node, enabled, cx, move |this, w, cx| {

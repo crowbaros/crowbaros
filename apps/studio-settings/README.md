@@ -286,17 +286,20 @@ Changing a setting creates a draft. The summary shows the active values
 for the settings you changed. **Undo** and **Apply changes** take the
 place of **Refresh**. In a small window, **Not applied** means the draft
 is still pending. Choose **Apply** to apply the draft to all affected
-screens or **Undo** to discard it. F5 leaves the draft alone.
+screens or **Undo** to discard it. F5 leaves the draft alone. If another
+display disconnects, check the remaining display’s details for any
+pending position before applying again.
 
 If Settings cannot read the displays, editing or undoing a draft keeps
-the warning visible. **Last read** marks values that could not be checked
-again. In a small window, **Error details** takes the place of the status
-and includes the result of the last display operation. Use **Refresh**
-after Undo to check the displays again.
+the warning visible. **Unverified** marks values that Settings could
+not confirm, even if the display accepted a change. In a small window,
+**Error details** replaces the status and includes the result of the
+last display operation. Use **Refresh** after Undo to check the displays
+again.
 
 | Display summary | Browsing the scale list | Checking the draft |
 | --- | --- | --- |
-| ![One Light showing a display at 300% and its resolution and refresh rate](docs/assets/displays-refresh.webp) | ![Focus on 275% with 300% still checked in One Light](docs/assets/display-scales.webp) | ![One Dark showing the draft at 275% and the active display at 300% above Undo and Apply](docs/assets/displays-draft.webp) |
+| ![One Light showing a display at 300% and its resolution and refresh rate](docs/assets/displays-refresh.webp) | ![Focus on 275% with 300% still checked in One Light](docs/assets/display-scales.webp) | ![One Dark showing a 275% draft at 640×480 and 59.94 Hz above the active 300% at 640×400 and 74.98 Hz](docs/assets/displays-draft.webp) |
 
 ## Input and Power
 
