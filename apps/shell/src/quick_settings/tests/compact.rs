@@ -82,7 +82,18 @@ fn desktop() -> TestAppContext {
 fn the_heading_has_room_for_its_name_in_the_desktop_font() {
     let mut cx = desktop();
     let (_, mut win) = open(devices(), &mut cx);
-    for (width, height) in [(320., 200.), (213., 133.), (256., 160.), (360., 244.), (640., 400.)] {
+    for (width, height, font_size, inset) in [
+        (213., 133., 13., 4.),
+        (256., 160., 13., 4.),
+        (295., 300., 13., 4.),
+        (296., 300., 13., 4.),
+        (320., 200., 13., 4.),
+        (349., 256., 13., 4.),
+        (350., 255., 13., 4.),
+        (350., 256., 15., 7.),
+        (360., 244., 13., 4.),
+        (640., 400., 15., 7.),
+    ] {
         resize(&mut win, width, height);
         let title = win.debug_bounds("Quick Settings heading").unwrap();
         let needed = win.update(|w, _| {
@@ -94,11 +105,11 @@ fn the_heading_has_room_for_its_name_in_the_desktop_font() {
                 ..Default::default()
             };
             w.text_system()
-                .shape_line("Quick Settings".into(), px(13.), &[run], None)
+                .shape_line("Quick Settings".into(), px(font_size), &[run], None)
                 .width()
         });
         assert!(
-            title.size.width >= needed + px(4.),
+            title.size.width >= needed + px(inset),
             "{width}: {title:?} needs {needed:?}"
         );
         assert!(title.right() <= row(&mut win, Role::Button, "Lock").left());
@@ -441,7 +452,7 @@ fn the_idle_scrollbar_stands_out_against_the_panel(cx: &mut TestAppContext) {
     resize(&mut win, 213., 133.);
     for theme in [Theme::Light, Theme::Dark] {
         model.update(cx, |m, _| m.preferences.theme = theme);
-        cx.update(|cx| cx.refresh_windows());
+        cx.update(gpui::App::refresh_windows);
         win.run_until_parked();
         let track = win.debug_bounds("Quick Settings scroll track").unwrap();
         win.update(|w, cx| {
