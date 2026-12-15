@@ -252,13 +252,14 @@ pub(crate) fn build_harness_env_with_mcp(
         })
         .cloned()
         .collect();
-    let config = opencode_config(existing_config_content, person, mcp_server, background_compaction);
-    let content = config_for_spawn(config, &mut env_set);
-    if content.len() > MAX_CONFIG_BYTES {
-        return Err(crate::harness::HarnessSpawnError::Harness(
-            "OpenCode settings still exceed 128 KiB after splitting permissions. Shorten the inline configuration or repeated references.".into(),
-        ));
-    }
+    let config = opencode_config(
+        existing_config_content,
+        person,
+        extra,
+        mcp_server,
+        background_compaction,
+    );
+    let content = config_for_spawn(config, &mut env_set)?;
     env_set.push(("OPENCODE_CONFIG_CONTENT".to_string(), content));
     let mut env_remove = Vec::new();
     if free_hosted_models {
@@ -273,10 +274,13 @@ pub(crate) fn build_harness_env_with_mcp(
 const MAX_ENV_ENTRY: usize = 128 * 1024;
 const MAX_CONFIG_BYTES: usize = MAX_ENV_ENTRY - "OPENCODE_CONFIG_CONTENT=\0".len();
 
-pub(super) fn config_for_spawn(mut config: Value, env: &mut Vec<(String, String)>) -> String {
+pub(super) fn config_for_spawn(
+    mut config: Value,
+    env: &mut Vec<(String, String)>,
+) -> Result<String, crate::harness::HarnessSpawnError> {
     let content = config.to_string();
     if content.len() <= MAX_CONFIG_BYTES {
-        return content;
+        return Ok(content);
     }
     let mut replacements = Vec::new();
     let mut split = |rules: &mut Value| {
@@ -302,12 +306,16 @@ pub(super) fn config_for_spawn(mut config: Value, env: &mut Vec<(String, String)
     for (marker, references) in replacements {
         content = content.replacen(&marker, &references, 1);
     }
-    content
+    if content.len() > MAX_CONFIG_BYTES {
+        return Err(crate::harness::HarnessSpawnError::Harness(
+            "OpenCode settings still exceed 128 KiB after splitting permissions. Shorten the inline configuration or repeated references.".into(),
+        ));
+    }
+    Ok(content)
 }
 
 fn permission_references(rules: &str, env: &mut Vec<(String, String)>) -> String {
     let mut references = String::new();
-    let mut literal = String::new();
     let mut start = 0;
     for (at, _) in rules.match_indices('{') {
         if at < start {
@@ -321,23 +329,11 @@ fn permission_references(rules: &str, env: &mut Vec<(String, String)>) -> String
         let Some(end) = bounded.find(['}', '"']).filter(|&i| bounded.as_bytes()[i] == b'}') else {
             continue;
         };
-        let token = &rest[..=end];
-        literal.push_str(&rules[start..at]);
-        if let Some(name) = token.strip_prefix("{env:").and_then(|s| s.strip_suffix('}'))
-            && name.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_')
-            && let Some(effect) = configured_var(env, name)
-            && matches!(effect.as_str(), ALLOW | ASK | DENY)
-        {
-            literal.push_str(&effect);
-        } else {
-            append_permission_chunks(&mut references, &literal, env);
-            literal.clear();
-            references.push_str(token);
-        }
-        start = at + token.len();
+        append_permission_chunks(&mut references, &rules[start..at], env);
+        references.push_str(&rest[..=end]);
+        start = at + end + 1;
     }
-    literal.push_str(&rules[start..]);
-    append_permission_chunks(&mut references, &literal, env);
+    append_permission_chunks(&mut references, &rules[start..], env);
     references
 }
 
@@ -453,28 +449,69 @@ pub(crate) fn opencode_config_content_with_mcp(
     mcp_server: Option<&McpServerSpec>,
     background_compaction: Option<bool>,
 ) -> String {
-    opencode_config(existing, person, mcp_server, background_compaction).to_string()
+    opencode_config(existing, person, &[], mcp_server, background_compaction).to_string()
+}
+
+fn resolve_permission_effects(section: &mut Value, env: &[(String, String)]) {
+    fn resolve(rule: &mut Value, env: &[(String, String)]) {
+        match rule {
+            Value::Object(patterns) => {
+                for effect in patterns.values_mut() {
+                    resolve(effect, env);
+                }
+            }
+            Value::String(effect) => {
+                if let Some(name) = effect.strip_prefix("{env:").and_then(|s| s.strip_suffix('}'))
+                    && !name.is_empty()
+                    && name.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_')
+                    && let Some(value) = configured_var(env, name)
+                    && matches!(value.as_str(), ALLOW | ASK | DENY)
+                {
+                    *effect = value;
+                }
+            }
+            _ => {}
+        }
+    }
+
+    if let Some(rules) = section.get_mut("permission") {
+        resolve(rules, env);
+    }
+    if let Some(rules) = section.get_mut("permissions").and_then(Value::as_array_mut) {
+        for rule in rules {
+            if let Some(effect) = rule.get_mut("effect") {
+                resolve(effect, env);
+            }
+        }
+    }
+}
+
+pub(super) fn resolved_settings(mut doc: Value, env: &[(String, String)]) -> Value {
+    resolve_permission_effects(&mut doc, env);
+    if let Some(agents) = doc.get_mut("agent").and_then(Value::as_object_mut) {
+        for agent in agents.values_mut() {
+            resolve_permission_effects(agent, env);
+        }
+    }
+    doc
 }
 
 fn opencode_config(
     existing: Option<&str>,
     person: &[Value],
+    env: &[(String, String)],
     mcp_server: Option<&McpServerSpec>,
     background_compaction: Option<bool>,
 ) -> Value {
-    let existing_doc = existing.and_then(parse_jsonc);
-    let mut map = existing_doc
-        .as_ref()
-        .and_then(|val| val.as_object().cloned())
-        .unwrap_or_default();
-    let effective_person: Vec<Value>;
-    let person_docs: &[Value] = match &existing_doc {
-        Some(doc) if person.last() != Some(doc) => {
-            effective_person = person.iter().cloned().chain(std::iter::once(doc.clone())).collect();
-            &effective_person
+    let mut documents: Vec<_> = person.iter().cloned().map(|doc| resolved_settings(doc, env)).collect();
+    let mut map = Map::new();
+    if let Some(doc) = existing.and_then(parse_jsonc).map(|doc| resolved_settings(doc, env)) {
+        map = doc.as_object().cloned().unwrap_or_default();
+        if documents.last() != Some(&doc) {
+            documents.push(doc);
         }
-        _ => person,
-    };
+    }
+    let person_docs = documents.as_slice();
     if let Some(enabled) = background_compaction
         && let Some(compaction) = map.entry("compaction").or_insert_with(|| json!({})).as_object_mut()
     {

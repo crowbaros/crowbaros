@@ -1466,14 +1466,19 @@ can omit every Crowbar action from the initial catalog. The
 [installed CLI checks](../docs/development/lever-action-discovery-2026-12-15.md)
 show which names and schema fields reached a scripted provider.
 
-If OpenCode's settings exceed 128 KiB in one environment entry, Lever
+Lever resolves an environment variable that supplies a permission
+effect of `allow`, `ask` or `deny` before applying Ask first. A blanket
+`allow` still requires a decision for a change that needs no root ask.
+If the OpenCode settings exceed 128 KiB in one environment entry, Lever
 splits the Ask first and top-level permissions across bounded entries.
-OpenCode expands environment references once. Lever can include
-`allow`, `ask` and `deny` directly in the split rules when a variable
-gives that value. Other references stay in the main configuration for
-OpenCode to expand. If it still cannot fit, Lever reports the limit
-before launching the harness. The [permission checks](../docs/development/lever-action-permissions-2026-12-15.md)
+Other references stay in the main configuration for OpenCode's single
+expansion. The [permission checks](../docs/development/lever-action-permissions-2026-12-15.md)
 cover a wildcard and the person's exceptions.
+
+Lever checks the remaining inline settings before launch and session
+discovery. Linux also limits the total size of arguments and environment,
+including inherited settings. If Linux refuses the launch, Lever reports
+the limit without printing the settings.
 
 Either way the harness calls the same named tool. A lookup grants no
 access. Lever uses one catalog for the permission check and the call.

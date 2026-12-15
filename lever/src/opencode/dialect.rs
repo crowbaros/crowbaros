@@ -97,7 +97,7 @@ impl AcpDialect for OpenCodeAcpDialect {
         )
     }
 
-    fn prepare_discovery_env(&self, config: &HarnessConfig) -> (Vec<(String, String)>, Vec<&'static str>) {
+    fn prepare_discovery_env(&self, config: &HarnessConfig) -> crate::acp::SpawnEnvResult {
         build_discovery_env(config)
     }
 

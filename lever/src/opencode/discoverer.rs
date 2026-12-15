@@ -150,7 +150,7 @@ fn database_watch(db: &Path) -> Option<Target> {
 /// commands: never enables free hosted Models, never contacts
 /// `models.opencode.ai`, disables self-update, strips `CROWBAR_THREAD_ID`, and
 /// removes `PWD` so `.current_dir(...)` is honored.
-pub(crate) fn build_discovery_env(config: &HarnessConfig) -> (Vec<(String, String)>, Vec<&'static str>) {
+pub(crate) fn build_discovery_env(config: &HarnessConfig) -> crate::acp::SpawnEnvResult {
     let existing_config = configured_var(&config.env, "OPENCODE_CONFIG_CONTENT");
     let mut env_set: Vec<(String, String)> = config
         .env
@@ -170,11 +170,12 @@ pub(crate) fn build_discovery_env(config: &HarnessConfig) -> (Vec<(String, Strin
         .and_then(|val| val.as_object().cloned())
         .unwrap_or_default();
     cfg_map.insert("update".to_string(), json!("disable"));
-    let content = super::permissions::config_for_spawn(Value::Object(cfg_map), &mut env_set);
+    let settings = super::permissions::resolved_settings(Value::Object(cfg_map), &env_set);
+    let content = super::permissions::config_for_spawn(settings, &mut env_set)?;
     env_set.push(("OPENCODE_CONFIG_CONTENT".to_string(), content));
     env_set.push(("OPENCODE_DISABLE_FREE_MODELS".to_string(), "1".to_string()));
     env_set.push(("OPENCODE_DISABLE_MODELS_FETCH".to_string(), "1".to_string()));
-    (env_set, vec!["PWD", crate::actions::ENV_THREAD_ID])
+    Ok((env_set, vec!["PWD", crate::actions::ENV_THREAD_ID]))
 }
 
 /// Computes the watch specs for OpenCode's database and configured extra watch paths.
@@ -247,7 +248,9 @@ impl OpenCodeSessionDiscoverer {
 
     /// Runs `opencode session <args>`, bounded in time and output.
     fn run_cli(&self, args: &[&str], timeout: Duration) -> Ran {
-        let (env_set, env_remove) = build_discovery_env(&self.config);
+        let Ok((env_set, env_remove)) = build_discovery_env(&self.config) else {
+            return Ran::Failed;
+        };
         let mut cmd = self.config.command(&[], &env_set, &env_remove);
         cmd.arg("session").args(args);
         match sys::bounded_output(cmd, timeout, CLI_MAX_STDOUT) {

@@ -394,7 +394,7 @@ mod tests {
             .unwrap();
         assert_eq!(env_set, vec![("CUSTOM".into(), "1".into())]);
         assert!(env_remove.is_empty());
-        let (disc_set, disc_remove) = dialect.prepare_discovery_env(&cfg);
+        let (disc_set, disc_remove) = dialect.prepare_discovery_env(&cfg).unwrap();
         assert_eq!(disc_set, vec![("CUSTOM".into(), "1".into())]);
         assert_eq!(disc_remove, vec!["PWD"]);
         assert!(dialect.initialize_client_meta().is_none());
@@ -463,7 +463,7 @@ mod tests {
             spawn_env.iter().any(|(k, _)| k == "OPENCODE_CONFIG_CONTENT"),
             "wrapper launcher using default dialect must keep OpenCode spawn env"
         );
-        let (disc_env, _) = dialect.prepare_discovery_env(&wrapper_cfg);
+        let (disc_env, _) = dialect.prepare_discovery_env(&wrapper_cfg).unwrap();
         assert!(
             disc_env.iter().any(|(k, _)| k == "OPENCODE_CONFIG_CONTENT"),
             "wrapper launcher using default dialect must keep OpenCode discovery env"

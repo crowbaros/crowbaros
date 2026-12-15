@@ -81,9 +81,9 @@ pub(crate) trait AcpDialect: Send + Sync {
     fn prepare_spawn_env(&self, config: &HarnessConfig, options: HarnessLaunchOptions) -> SpawnEnvResult;
 
     /// Builds `(env_set, env_remove)` for a one-shot ACP discovery child.
-    fn prepare_discovery_env(&self, config: &HarnessConfig) -> (Vec<(String, String)>, Vec<&'static str>) {
+    fn prepare_discovery_env(&self, config: &HarnessConfig) -> SpawnEnvResult {
         let env_set: Vec<(String, String)> = config.env.iter().filter(|(k, _)| k != "PWD").cloned().collect();
-        (env_set, vec!["PWD"])
+        Ok((env_set, vec!["PWD"]))
     }
 
     /// Records the agent identity reported in the ACP `initialize` response.

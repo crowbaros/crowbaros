@@ -1129,8 +1129,8 @@ fn a_personal_wildcard_effect_expands_once_for_every_action() {
     })
     .to_string();
     let extra = [("SENSOR_POLICY".to_string(), "deny".to_string())];
-    let expected = opencode_config_content_with_mcp(Some(&existing), &[], Some(&spec), None)
-        .replace("{env:SENSOR_POLICY}", "deny");
+    let literal = existing.replace("{env:SENSOR_POLICY}", "deny");
+    let expected = opencode_config_content_with_mcp(Some(&literal), &[], Some(&spec), None);
     let (env, _) = build_harness_env_with_mcp(&extra, Some(&existing), &[], false, None, Some(&spec)).unwrap();
     let content = expanded_config(&env);
     assert_eq!(content, expected);
@@ -1138,6 +1138,62 @@ fn a_personal_wildcard_effect_expands_once_for_every_action() {
     let primary = &config["agent"][ASK_FIRST_AGENT]["permission"];
     assert_eq!(primary["crowbar_sensor_read_0000"]["*"], "ask");
     assert_eq!(primary["crowbar_sensor_read_2047"]["*"], "deny");
+}
+
+#[test]
+fn an_environment_allow_keeps_ask_first_for_mutations_in_any_catalog() {
+    let existing = json!({"permission":{"crowbar_*":"{env:SENSOR_POLICY}"}}).to_string();
+    let literal = existing.replace("{env:SENSOR_POLICY}", "allow");
+    let extra = [("SENSOR_POLICY".to_string(), "allow".to_string())];
+    for count in [3, 2048] {
+        let spec = sensor_catalog(count);
+        let (env, _) = build_harness_env_with_mcp(&extra, Some(&existing), &[], false, None, Some(&spec)).unwrap();
+        let actual = expanded_config(&env);
+        let config: Value = serde_json::from_str(&actual).unwrap();
+        for agent in [ASK_FIRST_AGENT, ASK_FIRST_GENERAL_SUBAGENT] {
+            let rules = &config["agent"][agent]["permission"];
+            assert_eq!(rules["crowbar_sensor_read_0000"]["*"], "allow");
+            assert_eq!(rules["crowbar_sensor_read_0001"]["*"], "allow");
+            assert_eq!(rules["crowbar_sensor_read_0002"]["*"], "ask", "{count} {agent}");
+        }
+        assert_eq!(
+            actual,
+            opencode_config_content_with_mcp(Some(&literal), &[], Some(&spec), None)
+        );
+    }
+}
+
+#[test]
+fn file_and_agent_permissions_use_the_last_instance_effect() {
+    let spec = sensor_catalog(3);
+    let person = [json!({
+        "permissions":[{"action":"crowbar_*","effect":"{env:SENSOR_POLICY}"}],
+        "agent": {
+            ASK_FIRST_GENERAL_SUBAGENT: {
+                "permission":{"crowbar_sensor_read_0002":{"*":"{env:GENERAL_POLICY}"}}
+            }
+        }
+    })];
+    let extra = [
+        ("SENSOR_POLICY".into(), "deny".into()),
+        ("SENSOR_POLICY".into(), "allow".into()),
+        ("GENERAL_POLICY".into(), "deny".into()),
+    ];
+    let (env, _) = build_harness_env_with_mcp(&extra, None, &person, false, None, Some(&spec)).unwrap();
+    let config: Value = serde_json::from_str(&expanded_config(&env)).unwrap();
+    let agents = &config["agent"];
+    assert_eq!(
+        agents[ASK_FIRST_AGENT]["permission"]["crowbar_sensor_read_0002"]["*"],
+        "ask"
+    );
+    assert_eq!(
+        agents[ASK_FIRST_GENERAL_SUBAGENT]["permission"]["crowbar_sensor_read_0002"]["*"],
+        "deny"
+    );
+    assert_eq!(
+        agents[ASK_FIRST_GENERAL_SUBAGENT]["permission"]["crowbar_sensor_read_0001"]["*"],
+        "allow"
+    );
 }
 
 #[test]
@@ -1150,7 +1206,7 @@ fn a_large_personal_permission_map_with_an_unfinished_reference_stays_intact() {
     let (env, _) = build_harness_env_with_mcp(&[], Some(&existing), &[], false, None, None).unwrap();
     assert_eq!(expanded_config(&env), expected);
     let config = opencode_config_with_env(vec![("OPENCODE_CONFIG_CONTENT".into(), existing.clone())]);
-    let (discovery, _) = build_discovery_env(&config);
+    let (discovery, _) = build_discovery_env(&config).unwrap();
     let mut expected: Value = serde_json::from_str(&existing).unwrap();
     expected["update"] = "disable".into();
     assert_eq!(expanded_config(&discovery), expected.to_string());
@@ -1162,6 +1218,9 @@ fn opencode_refuses_oversized_settings_without_exposing_their_contents() {
     let error = build_harness_env_with_mcp(&[], Some(&existing), &[], false, None, None)
         .unwrap_err()
         .to_string();
+    let config = opencode_config_with_env(vec![("OPENCODE_CONFIG_CONTENT".into(), existing)]);
+    let discovery = build_discovery_env(&config).unwrap_err().to_string();
+    assert_eq!(discovery, error);
     assert!(error.contains("128 KiB"));
     assert!(!error.contains("fixture"));
 }
@@ -1209,7 +1268,7 @@ fn build_discovery_env_strips_crowbar_thread_id() {
         watch_paths: Vec::new(),
         kind: HarnessKind::OpenCode,
     };
-    let (env_set, env_remove) = build_discovery_env(&config);
+    let (env_set, env_remove) = build_discovery_env(&config).unwrap();
     assert!(env_set.iter().any(|(k, v)| k == "KEEP" && v == "1"));
     assert!(!env_set.iter().any(|(k, _)| k == crate::actions::ENV_THREAD_ID));
     assert!(env_remove.contains(&crate::actions::ENV_THREAD_ID));
@@ -1857,7 +1916,7 @@ fn a_harness_is_started_with_settings_of_levers_own_where_its_instance_names_non
 #[test]
 fn discovery_runs_with_the_settings_its_instance_names_last_and_no_update() {
     let config = opencode_config_with_env(settings_named_twice());
-    let (env_set, _) = build_discovery_env(&config);
+    let (env_set, _) = build_discovery_env(&config).unwrap();
     let contents = config_contents(&env_set);
     assert_eq!(contents.len(), 1);
     assert_eq!(contents[0]["theme"], "last");

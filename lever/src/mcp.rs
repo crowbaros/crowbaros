@@ -369,7 +369,7 @@ pub fn tool_definitions() -> Value {
         },
         {
             "name": TOOL_CAPTURE_WINDOW,
-            "description": "Alias for capture. Read one window as an image. The person's windows need a capture or use share.",
+            "description": "Alias for capture. The person's windows need a capture or use share. This thread's own windows need none.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
@@ -634,7 +634,7 @@ pub fn tool_definitions() -> Value {
                     },
                     "service": {
                         "type": "string",
-                        "description": "Optional service name (as in 'sv status', e.g. 'sshd') for 'service_started' and 'service_failed'."
+                        "description": "Optional service name for 'service_started' or 'service_failed'. Events can arrive up to 5 seconds late."
                     },
                     "app": {
                         "type": "string",
@@ -642,7 +642,7 @@ pub fn tool_definitions() -> Value {
                     },
                     "path": {
                         "type": "string",
-                        "description": "Optional file or folder in this thread's project folder, relative to it, for 'file_changed'. A folder covers all under it."
+                        "description": "Optional project-relative file or folder for 'file_changed'. Only changes after the wait begins count. Folders include descendants."
                     },
                     "id": {
                         "type": "string",

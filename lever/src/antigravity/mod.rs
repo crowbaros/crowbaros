@@ -153,10 +153,10 @@ impl AcpDialect for AntigravityDialect {
         Ok((config.env.clone(), ANTIGRAVITY_INHERITED_ENV.to_vec()))
     }
 
-    fn prepare_discovery_env(&self, config: &HarnessConfig) -> (Vec<(String, String)>, Vec<&'static str>) {
-        let (env, mut remove) = acp::GenericAcpDialect.prepare_discovery_env(config);
+    fn prepare_discovery_env(&self, config: &HarnessConfig) -> acp::SpawnEnvResult {
+        let (env, mut remove) = acp::GenericAcpDialect.prepare_discovery_env(config)?;
         remove.extend_from_slice(ANTIGRAVITY_INHERITED_ENV);
-        (env, remove)
+        Ok((env, remove))
     }
 
     fn bind_session_store(&mut self, config: &HarnessConfig, home: &Path) {
