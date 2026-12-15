@@ -380,11 +380,16 @@ impl Settings {
             .child(div().flex().items_center().gap_1().child(keep).child(discard))
     }
 
-    pub(crate) fn compact_status(&self, status: String, p: Palette) -> Div {
+    pub(crate) fn compact_status(&self, status: String, p: Palette, window: &Window) -> Div {
         let scope = self.draft_scope();
         let notice = match self.page {
             PageId::Appearance => self.pages.appearance.state.compact_notice(),
             PageId::Displays => self.pages.displays.state.compact_notice(),
+            PageId::Sound => self
+                .pages
+                .sound
+                .clipped_name(window)
+                .or_else(|| self.pages.sound.state.compact_notice()),
             PageId::About => self.pages.about.state.compact_notice(),
             PageId::DefaultApps => self.pages.default_apps.state.compact_notice(),
             PageId::Input => self.pages.input.state.compact_notice(),

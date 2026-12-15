@@ -655,15 +655,18 @@ def studio_settings_pages_flow(session, settings, built):
     session.check('Settings Sound reflects live external PipeWire volume changes', True)
     session.capture('05b-settings-sound-light')
     update_before = session.app_log()[log_offset:].count('STUDIO event=sound-updated ')
-    session.click(289, 368)  # Output volume "-" step button (-5% -> 0.60)
-    session.wait('Settings Sound volume click updates PipeWire',
+    for _ in range(7):
+        session.key('tab')
+    session.key('left')
+    session.wait('Settings Sound volume key updates PipeWire',
                  lambda: session.app_log()[log_offset:].count('STUDIO event=sound-updated ') > update_before)
     vol_after = session.run(f"su -s /bin/sh {person} -c 'XDG_RUNTIME_DIR=/run/user/1003 wpctl get-volume @DEFAULT_AUDIO_SINK@'").strip()
     session.check('Settings Sound mutates live PipeWire volume from the UI',
                   'Volume: 0.60' in vol_after, vol_after)
     mute_before = session.app_log()[log_offset:].count('STUDIO event=sound-updated ')
-    session.click(948, 368)  # Output Mute toggle button
-    session.wait('Settings Sound mute click updates PipeWire',
+    session.key('tab')
+    session.key('spc')
+    session.wait('Settings Sound mute switch updates PipeWire',
                  lambda: session.app_log()[log_offset:].count('STUDIO event=sound-updated ') > mute_before)
     muted_after = session.run(f"su -s /bin/sh {person} -c 'XDG_RUNTIME_DIR=/run/user/1003 wpctl get-volume @DEFAULT_AUDIO_SINK@'").strip()
     session.check('Settings Sound toggles live PipeWire mute from the UI',

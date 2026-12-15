@@ -1,39 +1,42 @@
 // SPDX-License-Identifier: MIT
 //! Sound page: PipeWire / WirePlumber outputs, microphones, volume, mute, and live sync.
 
+mod slider;
+
 use crate::Settings;
 use crate::async_state::AsyncState;
-use crate::pages::SettingsPage;
-use crate::pages::common::{message_card, page_header, toggled, unavailable_card};
+use crate::layout::Layout;
+use crate::pages::common::{message_card, page_header, tab_focus, toggled, unavailable_card};
+use crate::pages::{PageId, SettingsPage, choices};
 use crate::sound::{AudioBackend, AudioEndpoint, SoundError, SoundSnapshot};
 use crate::theme::Palette;
-use crowbar_ui::{
-    FONT_MONO, TEXT_BODY, TEXT_LABEL, TEXT_SUPPORTING, action_chip, badge, card, divider, section_header,
-};
-use gpui::{Context, Div, FontWeight, Role, Window, div, prelude::*, px, rgb};
+use crowbar_ui::{FONT_MONO, TEXT_SECTION, TEXT_SUPPORTING, card, compact::signal, toggle_pill};
+use gpui::{Context, Div, FocusHandle, FontWeight, Role, Window, div, prelude::*, px, rgb};
+use std::cell::Cell;
+use std::rc::Rc;
 use std::sync::{Arc, mpsc};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum AudioOp {
     Default,
-    Mute,
-    Volume,
+    Mute(bool),
+    Volume(u32),
 }
 
 impl AudioOp {
     fn log_name(self) -> &'static str {
         match self {
             Self::Default => "default",
-            Self::Mute => "mute",
-            Self::Volume => "volume",
+            Self::Mute(_) => "mute",
+            Self::Volume(_) => "volume",
         }
     }
 
     fn done_status(self) -> &'static str {
         match self {
             Self::Default => "Default audio device updated.",
-            Self::Mute => "Mute state updated.",
-            Self::Volume => "Volume updated.",
+            Self::Mute(_) => "Mute state updated.",
+            Self::Volume(_) => "Volume updated.",
         }
     }
 }
@@ -45,40 +48,99 @@ enum EndpointKind {
 }
 
 impl EndpointKind {
-    fn step_id(self) -> &'static str {
+    fn endpoints(self, snapshot: &SoundSnapshot) -> &[AudioEndpoint] {
         match self {
-            Self::Sink => "sound-sink-step",
-            Self::Source => "sound-source-step",
+            Self::Sink => &snapshot.sinks,
+            Self::Source => &snapshot.sources,
         }
     }
 
-    fn default_id(self) -> &'static str {
-        match self {
-            Self::Sink => "sound-sink-default",
-            Self::Source => "sound-source-default",
+    fn label(self, default: bool) -> &'static str {
+        match (self, default) {
+            (Self::Sink, true) => "Default output",
+            (Self::Sink, false) => "Output",
+            (Self::Source, true) => "Default microphone",
+            (Self::Source, false) => "Microphone",
+        }
+    }
+}
+
+#[derive(Clone, PartialEq, Eq)]
+struct Target {
+    kind: EndpointKind,
+    id: u32,
+    name: String,
+}
+
+impl Target {
+    fn new(kind: EndpointKind, endpoint: &AudioEndpoint) -> Self {
+        Self {
+            kind,
+            id: endpoint.id,
+            name: endpoint.name.clone(),
         }
     }
 
-    fn minus_id(self) -> &'static str {
-        match self {
-            Self::Sink => "sound-sink-minus",
-            Self::Source => "sound-source-minus",
+    fn find<'a>(&self, snapshot: &'a SoundSnapshot) -> Option<&'a AudioEndpoint> {
+        self.kind
+            .endpoints(snapshot)
+            .iter()
+            .find(|ep| ep.id == self.id && ep.name == self.name)
+    }
+}
+
+struct DeviceName(String, Palette);
+
+impl Render for DeviceName {
+    fn render(&mut self, window: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        div()
+            .max_w((window.viewport_size().width - px(20.)).min(px(320.)))
+            .px_2()
+            .py_1()
+            .rounded(px(6.))
+            .shadow_md()
+            .bg(rgb(self.1.surface_elevated))
+            .text_color(rgb(self.1.text))
+            .text_size(px(TEXT_SUPPORTING))
+            .line_height(px(16.))
+            .child(self.0.clone())
+    }
+}
+
+struct Controls {
+    target: Target,
+    volume: FocusHandle,
+    mute: FocusHandle,
+    set_default: FocusHandle,
+    name_clipped: Rc<Cell<bool>>,
+}
+
+impl Controls {
+    fn new(target: Target, cx: &mut Context<Settings>) -> Self {
+        Self {
+            target,
+            volume: tab_focus(cx),
+            mute: tab_focus(cx),
+            set_default: tab_focus(cx),
+            name_clipped: Rc::default(),
         }
     }
 
-    fn plus_id(self) -> &'static str {
-        match self {
-            Self::Sink => "sound-sink-plus",
-            Self::Source => "sound-source-plus",
-        }
+    fn focused(&self, window: &Window) -> bool {
+        self.volume.is_focused(window) || self.mute.is_focused(window) || self.set_default.is_focused(window)
     }
+}
 
-    fn mute_id(self) -> &'static str {
-        match self {
-            Self::Sink => "sound-sink-mute",
-            Self::Source => "sound-source-mute",
-        }
-    }
+fn endpoints(snapshot: &SoundSnapshot) -> impl Iterator<Item = (EndpointKind, &AudioEndpoint)> {
+    [EndpointKind::Sink, EndpointKind::Source]
+        .into_iter()
+        .flat_map(move |kind| {
+            let list = kind.endpoints(snapshot);
+            list.iter()
+                .filter(|e| e.is_default)
+                .chain(list.iter().filter(|e| !e.is_default))
+                .map(move |e| (kind, e))
+        })
 }
 
 /// Pure, GPUI-independent state machine for the Sound page.
@@ -113,12 +175,15 @@ impl SoundState {
         if self.async_state.value() == Some(&snapshot) {
             return false;
         }
+        if !self.async_state.is_in_flight() && self.async_state.error().is_none() {
+            self.async_state.status.clear();
+        }
         self.async_state.sync_value(snapshot);
         true
     }
 
     pub(crate) fn begin_mutation(&mut self) -> bool {
-        self.async_state.begin_mutation(self.async_state.status.clone())
+        self.async_state.begin_mutation("Updating audio…")
     }
 
     pub(crate) fn finish_mutation(
@@ -137,6 +202,29 @@ impl SoundState {
                     .finish_mutation_err(msg.clone(), "Audio change failed.");
                 Err(msg)
             }
+        }
+    }
+
+    pub(crate) fn compact_notice(&self) -> Option<&'static str> {
+        let state = &self.async_state;
+        if state.is_loading() {
+            Some("Reading…")
+        } else if state.busy {
+            Some("Updating…")
+        } else if state.error().is_some() {
+            None
+        } else if state.unavailable().is_some() {
+            Some("Unavailable")
+        } else if let Some(snapshot) = state.value() {
+            Some(if snapshot.sinks.is_empty() && snapshot.sources.is_empty() {
+                "No devices"
+            } else if state.status.is_empty() {
+                "Changes are live"
+            } else {
+                "Updated"
+            })
+        } else {
+            None
         }
     }
 
@@ -166,14 +254,54 @@ impl SoundState {
 pub(crate) struct SoundPage {
     pub(crate) state: SoundState,
     backend: Arc<dyn AudioBackend>,
+    controls: Vec<Controls>,
+    drag: Option<slider::Drag>,
 }
 
 fn run_audio_mutation(
     backend: &dyn AudioBackend,
-    action: impl FnOnce(&dyn AudioBackend) -> Result<(), SoundError>,
+    target: &Target,
+    change: AudioOp,
 ) -> Result<SoundSnapshot, SoundError> {
-    action(backend)?;
+    let current = backend.fetch()?;
+    let Some(endpoint) = target.find(&current) else {
+        return Err(SoundError::Failed(
+            "Audio devices changed. Choose Refresh and try again.".into(),
+        ));
+    };
+    match change {
+        AudioOp::Default if !endpoint.is_default => backend.set_default(target.id)?,
+        AudioOp::Mute(muted) if endpoint.muted != muted => backend.set_mute(target.id, muted)?,
+        AudioOp::Volume(level) if endpoint.volume_percent() != level => {
+            backend.set_volume(target.id, level as f32 / 100.)?;
+        }
+        _ => return Ok(current),
+    }
     backend.fetch()
+}
+
+fn device_layout(snapshot: &SoundSnapshot) -> impl Iterator<Item = (EndpointKind, u32, &str, bool)> {
+    endpoints(snapshot).map(|(kind, ep)| (kind, ep.id, ep.name.as_str(), ep.is_default))
+}
+
+impl Settings {
+    pub(crate) fn sync_sound(&mut self, snapshot: SoundSnapshot, cx: &mut Context<Self>) {
+        let sinks = snapshot.sinks.len();
+        let sources = snapshot.sources.len();
+        let state = &mut self.pages.sound.state;
+        let rearranged = state
+            .async_state
+            .value()
+            .is_some_and(|before| device_layout(before).ne(device_layout(&snapshot)));
+        if state.apply_synced_snapshot(snapshot) {
+            if self.page == PageId::Sound && rearranged {
+                self.navigation.browsing = false;
+                self.navigation.reveal = true;
+            }
+            log::info!("STUDIO event=sound-synced sinks={sinks} sources={sources}");
+            cx.notify();
+        }
+    }
 }
 
 impl SoundPage {
@@ -181,7 +309,19 @@ impl SoundPage {
         Self {
             state: SoundState::new(),
             backend,
+            controls: Vec::new(),
+            drag: None,
         }
+    }
+
+    pub(crate) fn clipped_name(&self, window: &Window) -> Option<&str> {
+        if self.state.async_state.is_in_flight() {
+            return None;
+        }
+        self.controls
+            .iter()
+            .find(|row| row.focused(window) && row.name_clipped.get())
+            .map(|row| row.target.name.as_str())
     }
 
     fn start_watcher(&mut self, cx: &mut Context<Settings>) {
@@ -203,14 +343,7 @@ impl SoundPage {
                 let Some(snapshot) = received else {
                     break;
                 };
-                let updated = this.update(cx, |this, cx| {
-                    let sinks = snapshot.sinks.len();
-                    let sources = snapshot.sources.len();
-                    if this.pages.sound.state.apply_synced_snapshot(snapshot) {
-                        log::info!("STUDIO event=sound-synced sinks={sinks} sources={sources}");
-                        cx.notify();
-                    }
-                });
+                let updated = this.update(cx, |this, cx| this.sync_sound(snapshot, cx));
                 if updated.is_err() {
                     break;
                 }
@@ -219,21 +352,29 @@ impl SoundPage {
         .detach();
     }
 
-    fn mutate_sound(
-        &mut self,
-        id: u32,
-        op: AudioOp,
-        action: impl FnOnce(&dyn AudioBackend) -> Result<(), SoundError> + Send + 'static,
-        cx: &mut Context<Settings>,
-    ) {
-        if !self.state.begin_mutation() {
+    fn set_level(&mut self, target: Target, level: u32, cx: &mut Context<Settings>) {
+        if self
+            .state
+            .async_state
+            .value()
+            .and_then(|s| target.find(s))
+            .is_some_and(|ep| ep.volume_percent() != level)
+        {
+            self.mutate_sound(target, AudioOp::Volume(level), cx);
+        }
+    }
+
+    fn mutate_sound(&mut self, target: Target, op: AudioOp, cx: &mut Context<Settings>) {
+        if self.state.async_state.value().and_then(|s| target.find(s)).is_none() || !self.state.begin_mutation() {
             return;
         }
+        self.drag = None;
+        let id = target.id;
         let backend = Arc::clone(&self.backend);
         cx.notify();
         let task = cx
             .background_executor()
-            .spawn(async move { run_audio_mutation(backend.as_ref(), action) });
+            .spawn(async move { run_audio_mutation(backend.as_ref(), &target, op) });
         cx.spawn(async move |this, cx| {
             let result = task.await;
             let _ = this.update(cx, |this, cx| {
@@ -241,172 +382,177 @@ impl SoundPage {
                     Ok(()) => log::info!("STUDIO event=sound-updated id={id} op={}", op.log_name()),
                     Err(msg) => log::warn!("STUDIO event=sound-update-failed id={id} op={} {msg}", op.log_name()),
                 }
+                if this.page == PageId::Sound {
+                    this.navigation.reveal = true;
+                }
                 cx.notify();
             });
         })
         .detach();
     }
+}
 
-    fn audio_endpoint_row(
+impl Controls {
+    fn render(
         &self,
-        kind: EndpointKind,
-        index: usize,
         endpoint: &AudioEndpoint,
+        page: &SoundPage,
+        default_column: bool,
         p: Palette,
+        window: &Window,
         cx: &Context<Settings>,
     ) -> Div {
-        let id = endpoint.id;
-        let pct = endpoint.volume_percent();
+        let compact = Layout::fit(window) == Layout::Compact;
+        let stacked = choices::stacked(window);
+        let enabled = !page.state.async_state.is_in_flight();
         let muted = endpoint.muted;
-        let current_vol = endpoint.volume;
-        let filled_steps = ((pct.min(100) as f32) / 5.0).round() as usize;
-
-        let slider_id = (
-            match kind {
-                EndpointKind::Sink => "sink-slider",
-                EndpointKind::Source => "source-slider",
-            },
-            index,
-        );
-        let mut track = div()
-            .id(slider_id)
-            .role(Role::Slider)
-            .aria_label(format!("{} volume", endpoint.name))
-            .aria_numeric_value(f64::from(pct))
-            .aria_min_numeric_value(0.0)
-            .aria_max_numeric_value(f64::from(pct.max(100)))
-            .aria_numeric_value_step(5.0)
+        let label = self.target.kind.label(endpoint.is_default);
+        let short_mic = stacked && !endpoint.is_default && self.target.kind == EndpointKind::Source;
+        let level = page
+            .drag
+            .as_ref()
+            .filter(|d| d.target == self.target)
+            .map_or_else(|| endpoint.volume_percent(), |d| d.level);
+        let leading = compact && page.controls.first().is_some_and(|row| row.target == self.target);
+        let controls = if stacked && !endpoint.is_default { 50. } else { 42. };
+        let name_space = Layout::height(window) - Layout::PAGE_BAR - Layout::ACTIONS - controls;
+        let top = (name_space - 16.).clamp(0., 6.);
+        let title = div()
+            .id("device-name")
+            .debug_selector(move || format!("{label} name"))
+            .min_w_0()
             .flex_1()
-            .h(px(14.))
-            .rounded_full()
-            .overflow_hidden()
-            .bg(rgb(p.canvas))
-            .border_1()
-            .border_color(rgb(p.line))
-            .flex()
-            .items_center();
-
-        for step in 1..=20usize {
-            let step_vol = (step as f32) * 0.05;
-            let active = !muted && step <= filled_steps;
-            let seg_id = (kind.step_id(), index * 32 + step);
-            track = track.child(
-                div()
-                    .id(seg_id)
-                    .flex_1()
-                    .h_full()
-                    .bg(rgb(if active { p.accent } else { p.canvas }))
-                    .cursor_pointer()
-                    .hover(|s| s.opacity(0.85))
-                    .on_click(cx.listener(move |this, _, _, cx| {
-                        this.pages
-                            .sound
-                            .mutate_sound(id, AudioOp::Volume, move |b| b.set_volume(id, step_vol), cx);
-                    })),
-            );
-        }
-
-        div()
-            .py_2()
+            .text_size(px(TEXT_SECTION))
+            .line_height(px(if compact { 16. } else { 20. }))
+            .font_weight(FontWeight::SEMIBOLD)
+            .when(leading, |title| {
+                let lines = ((name_space - top) / 16.).max(1.) as usize;
+                let name = endpoint.name.clone();
+                title
+                    .when(lines == 1, |d| d.truncate().text_ellipsis_middle())
+                    .when(lines > 1, |d| d.line_clamp(lines).text_ellipsis())
+                    .tooltip(move |_, cx| cx.new(|_| DeviceName(name.clone(), p)).into())
+            })
+            .child(endpoint.name.clone());
+        let kind = div()
+            .text_size(px(TEXT_SUPPORTING))
+            .text_color(rgb(p.muted))
+            .line_height(px(if compact { 15. } else { 18. }))
+            .child(if short_mic { "Mic" } else { label });
+        let percent = div()
+            .flex_shrink_0()
+            .font_family(FONT_MONO)
+            .w(px(38.))
+            .text_right()
+            .text_size(px(TEXT_SUPPORTING))
+            .line_height(px(if compact { 15. } else { 18. }))
+            .child(format!("{level}%"));
+        let switch = choices::control(&self.mute, p, window, enabled)
+            .role(Role::Switch)
+            .aria_label(format!("Mute {}", endpoint.name))
+            .aria_description(label)
+            .aria_toggled(toggled(muted))
+            .flex_shrink_0()
+            .min_h(px(24.))
+            .py_0()
+            .px(px(3.))
+            .gap(px(4.))
+            .text_size(px(TEXT_SUPPORTING))
+            .child(if muted { "Muted" } else { "Mute" })
+            .child(toggle_pill(muted, p));
+        let focus = self.mute.clone();
+        let target = self.target.clone();
+        let mute = choices::activate(switch, enabled, cx, move |this, w, cx| {
+            w.focus(&focus, cx);
+            this.navigation.reveal = true;
+            this.pages.sound.mutate_sound(target.clone(), AudioOp::Mute(!muted), cx);
+        });
+        let set_default = (!endpoint.is_default).then(|| {
+            let target = self.target.clone();
+            let focus = self.set_default.clone();
+            let button = choices::control(&focus, p, window, enabled)
+                .role(Role::Button)
+                .aria_label(format!("Set {} as default", endpoint.name))
+                .aria_description(label)
+                .text_color(rgb(signal(p)))
+                .flex_shrink_0()
+                .min_h(px(24.))
+                .px(px(3.))
+                .py_0()
+                .text_size(px(TEXT_SUPPORTING))
+                .child("Set default");
+            choices::activate(button, enabled, cx, move |this, w, cx| {
+                w.focus(&focus, cx);
+                this.navigation.browsing = false;
+                this.navigation.reveal = true;
+                this.pages.sound.mutate_sound(target.clone(), AudioOp::Default, cx);
+            })
+        });
+        let slider = self.slider(endpoint, level, enabled, p, window, cx);
+        let row = || div().flex().items_center().justify_between().gap_1().min_w_0();
+        let device = div()
+            .id(("sound-device", endpoint.id as usize))
+            .role(Role::Group)
+            .aria_label(format!("{label}: {}", endpoint.name))
             .flex()
             .flex_col()
-            .gap_3()
-            .child(
-                div()
-                    .flex()
-                    .items_center()
-                    .justify_between()
-                    .gap_3()
-                    .child(
-                        div()
-                            .flex()
-                            .items_center()
-                            .gap_2()
-                            .min_w(px(0.))
-                            .child(
-                                div()
-                                    .size(px(8.))
-                                    .flex_shrink_0()
-                                    .rounded_full()
-                                    .bg(rgb(if endpoint.is_default { p.accent } else { p.line })),
-                            )
-                            .child(
-                                div()
-                                    .text_size(px(TEXT_LABEL))
-                                    .font_weight(FontWeight::SEMIBOLD)
-                                    .child(endpoint.name.clone()),
-                            ),
-                    )
-                    .child(if endpoint.is_default {
-                        badge("Default", p, true).into_any_element()
-                    } else {
-                        action_chip((kind.default_id(), index), "Set default", p, false)
-                            .aria_label(format!("Set {} as default", endpoint.name))
-                            .on_click(cx.listener(move |this, _, _, cx| {
-                                this.pages
-                                    .sound
-                                    .mutate_sound(id, AudioOp::Default, move |b| b.set_default(id), cx);
-                            }))
-                            .into_any_element()
-                    }),
-            )
-            .child(
-                div()
-                    .flex()
-                    .items_center()
-                    .gap_2()
-                    .child(
-                        action_chip((kind.minus_id(), index), "−", p, false)
-                            .aria_label(format!("Decrease {} volume", endpoint.name))
-                            .w(px(34.))
-                            .px_0()
-                            .on_click(cx.listener(move |this, _, _, cx| {
-                                let target = (current_vol - 0.05).max(0.0);
-                                this.pages.sound.mutate_sound(
-                                    id,
-                                    AudioOp::Volume,
-                                    move |b| b.set_volume(id, target),
-                                    cx,
-                                );
-                            })),
-                    )
-                    .child(track)
-                    .child(
-                        action_chip((kind.plus_id(), index), "+", p, false)
-                            .aria_label(format!("Increase {} volume", endpoint.name))
-                            .w(px(34.))
-                            .px_0()
-                            .on_click(cx.listener(move |this, _, _, cx| {
-                                let target = (current_vol + 0.05).min(1.0);
-                                this.pages.sound.mutate_sound(
-                                    id,
-                                    AudioOp::Volume,
-                                    move |b| b.set_volume(id, target),
-                                    cx,
-                                );
-                            })),
-                    )
-                    .child(
-                        div()
-                            .w(px(52.))
-                            .flex()
-                            .justify_end()
-                            .font_family(FONT_MONO)
-                            .text_size(px(TEXT_SUPPORTING))
-                            .text_color(rgb(if muted { p.muted } else { p.text }))
-                            .child(if muted { "Muted".to_string() } else { format!("{pct}%") }),
-                    )
-                    .child(
-                        action_chip((kind.mute_id(), index), if muted { "Unmute" } else { "Mute" }, p, muted)
-                            .aria_label(format!("Mute {}", endpoint.name))
-                            .aria_toggled(toggled(muted))
-                            .on_click(cx.listener(move |this, _, _, cx| {
-                                this.pages
-                                    .sound
-                                    .mutate_sound(id, AudioOp::Mute, move |b| b.set_mute(id, !muted), cx);
-                            })),
-                    ),
-            )
+            .min_w_0();
+        let device = if !compact {
+            device
+                .child(
+                    row()
+                        .justify_start()
+                        .gap_3()
+                        .child(title.flex_initial())
+                        .child(kind.flex_shrink_0()),
+                )
+                .child(
+                    row()
+                        .mt_1()
+                        .gap_2()
+                        .child(slider)
+                        .child(percent)
+                        .child(mute.w(px(88.)).justify_between())
+                        .when(default_column, |d| {
+                            d.child(div().w(px(86.)).flex_shrink_0().children(set_default))
+                        }),
+                )
+        } else if stacked && set_default.is_some() {
+            device
+                .child(row().items_start().child(title).child(kind.flex_shrink_0()))
+                .child(row().child(slider).child(percent))
+                .child(row().child(mute).children(set_default))
+        } else {
+            device
+                .child(row().child(title))
+                .child(row().child(kind.min_w_0()).child(percent))
+                .child(row().mt(px(1.)).child(slider).child(mute).children(set_default))
+        };
+        div()
+            .when(leading, |d| d.mt(px(top - 6.)))
+            .child(device)
+            .when(self.focused(window), |container| {
+                let settings = cx.weak_entity();
+                let clipped = self.name_clipped.clone();
+                container.on_children_prepainted(move |children, window, cx| {
+                    let Some(settings) = settings.upgrade() else { return };
+                    let navigation = &settings.read(cx).navigation;
+                    let viewport = navigation.content.bounds();
+                    let bounds = children[0];
+                    if !navigation.browsing
+                        && let Some(control) = window.take_autoscroll()
+                    {
+                        let mut group = bounds;
+                        group.size.height = bounds.size.height.min(viewport.size.height);
+                        group.origin.y = (bounds.bottom() - group.size.height).min(control.top());
+                        window.request_autoscroll(group);
+                    }
+                    let hidden = compact && bounds.top() < viewport.top();
+                    if clipped.replace(hidden) != hidden {
+                        window.defer(cx, |window, _| window.refresh());
+                    }
+                })
+            })
     }
 }
 
@@ -418,7 +564,51 @@ impl SettingsPage for SoundPage {
         }
     }
 
+    fn on_leave(&mut self, _: &mut Context<Settings>) {
+        self.drag = None;
+    }
+
+    fn cancel_escape(&mut self, _: &mut Window, cx: &mut Context<Settings>) -> bool {
+        if self.drag.take().is_none() {
+            return false;
+        }
+        cx.notify();
+        true
+    }
+
+    fn prepare_render(&mut self, _: Palette, window: &mut Window, fallback: &FocusHandle, cx: &mut Context<Settings>) {
+        let snapshot = self.state.async_state.value();
+        let mut previous = std::mem::take(&mut self.controls);
+        self.controls = snapshot
+            .into_iter()
+            .flat_map(endpoints)
+            .map(|(kind, endpoint)| {
+                let target = Target::new(kind, endpoint);
+                let row = match previous.iter().position(|c| c.target == target) {
+                    Some(index) => previous.swap_remove(index),
+                    None => Controls::new(target, cx),
+                };
+                if endpoint.is_default && row.set_default.is_focused(window) {
+                    window.focus(&row.volume, cx);
+                }
+                row
+            })
+            .collect();
+        if previous.iter().any(|row| row.focused(window)) {
+            window.focus(fallback, cx);
+        }
+        if let Some(drag) = &self.drag
+            && !self
+                .controls
+                .iter()
+                .any(|row| row.target == drag.target && row.volume.is_focused(window))
+        {
+            self.drag = None;
+        }
+    }
+
     fn refresh(&mut self, cx: &mut Context<Settings>) -> bool {
+        self.drag = None;
         if !self.state.begin_refresh() {
             return false;
         }
@@ -462,9 +652,9 @@ impl SettingsPage for SoundPage {
     }
 
     fn render(&self, p: Palette, window: &Window, cx: &Context<Settings>) -> Div {
-        let mut page = div().flex().flex_col().gap_5().children(page_header(
+        let mut page = div().flex().flex_col().gap_4().children(page_header(
             "Sound",
-            "PipeWire output devices, microphones, and volume levels.",
+            "Changes take effect immediately. Click or drag the volume bar, or use the arrow keys.",
             None,
             p,
             window,
@@ -484,55 +674,44 @@ impl SettingsPage for SoundPage {
         }
 
         let Some(snapshot) = self.state.async_state.value() else {
-            return page.child(message_card(p, "No audio state available yet."));
+            return page.child(message_card(p, "Choose Refresh to read audio devices again."));
         };
-
-        let mut out_card = card(p).child(section_header(
-            "Output",
-            Some("Choose the default speaker or headphones and adjust output level."),
-            p,
-        ));
-        if snapshot.sinks.is_empty() {
-            out_card = out_card.child(
-                div()
-                    .text_size(px(TEXT_BODY))
-                    .text_color(rgb(p.muted))
-                    .child("No output devices reported by PipeWire."),
+        if self.controls.is_empty() {
+            let message = "No outputs or microphones connected.";
+            return page.child(
+                message_card(p, message)
+                    .id("sound-empty")
+                    .role(Role::Status)
+                    .aria_label(message),
             );
-        } else {
-            for (i, sink) in snapshot.sinks.iter().enumerate() {
-                if i > 0 {
-                    out_card = out_card.child(divider(p));
-                }
-                out_card = out_card.child(self.audio_endpoint_row(EndpointKind::Sink, i, sink, p, cx));
-            }
         }
-        page = page.child(out_card);
-
-        let mut in_card = card(p).child(section_header(
-            "Input",
-            Some("Choose the default microphone and adjust capture level."),
-            p,
-        ));
-        if snapshot.sources.is_empty() {
-            in_card = in_card.child(
+        let devices = if Layout::fit(window) == Layout::Compact {
+            div().flex().flex_col()
+        } else {
+            card(p)
+        };
+        let default_column = endpoints(snapshot).any(|(_, endpoint)| !endpoint.is_default);
+        let devices = devices.gap_4().children(
+            self.controls
+                .iter()
+                .zip(endpoints(snapshot))
+                .map(|(row, (_, endpoint))| row.render(endpoint, self, default_column, p, window, cx)),
+        );
+        page = page.child(devices);
+        if snapshot.sources.is_empty() || snapshot.sinks.is_empty() {
+            let message = if snapshot.sources.is_empty() {
+                "No microphones connected."
+            } else {
+                "No outputs connected."
+            };
+            page = page.child(
                 div()
-                    .text_size(px(TEXT_BODY))
+                    .text_size(px(TEXT_SUPPORTING))
                     .text_color(rgb(p.muted))
-                    .child("No input devices connected."),
+                    .child(message),
             );
-        } else {
-            for (i, source) in snapshot.sources.iter().enumerate() {
-                if i > 0 {
-                    in_card = in_card.child(divider(p));
-                }
-                in_card = in_card.child(self.audio_endpoint_row(EndpointKind::Source, i, source, p, cx));
-            }
         }
-        page.child(in_card)
-            .child(div().text_size(px(TEXT_SUPPORTING)).text_color(rgb(p.muted)).child(
-                "Volume and mute changes apply immediately and stay in sync with keyboard media keys and the shell.",
-            ))
+        page.child(slider::tracking(cx))
     }
 }
 
@@ -603,9 +782,11 @@ mod tests {
         assert_eq!(state.footer_status(), "Output: Studio Monitors · Muted");
 
         assert!(state.begin_mutation());
+        assert_eq!(state.footer_status(), "Updating audio…");
         assert!(!state.begin_mutation());
         assert!(!state.begin_refresh());
-        let res = run_audio_mutation(&audio, |b| b.set_volume(32, 0.5));
+        let target = Target::new(EndpointKind::Sink, &audio.fetch().unwrap().sinks[0]);
+        let res = run_audio_mutation(&audio, &target, AudioOp::Volume(50));
         assert!(state.apply_synced_snapshot(res.unwrap()));
         assert!(
             state.async_state.busy,
@@ -613,7 +794,7 @@ mod tests {
         );
         assert!(
             state
-                .finish_mutation(AudioOp::Volume, Err(SoundError::Failed("wpctl error".into())))
+                .finish_mutation(AudioOp::Volume(50), Err(SoundError::Failed("wpctl error".into())))
                 .is_err()
         );
         assert_eq!(state.async_state.error(), Some("wpctl error"));
