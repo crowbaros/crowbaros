@@ -678,3 +678,34 @@ fn scrolling_a_restore_button_past_the_footer_drops_focus_before_the_title_leave
     keypress(cx, "enter");
     assert!(data.lock().unwrap().requests.is_empty());
 }
+
+#[gpui::test]
+fn a_one_line_viewport_distinguishes_restore_buttons_even_with_an_error(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let (view, cx) = open(cx, &dir, |report| {
+        let list = &mut report.inventory.as_mut().unwrap().snapshots;
+        list[0].label = format!("{LONG_LABEL}-1");
+        list.push(Snapshot {
+            label: format!("{LONG_LABEL}-2"),
+            ..list[0].clone()
+        });
+    });
+    resize(cx, 213., 94.);
+    for _ in 0..3 {
+        keypress(cx, "tab");
+    }
+    focused(cx, Role::Button, "Create snapshot…");
+    keypress(cx, "enter");
+    let area = cx.read(|cx| view.read(cx).navigation.content.bounds());
+    for (i, caption, title) in [
+        (1, "Restore #1…", "#1 before-the-upgrade-with-a-long-snapshot-name-1"),
+        (2, "Restore #2…", "#2 before-the-upgrade-with-a-long-snapshot-name-2"),
+    ] {
+        keypress(cx, "tab");
+        focused(cx, Role::Button, &format!("Restore snapshot {LONG_LABEL}-{i}"));
+        visible(cx, Role::Button, "Error details");
+        let button = cx.debug_bounds(caption).unwrap_or_else(|| panic!("missing {caption}"));
+        assert!(button.top() >= area.top() && button.bottom() <= area.bottom());
+        assert!(cx.debug_bounds(title).unwrap().bottom() <= button.top());
+    }
+}
