@@ -272,6 +272,17 @@ row before, at the confirm, during, and after are in the run's directory, as
 
 The focused `lab/void/desktop_check.py --only snapshots` check creates a named system snapshot, changes system and personal files, stages a restore and boots it. It checks that edits, additions and deletions in the person’s home all survive.
 
+### Checking Studio Settings captures
+
+Pair each `06*-settings-*-dark.png` with the corresponding
+`05*-settings-*-light.png` in the run directory. The page heading and the
+focused sidebar entry should agree in both images. The palette should
+change across the whole page, including the sidebar and footer.
+
+| `06f-settings-defaults-dark.png` | `05f-settings-defaults-light.png` |
+| --- | --- |
+| ![Default Apps selected in the dark sidebar with six categories visible](docs/assets/settings-defaults-dark.webp) | ![Default Apps selected in the light sidebar with the same six categories visible](docs/assets/settings-defaults-light.webp) |
+
 ## The ask card's captures
 
 `lab/void/ask_captures.py` captures each of [#707](https://github.com/crowbaros/crowbaros/issues/707)'s twelve asks, so a design change to the ask card can be judged on the same shots every time. It needs the windowed VM, with this checkout's Fulcrum and shell pushed into it:
