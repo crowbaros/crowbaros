@@ -506,13 +506,8 @@ pub(crate) fn switch(
     };
     let toggled = if on { Toggled::True } else { Toggled::False };
 
-    let el = div()
-        .id(id)
-        .flex_none()
-        .role(Role::Switch)
-        .aria_label(label.clone())
-        .tooltip(tip(label, palette))
-        .aria_toggled(toggled)
+    let track = div()
+        .relative()
         .w(px(34.0))
         .h(px(20.0))
         .rounded_full()
@@ -534,10 +529,21 @@ pub(crate) fn switch(
         })
         .when(on, gpui::Styled::justify_end)
         .when(!on, gpui::Styled::justify_start)
+        .child(div().w(px(14.0)).h(px(14.0)).rounded_full().bg(rgb(thumb_bg)));
+    let el = div()
+        .id(id)
+        .flex_none()
+        .role(Role::Switch)
+        .aria_label(label.clone())
+        .tooltip(tip(label, palette))
+        .aria_toggled(toggled)
+        .h(px(28.))
+        .flex()
+        .items_center()
         .when(enabled, |d| d.cursor_pointer().hover(|s| s.opacity(0.88)))
         .when(!enabled, |d| d.opacity(0.45))
         .on_mouse_down(gpui::MouseButton::Left, |_, _, cx| cx.stop_propagation())
-        .child(div().w(px(14.0)).h(px(14.0)).rounded_full().bg(rgb(thumb_bg)));
+        .child(track);
     attach_activation_custom_border(el, ctx.focus, ctx.focused, enabled, true, on_toggle)
 }
 

@@ -388,6 +388,24 @@ fn the_colour_picker_stays_on_the_name_row_and_fits_the_editor(cx: &mut TestAppC
 }
 
 #[gpui::test]
+fn the_switch_target_extends_beyond_the_track_without_selecting_the_harness(cx: &mut TestAppContext) {
+    let (view, window) = open("harnesses", cx);
+    let tree = assert_window_tree(window);
+    let toggle = tree.find(Role::Switch, "Enable Work").unwrap();
+    let scale = window.update(|window, _| window.scale_factor());
+    let bounds = toggle.bounds.unwrap();
+    assert!(bounds.height() >= 24. * f64::from(scale), "{bounds:?}");
+    let mut point = toggle.center_logical(scale).unwrap();
+    point.y -= px(11.);
+    window.simulate_click(point, gpui::Modifiers::none());
+    window.run_until_parked();
+    view.read_with(window, |v, _| {
+        assert!(!v.state.instance("opencode-work").unwrap().config.enabled);
+        assert_eq!(v.state.selected_id.as_deref(), Some("opencode"));
+    });
+}
+
+#[gpui::test]
 fn instance_switches_stay_centred_beside_short_and_long_names(cx: &mut TestAppContext) {
     for scene in ["harnesses", "many-models"] {
         let (_, window) = open(scene, cx);
