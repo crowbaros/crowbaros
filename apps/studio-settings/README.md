@@ -240,6 +240,23 @@ before it. A newer save cancels a pending confirmation. The
 [history commands](../../libs/crowbar-actions/README.md#history-and-undo)
 work from a terminal too.
 
+## System pages
+
+On pages such as Sound and About, choose **Refresh** or press **F5**
+to read the current settings again. The footer shows progress while
+Settings reads. In a small window, choose **Error details** to read
+a message and **Back** to return to the page.
+
+Use the wheel, drag the scrollbar or press **Page Up** and **Page Down**.
+**Home** and **End** go to the top and bottom. In a text field, Home
+and End move the cursor. Tab brings the focused control into view.
+Scrolling a control out of view moves focus to the page so Enter
+cannot activate it.
+
+On **Displays**, **Undo** and **Apply changes** take the place of
+**Refresh** while you have a draft. In a small window, the button
+reads **Apply**. F5 leaves the draft alone.
+
 ## Storage & Snapshots
 
 Open **Storage** to see mounted disks, free space, the Btrfs root and its
@@ -269,6 +286,7 @@ Older shared-home images can display storage usage but cannot stage a restore.
 | Tab / Shift+Tab | Move visible focus without choosing a card |
 | Ctrl+L | Focus the sidebar or open and close the compact page list |
 | F11 | Enter or leave full screen |
+| F5 | Refresh a [system page](#system-pages) or the History comparison |
 | Ctrl+H | Open or close [Appearance history](#appearance-history) |
 | Ctrl+F | Search the theme gallery |
 | Ctrl+I | Show or hide the theme details |

@@ -211,6 +211,8 @@ In a narrower or shorter window, put the current page and a chevron in a 30px he
 
 Keep the header and actions outside the scrolling content. Give keyboard focus room between them. Let the wheel and thumb move away from the focused item. The theme gallery uses one to five equal columns, 8px between tiles and 16px between rows. Show one to three rows and up to three wallpapers. In a narrow space, put the sample beside the name and the paging arrows beside search. Keep the query and first match together when they fit.
 
+Show the page name once in compact windows. Give each system page one **Refresh** action in the footer. Disable it while reading and show progress alongside it. A display draft puts **Undo** and **Apply** in its place. Leave room for a scrollbar at the right edge of long pages.
+
 **The Stable Actions Rule.** Keep the status and save/recovery actions reachable while the settings content scrolls.
 
 ## Elevation & Depth
