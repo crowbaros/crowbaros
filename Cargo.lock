@@ -1601,6 +1601,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "crowbar-spelling"
+version = "0.1.0"
+dependencies = [
+ "unicode-properties",
+]
+
+[[package]]
 name = "crowbar-theme"
 version = "0.1.0"
 dependencies = [
