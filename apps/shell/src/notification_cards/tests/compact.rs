@@ -131,6 +131,7 @@ fn three_cards_use_the_available_lines_at_fractional_scale(cx: &mut TestAppConte
         assert_eq!(place.width, width, "at {scale}");
         assert!(place.top + place.height + DOCK_HEIGHT < 400. / scale);
         assert_eq!(handle, now);
+        super::configure(&mut view);
         view.update(|w, cx| {
             let cards = w.root::<super::super::CardsView>().unwrap().unwrap();
             let layout = &cards.read(cx).layout;

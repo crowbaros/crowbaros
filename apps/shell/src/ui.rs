@@ -27,6 +27,17 @@ pub(crate) const CAPTURE_NOTICE_LAYER: &str = "capture-notice";
 pub(crate) const QUOTE_LAYER: &str = "global-quote";
 pub(crate) const QUOTE_LANDING_LAYER: &str = "quote-landing";
 
+pub(crate) fn layer_display_size(window: &Window, cx: &App) -> Option<Size<Pixels>> {
+    let display = window.display(cx)?;
+    let scale = window.scale_factor();
+    if scale.fract() != 0.
+        && let Some(physical) = display.physical_size()
+    {
+        return Some(physical.to_pixels(scale).map(|side| side.floor()));
+    }
+    Some(display.bounds().size)
+}
+
 struct Tip(String, theme::Palette);
 
 impl Render for Tip {

@@ -10,7 +10,7 @@ use gpui::{layer_shell::Anchor, layer_shell::*, prelude::*, *};
 use crate::notifications::{Card, Hide, Place};
 use crate::{
     model::Model,
-    ui::{icon, layer, with_margin},
+    ui::{icon, layer, layer_display_size, with_margin},
 };
 use crowbar_protocol::notifications::{CloseReason, MAX_APP_NAME, ToShell, clean_text};
 
@@ -354,10 +354,10 @@ fn cards_window(model: &Model) -> Option<WindowHandle<CardsView>> {
 }
 
 fn display_size(window: Option<WindowHandle<CardsView>>, cx: &mut App) -> Size<Pixels> {
-    let display = window.and_then(|handle| handle.update(cx, |_, w, cx| w.display(cx)).ok().flatten());
-    display
-        .or_else(|| cx.displays().into_iter().next())
-        .map_or(size(px(WIDTH + 2. * EDGE), px(480.)), |display| display.bounds().size)
+    window
+        .and_then(|handle| handle.update(cx, |_, w, cx| layer_display_size(w, cx)).ok().flatten())
+        .or_else(|| cx.displays().into_iter().next().map(|d| d.bounds().size))
+        .unwrap_or_else(|| size(px(WIDTH + 2. * EDGE), px(480.)))
 }
 
 fn sync_with(model: &Entity<Model>, redraw: bool, cx: &mut App) {
@@ -373,11 +373,18 @@ fn sync_with(model: &Entity<Model>, redraw: bool, cx: &mut App) {
     }
     let layout = Layout::fit(model.read(cx).notifications.shown(), display, cx);
     let want = layout.place(agent);
-    if want == have
-        && let Some(w) = window
+    if let (Some(w), Some(place), Some(previous)) = (window, want, have)
+        && place.top == previous.top
+        && place.right == previous.right
     {
-        let _ = w.update(cx, |v, _, cx| {
+        if place != previous {
+            model.update(cx, |m, _| m.notify_window = Some((w.into(), place)));
+        }
+        let _ = w.update(cx, |v, window, cx| {
             v.layout = layout;
+            if place != previous {
+                window.resize(size(px(place.width), px(place.height)));
+            }
             cx.notify();
         });
         return;
@@ -402,10 +409,17 @@ fn sync_with(model: &Entity<Model>, redraw: bool, cx: &mut App) {
             ),
             (px(place.top), px(place.right), px(0.), px(0.)),
         ),
-        move |_, cx| {
-            cx.new(|_| CardsView {
-                model: view_model,
-                layout,
+        move |window, cx| {
+            cx.new(|cx| {
+                cx.observe_window_bounds(window, |view: &mut CardsView, _, cx| {
+                    let model = view.model.clone();
+                    cx.defer(move |cx| follow_agent(&model, cx));
+                })
+                .detach();
+                CardsView {
+                    model: view_model,
+                    layout,
+                }
             })
         },
     ) {

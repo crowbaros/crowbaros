@@ -104,7 +104,17 @@ fn show(model: &Entity<Model>, id: u32, summary: &str, body: &str, cx: &mut Test
 
 fn window(model: &Entity<Model>, cx: &mut TestAppContext) -> VisualTestContext {
     let handle = model.read_with(cx, |m, _| cards_window(m).unwrap());
-    VisualTestContext::from_window(*handle, cx)
+    let mut view = VisualTestContext::from_window(*handle, cx);
+    configure(&mut view);
+    view
+}
+
+fn configure(view: &mut VisualTestContext) {
+    let (frame, viewport) = view.update(|w, _| (w.bounds().size, w.viewport_size()));
+    if viewport != frame {
+        view.simulate_resize(frame);
+        view.run_until_parked();
+    }
 }
 
 #[gpui::test]
