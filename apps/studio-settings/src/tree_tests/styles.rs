@@ -39,6 +39,7 @@ fn every_style_and_density_can_be_previewed_and_left_unsaved(cx: &mut TestAppCon
     cx.simulate_resize(size(px(1280.), px(900.)));
     cx.run_until_parked();
     click_control(cx, Role::Button, "Customize");
+    click_control(cx, Role::Button, "Style…");
     for style in ["Crowbar", "Minimal", "Glass", "Sharp", "Soft", "Classic"] {
         choose(cx, "Style", style);
         for density in ["Compact", "Comfortable", "Spacious"] {

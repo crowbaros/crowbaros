@@ -830,7 +830,7 @@ pub(crate) mod tests {
             .unwrap();
         assert!(preview.width() >= 390. * scale, "{preview:?}");
         assert!((tile.x0 - preview.x0).abs() < 2. * scale);
-        click_control(cx, Role::Button, "Accent & details");
+        click_control(cx, Role::Button, "Customize");
         let report = assert_window_tree(cx);
         assert!(report.find(Role::Button, "Reset theme").is_some());
         for (width, height, shown) in [
@@ -870,7 +870,7 @@ pub(crate) mod tests {
             .unwrap()
             .bounds
             .unwrap();
-        let tools = report.find(Role::Button, "Accent & details").unwrap().bounds.unwrap();
+        let tools = report.find(Role::Button, "Customize").unwrap().bounds.unwrap();
         assert!(active.y1 < tools.y0, "{active:?} {tools:?}");
         let choose = report.find(Role::Button, "Choose image…").unwrap();
         assert!(!choose.disabled);
@@ -1539,7 +1539,7 @@ pub(crate) mod tests {
                 )
                 .is_some()
         );
-        click_control(cx, Role::Button, "Accent & details");
+        click_control(cx, Role::Button, "Customize");
         click_control(cx, Role::Button, "Theme Studio");
         let report = assert_window_tree(cx);
         assert!(
@@ -1653,7 +1653,7 @@ pub(crate) mod tests {
         let report = assert_window_tree(cx);
         assert_eq!(
             capture_window_tree(cx).unwrap().focus,
-            report.find(Role::Button, "Accent & details").unwrap().id
+            report.find(Role::Button, "Customize").unwrap().id
         );
         assert_eq!(
             report.find(Role::RadioButton, "Theme: Zenith").unwrap().toggled,
@@ -1785,11 +1785,11 @@ pub(crate) mod tests {
             focus.name,
             focus.bounds
         );
-        assert_eq!(focus.name, "Accent & details");
+        assert_eq!(focus.name, "Customize");
         assert_eq!(focus.expanded, Some(true));
         keypress(cx, "space");
         let closed = assert_window_tree(cx);
-        let collapsed = closed.find(Role::Button, "Accent & details").unwrap();
+        let collapsed = closed.find(Role::Button, "Customize").unwrap();
         assert_eq!(collapsed.expanded, Some(false));
         assert_eq!(collapsed.bounds, focus.bounds);
         assert!(closed.find(Role::Status, "Unsaved changes").is_none());
@@ -1836,10 +1836,7 @@ pub(crate) mod tests {
         cx.simulate_input("no matching theme");
         keypress(cx, "escape");
         let open = assert_window_tree(cx);
-        assert_eq!(
-            open.find(Role::Button, "Accent & details").unwrap().expanded,
-            Some(true)
-        );
+        assert_eq!(open.find(Role::Button, "Customize").unwrap().expanded, Some(true));
         assert!(
             open.find(Role::Status, "Wallpaper: Signal Feather · Saved choice")
                 .is_some()
@@ -1847,7 +1844,7 @@ pub(crate) mod tests {
         assert!(open.find(Role::Button, "Clear search").is_none());
         focused_radio(cx, "Theme: Nullkeel Dark");
         keypress(cx, "escape");
-        assert!(assert_window_tree(cx).find(Role::Button, "Accent & details").is_some());
+        assert!(assert_window_tree(cx).find(Role::Button, "Customize").is_some());
         cx.simulate_keystrokes("ctrl-f");
         cx.simulate_input("harbor");
         keypress(cx, "enter");

@@ -6,14 +6,23 @@ use crate::pages::AppStarter;
 use crowbar_actions::apps::AppsStartArgs;
 use gpui::{Context, Div, FocusHandle, FontWeight, Role, Window, div, prelude::*, px, rgb};
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum View {
+    Closed,
+    Details,
+    Style,
+}
+
 pub(super) struct Inspector {
     pub(super) accents: accents::Controls,
+    pub(super) styles: super::styles::Controls,
     details: FocusHandle,
     reading: FocusHandle,
     reset: FocusHandle,
     studio: FocusHandle,
     history: FocusHandle,
-    pub(super) expanded: bool,
+    view: View,
+    pub(super) change_view: FocusHandle,
     from_gallery: bool,
     opening: bool,
     notice: Option<&'static str>,
@@ -21,6 +30,10 @@ pub(super) struct Inspector {
 }
 
 impl Inspector {
+    pub(super) fn expanded(&self) -> bool {
+        self.view != View::Closed
+    }
+
     pub(super) fn clear_notice(&mut self) {
         self.notice = None;
     }
@@ -31,20 +44,29 @@ impl Inspector {
 
     pub(super) fn controls_focused(&self, window: &Window) -> bool {
         self.accents.focused(window)
-            || [&self.details, &self.reset, &self.studio, &self.history]
-                .iter()
-                .any(|focus| focus.is_focused(window))
+            || self.styles.focused(window)
+            || [
+                &self.details,
+                &self.reset,
+                &self.studio,
+                &self.history,
+                &self.change_view,
+            ]
+            .iter()
+            .any(|focus| focus.is_focused(window))
     }
 
     pub(super) fn new(start_app: AppStarter, cx: &mut Context<Settings>) -> Self {
         Self {
             accents: accents::Controls::new(cx),
+            styles: super::styles::Controls::new(cx),
             details: tab_focus(cx),
             reading: cx.focus_handle(),
             reset: tab_focus(cx),
             studio: tab_focus(cx),
             history: tab_focus(cx),
-            expanded: false,
+            view: View::Closed,
+            change_view: tab_focus(cx),
             from_gallery: false,
             opening: false,
             notice: None,
@@ -206,8 +228,13 @@ fn details(state: &AppearanceState, accents: Div, tools: Div, reading: &FocusHan
 
 impl AppearancePage {
     pub(crate) fn inspect(&mut self, window: &mut Window, cx: &mut Context<Settings>) {
-        self.inspector.expanded = !self.inspector.expanded;
-        if self.inspector.expanded {
+        self.inspector.styles.choices.close(window, cx);
+        self.inspector.view = if self.inspector.expanded() {
+            View::Closed
+        } else {
+            View::Details
+        };
+        if self.inspector.expanded() {
             self.inspector.from_gallery = self.gallery.themes_focused(window);
             window.focus(&self.inspector.details, cx);
             self.scroll.set_offset(gpui::Point::default());
@@ -219,11 +246,31 @@ impl AppearancePage {
         cx.notify();
     }
 
+    pub(crate) fn focus_style(&mut self, window: &mut Window, cx: &mut Context<Settings>) {
+        if !self.inspector.expanded() {
+            self.inspect(window, cx);
+        }
+        self.inspector.view = View::Style;
+        self.inspector.styles.focus(window, cx);
+        cx.notify();
+    }
+
+    pub(super) fn show_details(&mut self, window: &mut Window, cx: &mut Context<Settings>) {
+        self.inspector.styles.choices.hide();
+        self.inspector.view = View::Details;
+        window.focus(&self.inspector.change_view, cx);
+        cx.notify();
+    }
+
     pub(super) fn dismiss_details(&mut self, window: &mut Window, cx: &mut Context<Settings>) -> bool {
-        if !self.inspector.expanded {
+        if !self.inspector.expanded() {
             return false;
         }
-        self.inspect(window, cx);
+        if self.inspector.view == View::Style {
+            self.show_details(window, cx);
+        } else {
+            self.inspect(window, cx);
+        }
         true
     }
 
@@ -278,16 +325,16 @@ impl AppearancePage {
                     .link(
                         "inspect-theme",
                         &inspector.details,
-                        "Accent & details",
+                        "Customize",
                         true,
                         |this, window, cx| this.pages.appearance.inspect(window, cx),
                     )
-                    .aria_expanded(inspector.expanded)
-                    .when(inspector.expanded, |d| {
+                    .aria_expanded(inspector.expanded())
+                    .when(inspector.expanded(), |d| {
                         d.bg(gpui::rgba((crowbar_ui::compact::signal(p) << 8) | 0x24))
                     })
                     .gap_2()
-                    .child(crate::layout::disclosure(inspector.expanded))
+                    .child(crate::layout::disclosure(inspector.expanded()))
                     .on_key_down(cx.listener(|this, event: &gpui::KeyDownEvent, window, cx| {
                         if !event.keystroke.modifiers.modified() && event.keystroke.key == "down" {
                             cx.stop_propagation();
@@ -295,7 +342,7 @@ impl AppearancePage {
                         }
                     }))
                     .aria_description(
-                        "Personal accent, theme sources, reset and Theme Studio. Ctrl I. \
+                        "Accent, theme details and desktop style. Ctrl I. Ctrl Shift I goes to Style. \
                         When open, hold Shift with Page Down or Page Up to scroll.",
                     ),
             )
@@ -352,6 +399,14 @@ impl AppearancePage {
                         |this, _, cx| this.pages.appearance.open_studio(cx),
                     )
                     .aria_description("Open Theme Studio in another window. Ctrl Shift E"),
+            )
+            .child(
+                tools
+                    .link("show-style", &inspector.change_view, "Style…", true, |this, w, cx| {
+                        this.pages.appearance.focus_style(w, cx);
+                        this.navigation.reveal = true;
+                    })
+                    .aria_description("Choose a desktop style and density across themes. Ctrl Shift I"),
             )
     }
 
@@ -526,7 +581,14 @@ impl AppearancePage {
                             .flex_col()
                             .items_center()
                             .gap_2()
-                            .child(desktop::preview(&title, &label, image, p, width))
+                            .child(desktop::preview(
+                                &title,
+                                &label,
+                                image,
+                                p,
+                                width,
+                                p.surface_style(state.visuals()),
+                            ))
                             .when(short, |d| d.child(self.inspection_controls(p, window, cx))),
                     )
                     .child(summary),
@@ -536,7 +598,25 @@ impl AppearancePage {
             .when_some(self.inspector.notice, |d, message| {
                 d.child(status("studio-launch", message, p.text).truncate())
             })
-            .when(self.inspector.expanded, |d| {
+            .when(self.inspector.expanded(), |d| {
+                let panel = if self.inspector.view == View::Style {
+                    self.style_panel(image, &self.inspector.reading, p, window, cx)
+                } else {
+                    details(
+                        state,
+                        self.inspector.accents.render(state, p, window, cx),
+                        self.theme_tools(p, window, cx),
+                        &self.inspector.reading,
+                        p,
+                        available,
+                    )
+                };
+                let conflicts = state
+                    .external
+                    .as_ref()
+                    .zip(state.selection.personalization.as_ref())
+                    .map_or_default(|(latest, draft)| draft.conflicts(latest.choice(), state.chosen_design()));
+
                 d.on_key_down(cx.listener(|this, event: &gpui::KeyDownEvent, w, cx| {
                     let page = &this.pages.appearance;
                     let offset = page.scroll.offset();
@@ -551,20 +631,19 @@ impl AppearancePage {
                         cx.notify();
                     }
                 }))
-                .child(
-                    details(
-                        state,
-                        self.inspector.accents.render(state, p, window, cx),
-                        self.theme_tools(p, window, cx),
-                        &self.inspector.reading,
-                        p,
-                        available,
-                    )
-                    .when(
-                        self.inspector.reading.is_focused(window) && window.last_input_was_keyboard(),
-                        |d| crowbar_ui::compact::focus_ring(d, p),
-                    ),
-                )
+                .children(conflicts.into_iter().enumerate().map(|(index, message)| {
+                    div()
+                        .id(("personalization-conflict", index))
+                        .role(Role::Status)
+                        .aria_label(message.clone())
+                        .text_size(px(12.))
+                        .text_color(rgb(crowbar_ui::compact::signal(p)))
+                        .child(message)
+                }))
+                .child(panel.when(
+                    self.inspector.reading.is_focused(window) && window.last_input_was_keyboard(),
+                    |d| crowbar_ui::compact::focus_ring(d, p),
+                ))
             })
     }
 }

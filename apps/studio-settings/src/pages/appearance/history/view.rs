@@ -159,14 +159,19 @@ fn card(
         )
         .child(
             div().flex().justify_center().my_2().child(
-                crowbar_ui::desktop_scene(card.artwork.clone(), desktop, width)
-                    .id(if current { "current-sample" } else { "selected-sample" })
-                    .role(Role::Image)
-                    .aria_label(if card.artwork.is_some() {
-                        format!("{side} desktop with bundled artwork")
-                    } else {
-                        format!("{side} desktop color sample")
-                    }),
+                crowbar_ui::styled_desktop_scene(
+                    card.artwork.clone(),
+                    desktop,
+                    width,
+                    desktop.surface_style(entry.after.visuals),
+                )
+                .id(if current { "current-sample" } else { "selected-sample" })
+                .role(Role::Image)
+                .aria_label(if card.artwork.is_some() {
+                    format!("{side} desktop with bundled artwork")
+                } else {
+                    format!("{side} desktop color sample")
+                }),
             ),
         )
         .child(

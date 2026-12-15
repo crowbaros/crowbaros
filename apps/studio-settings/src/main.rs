@@ -49,6 +49,7 @@ actions!(
         AppearanceHistory,
         SearchThemes,
         InspectTheme,
+        EditStyle,
         ResetTheme,
         PinWallpaper,
         FollowThemeWallpaper,
@@ -381,6 +382,11 @@ impl Settings {
                                 this.pages.appearance.inspect(window, cx);
                             }
                         }))
+                        .on_action(cx.listener(|this, _: &EditStyle, window, cx| {
+                            if this.editing_appearance() {
+                                this.pages.appearance.focus_style(window, cx);
+                            }
+                        }))
                         .on_action(cx.listener(|this, _: &ResetTheme, _, cx| {
                             if this.editing_appearance() {
                                 this.pages.appearance.reset_theme(cx);
@@ -572,15 +578,15 @@ impl Render for Settings {
                 d.track_focus(focus)
                     .role(Role::Group)
                     .aria_label(format!("{} settings", self.page.label()))
-                    .on_action(cx.listener(|this, _: &Next, w, cx| {
-                        this.pages.active_mut(this.page).close_choices(w, cx);
-                        cx.propagate();
-                    }))
-                    .on_action(cx.listener(|this, _: &Previous, w, cx| {
-                        this.pages.active_mut(this.page).close_choices(w, cx);
-                        cx.propagate();
-                    }))
-            });
+            })
+            .on_action(cx.listener(|this, _: &Next, w, cx| {
+                this.pages.active_mut(this.page).close_choices(w, cx);
+                cx.propagate();
+            }))
+            .on_action(cx.listener(|this, _: &Previous, w, cx| {
+                this.pages.active_mut(this.page).close_choices(w, cx);
+                cx.propagate();
+            }));
 
         let viewport = div()
             .flex()
@@ -883,6 +889,7 @@ fn bind_settings_keys(cx: &mut App) {
         KeyBinding::new("f5", Reload, Some("SystemPage")),
         KeyBinding::new("ctrl-f", SearchThemes, Some("StudioSettings")),
         KeyBinding::new("ctrl-i", InspectTheme, Some("StudioSettings")),
+        KeyBinding::new("ctrl-shift-i", EditStyle, Some("StudioSettings")),
         KeyBinding::new("alt-r", ResetTheme, Some("StudioSettings")),
         KeyBinding::new("ctrl-shift-e", OpenStudio, Some("StudioSettings")),
         KeyBinding::new("ctrl-shift-w", PinWallpaper, Some("StudioSettings")),

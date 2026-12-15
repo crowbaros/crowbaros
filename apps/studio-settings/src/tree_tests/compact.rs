@@ -214,7 +214,7 @@ fn search_and_inspection_are_in_view_on_a_narrow_desktop(cx: &mut TestAppContext
     keypress(cx, "enter");
     focused(cx, Role::RadioButton, "Theme: Warm Paper");
     keypress(cx, "ctrl-i");
-    focused(cx, Role::Button, "Accent & details");
+    focused(cx, Role::Button, "Customize");
     let mut reached_switch = false;
     for _ in 0..28 {
         keypress(cx, "tab");
@@ -710,7 +710,7 @@ fn a_draft_leaves_the_theme_tools_fully_visible_below_the_sample_at_the_top(cx: 
             .unwrap();
         let sample = preview.bounds.unwrap();
         assert!(sample.height() >= 28. * scale && sample.y0 >= f64::from(f32::from(viewport.top())) * scale);
-        for label in ["Accent & details", "History"] {
+        for label in ["Customize", "History"] {
             let button = tree.find(Role::Button, label).unwrap();
             assert!(
                 button
@@ -723,8 +723,8 @@ fn a_draft_leaves_the_theme_tools_fully_visible_below_the_sample_at_the_top(cx: 
         visible(cx, Role::Status, "Settings preview");
         visible(cx, Role::Button, "Save changes");
     }
-    click_control(cx, Role::Button, "Accent & details");
-    focused(cx, Role::Button, "Accent & details");
+    click_control(cx, Role::Button, "Customize");
+    focused(cx, Role::Button, "Customize");
     assert!(cx.read(|cx| view.read(cx).pages.appearance.state.has_unsaved_edits()));
 }
 
@@ -817,7 +817,7 @@ fn a_short_window_can_tab_from_the_page_menu_past_full_screen_to_the_theme_tools
     keypress(cx, "tab");
     focused(cx, Role::Button, "Full screen");
     keypress(cx, "tab");
-    focused(cx, Role::Button, "Accent & details");
+    focused(cx, Role::Button, "Customize");
     keypress(cx, "shift-tab");
     focused(cx, Role::Button, "Full screen");
     resize(cx, 504., 284.);
@@ -1071,7 +1071,7 @@ fn read_theme_sources_by_keyboard_without_changing_the_draft(cx: &mut TestAppCon
     }
     keypress(cx, "shift-pageup");
     keypress(cx, "escape");
-    focused(cx, Role::Button, "Accent & details");
+    focused(cx, Role::Button, "Customize");
     assert!(cx.read(|cx| view.read(cx).pages.appearance.state.has_unsaved_edits()));
     assert_eq!(store.display_appearance().unwrap(), saved);
 }
@@ -1092,7 +1092,7 @@ fn keyboard_shortcuts_reveal_their_targets_after_scrolling_with_the_pointer(cx: 
     focused(cx, Role::Button, "History");
     wheel(cx, -40.);
     keypress(cx, "shift-tab");
-    focused(cx, Role::Button, "Accent & details");
+    focused(cx, Role::Button, "Customize");
     wheel(cx, 40.);
     keypress(cx, "ctrl-f");
     focused(cx, Role::TextInput, "Search themes");
