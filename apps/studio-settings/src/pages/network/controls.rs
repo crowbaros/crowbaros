@@ -176,6 +176,10 @@ impl Controls<'_> {
         layout::Layout::height(self.w) < layout::Layout::PAGE_BAR + layout::Layout::ACTIONS + 90.
     }
 
+    fn paired(&self) -> bool {
+        self.w.viewport_size().width >= px(456.)
+    }
+
     fn button(
         &self,
         focus: &FocusHandle,
@@ -206,6 +210,7 @@ impl Controls<'_> {
         )
         .map(fresh_click)
         .map(layout::small)
+        .when(self.short(), |button| button.h(px(22.)).line_height(px(15.)))
         .map(|button| crate::scroll::target(button, focus.is_focused(self.w)))
     }
 
@@ -223,6 +228,7 @@ impl Controls<'_> {
         let signal = net.signal_label();
         let details = format!("{state} · {security} · {signal}");
         let short = self.short();
+        let paired = self.paired();
         let caption = if short && open {
             format!("{state} · {security}")
         } else if choices::stacked(w) {
@@ -243,16 +249,18 @@ impl Controls<'_> {
             .line_height(px(14.))
             .px(px(4.))
             .py(px(2.))
-            .when(short, |row| row.line_height(px(13.)).py_0())
+            .when(short && open, |row| row.line_height(px(13.)).py_0())
             .child(
                 div()
                     .min_w_0()
                     .flex_1()
                     .flex()
-                    .flex_col()
+                    .when(!paired, gpui::Styled::flex_col)
+                    .when(paired, |d| d.items_center().gap_2())
                     .child(
                         div()
                             .debug_selector(move || label)
+                            .when(paired, |d| d.flex_1().min_w_0())
                             .when(short, |name| name.font_family(FONT_MONO).text_size(px(TEXT_SUPPORTING)))
                             .font_weight(FontWeight::SEMIBOLD)
                             .child(net.ssid.clone()),
@@ -260,6 +268,7 @@ impl Controls<'_> {
                     .child(
                         div()
                             .debug_selector(move || status)
+                            .when(paired, gpui::Styled::flex_none)
                             .text_color(rgb(p.muted))
                             .text_size(px(TEXT_SUPPORTING))
                             .child(caption),
@@ -278,12 +287,7 @@ impl Controls<'_> {
             this.navigation.reveal = true;
             cx.notify();
         });
-        let group = div()
-            .flex()
-            .flex_col()
-            .gap(px(if short { 0. } else { 2. }))
-            .min_w_0()
-            .child(trigger);
+        let group = div().flex().flex_col().gap(px(2.)).min_w_0().child(trigger);
         if !open {
             return group;
         }
@@ -338,11 +342,19 @@ impl Controls<'_> {
         let shown = !input.is_masked();
         let can_submit = page.state.can_submit_passphrase(input.is_empty(), input.is_composing());
         let typing = page.passphrase_input.focus_handle(cx).is_focused(w);
-        let short = self.short();
-        let fit = |button: Stateful<Div>| button.when(short, |b| b.h(px(20.)).line_height(px(14.)));
+        let paired = self.paired();
+        let short = self.short() && !paired;
+        let low = layout::Layout::height(w) < layout::Layout::PAGE_BAR + layout::Layout::ACTIONS + 71.;
+        let fit = |button: Stateful<Div>| button.when(short && low, |b| b.h(px(20.)));
         let field = search_field(&page.passphrase_input, None, p, w, cx)
             .flex_1()
-            .h(px(if short { 21. } else { 27. }))
+            .h(px(if !short {
+                27.
+            } else if low {
+                21.
+            } else {
+                23.
+            }))
             .pr_1()
             .map(|d| crate::scroll::target(d, typing));
         let show = self
@@ -379,14 +391,21 @@ impl Controls<'_> {
             })
             .child(if short { ssid.to_owned() } else { title.clone() });
         let focused = typing || page.show.is_focused(w) || page.cancel.is_focused(w) || page.submit.is_focused(w);
-        let form = div()
-            .debug_selector(|| "Connection form".into())
+        let controls = div()
             .flex()
-            .flex_col()
             .min_w_0()
-            .gap(px(if short { 1. } else { 2. }))
-            .child(heading)
-            .child(div().flex().items_center().gap_1().child(field).child(fit(show)))
+            .when(paired, |d| d.items_center().gap_2())
+            .when(!paired, |d| d.flex_col().gap(px(if short { 1. } else { 4. })))
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap_1()
+                    .min_w_0()
+                    .when(paired, gpui::Styled::flex_1)
+                    .child(field)
+                    .child(fit(show)),
+            )
             .child(
                 div()
                     .flex()
@@ -396,6 +415,15 @@ impl Controls<'_> {
                     .child(fit(cancel))
                     .child(fit(submit)),
             );
+        let form = div()
+            .debug_selector(|| "Connection form".into())
+            .max_w(px(620.))
+            .flex()
+            .flex_col()
+            .min_w_0()
+            .gap(px(if short { 1. } else { 2. }))
+            .child(heading)
+            .child(controls);
         div().child(
             reveal_group(form, focused, cx)
                 .id("wifi-connection-form")

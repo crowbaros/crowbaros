@@ -100,6 +100,9 @@ impl NetworkState {
         if !self.async_state.status.is_empty() {
             return self.completed;
         }
+        if self.wifi_prompt.is_some() {
+            return Some("Enter passphrase");
+        }
         let net = self.async_state.value()?;
         let wired = net.ethernet.iter().any(|link| link.state == LinkState::Up);
         Some(match &net.wifi {
@@ -118,6 +121,9 @@ impl NetworkState {
         }
         if self.async_state.is_loading() {
             return "Reading network interfaces…".into();
+        }
+        if let Some(network) = &self.wifi_prompt {
+            return format!("Enter the passphrase for {}.", network.ssid);
         }
         let Some(net) = self.async_state.value() else {
             return "Network ready".into();
@@ -417,6 +423,9 @@ mod tests {
             "uncommitted IME composition cannot submit via Enter or Connect button"
         );
         assert!(state.can_submit_passphrase(false, false));
+        assert_eq!(state.footer_status(), "Enter the passphrase for StudioNet.");
+        assert_eq!(state.compact_notice(), Some("Enter passphrase"));
+        assert!(state.clear_prompt());
 
         assert!(state.begin_mutation("Connecting to StudioNet…"));
         assert!(!state.can_submit_passphrase(false, false));
