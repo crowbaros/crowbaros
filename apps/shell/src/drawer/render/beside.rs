@@ -182,6 +182,7 @@ impl AgentSurface {
                 this.focus_composer(w, cx);
             }
         };
+        let reply_ink = if enabled { style::accent_ink(p) } else { p.muted };
         let click = reply.clone();
         div()
             .w(reading.width())
@@ -261,11 +262,7 @@ impl AgentSurface {
                     .flex()
                     .items_center()
                     .gap(px(8.))
-                    .rounded(px(style::RADIUS_L))
-                    .bg(rgb(super::turn::field_fill(p)))
-                    .border_1()
-                    .border_color(rgb(style::mix(p.canvas, p.line, 0.2)))
-                    .pr(px(7.))
+                    .pr(px(8.))
                     .child(
                         div()
                             .id("review-parent-reply")
@@ -277,8 +274,8 @@ impl AgentSurface {
                             .aria_disabled(!enabled)
                             .when(enabled, |b| b.tab_index(0))
                             .h(px(40.))
-                            .rounded(px(style::RADIUS_L))
-                            .px(px(12.))
+                            .rounded(px(style::RADIUS_M))
+                            .px(px(8.))
                             .flex()
                             .items_center()
                             .gap(px(8.))
@@ -290,7 +287,8 @@ impl AgentSurface {
                             .when(enabled, |b| {
                                 b.cursor_pointer().hover(move |h| h.bg(rgb(style::hover_fill(p))))
                             })
-                            .child(icon("reply", p.muted, 16.))
+                            .text_color(rgb(reply_ink))
+                            .child(icon("reply", reply_ink, 16.))
                             .child(div().min_w_0().text_ellipsis().child(label))
                             .child(self.control("review-back".into(), false))
                             .on_mouse_down(MouseButton::Left, |_, w, _| w.prevent_default())
