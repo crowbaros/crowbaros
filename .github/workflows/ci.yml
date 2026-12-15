@@ -189,7 +189,7 @@ jobs:
             ~/.cargo/git
             ~/.cache/crowbaros/gpui
             target
-          key: ci-rust-${{ hashFiles('Cargo.lock') }}-${{ steps.rustc.outputs.key }}-lever
+          key: ci-rust-${{ hashFiles('Cargo.lock') }}-${{ steps.rustc.outputs.key }}-lever-${{ hashFiles('Cargo.toml', 'lever/Cargo.toml') }}
           restore-keys: |
             ci-rust-${{ hashFiles('Cargo.lock') }}-
             ci-rust-
