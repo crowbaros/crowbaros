@@ -34,7 +34,11 @@ use std::collections::HashSet;
 #[derive(Clone, Copy)]
 enum SendOrigin<'a> {
     Client(SendClient),
-    Queued { from_surface: bool, from_person: bool },
+    Queued {
+        from_surface: bool,
+        from_person: bool,
+        retry_move: bool,
+    },
     Wait(&'a WaitRecord),
     TaskResult(&'a ReviewReturn),
     Review(&'a ReviewGroup),
@@ -63,7 +67,11 @@ impl SendOrigin<'_> {
             Self::Client(SendClient {
                 caller: SendCaller::Person,
                 ..
-            })
+            }) | Self::Queued {
+                from_person: true,
+                retry_move: true,
+                ..
+            }
         )
     }
 }
@@ -421,91 +429,96 @@ impl Service {
         let mut broadcasts = Vec::new();
         let wanted: Vec<String> = self.turns.threads_wanting_drain().map(|(tid, _)| tid.clone()).collect();
         for thread_id in wanted {
-            if self.turns.has_working_turn(&thread_id) {
-                self.turns.drain_done(&thread_id);
-                continue;
-            }
-            if self.session_change_pending(&thread_id)
-                || self.turns.has_pending_steer(&thread_id)
-                || self.turns.has_waiting_subagent_request(&thread_id)
-            {
-                continue;
-            }
-            let Ok(archived) = self.recorded().archived(&thread_id) else {
-                self.turns.retry_drain(&thread_id, UNSAVED_RETRY);
-                continue;
-            };
-            if archived || !self.is_thread_instance_runnable(&thread_id) {
-                self.turns.drain_done(&thread_id);
-                continue;
-            }
-            let next = match self.recorded().next_queued(&thread_id) {
-                Ok(next) => next,
-                Err(err) => {
-                    self.turns.retry_drain(&thread_id, UNSAVED_RETRY);
-                    store_failed(log, &err);
-                    continue;
-                }
-            };
-            let Some((behind, queued)) = next else {
-                self.turns.drain_done(&thread_id);
-                continue;
-            };
-            // Mark "going" before sending so a later store failure cannot replay the message.
-            match self.record().queued_goes(&thread_id, &queued.id) {
-                Ok(true) => {}
-                Ok(false) => continue,
-                Err(err) => {
-                    self.turns.retry_drain(&thread_id, UNSAVED_RETRY);
-                    store_failed(log, &err);
-                    continue;
-                }
-            }
-            let origin = SendOrigin::Queued {
-                from_surface: queued.from_surface || queued.context.is_some(),
-                from_person: queued.from_person,
-            };
-            let queued_share = self.turns.shares_mut().take_queued_share(&queued.id);
-            let effective_share = match queued_share.clone() {
-                Some(share) => Some(share),
-                None if queued.had_shares => Some(AttachedSharePayload {
-                    thread_id: thread_id.clone(),
-                    prompt: Some(
-                        "[Note: the share attached when this message was queued was cleared when Lever restarted and was not delivered. Ask the person or use a share tool if you still need it.]"
-                            .to_string(),
-                    ),
-                    images: Vec::new(),
-                    audits: Vec::new(),
-                    pending_alias: None,
-                }),
-                None => None,
-            };
-            let outcome = match SendRequest::to_thread_with_attachments(
-                &thread_id,
-                &queued.text,
-                queued.images.clone(),
-                queued.documents.clone(),
-            ) {
-                Ok(request) => self.send_message(origin, &request, effective_share, None, log),
-                Err(outcome) => outcome,
-            };
-            if outcome.reply.as_ref().and_then(ReplyFrame::sent_turn).is_none() {
-                if let Some(share) = queued_share {
-                    self.turns.shares_mut().keep_queued_share(queued.id.clone(), share);
-                }
-                self.record().queued_waits_again(&thread_id, &queued.id, log);
-                continue;
-            }
-            self.record().queued_went(&thread_id, &queued.id, log);
-            let mut sent = queued.clone();
-            sent.state = QueuedState::Sent;
-            broadcasts.push(Broadcast {
-                thread_id: thread_id.clone(),
-                message: queued_event(&thread_id, behind, &sent),
-            });
-            broadcasts.extend(outcome.broadcasts);
+            self.drain_queue(&thread_id, false, &mut broadcasts, log);
         }
         broadcasts
+    }
+
+    fn drain_queue(&mut self, thread_id: &str, retry_move: bool, broadcasts: &mut Vec<Broadcast>, log: &mut Log) {
+        if self.turns.has_working_turn(thread_id) {
+            self.turns.drain_done(thread_id);
+            return;
+        }
+        if self.session_change_pending(thread_id)
+            || self.turns.has_pending_steer(thread_id)
+            || self.turns.has_waiting_subagent_request(thread_id)
+        {
+            return;
+        }
+        let Ok(archived) = self.recorded().archived(thread_id) else {
+            self.turns.retry_drain(thread_id, UNSAVED_RETRY);
+            return;
+        };
+        if archived || !self.is_thread_instance_runnable(thread_id) {
+            self.turns.drain_done(thread_id);
+            return;
+        }
+        let next = match self.recorded().next_queued(thread_id) {
+            Ok(next) => next,
+            Err(err) => {
+                self.turns.retry_drain(thread_id, UNSAVED_RETRY);
+                store_failed(log, &err);
+                return;
+            }
+        };
+        let Some((behind, queued)) = next else {
+            self.turns.drain_done(thread_id);
+            return;
+        };
+        // Mark "going" before sending so a later store failure cannot replay the message.
+        match self.record().queued_goes(thread_id, &queued.id) {
+            Ok(true) => {}
+            Ok(false) => return,
+            Err(err) => {
+                self.turns.retry_drain(thread_id, UNSAVED_RETRY);
+                store_failed(log, &err);
+                return;
+            }
+        }
+        let origin = SendOrigin::Queued {
+            from_surface: queued.from_surface || queued.context.is_some(),
+            from_person: queued.from_person,
+            retry_move,
+        };
+        let queued_share = self.turns.shares_mut().take_queued_share(&queued.id);
+        let effective_share = match queued_share.clone() {
+            Some(share) => Some(share),
+            None if queued.had_shares => Some(AttachedSharePayload {
+                thread_id: thread_id.to_owned(),
+                prompt: Some(
+                    "[Note: the share attached when this message was queued was cleared when Lever restarted and was not delivered. Ask the person or use a share tool if you still need it.]"
+                        .to_string(),
+                ),
+                images: Vec::new(),
+                audits: Vec::new(),
+                pending_alias: None,
+            }),
+            None => None,
+        };
+        let outcome = match SendRequest::to_thread_with_attachments(
+            thread_id,
+            &queued.text,
+            queued.images.clone(),
+            queued.documents.clone(),
+        ) {
+            Ok(request) => self.send_message(origin, &request, effective_share, None, log),
+            Err(outcome) => outcome,
+        };
+        if outcome.reply.as_ref().and_then(ReplyFrame::sent_turn).is_none() {
+            if let Some(share) = queued_share {
+                self.turns.shares_mut().keep_queued_share(queued.id.clone(), share);
+            }
+            self.record().queued_waits_again(thread_id, &queued.id, log);
+            return;
+        }
+        self.record().queued_went(thread_id, &queued.id, log);
+        let mut sent = queued.clone();
+        sent.state = QueuedState::Sent;
+        broadcasts.push(Broadcast {
+            thread_id: thread_id.to_owned(),
+            message: queued_event(thread_id, behind, &sent),
+        });
+        broadcasts.extend(outcome.broadcasts);
     }
 
     fn return_reviews(
@@ -871,12 +884,24 @@ impl Service {
         log: &mut Log,
     ) -> RequestOutcome {
         let mut outcome = self.send_message(SendOrigin::Client(client), request, attached, pre_thread_id, log);
-        if let Some(WireReply::Sent { thread, .. } | WireReply::Queued { thread, .. }) =
-            outcome.reply.as_ref().and_then(ReplyFrame::as_reply)
-        {
+        let reply = outcome.reply.as_ref().and_then(ReplyFrame::as_reply);
+        if let Some(WireReply::Sent { thread, .. } | WireReply::Queued { thread, .. }) = reply {
             outcome
                 .broadcasts
                 .extend(self.message_accepted(thread, client.caller, log));
+            if matches!(reply, Some(WireReply::Queued { .. }))
+                && client.caller == SendCaller::Person
+                && !self.thread_busy(thread)
+                && self
+                    .recorded()
+                    .meta(thread)
+                    .ok()
+                    .flatten()
+                    .is_some_and(|m| m.has_pending_move())
+                && self.recorded().needs_task_handoff(thread) == Ok(true)
+            {
+                self.drain_queue(thread, true, &mut outcome.broadcasts, log);
+            }
         }
         outcome
     }
@@ -1356,7 +1381,7 @@ impl Service {
                 .recorded()
                 .needs_task_handoff(tid)
                 .map_err(|e| error_outcome(ErrorCode::StorageError, &e))?
-            && (!origin.is_person_message()
+            && (!origin.can_choose_access()
                 || !super::delegation::access_covers_review(inst.kind, parsed.requested_mode.unwrap_or(&meta.mode)))
         {
             return Err(error_outcome(

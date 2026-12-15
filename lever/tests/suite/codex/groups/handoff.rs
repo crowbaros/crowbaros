@@ -908,6 +908,60 @@ fn queued_person_messages_precede_both_groups_that_finish_while_the_new_session_
 }
 
 #[test]
+fn a_person_can_retry_a_failed_move_with_queued_input_and_a_ready_group() {
+    let dir = TempDir::new();
+    let other = TempDir::new();
+    let (lever, mut peer, parent) = setup(&dir.0, &other.0);
+    let task = call(&mut peer, review(&parent, "one", "part 1"));
+    wait_until("the child to start", || dir.0.join("ready-1").exists());
+    let mut watcher = handshake(&lever.person);
+    resume(&mut watcher, &parent);
+    let hold = other.0.join("hold-open");
+    let tighten = other.0.join("tighten-before-prompt");
+    std::fs::write(&hold, "").unwrap();
+    std::fs::write(&tighten, "").unwrap();
+    let n = open(&mut peer, &parent);
+    wait_until("the destination to open", || other.0.join("opened").exists());
+    let mut drawer = handshake(&lever.surface);
+    let queued = call(
+        &mut drawer,
+        json!({"op":"send","thread":parent,"text":"First queued message"}),
+    );
+    assert_eq!(queued["reply"], "queued", "{queued}");
+    std::fs::write(dir.0.join("release-1"), "").unwrap();
+    assert_eq!(review_ended(&mut watcher, &task)["state"], "done");
+    std::fs::remove_file(hold).unwrap();
+    let events = turn_events(&mut peer, &parent, n);
+    assert_eq!(events.last().unwrap()["event"], "failed", "{events:?}");
+    let db = store(&lever);
+    expect_delivery(&db, "ready");
+    assert!(resume(&mut drawer, &parent)["pending_move"].is_object());
+    assert!(!other.0.join("parent-prompts").exists());
+    std::fs::remove_file(tighten).unwrap();
+    let retry = call(
+        &mut drawer,
+        json!({"op":"send","thread":parent,"text":"Retry this move"}),
+    );
+    assert_eq!(retry["reply"], "queued", "{retry}");
+    wait_until("the retry, the queued message and the report", || {
+        db.query_row("SELECT delivery='delivered' FROM task_groups", [], |row| {
+            row.get::<_, bool>(0)
+        })
+        .unwrap()
+    });
+    for turn in n + 1..=n + 3 {
+        assert_eq!(text_of(&turn_events(&mut watcher, &parent, turn)), "answered");
+    }
+    let received = prompts(&other.0);
+    assert_eq!(received.len(), 3, "{received:?}");
+    assert!(received[0].contains("First queued message"));
+    assert!(received[1].contains("Retry this move"));
+    assert!(received[2].contains("Finding 1"));
+    assert_eq!(resume(&mut drawer, &parent)["session_instance"], "other");
+    expect_delivery(&db, "delivered");
+}
+
+#[test]
 fn a_replaced_folder_is_refused_even_if_the_destination_echoes_the_requested_path() {
     let dir = TempDir::new();
     let other = TempDir::new();
