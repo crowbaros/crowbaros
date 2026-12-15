@@ -1383,7 +1383,7 @@ fn a_narrow_picker_names_the_destination_and_keeps_settings_in_reach(cx: &mut gp
         view.update(cx, |v, cx| {
             v.toggle_picker(w, cx);
             v.pick_harness("target".into(), cx);
-        })
+        });
     });
     win.run_until_parked();
     let scale = f64::from(win.update(|w, _| w.scale_factor()));
