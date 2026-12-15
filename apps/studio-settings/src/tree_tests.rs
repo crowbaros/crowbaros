@@ -14,6 +14,7 @@ mod network;
 mod sound;
 mod storage;
 mod styles;
+mod typography;
 
 pub(crate) fn publish_accent(
     paths: &crowbar_actions::appearance::AppearancePaths,

@@ -12,8 +12,8 @@ use crate::pages::common::{PageAction, device_button, message_card, page_header,
 use crate::pages::{SettingsPage, choices};
 use crate::theme::Palette;
 use action::Action;
-use crowbar_ui::{FONT_MONO, TEXT_BODY, TEXT_SECTION, TEXT_SUPPORTING, card, toggle_pill};
-use gpui::{Context, Div, FocusHandle, FontWeight, Role, Window, div, prelude::*, px, rgb};
+use crowbar_ui::{TEXT_BODY, TEXT_SECTION, TEXT_SUPPORTING, card, toggle_pill};
+use gpui::{Context, Div, FocusHandle, Role, Window, div, prelude::*, px, rgb};
 use std::sync::Arc;
 
 /// Pure, GPUI-independent state machine for the Bluetooth page.
@@ -159,7 +159,7 @@ impl BluetoothPage {
             .py_0()
             .gap_1()
             .flex_none()
-            .font_weight(FontWeight::SEMIBOLD)
+            .font_weight(p.interface.emphasis())
             .child(if powered { "On" } else { "Off" })
             .child(toggle_pill(powered, p));
         let switch = choices::activate(switch, enabled, cx, move |this, w, cx| {
@@ -206,8 +206,8 @@ impl BluetoothPage {
             .when(!short && !choices::stacked(w), gpui::Styled::flex_1)
             .child(
                 div()
-                    .font_weight(FontWeight::SEMIBOLD)
-                    .text_size(px(TEXT_SECTION))
+                    .font_weight(p.interface.emphasis())
+                    .text_size(p.interface.px(TEXT_SECTION))
                     .child(if short {
                         format!("Adapter · {name}")
                     } else {
@@ -218,9 +218,9 @@ impl BluetoothPage {
                 d.child(
                     div()
                         .debug_selector(move || address)
-                        .font_family(FONT_MONO)
+                        .font(p.mono.font())
                         .text_color(rgb(p.muted))
-                        .text_size(px(TEXT_SUPPORTING))
+                        .text_size(p.mono.px(TEXT_SUPPORTING))
                         .child(adapter.address.clone()),
                 )
             });
@@ -250,13 +250,13 @@ fn guidance(p: Palette, w: &Window, title: &'static str, reason: &str) -> Div {
             .gap_1()
             .child(
                 div()
-                    .text_size(px(TEXT_SECTION))
-                    .font_weight(FontWeight::SEMIBOLD)
+                    .text_size(p.interface.px(TEXT_SECTION))
+                    .font_weight(p.interface.emphasis())
                     .child(title),
             )
             .child(
                 div()
-                    .text_size(px(TEXT_BODY))
+                    .text_size(p.interface.px(TEXT_BODY))
                     .text_color(rgb(p.muted))
                     .child(reason.to_owned()),
             ),

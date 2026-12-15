@@ -42,6 +42,19 @@ pub struct FontChoice<F> {
     pub adjustment: Option<Font<F>>,
 }
 
+impl<F: std::fmt::Display> std::fmt::Display for FontChoice<F> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "{} · {}", self.choice, self.source.label())?;
+        if self.source == Source::Locked {
+            match &self.adjustment {
+                Some(local) => write!(f, " · This theme: {local}")?,
+                None => f.write_str(" · This theme: inherited")?,
+            }
+        }
+        Ok(())
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct FontChoices {
     pub interface: FontChoice<Interface>,

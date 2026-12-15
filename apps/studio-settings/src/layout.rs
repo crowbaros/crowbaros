@@ -56,14 +56,14 @@ impl Layout {
     }
 }
 
-pub(crate) fn small(button: Stateful<Div>) -> Stateful<Div> {
+pub(crate) fn small(p: crate::theme::Palette, button: Stateful<Div>) -> Stateful<Div> {
     button
         .h(px(24.))
         .flex_none()
         .px(px(5.))
         .rounded(px(6.))
         .whitespace_nowrap()
-        .text_size(px(12.))
+        .text_size(p.interface.px(12.))
 }
 
 pub(crate) fn disclosure(expanded: bool) -> impl IntoElement {

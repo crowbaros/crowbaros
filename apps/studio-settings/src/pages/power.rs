@@ -349,7 +349,7 @@ impl SettingsPage for PowerPage {
         )
         .child(
             div()
-                .text_size(px(TEXT_SUPPORTING))
+                .text_size(p.interface.px(TEXT_SUPPORTING))
                 .text_color(rgb(p.muted))
                 .child(if data.live {
                     "Screen lock changes take effect immediately. Media playback can delay locking."

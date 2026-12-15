@@ -15,7 +15,7 @@ use crate::pages::{FooterMode, SettingsPage};
 use crate::theme::Palette;
 use crowbar_actions::displays::{DisplayMode, OutputDraft, OutputInfo};
 use crowbar_ui::{TEXT_LABEL, TEXT_SECTION, TEXT_SUPPORTING, card};
-use gpui::{Context, Div, FocusHandle, FontWeight, Role, Window, div, prelude::*, px, rgb};
+use gpui::{Context, Div, FocusHandle, Role, Window, div, prelude::*, px, rgb};
 use std::sync::Arc;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -762,14 +762,21 @@ fn overview(data: &DisplaysData, p: Palette, window: &Window) -> Div {
                 .child(
                     div()
                         .min_w_0()
-                        .font_weight(FontWeight::SEMIBOLD)
-                        .text_size(px(TEXT_SECTION))
+                        .font_weight(p.interface.emphasis())
+                        .text_size(p.interface.px(TEXT_SECTION))
                         .child(output.name.clone()),
                 )
-                .when(compact, |d| d.child(div().text_size(px(TEXT_LABEL)).child(value))),
+                .when(compact, |d| {
+                    d.child(div().text_size(p.interface.px(TEXT_LABEL)).child(value))
+                }),
         )
         .when(compact, |d| {
-            d.child(div().text_size(px(TEXT_LABEL)).text_color(rgb(p.muted)).child(mode))
+            d.child(
+                div()
+                    .text_size(p.interface.px(TEXT_LABEL))
+                    .text_color(rgb(p.muted))
+                    .child(mode),
+            )
         })
         .when(!compact, |d| d.child(details(data, p)));
     let overview = div()
@@ -785,7 +792,7 @@ fn overview(data: &DisplaysData, p: Palette, window: &Window) -> Div {
             d.aria_description(format!("Pending changes. {status}")).child(
                 div()
                     .debug_selector(|| "Display comparison".into())
-                    .text_size(px(TEXT_SUPPORTING))
+                    .text_size(p.interface.px(TEXT_SUPPORTING))
                     .line_height(px(if tight { 14. } else { 16. }))
                     .child(status),
             )
@@ -812,7 +819,7 @@ fn details(data: &DisplaysData, p: Palette) -> Div {
             .role(Role::Group)
             .aria_label(label.clone())
             .min_w_0()
-            .text_size(px(TEXT_SUPPORTING))
+            .text_size(p.interface.px(TEXT_SUPPORTING))
             .text_color(rgb(p.muted))
             .child(label),
     )
@@ -859,8 +866,8 @@ fn arrangement(data: &DisplaysData, enabled: bool, p: Palette, window: &Window, 
                         .when(rect.width >= 20. && rect.height >= 20., |d| {
                             d.child(
                                 div()
-                                    .text_size(px(TEXT_SUPPORTING))
-                                    .font_weight(FontWeight::SEMIBOLD)
+                                    .text_size(p.interface.px(TEXT_SUPPORTING))
+                                    .font_weight(p.interface.emphasis())
                                     .child(label),
                             )
                         })

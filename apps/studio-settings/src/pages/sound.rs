@@ -10,8 +10,8 @@ use crate::pages::common::{message_card, page_header, tab_focus, toggled, unavai
 use crate::pages::{PageId, SettingsPage, choices};
 use crate::sound::{AudioBackend, AudioEndpoint, SoundError, SoundSnapshot};
 use crate::theme::Palette;
-use crowbar_ui::{FONT_MONO, TEXT_SECTION, TEXT_SUPPORTING, card, compact::signal, toggle_pill};
-use gpui::{Context, Div, FocusHandle, FontWeight, Role, Window, div, prelude::*, px, rgb};
+use crowbar_ui::{TEXT_SECTION, TEXT_SUPPORTING, card, compact::signal, toggle_pill};
+use gpui::{Context, Div, FocusHandle, Role, Window, div, prelude::*, px, rgb};
 use std::cell::Cell;
 use std::rc::Rc;
 use std::sync::{Arc, mpsc};
@@ -101,7 +101,7 @@ impl Render for DeviceName {
             .shadow_md()
             .bg(rgb(self.1.surface_elevated))
             .text_color(rgb(self.1.text))
-            .text_size(px(TEXT_SUPPORTING))
+            .text_size(self.1.interface.px(TEXT_SUPPORTING))
             .line_height(px(16.))
             .child(self.0.clone())
     }
@@ -422,9 +422,9 @@ impl Controls {
             .debug_selector(move || format!("{label} name"))
             .min_w_0()
             .flex_1()
-            .text_size(px(TEXT_SECTION))
+            .text_size(p.interface.px(TEXT_SECTION))
             .line_height(px(if compact { 16. } else { 20. }))
-            .font_weight(FontWeight::SEMIBOLD)
+            .font_weight(p.interface.emphasis())
             .when(leading, |title| {
                 let lines = ((name_space - top) / 16.).max(1.) as usize;
                 let name = endpoint.name.clone();
@@ -435,16 +435,16 @@ impl Controls {
             })
             .child(endpoint.name.clone());
         let kind = div()
-            .text_size(px(TEXT_SUPPORTING))
+            .text_size(p.interface.px(TEXT_SUPPORTING))
             .text_color(rgb(p.muted))
             .line_height(px(if compact { 15. } else { 18. }))
             .child(if short_mic { "Mic" } else { label });
         let percent = div()
             .flex_shrink_0()
-            .font_family(FONT_MONO)
+            .font(p.mono.font())
             .w(px(38.))
             .text_right()
-            .text_size(px(TEXT_SUPPORTING))
+            .text_size(p.mono.px(TEXT_SUPPORTING))
             .line_height(px(if compact { 15. } else { 18. }))
             .child(format!("{level}%"));
         let switch = choices::control(&self.mute, p, window, enabled)
@@ -457,7 +457,7 @@ impl Controls {
             .py_0()
             .px(px(3.))
             .gap(px(4.))
-            .text_size(px(TEXT_SUPPORTING))
+            .text_size(p.interface.px(TEXT_SUPPORTING))
             .child(if muted { "Muted" } else { "Mute" })
             .child(toggle_pill(muted, p));
         let focus = self.mute.clone();
@@ -479,7 +479,7 @@ impl Controls {
                 .min_h(px(24.))
                 .px(px(3.))
                 .py_0()
-                .text_size(px(TEXT_SUPPORTING))
+                .text_size(p.interface.px(TEXT_SUPPORTING))
                 .child("Set default");
             choices::activate(button, enabled, cx, move |this, w, cx| {
                 w.focus(&focus, cx);
@@ -706,7 +706,7 @@ impl SettingsPage for SoundPage {
             };
             page = page.child(
                 div()
-                    .text_size(px(TEXT_SUPPORTING))
+                    .text_size(p.interface.px(TEXT_SUPPORTING))
                     .text_color(rgb(p.muted))
                     .child(message),
             );

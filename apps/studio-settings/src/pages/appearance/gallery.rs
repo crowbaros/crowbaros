@@ -680,7 +680,12 @@ impl AppearancePage {
                 });
                 let show_key = !small && clear.is_none() && !self.gallery.search.focus_handle(cx).is_focused(window);
                 d.when(!small, |d| {
-                    d.child(div().font_weight(FontWeight::BOLD).text_size(px(18.)).child("Themes"))
+                    d.child(
+                        div()
+                            .font_weight(FontWeight::BOLD)
+                            .text_size(p.interface.px(18.))
+                            .child("Themes"),
+                    )
                 })
                 .child(
                     search_field(&self.gallery.search, clear, p, window, cx)
@@ -707,13 +712,18 @@ impl AppearancePage {
                     1 => "1 theme".to_owned(),
                     _ => format!("{count} themes"),
                 };
-                d.child(div().text_size(px(13.)).text_color(rgb(p.muted)).child(label))
+                d.child(
+                    div()
+                        .text_size(p.interface.px(13.))
+                        .text_color(rgb(p.muted))
+                        .child(label),
+                )
             })
             .when(!themes && paged, |d| {
                 d.child(
                     div()
                         .flex_shrink_0()
-                        .text_size(px(12.))
+                        .text_size(p.interface.px(12.))
                         .text_color(rgb(p.muted))
                         .child(format!("{}–{end} of {count}", first + 1)),
                 )
@@ -844,8 +854,8 @@ impl AppearancePage {
                             .flex_1()
                             .min_w_0()
                             .truncate()
-                            .text_size(px(13.))
-                            .font_weight(FontWeight::SEMIBOLD)
+                            .text_size(p.interface.px(13.))
+                            .font_weight(p.interface.emphasis())
                             .child(name),
                     )
                     .when(selected, |d| {
@@ -874,7 +884,7 @@ impl AppearancePage {
             .items_center()
             .justify_center()
             .text_color(rgb(p.muted))
-            .text_size(px(12.));
+            .text_size(p.interface.px(12.));
         let compact = self.mini_card(Row::Wallpaper, window);
         let preview = preview.when_some(compact, |d, h| d.flex_none().w(px((h - 8.) * 16. / 9.)).h(px(h - 8.)));
         let preview = if self.state.displayed().studio {
@@ -903,13 +913,13 @@ impl AppearancePage {
                     .items_center()
                     .h(px(21.))
                     .gap_1()
-                    .text_size(px(12.))
+                    .text_size(p.interface.px(12.))
                     .child(
                         div()
                             .flex_1()
                             .min_w_0()
                             .truncate()
-                            .font_weight(FontWeight::SEMIBOLD)
+                            .font_weight(p.interface.emphasis())
                             .child(label),
                     )
                     .when(selected, |d| {
@@ -939,12 +949,12 @@ impl AppearancePage {
                         d.py(px(2.)).line_height(px(20.))
                     })
                     .text_color(rgb(p.muted))
-                    .text_size(px(13.))
+                    .text_size(p.interface.px(13.))
                     .child(empty),
             );
         }
         if count == 0 {
-            return group.child(div().text_color(rgb(p.muted)).text_size(px(13.)).child(
+            return group.child(div().text_color(rgb(p.muted)).text_size(p.interface.px(13.)).child(
                 if self.state.read != super::ReadState::Ready {
                     "Loading appearance…"
                 } else if self.state.chosen_design().is_none() {

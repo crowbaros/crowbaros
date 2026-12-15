@@ -1,8 +1,8 @@
 use crate::layout::Layout;
 use crate::network::{EthernetInterface, LinkState, WifiStation};
 use crate::theme::Palette;
-use crowbar_ui::{FONT_MONO, TEXT_BODY, TEXT_SECTION, TEXT_SUPPORTING, card};
-use gpui::{Div, FontWeight, Role, Window, div, prelude::*, px, rgb};
+use crowbar_ui::{TEXT_BODY, TEXT_SECTION, TEXT_SUPPORTING, card};
+use gpui::{Div, Role, Window, div, prelude::*, px, rgb};
 
 pub(super) fn section(p: Palette, w: &Window) -> Div {
     if Layout::fit(w) == Layout::Compact {
@@ -12,12 +12,12 @@ pub(super) fn section(p: Palette, w: &Window) -> Div {
     }
 }
 
-fn heading(name: String) -> Div {
+fn heading(name: String, p: Palette) -> Div {
     let label = name.clone();
     div()
         .debug_selector(move || label)
-        .text_size(px(TEXT_SECTION))
-        .font_weight(FontWeight::SEMIBOLD)
+        .text_size(p.interface.px(TEXT_SECTION))
+        .font_weight(p.interface.emphasis())
         .child(name)
 }
 
@@ -26,9 +26,9 @@ fn detail(value: &str, p: Palette) -> Div {
     div()
         .debug_selector(move || label)
         .min_w_0()
-        .font_family(FONT_MONO)
+        .font(p.mono.font())
         .text_color(rgb(p.muted))
-        .text_size(px(TEXT_SUPPORTING))
+        .text_size(p.mono.px(TEXT_SUPPORTING))
         .child(value.to_owned())
 }
 
@@ -38,7 +38,11 @@ fn addresses(values: &[String], connected: bool, p: Palette) -> Div {
         .flex_col()
         .min_w_0()
         .when(connected && values.is_empty(), |d| {
-            d.child(div().text_size(px(TEXT_BODY)).child("Waiting for an IP address"))
+            d.child(
+                div()
+                    .text_size(p.interface.px(TEXT_BODY))
+                    .child("Waiting for an IP address"),
+            )
         })
         .children(values.iter().map(|address| detail(address, p)))
 }
@@ -51,7 +55,7 @@ pub(super) fn ethernet(links: &[EthernetInterface], p: Palette, window: &Window)
                 .id("no-ethernet")
                 .role(Role::Status)
                 .aria_label("No Ethernet adapter")
-                .text_size(px(TEXT_BODY))
+                .text_size(p.interface.px(TEXT_BODY))
                 .text_color(rgb(p.muted))
                 .child("No Ethernet adapter"),
         );
@@ -74,7 +78,7 @@ pub(super) fn ethernet(links: &[EthernetInterface], p: Palette, window: &Window)
             .flex_col()
             .min_w_0()
             .when(!stacked, gpui::Styled::flex_1)
-            .child(heading(title.clone()))
+            .child(heading(title.clone(), p))
             .child(detail(&link.name, p));
         let secondary = addresses(&link.addresses, connected, p)
             .when(!stacked, gpui::Styled::flex_1)
@@ -123,8 +127,8 @@ pub(super) fn wireless(station: &WifiStation, p: Palette) -> impl IntoElement {
         .flex()
         .flex_col()
         .min_w_0()
-        .child(heading(state.into()))
-        .child(div().text_size(px(TEXT_BODY)).child(summary))
+        .child(heading(state.into(), p))
+        .child(div().text_size(p.interface.px(TEXT_BODY)).child(summary))
         .when(ssid.is_some(), |d| d.child(addresses(&station.addresses, true, p)))
 }
 
@@ -137,10 +141,10 @@ pub(super) fn unavailable(reason: &str, p: Palette, w: &Window) -> Div {
             .aria_description(reason.to_owned())
             .flex()
             .flex_col()
-            .child(heading("Wi-Fi unavailable".into()))
+            .child(heading("Wi-Fi unavailable".into(), p))
             .child(
                 div()
-                    .text_size(px(TEXT_BODY))
+                    .text_size(p.interface.px(TEXT_BODY))
                     .text_color(rgb(p.muted))
                     .child(reason.to_owned()),
             ),

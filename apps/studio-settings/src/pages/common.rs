@@ -60,6 +60,7 @@ pub(super) fn device_button(
     cx: &Context<Settings>,
     action: impl Fn(&mut Settings, &mut Window, &mut Context<Settings>) + 'static,
 ) -> Stateful<Div> {
+    let p = spec.p;
     let focus = spec.focus;
     let handle = focus.clone();
     page_action_button(spec, window, cx, move |this, w, cx| {
@@ -70,7 +71,7 @@ pub(super) fn device_button(
         cx.notify();
     })
     .map(fresh_click)
-    .map(crate::layout::small)
+    .map(|b| crate::layout::small(p, b))
     .when(crate::layout::Layout::short(window), |button| {
         button.h(px(22.)).line_height(px(15.))
     })
@@ -126,11 +127,16 @@ pub(crate) fn page_header(
                             .id("settings-page-title")
                             .role(gpui::Role::Heading)
                             .aria_label(title)
-                            .text_size(px(TEXT_TITLE))
+                            .text_size(p.interface.px(TEXT_TITLE))
                             .font_weight(FontWeight::BOLD)
                             .child(title),
                     )
-                    .child(div().text_size(px(TEXT_BODY)).text_color(rgb(p.muted)).child(subtitle)),
+                    .child(
+                        div()
+                            .text_size(p.interface.px(TEXT_BODY))
+                            .text_color(rgb(p.muted))
+                            .child(subtitle),
+                    ),
             )
             .when_some(live, |row, live| {
                 let label = scope_label(live);
@@ -152,7 +158,7 @@ pub(super) fn scope_label(live: bool) -> &'static str {
 pub(crate) fn message_card(p: Palette, message: impl Into<SharedString>) -> Div {
     card(p)
         .p_5()
-        .text_size(px(TEXT_BODY))
+        .text_size(p.interface.px(TEXT_BODY))
         .text_color(rgb(p.muted))
         .child(message.into())
 }
@@ -165,7 +171,7 @@ pub(crate) fn unavailable_card(heading: &'static str, reason: &str, guidance: &'
         .child(section_header(heading, Some(reason), p))
         .child(
             div()
-                .text_size(px(TEXT_SUPPORTING))
+                .text_size(p.interface.px(TEXT_SUPPORTING))
                 .text_color(rgb(p.muted))
                 .child(guidance),
         )

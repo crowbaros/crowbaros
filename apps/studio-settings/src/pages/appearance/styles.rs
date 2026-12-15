@@ -5,7 +5,7 @@ use crate::pages::choices::{Choices, Field, Rows};
 use crowbar_theme::style::{
     Border, Corners, Density, Effects, Opacity, Shadow, Size, Style, StyleEdits, StyleField, StyleSettings,
 };
-use gpui::{Context, Div, FocusHandle, FontWeight, Role, Window, div, prelude::*, px, rgb};
+use gpui::{Context, Div, FocusHandle, Role, Window, div, prelude::*, px, rgb};
 
 pub(super) struct Controls {
     pub(super) choices: Choices,
@@ -223,8 +223,8 @@ impl Controls {
                     .child(
                         div()
                             .pl_2()
-                            .text_size(px(15.))
-                            .font_weight(FontWeight::SEMIBOLD)
+                            .text_size(p.interface.px(15.))
+                            .font_weight(p.interface.emphasis())
                             .child("Desktop style"),
                     )
                     .child(
@@ -302,7 +302,7 @@ fn sample(
         .flex_col()
         .w(px(width))
         .gap_1()
-        .text_size(px(12.))
+        .text_size(p.interface.px(12.))
         .text_color(rgb(p.muted))
         .child(
             div().flex().justify_center().child(

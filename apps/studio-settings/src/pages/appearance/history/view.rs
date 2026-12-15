@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: MIT
 
-use super::super::Tools;
+use super::super::{Tools, status};
 use super::{
     Browser, Command, Settings,
     records::{Card, Change, Comparison, Step},
@@ -10,7 +10,7 @@ use crate::{
     theme::Palette,
 };
 use chrono::{DateTime, Local};
-use crowbar_actions::appearance::{ChangeSource, HistoryEntry, WallpaperOrigin};
+use crowbar_actions::appearance::{ChangeSource, FontChoices, HistoryEntry, WallpaperOrigin};
 use crowbar_theme::style::{StyleField, StyleSettings};
 use crowbar_ui::compact::{accent_caption, focus_ring, signal};
 use gpui::{Context, Div, FocusHandle, FontWeight, KeyDownEvent, Role, Stateful, Window, div, prelude::*, px, rgb};
@@ -59,18 +59,6 @@ fn picture(card: &Card) -> String {
     }
 }
 
-fn status(id: &'static str, text: impl Into<String>, color: u32) -> Stateful<Div> {
-    let text = text.into();
-    div()
-        .id(id)
-        .role(Role::Status)
-        .aria_label(text.clone())
-        .min_w_0()
-        .text_size(px(12.))
-        .text_color(rgb(color))
-        .child(text)
-}
-
 fn switches(entry: &HistoryEntry) -> String {
     format!(
         "Studio Mode {} · Reduced motion {}",
@@ -103,7 +91,7 @@ fn card(
     page: &Comparison,
     current: bool,
     p: Palette,
-    accent_index: usize,
+    adjustment_index: usize,
     window: &Window,
     focus: bool,
     shared: bool,
@@ -123,11 +111,14 @@ fn card(
     };
     let entry = &card.entry;
     let other = card
-        .other_accents()
-        .nth(accent_index)
-        .or_else(|| card.other_accents().last());
+        .other_adjustments()
+        .nth(adjustment_index)
+        .or_else(|| card.other_adjustments().last());
     let name = format!("{side} · Revision {} · {}", entry.revision, card.scene.name);
     let accent = entry.after.accent;
+    let fonts = FontChoices::from(entry.after.typography);
+    let other_fonts = FontChoices::from(compared.entry.after.typography);
+    let single = entry.revision == compared.entry.revision;
     let desktop = Palette::from_colors(&card.scene.colors, card.scene.dark);
     let label = if current { "history-current" } else { "history-selected" };
     let picture_id = if current { "current-picture" } else { "selected-picture" };
@@ -160,23 +151,24 @@ fn card(
                 .when(stacked, |d| d.flex_col().items_start().gap_0())
                 .map(|d| crate::scroll::target(d, focus))
                 .child(
-                    status(label, card.scene.name.clone(), p.text)
+                    status(p, label, card.scene.name.clone(), p.text)
                         .aria_label(name)
                         .when(!stacked, gpui::Styled::flex_1)
                         .when(stacked, gpui::Styled::w_full)
-                        .text_size(px(if stacked { 14. } else { 18. }))
+                        .text_size(p.interface.px(if stacked { 14. } else { 18. }))
                         .font_weight(FontWeight::BOLD)
                         .truncate(),
                 )
                 .child(
                     div()
-                        .text_size(px(12.))
+                        .text_size(p.interface.px(12.))
                         .text_color(rgb(if current { p.muted } else { signal(p) }))
                         .child(format!("{side} · Revision {}", entry.revision)),
                 ),
         )
         .child(
             status(
+                p,
                 meta_id,
                 format!("{} · {}", time(entry), source(entry)),
                 if entry.pinned { p.focus } else { p.muted },
@@ -202,6 +194,7 @@ fn card(
         )
         .child(
             status(
+                p,
                 picture_id,
                 picture(card),
                 if card.scene.picture_available { p.text } else { p.focus },
@@ -222,6 +215,7 @@ fn card(
                 )
                 .child(
                     status(
+                        p,
                         if current { "current-accent" } else { "selected-accent" },
                         accent_caption(accent),
                         p.text,
@@ -237,26 +231,54 @@ fn card(
                 let summary = style_summary(entry.after.visuals, compared.entry.after.visuals);
                 let id = if current { "current-style" } else { "selected-style" };
                 let label = format!("{side} style: {summary}");
-                d.child(status(id, summary, p.text).aria_label(label))
+                d.child(status(p, id, summary, p.text).aria_label(label))
+            },
+        )
+        .when(
+            fonts.interface != other_fonts.interface || single && fonts.interface != FontChoices::default().interface,
+            |d| {
+                let id = if current {
+                    "current-interface"
+                } else {
+                    "selected-interface"
+                };
+                d.child(
+                    status(p, id, format!("Interface · {}", fonts.interface), p.text)
+                        .aria_label(format!("{side} interface: {}", fonts.interface)),
+                )
+            },
+        )
+        .when(
+            fonts.monospace != other_fonts.monospace || single && fonts.monospace != FontChoices::default().monospace,
+            |d| {
+                let id = if current {
+                    "current-monospace"
+                } else {
+                    "selected-monospace"
+                };
+                d.child(
+                    status(p, id, format!("Monospace · {}", fonts.monospace), p.text)
+                        .aria_label(format!("{side} monospace: {}", fonts.monospace)),
+                )
             },
         )
         .when_some(entry.after.masked_accent(), |d, local| {
             let id = if current { "current-local" } else { "selected-local" };
-            d.child(status(id, local, p.muted))
+            d.child(status(p, id, local, p.muted))
         })
         .when_some(other, |d, edit| {
             let id = if current {
-                "current-other-accent"
+                "current-other-adjustment"
             } else {
-                "selected-other-accent"
+                "selected-other-adjustment"
             };
-            d.child(status(id, edit.to_string(), p.muted))
+            d.child(status(p, id, edit.to_string(), p.muted))
         })
         .when(!shared, |d| {
-            d.child(status(switch_id, switches(entry), p.muted).truncate())
+            d.child(status(p, switch_id, switches(entry), p.muted).truncate())
         })
         .when(!card.scene.in_catalog, |d| {
-            d.child(status(asset_id, "Design unavailable · saved colors", p.focus))
+            d.child(status(p, asset_id, "Design unavailable · saved colors", p.focus))
         })
 }
 
@@ -318,7 +340,7 @@ impl Browser {
                 .h(px(34.))
                 .whitespace_nowrap()
                 .rounded(px(8.))
-                .when(compact, crate::layout::small)
+                .when(compact, |b| crate::layout::small(p, b))
                 .when(focus.is_focused(window), |b| focus_ring(b, p))
                 .map(|d| crate::scroll::target(d, focus.is_focused(window)))
             } else {
@@ -335,7 +357,7 @@ impl Browser {
         };
         let with_note = |panel: Div| {
             panel.when_some(self.note.as_ref(), |d, message| {
-                d.child(status("history-note", message.clone(), p.text))
+                d.child(status(p, "history-note", message.clone(), p.text))
             })
         };
         let question = self.prompt.zip(self.comparison.as_ref()).map(|(prompt, page)| {
@@ -366,11 +388,11 @@ impl Browser {
             } else {
                 prompt.prompt()
             };
-            let message = status("history-question", title, p.text)
+            let message = status(p, "history-question", title, p.text)
                 .debug_selector(|| "History question".into())
                 .aria_description(prompt.prompt())
-                .text_size(px(if compact { 13. } else { 15. }))
-                .font_weight(FontWeight::SEMIBOLD);
+                .text_size(p.interface.px(if compact { 13. } else { 15. }))
+                .font_weight(p.interface.emphasis());
             let question = if compact {
                 div().flex().flex_col().min_h_0().gap_1().child(
                     div()
@@ -408,7 +430,7 @@ impl Browser {
                     .when(compact, |d| d.flex_row_reverse().justify_between())
                     .when(!compact, |row| {
                         row.child(div().flex_1().min_w_0().when(restore, |d| {
-                            d.text_size(px(12.))
+                            d.text_size(p.interface.px(12.))
                                 .text_color(rgb(p.muted))
                                 .child(format!("{} stays in history.", page.current.scene.name))
                         }))
@@ -468,31 +490,32 @@ impl Browser {
         if compact && let Some(question) = question {
             return panel.child(question);
         }
-        let accents = self.comparison.as_ref().map_or(0, Comparison::accent_count);
+        let adjustments = self.comparison.as_ref().map_or(0, Comparison::adjustment_count);
         let header = row()
             .flex_wrap()
             .when(!compact, |row| {
                 row.child(self.back_button(&tools, busy))
                     .child(
                         div()
-                            .text_size(px(if stacked { 16. } else { 21. }))
+                            .text_size(p.interface.px(if stacked { 16. } else { 21. }))
                             .font_weight(FontWeight::BOLD)
                             .child(if stacked { "History" } else { "Appearance history" }),
                     )
                     .child(div().flex_1())
             })
-            .when(accents > 1 && self.prompt.is_none(), |row| {
+            .when(adjustments > 1 && self.prompt.is_none(), |row| {
                 row.child(status(
-                    "history-accent-position",
-                    format!("{} of {accents}", self.accent_index + 1),
+                    p,
+                    "history-adjustment-position",
+                    format!("{} of {adjustments}", self.adjustment_index + 1),
                     p.muted,
                 ))
                 .child(
                     button(
-                        "history-next-accent",
-                        "Next accent",
-                        &controls.next_accent,
-                        Command::NextAccent,
+                        "history-next-adjustment",
+                        "Next adjustment",
+                        &controls.next_adjustment,
+                        Command::NextAdjustment,
                         self.loading.is_none(),
                         false,
                     )
@@ -507,7 +530,7 @@ impl Browser {
             .aria_description(
                 "Arrow keys browse. Home and End jump within a page. Page Up and Page Down change pages. \
                 Hold Shift with Page Up or Page Down to scroll the comparison. \
-                A cycles through other accents. Enter reviews a restore. P pins or unpins. \
+                A cycles through edits to other themes. Enter reviews a restore. P pins or unpins. \
                 Delete removes an entry. U reviews Undo restore.",
             )
             .flex()
@@ -515,7 +538,7 @@ impl Browser {
             .gap_3()
             .flex_shrink_0();
         let focus = controls.compare.is_focused(window) && window.last_input_was_keyboard();
-        let mut panel = panel.when(!compact || accents > 1, |d| d.child(header));
+        let mut panel = panel.when(!compact || adjustments > 1, |d| d.child(header));
         if let Some(page) = &self.comparison {
             let same = page.current.entry.revision == page.selected.entry.revision;
             let shared = !same
@@ -524,7 +547,7 @@ impl Browser {
             let can_browse = page.step(&page.position, Step::Older).is_some() || !same;
             let private = || {
                 div()
-                    .text_size(px(12.))
+                    .text_size(p.interface.px(12.))
                     .text_color(rgb(p.muted))
                     .child("Your windows and personal pictures stay private.")
             };
@@ -534,7 +557,7 @@ impl Browser {
                 .when(compact, gpui::Styled::justify_between);
             if can_browse && self.prompt.is_none() {
                 if let Some(position) = page.position_label() {
-                    browse = browse.child(status("history-position", position, p.muted));
+                    browse = browse.child(status(p, "history-position", position, p.muted));
                 }
                 for (id, label, focus, step) in [
                     ("history-newer", "Newer", &controls.newer, Step::Newer),
@@ -552,68 +575,93 @@ impl Browser {
                 page,
                 true,
                 p,
-                self.accent_index,
+                self.adjustment_index,
                 window,
                 same && focus,
                 shared,
             ));
-            panel = panel.child(compare.child(if same {
-                cards.child(
-                    div()
-                        .flex_1()
-                        .flex()
-                        .flex_col()
-                        .justify_center()
-                        .items_center()
-                        .gap_2()
-                        .p_3()
-                        .when(stacked, gpui::Styled::flex_none)
-                        .child(
-                            status(
-                                "history-first",
-                                if can_browse {
-                                    "This is your current appearance"
-                                } else {
-                                    "No earlier appearances yet"
-                                },
-                                p.text,
+            panel =
+                panel.child(compare.child(if same {
+                    cards.child(
+                        div()
+                            .flex_1()
+                            .flex()
+                            .flex_col()
+                            .justify_center()
+                            .items_center()
+                            .gap_2()
+                            .p_3()
+                            .when(stacked, gpui::Styled::flex_none)
+                            .child(
+                                status(
+                                    p,
+                                    "history-first",
+                                    if can_browse {
+                                        "This is your current appearance"
+                                    } else {
+                                        "No earlier appearances yet"
+                                    },
+                                    p.text,
+                                )
+                                .text_size(p.interface.px(15.))
+                                .font_weight(p.interface.emphasis()),
                             )
-                            .text_size(px(15.))
-                            .font_weight(FontWeight::SEMIBOLD),
-                        )
-                        .child(div().text_size(px(12.)).text_color(rgb(p.muted)).child(if can_browse {
-                            "Choose Older to compare a previous desktop."
-                        } else {
-                            "Save another appearance to compare it here."
-                        })),
-                )
-            } else {
-                cards.when(stacked, gpui::Styled::flex_col_reverse).child(card(
-                    page,
-                    false,
-                    p,
-                    self.accent_index,
-                    window,
-                    focus,
-                    shared,
-                ))
-            }));
+                            .child(div().text_size(p.interface.px(12.)).text_color(rgb(p.muted)).child(
+                                if can_browse {
+                                    "Choose Older to compare a previous desktop."
+                                } else {
+                                    "Save another appearance to compare it here."
+                                },
+                            )),
+                    )
+                } else {
+                    cards.when(stacked, gpui::Styled::flex_col_reverse).child(card(
+                        page,
+                        false,
+                        p,
+                        self.adjustment_index,
+                        window,
+                        focus,
+                        shared,
+                    ))
+                }));
+            if !same {
+                let current = FontChoices::from(page.current.entry.after.typography);
+                let selected = FontChoices::from(page.selected.entry.after.typography);
+                let default = FontChoices::default();
+                if current.interface == selected.interface && current.interface != default.interface {
+                    panel = panel.child(status(
+                        p,
+                        "shared-interface",
+                        format!("Shared interface · {}", current.interface),
+                        p.muted,
+                    ));
+                }
+                if current.monospace == selected.monospace && current.monospace != default.monospace {
+                    panel = panel.child(status(
+                        p,
+                        "shared-monospace",
+                        format!("Shared monospace · {}", current.monospace),
+                        p.muted,
+                    ));
+                }
+            }
             if shared_style(page) {
                 let summary = style_summary(page.current.entry.after.visuals, page.selected.entry.after.visuals);
                 panel = panel.child(
-                    status("history-common-style", format!("Shared style · {summary}"), p.muted)
+                    status(p, "history-common-style", format!("Shared style · {summary}"), p.muted)
                         .w_full()
                         .text_center()
-                        .text_size(px(13.)),
+                        .text_size(p.interface.px(13.)),
                 );
             }
             if shared {
                 let text = format!("Shared settings · {}", switches(&page.current.entry));
                 panel = panel.child(
-                    status("history-common", text, p.muted)
+                    status(p, "history-common", text, p.muted)
                         .w_full()
                         .text_center()
-                        .text_size(px(13.)),
+                        .text_size(p.interface.px(13.)),
                 );
             }
             if let Some(question) = question {
@@ -682,6 +730,7 @@ impl Browser {
             panel = panel.child(
                 compare.when(focus, |el| focus_ring(el.rounded(px(8.)), p)).child(
                     status(
+                        p,
                         "history-empty",
                         if self.loading.is_some() {
                             "Loading history…"

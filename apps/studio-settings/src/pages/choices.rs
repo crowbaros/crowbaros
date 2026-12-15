@@ -2,8 +2,8 @@ use super::common::{fresh_click, tab_focus, toggled};
 use crate::{Settings, layout, scroll, theme::Palette};
 use crowbar_ui::{TEXT_LABEL, TEXT_SUPPORTING, bind_activate, compact::signal};
 use gpui::{
-    Context, Div, FocusHandle, FontWeight, KeyDownEvent, Pixels, ScrollHandle, Stateful, Window, div, prelude::*, px,
-    rgb, transparent_black,
+    Context, Div, FocusHandle, KeyDownEvent, Pixels, ScrollHandle, Stateful, Window, div, prelude::*, px, rgb,
+    transparent_black,
 };
 use std::cell::Cell;
 use std::rc::Rc;
@@ -32,6 +32,7 @@ pub(super) fn notice<T>(
 
 pub(super) struct Field {
     name: &'static str,
+    caption: &'static str,
     description: Option<&'static str>,
     focus: FocusHandle,
 }
@@ -40,6 +41,7 @@ impl Field {
     pub(super) fn new(name: &'static str, cx: &mut Context<Settings>) -> Self {
         Self {
             name,
+            caption: name,
             description: None,
             focus: tab_focus(cx),
         }
@@ -51,6 +53,11 @@ impl Field {
 
     pub(super) fn is_focused(&self, window: &Window) -> bool {
         self.focus.is_focused(window)
+    }
+
+    pub(super) fn caption(mut self, caption: &'static str) -> Self {
+        self.caption = caption;
+        self
     }
 
     pub(super) fn described_by(mut self, description: &'static str) -> Self {
@@ -157,7 +164,7 @@ pub(super) fn control(focus: &FocusHandle, p: Palette, w: &Window, enabled: bool
         .py(px(4.))
         .gap(px(6.))
         .rounded(px(6.))
-        .text_size(px(TEXT_LABEL))
+        .text_size(p.interface.px(TEXT_LABEL))
         .border_2()
         .border_color(transparent_black())
         .when(focused, |d| d.border_dashed().border_color(rgb(p.focus)))
@@ -203,7 +210,7 @@ impl<'a> Rows<'a> {
             .justify_between()
             .gap(px(8.))
             .when(stacked, |d| d.flex_col().gap(px(1.)))
-            .child(div().font_weight(FontWeight::SEMIBOLD).child(name))
+            .child(div().font_weight(p.interface.emphasis()).child(field.caption))
             .when(!stacked || !open || selected.is_none(), |d| {
                 d.child(div().min_w_0().text_color(rgb(p.muted)).child(value))
             });
@@ -213,7 +220,7 @@ impl<'a> Rows<'a> {
                     div()
                         .px(px(9.))
                         .pb(px(4.))
-                        .text_size(px(TEXT_SUPPORTING))
+                        .text_size(p.interface.px(TEXT_SUPPORTING))
                         .text_color(rgb(p.muted))
                         .child(description),
                 )
@@ -239,7 +246,7 @@ impl<'a> Rows<'a> {
                         .pl(px(9.))
                         .pr(px(if stacked { 9. } else { 27. }))
                         .py(px(if stacked { 0. } else { 6. }))
-                        .text_size(px(TEXT_LABEL))
+                        .text_size(p.interface.px(TEXT_LABEL))
                         .child(pair),
                 ),
             );
@@ -287,7 +294,7 @@ impl<'a> Rows<'a> {
                 .role(gpui::Role::RadioButton)
                 .aria_label(format!("{name}: {label}"))
                 .aria_toggled(toggled(chosen))
-                .when(chosen, |d| d.font_weight(FontWeight::SEMIBOLD))
+                .when(chosen, |d| d.font_weight(p.interface.emphasis()))
                 .child(div().w(px(14.)).flex_shrink_0().when(chosen, |mark| {
                     mark.debug_selector(|| "Selected option mark".into())
                         .text_color(rgb(signal(p)))

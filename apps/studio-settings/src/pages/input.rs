@@ -16,7 +16,7 @@ use crowbar_actions::input::{
 };
 use crowbar_actions::watch::InputSnapshot;
 use crowbar_ui::{TEXT_SUPPORTING, card, toggle_pill};
-use gpui::{Context, Div, FocusHandle, FontWeight, Role, Window, div, prelude::*, px, rgb};
+use gpui::{Context, Div, FocusHandle, Role, Window, div, prelude::*, px, rgb};
 use std::sync::Arc;
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -395,7 +395,7 @@ impl SettingsPage for InputPage {
                 div()
                     .flex_1()
                     .min_w_0()
-                    .font_weight(FontWeight::SEMIBOLD)
+                    .font_weight(p.interface.emphasis())
                     .child("Natural scrolling"),
             )
             .when(!choices::stacked(window), |d| {
@@ -435,7 +435,7 @@ impl SettingsPage for InputPage {
             .child(
                 div()
                     .px(px(9.))
-                    .text_size(px(TEXT_SUPPORTING))
+                    .text_size(p.interface.px(TEXT_SUPPORTING))
                     .text_color(rgb(p.muted))
                     .child("Natural scrolling moves content in the same direction as your fingers."),
             );

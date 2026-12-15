@@ -22,7 +22,7 @@ use crowbar_actions::input::InputPaths;
 use crowbar_actions::power::PowerPaths;
 use crowbar_actions::watch::{AppearanceWatcher, InputWatcher, PowerWatcher, WatchHandle};
 use crowbar_ui::{
-    DraftGuard, FONT_UI, SIDEBAR_WIDTH, WindowControlFocus, bind_text_input_keys, bootstrap_app, confirm_bar, sidebar,
+    DraftGuard, FontBook, SIDEBAR_WIDTH, WindowControlFocus, bind_text_input_keys, bootstrap_app, confirm_bar, sidebar,
     status_footer, titlebar, window_controls,
 };
 use frame::{Navigation, Panel};
@@ -50,6 +50,7 @@ actions!(
         SearchThemes,
         InspectTheme,
         EditStyle,
+        EditTypography,
         ResetTheme,
         PinWallpaper,
         FollowThemeWallpaper,
@@ -387,6 +388,12 @@ impl Settings {
                                 this.pages.appearance.focus_style(window, cx);
                             }
                         }))
+                        .on_action(cx.listener(|this, _: &EditTypography, window, cx| {
+                            if this.editing_appearance() {
+                                this.pages.appearance.focus_typography(window, cx);
+                                this.navigation.reveal = true;
+                            }
+                        }))
                         .on_action(cx.listener(|this, _: &ResetTheme, _, cx| {
                             if this.editing_appearance() {
                                 this.pages.appearance.reset_theme(cx);
@@ -436,7 +443,8 @@ impl Settings {
             .flex_col()
             .bg(rgb(if framed { p.surface } else { p.canvas }))
             .text_color(rgb(p.text))
-            .font_family(FONT_UI)
+            .font(p.interface.font())
+            .text_size(p.interface.px(f32::from(window.rem_size())))
             .when(Layout::has_titlebar(window), |d| {
                 d.child(titlebar(
                     "Studio Settings",
@@ -459,8 +467,7 @@ impl Render for Settings {
         let layout = Layout::fit(window);
         self.prepare_frame(layout, window, cx);
         let compact = layout != Layout::Sidebar;
-        let preview = self.pages.appearance.active_palette();
-        let p = self.pages.appearance.frame_palette(preview);
+        let (p, preview) = self.pages.appearance.palettes(&FontBook::current(cx));
         let content_palette = if self.page == PageId::Appearance { preview } else { p };
         let framed = content_palette != p;
         let frame = self.window_frame(layout, p, framed, window, cx);
@@ -557,7 +564,10 @@ impl Render for Settings {
         } else {
             16.
         };
-        let content = active.render(content_palette, window, cx);
+        let content = active
+            .render(content_palette, window, cx)
+            .font(content_palette.interface.font())
+            .text_size(content_palette.interface.px(f32::from(window.rem_size())));
         let (content, handle, id) = if self.page == PageId::Appearance {
             (content, &self.pages.appearance.scroll, "appearance-content")
         } else {
@@ -655,7 +665,12 @@ impl Render for Settings {
             .child(div().flex_1())
             .when(wide_full, |d| d.child(self.screen_button(p, window, cx)))
             .when(!wide_full, |d| {
-                d.child(div().text_size(px(12.)).text_color(rgb(p.muted)).child("CrowbarOS"))
+                d.child(
+                    div()
+                        .text_size(p.interface.px(12.))
+                        .text_color(rgb(p.muted))
+                        .child("CrowbarOS"),
+                )
             });
 
         let footer = if self.close_guard.confirming_close {
@@ -732,7 +747,7 @@ impl Render for Settings {
                         .when(active.keep_focus_on_refresh(window), |button| {
                             button.on_mouse_down(gpui::MouseButton::Left, |_, w, _| w.prevent_default())
                         })
-                        .when(compact, layout::small)
+                        .when(compact, |b| layout::small(p, b))
                         .when(!compact, |button| {
                             crowbar_ui::compact::quiet_action(button, p)
                                 .when(self.footer_refresh_focus.is_focused(window), |b| {
@@ -762,7 +777,7 @@ impl Render for Settings {
                             .h(px(34.))
                             .px_3()
                             .map(|b| crowbar_ui::compact::quiet_action(b, p))
-                            .when(compact, layout::small)
+                            .when(compact, |b| layout::small(p, b))
                             .when(self.undo_focus.is_focused(window), |b| {
                                 crowbar_ui::compact::focus_ring(b, p)
                             }),
@@ -790,7 +805,7 @@ impl Render for Settings {
                             .px_3()
                             .rounded(px(8.))
                             .aria_label(primary_label)
-                            .when(compact, layout::small)
+                            .when(compact, |b| layout::small(p, b))
                             .when(self.save_focus.is_focused(window), |b| {
                                 crowbar_ui::compact::focus_ring(b, p)
                             }),
@@ -830,7 +845,7 @@ impl Render for Settings {
                                             .aria_label(error_msg.clone())
                                             .flex_1()
                                             .min_w(px(0.))
-                                            .text_size(px(12.))
+                                            .text_size(p.interface.px(12.))
                                             .child(error_msg),
                                     )
                                     .when(self.page == PageId::Appearance, |row| {
@@ -890,6 +905,7 @@ fn bind_settings_keys(cx: &mut App) {
         KeyBinding::new("ctrl-f", SearchThemes, Some("StudioSettings")),
         KeyBinding::new("ctrl-i", InspectTheme, Some("StudioSettings")),
         KeyBinding::new("ctrl-shift-i", EditStyle, Some("StudioSettings")),
+        KeyBinding::new("ctrl-shift-t", EditTypography, Some("StudioSettings")),
         KeyBinding::new("alt-r", ResetTheme, Some("StudioSettings")),
         KeyBinding::new("ctrl-shift-e", OpenStudio, Some("StudioSettings")),
         KeyBinding::new("ctrl-shift-w", PinWallpaper, Some("StudioSettings")),

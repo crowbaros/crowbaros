@@ -7,7 +7,7 @@ use crate::pages::common::{message_card, page_header};
 use crate::pages::{SettingsPage, SystemInfoCollector};
 use crate::system_info::SystemSummary;
 use crate::theme::Palette;
-use crowbar_ui::{FONT_MONO, TEXT_LABEL, TEXT_TECHNICAL, card, section_header};
+use crowbar_ui::{TEXT_LABEL, TEXT_TECHNICAL, card, section_header};
 use gpui::{Context, Div, Role, SharedString, Window, div, prelude::*, px, rgb};
 use std::sync::Arc;
 
@@ -79,7 +79,7 @@ fn detail(label: &'static str, value: SharedString, stacked: bool, p: Palette) -
             div()
                 .debug_selector(move || format!("{label} label"))
                 .when(!stacked, |d| d.w(px(142.)).flex_shrink_0())
-                .text_size(px(TEXT_LABEL))
+                .text_size(p.interface.px(TEXT_LABEL))
                 .text_color(rgb(p.muted))
                 .child(label),
         )
@@ -89,8 +89,8 @@ fn detail(label: &'static str, value: SharedString, stacked: bool, p: Palette) -
                 .min_w_0()
                 .when(!stacked, gpui::Styled::flex_1)
                 .when(stacked, gpui::Styled::w_full)
-                .font_family(FONT_MONO)
-                .text_size(px(TEXT_TECHNICAL))
+                .font(p.mono.font())
+                .text_size(p.mono.px(TEXT_TECHNICAL))
                 .text_color(rgb(p.text))
                 .child(value),
         )

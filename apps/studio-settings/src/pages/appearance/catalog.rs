@@ -121,6 +121,10 @@ impl AppearanceState {
             return false;
         };
         self.set_theme_accent(None);
+        self.edit_fonts(crowbar_theme::typography::FontEdits {
+            reset: Some(crowbar_theme::typography::Reset::Both),
+            ..Default::default()
+        });
         let locked = self.photo_lock();
         let first = theme.backgrounds.first();
         let at_default = self

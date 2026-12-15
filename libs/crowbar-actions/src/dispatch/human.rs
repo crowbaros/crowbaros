@@ -20,19 +20,6 @@ use crate::windows::{
     WindowCloseAnswer, WindowFocused, WindowList, WindowMinimized, WindowMoved, WindowUnminimized, WorkspaceShown,
 };
 use serde_json::Value;
-use std::fmt::Write as _;
-
-fn font_choice<F: std::fmt::Display>(role: &str, font: &crate::appearance::FontChoice<F>) -> String {
-    let mut line = format!("{role}-font: {} · {}", font.choice, font.source.label());
-    if font.source == crowbar_theme::personalization::Source::Locked {
-        let local = font
-            .adjustment
-            .as_ref()
-            .map_or_else(|| "inherited".to_owned(), ToString::to_string);
-        let _ = write!(line, " (this theme: {local})");
-    }
-    line
-}
 
 fn preview(info: &TrialInfo) -> String {
     let picture = if info.keeps_photo {
@@ -75,8 +62,8 @@ pub fn format_human(id: ActionId, output: &Value) -> String {
                     format!("personal-theme: {}", app.personal_theme),
                     format!("theme: {}", app.theme),
                     format!("accent: {}", app.accent.explanation()),
-                    font_choice("interface", &app.typography.interface),
-                    font_choice("monospace", &app.typography.monospace),
+                    format!("interface-font: {}", app.typography.interface),
+                    format!("monospace-font: {}", app.typography.monospace),
                     format!(
                         "background: {}",
                         app.background.as_deref().unwrap_or("none").escape_debug()

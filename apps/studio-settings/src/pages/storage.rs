@@ -255,7 +255,7 @@ impl SettingsPage for StoragePage {
                     .role(Role::Status)
                     .aria_label(pending.clone())
                     .aria_description("Your home will be preserved.")
-                    .text_size(px(TEXT_BODY))
+                    .text_size(p.interface.px(TEXT_BODY))
                     .child(pending)
                     .child(div().text_color(rgb(p.muted)).child("Your home will be preserved.")),
             );
@@ -302,7 +302,7 @@ impl SettingsPage for StoragePage {
         )
         .debug_selector(|| "Create snapshot".into())
         .map(snapshot_button)
-        .when(compact, layout::small)
+        .when(compact, |b| layout::small(p, b))
         .map(|d| crate::scroll::target(d, creating));
         let form = div()
             .debug_selector(|| "Snapshot form".into())
@@ -358,7 +358,7 @@ impl SettingsPage for StoragePage {
                 }
             })
             .map(snapshot_button)
-            .when(compact, layout::small)
+            .when(compact, |b| layout::small(p, b))
             .map(|button| crate::scroll::target(button, focused))
             .aria_label(accessible_name);
             snapshots = snapshots.child(details::snapshot(entry, title, restore, focused, stacked, p, cx));

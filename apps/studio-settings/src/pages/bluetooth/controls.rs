@@ -13,8 +13,8 @@ use crate::{
     },
     theme::Palette,
 };
-use crowbar_ui::{FONT_MONO, TEXT_BODY, TEXT_SUPPORTING};
-use gpui::{Context, Div, FocusHandle, FontWeight, Role, Stateful, Window, div, prelude::*, px, rgb};
+use crowbar_ui::{TEXT_BODY, TEXT_SUPPORTING};
+use gpui::{Context, Div, FocusHandle, Role, Stateful, Window, div, prelude::*, px, rgb};
 
 pub(super) struct Row {
     device: BluetoothDevice,
@@ -129,7 +129,7 @@ impl BluetoothPage {
                     .id("bluetooth-devices-status")
                     .role(Role::Status)
                     .aria_label(message)
-                    .text_size(px(TEXT_BODY))
+                    .text_size(p.interface.px(TEXT_BODY))
                     .text_color(rgb(p.muted))
                     .child(message),
             );
@@ -144,7 +144,7 @@ impl BluetoothPage {
             .when(adapter.discovering && compact && !Layout::short(w), |d| {
                 d.child(
                     div()
-                        .text_size(px(TEXT_BODY))
+                        .text_size(p.interface.px(TEXT_BODY))
                         .text_color(rgb(p.muted))
                         .child("Choose Refresh to check for new devices."),
                 )
@@ -205,8 +205,8 @@ impl Controls<'_> {
         let title = name.to_owned();
         div()
             .debug_selector(move || title)
-            .font_weight(FontWeight::SEMIBOLD)
-            .when(short, |d| d.text_size(px(TEXT_SUPPORTING)))
+            .font_weight(self.p.interface.emphasis())
+            .when(short, |d| d.text_size(self.p.interface.px(TEXT_SUPPORTING)))
             .when(open && Layout::fit(self.w) == Layout::Compact, |d| {
                 let (controls, line_height) = if short { (28., 13.) } else { (34., 15.) };
                 let lines = ((space - controls) / line_height) as usize;
@@ -271,8 +271,8 @@ impl Controls<'_> {
                                 d.child(
                                     div()
                                         .debug_selector(move || address)
-                                        .text_size(px(TEXT_SUPPORTING))
-                                        .font_family(FONT_MONO)
+                                        .text_size(p.mono.px(TEXT_SUPPORTING))
+                                        .font(p.mono.font())
                                         .text_color(rgb(p.muted))
                                         .child(device.address.clone()),
                                 )
@@ -281,7 +281,7 @@ impl Controls<'_> {
                     .child(
                         div()
                             .debug_selector(move || info)
-                            .text_size(px(TEXT_SUPPORTING))
+                            .text_size(p.interface.px(TEXT_SUPPORTING))
                             .text_color(rgb(p.muted))
                             .child(state),
                     ),

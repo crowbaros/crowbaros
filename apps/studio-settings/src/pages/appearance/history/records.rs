@@ -3,8 +3,8 @@
 use crowbar_actions::{
     ActionError,
     appearance::{
-        self, AccentChange, AppearanceHistoryArgs, AppearancePaths, AppearancePinArgs, ChangeSource, HistoryEntry,
-        HistoryResult, HistoryScene, HistoryStatus, HistoryTargetArgs, ThemeUndoArgs,
+        self, AccentChange, AppearanceHistoryArgs, AppearancePaths, AppearancePinArgs, ChangeSource, FontChange,
+        HistoryEntry, HistoryResult, HistoryScene, HistoryStatus, HistoryTargetArgs, ThemeUndoArgs,
     },
 };
 
@@ -41,12 +41,19 @@ pub(super) struct Card {
 }
 
 impl Card {
-    pub(super) fn other_accents(&self) -> impl Iterator<Item = &AccentChange> {
+    pub(super) fn other_adjustments(&self) -> impl Iterator<Item = &dyn std::fmt::Display> {
         let shown = &self.entry.after;
-        self.entry.accent_changes.iter().filter(|change| {
+        let accents = self.entry.accent_changes.iter().filter(|change| {
             matches!(change, AccentChange::Theme { theme_id, personal_theme, .. }
                 if theme_id != &shown.theme_id || *personal_theme != shown.personal_theme)
-        })
+        });
+        let fonts = self.entry.font_changes.iter().filter(|change| {
+            matches!(change, FontChange::Theme { theme_id, personal_theme, .. }
+                if theme_id != &shown.theme_id || *personal_theme != shown.personal_theme)
+        });
+        accents
+            .map(|a| a as &dyn std::fmt::Display)
+            .chain(fonts.map(|f| f as &dyn std::fmt::Display))
     }
 
     fn read(paths: &AppearancePaths, entry: HistoryEntry) -> Result<Self, ActionError> {
@@ -68,11 +75,11 @@ pub(super) struct Comparison {
 }
 
 impl Comparison {
-    pub(super) fn accent_count(&self) -> usize {
+    pub(super) fn adjustment_count(&self) -> usize {
         self.current
-            .other_accents()
+            .other_adjustments()
             .count()
-            .max(self.selected.other_accents().count())
+            .max(self.selected.other_adjustments().count())
     }
 
     pub(super) fn read(
