@@ -502,3 +502,29 @@ fn wheeling_over_the_scrollbar_moves_the_list_and_clears_slider_focus(cx: &mut T
     });
     assert!(requests.is_empty());
 }
+
+#[gpui::test]
+fn leaving_the_window_clears_the_shortcut_highlight_after_scrolling(cx: &mut TestAppContext) {
+    let (model, mut win) = open(devices(), cx);
+    resize(&mut win, 213., 133.);
+    let position = body(&mut win).center();
+    win.simulate_mouse_move(position, None, Default::default());
+    win.simulate_event(ScrollEvent {
+        position,
+        delta: ScrollDelta::Lines(point(0., -20.)),
+        ..Default::default()
+    });
+    win.run_until_parked();
+    let shortcut = row(&mut win, Role::Button, "Studio Settings");
+    win.simulate_mouse_move(shortcut.center(), None, Default::default());
+    win.run_until_parked();
+    win.update(|w, cx| {
+        assert!(!w.is_window_hovered());
+        let hover = gpui::rgba((model.read(cx).palette().text << 8) | 0x12);
+        assert!(
+            !w.painted_quads()
+                .iter()
+                .any(|q| q.background.as_solid() == Some(hover.into()))
+        );
+    });
+}
