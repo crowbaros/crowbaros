@@ -1201,3 +1201,77 @@ fn read_a_long_restore_question_without_losing_the_actions() {
         assert_eq!(store.display_appearance().unwrap(), before);
     }
 }
+
+#[gpui::test]
+fn paging_an_inspector_that_fits_keeps_the_focused_switch(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let (paths, backends) = fake_backends(&dir);
+    cx.update(crate::bind_settings_keys);
+    let (view, cx) = cx.add_window_view(|w, cx| Settings::new(paths, backends, w, cx));
+    resize(cx, 1280., 1440.);
+    focus_accent_lock(cx);
+    assert_eq!(
+        cx.read(|cx| view.read(cx).pages.appearance.scroll.max_offset().y),
+        px(0.)
+    );
+    for key in ["shift-pagedown", "shift-pageup"] {
+        keypress(cx, key);
+        focused(cx, Role::Switch, "Lock across themes");
+    }
+}
+
+#[gpui::test]
+fn a_short_sidebar_keeps_the_next_inspector_action_in_view_after_paging(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let (paths, backends) = fake_backends(&dir);
+    cx.update(crate::bind_settings_keys);
+    let (_, cx) = cx.add_window_view(|w, cx| Settings::new(paths, backends, w, cx));
+    resize(cx, 704., 460.);
+    keypress(cx, "right");
+    focus_accent_lock(cx);
+    keypress(cx, "shift-pagedown");
+    assert_eq!(focused_control(cx), (Role::Group, "Theme details".into()));
+    keypress(cx, "tab");
+    focused(cx, Role::Button, "Reset theme");
+    keypress(cx, "shift-tab");
+    focused(cx, Role::Switch, "Lock across themes");
+}
+
+#[gpui::test]
+fn a_short_sidebar_reveals_the_history_question_and_its_actions(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let (paths, backends) = super::history::setup(&dir);
+    cx.update(crate::bind_settings_keys);
+    let (_, cx) = cx.add_window_view(|w, cx| Settings::new(paths, backends, w, cx));
+    resize(cx, 704., 460.);
+    keypress(cx, "ctrl-h");
+    keypress(cx, "enter");
+    focused(cx, Role::Button, "Cancel");
+    visible(cx, Role::Status, "Restore Harbor with its saved artwork?");
+    visible(cx, Role::Button, "Confirm restore");
+    keypress(cx, "escape");
+    visible(cx, Role::Status, "Selected · Revision 2 · Harbor");
+}
+
+#[gpui::test]
+fn empty_search_reveals_the_selection_after_paging_away(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let (paths, backends) = fake_backends(&dir);
+    super::add_harbor(&paths);
+    cx.update(crate::bind_settings_keys);
+    cx.update(bind_text_input_keys);
+    let (_, cx) = cx.add_window_view(|w, cx| Settings::new(paths, backends, w, cx));
+    for (width, height) in [(213., 133.), (704., 460.)] {
+        resize(cx, width, height);
+        keypress(cx, "home");
+        let first = "Theme: Nullkeel Dark";
+        focused(cx, Role::RadioButton, first);
+        keypress(cx, "pagedown");
+        assert!(assert_window_tree(cx).find(Role::RadioButton, first).is_none());
+        keypress(cx, "ctrl-f");
+        focused(cx, Role::TextInput, "Search themes");
+        visible(cx, Role::RadioButton, first);
+        keypress(cx, "enter");
+        focused(cx, Role::RadioButton, first);
+    }
+}
