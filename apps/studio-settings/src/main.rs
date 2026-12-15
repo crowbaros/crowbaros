@@ -310,6 +310,7 @@ impl Settings {
             .key_context("StudioSettings")
             .track_focus(&self.root)
             .capture_key_down(cx.listener(|this, _, _, _| this.navigation.browsing = false))
+            .capture_any_mouse_down(cx.listener(|this, _, _, _| this.navigation.browsing = true))
             .on_scroll(cx.listener(|this, _, _, _| this.navigation.browsing = true))
             .on_action(cx.listener(|this, _: &SettingsPages, w, cx| this.toggle_pages(w, cx)))
             .on_action(cx.listener(|_, _: &FullScreen, w, cx| {
@@ -503,7 +504,8 @@ impl Render for Settings {
                     scroll::follow(
                         d,
                         &self.pages.appearance.scroll,
-                        window.last_input_was_keyboard() && !self.navigation.browsing,
+                        !self.navigation.browsing
+                            && (window.last_input_was_keyboard() || self.pages.appearance.preview_scope().is_some()),
                     )
                 })
                 .id("appearance-content")
