@@ -1864,7 +1864,7 @@ fn antigravity_discovers_a_terminal_session_in_its_own_folder_and_continues_it_a
     assert_eq!(summary["mode"], "ask-first");
     assert!(!update.to_string().contains("terminal-session"));
     let thread = summary["thread"].as_str().unwrap();
-    assert!(rpc_sent(&log).iter().all(|f| f["method"] != "session/load"));
+    assert!(live_log_entries(&log).iter().all(|f| f["method"] != "session/load"));
     let record = resume(&mut peer, thread);
     assert_eq!(record["turns"][0]["message"], "Start counting");
     assert_eq!(record["turns"][0]["answer"], "One.");
@@ -1875,7 +1875,7 @@ fn antigravity_discovers_a_terminal_session_in_its_own_folder_and_continues_it_a
     let (_, turn) = send(&mut peer, Some(thread), "Continue");
     assert_eq!(turn, 2);
     assert_eq!(text_of(&turn_events(&mut peer, thread, turn)), "Two.");
-    let frames = rpc_sent(&log);
+    let frames = live_log_entries(&log);
     let prompts: Vec<_> = frames.iter().filter(|f| f["method"] == "session/prompt").collect();
     assert_eq!(prompts.len(), 1);
     assert_eq!(prompts[0]["params"]["sessionId"], "terminal-session");
@@ -2120,7 +2120,7 @@ fn antigravity_steers_two_messages_into_one_turn_and_ends_only_on_the_last_promp
         turns[0]["steered"],
         json!([{"text":"second task","at":5},{"text":"third task","at":10}])
     );
-    let calls = rpc_sent(&dir.0.join("stub.log"));
+    let calls = live_log_entries(&dir.0.join("stub.log"));
     let prompts: Vec<_> = calls.iter().filter(|f| f["method"] == "session/prompt").collect();
     assert_eq!(prompts.len(), 3);
     assert!(
@@ -2177,7 +2177,7 @@ fn antigravity_stop_reaches_the_prompt_that_took_over_a_turn_and_the_thread_can_
     let (_, turn) = send(&mut peer, Some(&thread), "follow up");
     assert_eq!(turn, 2);
     assert_eq!(text_of(&turn_events(&mut peer, &thread, turn)), "Ready");
-    let calls = rpc_sent(&dir.0.join("stub.log"));
+    let calls = live_log_entries(&dir.0.join("stub.log"));
     assert_eq!(calls.iter().filter(|f| f["method"] == "session/cancel").count(), 1);
     lever.signal(libc::SIGTERM);
     assert_eq!(lever.wait().code(), Some(0));
@@ -2854,7 +2854,7 @@ fn antigravity_resumes_after_restart_only_in_the_original_folder() {
     let settings = dir.0.join("lever.json");
     let extra = vec!["--settings".into(), settings.to_str().unwrap().into()];
     let log = dir.0.join("stub.log");
-    let original = rpc_sent(&log)
+    let original = live_log_entries(&log)
         .into_iter()
         .find(|v| v["method"] == "session/prompt")
         .unwrap();
@@ -2868,7 +2868,7 @@ fn antigravity_resumes_after_restart_only_in_the_original_folder() {
     lever.signal(libc::SIGTERM);
     assert_eq!(lever.wait().code(), Some(0));
     assert!(
-        rpc_sent(&log)
+        live_log_entries(&log)
             .iter()
             .any(|v| v["method"] == "session/load" && v["params"]["sessionId"] == session)
     );
@@ -2899,7 +2899,7 @@ fn antigravity_resumes_after_restart_only_in_the_original_folder() {
             .is_some_and(|m| m.contains("settings folder")),
         "{result}"
     );
-    assert!(!rpc_sent(&log).iter().any(|v| v["method"] == "session/load"));
+    assert!(!live_log_entries(&log).iter().any(|v| v["method"] == "session/load"));
     lever.signal(libc::SIGTERM);
     assert_eq!(lever.wait().code(), Some(0));
 }

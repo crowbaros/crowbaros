@@ -78,7 +78,7 @@ fn ask_worker() -> Value {
 }
 
 fn assert_coordinator_cancelled(dir: &TempDir) {
-    let cancels: Vec<_> = rpc_sent(&dir.0.join("stub.log"))
+    let cancels: Vec<_> = live_log_entries(&dir.0.join("stub.log"))
         .into_iter()
         .filter(|rpc| rpc["method"] == "session/cancel")
         .map(|rpc| rpc["params"]["sessionId"].clone())
@@ -656,7 +656,7 @@ fn antigravity_keeps_a_report_written_between_launch_and_lookup() {
 }
 
 fn check_swarm_bridge(dir: &TempDir, live: bool) {
-    let frames = rpc_sent(&dir.0.join("stub.log"));
+    let frames = live_log_entries(&dir.0.join("stub.log"));
     let server = frames
         .iter()
         .filter_map(|f| f["params"]["mcpServers"].as_array())

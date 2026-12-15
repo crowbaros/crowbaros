@@ -547,7 +547,8 @@ fn surface_send_attaches_fulcrum_desktop_context_and_falls_back_when_fulcrum_is_
     assert_eq!(rec["turns"][0]["context"]["active"]["app_id"], "foot");
     assert_eq!(rec["turns"][0]["message"], "what is open?");
 
-    let log_after_1 = std::fs::read_to_string(&rpc_log).unwrap();
+    let first = required_log_entries(&rpc_log);
+    let log_after_1 = serde_json::to_string(&first).unwrap();
     assert!(log_after_1.contains("<desktop-context>"), "{log_after_1}");
     assert!(log_after_1.contains("[Desktop context"), "{log_after_1}");
     assert!(
@@ -555,9 +556,8 @@ fn surface_send_attaches_fulcrum_desktop_context_and_falls_back_when_fulcrum_is_
         "{log_after_1}"
     );
     assert!(!log_after_1.contains("Virtual-1: 1280x960"), "{log_after_1}");
-    let prompt_req = log_after_1
-        .lines()
-        .filter_map(|line| serde_json::from_str::<Value>(line).ok())
+    let prompt_req = first
+        .iter()
         .find(|v| v["method"] == "session/prompt")
         .expect("session/prompt logged");
     let blocks = prompt_req["params"]["prompt"].as_array().expect("prompt blocks");
@@ -574,7 +574,7 @@ fn surface_send_attaches_fulcrum_desktop_context_and_falls_back_when_fulcrum_is_
     assert_eq!(blocks[1]["text"], "what is open?");
 
     let _ = std::fs::remove_file(&fulcrum_sock);
-    let log_offset = log_after_1.len();
+    let log_offset = first.len();
     write_frame(
         &mut surface,
         &json!({ "op": "send", "thread": tid, "text": "without fulcrum" }),
@@ -595,7 +595,7 @@ fn surface_send_attaches_fulcrum_desktop_context_and_falls_back_when_fulcrum_is_
     );
     assert_eq!(text_of(&evs2), "seen");
 
-    let log_after_2 = &std::fs::read_to_string(&rpc_log).unwrap()[log_offset..];
+    let log_after_2 = serde_json::to_string(&required_log_entries(&rpc_log)[log_offset..]).unwrap();
     assert!(log_after_2.contains("without fulcrum"), "{log_after_2}");
     assert!(!log_after_2.contains("<desktop-context>"), "{log_after_2}");
 
@@ -715,7 +715,7 @@ fn surface_send_attaches_fulcrum_desktop_context_and_falls_back_when_fulcrum_is_
             }
         }
     });
-    let log_offset_3 = std::fs::read_to_string(&rpc_log).unwrap().len();
+    let log_offset_3 = required_log_entries(&rpc_log).len();
     let mut person = handshake(&lever.person);
     let (ptid, pturn) = send(&mut person, None, "from terminal");
     let pevs = turn_events(&mut person, &ptid, pturn);
@@ -727,7 +727,7 @@ fn surface_send_attaches_fulcrum_desktop_context_and_falls_back_when_fulcrum_is_
         0,
         "person send should not refresh Fulcrum desktop context"
     );
-    let log_after_3 = &std::fs::read_to_string(&rpc_log).unwrap()[log_offset_3..];
+    let log_after_3 = serde_json::to_string(&required_log_entries(&rpc_log)[log_offset_3..]).unwrap();
     assert!(log_after_3.contains("from terminal"), "{log_after_3}");
     assert!(!log_after_3.contains("<desktop-context>"), "{log_after_3}");
     let prec = resume(&mut person, &ptid);
@@ -2286,10 +2286,8 @@ fn a_models_effort_levels_are_read_from_the_harness_and_kept() {
     );
     assert_eq!(stub_config_set(&stub_log, "model"), ["other/stub-3"]);
     let methods = |log: &Path| -> Vec<String> {
-        std::fs::read_to_string(log)
-            .unwrap_or_default()
-            .lines()
-            .filter_map(|line| serde_json::from_str::<Value>(line).ok())
+        live_log_entries(log)
+            .into_iter()
             .filter_map(|v| v["method"].as_str().map(str::to_string))
             .collect()
     };

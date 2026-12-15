@@ -46,70 +46,19 @@ fn wait_for_instances(peer: &mut UnixStream, mut pred: impl FnMut(&Value) -> boo
     }
 }
 
-fn read_rpc_log(path: &Path) -> Vec<Value> {
-    let Ok(text) = std::fs::read_to_string(path) else {
-        return Vec::new();
-    };
-    text.lines()
-        .filter(|l| !l.trim().is_empty())
-        .filter_map(|l| serde_json::from_str::<Value>(l).ok())
-        .collect()
-}
-
 fn rpc_methods(path: &Path) -> Vec<String> {
-    read_rpc_log(path)
+    live_log_entries(path)
         .into_iter()
         .filter_map(|v| v.get("method").and_then(Value::as_str).map(str::to_string))
         .collect()
 }
 
-fn rpc_prompts(path: &Path) -> Vec<String> {
-    read_rpc_log(path)
-        .into_iter()
-        .filter(|v| v.get("method").and_then(Value::as_str) == Some("session/prompt"))
-        .map(|v| {
-            v["params"]["prompt"].as_array().map_or_default(|arr| {
-                arr.iter()
-                    .filter_map(|b| b.get("text").and_then(Value::as_str))
-                    .collect::<Vec<_>>()
-                    .join("")
-            })
-        })
-        .collect()
-}
-
 fn rpc_loads(path: &Path) -> Vec<String> {
-    read_rpc_log(path)
-        .into_iter()
-        .filter(|v| v.get("method").and_then(Value::as_str) == Some("session/load"))
-        .filter_map(|v| v["params"]["sessionId"].as_str().map(str::to_string))
-        .collect()
+    session_ids(&live_log_entries(path), "session/load")
 }
 
 fn rpc_deletes(path: &Path) -> Vec<String> {
-    read_rpc_log(path)
-        .into_iter()
-        .filter(|v| v.get("method").and_then(Value::as_str) == Some("session/delete"))
-        .filter_map(|v| v["params"]["sessionId"].as_str().map(str::to_string))
-        .collect()
-}
-
-fn rpc_mode_sets(path: &Path) -> Vec<String> {
-    read_rpc_log(path)
-        .into_iter()
-        .filter(|v| v.get("method").and_then(Value::as_str) == Some("session/set_config_option"))
-        .filter(|v| v["params"]["configId"].as_str() == Some("mode"))
-        .filter_map(|v| v["params"]["value"].as_str().map(str::to_string))
-        .collect()
-}
-
-fn rpc_effort_sets(path: &Path) -> Vec<String> {
-    read_rpc_log(path)
-        .into_iter()
-        .filter(|v| v.get("method").and_then(Value::as_str) == Some("session/set_config_option"))
-        .filter(|v| v["params"]["configId"].as_str() == Some("effort"))
-        .filter_map(|v| v["params"]["value"].as_str().map(str::to_string))
-        .collect()
+    session_ids(&live_log_entries(path), "session/delete")
 }
 
 fn start_with_settings(dir: &Path, settings: &Value, extra_args: &[String]) -> (PathBuf, RunningLever) {
@@ -353,7 +302,7 @@ fn move_between_two_kinds_lazy_commit_handoff_slash_deferral_and_fresh_desktop_c
     assert!(resumed_pending.get("moves").is_none(), "{resumed_pending}");
 
     assert!(
-        rpc_prompts(&log_b).is_empty(),
+        stub_prompts(&log_b).is_empty(),
         "lazy commit must not start a turn on B before the next send"
     );
 
@@ -371,7 +320,7 @@ fn move_between_two_kinds_lazy_commit_handoff_slash_deferral_and_fresh_desktop_c
     assert_eq!(moved_ev["to_instance"], "acp-b", "{moved_ev}");
     assert!(moved_ev.get("failed").is_none(), "{moved_ev}");
 
-    let prompts_b_after_t4 = rpc_prompts(&log_b);
+    let prompts_b_after_t4 = stub_prompts(&log_b);
     assert_eq!(prompts_b_after_t4.len(), 1, "{prompts_b_after_t4:?}");
     assert!(
         prompts_b_after_t4[0].contains("/compact"),
@@ -397,7 +346,7 @@ fn move_between_two_kinds_lazy_commit_handoff_slash_deferral_and_fresh_desktop_c
     let evs5_handoff = turn_events(&mut surface, &tid, 5);
     assert_eq!(text_of(&evs5_handoff), "Summary ready.");
 
-    let prompts_b_after_t5 = rpc_prompts(&log_b);
+    let prompts_b_after_t5 = stub_prompts(&log_b);
     assert_eq!(prompts_b_after_t5.len(), 2, "{prompts_b_after_t5:?}");
     let handoff_prompt = &prompts_b_after_t5[1];
     assert!(
@@ -428,7 +377,7 @@ fn move_between_two_kinds_lazy_commit_handoff_slash_deferral_and_fresh_desktop_c
     assert_eq!(t6_after, 6);
     let evs6_after = turn_events(&mut surface, &tid, 6);
     assert_eq!(text_of(&evs6_after), "Follow-up ok.");
-    let prompts_b_after_t6 = rpc_prompts(&log_b);
+    let prompts_b_after_t6 = stub_prompts(&log_b);
     assert_eq!(prompts_b_after_t6.len(), 3, "{prompts_b_after_t6:?}");
     assert!(
         !prompts_b_after_t6[2].contains("<thread-history>"),
@@ -540,7 +489,7 @@ fn move_between_instances_sharing_continuation_key_resumes_session_and_resets_de
         vec!["ses-shared-1".to_string()],
         "shared-key move must resume the same session ID"
     );
-    let prompts_b = rpc_prompts(&log_b);
+    let prompts_b = stub_prompts(&log_b);
     assert_eq!(prompts_b.len(), 1, "{prompts_b:?}");
     assert!(
         !prompts_b[0].contains("<thread-history>"),
@@ -606,7 +555,7 @@ fn a_shared_session_gets_task_progress_after_a_slash_command_without_repeating_h
     }
     assert_eq!(rpc_loads(&log).len(), 1);
     assert_eq!(resume(&mut peer, &parent)["session_instance"], "next");
-    let messages = rpc_prompts(&log);
+    let messages = stub_prompts(&log);
     assert_eq!(messages.len(), 3, "{messages:?}");
     assert_eq!(messages[0], "/custom");
     assert!(
@@ -692,7 +641,7 @@ fn shared_continuation_key_falls_back_to_handoff_when_resume_fails_or_starts_afr
     );
     let (_, t2) = send_req(&mut peer, &json!({ "op": "send", "thread": tid1, "text": "Move to B" }));
     assert_eq!(text_of(&turn_events(&mut peer, &tid1, t2)), "Recovered on B.");
-    let prompts_b = rpc_prompts(&log_fail);
+    let prompts_b = stub_prompts(&log_fail);
     assert_eq!(prompts_b.len(), 1, "{prompts_b:?}");
     assert!(
         prompts_b[0].contains("<thread-history>") && prompts_b[0].contains("Alpha secret token 111"),
@@ -711,7 +660,7 @@ fn shared_continuation_key_falls_back_to_handoff_when_resume_fails_or_starts_afr
     );
     let (_, t2) = send_req(&mut peer, &json!({ "op": "send", "thread": tid2, "text": "Move to C" }));
     assert_eq!(text_of(&turn_events(&mut peer, &tid2, t2)), "Fresh on C.");
-    let prompts_c = rpc_prompts(&log_afresh);
+    let prompts_c = stub_prompts(&log_afresh);
     assert_eq!(prompts_c.len(), 1, "{prompts_c:?}");
     assert!(
         prompts_c[0].contains("<thread-history>") && prompts_c[0].contains("Alpha secret token 222"),
@@ -814,12 +763,12 @@ fn cancel_pending_move_restores_mode_and_effort_and_retarget_commits_single_move
     let (_, t2) = send_req(&mut peer, &json!({ "op": "send", "thread": tid, "text": "Still on A" }));
     assert_eq!(text_of(&turn_events(&mut peer, &tid, t2)), "A turn 2");
     assert_eq!(
-        rpc_prompts(&log_a).len(),
+        stub_prompts(&log_a).len(),
         2,
         "cancelling must keep A's session alive with no handoff"
     );
     assert!(
-        !rpc_prompts(&log_a)[1].contains("<thread-history>"),
+        !stub_prompts(&log_a)[1].contains("<thread-history>"),
         "cancelled move must not inject <thread-history>"
     );
 
@@ -846,7 +795,7 @@ fn cancel_pending_move_restores_mode_and_effort_and_retarget_commits_single_move
     assert_eq!(moves.len(), 1, "{after_c}");
     assert_eq!(moves[0]["from_instance"], "oc-a", "{after_c}");
     assert_eq!(moves[0]["to_instance"], "oc-c", "{after_c}");
-    assert!(rpc_prompts(&log_b).is_empty(), "B must never have received a prompt");
+    assert!(stub_prompts(&log_b).is_empty(), "B must never have received a prompt");
 
     lever.signal(libc::SIGTERM);
     assert_eq!(lever.wait().code(), Some(0));
@@ -923,7 +872,7 @@ fn move_a_to_b_to_a_after_turn_on_b_retires_b_and_starts_fresh_on_a_with_handoff
         "returning to A after B ran must start fresh instead of resuming A's stale session: {:?}",
         rpc_loads(&log_a)
     );
-    let prompts_a = rpc_prompts(&log_a);
+    let prompts_a = stub_prompts(&log_a);
     assert_eq!(prompts_a.len(), 2, "{prompts_a:?}");
     assert!(
         prompts_a[1].contains("<thread-history>")
@@ -1091,12 +1040,12 @@ fn mode_tightening_never_loosens_and_set_mode_while_pending_does_not_touch_old_s
         &json!({ "op": "send", "thread": null, "instance": "oc-a", "mode": "full-access", "text": "Full" }),
     );
     assert_eq!(text_of(&turn_events(&mut peer, &tid_full, 1)), "A1");
-    let mode_sets_before = rpc_mode_sets(&log_a).len();
+    let mode_sets_before = stub_modes_set(&log_a).len();
 
     let to_b = set_model_req(&mut peer, &tid_full, Some("acp-b"), "b/m1");
     assert_eq!(to_b["mode"], "ask-first", "{to_b}");
     assert_eq!(
-        rpc_mode_sets(&log_a).len(),
+        stub_modes_set(&log_a).len(),
         mode_sets_before,
         "tightening a pending move must not send set_mode to A's live slot"
     );
@@ -1114,7 +1063,7 @@ fn mode_tightening_never_loosens_and_set_mode_while_pending_does_not_touch_old_s
     assert_eq!(mode_reply["reply"], "mode-set", "{mode_reply}");
     assert_eq!(mode_reply["mode"], "ask-first", "{mode_reply}");
     assert_eq!(
-        rpc_mode_sets(&log_a).len(),
+        stub_modes_set(&log_a).len(),
         mode_sets_before,
         "set-mode while move is pending must not touch A's live slot"
     );
@@ -1351,7 +1300,7 @@ fn failed_and_stopped_first_turn_after_move_preserves_handoff_and_records_failur
         &json!({ "op": "send", "thread": tid_post, "text": "Retry second" }),
     );
     assert_eq!(text_of(&turn_events(&mut peer, &tid_post, t3)), "Recovered!");
-    let prompts_post = rpc_prompts(&log_fail_prompt);
+    let prompts_post = stub_prompts(&log_fail_prompt);
     assert_eq!(prompts_post.len(), 2, "{prompts_post:?}");
     assert!(
         prompts_post[1].contains("<thread-history>") && prompts_post[1].contains("Context worth preserving."),
@@ -1380,7 +1329,7 @@ fn failed_and_stopped_first_turn_after_move_preserves_handoff_and_records_failur
         &mut peer,
         &json!({ "op": "send", "thread": tid_stop, "instance": "acp-stop", "text": "Stop before text" }),
     );
-    wait_until("acp-stop prompt received", || !rpc_prompts(&log_stop).is_empty());
+    wait_until("acp-stop prompt received", || !stub_prompts(&log_stop).is_empty());
     write_frame(&mut peer, &json!({ "op": "stop", "thread": tid_stop, "turn": t2 })).unwrap();
     assert_eq!(read_reply(&mut peer)["reply"], "ok");
     read_until(&mut peer, |f| f["event"] == "stopped" && f["thread"] == tid_stop);
@@ -1390,7 +1339,7 @@ fn failed_and_stopped_first_turn_after_move_preserves_handoff_and_records_failur
         &json!({ "op": "send", "thread": tid_stop, "text": "After stop" }),
     );
     assert_eq!(text_of(&turn_events(&mut peer, &tid_stop, t3)), "Delivered after stop.");
-    let prompts_stop = rpc_prompts(&log_stop);
+    let prompts_stop = stub_prompts(&log_stop);
     assert_eq!(prompts_stop.len(), 2, "{prompts_stop:?}");
     assert!(
         prompts_stop[1].contains("<thread-history>") && prompts_stop[1].contains("Context worth preserving."),
@@ -1507,7 +1456,7 @@ fn unloaded_needs_history_threads_shared_vs_non_shared_runnable_vs_off() {
         &json!({ "op": "send", "thread": tid1, "text": "What fruit?" }),
     );
     assert_eq!(text_of(&turn_events(&mut peer, &tid1, t_b)), "Moved to B.");
-    let prompts_b = rpc_prompts(&log_b);
+    let prompts_b = stub_prompts(&log_b);
     assert_eq!(prompts_b.len(), 1, "{prompts_b:?}");
     assert!(
         prompts_b[0].contains("Got it, banana noted."),
@@ -1703,7 +1652,7 @@ fn rescue_off_or_removed_instance_and_quiet_waits_and_queued_messages() {
     );
     assert_eq!(text_of(&turn_events(&mut peer, &tid3, t2_c)), "Rescued on B.");
     assert!(
-        rpc_prompts(&log_b).iter().any(|p| p.contains("From removed C.")),
+        stub_prompts(&log_b).iter().any(|p| p.contains("From removed C.")),
         "rescue off removed instance must hand off prior turns"
     );
 
@@ -2325,8 +2274,8 @@ fn pending_move_set_model_preserves_explicit_mode_and_effort_and_never_touches_o
     );
     assert_eq!(text_of(&turn_events(&mut peer, &tid, 1)), "A1");
 
-    let effort_sets_before = rpc_effort_sets(&log_a).len();
-    let mode_sets_before = rpc_mode_sets(&log_a).len();
+    let effort_sets_before = stub_config_set(&log_a, "effort").len();
+    let mode_sets_before = stub_modes_set(&log_a).len();
 
     assert_eq!(
         set_model_req(&mut peer, &tid, Some("oc-b"), "b/m1")["reply"],
@@ -2348,12 +2297,12 @@ fn pending_move_set_model_preserves_explicit_mode_and_effort_and_never_touches_o
     assert_eq!(effort_reply["effort"], "low", "{effort_reply}");
 
     assert_eq!(
-        rpc_mode_sets(&log_a).len(),
+        stub_modes_set(&log_a).len(),
         mode_sets_before,
         "set-mode during pending move must not touch A's live slot"
     );
     assert_eq!(
-        rpc_effort_sets(&log_a).len(),
+        stub_config_set(&log_a, "effort").len(),
         effort_sets_before,
         "set-effort during pending move must not touch A's live slot"
     );
@@ -2765,9 +2714,9 @@ fn session_start_mirror_effort_reconciles_uncached_model_before_background_probe
         "session-start mirror_effort must reconcile unsupported tentative effort: {after_b}"
     );
     assert!(
-        !rpc_effort_sets(&log_b).iter().any(|e| e == "high"),
+        !stub_config_set(&log_b, "effort").iter().any(|e| e == "high"),
         "unsupported effort must never be sent to B: {:?}",
-        rpc_effort_sets(&log_b)
+        stub_config_set(&log_b, "effort")
     );
 
     let (tid2, _) = send_req(
@@ -2788,9 +2737,9 @@ fn session_start_mirror_effort_reconciles_uncached_model_before_background_probe
         "session-start mirror_effort must clear effort when target offers none: {after_c}"
     );
     assert!(
-        rpc_effort_sets(&log_c).is_empty(),
+        stub_config_set(&log_c, "effort").is_empty(),
         "model without efforts must not receive effort config option: {:?}",
-        rpc_effort_sets(&log_c)
+        stub_config_set(&log_c, "effort")
     );
 
     lever.signal(libc::SIGTERM);
@@ -2898,7 +2847,7 @@ fn zero_turn_thread_cross_instance_set_model_skips_pending_move_and_handoff() {
     assert!(after_turn.get("pending_move").is_none(), "{after_turn}");
     assert!(after_turn.get("moves").is_none(), "{after_turn}");
 
-    let prompts_b = rpc_prompts(&log_b);
+    let prompts_b = stub_prompts(&log_b);
     assert!(
         prompts_b.iter().any(|p| p.contains("First real turn")),
         "expected first turn prompt on B: {prompts_b:?}"
@@ -3104,7 +3053,7 @@ fn send_with_instance_rescues_idle_thread_with_stuck_queued_messages_in_fifo_ord
     assert_eq!(text_of(&turn_events(&mut peer, &tid, 2)), "B handled first.");
     assert_eq!(text_of(&turn_events(&mut peer, &tid, 3)), "B handled second.");
 
-    let prompts_b = rpc_prompts(&log_b);
+    let prompts_b = stub_prompts(&log_b);
     assert_eq!(prompts_b.len(), 2, "{prompts_b:?}");
     assert!(prompts_b[0].contains("First queued message"), "{}", prompts_b[0]);
     assert!(prompts_b[0].contains("<thread-history>"), "{}", prompts_b[0]);
@@ -3188,7 +3137,7 @@ fn repointing_instance_preserves_persisted_session_continuation_key() {
         !loads_b.is_empty(),
         "repointing A to store Y must not break shared-store resume on B (store X): {loads_b:?}"
     );
-    let prompts_b = rpc_prompts(&log_b);
+    let prompts_b = stub_prompts(&log_b);
     assert!(
         !prompts_b.iter().any(|p| p.contains("<thread-history>")),
         "shared-store resume must not inject <thread-history>: {prompts_b:?}"
