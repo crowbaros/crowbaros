@@ -17,7 +17,7 @@ enum Request {
 struct Interfaces {
     snapshot: Mutex<NetworkSnapshot>,
     requests: Mutex<Vec<Request>>,
-    failure: Mutex<Option<String>>,
+    outcome: Mutex<Option<Result<NetworkSnapshot, String>>>,
 }
 
 fn station(snapshot: &mut NetworkSnapshot) -> &mut WifiStation {
@@ -30,10 +30,10 @@ fn station(snapshot: &mut NetworkSnapshot) -> &mut WifiStation {
 impl Interfaces {
     fn record(&self, request: Request) -> Result<(), NetworkError> {
         self.requests.lock().unwrap().push(request);
-        match self.failure.lock().unwrap().take() {
-            Some(error) => Err(NetworkError::Failed(error)),
-            None => Ok(()),
+        if let Some(result) = self.outcome.lock().unwrap().take() {
+            *self.snapshot.lock().unwrap() = result.map_err(NetworkError::Failed)?;
         }
+        Ok(())
     }
 
     fn update(&self, change: impl FnOnce(&mut WifiStation)) {
@@ -78,7 +78,7 @@ fn open<'a>(
     let interfaces = Arc::new(Interfaces {
         snapshot: Mutex::new(snapshot),
         requests: Mutex::new(Vec::new()),
-        failure: Mutex::new(None),
+        outcome: Mutex::new(None),
     });
     backends.network = interfaces.clone();
     app.update(crate::bind_settings_keys);
@@ -399,7 +399,7 @@ fn the_keyboard_can_show_hide_cancel_and_submit_a_masked_connection(cx: &mut Tes
 fn a_failed_connection_keeps_the_network_available_for_retry(cx: &mut TestAppContext) {
     let dir = tempfile::tempdir().unwrap();
     let (_, interfaces, cx) = open(cx, &dir, |_| {});
-    *interfaces.failure.lock().unwrap() = Some("Check the passphrase.".into());
+    *interfaces.outcome.lock().unwrap() = Some(Err("Check the passphrase.".into()));
     for attempt in 1..=2 {
         click_control(cx, Role::Button, "CoffeeShop");
         click_control(cx, Role::Button, "Connect to CoffeeShop");
@@ -779,4 +779,34 @@ fn two_short_networks_stay_readable_while_tabbing_in_either_direction() {
         pair(cx);
     }
     assert!(interfaces.requests().is_empty());
+}
+
+#[gpui::test]
+fn a_saved_network_moves_to_the_top_after_a_click_without_losing_its_actions(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let (view, interfaces, cx) = open(cx, &dir, saved_and_open);
+    let scroll = cx.read(|cx| view.read(cx).navigation.content.clone());
+    let mut connected = interfaces.fetch();
+    let wifi = station(&mut connected);
+    wifi.connected_ssid = Some("Library".into());
+    wifi.networks[0].connected = false;
+    wifi.networks[2].connected = true;
+    wifi.networks.swap(0, 2);
+    *interfaces.outcome.lock().unwrap() = Some(Ok(connected));
+    resize(cx, 213., 133.);
+    click_control(cx, Role::Button, "Refresh");
+    keypress(cx, "shift-tab");
+    keypress(cx, "shift-tab");
+    focused(cx, Role::Button, "Library");
+    click_control(cx, Role::Button, "Library");
+    click_control(cx, Role::Button, "Connect to Library");
+    assert_eq!(
+        interfaces.requests(),
+        [Request::Connect("/example/saved".into(), false)]
+    );
+    focused(cx, Role::Button, "Library");
+    fits_page(cx, &scroll, "Library");
+    fits_page(cx, &scroll, "Network actions");
+    keypress(cx, "tab");
+    focused(cx, Role::Button, "Disconnect Library");
 }
