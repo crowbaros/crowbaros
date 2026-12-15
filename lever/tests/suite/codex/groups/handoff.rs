@@ -968,6 +968,67 @@ fn a_person_can_retry_a_failed_move_with_queued_input_and_a_ready_group() {
 }
 
 #[test]
+fn a_promoted_assignment_keeps_its_directory_check_after_the_source_is_deleted() {
+    for replace in [false, true] {
+        let dir = TempDir::new();
+        let project = dir.0.join("project");
+        std::fs::create_dir(&project).unwrap();
+        let (lever, mut peer, parent) = review_parent_in(&dir.0, Vec::new(), &project);
+        let hold = dir.0.join("hold-review");
+        std::fs::write(&hold, "").unwrap();
+        let task = call(&mut peer, review(&parent, "one", "Private review"));
+        let child = task["child"].as_str().unwrap();
+        wait_until("the child to open", || dir.0.join("checking-review").exists());
+        let mut watcher = handshake(&lever.person);
+        resume(&mut watcher, child);
+        let promote = json!({"op":"promote","thread":child,"task":task["task"]});
+        assert_eq!(call(&mut peer, promote)["reply"], "ok");
+        assert_eq!(
+            call(&mut peer, json!({"op":"archive","thread":parent}))["reply"],
+            "archived"
+        );
+        assert_eq!(
+            call(&mut peer, json!({"op":"delete","thread":parent}))["reply"],
+            "deleted"
+        );
+        if replace {
+            std::fs::rename(&project, dir.0.join("saved")).unwrap();
+            std::fs::create_dir(&project).unwrap();
+        }
+        std::fs::remove_file(hold).unwrap();
+        let events = turn_events(&mut watcher, child, 1);
+        assert_eq!(
+            events.last().unwrap()["event"],
+            if replace { "failed" } else { "done" },
+            "{events:?}"
+        );
+        assert_eq!(dir.0.join("reviews").exists(), !replace);
+    }
+}
+
+#[test]
+fn a_parent_keeps_its_project_until_an_independent_child_returns_the_original_result() {
+    let dir = TempDir::new();
+    let (lever, mut peer, parent) = review_parent(&dir.0);
+    let task = call(&mut peer, review(&parent, "one", "part 1"));
+    wait_until("the child to start", || dir.0.join("ready-1").exists());
+    let promote = json!({"op":"promote","thread":task["child"],"task":task["task"]});
+    assert_eq!(call(&mut peer, promote)["reply"], "ok");
+    let (thread, n) = send(&mut peer, Some(&parent), "move parent");
+    assert_eq!(text_of(&turn_events(&mut peer, &thread, n)), "declined");
+    let target = dir.0.join("other");
+    let project = json!({"op":"make-project","thread":parent,"path":target});
+    let blocked = call(&mut peer, project.clone());
+    assert_eq!(blocked["code"], "refused", "{blocked}");
+    assert!(!target.exists());
+    std::fs::write(dir.0.join("release-1"), "").unwrap();
+    assert_eq!(report(&mut peer, &parent, n)[0]["answer"], "Finding 1");
+    expect_delivery(&store(&lever), "delivered");
+    assert_eq!(call(&mut peer, project)["reply"], "project-made");
+    assert_eq!(resume(&mut peer, &parent)["cwd"], target.to_str().unwrap());
+}
+
+#[test]
 fn a_replacement_folder_while_the_child_opens_keeps_the_brief_in_lever() {
     let dir = TempDir::new();
     let project = dir.0.join("project");

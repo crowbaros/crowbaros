@@ -2198,10 +2198,11 @@ impl Service {
         let Some(folder) = result.folder() else {
             return Err(refused("The task folder could not be checked."));
         };
-        if !self
-            .recorded()
-            .task_folder_matches(child, folder, TaskEvidence::Assignment(active.turn))
-            .map_err(|err| error_outcome(ErrorCode::StorageError, &err))?
+        if !active.from_person
+            && !self
+                .recorded()
+                .task_folder_matches(child, folder, TaskEvidence::Assignment(active.turn))
+                .map_err(|err| error_outcome(ErrorCode::StorageError, &err))?
         {
             return Err(refused("The task’s folder changed before the message was sent."));
         }

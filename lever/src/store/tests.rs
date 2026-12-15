@@ -2872,6 +2872,8 @@ fn upgrading_a_v24_parent_requires_its_session_to_confirm_access_again() {
         .execute_batch(
             "ALTER TABLE threads DROP COLUMN access_session_id;
              ALTER TABLE task_groups DROP COLUMN folder_id;
+             ALTER TABLE promotions DROP COLUMN child_turn;
+             ALTER TABLE promotions DROP COLUMN folder_id;
              UPDATE meta SET value='24' WHERE key='schema_version';",
         )
         .unwrap();

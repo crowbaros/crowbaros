@@ -140,8 +140,9 @@ impl Store {
     ) -> Result<bool, String> {
         match evidence {
             TaskEvidence::Assignment(turn) => self.conn.query_row(
-                "SELECT NOT EXISTS(SELECT 1 FROM tasks t JOIN task_groups g ON g.id=t.group_id
-                 WHERE t.child_thread=?1 AND t.child_turn=?3 AND g.folder_id IS NOT ?2)",
+                "SELECT EXISTS(SELECT 1 FROM tasks t JOIN task_groups g ON g.id=t.group_id
+                 WHERE t.child_thread=?1 AND t.child_turn=?3 AND g.folder_id=?2
+                 UNION ALL SELECT 1 FROM promotions WHERE child_thread=?1 AND child_turn=?3 AND folder_id=?2)",
                 params![thread, identity, turn as i64],
                 |row| row.get(0),
             ),

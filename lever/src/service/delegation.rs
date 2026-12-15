@@ -94,10 +94,10 @@ pub(super) fn check_review_change(
             "A read-only child keeps its original folder, harness, Model, effort and access.".into(),
         ));
     }
-    if changes_scope && record.review_count(thread, None).map_err(storage)? != 0 {
+    if changes_scope && record.needs_task_handoff(thread).map_err(storage)? {
         return Err((
             ErrorCode::Refused,
-            "Finish the active task before changing this thread’s folder or access.".into(),
+            "Wait for the tasks and their results before changing this thread’s folder.".into(),
         ));
     }
     Ok(())
