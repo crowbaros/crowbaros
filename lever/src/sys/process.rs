@@ -396,6 +396,15 @@ pub struct ProcEvents {
     fd: OwnedFd,
 }
 
+fn reserve_process_event_buffer(fd: &OwnedFd) {
+    use rustix::net::sockopt::{set_socket_recv_buffer_size, socket_recv_buffer_size};
+
+    const BURST_BYTES: usize = 1024 * 1024;
+    if socket_recv_buffer_size(fd).is_ok_and(|size| size < BURST_BYTES) {
+        let _ = set_socket_recv_buffer_size(fd, BURST_BYTES);
+    }
+}
+
 impl ProcEvents {
     /// Opens the connector and asks the kernel to send events.
     pub fn open() -> io::Result<Self> {
@@ -429,6 +438,7 @@ impl ProcEvents {
         if rc < 0 {
             return Err(io::Error::last_os_error());
         }
+        reserve_process_event_buffer(&events.fd);
         events.send_op(PROC_CN_MCAST_LISTEN)?;
         Ok(events)
     }
@@ -460,9 +470,7 @@ impl ProcEvents {
         Ok(())
     }
 
-    /// Reads every event that waits, without blocking. The socket holds a
-    /// few hundred at most and a read is far quicker than a fork, so this
-    /// ends.
+    /// Reads every event that waits, without blocking.
     pub fn read(&self) -> ProcEventBatch {
         let mut batch = ProcEventBatch::default();
         let mut buf = [0u8; 4096];
@@ -773,6 +781,27 @@ mod tests {
     use std::time::{Duration, Instant};
 
     const ALONE: &str = "REAPER_TEST_IN_A_PROCESS_OF_ITS_OWN";
+
+    #[test]
+    fn the_process_event_socket_has_room_for_a_burst_up_to_the_kernel_limit() {
+        use rustix::net::sockopt::{set_socket_recv_buffer_size, socket_recv_buffer_size};
+
+        let socket: OwnedFd = std::os::unix::net::UnixDatagram::unbound().unwrap().into();
+        set_socket_recv_buffer_size(&socket, 1024 * 1024).unwrap();
+        let needed = socket_recv_buffer_size(&socket).unwrap().min(1024 * 1024);
+        set_socket_recv_buffer_size(&socket, 4096).unwrap();
+        reserve_process_event_buffer(&socket);
+        let available = socket_recv_buffer_size(&socket).unwrap();
+        assert!(
+            available >= needed,
+            "process event queue has {available} bytes, needs {needed}"
+        );
+
+        set_socket_recv_buffer_size(&socket, 4 * 1024 * 1024).unwrap();
+        let large = socket_recv_buffer_size(&socket).unwrap();
+        reserve_process_event_buffer(&socket);
+        assert!(socket_recv_buffer_size(&socket).unwrap() >= large);
+    }
 
     #[test]
     fn orphan_reaper_and_pgid_check_capture_start_time_and_pgrp() {
