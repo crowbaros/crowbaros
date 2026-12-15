@@ -671,15 +671,11 @@ fn the_input_region_leaves_the_label_strip_to_the_window_above_the_dock(cx: &mut
 
 #[gpui::test]
 fn the_dock_waits_for_the_first_frame_before_committing_its_input_region(cx: &mut TestAppContext) {
-    let (dock, win) = with_display(cx, 4, 0, 1280);
-    win.update(|w, cx| {
-        dock.update(cx, |dock, cx| {
-            dock.drawn = false;
-            dock.input_region = None;
-            let _ = gpui::Render::render(dock, w, cx);
-            assert!(dock.input_region.is_none());
-        });
-    });
+    let model = test_model(LauncherClient::default(), cx);
+    let (dock, win) = cx.add_window_view(|_, _| Dock::new(model, crate::ui::DOCK_WIDTH));
+    win.run_until_parked();
+    win.update(|_, cx| assert!(dock.read(cx).input_region.is_none()));
+    win.update(gpui::Window::simulate_next_frame);
     win.run_until_parked();
     win.update(|_, cx| assert!(dock.read(cx).input_region.is_some()));
 }
