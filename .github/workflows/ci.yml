@@ -413,6 +413,12 @@ jobs:
             case " $AFFECTED " in *" $p "*) args+=(-p "$p") ;; esac
           done
           if (( ${#args[@]} )); then
+            dependencies=$(cargo tree --locked --no-default-features --color never --prefix none "${args[@]}")
+            if grep -q '^gpui-pre ' <<< "$dependencies"; then
+              echo "The headless tests pull in GPUI. Check the dependency path below."
+              cargo tree --locked --no-default-features "${args[@]}" --invert gpui-pre
+              exit 1
+            fi
             cargo clippy --locked --no-default-features --all-targets "${args[@]}" -- -D warnings
             set -o pipefail
             cargo test --locked --no-default-features "${args[@]}" 2>&1 | python3 -u .github/workflows/suite_times.py "Without GPUI"
