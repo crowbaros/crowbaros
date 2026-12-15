@@ -243,11 +243,13 @@ impl Controls {
                             .px_0()
                             .gap_2()
                             .when(wrap, |d| d.gap_1().h(px(28.)))
-                            .child(div().text_size(px(12.)).text_color(rgb(p.muted)).child(if locked {
-                                "On"
-                            } else {
-                                "Off"
-                            }))
+                            .when(!wrap, |d| {
+                                d.child(div().text_size(px(12.)).text_color(rgb(p.muted)).child(if locked {
+                                    "On"
+                                } else {
+                                    "Off"
+                                }))
+                            })
                             .child(toggle_pill(locked, p)),
                     )
                     .when(locked, |d| {
