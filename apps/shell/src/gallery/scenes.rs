@@ -1147,17 +1147,21 @@ pub(super) fn scene(name: &str) -> Scene {
                     DEFAULT_OPENCODE_PROGRAM, HarnessInstanceConfig, HarnessInstanceStatus, HarnessKind,
                     InstanceModelsConfig, InstanceState, InstancesSnapshot,
                 };
-                let mut thread = settled();
-                thread.thread = "t-picker-move".into();
+                let mut thread = moved_thread();
+                thread.turns.truncate(1);
+                thread.moves.clear();
+                thread.pending_move = None;
                 thread.instance = Some("claude-code".into());
                 thread.session_instance = Some("claude-code".into());
                 thread.harness_name = Some("Claude Code".into());
                 thread.model = Some("claude-sonnet-4-6".into());
+                thread.effort = Some("medium".into());
                 thread.mode = Some("accept-edits".into());
+                let list = threads_with_move(&thread);
                 vec![
                     connected(Some(thread)),
                     home(),
-                    threads("done"),
+                    list,
                     AgentEvent::Instances(InstancesSnapshot {
                         project_delegation: vec![],
                         delegation: Default::default(),
@@ -1302,10 +1306,12 @@ pub(super) fn scene(name: &str) -> Scene {
                     sensitive_env_set: Vec::new(),
                     keyring_locked: false,
                 };
+                let thread = moved_thread();
+                let list = threads_with_move(&thread);
                 vec![
-                    connected(Some(moved_thread())),
+                    connected(Some(thread)),
                     home(),
-                    threads("done"),
+                    list,
                     AgentEvent::Instances(InstancesSnapshot {
                         project_delegation: vec![],
                         delegation: Default::default(),

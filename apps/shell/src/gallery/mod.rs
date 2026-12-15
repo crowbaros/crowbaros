@@ -538,6 +538,17 @@ mod tests {
                 let _ = controller.handle_intent(intent);
             }
             let state = controller.state();
+            if matches!(name, "picker-move" | "thread-moved") {
+                let selected = state
+                    .threads()
+                    .iter()
+                    .find(|row| Some(row.thread.as_str()) == state.thread())
+                    .unwrap_or_else(|| panic!("{name}: no selected thread"));
+                assert_eq!(selected.instance.as_deref(), state.active_instance(), "{name}");
+                assert_eq!(selected.model, state.shown_model(), "{name}");
+                assert_eq!(selected.mode, state.shown_mode(), "{name}");
+                assert_eq!(selected.effort, state.shown_effort(), "{name}");
+            }
             match name {
                 "first-run" => assert!(state.needs_first_run_card() && state.needs_model_choice(), "{name}"),
                 "first-run-no-harness" => assert!(state.needs_first_run_card() && state.no_harness(), "{name}"),
