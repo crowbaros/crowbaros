@@ -1377,6 +1377,9 @@ fn a_narrow_picker_names_the_destination_and_keeps_settings_in_reach(cx: &mut gp
         for message in [
             json!({"reply":"resumed", "thread":"parent", "instance":"work", "model":"example", "effort":"medium",
                 "mode":"accept-edits","turns":[{"turn":1,"message":"Check the work","state":"done","answer":"Done"}]}),
+            json!({"reply":"models", "instance":"work", "supported":true,
+                "models":[{"id":"example","name":"Example"}],
+                "modes":[{"id":"accept-edits","name":"Accept edits"},{"id":"ask-first","name":"Ask first"}]}),
             json!({"reply":"models", "instance":"target", "supported":true,
                 "models":models,
                 "modes":[{"id":"ask-first","name":"Ask first"}]}),
@@ -1422,7 +1425,7 @@ fn a_narrow_picker_names_the_destination_and_keeps_settings_in_reach(cx: &mut gp
         (Role::Button, "Model 1"),
         (Role::Switch, "Free hosted Models"),
         (Role::Button, "Lever Settings"),
-        (Role::Status, "Current effort, Medium"),
+        (Role::Button, "Current settings · Medium effort · Accept edits"),
         (Role::Status, "Picking a Model moves this thread to OpenCode"),
     ] {
         let (_, node) = tree
@@ -1451,6 +1454,34 @@ fn a_narrow_picker_names_the_destination_and_keeps_settings_in_reach(cx: &mut gp
     let last = tree.nodes.iter().find(|(id, _)| *id == tree.focus).unwrap();
     let bounds = last.1.bounds().expect("The last Model scrolls into view on Tab");
     assert!(bounds.height() >= 26. * scale, "{bounds:?}");
+    let expanded = |win: &mut gpui::VisualTestContext, open| {
+        let tree = crowbar_ui::capture_window_tree(win).unwrap();
+        assert!(tree.nodes.iter().any(|(_, node)| {
+            node.role() == Role::Button
+                && node.label() == Some("Current settings · Medium effort · Accept edits")
+                && node.is_expanded() == Some(open)
+        }));
+        assert!(
+            !tree
+                .nodes
+                .iter()
+                .any(|(_, node)| { node.role() == Role::Status && node.label() == Some("Current effort, Medium") })
+        );
+        view.read_with(win, |v, _| {
+            let frame = v.frame.borrow();
+            assert_eq!(
+                frame.controls.iter().any(|(id, _, _)| id == "picker-mode:accept-edits"),
+                open
+            );
+        });
+    };
+    expanded(win, false);
+    win.simulate_keystrokes("tab");
+    assert!(focused(win, "Current settings · Medium effort · Accept edits"));
+    win.simulate_keystrokes("enter");
+    expanded(win, true);
+    win.simulate_keystrokes("enter");
+    expanded(win, false);
     assert!(tree.nodes.iter().any(|_| {
         win.simulate_keystrokes("tab");
         focused(win, "Free hosted Models")
@@ -1474,6 +1505,18 @@ fn a_narrow_picker_names_the_destination_and_keeps_settings_in_reach(cx: &mut gp
                 "{height} {settings:?}"
             );
         });
+    }
+    win.simulate_keystrokes("shift-tab shift-tab enter");
+    expanded(win, true);
+    for label in ["Accept edits", "Ask first", "Free hosted Models", "Lever Settings"] {
+        win.simulate_keystrokes("tab");
+        win.update(gpui::Window::simulate_next_frame);
+        win.run_until_parked();
+        assert!(focused(win, label), "{label}");
+        let tree = crowbar_ui::capture_window_tree(win).unwrap();
+        let (_, node) = tree.nodes.iter().find(|(id, _)| *id == tree.focus).unwrap();
+        let bounds = node.bounds().unwrap_or_else(|| panic!("{label} is out of view"));
+        assert!(bounds.height() >= 24. * scale, "{label} {bounds:?}");
     }
     win.simulate_keystrokes("escape");
     view.read_with(win, |v, _| assert!(!v.picker_open));

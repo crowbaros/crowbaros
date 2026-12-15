@@ -546,9 +546,9 @@ historical behavior evidence, not a current Fedora workflow.
   provider for each match. On an idle thread, picking a harness lets
   the person browse its Models without moving the thread. A note
   names the destination and says when to choose access or how the mode
-  will change. Effort and mode still refer to the current harness.
-  Browsing back to the live session
-  during a pending move shows which harness the thread will stay on.
+  will change. When browsing a destination, expand **Current settings**
+  to adjust the current harness’s effort and mode. Browsing back to the
+  live session during a pending move shows which harness the thread will stay on.
   Picking a Model sends `set-model` with that instance. While a turn works, other
   harnesses are dimmed and locked until the turn ends. When a
   thread moves between harnesses, a centered heading appears in the
@@ -577,7 +577,7 @@ historical behavior evidence, not a current Fedora workflow.
   The thread list shows the same icon on each row. A pick there sets the thread as `/model`, `/effort`, and `/mode` do,
   and leaves what the message box holds. Escape, the control again, or a
   click anywhere else puts the picker away. Tab moves through its
-  harnesses, providers, Models, effort levels, modes, the free hosted
+  harnesses, providers, Models, current settings, the free hosted
   Models switch when available, and Lever Settings. The focused item
   scrolls into view. Enter picks it. The picker shows over a list a slash in the
   message box would bring up. A thread in full access, which
@@ -789,7 +789,7 @@ historical behavior evidence, not a current Fedora workflow.
   `wrap:<block>` of a block of code, `picker` and `mode`, which bring up the
   picker, and in it `picker-harness:<instance>`, `picker-provider:<id>`,
   `picker-model:<id>` (in a search, `picker-model:<instance>:<id>` for a
-  Model on a different harness), `picker-effort:<id>`, and
+  Model on a different harness), `picker-current-settings`, `picker-effort:<id>`, and
   `picker-mode:<id>`, and, of an open list, `command:<name>`, `choice:<value>`, and
   `provider:<id>`. A thread adds `root-allowance`. Model setup controls add
   `open-lever-settings`, `picker-settings` and, on OpenCode, `toggle-free-models`.

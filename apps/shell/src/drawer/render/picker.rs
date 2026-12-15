@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MIT
 use super::turn::field_fill;
 use super::*;
+use std::fmt::Write as _;
 
 pub(crate) fn shown_list<T>(picker_open: bool, list: Option<T>) -> Option<T> {
     list.filter(|_| !picker_open)
@@ -853,6 +854,67 @@ impl AgentSurface {
             })
     }
 
+    fn current_settings(&self, state: &agent::AgentState, p: Palette, cx: &mut Context<Self>) -> Stateful<Div> {
+        let mut summary = "Current settings".to_string();
+        if let Some(effort) = state.shown_effort().filter(|level| !level.is_empty()) {
+            let label = state.effort_label(state.shown_model().as_deref(), &effort);
+            let _ = write!(summary, " · {label} effort");
+        }
+        let mode = state.shown_mode();
+        let warning = mode.as_deref().is_some_and(unrestricted_writes);
+        if let Some(mode) = mode {
+            summary.push_str(" · ");
+            summary.push_str(&agent::mode_name(&mode, state.modes()));
+        }
+        let toggle = |this: &mut Self, cx: &mut Context<Self>| {
+            this.picker_show_current = !this.picker_show_current;
+            cx.notify();
+        };
+        div()
+            .id("picker-current-settings")
+            .role(Role::Button)
+            .aria_label(summary.clone())
+            .aria_expanded(self.picker_show_current)
+            .relative()
+            .w_full()
+            .min_h(px(28.))
+            .px(px(6.))
+            .rounded(px(style::RADIUS_S))
+            .flex()
+            .items_center()
+            .gap(px(6.))
+            .text_size(px(style::SMALL))
+            .text_color(rgb(p.muted))
+            .cursor_pointer()
+            .border_1()
+            .border_color(transparent_black())
+            .focus(move |s| s.border_color(rgb(p.focus)))
+            .hover(move |s| s.bg(rgb(style::hover_fill(p))).text_color(rgb(p.text)))
+            .child(icon(
+                if self.picker_show_current {
+                    "chevron-up"
+                } else {
+                    "chevron-down"
+                },
+                p.muted,
+                13.,
+            ))
+            .when(warning, |row| row.child(icon("shield-off", p.warning(), 13.)))
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .when(warning, |label| label.text_color(rgb(p.warning())))
+                    .child(summary),
+            )
+            .child(tracked(&self.frame, "picker-current-settings".into(), false))
+            .on_click(cx.listener(move |this, _, _, cx| toggle(this, cx)))
+            .on_action(cx.listener(move |this, _: &SendMessage, _, cx| {
+                cx.stop_propagation();
+                toggle(this, cx);
+            }))
+    }
+
     pub(super) fn picker_panel(
         &self,
         controller: &AgentRenderSnapshot,
@@ -1467,6 +1529,8 @@ impl AgentSurface {
         } else {
             picker_move_hint(state, harness_id, harness.map(|h| h.config.name.as_str()))
         };
+        let moving = move_hint.is_some();
+        let show_effort = !moving || !levels.is_empty() || effort.as_deref().is_none_or(str::is_empty);
         let harnesses = (!harnesses.is_empty()).then_some(harness_rail);
         let (above, beside) = if stacked { (harnesses, None) } else { (None, harnesses) };
         let columns = div()
@@ -1549,19 +1613,27 @@ impl AgentSurface {
                     .flex_col()
                     .gap(px(4.))
                     .when(locked, |d| d.opacity(0.55))
-                    .child(efforts)
-                    .child(modes)
-                    .when_some(
-                        mode.as_deref().and_then(crowbar_protocol::lever::AccessMode::parse),
-                        |row, policy| {
-                            row.child(
-                                div()
-                                    .text_size(px(style::SMALL))
-                                    .text_color(rgb(p.muted))
-                                    .child(policy.description()),
-                            )
-                        },
-                    ),
+                    .when(moving, |d| {
+                        d.child(picker_tab(
+                            self.current_settings(state, p, cx),
+                            &[&panel_scroll],
+                            window,
+                            cx,
+                        ))
+                    })
+                    .when(!moving || self.picker_show_current, |d| {
+                        d.when(show_effort, |d| d.child(efforts)).child(modes).when_some(
+                            mode.as_deref().and_then(crowbar_protocol::lever::AccessMode::parse),
+                            |row, policy| {
+                                row.child(
+                                    div()
+                                        .text_size(px(style::SMALL))
+                                        .text_color(rgb(p.muted))
+                                        .child(policy.description()),
+                                )
+                            },
+                        )
+                    }),
             )
             .when(locked, |d| {
                 d.child(

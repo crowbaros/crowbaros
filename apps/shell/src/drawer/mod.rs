@@ -273,6 +273,7 @@ pub(crate) struct AgentSurface {
     pub(crate) picker_harness: Option<String>,
     /// The provider whose Models the picker shows.
     pub(crate) picker_provider: Option<String>,
+    picker_show_current: bool,
     /// What the person typed to find a Model in the picker.
     pub(crate) picker_search: Entity<crowbar_ui::TextInput>,
     _picker_sub: Subscription,
@@ -496,6 +497,7 @@ impl AgentSurface {
             picker_open: false,
             picker_harness: None,
             picker_provider: None,
+            picker_show_current: false,
             picker_search,
             _picker_sub: picker_sub,
             picker_closed: None,
@@ -808,6 +810,7 @@ impl AgentSurface {
     pub(crate) fn pick_harness(&mut self, harness: String, cx: &mut Context<Self>) {
         self.picker_harness = Some(harness);
         self.picker_provider = None;
+        self.picker_show_current = false;
         self.picker_search.update(cx, |input, cx| input.set_text("", cx));
         cx.notify();
     }
@@ -835,6 +838,7 @@ impl AgentSurface {
         self.picker_open = true;
         self.picker_harness = None;
         self.picker_provider = None;
+        self.picker_show_current = false;
         self.picker_search.update(cx, |input, cx| input.set_text("", cx));
         self.dispatch_intent(AgentIntent::PickerOpened, window, cx);
         window.focus(&self.picker_search.focus_handle(cx), cx);
