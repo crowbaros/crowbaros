@@ -2,6 +2,7 @@
 //! Window-tree audit and tree-driven click tests for Studio Settings (#542).
 
 mod accents;
+mod compact;
 mod history;
 
 pub(crate) fn publish_accent(
