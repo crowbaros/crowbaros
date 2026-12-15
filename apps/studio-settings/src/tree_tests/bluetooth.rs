@@ -245,3 +245,139 @@ fn keyboard_power_and_discovery_controls_follow_the_reported_state(cx: &mut Test
         ]
     );
 }
+
+#[gpui::test]
+fn tab_opens_one_device_at_a_time_and_escape_returns_to_its_name(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let (_, radio, cx) = open(cx, &dir, |_| {});
+    resize(cx, 213., 133.);
+    for _ in 0..4 {
+        keypress(cx, "tab");
+    }
+    focused(cx, Role::Button, "Studio Headphones");
+    let details = description(cx, Role::Button, "Studio Headphones");
+    for item in ["Paired", "90%", "02:00:00:00:00:10"] {
+        assert!(details.contains(item));
+    }
+    let closed = assert_window_tree(cx);
+    assert!(closed.find(Role::Button, "Forget Studio Headphones").is_none());
+    assert!(closed.find(Role::Button, "Connect to Studio Headphones").is_none());
+    keypress(cx, "enter");
+    keypress(cx, "tab");
+    focused(cx, Role::Button, "Connect to Studio Headphones");
+    keypress(cx, "tab");
+    focused(cx, Role::Button, "Forget Studio Headphones");
+    keypress(cx, "escape");
+    focused(cx, Role::Button, "Studio Headphones");
+    keypress(cx, "tab");
+    focused(cx, Role::Button, "Desk Mouse");
+    keypress(cx, "space");
+    keypress(cx, "tab");
+    focused(cx, Role::Button, "Pair with Desk Mouse");
+    let mouse = assert_window_tree(cx);
+    assert!(mouse.find(Role::Button, "Forget Desk Mouse").is_none());
+    assert!(mouse.find(Role::Button, "Connect to Studio Headphones").is_none());
+    keypress(cx, "shift-tab");
+    focused(cx, Role::Button, "Desk Mouse");
+    assert!(radio.requests().is_empty());
+}
+
+#[gpui::test]
+fn connecting_disconnecting_and_forgetting_act_on_the_selected_device(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let (_, radio, cx) = open(cx, &dir, |_| {});
+    click_control(cx, Role::Button, "Desk Mouse");
+    visible(cx, Role::Button, "Pair with Desk Mouse");
+    click_control(cx, Role::Button, "Studio Headphones");
+    assert!(
+        assert_window_tree(cx)
+            .find(Role::Button, "Pair with Desk Mouse")
+            .is_none()
+    );
+    radio.reply(|_, devices| devices[0].connected = true);
+    click_control(cx, Role::Button, "Connect to Studio Headphones");
+    focused(cx, Role::Button, "Studio Headphones");
+    assert!(description(cx, Role::Button, "Studio Headphones").contains("Connected"));
+    radio.reply(|_, devices| devices[0].connected = false);
+    click_control(cx, Role::Button, "Disconnect Studio Headphones");
+    focused(cx, Role::Button, "Studio Headphones");
+    radio.reply(|_, devices| {
+        devices.remove(0);
+    });
+    click_control(cx, Role::Button, "Forget Studio Headphones");
+    focused(cx, Role::Button, "Refresh");
+    assert_eq!(
+        radio.requests(),
+        [
+            Request::Connect("/org/bluez/hci0/dev_1".into()),
+            Request::Disconnect("/org/bluez/hci0/dev_1".into()),
+            Request::Forget("/org/bluez/hci0".into(), "/org/bluez/hci0/dev_1".into())
+        ]
+    );
+}
+
+#[gpui::test]
+fn retrying_after_a_pairing_error_reveals_the_newly_paired_device(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let (view, radio, cx) = open(cx, &dir, |_| {});
+    let scroll = cx.read(|cx| view.read(cx).navigation.content.clone());
+    resize(cx, 213., 133.);
+    click_control(cx, Role::Button, "Refresh");
+    keypress(cx, "shift-tab");
+    keypress(cx, "enter");
+    keypress(cx, "tab");
+    focused(cx, Role::Button, "Pair with Desk Mouse");
+    *radio.outcome.lock().unwrap() = Some(Err("Pairing timed out.".into()));
+    keypress(cx, "space");
+    click_control(cx, Role::Button, "Error details");
+    visible(cx, Role::Alert, "Pairing timed out.");
+    keypress(cx, "escape");
+    radio.reply(|_, devices| {
+        devices[1].paired = true;
+        devices.reverse();
+    });
+    click_control(cx, Role::Button, "Pair with Desk Mouse");
+    focused(cx, Role::Button, "Desk Mouse");
+    fits(cx, &scroll, "Device actions");
+    visible(cx, Role::Button, "Connect to Desk Mouse");
+    assert!(assert_window_tree(cx).find(Role::Button, "Error details").is_none());
+    assert_eq!(
+        radio.requests(),
+        [
+            Request::Pair("/org/bluez/hci0/dev_2".into()),
+            Request::Pair("/org/bluez/hci0/dev_2".into())
+        ]
+    );
+}
+
+#[gpui::test]
+fn actions_recheck_the_adapter_and_device_before_writing(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let (_, radio, cx) = open(cx, &dir, |_| {});
+    radio.change(|adapter, _| adapter.address = "02:00:00:00:00:03".into());
+    click_control(cx, Role::Switch, "Bluetooth power");
+    assert!(radio.requests().is_empty());
+    keypress(cx, "f5");
+    radio.change(|adapter, _| adapter.discovering = true);
+    click_control(cx, Role::Button, "Scan");
+    assert!(radio.requests().is_empty());
+    keypress(cx, "f5");
+    click_control(cx, Role::Button, "Studio Headphones");
+    radio.change(|_, devices| devices[0].name = "Other".into());
+    click_control(cx, Role::Button, "Connect to Studio Headphones");
+    assert!(radio.requests().is_empty());
+    keypress(cx, "f5");
+    click_control(cx, Role::Button, "Other");
+    radio.change(|_, devices| devices[0].address = "02:00:00:00:00:16".into());
+    click_control(cx, Role::Button, "Forget Other");
+    assert!(radio.requests().is_empty());
+    keypress(cx, "f5");
+    click_control(cx, Role::Button, "Desk Mouse");
+    radio.change(|_, devices| devices[1].paired = true);
+    click_control(cx, Role::Button, "Pair with Desk Mouse");
+    assert!(radio.requests().is_empty());
+    keypress(cx, "f5");
+    radio.change(|adapter, _| adapter.powered = false);
+    click_control(cx, Role::Button, "Connect to Desk Mouse");
+    assert!(radio.requests().is_empty());
+}
