@@ -7,7 +7,4 @@ cp "$KEYS"/*.plist "$ROOTFS/var/db/xbps/keys/"
 mount --rbind /dev "$ROOTFS/dev"
 # Disable hostonly initramfs while host /dev is bound so the image remains portable across hardware.
 echo 'hostonly="no"' > "$ROOTFS/etc/dracut.conf.d/10-crowbaros.conf"
-set --
-for repo in $REPOS; do set -- "$@" -R "$repo"; done
-# shellcheck disable=SC2086
-XBPS_ARCH=x86_64 "$XBPS/xbps-install.static" -S -y -r "$ROOTFS" -c "$PKGCACHE" "$@" $PACKAGES
+XBPS_ARCH=x86_64 "$XBPS/xbps-install.static" -S -y -r "$ROOTFS" -c "$PKGCACHE" "$@"

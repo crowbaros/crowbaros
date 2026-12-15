@@ -41,6 +41,24 @@ def newc(names, compressed=b'the compressed main archive'):
 BOTH = list(rootfs.MICROCODE)
 
 
+def recorded_install(work, command, env):
+    tools = work / 'fake tools'
+    tools.mkdir()
+    (work / 'pkg-match').touch()
+    (tools / 'test.plist').touch()
+    for name in ('mount', 'umount'):
+        (tools / name).symlink_to(shutil.which('true'))
+    installer = tools / 'xbps-install.static'
+    installer.write_text('#!/bin/sh\nprintf "%s\\0" "$@"\nexit 42\n')
+    installer.chmod(0o755)
+    env = dict(env, PATH=f'{tools}:{os.defpath}', XBPS=str(tools), KEYS=str(tools),
+               PKGCACHE=str(work / 'package cache'), WORK=str(work), ROOTFS=str(work / 'rootfs'))
+    ran = subprocess.run(command[command.index('sh'):], cwd=work, env=env, capture_output=True, text=True)
+    if ran.returncode != 42:
+        raise AssertionError(f'Expected the recording installer to stop the build, got {ran.returncode}: {ran.stderr}')
+    return ran.stdout.removesuffix('\0').split('\0')
+
+
 class RootfsTrust(unittest.TestCase):
     def setUp(self):
         temporary = tempfile.TemporaryDirectory()
@@ -73,6 +91,18 @@ class RootfsTrust(unittest.TestCase):
             p = patch.object(rootfs, name, value)
             p.start()
             self.addCleanup(p.stop)
+
+    def test_the_installer_receives_each_repository_and_package_whole(self):
+        repos = ('file:///a path', 'https://example.org/repo')
+        packages = ['pkg-*', 'two words']
+        with patch.object(rootfs, 'run_shown', return_value=0) as run, \
+                patch.object(rootfs, 'CACHE', rootfs.WORK / 'cache'):
+            rootfs.install(rootfs.ROOTFS, packages, 'test root', False, repositories=iter(repos))
+        args = recorded_install(rootfs.WORK, run.call_args.args, run.call_args.kwargs['env'])
+        self.assertEqual(args, [
+            '-S', '-y', '-r', str(rootfs.ROOTFS), '-c', str(rootfs.WORK / 'package cache'),
+            '-R', repos[0], '-R', repos[1], *packages,
+        ])
 
     def test_a_root_installed_without_a_kernel_is_installed_again(self):
         with self.assertRaises(SystemExit):
@@ -568,15 +598,17 @@ class Desktop(BuildFixture):
 
     def test_the_build_step_is_handed_every_program_of_the_root_workspace_in_order(self):
         image.compile_desktop(force=False)
-        build = next(env for command, env in zip(self.commands, self.envs)
-                     if any(str(arg).endswith('host/build.sh') for arg in command))
-        self.assertEqual(build['WORKSPACE_BINS'].split(), [
+        script = str(rootfs.HERE / 'host/build.sh')
+        build = next(command for command in self.commands if script in command)
+        args = build[build.index(script) + 1:]
+        self.assertEqual(args[::2], ['--bin'] * len(image.workspace_programs()))
+        self.assertEqual(args[1::2], [
             'crowbaros-shell', 'crowbaros-files', 'crowbaros-editor', 'crowbaros-monitor',
             'crowbaros-viewer', 'crowbaros-calc', 'crowbaros-software', 'crowbaros-theme-studio',
             'crowbaros-studio-settings', 'crowbaros-lever-settings', 'crowbar-helpers',
             'crowbar-launcher', 'crowbar-lever', 'crowbar-tree-driver', 'crowbar-agent', 'crowbar-portal',
             'crowbar-notify', 'crowbar'])
-        self.assertEqual(build['WORKSPACE_BINS'], ' '.join(image.workspace_programs()))
+        self.assertEqual(args[1::2], image.workspace_programs())
 
     def test_fulcrums_programs_are_left_in_its_own_target_dir_and_the_rest_in_the_workspaces(self):
         self.assertEqual(image.compositor_programs(), ['crowbar-compositor', 'crowbar-probe'])
@@ -743,12 +775,6 @@ class Desktop(BuildFixture):
         self.assertEqual(image.PROGRAMS['crowbar-tree-driver'], 'lever')
         self.assertIn('crowbar-tree-driver', image.workspace_programs())
         self.assertEqual(image.binaries()['crowbar-tree-driver'], image.TARGET / 'release/crowbar-tree-driver')
-        image.compile_desktop(force=False)
-        build = next(env for command, env in zip(self.commands, self.envs)
-                     if any(arg.endswith('host/build.sh') for arg in command))
-        self.assertIn('crowbar-tree-driver', build['WORKSPACE_BINS'].split())
-        script = (rootfs.HERE / 'host/build.sh').read_text()
-        self.assertIn('for bin in $WORKSPACE_BINS; do\n      set -- "$@" --bin "$bin"\n    done', script)
 
     def test_calculator_and_shared_evaluator_are_built_with_the_desktop(self):
         self.assertIn('crowbaros-calc', image.workspace_programs())
@@ -789,6 +815,23 @@ class Desktop(BuildFixture):
         links = re.search(r'for helper in ([^;]+); do\n  ln -sfn crowbar-helpers ', image_sh)
         self.assertEqual(links[1].split(), ['unlock', 'shell-connect', 'ctrl-alt-del', 'snapshots', 'root-helper', 'boot-kernel'])
         self.assertIn('exec /usr/local/bin/crowbar-launcher\n', (rootfs.HERE / 'desktop/launcher-run').read_text())
+
+    def test_the_lab_installer_receives_whole_packages_and_no_desktop_binaries(self):
+        packages = ['two words', 'pkg-*']
+        with patch.dict(rootfs.CFG, lab_packages=packages):
+            self.built(lab_account=True)
+        command, env = self.image_step()
+        self.assertEqual(recorded_install(self.work, command, env), [
+            '-y', '-r', str(self.work / 'rootfs-lab.part'), '-c', str(self.work / 'package cache'),
+            '-R', rootfs.CFG['void_repository'], *packages,
+        ])
+
+    def test_a_lab_package_cannot_disappear_or_name_two_packages(self):
+        self.root(['6.18.64_1'], nvidia=['6.18.64_1'])
+        for name in ('', 'one\ntwo'):
+            with self.subTest(name=name), patch.dict(rootfs.CFG, lab_packages=[name]):
+                with self.assertRaisesRegex(SystemExit, 'single-line name'):
+                    image.build(lab_account=True)
 
     def test_check_tools_are_only_in_an_image_built_for_the_lab_checks(self):
         self.assertIn('python3', rootfs.CFG['packages'])

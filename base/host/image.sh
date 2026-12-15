@@ -20,8 +20,15 @@ if [ -n "$LAB_PACKAGES" ]; then
     cp -a --reflink=auto "$ROOTFS" "$LAB_PART"
     mount --make-rslave /
     mount --rbind /dev "$LAB_PART/dev"
-    # shellcheck disable=SC2086
-    XBPS_ARCH=x86_64 "$XBPS/xbps-install.static" -y -r "$LAB_PART" -c "$PKGCACHE" -R "$REPOS" $LAB_PACKAGES
+    (
+      set --
+      while IFS= read -r package; do
+        set -- "$@" "$package"
+      done <<PACKAGES
+$LAB_PACKAGES
+PACKAGES
+      XBPS_ARCH=x86_64 "$XBPS/xbps-install.static" -y -r "$LAB_PART" -c "$PKGCACHE" -R "$REPOS" "$@"
+    )
     umount -l "$LAB_PART/dev"
     mv "$LAB_PART" "$LAB_ROOT"
     printf '%s' "$WANTED_LAB" > "$LAB_DONE"
