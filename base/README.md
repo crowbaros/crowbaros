@@ -665,6 +665,36 @@ It runs in single-instance mode so the appearance actions can ask the
 running app to reload over the session bus. A standalone instance such as
 `ghostty -e` can pick up the colors with Ctrl+Shift+Comma.
 
+## Offline spelling
+
+The person and lab images each carry one read-only copy of the standard
+US English Hunspell dictionary in `/usr/share/crowbaros/spelling/`.
+The image build fetches
+`en_US.aff`, `en_US.dic` and `README_en_US.txt` from the same
+[LibreOffice dictionaries](https://github.com/LibreOffice/dictionaries) revision
+(`spelling_revision` in [config.json](config.json)). Each download and
+cache hit must match [SHA256SUMS](desktop/spelling/SHA256SUMS). Image
+assembly checks the installed bytes again, including the separate
+[CrowbarOS names](desktop/spelling/crowbaros.txt). This list contains
+only reviewed project vocabulary. Personal words stay out of the image.
+
+The upstream files ship unchanged. The dictionary-specific notice
+`README_en_US.txt`, also linked under `/usr/share/licenses/crowbaros/`,
+covers SCOWL 2020.12.07 (size 60), its component word lists and the
+Ispell-derived affixes. Redistribution requires keeping the copyrights,
+permissions, conditions and disclaimers with the data and documentation.
+Mark any changes to the affixes and respect the limits on endorsement.
+Keep the complete notice with every copy.
+
+To refresh, review one upstream commit, including its US English notice.
+Download those three files together from its `en/` directory. Compare
+their Git blob IDs with the commit, run
+`sha256sum en_US.aff en_US.dic README_en_US.txt` there and
+`sha256sum crowbaros.txt` in `base/desktop/spelling/`. Update the revision
+and four checksums together. Repeat the
+[engine checks](../docs/development/spelling-plan.md#dictionary-qualification)
+on that pair and run `python3 -m unittest discover -s base`.
+
 ## Offline appearance
 
 The top-bar palette button and Theme Studio offer [44 choices in 16 families](../docs/appearance/collection.md#offline-installation).

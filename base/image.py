@@ -90,6 +90,15 @@ def opencode_license():
     return rootfs.pinned_file(rootfs.CFG["opencode_license_url"], rootfs.CFG["opencode_license_sha256"])
 
 
+def spelling_files():
+    revision = rootfs.CFG["spelling_revision"]
+    source = f"https://raw.githubusercontent.com/LibreOffice/dictionaries/{revision}/en"
+    checks = rootfs.HERE / "desktop/spelling/SHA256SUMS"
+    pins = {name: digest for digest, name in (line.split() for line in checks.read_text().splitlines())}
+    files = {"SPELLING_AFF": "en_US.aff", "SPELLING_DIC": "en_US.dic", "SPELLING_NOTICE": "README_en_US.txt"}
+    return {key: str(rootfs.pinned_file(f"{source}/{name}", pins[name])) for key, name in files.items()}
+
+
 def appimage_runtime():
     """Where the pinned AppImage runtime is kept. Only the lab's image holds
     it: its boot check makes a small AppImage with it, to run as the person
@@ -289,12 +298,13 @@ def build(force=False, lab_account=False):
     xbps = rootfs.fetch() if lab_packages else None
     opencode_bin = opencode()
     opencode_notice = opencode_license()
+    spelling = spelling_files()
     if not KEY.exists():
         rootfs.run("ssh-keygen", "-q", "-t", "ed25519", "-N", "", "-C", "crowbaros-base", "-f", KEY)
     # Stage disk image as .part and rename atomically so interrupted builds never leave a partial base.raw.
     part = BASE_DISK.with_name(BASE_DISK.name + ".part")
     part.unlink(missing_ok=True)
-    env = dict(os.environ, ROOTFS=str(rootfs.ROOTFS), WORK=str(rootfs.WORK), OUT=str(part),
+    env = dict(os.environ, **spelling, ROOTFS=str(rootfs.ROOTFS), WORK=str(rootfs.WORK), OUT=str(part),
                PUBKEY=str(KEY) + ".pub", HOSTNAME=rootfs.CFG["hostname"],
                ROOT_LABEL=rootfs.CFG["root_label"], ESP_LABEL=rootfs.CFG["esp_label"],
                ESP_MIB=str(rootfs.CFG["esp_mib"]), ROOT_GIB=str(rootfs.CFG["root_gib"]),

@@ -9,7 +9,7 @@ unless an allowance or YOLO mode applies.
 
 - The person's settings and recipes live in `~/.config/crowbaros/`,
   including `lever.json`. Personal skills live in `~/.agents/skills/`.
-- `/usr/share/crowbaros/` holds read-only recipes, skills and themes.
+- `/usr/share/crowbaros/` holds read-only recipes, skills, spelling data and themes.
   Put overrides in the person's folders.
 - Service logs are in `/var/log/crowbar-<service>/current` with svlogd timestamps.
 
