@@ -450,6 +450,7 @@ impl Render for Dock {
                         .gap(px(2.))
                         .rounded(px(7.))
                         .cursor_pointer()
+                        .when(menu_for.as_ref() == Some(&target), |d| d.bg(rgb(p.surface)))
                         .hover(move |s| s.bg(rgb(p.surface)))
                         .child(
                             div()

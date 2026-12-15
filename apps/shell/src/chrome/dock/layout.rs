@@ -104,11 +104,7 @@ impl DockFit {
     }
 
     pub(crate) fn icon(self) -> f32 {
-        if self.paged() {
-            14.
-        } else {
-            (20. * self.slot / SLOT_WIDTH).round()
-        }
+        (20. * self.slot / SLOT_WIDTH).round().max(14.)
     }
 
     pub(crate) fn pill_width(self) -> f32 {

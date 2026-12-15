@@ -311,7 +311,6 @@ pub(super) struct DockMenu {
 impl Popover for DockMenu {
     fn close(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         clear_active_popover_if(&self.model, ActivePopover::is::<Self>, cx);
-        self.model.update(cx, |m, _| m.dock_menu_for = None);
         window.remove_window();
         cx.refresh_windows();
     }

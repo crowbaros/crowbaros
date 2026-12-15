@@ -110,6 +110,7 @@ pub(crate) fn clear_active_popover_if(
     model.update(cx, |m, _| {
         if m.active_popover.is_some_and(predicate) {
             m.active_popover = None;
+            m.dock_menu_for = None;
         }
     });
 }
