@@ -83,6 +83,18 @@ pub fn action_tool_name(thing: &str, act: &str) -> String {
     format!("{}_{}", thing.replace('-', "_"), act.replace('-', "_"))
 }
 
+/// A request for a personal dictionary change can show its word while waiting.
+/// Its input stays out of saved requests and acts, including imported history.
+pub fn is_personal_word_action(title: &str) -> bool {
+    let Some(last) = title.split_whitespace().next_back() else {
+        return false;
+    };
+    let last = last.to_ascii_lowercase();
+    ["spelling_add", "spelling_remove"]
+        .iter()
+        .any(|&tool| last == tool || names_tool(&last, tool))
+}
+
 /// A tool's name with [`TOOL_PREFIX`] before it, as Lever writes it in an
 /// act's or a request's title.
 pub fn prefixed_tool_name(tool: &str) -> String {

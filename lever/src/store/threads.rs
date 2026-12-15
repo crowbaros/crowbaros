@@ -1875,7 +1875,9 @@ impl Store {
                     act_seq += 1;
                     let act_id = format!("act-{}", sys::random_hex(6));
                     let safe_title = super::strip_base64_png_payloads(&act.title);
-                    let safe_detail = super::sanitize_act_detail_for_storage(act.detail.as_deref());
+                    let safe_detail = super::sanitize_act_detail_for_storage(
+                        act.detail.as_deref().filter(|_| !crowbar_protocol::lever::is_personal_word_action(&safe_title)),
+                    );
                     self.conn
                         .execute(
                             "INSERT OR IGNORE INTO acts (id, thread_id, turn_number, harness_call_id, kind, title, state, detail, seq, at) \

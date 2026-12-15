@@ -134,7 +134,8 @@ fn edge_allowed(src_name: &str, src_layer: Layer, dep_name: &str, dep_kind: DepK
         Layer::Domain => match src_name {
             "crowbar-spelling" | "crowbar-theme" => matches!(dst_layer, Layer::Foundation),
             "crowbar-actions" => {
-                matches!(dst_layer, Layer::Foundation) || matches!(dep_name, "crowbar-theme" | "fulcrum-wire")
+                matches!(dst_layer, Layer::Foundation)
+                    || matches!(dep_name, "crowbar-theme" | "crowbar-spelling" | "fulcrum-wire")
             }
             "crowbar-vendor-apps" => matches!(dst_layer, Layer::Foundation) || dep_name == "crowbar-actions",
             _ => false,
@@ -619,6 +620,7 @@ mod tests {
                     ("crowbar-fs", DepKind::Normal),
                     ("crowbar-ipc", DepKind::Normal),
                     ("crowbar-protocol", DepKind::Normal),
+                    ("crowbar-spelling", DepKind::Normal),
                     ("crowbar-theme", DepKind::Normal),
                     ("fulcrum-wire", DepKind::Normal),
                 ],

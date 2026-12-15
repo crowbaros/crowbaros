@@ -104,6 +104,8 @@ const SETTINGS_FILE_OWNERS: &[(&str, &str)] = &[
     ("active.json", "libs/crowbar-theme"),
     ("appearance.lock", "libs/crowbar-theme"),
     ("input.json", "libs/crowbar-actions"),
+    ("spelling.json", "libs/crowbar-actions"),
+    ("spelling.lock", "libs/crowbar-actions"),
     ("power.json", "libs/crowbar-actions"),
     ("drawer.json", "libs/crowbar-protocol"),
     ("lever.json", "libs/crowbar-protocol"),

@@ -13,6 +13,7 @@ use crate::snapshots::{SnapshotLabelArgs, SnapshotsListArgs};
 use crate::software::{
     SoftwareInstallArgs, SoftwareRemoveArgs, SoftwareSearchArgs, SoftwareShowArgs, SoftwareUpdateArgs,
 };
+use crate::spelling::{SpellingGetArgs, SpellingSetArgs, SpellingWordArgs};
 use crate::theme::ThemeValidateArgs;
 use crate::vendor_apps::{
     VendorAppSaveArgs, VendorAppsInstallArgs, VendorAppsListArgs, VendorAppsRemoveArgs, VendorAppsShowArgs,
@@ -50,6 +51,9 @@ fn args_type_of(id: ActionId) -> ArgsType {
         ActionId::ThemeUndo => args_type::<ThemeUndoArgs>(),
         ActionId::AppsList => args_type::<AppsListArgs>(),
         ActionId::AppsStart => args_type::<AppsStartArgs>(),
+        ActionId::SpellingGet => args_type::<SpellingGetArgs>(),
+        ActionId::SpellingSet => args_type::<SpellingSetArgs>(),
+        ActionId::SpellingAdd | ActionId::SpellingRemove => args_type::<SpellingWordArgs>(),
         ActionId::InputGet => args_type::<InputGetArgs>(),
         ActionId::InputSet => args_type::<InputSetArgs>(),
         ActionId::PowerGet => args_type::<PowerGetArgs>(),

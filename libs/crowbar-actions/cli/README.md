@@ -16,6 +16,10 @@ vendor app. It links [`crowbar-vendor-apps`](../../crowbar-vendor-apps/README.md
 and hands that engine to the dispatch context as its vendor-apps port, which
 the library cannot do without depending on the engine itself.
 
+[Spelling commands](../README.md#spelling) read and set the preference
+or add and remove a single learned word. For a private word, pass JSON
+on standard input with `--input -`.
+
 ## Build and test
 
 ```sh

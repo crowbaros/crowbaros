@@ -1238,6 +1238,15 @@ impl Service {
                 .turns
                 .iter()
                 .any(|turn| turn.subagents.iter().any(|sub| sub.state == SubagentState::Working));
+        if !self.request_from_thread() {
+            for request in record.turns.iter_mut().flat_map(|turn| &mut turn.requests) {
+                if crowbar_protocol::lever::is_personal_word_action(&request.title)
+                    && let Some(waiting) = self.recorded().waiting_request(&request.id)
+                {
+                    request.detail.clone_from(&waiting.record.detail);
+                }
+            }
+        }
         let mut waiting_shares: Vec<_> = self
             .turns
             .shares()

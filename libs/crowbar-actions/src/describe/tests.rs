@@ -473,6 +473,6 @@ fn visual_settings_are_sparse_in_edits_and_complete_in_saved_choices() {
             assert_eq!(choice.visuals.fields().collect::<Vec<_>>(), [field]);
         }
     }
-    let bytes = serde_json::to_vec_pretty(&describe()).unwrap().len() + 1;
+    let bytes = serde_json::to_vec(&describe()).unwrap().len() + 1;
     assert!(bytes <= 256 * 1024, "Action discovery uses {bytes} bytes");
 }

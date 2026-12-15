@@ -10,6 +10,7 @@ use crate::appearance::{self, Appearance, AppearancePaths, AppearancePreferences
 use crate::error::ActionError;
 use crate::input::{self, INPUT_FILE_NAME, InputPaths, InputSettings};
 use crate::power::{self, POWER_FILE_NAME, PowerPaths, PowerSettings};
+use crate::spelling::{self, SpellingPaths};
 
 /// Snapshot emitted by [`AppearanceWatcher`] when appearance files change on disk.
 #[derive(Clone, Debug)]
@@ -161,6 +162,46 @@ impl AppearanceWatcher {
     /// Block until an appearance change occurs or `timeout` elapses.
     pub fn wait_change(&mut self, timeout: Duration) -> Option<AppearanceSnapshot> {
         self.wait_for_change(timeout).ok().flatten()
+    }
+}
+
+/// Watch the person's settings directory before reading the first spelling snapshot.
+pub struct SpellingWatcher {
+    paths: SpellingPaths,
+    watcher: DirFileWatcher,
+    last: Result<spelling::Snapshot, ActionError>,
+}
+
+impl SnapshotWatcher for SpellingWatcher {
+    type Snapshot = Result<spelling::Snapshot, ActionError>;
+
+    fn watcher_mut(&mut self) -> &mut impl ChangeSource {
+        &mut self.watcher
+    }
+
+    fn capture_if_changed(&mut self) -> Option<Self::Snapshot> {
+        let next = spelling::snapshot(&self.paths);
+        if next == self.last {
+            return None;
+        }
+        self.last.clone_from(&next);
+        Some(next)
+    }
+}
+
+impl SpellingWatcher {
+    /// Deliver the first snapshot immediately and later snapshots on the watcher thread.
+    pub fn spawn_with<F>(paths: SpellingPaths, mut on_change: F) -> Result<WatchHandle, ActionError>
+    where
+        F: FnMut(Result<spelling::Snapshot, ActionError>) -> bool + Send + 'static,
+    {
+        let watcher = DirFileWatcher::new(paths.dir.clone(), vec![spelling::FILE_NAME.to_owned()])
+            .map_err(|_| ActionError::io("Could not start the spelling watcher."))?;
+        let last = spelling::snapshot(&paths);
+        if !on_change(last.clone()) {
+            return Err(ActionError::unavailable("Spelling subscriber closed."));
+        }
+        spawn_watcher("crowbar-spelling-watch", Self { paths, watcher, last }, on_change)
     }
 }
 

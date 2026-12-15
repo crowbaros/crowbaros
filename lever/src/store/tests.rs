@@ -3203,3 +3203,97 @@ fn check_interrupted_group_recovery(version: u32) {
     }
     std::fs::remove_dir_all(path.parent().unwrap()).unwrap();
 }
+
+#[test]
+fn a_personal_word_is_visible_for_confirmation_but_absent_from_the_record() {
+    let store = store_in_temp("spelling");
+    let thread = "thread";
+    let turn = begin_thread(&store, thread, "Dictionary");
+    let detail = Some(r#"{"word":"Northwind"}"#);
+    let (_, sub) = store
+        .upsert_subagent(
+            &SubagentPatch {
+                thread_id: thread,
+                turn_number: turn,
+                harness_session_id: "child",
+                title: None,
+                state: Some(SubagentState::Working),
+                error: None,
+            },
+            11,
+        )
+        .unwrap();
+    for title in [
+        "spelling_add",
+        "crowbar_spelling_remove",
+        "Worker mcp__crowbar__spelling_add",
+    ] {
+        for new in [true, false] {
+            let name = new.then_some(title);
+            let (_, act) = store
+                .upsert_act(
+                    &ActPatch {
+                        thread_id: thread,
+                        turn_number: turn,
+                        harness_call_id: title,
+                        is_new: new,
+                        kind: Some("other"),
+                        title: name,
+                        state: None,
+                        detail,
+                        replace_detail: false,
+                    },
+                    12,
+                )
+                .unwrap();
+            assert!(act.detail.is_none());
+            let child = store
+                .upsert_subagent_act(
+                    &SubagentActPatch {
+                        thread_id: thread,
+                        subagent_id: &sub.id,
+                        harness_call_id: title,
+                        kind: Some("other"),
+                        title: name,
+                        state: None,
+                        detail,
+                        replace_detail: false,
+                    },
+                    13,
+                )
+                .unwrap();
+            assert!(child.detail.is_none());
+        }
+        let card = store
+            .insert_request(
+                &NewRequest {
+                    thread_id: thread,
+                    turn_number: turn,
+                    act: None,
+                    subagent: None,
+                    kind: "other",
+                    title,
+                    detail,
+                    path: None,
+                    answers: &[],
+                    questions: &[],
+                },
+                14,
+            )
+            .unwrap();
+        assert_eq!(card.detail.as_deref(), detail);
+        assert!(
+            store.get_thread(thread).unwrap().unwrap().turns[0]
+                .requests
+                .iter()
+                .all(|r| r.detail.is_none())
+        );
+        let (_, _, answered) = store
+            .end_request(&card.id, &RequestState::Answered, Some("once"), 15)
+            .unwrap()
+            .unwrap();
+        assert!(answered.detail.is_none());
+    }
+    let record = store.get_thread(thread).unwrap().unwrap();
+    assert!(!format!("{record:?}").contains("Northwind"));
+}

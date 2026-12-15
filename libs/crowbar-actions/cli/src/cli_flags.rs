@@ -403,6 +403,23 @@ pub(crate) fn parse_action_flags(id: ActionId, flags: &[String]) -> Result<Value
             }
             Ok(Value::Object(map))
         }
+        ActionId::SpellingGet => match flags {
+            [] => Ok(json!({})),
+            _ => Err(ActionError::invalid_input("Spelling get takes no arguments.")),
+        },
+        ActionId::SpellingSet => {
+            let usage = || ActionError::invalid_input("Use crowbar spelling set --enabled true or false.");
+            let value = match flags {
+                [key, value] if key == "--enabled" => value.as_str(),
+                [flag] => flag.strip_prefix("--enabled=").ok_or_else(usage)?,
+                _ => return Err(usage()),
+            };
+            Ok(json!({"enabled":value.parse::<bool>().map_err(|_| usage())?}))
+        }
+        ActionId::SpellingAdd | ActionId::SpellingRemove => match flags {
+            [word] => Ok(json!({"word":word})),
+            _ => Err(ActionError::invalid_input("Provide one word.")),
+        },
         ActionId::InputSet => {
             let mut map = Map::new();
             let mut i = 0;
