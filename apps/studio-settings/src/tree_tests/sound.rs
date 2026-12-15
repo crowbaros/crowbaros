@@ -763,3 +763,22 @@ fn wide_audio_rows_keep_their_volume_bars_and_switches_aligned() {
         }
     }
 }
+
+#[gpui::test]
+fn the_compact_device_name_keeps_the_audio_change_announcement(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let (devices, view, cx) = open(cx, &dir);
+    let name = add_usb_mic(&devices, &view, cx);
+    resize(cx, 213., 133.);
+    click_control(cx, Role::Button, "Refresh");
+    keypress(cx, "shift-tab");
+    keypress(cx, "shift-tab");
+    focused(cx, Role::Switch, &format!("Mute {name}"));
+    keypress(cx, "space");
+    assert_eq!(devices.changes(), vec![Change::Mute(4, true)]);
+    let tree = crowbar_ui::capture_window_tree(cx).unwrap();
+    let report = crowbar_ui::audit_tree(Some(&tree)).unwrap();
+    let status = report.find(Role::Status, name).unwrap();
+    let node = tree.nodes.iter().find(|(id, _)| *id == status.id).unwrap();
+    assert_eq!(node.1.description(), Some("Mute state updated."));
+}
