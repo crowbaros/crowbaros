@@ -403,3 +403,31 @@ fn a_switch_scrolled_out_of_sight_cannot_be_activated_by_enter(cx: &mut TestAppC
     assert_eq!(cx.read(|cx| view.read(cx).pages.input.state.current()), before);
     assert!(!natural_in_view(cx));
 }
+
+#[gpui::test]
+fn a_short_device_page_can_still_drag_its_thumb_to_the_end(cx: &mut TestAppContext) {
+    use gpui::{Modifiers, MouseButton, point, px};
+    let dir = tempfile::tempdir().unwrap();
+    let (paths, backends) = fake_backends(&dir);
+    cx.update(crate::bind_settings_keys);
+    let (view, cx) = cx.add_window_view(|w, cx| Settings::new(paths, backends, w, cx));
+    resize(cx, 980., 720.);
+    click_control(cx, Role::Tab, "About");
+    let scroll = cx.read(|cx| view.read(cx).navigation.content.clone());
+    for height in [88., 94., 100., 133.] {
+        resize(cx, 316., height);
+        keypress(cx, "home");
+        let area = scroll.bounds();
+        let start = point(area.right() - px(8.), area.top() + px(9.));
+        let end = point(start.x, area.bottom());
+        assert!(scroll.max_offset().y > px(0.));
+        assert_eq!(scroll.offset().y, px(0.));
+        cx.simulate_mouse_move(start, None, Modifiers::none());
+        cx.simulate_mouse_down(start, MouseButton::Left, Modifiers::none());
+        cx.simulate_mouse_move(end, MouseButton::Left, Modifiers::none());
+        cx.simulate_mouse_up(end, MouseButton::Left, Modifiers::none());
+        cx.run_until_parked();
+        assert_eq!(scroll.offset().y, -scroll.max_offset().y, "height {height}");
+        one_refresh(cx);
+    }
+}
