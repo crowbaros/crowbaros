@@ -141,8 +141,13 @@ historical behavior evidence, not a current Fedora workflow.
 - In dock menus, Up and Down move between rows. Left and Right move between a
   window and its secondary action. Tab and Shift+Tab visit every action.
   Home and End reach the first and last rows. Press Enter or Space to act,
-  or Escape to dismiss. In long lists the heading shows the visible range
-  and the app commands stay in place as the window list scrolls.
+  or Escape to dismiss. In long lists the heading shows the visible range.
+  On roomy desktops the app commands stay in place as the window list
+  scrolls. When space is tight, scroll through windows and commands together
+  with the wheel or the arrows in the heading. If the title already names the
+  only window, choose Show window or Restore underneath it.
+  [Files at 300%](docs/assets/dock-files-compact.webp) ·
+  [Restore at 300%](docs/assets/dock-restore-compact.webp)
 - To keep an app in the dock or remove it, right-click its launcher row,
   choose the ellipsis on the selected row, or press Shift+F10. The action
   appears beside the app or under its name on a narrow desktop. Click it

@@ -231,9 +231,15 @@ pub(crate) enum ShelfIcon {
 pub(crate) struct ShelfEntry {
     pub(crate) address: String,
     pub(crate) title: String,
-    pub(crate) place: String,
+    pub(crate) workspace: i32,
     pub(crate) icon: ShelfIcon,
     pub(crate) attention: bool,
+}
+
+impl ShelfEntry {
+    pub(crate) fn place(&self) -> String {
+        format!("Workspace {}", self.workspace)
+    }
 }
 
 /// Every minimized window on person workspaces (`workspace > 0`, including
@@ -282,11 +288,10 @@ pub(crate) fn minimized_shelf_entries(
                     "Window".to_string()
                 }
             };
-            let place = format!("Workspace {}", client.workspace.id);
             ShelfEntry {
                 address: client.address.clone(),
                 title,
-                place,
+                workspace: client.workspace.id,
                 icon,
                 attention: client.attention,
             }
@@ -715,16 +720,16 @@ mod tests {
         assert!(!entries.iter().any(|e| e.address == "0x4"));
         assert_eq!(entries[0].icon, ShelfIcon::App("files.desktop".into()));
         assert_eq!(entries[0].title, "Docs");
-        assert_eq!(entries[0].place, "Workspace 2");
+        assert_eq!(entries[0].place(), "Workspace 2");
         assert_eq!(entries[1].icon, ShelfIcon::AgentMark);
         assert_eq!(entries[1].title, "make check");
-        assert_eq!(entries[1].place, "Workspace 2");
+        assert_eq!(entries[1].place(), "Workspace 2");
         assert_eq!(entries[2].icon, ShelfIcon::Generic);
         assert_eq!(entries[2].title, "Scratch");
-        assert_eq!(entries[2].place, "Workspace 1");
+        assert_eq!(entries[2].place(), "Workspace 1");
         assert_eq!(entries[5].icon, ShelfIcon::AgentMark);
         assert_eq!(entries[5].title, "Agent");
-        assert_eq!(entries[5].place, "Workspace 1");
+        assert_eq!(entries[5].place(), "Workspace 1");
 
         let (shown, overflow) = shelf_split(&entries);
         assert_eq!(shown.len(), MAX_SHELF_ICONS);

@@ -79,7 +79,7 @@ impl Target {
             Self::Window(address) => {
                 let index = visible.iter().position(|entry| &entry.address == address)?;
                 let entry = &visible[index];
-                (shelf_offset(index), entry.title.clone(), Some(entry.place.clone()))
+                (shelf_offset(index), entry.title.clone(), Some(entry.place()))
             }
             Self::Overflow if !overflow.is_empty() => (
                 shelf_offset(visible.len()),
