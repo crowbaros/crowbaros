@@ -19,7 +19,7 @@ pub(crate) struct DockFit {
     shelf: usize,
     pub(super) slot: f32,
     pub(super) gap: f32,
-    pub(super) count_extra: f32,
+    count_extra: f32,
     pub(super) first: usize,
     pub(super) visible: usize,
 }
@@ -79,6 +79,10 @@ impl DockFit {
         fit
     }
 
+    pub(super) fn count_width(self) -> f32 {
+        self.slot + self.count_extra
+    }
+
     fn has_count(self) -> bool {
         self.shelf > MAX_SHELF_ICONS
     }
@@ -130,7 +134,7 @@ impl DockFit {
 
     pub(crate) fn shelf_offset(self, shelf_index: usize) -> f32 {
         if shelf_index == MAX_SHELF_ICONS {
-            return self.pill_width() / 2. - DOCK_INSET - (self.slot + self.count_extra) / 2.;
+            return self.pill_width() / 2. - DOCK_INSET - self.count_width() / 2.;
         }
         self.app_offset(self.apps + 1 + shelf_index) + SHELF_INSET + self.gap
     }

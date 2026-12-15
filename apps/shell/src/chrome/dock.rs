@@ -489,7 +489,7 @@ impl Render for Dock {
                         .id("dock-shelf-overflow")
                         .role(Role::Button)
                         .aria_label(format!("{overflow_count} more minimized"))
-                        .w(px(fit.slot + fit.count_extra))
+                        .w(px(fit.count_width()))
                         .h(px(32.))
                         .flex()
                         .items_center()
