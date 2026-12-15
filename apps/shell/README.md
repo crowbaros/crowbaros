@@ -1051,9 +1051,11 @@ The worker converts changed pictures off the interface thread. If a
 picture fails, the palette still reaches the shell and Fulcrum. The
 worker retries that picture once. It asks Fulcrum for
 [frame capabilities](../../compositor/tests/fixtures/shell-control/README.md#window-frames)
-once per connection. The shell sends the colors and supported frame
-measurements together. If negotiation or the update fails, it sends
-the three colors alone. If that also fails, the worker retries without
+and remembers the reply for that connection. If the reply is late, it
+sends the three colors alone and asks again on the next appearance update.
+The shell sends the colors and supported frame measurements together
+when available. If Fulcrum refuses either request, the shell sends just
+the colors. If that also fails, the worker retries without
 rereading the launcher or redrawing shell surfaces. Only the
 latest complete update waits for GPUI. A still desktop makes no
 appearance requests and schedules no redraw to check for changes.

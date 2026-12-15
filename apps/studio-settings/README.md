@@ -165,10 +165,10 @@ needs a solid background to keep text and focus readable. The desktop
 uses your chosen opacity again when the palette allows it. **Save
 changes** applies the style to the bar, dock and window frames.
 
-**Automatic** adapts to the desktop. **Full** uses all supported effects.
-Both use opaque titlebars on a desktop without blur. **Minimal** effects
-also make the bar and dock opaque and hide shadows. Switch back to
-restore the opacity and shadow you chose.
+**Automatic** and **Full** look the same on both current renderers.
+They support shadows and keep titlebars opaque because they lack blur.
+**Minimal** also makes the bar and dock opaque and hides shadows.
+Switch back to restore the opacity and shadow you chose.
 
 Floating windows show the selected top corners and shadow. Snapped and
 maximized windows have square corners and no shadow. If you choose

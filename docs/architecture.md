@@ -130,13 +130,13 @@ An active XDG decoration takes precedence and uses Fulcrum's bar.
 Fullscreen, popups and shell layers have no titlebar. The client geometry,
 input coordinates, window captures and accessibility tree describe the app
 inside the frame. Fulcrum derives the bar, controls and built-in symbols
-from the desktop canvas. On its control channel the shell asks once for
+from the desktop canvas. On its control channel the shell asks for
 [`frame_capabilities`](../compositor/tests/fixtures/shell-control/README.md#window-frames)
-and sends the three colors and bounded frame measurements together in
-`set_frame_style`. A missing capability or rejected update leaves the
-color-only `set_theme` path available. The border, top corners and shadow
-affect drawing only. Fulcrum keeps the titlebar height, resize targets
-and tile bounds fixed.
+and remembers the reply for that connection. It sends the three colors
+and bounded frame measurements together in `set_frame_style`. A missing
+capability or rejected update leaves the color-only `set_theme` path
+available. The border, top corners and shadow affect drawing only.
+Fulcrum keeps the titlebar height, resize targets and tile bounds fixed.
 
 The shell can supply a 16px launcher icon over the same channel. Fulcrum preserves
 the supplied colors, decodes a fixed number of pixels and opens no path

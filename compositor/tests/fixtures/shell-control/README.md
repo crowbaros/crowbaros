@@ -24,8 +24,11 @@ two hexadecimal digits per byte. Empty text selects the built-in icon.
 
 ## Window frames
 
-The shell asks for `frame_capabilities` once per connection. Version 1
-supports a border of 0–2 logical pixels, a top corner radius of 0–14
+The shell remembers the `frame_capabilities` reply for the connection.
+On timeout it uses `set_theme` and asks for capabilities again on the
+next appearance update.
+
+Version 1 supports a border of 0–2 logical pixels, a top corner radius of 0–14
 and a shadow of 0–12. A renderer without shadows gets zero shadow.
 Opacity is a whole percentage from 90 to 100. A value below 100 needs
 blur. Both current renderers report `blur: false` and require 100. The

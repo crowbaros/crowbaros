@@ -597,7 +597,9 @@ ink and hover fill. Built-in app symbols use the same ink. An icon from
 changes. Only the shell control channel accepts frame updates.
 
 The CPU and GLES renderers draw the same bounded corner and edge tiles.
-Both support shadows and require opaque titlebars. The shell can always
+GLES shares identical textures across displays on one GPU and keeps each
+texture until the last display using it changes frames or disconnects.
+Both renderers support shadows and require opaque titlebars. The shell can
 send `set_theme` if the [frame protocol](tests/fixtures/shell-control/README.md#window-frames)
 is unavailable. A rejected request leaves the last frame intact. A repeated
 choice schedules no redraw. Changes while locked take effect on unlock.
