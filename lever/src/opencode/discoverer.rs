@@ -1,5 +1,6 @@
 //! OpenCode session discovery, SQLite watch specs, and background session export classification.
 
+use super::environment::{configured_var, env_var};
 use super::jsonc::parse_jsonc;
 use crate::discovery::{Classified, KnownSessions, Listing, SessionDiscoverer, spec_has_data, watch_specs_from_paths};
 use crate::harness::{ExternalSession, HarnessConfig};
@@ -53,22 +54,6 @@ where
 /// `$HOME/.local/share/opencode`), respecting `env` overrides over Lever's own.
 pub(crate) fn data_dir(env: &[(String, String)]) -> Option<PathBuf> {
     data_dir_from(|key| env_var(env, key))
-}
-
-/// A variable as a harness of the instance has it: the last its
-/// environment names, or else Lever's own.
-pub(super) fn configured_var(env: &[(String, String)], key: &str) -> Option<String> {
-    env.iter()
-        .rev()
-        .find(|(k, _)| k == key)
-        .map(|(_, v)| v.clone())
-        .or_else(|| std::env::var(key).ok())
-}
-
-/// A variable from the harness's environment, over Lever's own, when it is
-/// not empty.
-pub(super) fn env_var(env: &[(String, String)], key: &str) -> Option<String> {
-    configured_var(env, key).filter(|v| !v.is_empty())
 }
 
 /// Resolves OpenCode's database path from a variable lookup without lexical

@@ -1,6 +1,6 @@
 //! OpenCode Ask-first agent rules, config merging, and MCP server registration.
 
-use super::discoverer::{configured_var, env_var};
+use super::environment::{configured_var, env_var};
 use super::jsonc::parse_jsonc;
 use crate::mcp::{self, McpServerSpec};
 use crowbar_protocol::lever::{OPENCODE_CONFIG_DIR_ENV, prefixed_tool_name};

@@ -2253,7 +2253,7 @@ fn a_variable_an_instance_does_not_name_is_levers_own_and_one_it_names_is_its_ow
     else {
         return;
     };
-    let configured_var = super::discoverer::configured_var;
+    let configured_var = super::environment::configured_var;
     assert_eq!(configured_var(&[], &key), Some(value));
     let named = [(key.clone(), "first".to_string()), (key.clone(), String::new())];
     assert_eq!(configured_var(&named, &key), Some(String::new()));

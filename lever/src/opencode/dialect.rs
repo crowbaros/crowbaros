@@ -2,7 +2,7 @@
 //! configuration it is started with, its agent names for Lever's modes, and
 //! its own steering, child-session, and retry extensions.
 
-use super::discoverer::configured_var;
+use super::environment::configured_var;
 use super::permissions::OPENCODE_MCP_META_SESSION_KEY;
 use super::{ASK_FIRST_AGENT, build_discovery_env, build_harness_env_with_mcp, person_settings, provider_name};
 use crate::acp::{AcpDialect, ChildUpdateBody, ChildUpdateEnvelope};
