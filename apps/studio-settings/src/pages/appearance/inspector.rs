@@ -139,7 +139,8 @@ fn disclosure(expanded: bool) -> impl IntoElement {
     .size(px(12.))
 }
 
-fn details(state: &AppearanceState, accents: Div, tools: Div, p: Palette) -> Div {
+fn details(state: &AppearanceState, accents: Div, tools: Div, p: Palette, width: f32) -> Div {
+    let stack = width < 568.;
     let (name, source) = picture_description(state);
     let wallpaper = format!("{name} · {source}");
     let item = |id, label: &'static str, (text, value): (String, String)| {
@@ -172,6 +173,7 @@ fn details(state: &AppearanceState, accents: Div, tools: Div, p: Palette) -> Div
     };
     let sources = div()
         .flex_1()
+        .when(stack, gpui::Styled::flex_none)
         .min_w_0()
         .flex()
         .flex_col()
@@ -205,7 +207,8 @@ fn details(state: &AppearanceState, accents: Div, tools: Div, p: Palette) -> Div
         .py(px(10.))
         .bg(rgb(p.surface))
         .rounded(px(10.))
-        .child(accents.min_w(px(278.)).flex_1())
+        .when(stack, |d| d.flex_col().gap_3().px_2())
+        .child(accents.when(!stack, |d| d.min_w(px(278.)).flex_1()))
         .child(sources)
 }
 
@@ -323,6 +326,7 @@ impl AppearancePage {
         let tools = Tools { palette: p, window, cx };
         div()
             .flex()
+            .flex_wrap()
             .items_center()
             .gap_1()
             .child(
@@ -417,6 +421,7 @@ impl AppearancePage {
             width,
             ..
         } = super::HeaderLayout::new(window);
+        let compact = super::content_width(window) < 456.;
         let summary = div()
             .min_w_0()
             .flex_1()
@@ -434,7 +439,7 @@ impl AppearancePage {
                             .min_w_0()
                             .flex_1()
                             .truncate()
-                            .text_size(px(23.))
+                            .text_size(px(if compact { 15. } else { 23. }))
                             .font_weight(FontWeight::BOLD)
                             .child(title.clone()),
                     )
@@ -496,7 +501,9 @@ impl AppearancePage {
                             ),
                     ),
             )
-            .when(stack, |d| d.child(self.inspection_controls(p, window, cx).mt_1()))
+            .when(stack && !compact, |d| {
+                d.child(self.inspection_controls(p, window, cx).mt_1())
+            })
             .when(!stack, |d| d.child(self.wallpapers(p, window, cx)));
         div()
             .flex()
@@ -507,6 +514,7 @@ impl AppearancePage {
                     .flex()
                     .items_center()
                     .gap_4()
+                    .when(compact, |d| d.gap_2())
                     .child(
                         div()
                             .flex()
@@ -518,6 +526,7 @@ impl AppearancePage {
                     )
                     .child(summary),
             )
+            .when(compact, |d| d.child(self.inspection_controls(p, window, cx)))
             .when(stack, |d| d.child(self.wallpapers(p, window, cx)))
             .when_some(self.inspector.notice, |d, message| {
                 d.child(status("studio-launch", message, p.text))
@@ -528,6 +537,7 @@ impl AppearancePage {
                     self.inspector.accents.render(state, p, window, cx),
                     self.theme_tools(p, window, cx),
                     p,
+                    super::content_width(window),
                 ))
             })
     }

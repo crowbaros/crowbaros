@@ -68,7 +68,9 @@ impl HeaderLayout {
         let narrow = narrow_window(window);
         let short = narrow && short_window(window) && available >= 568.;
         let stack = narrow && !short;
-        let width = if short {
+        let width = if available < 456. {
+            (available * 0.4).min(140.)
+        } else if short {
             212.
         } else {
             (available * 0.44).clamp(160., 464.)
@@ -204,7 +206,11 @@ impl Tools<'_, '_> {
                 let _ = view.update(cx, |this, cx| activate(this, window, cx));
             },
         );
-        quiet_action(button, self.palette).when(focus.is_focused(self.window), |b| focus_ring(b, self.palette))
+        let focused = focus.is_focused(self.window);
+        let button = quiet_action(button, self.palette)
+            .when(content_width(self.window) < 400., crate::frame::small)
+            .when(focused, |b| focus_ring(b, self.palette));
+        crate::scroll::target(button, focused, self.window)
     }
 }
 
@@ -1133,6 +1139,7 @@ impl AppearancePage {
             .aria_disabled(self.state.in_flight())
             .aria_toggled(toggled(spec.value))
             .track_focus(spec.handle)
+            .map(|d| crate::scroll::target(d, spec.handle.is_focused(window), window))
             .flex()
             .items_center()
             .gap_2()
@@ -1140,6 +1147,7 @@ impl AppearancePage {
             .min_w_0()
             .py_2()
             .px_3()
+            .when(content_width(window) < 464., |d| d.flex_none().py_1().px_1().gap_1())
             .bg(rgb(p.surface))
             .rounded(px(8.))
             .border_2()
@@ -1157,7 +1165,12 @@ impl AppearancePage {
                     .flex()
                     .flex_col()
                     .gap_1()
-                    .child(div().text_size(px(14.)).font_weight(FontWeight::SEMIBOLD).child(name))
+                    .child(
+                        div()
+                            .text_size(px(if content_width(window) < 340. { 12. } else { 14. }))
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .child(name),
+                    )
                     .when(self.show_switch_descriptions(window), |d| {
                         d.child(
                             div()
@@ -1373,6 +1386,7 @@ impl SettingsPage for AppearancePage {
                     .flex_shrink_0()
                     .pt(px(if short_window(window) { 12. } else { 8. }))
                     .gap_4()
+                    .when(content_width(window) < 464., |d| d.flex_col().gap_2())
                     .child(self.toggle_row(
                         ToggleRowSpec {
                             id: "toggle-studio",

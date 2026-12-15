@@ -55,6 +55,7 @@ pub(crate) struct Navigation {
     pages: FocusHandle,
     fullscreen: FocusHandle,
     scroll: ScrollHandle,
+    pub(crate) browsing: bool,
 }
 
 impl Navigation {
@@ -64,6 +65,7 @@ impl Navigation {
             pages: tab_focus(cx),
             fullscreen: tab_focus(cx),
             scroll: ScrollHandle::new(),
+            browsing: false,
         }
     }
 }

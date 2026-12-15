@@ -307,6 +307,8 @@ impl Settings {
             .id("studio-settings")
             .key_context("StudioSettings")
             .track_focus(&self.root)
+            .capture_key_down(cx.listener(|this, _, _, _| this.navigation.browsing = false))
+            .on_scroll(cx.listener(|this, _, _, _| this.navigation.browsing = true))
             .on_action(cx.listener(|this, _: &SettingsPages, w, cx| this.toggle_pages(w, cx)))
             .on_action(cx.listener(|_, _: &FullScreen, w, cx| {
                 w.toggle_fullscreen();
@@ -484,6 +486,13 @@ impl Render for Settings {
         let content = active.render(content_palette, window, cx);
         let content = if self.page == PageId::Appearance {
             content
+                .when(compact, |d| {
+                    scroll::follow(
+                        d,
+                        &self.pages.appearance.scroll,
+                        window.last_input_was_keyboard() && !self.navigation.browsing,
+                    )
+                })
                 .id("appearance-content")
                 .track_scroll(&self.pages.appearance.scroll)
         } else {
@@ -495,7 +504,7 @@ impl Render for Settings {
             .flex_col()
             .relative()
             .when(framed, |d| {
-                d.when(!compact, |d| d.mt_1())
+                d.when(!compact, gpui::Styled::mt_1)
                     .mx(px(frame_margin))
                     .when(!compact, |d| d.rounded(px(12.)))
                     .overflow_hidden()

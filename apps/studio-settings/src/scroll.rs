@@ -112,6 +112,42 @@ fn track(
     .w(px(16.))
 }
 
+pub(crate) fn target<E: Styled + ParentElement>(element: E, focused: bool, window: &Window) -> E {
+    if !focused || crate::frame::Layout::fit(window) != crate::frame::Layout::Compact {
+        return element;
+    }
+    element.relative().child(
+        canvas(|bounds, w, _| w.request_autoscroll(bounds), |_, (), _, _| ())
+            .absolute()
+            .inset_0(),
+    )
+}
+
+pub(crate) fn follow(content: gpui::Div, handle: &ScrollHandle, reveal: bool) -> gpui::Div {
+    let handle = handle.clone();
+    content.on_children_prepainted(move |_, window, cx| {
+        let Some(bounds) = window.take_autoscroll() else { return };
+        if !reveal {
+            return;
+        }
+        let viewport = handle.bounds();
+        let pad = ((viewport.size.height - bounds.size.height) * 0.5).clamp(px(0.), px(6.));
+        let start = viewport.top() + pad - bounds.top();
+        let end = viewport.bottom() - pad - bounds.bottom();
+        let delta = if start > px(0.) || bounds.size.height > viewport.size.height {
+            start
+        } else {
+            end.min(px(0.))
+        };
+        let offset = handle.offset();
+        let next = (offset.y + delta).clamp(-handle.max_offset().y, px(0.));
+        if (next - offset.y).abs() >= px(0.5) {
+            handle.set_offset(point(offset.x, next));
+            window.defer(cx, |w, _| w.refresh());
+        }
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
