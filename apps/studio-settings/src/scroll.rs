@@ -163,12 +163,13 @@ pub(crate) fn target<E: Styled + ParentElement>(element: E, focused: bool) -> E 
 
 pub(crate) fn follow(content: gpui::Div, handle: &ScrollHandle, reveal: bool) -> gpui::Div {
     let handle = handle.clone();
+    let previous = handle.bounds().size;
     content.on_children_prepainted(move |_, window, cx| {
         let Some(bounds) = window.take_autoscroll() else { return };
-        if !reveal {
+        let viewport = handle.bounds();
+        if !reveal && (previous == viewport.size || previous.height == px(0.)) {
             return;
         }
-        let viewport = handle.bounds();
         let pad = ((viewport.size.height - bounds.size.height) * 0.5).clamp(px(0.), px(6.));
         let start = viewport.top() + pad - bounds.top();
         let end = viewport.bottom() - pad - bounds.bottom();
