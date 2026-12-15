@@ -720,6 +720,45 @@ class Changes(unittest.TestCase):
         self.assertIn('ci-rust-${{ hashFiles(\'Cargo.lock\') }}', text)
         self.assertIn('ci-interface-${{ hashFiles(\'Cargo.lock\'', text)
 
+    def test_guardrails_reuse_only_the_same_checker_and_scan_current_sources(self):
+        job = WORKFLOW.read_text().split('  guardrails:\n', 1)[1].split('  rust:\n', 1)[0]
+        self.assertNotIn('restore-keys:', job)
+        self.assertIn('key: ci-guardrails-${{ steps.rustc.outputs.key }}', job)
+        self.assertEqual(job.count('          path: target\n'), 2)
+        self.assertIn("- name: Align the guardrail sources\n        if: steps.cache.outputs.cache-hit == 'true'\n", job)
+        self.assertIn("- name: Save the guardrail build\n"
+                      "        if: github.event_name != 'pull_request' && steps.cache.outputs.cache-hit != 'true'\n", job)
+        self.assertIn('key: ${{ steps.cache.outputs.cache-primary-key }}', job)
+        self.assertLess(job.index('cargo test --locked -p xtask'), job.index('actions/cache/save@'))
+
+        def key(compiler='stable'):
+            self.output.write_text('')
+            env = dict(self.env, GITHUB_OUTPUT=str(self.output), COMPILER=compiler)
+            stub = 'rustup() { :; }\nrustc() { echo "$COMPILER"; }\n'
+            subprocess.run(['bash', '-e', '-c', stub + step_script('Install Rust for Guardrails')],
+                           cwd=self.repo, env=env, check=True)
+            return self.output.read_text().strip()
+
+        self.commit({'Cargo.lock': 'one', 'xtask/src/lib.rs': 'fn check() {}'})
+        original = key()
+        self.assertNotEqual(original, key('next'))
+        self.commit({'lever/src/main.rs': 'fn run() {}'})
+        self.assertEqual(original, key())
+        checker = self.repo / 'xtask/src/lib.rs'
+        source = self.repo / 'lever/src/main.rs'
+        fresh = source.stat().st_mtime_ns
+        subprocess.run(['bash', '-e', '-c', step_script('Align the guardrail sources')],
+                       cwd=self.repo, env=self.env, check=True)
+        self.assertLess(checker.stat().st_mtime_ns, fresh)
+        self.assertEqual(source.stat().st_mtime_ns, fresh)
+        self.commit(moves=[('xtask/src/lib.rs', 'xtask/src/main.rs')])
+        self.assertNotEqual(original, key())
+        for path in ('xtask/src/main.rs', 'xtask/Cargo.toml', 'Cargo.lock', 'Cargo.toml'):
+            with self.subTest(path=path):
+                before = key()
+                self.commit({path: 'changed'})
+                self.assertNotEqual(before, key())
+
     def test_the_main_cache_contains_the_lever_only_build_before_recording_its_revision(self):
         job = WORKFLOW.read_text().split('  rust:\n', 1)[1].split('  shell:\n', 1)[0]
         step = 'Prepare the Rust cache'
