@@ -866,3 +866,31 @@ fn resizing_a_window_during_a_drag_discards_the_preview(cx: &mut TestAppContext)
     assert_eq!(devices.changes(), vec![]);
     assert_eq!(volume(cx, "Speakers"), 75.);
 }
+
+#[test]
+fn the_bar_stays_still_as_the_volume_preview_gains_or_loses_digits() {
+    let platform = gpui_platform::current_platform(true);
+    let mut app = TestAppContext::build_with_text_system(gpui::TestDispatcher::new(0), None, platform.text_system());
+    app.update(crowbar_ui::load_fonts);
+    let dir = tempfile::tempdir().unwrap();
+    let (devices, _, cx) = open(&mut app, &dir);
+    resize(cx, 213., 133.);
+    for _ in 0..4 {
+        keypress(cx, "tab");
+    }
+    let slider = "HDMI Output volume";
+    focused(cx, Role::Slider, slider);
+    let middle = at(cx, Role::Slider, slider, 0.5);
+    let end = at(cx, Role::Slider, slider, 1.);
+    let start = at(cx, Role::Slider, slider, 0.);
+    press(cx, middle);
+    assert_eq!(volume(cx, "HDMI Output"), 50.);
+    for (position, level) in [(end, 100.), (start, 0.), (middle, 50.)] {
+        cx.simulate_mouse_move(position, MouseButton::Left, Modifiers::none());
+        cx.run_until_parked();
+        assert_eq!(volume(cx, "HDMI Output"), level);
+        assert_eq!(at(cx, Role::Slider, slider, 1.), end);
+    }
+    release(cx, middle);
+    assert_eq!(devices.changes(), vec![Change::Volume(2, 50)]);
+}
