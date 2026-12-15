@@ -1,6 +1,7 @@
 use super::NetworkPage;
 use crate::Settings;
 use crate::network::{NetworkBackend, NetworkError, NetworkSnapshot, WifiNetwork, WifiState, WifiStation};
+use crate::pages::PageId;
 use gpui::{Context, Focusable, Window};
 use std::sync::Arc;
 
@@ -172,7 +173,12 @@ impl NetworkPage {
                     .state
                     .finish_mutation(result, meta.done_status, meta.notice, meta.fail_status)
                 {
-                    Ok(()) => log::info!("STUDIO event={}", meta.ok_event),
+                    Ok(()) => {
+                        if this.page == PageId::Network && !this.navigation.browsing {
+                            this.navigation.reveal = true;
+                        }
+                        log::info!("STUDIO event={}", meta.ok_event);
+                    }
                     Err(msg) => log::warn!("STUDIO event={} {msg}", meta.fail_event),
                 }
                 cx.notify();
