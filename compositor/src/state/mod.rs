@@ -140,6 +140,7 @@ pub struct State {
     pub(crate) agent_workspaces: crate::model::agent_workspaces::AgentWorkspaces,
     pub(crate) controls: crate::model::control::Controls,
     pub(crate) theme_colors: [u32; 3],
+    pub(crate) frame_style: crate::model::frame::Style,
     pub(crate) explicit_sync: crate::model::explicit_sync::ExplicitSync,
     /// Each monitor's mode, place, and scale, as the person chose them.
     pub(crate) layout: crate::layout::Layout,
@@ -231,6 +232,7 @@ impl State {
             agent_workspaces: crate::model::agent_workspaces::AgentWorkspaces::default(),
             controls: crate::model::control::Controls::default(),
             theme_colors: Self::DEFAULT_THEME_COLORS,
+            frame_style: crate::model::frame::Style::default(),
             explicit_sync: crate::model::explicit_sync::ExplicitSync::default(),
             layout: crate::layout::Layout::default(),
             primary: crate::model::primary_selection::PrimarySelections::default(),

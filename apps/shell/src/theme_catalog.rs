@@ -10,7 +10,7 @@ pub(crate) use recovery::{Recovery, fallback};
 use crate::launcher_client::{AppearanceStream, LauncherClient};
 use crate::theme::Appearance;
 use crate::wallpaper::{self, RenderedWallpaper};
-use crowbar_theme::ThemeColors;
+use crowbar_theme::ActiveTheme;
 use rustix::event::{PollFd, PollFlags, Timespec, poll};
 use rustix::io::Errno;
 use std::{
@@ -53,13 +53,13 @@ impl Watch {
 
 pub(crate) fn watch(
     launcher: LauncherClient,
-    set_theme: impl FnMut(&ThemeColors) -> anyhow::Result<()> + Send + 'static,
+    set_frames: impl FnMut(&ActiveTheme) -> anyhow::Result<()> + Send + 'static,
 ) -> io::Result<Option<Watch>> {
     if !launcher.is_configured() {
         return Ok(None);
     }
     let locks = LockReporter::start()?;
-    let recovery = Recovery::new(locks.clone(), set_theme);
+    let recovery = Recovery::new(locks.clone(), set_frames);
     let guard = recovery.clone();
     let lock_writer = locks.clone();
     let (stop, worker) = UnixStream::pair()?;
@@ -276,7 +276,10 @@ impl Delivery {
             .sent
             .as_ref()
             .filter(|last| self.recovery.accepts_snapshot(&last.saved));
-        let frame = previous.is_none_or(|last| last.saved.catalog.active.colors != saved.catalog.active.colors);
+        let frame = previous.is_none_or(|last| {
+            let active = &last.saved.catalog.active;
+            active.colors != saved.catalog.active.colors || active.visuals != saved.catalog.active.visuals
+        });
         self.retry_picture = image.is_err();
         let image = image.unwrap_or_else(|error| {
             log::warn!("Loading the wallpaper: {error}");
@@ -327,7 +330,7 @@ impl Delivery {
         if let Some(last) = &self.sent {
             self.retry_frame = self
                 .recovery
-                .frame(Some(&last.saved), &last.saved.catalog.active.colors)
+                .frame(Some(&last.saved), &last.saved.catalog.active)
                 .inspect_err(|error| log::warn!("Applying compositor theme: {error}"))
                 .is_err();
         }

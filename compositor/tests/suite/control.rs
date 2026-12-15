@@ -1014,3 +1014,54 @@ fn super_q_reports_too_large_empty_and_cancels_in_flight_capture_on_lock() {
         "lock must cancel in-flight quote capture before unlock: {reply}"
     );
 }
+
+#[test]
+fn frame_materials_reject_the_whole_update_outside_the_negotiated_bounds() {
+    let compositor = Compositor::start();
+    let mut control = Control::connect(&compositor);
+    let _app = window(&compositor, "org.example.Frame");
+    let valid = r##"{"op": "set_frame_style", "version": 1, "focused": "#49d7e8", "unfocused": "#3b4a58",
+        "background": "#11161c", "border": 1, "radius": 10, "shadow": 8, "opacity": 100}"##;
+    let plain = include_str!("../fixtures/shell-control/set_theme.request.json");
+    let ok = r#"{"reply":"ok"}"#;
+    assert_eq!(control.ask(valid), ok);
+    let still = compositor.wait_until_still();
+    assert_eq!(control.ask(valid), ok);
+    let different = valid.replace("#11161c", "#efefef");
+    for (from, to) in [
+        (r#""version": 1"#, r#""version": 2"#),
+        (r##""#49d7e8""##, r##""#49d7e800""##),
+        (r##""#3b4a58""##, "null"),
+        (r#""border": 1"#, r#""border": -1"#),
+        (r#""border": 1"#, r#""border": 3"#),
+        (r#""radius": 10"#, r#""radius": -1"#),
+        (r#""radius": 10"#, r#""radius": 15"#),
+        (r#""radius": 10,"#, ""),
+        (r#""shadow": 8"#, r#""shadow": -1"#),
+        (r#""shadow": 8"#, r#""shadow": 13"#),
+        (r#""shadow": 8"#, r#""shadow": 4294967296"#),
+        (r#""shadow": 8"#, r#""shadow": "soft""#),
+        ("100", "0"),
+        ("100", "90"),
+        ("100", "101"),
+        ("100", "true"),
+        ("100", r#"100, "blur": true"#),
+        ("100", r#"100, "opacity": 100"#),
+    ] {
+        let bad = different.replacen(from, to, 1);
+        assert_ne!(bad, different);
+        assert!(control.ask(&bad).contains("error"), "{bad}");
+    }
+    assert!(control.ask(&plain.replace('}', r#", "radius": 10}"#)).contains("error"));
+    assert!(
+        control
+            .ask(r#"{"op":"frame_capabilities","version":1}"#)
+            .contains("error")
+    );
+    assert_eq!(compositor.wait_until_still(), still);
+    assert_eq!(compositor.screen(0).pixel(0, 0), Some(0xff11_161c));
+    let path = compositor.dir.join("frame-authority");
+    let socket = path.clone();
+    compositor.with(move |state| state.listen_for_unlock_authority(&socket, own_uid()).unwrap());
+    assert!(Control::at(&path).ask(valid).contains("error"));
+}

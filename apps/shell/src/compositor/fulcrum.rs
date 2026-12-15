@@ -3,12 +3,17 @@ use anyhow::{Context, Result, bail};
 use crowbar_ipc::shell_control::AdoptError;
 use crowbar_protocol::settings_bridge;
 use rustix::event::{PollFd, PollFlags, Timespec, poll};
-use std::{io::Write, os::unix::net::UnixStream, sync::Mutex, time::Duration};
+use std::{
+    io::Write,
+    os::unix::net::UnixStream,
+    sync::{Mutex, OnceLock},
+    time::Duration,
+};
 
 use super::protocol::{
-    Adapter, CONTROL_VERSION, ClipboardHistory, ControlRequest, Event, Frames, IncomingMessage, IncomingReply,
-    ReplyBody, ShareKind, ShareScope, SharesGrantRequest, SharesPayload, SharesSnapshot, Snapshot, SnapshotPayload,
-    Target, YoloDuration, deliver_compositor_event, frame,
+    Adapter, CONTROL_VERSION, ClipboardHistory, ControlRequest, Event, FrameCapabilities, Frames, IncomingMessage,
+    IncomingReply, ReplyBody, ShareKind, ShareScope, SharesGrantRequest, SharesPayload, SharesSnapshot, Snapshot,
+    SnapshotPayload, Target, YoloDuration, deliver_compositor_event, frame,
 };
 use crate::channel::Sender;
 
@@ -22,6 +27,7 @@ use crate::channel::Sender;
 pub(crate) struct Compositor {
     /// The socket. `None` once it has failed.
     channel: Mutex<Option<Channel>>,
+    frame_capabilities: OnceLock<Option<FrameCapabilities>>,
     /// Where unsolicited compositor events are delivered.
     events: Option<Sender<Event>>,
 }
@@ -75,6 +81,7 @@ impl Compositor {
             .inspect_err(|e| log::warn!("Compositor: could not state the version: {e}"));
         Ok(Self {
             channel: Mutex::new(stated.ok().map(|()| channel)),
+            frame_capabilities: OnceLock::new(),
             events,
         })
     }
@@ -89,6 +96,39 @@ impl Compositor {
             Err(AdoptError::Negative | AdoptError::NotOpen(_)) => bail!("Invalid compositor control channel"),
         };
         Self::new(stream, events)
+    }
+
+    pub(super) fn frame_capabilities(&self) -> Result<FrameCapabilities> {
+        let caps = self
+            .request(&ControlRequest::FrameCapabilities)?
+            .decode::<FrameCapabilities>()?;
+        if caps.reply != "frame_capabilities" || caps.version != 1 {
+            bail!("Unsupported frame capabilities");
+        }
+        Ok(caps)
+    }
+
+    pub(super) fn set_theme(&self, colors: &crowbar_theme::ThemeColors) -> Result<()> {
+        self.request(&ControlRequest::SetTheme(colors.into())).map(drop)
+    }
+
+    pub(super) fn set_frame_style(
+        &self,
+        colors: &crowbar_theme::ThemeColors,
+        style: crowbar_theme::style::SurfaceStyle,
+    ) -> Result<()> {
+        let reply = self.request(&ControlRequest::SetFrameStyle {
+            version: 1,
+            colors: colors.into(),
+            border: style.frame_border,
+            radius: style.corners,
+            shadow: style.shadow,
+            opacity: style.opacity.value,
+        })?;
+        if reply.into_value()["reply"] != "ok" {
+            bail!("Unexpected frame style reply");
+        }
+        Ok(())
     }
 
     /// The most replies owed before the channel is given up: a compositor
@@ -178,13 +218,17 @@ impl Adapter for Compositor {
         Ok(reply.decode::<ClipboardHistory>()?.items)
     }
 
-    fn set_theme(&self, colors: &crowbar_theme::ThemeColors) -> Result<()> {
-        self.request(&ControlRequest::SetTheme {
-            focused: crowbar_theme::hex(colors.focus),
-            unfocused: crowbar_theme::hex(colors.line),
-            background: crowbar_theme::hex(colors.canvas),
-        })
-        .map(drop)
+    fn set_frames(&self, theme: &crowbar_theme::ActiveTheme) -> Result<()> {
+        if let Some(caps) = self.frame_capabilities.get_or_init(|| self.frame_capabilities().ok()) {
+            let mut style = theme.visuals.resolve(caps.blur);
+            if !caps.shadows {
+                style.shadow = 0;
+            }
+            if self.set_frame_style(&theme.colors, style).is_ok() {
+                return Ok(());
+            }
+        }
+        self.set_theme(&theme.colors)
     }
 
     fn snapshot(&self) -> Result<Snapshot> {

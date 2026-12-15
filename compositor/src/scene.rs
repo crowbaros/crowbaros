@@ -69,7 +69,12 @@ impl State {
     }
 
     pub(crate) fn set_theme_colors(&mut self, colors: [u32; 3]) {
-        if self.theme_colors != colors {
+        self.set_frames(colors, crate::model::frame::Style::default());
+    }
+
+    pub(crate) fn set_frames(&mut self, colors: [u32; 3], style: crate::model::frame::Style) {
+        if self.theme_colors != colors || self.frame_style != style {
+            self.frame_style = style;
             let old_ink = self.frame_palette().ink;
             self.theme_colors = colors;
             let ink = self.frame_palette().ink;

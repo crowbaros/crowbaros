@@ -229,3 +229,28 @@ fn history_undoes_only_uncontested_style_fields_and_restores_the_whole_style() {
     writer.apply_history(restore).unwrap();
     assert_eq!(writer.current().personalization().visuals, first);
 }
+
+#[test]
+fn glass_resolves_to_the_shell_control_fixture_on_a_display_without_blur() {
+    let caps: serde_json::Value = serde_json::from_str(include_str!(
+        "../../../compositor/tests/fixtures/shell-control/frame_capabilities.reply.json"
+    ))
+    .unwrap();
+    let request: serde_json::Value = serde_json::from_str(include_str!(
+        "../../../compositor/tests/fixtures/shell-control/set_frame_style.request.json"
+    ))
+    .unwrap();
+    let choice = StyleSettings {
+        style: Style::Glass,
+        ..Default::default()
+    };
+    let frame = choice.resolve(caps["blur"].as_bool().unwrap());
+    assert_eq!(caps["version"], request["version"]);
+    assert_eq!(caps["shadows"], true);
+    assert_eq!(request["border"], frame.frame_border);
+    assert_eq!(request["radius"], frame.corners);
+    assert_eq!(request["shadow"], frame.shadow);
+    assert_eq!(request["opacity"], frame.opacity.value);
+    assert_eq!(frame.opacity.source, Source::Fallback);
+    assert_eq!(frame.opacity.choice, 90);
+}
