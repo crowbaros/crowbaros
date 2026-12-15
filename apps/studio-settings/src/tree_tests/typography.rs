@@ -97,6 +97,11 @@ fn family_size_weight_and_cross_theme_locks_are_independent(cx: &mut TestAppCont
     assert!(tree.find(Role::Button, "Font pair: Custom").is_some());
     click_control(cx, Role::Switch, "Lock interface font");
     focused(cx, Role::Switch, "Lock interface font");
+    assert!(
+        assert_window_tree(cx)
+            .find(Role::Status, "Unlock the interface font to use this theme’s choice.")
+            .is_some()
+    );
     choose(cx, "Font pair", "Modern");
     keypress(cx, "ctrl-s");
     let saved = appearance::get(&paths).unwrap();
@@ -135,6 +140,14 @@ fn family_size_weight_and_cross_theme_locks_are_independent(cx: &mut TestAppCont
     assert_eq!(switched.typography.monospace.source, Source::Default);
     choose(cx, "Font pair", "Industrial");
     click_control(cx, Role::Switch, "Lock monospace font");
+    assert!(
+        assert_window_tree(cx)
+            .find(
+                Role::Status,
+                "Both fonts are locked. Unlock either to use this theme’s choice."
+            )
+            .is_some()
+    );
     keypress(cx, "alt-r");
     keypress(cx, "ctrl-s");
     let reset = appearance::get(&paths).unwrap().typography;
@@ -144,6 +157,11 @@ fn family_size_weight_and_cross_theme_locks_are_independent(cx: &mut TestAppCont
     assert_eq!(reset.monospace.source, Source::Locked);
     assert!(reset.monospace.adjustment.is_none());
     click_control(cx, Role::Switch, "Lock interface font");
+    assert!(
+        assert_window_tree(cx)
+            .find(Role::Status, "Unlock the monospace font to use this theme’s choice.")
+            .is_some()
+    );
     keypress(cx, "ctrl-s");
     let unlocked = appearance::get(&paths).unwrap().typography;
     assert_eq!(unlocked.interface.source, Source::Default);

@@ -78,6 +78,12 @@ impl Controls {
         let editable = !state.in_flight() && !state.load_error;
         let fonts = state.typography();
         let resolved = FontBook::current(cx).resolve(fonts);
+        let hint = match (fonts.locked.interface, fonts.locked.monospace) {
+            (Some(_), Some(_)) => Some("Both fonts are locked. Unlock either to use this theme’s choice."),
+            (Some(_), None) => Some("Unlock the interface font to use this theme’s choice."),
+            (None, Some(_)) => Some("Unlock the monospace font to use this theme’s choice."),
+            (None, None) => None,
+        };
         let rows = self
             .choices
             .rows(
@@ -144,13 +150,16 @@ impl Controls {
                         );
                     },
                 ))
-                .when(fonts.locked != Default::default(), |d| {
+                .when_some(hint, |d, hint| {
                     d.child(
                         div()
+                            .id("font-lock-hint")
+                            .role(Role::Status)
+                            .aria_label(hint)
                             .px_2()
                             .text_size(p.interface.px(12.))
                             .text_color(rgb(p.muted))
-                            .child("Edits apply to this theme. Unlock a font to use them."),
+                            .child(hint),
                     )
                 })
                 .child(
