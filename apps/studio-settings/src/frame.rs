@@ -380,10 +380,10 @@ impl Settings {
 
     pub(crate) fn compact_status(&self, status: String, p: Palette) -> Div {
         let scope = self.draft_scope();
-        let notice = if self.page == PageId::Appearance {
-            self.pages.appearance.state.compact_notice()
-        } else {
-            None
+        let notice = match self.page {
+            PageId::Appearance => self.pages.appearance.state.compact_notice(),
+            PageId::Displays => self.pages.displays.state.compact_notice(),
+            _ => None,
         };
         let label = match (scope, notice) {
             (Some(scope), None) => scope_label(scope, false, p).aria_description(status),

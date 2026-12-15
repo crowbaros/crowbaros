@@ -343,6 +343,14 @@ impl DisplaysState {
         true
     }
 
+    pub(crate) fn compact_notice(&self) -> Option<&'static str> {
+        if self.async_state.is_in_flight() || !self.async_state.status.is_empty() {
+            return None;
+        }
+        let data = self.async_state.value()?;
+        Some(if data.dirty() { "Not applied" } else { "Up to date" })
+    }
+
     pub(crate) fn footer_status(&self) -> String {
         if !self.async_state.status.is_empty() {
             self.async_state.status.clone()
