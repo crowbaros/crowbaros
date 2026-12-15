@@ -190,7 +190,6 @@ fn project_limits(
                         cx.notify();
                     }),
                 )
-                .h(px(32.))
                 .text_color(rgb(palette.signal_fg())),
             )
             .child(page_title("Project limits", palette)),
@@ -298,7 +297,7 @@ fn project_limits(
             .child(
                 named_action(
                     remove_id,
-                    "Remove",
+                    "Remove limit",
                     format!("Remove delegation limit on {}", project.folder),
                     true,
                     enabled,

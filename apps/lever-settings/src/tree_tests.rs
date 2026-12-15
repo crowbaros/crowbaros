@@ -545,6 +545,14 @@ fn manage_keeps_folder_rules_in_view_and_requires_confirmation_to_remove_one(cx:
     let (view, window) = open("project-limits", cx);
     click(window, Role::Button, "Manage");
     let tree = assert_window_tree(window);
+    let scale = f64::from(window.update(|w, _| w.scale_factor()));
+    let back = tree.find(Role::Button, "Back to Threads").unwrap().bounds.unwrap();
+    let title = tree.find(Role::Heading, "Project limits").unwrap().bounds.unwrap();
+    assert!(back.height() <= 28. * scale, "{back:?}");
+    assert!(
+        (back.y0 + back.y1 - title.y0 - title.y1).abs() <= 2. * scale,
+        "{back:?} {title:?}"
+    );
     let folder = tree.find(Role::TextInput, "Project folder").unwrap();
     assert!(!folder.hidden);
     let rule = "Allow Work (opencode-work) in /home/crowbar/Projects/tide";
