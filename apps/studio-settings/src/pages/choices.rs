@@ -188,8 +188,12 @@ impl Rows<'_> {
                 .aria_toggled(toggled(chosen))
                 .child(div().flex_1().min_w_0().child(label))
                 .when(chosen, |d| {
-                    d.font_weight(FontWeight::SEMIBOLD)
-                        .child(div().text_color(rgb(signal(p))).child("✓"))
+                    d.font_weight(FontWeight::SEMIBOLD).child(
+                        div()
+                            .debug_selector(|| "Selected option mark".into())
+                            .text_color(rgb(signal(p)))
+                            .child("✓"),
+                    )
                 });
             let apply = apply.clone();
             activate(row, enabled, cx, move |this, w, cx| {

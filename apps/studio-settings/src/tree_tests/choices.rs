@@ -658,3 +658,83 @@ fn a_long_custom_layout_can_be_read_without_choosing_a_preset() {
     }
     assert_eq!(bridge.load_input_config().unwrap(), input);
 }
+
+#[gpui::test]
+fn the_check_mark_stays_beside_the_selected_option_on_a_wide_page(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let (paths, backends) = fake_backends(&dir);
+    cx.update(crate::bind_settings_keys);
+    let (_, cx) = cx.add_window_view(|w, cx| Settings::new(paths, backends, w, cx));
+    resize(cx, 1280., 800.);
+    for (page, field) in [
+        ("Input", "Keyboard layout: English (US)"),
+        ("Power", "Screen lock: 5 minutes"),
+    ] {
+        click_control(cx, Role::Tab, page);
+        click_control(cx, Role::Button, field);
+        let name = field.split_once(':').unwrap().0;
+        let row = cx.debug_bounds(name).unwrap();
+        let mark = cx.debug_bounds("Selected option mark").unwrap();
+        assert!(
+            mark.left() >= row.left() && mark.right() - row.left() <= gpui::px(40.),
+            "{field}: {mark:?} in {row:?}"
+        );
+        keypress(cx, "down");
+        assert_eq!(cx.debug_bounds("Selected option mark").unwrap(), mark);
+        let tree = assert_window_tree(cx);
+        assert_eq!(
+            tree.find(Role::RadioButton, field).unwrap().toggled,
+            Some(Toggled::True)
+        );
+        keypress(cx, "escape");
+        focused(cx, Role::Button, field);
+    }
+}
+
+#[gpui::test]
+fn compact_input_and_power_explain_saved_choices_when_offline(cx: &mut TestAppContext) {
+    use crowbar_actions::{fulcrum::SocketFulcrumBridge, input, power};
+    let dir = tempfile::tempdir().unwrap();
+    let (paths, mut backends) = fake_backends(&dir);
+    let config = paths.config_dir().to_owned();
+    backends.settings_bridge = std::sync::Arc::new(SocketFulcrumBridge::disabled());
+    cx.update(crate::bind_settings_keys);
+    let (_, cx) = cx.add_window_view(|w, cx| Settings::new(paths, backends, w, cx));
+    for (page, field, updated, steps) in [
+        ("Input", "Repeat rate: 25 keys/s", "Repeat rate: 35 keys/s", 3),
+        ("Power", "Screen lock: 5 minutes", "Screen lock: 10 minutes", 2),
+    ] {
+        resize(cx, 980., 720.);
+        click_control(cx, Role::Tab, page);
+        super::compact::visible(cx, Role::Status, "Saved locally");
+        resize(cx, 213., 133.);
+        for _ in 0..steps {
+            keypress(cx, "tab");
+        }
+        focused(cx, Role::Button, field);
+        keypress(cx, "enter");
+        keypress(cx, "down");
+        focused(cx, Role::RadioButton, updated);
+        keypress(cx, "enter");
+        focused(cx, Role::Button, updated);
+        super::compact::visible(cx, Role::Status, "Saved locally");
+        keypress(cx, "f5");
+        focused(cx, Role::Button, "Refresh");
+        super::compact::visible(cx, Role::Status, "Saved locally");
+        assert!(assert_window_tree(cx).find(Role::Button, updated).is_some());
+    }
+    assert_eq!(
+        input::load_saved(&input::InputPaths::in_dir(config.clone()))
+            .unwrap()
+            .unwrap()
+            .repeat_rate,
+        35
+    );
+    assert_eq!(
+        power::load_saved(&power::PowerPaths::in_dir(config))
+            .unwrap()
+            .unwrap()
+            .lock_after_secs,
+        600
+    );
+}
