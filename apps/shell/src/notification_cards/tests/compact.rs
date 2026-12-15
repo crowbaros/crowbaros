@@ -162,3 +162,20 @@ fn three_summaries_keep_their_own_lines_when_the_last_body_drops_out(cx: &mut Te
         }
     });
 }
+
+#[gpui::test]
+fn long_messages_keep_their_inset_on_a_short_desktop(cx: &mut TestAppContext) {
+    cx.read(|cx| {
+        let summary = "An important update ".repeat(5);
+        let body = "More details here. ".repeat(20);
+        let cards = [(); 3].map(|()| card(&summary, &body));
+        let layout = Layout::fit(&cards, size(px(640.), px(480.)), cx);
+        assert_eq!(layout.spacing.pad, 7.);
+        for row in &layout.rows {
+            assert_eq!((row.summary, row.body), (2, 3));
+            assert!(row.more_body);
+        }
+        let place = layout.place(None).unwrap();
+        assert!(place.top + place.height + DOCK_HEIGHT < 480.);
+    });
+}
