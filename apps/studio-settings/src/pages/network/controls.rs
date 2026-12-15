@@ -233,6 +233,7 @@ impl Controls<'_> {
         } else {
             details.clone()
         };
+        let status = caption.clone();
         let label = net.ssid.clone();
         let trigger = choices::control(&row.trigger, p, w, enabled)
             .role(Role::Button)
@@ -258,6 +259,7 @@ impl Controls<'_> {
                     )
                     .child(
                         div()
+                            .debug_selector(move || status)
                             .text_color(rgb(p.muted))
                             .text_size(px(TEXT_SUPPORTING))
                             .child(caption),

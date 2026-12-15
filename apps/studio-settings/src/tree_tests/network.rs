@@ -652,6 +652,8 @@ fn the_network_name_stays_with_the_focused_connection_form() {
             keypress(cx, "enter");
             focused(cx, Role::PasswordInput, "Wi-Fi passphrase");
             fits_page(cx, &scroll, "Connection form");
+            visible(cx, Role::Status, "Enter passphrase");
+            super::device_pages::compact_status_fits(cx, &format!("Enter the passphrase for {ssid}."));
             cx.simulate_input("example only");
             for action in ["Show passphrase", "Cancel", &format!("Submit passphrase for {ssid}")] {
                 keypress(cx, "tab");
@@ -697,6 +699,45 @@ fn opening_a_long_network_reveals_its_name_and_actions_together() {
             keypress(cx, "escape");
             focused(cx, Role::Button, ssid);
         }
+    }
+    assert!(interfaces.requests().is_empty());
+}
+
+#[test]
+fn wide_networks_pair_the_details_and_keep_the_field_and_actions_together() {
+    let platform = gpui_platform::current_platform(true);
+    let mut app = TestAppContext::build_with_text_system(gpui::TestDispatcher::new(0), None, platform.text_system());
+    app.update(crowbar_ui::load_fonts);
+    let dir = tempfile::tempdir().unwrap();
+    let (_, interfaces, cx) = open(&mut app, &dir, |_| {});
+    for width in [456., 640., 704., 980., 1280.] {
+        resize(cx, width, 720.);
+        let title = cx.debug_bounds("CoffeeShop").unwrap();
+        let details = cx.debug_bounds("Available · WPA · -62 dBm · Good").unwrap();
+        assert!(
+            details.left() > title.left() && details.top() < title.bottom(),
+            "{width}: {details:?} below {title:?}"
+        );
+        click_control(cx, Role::Button, "CoffeeShop");
+        click_control(cx, Role::Button, "Connect to CoffeeShop");
+        let form = cx.debug_bounds("Connection form").unwrap();
+        assert!(form.size.width <= px(620.), "{width}: {form:?}");
+        let tree = assert_window_tree(cx);
+        let field = tree
+            .find(Role::PasswordInput, "Wi-Fi passphrase")
+            .unwrap()
+            .bounds
+            .unwrap();
+        let submit = tree
+            .find(Role::Button, "Submit passphrase for CoffeeShop")
+            .unwrap()
+            .bounds
+            .unwrap();
+        assert!(
+            submit.y0 < field.y1 && submit.x0 > field.x1,
+            "{width}: {submit:?} below {field:?}"
+        );
+        keypress(cx, "escape");
     }
     assert!(interfaces.requests().is_empty());
 }
