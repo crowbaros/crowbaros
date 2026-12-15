@@ -472,3 +472,49 @@ fn reading_a_missing_inventory_keeps_a_known_pending_restore_until_a_fresh_read(
     assert!(tree.find(Role::Status, "Restore pending").is_none());
     assert!(!tree.find(Role::Button, "Create snapshot…").unwrap().disabled);
 }
+
+#[test]
+fn a_short_window_has_room_for_the_common_snapshot_layout_and_scope_together() {
+    let platform = gpui_platform::current_platform(true);
+    let mut app = TestAppContext::build_with_text_system(gpui::TestDispatcher::new(0), None, platform.text_system());
+    app.update(crowbar_ui::load_fonts);
+    let dir = tempfile::tempdir().unwrap();
+    let (view, cx) = open(&mut app, &dir, |report| {
+        report.volumes[0] = serde_json::from_value(serde_json::json!({
+            "target": "/",
+            "fstype": "btrfs",
+            "fsroot": "/",
+            "fs-options": "rw,subvolid=5"
+        }))
+        .unwrap();
+    });
+    let scroll = cx.read(|cx| view.read(cx).navigation.content.clone());
+    for (width, height) in [(209., 129.), (213., 133.)] {
+        resize(cx, width, height);
+        let details = cx.debug_bounds("Snapshot layout").unwrap();
+        let viewport = scroll.bounds();
+        assert!(
+            details.size.height <= viewport.size.height,
+            "{details:?} in {viewport:?}"
+        );
+    }
+}
+
+#[gpui::test]
+fn tab_skips_the_disabled_snapshot_form_while_a_restore_is_pending(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let (_, cx) = open(cx, &dir, |report| {
+        report.inventory.as_mut().unwrap().pending = Some("pre-upgrade".into());
+    });
+    resize(cx, 213., 133.);
+    keypress(cx, "tab");
+    focused(cx, Role::Button, "Full screen");
+    keypress(cx, "tab");
+    focused(cx, Role::Button, "Refresh");
+    keypress(cx, "shift-tab");
+    focused(cx, Role::Button, "Full screen");
+    resize(cx, 980., 720.);
+    click_control(cx, Role::Button, "Refresh");
+    click_control(cx, Role::TextInput, "Snapshot name");
+    focused(cx, Role::Button, "Refresh");
+}
