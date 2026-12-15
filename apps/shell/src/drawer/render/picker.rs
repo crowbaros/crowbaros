@@ -1092,6 +1092,13 @@ impl AgentSurface {
                     )
                 })
                 .when(on, |r| r.child(div().flex_none().child(icon("check", p.focus, 14.))))
+                .when(!locked && !on, |r| {
+                    r.child(
+                        div()
+                            .flex_none()
+                            .child(icon("chevron-right", style::accent_ink(p), 13.)),
+                    )
+                })
                 .child(tracked(&self.frame, control, false))
                 .on_click({
                     let run = run.clone();
