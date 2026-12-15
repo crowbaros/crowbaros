@@ -574,3 +574,37 @@ fn reversing_through_audio_devices_keeps_the_name_with_the_controls() {
         }
     }
 }
+
+#[gpui::test]
+fn a_clipped_device_name_stays_in_the_footer_while_its_control_has_focus(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let (devices, view, cx) = open(cx, &dir);
+    let name = "USB Conference Microphone with Echo Cancellation";
+    devices.snapshot.lock().unwrap().sources.push(AudioEndpoint {
+        id: 4,
+        name: name.into(),
+        muted: false,
+        is_default: false,
+        volume: 0.32,
+    });
+    devices.sync(&view, cx);
+    resize(cx, 213., 133.);
+    click_control(cx, Role::Button, "Refresh");
+    keypress(cx, "shift-tab");
+    focused(cx, Role::Button, &format!("Set {name} as default"));
+    visible(cx, Role::Status, name);
+    keypress(cx, "shift-tab");
+    focused(cx, Role::Switch, &format!("Mute {name}"));
+    visible(cx, Role::Status, name);
+    keypress(cx, "shift-tab");
+    focused(cx, Role::Slider, &format!("{name} volume"));
+    visible(cx, Role::Status, name);
+    resize(cx, 213., 395.);
+    focused(cx, Role::Slider, &format!("{name} volume"));
+    visible(cx, Role::Status, "Changes are live");
+    resize(cx, 213., 133.);
+    keypress(cx, "f5");
+    focused(cx, Role::Button, "Refresh");
+    visible(cx, Role::Status, "Changes are live");
+    assert!(devices.changes().is_empty());
+}
