@@ -21,7 +21,7 @@ use crate::{
     geometry::Rect,
     image::Image,
     model::{
-        scene::{Element, Scene},
+        scene::{Element, OutputView, Scene},
         surface::{Content, GpuContent},
     },
 };
@@ -94,10 +94,15 @@ impl Renderer {
         }
         self.icons
             .retain(|id, _| state.window_stack().iter().any(|w| w.surface == *id));
-        self.output_frames
-            .retain(|number, _| state.outputs().iter().any(|o| o.number == *number));
-        let mut visible = scene.output.map(|number| {
-            let keys = self.output_frames.entry(number).or_default();
+        self.output_frames.retain(|view, _| {
+            let (OutputView::Live(number) | OutputView::Capture(number)) = *view;
+            state.outputs().iter().any(|o| o.number == number)
+        });
+        let mut visible = scene.output.map(|view| {
+            if let OutputView::Live(number) = view {
+                self.output_frames.remove(&OutputView::Capture(number));
+            }
+            let keys = self.output_frames.entry(view).or_default();
             keys.clear();
             keys
         });
@@ -528,6 +533,12 @@ mod tests {
         renderer
             .gles
             .update(bar, &vec![marker; bar.height as usize], 1, (0, 0, 1, bar.height));
+        let mut captured = state.display_capture_scene_native(first, false).unwrap();
+        renderer.draw_to_image(&state, &captured).unwrap();
+        assert_eq!(renderer.frames.len(), count);
+        decorate(&mut captured, 120);
+        let preview = renderer.draw_to_image(&state, &captured).unwrap();
+        assert_eq!(preview.pixel(100, 50), Some(marker));
         renderer.draw_to_image(&state, &state.scene(second).unwrap()).unwrap();
         assert_eq!(renderer.frames.len(), count);
         for _ in 0..3 {

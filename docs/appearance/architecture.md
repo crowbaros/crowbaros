@@ -168,7 +168,7 @@ bar height. The shell and preview cards use the same opacity check on
 the displayed palette. A solid fallback leaves the saved value intact.
 
 The shell caches Fulcrum's [frame capabilities](../../compositor/tests/fixtures/shell-control/README.md#window-frames)
-for the connection. After a timeout it asks again on the next appearance
+for the connection. After a timeout it asks again on the next frame
 update. The shell resolves the saved style against those capabilities
 and sends colors and measurements in one request.
 Automatic and Full both use the available effects. Without blur, frames

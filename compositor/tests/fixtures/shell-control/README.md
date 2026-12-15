@@ -26,7 +26,7 @@ two hexadecimal digits per byte. Empty text selects the built-in icon.
 
 The shell remembers the `frame_capabilities` reply for the connection.
 On timeout it uses `set_theme` and asks for capabilities again on the
-next appearance update.
+next frame update.
 
 Version 1 supports a border of 0–2 logical pixels, a top corner radius of 0–14
 and a shadow of 0–12. A renderer without shadows gets zero shadow.

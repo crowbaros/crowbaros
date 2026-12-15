@@ -1052,7 +1052,10 @@ picture fails, the palette still reaches the shell and Fulcrum. The
 worker retries that picture once. It asks Fulcrum for
 [frame capabilities](../../compositor/tests/fixtures/shell-control/README.md#window-frames)
 and remembers the reply for that connection. If the reply is late, it
-sends the three colors alone and asks again on the next appearance update.
+sends the three colors alone and asks again on the next frame update.
+After a successful fallback, changing only the wallpaper or reduced
+motion skips that request.
+
 The shell sends the colors and supported frame measurements together
 when available. If Fulcrum refuses either request, the shell sends just
 the colors. If that also fails, the worker retries without

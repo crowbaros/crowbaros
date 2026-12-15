@@ -235,6 +235,11 @@ mod tests {
                         let pixel = image.pixel(edge, middle.y).unwrap();
                         assert!(pixel >> 24 >= 252, "{x} {y} {edge} {scale} {pixel:#x}");
                     }
+                    let sides = crate::scene::scale_rect(Rect::new(x - 1, y + HEIGHT, 102, 1), scale);
+                    for edge in [sides.x, sides.x + sides.width - 1] {
+                        assert_eq!(image.pixel(edge, sides.y - 1), Some(0xffff_ffff));
+                        assert_eq!(image.pixel(edge, sides.y), Some(0xffff_ffff));
+                    }
                 }
             }
         }

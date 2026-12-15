@@ -106,10 +106,16 @@ impl Element {
     }
 }
 
+#[derive(Clone, Copy, Debug, Hash, PartialEq, Eq)]
+pub(crate) enum OutputView {
+    Live(u64),
+    Capture(u64),
+}
+
 #[doc(hidden)]
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Scene {
-    pub(crate) output: Option<u64>,
+    pub(crate) output: Option<OutputView>,
     pub size: (i32, i32),
     pub background: u32,
     pub elements: Vec<Element>,
