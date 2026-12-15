@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MIT
 
 use super::Tools;
-use super::{AppearanceState, Palette, SavedAppearance, Settings, SettingsPage, tab_focus};
+use super::{AppearancePage, Palette, SavedAppearance, Settings, SettingsPage, tab_focus};
 use crowbar_actions::appearance;
 use crowbar_theme::wallpaper::Status;
 use gpui::{Context, Div, FocusHandle, FontWeight, Role, Window, div, prelude::*, px};
@@ -45,16 +45,17 @@ impl Controls {
 
     pub(super) fn render(
         &self,
-        state: &AppearanceState,
+        page: &AppearancePage,
         paged: bool,
         p: Palette,
         window: &Window,
         cx: &Context<Settings>,
     ) -> Div {
+        let state = &page.state;
         let source = crowbar_ui::wallpaper_label(state.wallpaper_status());
         let tools = Tools { palette: p, window, cx };
         let enabled = state.can_change_picture();
-        let available = super::HeaderLayout::new(window).wallpaper_width;
+        let available = page.inspector.wallpaper_width(window);
         let compact = paged || available < 368.;
         let required = if state.photo_lock() { 326. } else { 284. };
         let show_reason = state.has_unsaved_edits() && available >= required + if paged { 120. } else { 0. };

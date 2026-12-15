@@ -10,6 +10,7 @@ use gpui::{Context, Div, FocusHandle, FontWeight, Role, Window, div, prelude::*,
 pub(super) struct Controls {
     pub(super) choices: Choices,
     fields: [Field; StyleField::ALL.len()],
+    preview: FocusHandle,
     adjust: FocusHandle,
     reset: FocusHandle,
     expanded: bool,
@@ -79,6 +80,7 @@ impl Controls {
         Self {
             choices: Choices::default(),
             fields: StyleField::ALL.map(|field| Field::new(field.label(), cx)),
+            preview: cx.focus_handle(),
             adjust: tab_focus(cx),
             reset: tab_focus(cx),
             expanded: false,
@@ -91,7 +93,8 @@ impl Controls {
     }
 
     pub(super) fn focused(&self, window: &Window) -> bool {
-        self.adjust.is_focused(window)
+        self.preview.is_focused(window)
+            || self.adjust.is_focused(window)
             || self.reset.is_focused(window)
             || self.fields.iter().any(|field| field.is_focused(window))
     }
@@ -198,6 +201,9 @@ impl AppearancePage {
         } else {
             (available * 0.44).min(390.)
         };
+        let max_height = (super::compact_content_height(&self.state, window) - 12.).max(24.);
+        let preview_width = width.min(max_height * 16. / 9.);
+        let preview_focus = controls.preview.clone().tab_stop(stack || preview_width < width);
         let can_reset = editable && !settings.is_default();
         let fields = div()
             .flex()
@@ -255,7 +261,7 @@ impl AppearancePage {
             .rounded(px(10.))
             .when(stack, |d| d.flex_col().gap_2().px_2().items_center())
             .child(
-                sample(image, p, width, settings)
+                sample(image, p, (width, preview_width), settings, &preview_focus, window)
                     .id("style-details")
                     .role(Role::Group)
                     .aria_label("Desktop style details")
@@ -265,7 +271,14 @@ impl AppearancePage {
     }
 }
 
-fn sample(image: Option<&Thumbnail>, p: Palette, width: f32, settings: StyleSettings) -> Div {
+fn sample(
+    image: Option<&Thumbnail>,
+    p: Palette,
+    (width, preview_width): (f32, f32),
+    settings: StyleSettings,
+    focus: &FocusHandle,
+    window: &Window,
+) -> Div {
     let style = p.surface_style(settings);
     let name = format!(
         "Style preview: {} · {}",
@@ -287,14 +300,22 @@ fn sample(image: Option<&Thumbnail>, p: Palette, width: f32, settings: StyleSett
         .text_size(px(12.))
         .text_color(rgb(p.muted))
         .child(
-            crowbar_ui::styled_desktop_scene(image.map(|tile| tile.image.clone()), p, width, style)
-                .id("style-preview")
-                .role(Role::Image)
-                .aria_label(name)
-                .aria_description(format!(
-                    "{caption} · Frame border {} px · Corners {} px · Shadow {} px",
-                    style.frame_border, style.corners, style.shadow
-                )),
+            div().flex().justify_center().child(
+                crowbar_ui::styled_desktop_scene(image.map(|tile| tile.image.clone()), p, preview_width, style)
+                    .id("style-preview")
+                    .debug_selector(|| "Style sample".into())
+                    .track_focus(focus)
+                    .map(|d| crate::scroll::target(d, focus.is_focused(window)))
+                    .when(focus.is_focused(window) && window.last_input_was_keyboard(), |d| {
+                        crowbar_ui::compact::focus_ring(d, p)
+                    })
+                    .role(Role::Image)
+                    .aria_label(name)
+                    .aria_description(format!(
+                        "{caption} · Frame border {} px · Corners {} px · Shadow {} px",
+                        style.frame_border, style.corners, style.shadow
+                    )),
+            ),
         )
         .child(
             div()

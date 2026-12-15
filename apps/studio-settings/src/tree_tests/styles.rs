@@ -277,3 +277,72 @@ fn history_compares_the_actual_style_and_overrides_of_each_revision(cx: &mut Tes
             .is_some()
     );
 }
+
+#[gpui::test]
+fn the_style_preview_replaces_the_header_sample_and_keeps_the_wallpapers_accessible(cx: &mut TestAppContext) {
+    let root = tempfile::tempdir().unwrap();
+    let (paths, backends) = fake_backends(&root);
+    cx.update(crate::bind_settings_keys);
+    let (_, cx) = cx.add_window_view(|w, cx| Settings::new(paths, backends, w, cx));
+    super::compact::resize(cx, 980., 720.);
+    keypress(cx, "ctrl-shift-i");
+    for (width, height) in [
+        (980., 720.),
+        (1280., 800.),
+        (800., 640.),
+        (704., 460.),
+        (456., 425.),
+        (213., 133.),
+    ] {
+        super::compact::resize(cx, width, height);
+        let report = assert_window_tree(cx);
+        assert!(
+            !report
+                .controls
+                .iter()
+                .any(|item| item.name.starts_with("Desktop preview:"))
+        );
+        assert!(
+            report
+                .find(Role::Image, "Style preview: Crowbar · Comfortable")
+                .is_some()
+        );
+        assert!(report.find(Role::RadioButton, "Wallpaper: Signal Feather").is_some());
+        assert!(report.find(Role::Button, "Customize").is_some());
+        assert!(report.find(Role::Button, "History").is_some());
+    }
+    keypress(cx, "escape");
+    focused(cx, Role::Button, "Style…");
+    keypress(cx, "escape");
+    assert!(
+        assert_window_tree(cx)
+            .controls
+            .iter()
+            .any(|item| item.name.starts_with("Desktop preview:"))
+    );
+}
+
+#[gpui::test]
+fn keyboard_navigation_reveals_the_whole_preview_in_a_short_viewport(cx: &mut TestAppContext) {
+    let root = tempfile::tempdir().unwrap();
+    let (paths, backends) = fake_backends(&root);
+    cx.update(crate::bind_settings_keys);
+    let (view, cx) = cx.add_window_view(|w, cx| Settings::new(paths, backends, w, cx));
+    super::compact::resize(cx, 213., 133.);
+    for key in ["ctrl-shift-i", "enter", "end", "enter", "shift-tab", "shift-tab"] {
+        keypress(cx, key);
+    }
+    for (width, height) in [(213., 133.), (209., 129.), (320., 160.), (480., 330.)] {
+        super::compact::resize(cx, width, height);
+        focused(cx, Role::Image, "Style preview: Classic · Comfortable");
+        let viewport = cx.read(|cx| view.read(cx).pages.appearance.scroll.bounds());
+        let sample = cx.debug_bounds("Style sample").unwrap();
+        assert!(
+            sample.top() >= viewport.top() && sample.bottom() <= viewport.bottom() && sample.size.height >= px(52.),
+            "{sample:?} in {viewport:?}"
+        );
+    }
+    keypress(cx, "tab");
+    keypress(cx, "tab");
+    focused(cx, Role::Button, "Style: Classic");
+}

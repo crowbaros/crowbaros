@@ -34,6 +34,14 @@ impl Inspector {
         self.view != View::Closed
     }
 
+    pub(super) fn wallpaper_width(&self, window: &Window) -> f32 {
+        if self.view == View::Style {
+            super::content_width(window)
+        } else {
+            super::HeaderLayout::new(window).wallpaper_width
+        }
+    }
+
     pub(super) fn clear_notice(&mut self) {
         self.notice = None;
     }
@@ -251,6 +259,7 @@ impl AppearancePage {
             self.inspect(window, cx);
         }
         self.inspector.view = View::Style;
+        self.scroll.set_offset(Default::default());
         self.inspector.styles.focus(window, cx);
         cx.notify();
     }
@@ -471,6 +480,7 @@ impl AppearancePage {
             width,
             ..
         } = super::HeaderLayout::new(window);
+        let editing_style = self.inspector.view == View::Style;
         let available = super::content_width(window);
         let compact = available < 456.;
         let sidebar = crate::layout::Layout::fit(window) == crate::layout::Layout::Sidebar;
@@ -503,7 +513,9 @@ impl AppearancePage {
                             .font_weight(FontWeight::BOLD)
                             .child(title.clone()),
                     )
-                    .when(!narrow, |d| d.child(self.inspection_controls(p, window, cx))),
+                    .when(!narrow || (editing_style && !compact), |d| {
+                        d.child(self.inspection_controls(p, window, cx))
+                    }),
             )
             .child(
                 div()
@@ -560,10 +572,10 @@ impl AppearancePage {
                             ),
                     ),
             )
-            .when(stack && !compact, |d| {
+            .when(!editing_style && stack && !compact, |d| {
                 d.child(self.inspection_controls(p, window, cx).mt_1())
             })
-            .when(!stack, |d| d.child(self.wallpapers(p, window, cx)));
+            .when(!editing_style && !stack, |d| d.child(self.wallpapers(p, window, cx)));
         div()
             .flex()
             .flex_col()
@@ -575,31 +587,33 @@ impl AppearancePage {
                     .items_center()
                     .gap_4()
                     .when(compact, gpui::Styled::gap_2)
-                    .child(
-                        div()
-                            .flex()
-                            .flex_col()
-                            .items_center()
-                            .gap_2()
-                            .child(desktop::preview(
-                                &title,
-                                &label,
-                                image,
-                                p,
-                                width,
-                                p.surface_style(state.visuals()),
-                            ))
-                            .when(short, |d| d.child(self.inspection_controls(p, window, cx))),
-                    )
+                    .when(!editing_style, |d| {
+                        d.child(
+                            div()
+                                .flex()
+                                .flex_col()
+                                .items_center()
+                                .gap_2()
+                                .child(desktop::preview(
+                                    &title,
+                                    &label,
+                                    image,
+                                    p,
+                                    width,
+                                    p.surface_style(state.visuals()),
+                                ))
+                                .when(short, |d| d.child(self.inspection_controls(p, window, cx))),
+                        )
+                    })
                     .child(summary),
             )
             .when(compact, |d| d.child(self.inspection_controls(p, window, cx)))
-            .when(stack, |d| d.child(self.wallpapers(p, window, cx)))
+            .when(!editing_style && stack, |d| d.child(self.wallpapers(p, window, cx)))
             .when_some(self.inspector.notice, |d, message| {
                 d.child(status("studio-launch", message, p.text).truncate())
             })
             .when(self.inspector.expanded(), |d| {
-                let panel = if self.inspector.view == View::Style {
+                let panel = if editing_style {
                     self.style_panel(image, &self.inspector.reading, p, window, cx)
                 } else {
                     details(
@@ -645,5 +659,6 @@ impl AppearancePage {
                     |d| crowbar_ui::compact::focus_ring(d, p),
                 ))
             })
+            .when(editing_style, |d| d.child(self.wallpapers(p, window, cx)))
     }
 }

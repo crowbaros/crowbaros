@@ -429,7 +429,7 @@ impl AppearancePage {
                 window.focus(gallery.themes.reveal(selected), cx);
             }
         }
-        let available = super::HeaderLayout::new(window).wallpaper_width;
+        let available = self.inspector.wallpaper_width(window);
         let pictures = if available < 248. {
             1
         } else if available < 324. {
@@ -651,7 +651,7 @@ impl AppearancePage {
         let themes = row == Row::Theme;
         let small = Row::Theme.uses_arrows(window);
         let paged = count > self.gallery.strip(row).capacity;
-        let separate = !themes && paged && super::HeaderLayout::new(window).wallpaper_width < 340.;
+        let separate = !themes && paged && self.inspector.wallpaper_width(window) < 340.;
         div()
             .flex()
             .items_center()
@@ -696,7 +696,7 @@ impl AppearancePage {
             .when(!themes, |d| {
                 d.child(
                     self.wallpaper
-                        .render(&self.state, paged, p, window, cx)
+                        .render(self, paged, p, window, cx)
                         .when(!separate, gpui::Styled::flex_1)
                         .when(separate, |d| d.w_full().flex_none())
                         .min_w_0(),
