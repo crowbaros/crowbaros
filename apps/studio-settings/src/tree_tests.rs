@@ -2585,17 +2585,12 @@ pub(crate) mod tests {
         );
         assert!(displays.find(Role::RadioButton, "Display DP-1").is_some());
         assert!(displays.find(Role::RadioButton, "Display HDMI-A-1").is_some());
-        assert!(displays.find(Role::Button, "Place DP-1 left of HDMI-A-1").is_some());
-        assert!(displays.find(Role::RadioButton, "Scale 150%").is_some());
-        assert!(displays.find(Role::RadioButton, "1920 × 1080 @ 60 Hz").is_some());
-        click_control(cx, Role::RadioButton, "Scale 150%");
+        assert!(displays.find(Role::Button, "Position: Left of HDMI-A-1").is_some());
+        assert!(displays.find(Role::Button, "Scale: 100%").is_some());
+        assert!(displays.find(Role::Button, "Resolution: 1920×1080 · 60 Hz").is_some());
+        super::displays::change_scale(cx, "150%");
         let displays_dirty = assert_window_tree(cx);
-        assert_eq!(
-            displays_dirty
-                .find(Role::RadioButton, "Scale 150%")
-                .and_then(|n| n.toggled),
-            Some(Toggled::True)
-        );
+        assert!(displays_dirty.find(Role::Button, "Scale: 150%").is_some());
         assert!(!displays_dirty.find(Role::Button, "Apply changes").unwrap().disabled);
         click_control(cx, Role::Button, "Undo");
 
