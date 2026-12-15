@@ -253,7 +253,7 @@ impl Render for Dock {
         let viewport = window.viewport_size();
         let top = (viewport.height - px(DOCK_HEIGHT)).max(px(0.)).ceil();
         let region = Bounds::from_corners(point(px(0.), top), point(viewport.width.ceil(), viewport.height.ceil()));
-        if self.input_region != Some(region) {
+        if self.drawn && self.input_region != Some(region) {
             self.input_region = Some(region);
             window.set_input_region(Some(self.input_region.as_slice()));
         }
