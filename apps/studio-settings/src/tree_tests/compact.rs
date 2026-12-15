@@ -992,6 +992,17 @@ fn read_a_stacked_history_comparison_by_keyboard_without_choosing_another_revisi
     assert_eq!(store.display_appearance().unwrap(), before);
 }
 
+fn focus_accent_lock(cx: &mut VisualTestContext) {
+    keypress(cx, "ctrl-i");
+    for _ in 0..24 {
+        keypress(cx, "tab");
+        if focused_control(cx).1 == "Lock across themes" {
+            break;
+        }
+    }
+    focused(cx, Role::Switch, "Lock across themes");
+}
+
 #[gpui::test]
 fn read_theme_sources_by_keyboard_without_changing_the_draft(cx: &mut TestAppContext) {
     let dir = tempfile::tempdir().unwrap();
@@ -1004,14 +1015,7 @@ fn read_theme_sources_by_keyboard_without_changing_the_draft(cx: &mut TestAppCon
     resize(cx, 213., 133.);
     keypress(cx, "end");
     focused(cx, Role::RadioButton, "Theme: Harbor");
-    keypress(cx, "ctrl-i");
-    for _ in 0..24 {
-        keypress(cx, "tab");
-        if focused_control(cx).1 == "Lock across themes" {
-            break;
-        }
-    }
-    focused(cx, Role::Switch, "Lock across themes");
+    focus_accent_lock(cx);
     let scroll = cx.read(|cx| view.read(cx).pages.appearance.scroll.clone());
     let initial = scroll.offset().y;
     let scale = cx.update(|w, _| f64::from(w.scale_factor()));
@@ -1088,4 +1092,31 @@ fn keyboard_shortcuts_reveal_their_targets_after_scrolling_with_the_pointer(cx: 
     wheel(cx, 40.);
     keypress(cx, "ctrl-f");
     focused(cx, Role::TextInput, "Search themes");
+}
+
+#[test]
+fn the_accent_lock_and_its_focus_ring_clear_the_scrollbar() {
+    let platform = gpui_platform::current_platform(true);
+    let mut app = TestAppContext::build_with_text_system(gpui::TestDispatcher::new(0), None, platform.text_system());
+    app.update(crowbar_ui::load_fonts);
+    app.update(crate::bind_settings_keys);
+    let dir = tempfile::tempdir().unwrap();
+    let (paths, backends) = fake_backends(&dir);
+    let (_, cx) = app.add_window_view(|w, cx| Settings::new(paths, backends, w, cx));
+    resize(cx, 213., 133.);
+    keypress(cx, "right");
+    focus_accent_lock(cx);
+    for state in [gpui::Toggled::False, gpui::Toggled::True] {
+        for width in [209., 213., 232., 284.] {
+            resize(cx, width, 133.);
+            focused(cx, Role::Switch, "Lock across themes");
+            let tree = assert_window_tree(cx);
+            let lock = tree.find(Role::Switch, "Lock across themes").unwrap();
+            assert_eq!(lock.toggled, Some(state));
+            let b = lock.bounds.unwrap();
+            let scale = cx.update(|w, _| f64::from(w.scale_factor()));
+            assert!(b.x1 + 4. * scale <= f64::from(width - 16.) * scale, "{width} {b:?}");
+        }
+        keypress(cx, "space");
+    }
 }
