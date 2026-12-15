@@ -625,7 +625,16 @@ impl SettingsPage for NetworkPage {
         self.clear_prompt(None, cx);
     }
 
-    fn prepare_render(&mut self, p: Palette, _: &mut Window, _: &FocusHandle, cx: &mut Context<Settings>) {
+    fn prepare_render(&mut self, p: Palette, window: &mut Window, refresh: &FocusHandle, cx: &mut Context<Settings>) {
+        let wifi = self.state.async_state.value().map(|snapshot| &snapshot.wifi);
+        if !matches!(wifi, Some(WifiState::Available(_))) {
+            if self.scan_focus.is_focused(window) || self.passphrase_input.focus_handle(cx).is_focused(window) {
+                window.focus(refresh, cx);
+            }
+            if self.state.wifi_prompt.is_some() {
+                self.clear_prompt(None, cx);
+            }
+        }
         self.sync_input(p, cx);
     }
 

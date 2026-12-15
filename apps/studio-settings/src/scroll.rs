@@ -10,7 +10,7 @@ pub(crate) fn bar(handle: &ScrollHandle, p: Palette) -> impl IntoElement {
     let read = handle.clone();
     let write = handle.clone();
     track(
-        "appearance-scroll",
+        "page-scroll",
         p,
         move || (read.bounds().size.height, read.max_offset().y, -read.offset().y),
         move |offset, _, _| write.set_offset(point(write.offset().x, -offset)),

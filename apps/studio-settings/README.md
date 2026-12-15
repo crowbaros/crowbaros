@@ -245,13 +245,15 @@ work from a terminal too.
 On pages such as Sound and About, choose **Refresh** or press **F5**
 to read the current settings again. The footer shows progress.
 Pressing F5 from a control inside the page moves focus to **Refresh**.
-If the list of snapshots changes while you read it, focus leaves
-the old Restore button. In a small window, choose **Error details**
-to read a message and **Back** to return to the page.
+If a Bluetooth or Wi-Fi adapter disappears while you refresh, focus
+moves from its controls to **Refresh**. The same applies to a Restore
+button when the snapshot list changes. In a small window, choose
+**Error details** to read a message and **Back** to return to the page.
 
 Use the wheel, drag the scrollbar or press **Page Up** and **Page Down**.
-**Home** and **End** go to the top and bottom. In a text field, Home
-and End move the cursor. Tab brings the focused control into view.
+**Up** and **Down** move a line at a time, including in single-line
+text fields. **Home** and **End** go to the top and bottom. In a text
+field, Home and End move the cursor. Tab reveals the focused control.
 Scrolling a control out of view moves focus to the page so Enter
 cannot activate it.
 

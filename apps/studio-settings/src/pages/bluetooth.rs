@@ -417,6 +417,14 @@ impl SettingsPage for BluetoothPage {
         }
     }
 
+    fn prepare_render(&mut self, _: Palette, window: &mut Window, refresh: &FocusHandle, cx: &mut Context<Settings>) {
+        if !matches!(self.state.async_state.value(), Some(BluetoothState::Available { .. }))
+            && (self.scan_focus.is_focused(window) || self.power_focus.is_focused(window))
+        {
+            window.focus(refresh, cx);
+        }
+    }
+
     fn refresh(&mut self, cx: &mut Context<Settings>) -> bool {
         if !self.state.begin_refresh() {
             return false;

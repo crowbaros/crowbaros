@@ -46,7 +46,6 @@ impl<T> AsyncState<T> {
         matches!(self.data, AsyncData::Idle)
     }
 
-    /// True during the very first load (before any data/unavailable/error result arrived).
     pub(crate) fn is_initial_loading(&self) -> bool {
         matches!(self.data, AsyncData::Loading)
     }
