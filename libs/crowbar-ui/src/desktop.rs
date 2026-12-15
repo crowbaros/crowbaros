@@ -1,27 +1,40 @@
 // SPDX-License-Identifier: MIT
 
 use crate::UiPalette as Palette;
-use gpui::{Div, ObjectFit, RenderImage, div, img, prelude::*, px, rgb};
+use crowbar_theme::style::SurfaceStyle;
+use gpui::{BoxShadow, Div, ObjectFit, RenderImage, div, img, prelude::*, px, rgb, rgba};
 use std::sync::Arc;
 
 fn line(width: f32, height: f32, color: u32) -> Div {
     div().h(px(height)).w(px(width)).rounded_full().bg(rgb(color))
 }
 
-fn windows(p: Palette, scale: f32) -> Div {
+fn material(surface: Div, style: SurfaceStyle, scale: f32, outline: u32) -> Div {
+    let scaled = |n: u8| px(f32::from(n) * scale / 2.);
+    surface
+        .rounded(scaled(style.corners))
+        .border(scaled(style.frame_border))
+        .border_color(rgb(outline))
+        .when(style.shadow > 0, |d| {
+            d.shadow(vec![
+                BoxShadow::new(px(0.), px(scale), rgba(0x00000038).into()).blur_radius(scaled(style.shadow)),
+            ])
+        })
+}
+
+fn windows(p: Palette, scale: f32, style: SurfaceStyle) -> Div {
     let s = |n: f32| px(n * scale);
     let line = |width, color| line(width * scale, 2. * scale, color);
     let frame = |color, surface| {
-        div()
+        material(div(), style, scale, color)
             .absolute()
-            .border_1()
-            .border_color(rgb(color))
-            .bg(rgb(surface))
-            .rounded(s(3.))
+            .bg(gpui::Hsla::from(rgb(surface)).opacity(f32::from(style.opacity.value) / 100.))
             .flex()
             .flex_col()
-            .gap(s(3.))
-            .p(s(5.))
+            .gap(s(1. + f32::from(style.gap) / 2.))
+            .px(s(5.))
+            .pt(s(f32::from(style.title_height) / 4.))
+            .pb(s(3.))
     };
     div()
         .relative()
@@ -67,7 +80,7 @@ fn windows(p: Palette, scale: f32) -> Div {
         )
 }
 
-fn chrome(p: Palette, scale: f32) -> Div {
+fn chrome(p: Palette, scale: f32, style: SurfaceStyle) -> Div {
     let s = |n: f32| px(n * scale);
     div()
         .absolute()
@@ -82,9 +95,9 @@ fn chrome(p: Palette, scale: f32) -> Div {
                 .flex()
                 .items_center()
                 .justify_between()
-                .h(s(9.))
+                .h(s(f32::from(style.bar_height) * 0.375))
                 .px(s(6.))
-                .bg(rgb(p.surface))
+                .bg(p.surface_fill(style))
                 .child(
                     div()
                         .flex()
@@ -96,23 +109,28 @@ fn chrome(p: Palette, scale: f32) -> Div {
                 .child(line(20. * scale, 2. * scale, p.muted)),
         )
         .child(
-            div()
+            material(div(), style, scale, p.line)
                 .mb(s(3.))
                 .flex()
                 .items_center()
-                .gap(s(3.))
+                .gap(s(1. + f32::from(style.gap) / 2.))
                 .h(s(10.))
                 .px(s(3.))
-                .rounded(s(4.))
-                .bg(rgb(p.surface))
+                .bg(p.surface_fill(style))
                 .children(
-                    [p.accent, p.text, p.muted, p.focus, p.text].map(|c| div().size(s(5.)).rounded(s(1.)).bg(rgb(c))),
+                    [p.accent, p.text, p.muted, p.focus, p.text]
+                        .map(|c| div().size(s(f32::from(style.dock_icon) / 4.)).rounded(s(1.)).bg(rgb(c))),
                 ),
         )
 }
 
 /// A representative desktop containing only sample windows, a bar and a dock.
 pub fn desktop_scene(image: Option<Arc<RenderImage>>, p: Palette, width: f32) -> Div {
+    styled_desktop_scene(image, p, width, p.surface_style(Default::default()))
+}
+
+/// A sample desktop with resolved frame, bar and dock settings.
+pub fn styled_desktop_scene(image: Option<Arc<RenderImage>>, p: Palette, width: f32, style: SurfaceStyle) -> Div {
     let scale = width / 196.;
     div()
         .relative()
@@ -134,8 +152,8 @@ pub fn desktop_scene(image: Option<Arc<RenderImage>>, p: Palette, width: f32) ->
                     .object_fit(ObjectFit::Cover),
             )
         })
-        .child(windows(p, scale))
-        .child(chrome(p, scale))
+        .child(windows(p, scale, style))
+        .child(chrome(p, scale, style))
 }
 
 /// A display title for bundled wallpaper slugs, preserving other filenames.
@@ -193,6 +211,69 @@ mod tests {
                     && q.bounds.size.height >= px(40.).scale(scale)
             }));
         });
+    }
+
+    struct StyledSample(crowbar_theme::style::StyleSettings);
+
+    impl Render for StyledSample {
+        fn render(&mut self, _: &mut gpui::Window, _: &mut gpui::Context<Self>) -> impl IntoElement {
+            let palette = Palette {
+                canvas: 0,
+                text: 0xffffff,
+                muted: 0xeeeeee,
+                focus: 0xfcfcfc,
+                ..Palette::default()
+            };
+            styled_desktop_scene(None, palette, 392., palette.surface_style(self.0))
+        }
+    }
+
+    #[gpui::test]
+    fn the_scene_paints_the_window_edges_bar_and_dock_at_the_chosen_density(cx: &mut gpui::TestAppContext) {
+        use crowbar_theme::style::{Density, Style, StyleSettings};
+
+        let (sample, cx) = cx.add_window_view(|_, _| StyledSample(StyleSettings::default()));
+        for (style, density, radius, border, bar, icon, alpha) in [
+            (Style::Classic, Density::Compact, 2., 2., 15., 8., 1.),
+            (Style::Glass, Density::Spacious, 10., 1., 18., 12., 0.9),
+            (Style::Soft, Density::Comfortable, 14., 0., 18., 10., 1.),
+        ] {
+            sample.update(cx, |sample, cx| {
+                sample.0.style = style;
+                sample.0.density = density;
+                cx.notify();
+            });
+            cx.run_until_parked();
+            cx.update(|w, _| {
+                let scale = w.scale_factor();
+                let quads = w.painted_quads();
+                let frame = quads
+                    .iter()
+                    .filter(|q| q.bounds.size == gpui::size(px(156.), px(84.)).scale(scale));
+                assert_eq!(
+                    frame.clone().map(|q| q.corner_radii.top_left.0).fold(0., f32::max),
+                    radius * scale
+                );
+                assert_eq!(frame.map(|q| q.border_widths.left.0).fold(0., f32::max), border * scale);
+                let top = quads
+                    .iter()
+                    .find(|q| {
+                        q.bounds.size.width >= px(380.).scale(scale) && q.bounds.size.height == px(bar).scale(scale)
+                    })
+                    .unwrap();
+                assert!((top.background.as_solid().unwrap().a - alpha).abs() < 0.001);
+                assert_eq!(
+                    quads
+                        .iter()
+                        .filter(|q| q.bounds.top() > px(190.).scale(scale)
+                            && q.bounds.size == gpui::size(px(icon), px(icon)).scale(scale))
+                        .map(|q| q.bounds.left().0.to_bits())
+                        .collect::<std::collections::HashSet<_>>()
+                        .len(),
+                    5
+                );
+            });
+        }
     }
 
     #[test]
