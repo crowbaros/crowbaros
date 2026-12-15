@@ -477,7 +477,7 @@ fn shelf_clicks(cx: &mut TestAppContext, count: usize, index: usize, replacement
         cx.refresh_windows();
     });
     win.run_until_parked();
-    let moved = screen_x.is_some_and(|(start, end)| start != end);
+    let moved = screen_x.is_some_and(|(start, end)| (start - end).abs() > f32::EPSILON);
     let click_count = if let Some((_, end)) = screen_x {
         let after = win.update(|w, _| w.bounds().size);
         assert_eq!(before - after.width, px(40.));
@@ -620,6 +620,6 @@ fn a_late_resize_cancels_a_press_even_when_the_dock_returns_to_the_same_width(cx
         assert_eq!(
             dock.read(cx).model.read(cx).dock_menu_for,
             Some(crate::dock::Target::App("app-0.desktop".into()))
-        )
+        );
     });
 }
