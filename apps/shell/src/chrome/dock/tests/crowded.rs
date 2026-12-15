@@ -757,3 +757,46 @@ fn visual_density_keeps_a_crowded_dock_within_the_display(cx: &mut TestAppContex
         }
     }
 }
+
+#[gpui::test]
+fn dock_material_and_frame_weight_leave_the_icons_and_input_strip_in_place(cx: &mut TestAppContext) {
+    use crowbar_theme::style::Style;
+
+    let (dock, win) = with_display(cx, 4, 0, 1280);
+    let model = win.update(|_, cx| dock.read(cx).model.clone());
+    let app = button(win, "App 0");
+    let initial = win.update(|_, cx| dock.read(cx).input_region);
+    for (style, radius, border, opacity) in [
+        (Style::Sharp, 0., 1., 1.),
+        (Style::Soft, 14., 0., 1.),
+        (Style::Classic, 2., 2., 1.),
+        (Style::Glass, 10., 1., 0.9),
+        (Style::Minimal, 4., 0., 1.),
+        (Style::Crowbar, 8., 1., 1.),
+    ] {
+        model.update(win, |m, cx| {
+            let mut catalog = crate::theme_catalog::fallback(true, None).saved.catalog;
+            catalog.active.visuals.style = style;
+            catalog.active.colors.canvas = 0;
+            catalog.active.colors.text = 0xffffff;
+            catalog.active.colors.muted = 0xeeeeee;
+            catalog.active.colors.focus = 0xfdfdfd;
+            m.themes = Some(catalog);
+            cx.refresh_windows();
+        });
+        win.run_until_parked();
+        assert_eq!(button(win, "App 0"), app);
+        win.update(|w, cx| {
+            assert_eq!(dock.read(cx).input_region, initial);
+            let scale = w.scale_factor();
+            let pill = w
+                .painted_quads()
+                .into_iter()
+                .find(|q| q.bounds.size.height == px(40.).scale(scale) && q.bounds.size.width > px(180.).scale(scale))
+                .unwrap();
+            assert_eq!(pill.corner_radii.top_left, px(radius).scale(scale));
+            assert_eq!(pill.border_widths.left, px(border).scale(scale));
+            assert!((pill.background.as_solid().unwrap().a - opacity).abs() < 0.001);
+        });
+    }
+}
