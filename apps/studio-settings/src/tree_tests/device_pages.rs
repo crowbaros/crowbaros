@@ -707,4 +707,10 @@ fn clicking_a_network_at_the_end_reveals_its_form_once(cx: &mut TestAppContext) 
     focused(cx, Role::PasswordInput, "Wi-Fi passphrase");
     click_control(cx, Role::Button, "Cancel");
     focused(cx, Role::Button, "Scan");
+    keypress(cx, "end");
+    click_control(cx, Role::Button, "Connect to Example 20");
+    cx.simulate_input("example");
+    cx.run_until_parked();
+    click_control(cx, Role::Button, "Submit passphrase for Example 20");
+    focused(cx, Role::Button, "Scan");
 }
