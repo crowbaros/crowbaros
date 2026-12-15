@@ -3,6 +3,7 @@
 
 mod about;
 mod accents;
+mod bluetooth;
 mod choices;
 mod compact;
 mod default_apps;
