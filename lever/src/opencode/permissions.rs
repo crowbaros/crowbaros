@@ -1,11 +1,12 @@
 //! OpenCode Ask-first agent rules, config merging, and MCP server registration.
 
-use super::discoverer::env_var;
+use super::environment::{configured_var, env_var};
 use super::jsonc::parse_jsonc;
 use crate::mcp::{self, McpServerSpec};
 use crowbar_protocol::lever::{OPENCODE_CONFIG_DIR_ENV, prefixed_tool_name};
 use serde_json::{Map, Value, json};
-use std::path::PathBuf;
+use std::fmt::Write as _;
+use std::path::{Path, PathBuf};
 
 /// OpenCode MCP request timeout (5 minutes) so inline Share ask cards and
 /// paced Agent input ops never trip OpenCode's 5-second default timeout.
@@ -29,9 +30,14 @@ const DENY: &str = "deny";
 
 /// The settings documents OpenCode reads for every directory, in its order,
 /// with the environment the harness is given (`env`, where a key is set
-/// there) over Lever's own. `content` is `OPENCODE_CONFIG_CONTENT` as the
-/// harness would have it before Lever adds to it.
-pub(crate) fn person_settings(env: &[(String, String)], content: Option<&str>) -> Vec<Value> {
+/// there) over Lever's own.
+pub(crate) fn person_settings(env: &[(String, String)]) -> Vec<Value> {
+    settings_files(env)
+        .map(|(path, doc)| ask_first_settings(doc, env, path.parent()))
+        .collect()
+}
+
+pub(super) fn settings_files(env: &[(String, String)]) -> impl Iterator<Item = (PathBuf, Value)> {
     let var = |key: &str| env_var(env, key);
     let config_dir = var(OPENCODE_CONFIG_DIR_ENV)
         .map(PathBuf::from)
@@ -43,13 +49,10 @@ pub(crate) fn person_settings(env: &[(String, String)], content: Option<&str>) -
         files.push(dir.join("opencode.jsonc"));
     }
     files.extend(var("OPENCODE_CONFIG").map(PathBuf::from));
-    let mut documents: Vec<Value> = files
-        .iter()
-        .filter_map(|path| std::fs::read_to_string(path).ok())
-        .filter_map(|text| parse_jsonc(&text))
-        .collect();
-    documents.extend(content.and_then(parse_jsonc));
-    documents
+    files.into_iter().filter_map(|path| {
+        let text = std::fs::read_to_string(&path).ok()?;
+        Some((path, parse_jsonc(&text)?))
+    })
 }
 
 /// Ask first's rules for one of OpenCode's permissions: ask before all,
@@ -227,7 +230,7 @@ pub(crate) fn build_harness_env(
     person: &[Value],
     free_hosted_models: bool,
 ) -> (Vec<(String, String)>, Vec<&'static str>) {
-    build_harness_env_with_mcp(extra, existing_config_content, person, free_hosted_models, None, None)
+    build_harness_env_with_mcp(extra, existing_config_content, person, free_hosted_models, None, None).unwrap()
 }
 
 /// Like `build_harness_env`, also registering Lever's `crowbar` MCP server
@@ -241,7 +244,7 @@ pub(crate) fn build_harness_env_with_mcp(
     free_hosted_models: bool,
     background_compaction: Option<bool>,
     mcp_server: Option<&McpServerSpec>,
-) -> (Vec<(String, String)>, Vec<&'static str>) {
+) -> crate::acp::SpawnEnvResult {
     let mut env_set: Vec<(String, String)> = extra
         .iter()
         .filter(|(k, _)| {
@@ -251,10 +254,15 @@ pub(crate) fn build_harness_env_with_mcp(
         })
         .cloned()
         .collect();
-    env_set.push((
-        "OPENCODE_CONFIG_CONTENT".to_string(),
-        opencode_config_content_with_mcp(existing_config_content, person, mcp_server, background_compaction),
-    ));
+    let config = opencode_config(
+        existing_config_content,
+        person,
+        extra,
+        mcp_server,
+        background_compaction,
+    );
+    let content = config_for_spawn(config, &mut env_set)?;
+    env_set.push(("OPENCODE_CONFIG_CONTENT".to_string(), content));
     let mut env_remove = Vec::new();
     if free_hosted_models {
         env_remove.push("OPENCODE_DISABLE_FREE_MODELS");
@@ -262,7 +270,87 @@ pub(crate) fn build_harness_env_with_mcp(
         env_set.push(("OPENCODE_DISABLE_FREE_MODELS".to_string(), "1".to_string()));
         env_set.push(("OPENCODE_DISABLE_MODELS_FETCH".to_string(), "1".to_string()));
     }
-    (env_set, env_remove)
+    Ok((env_set, env_remove))
+}
+
+const MAX_ENV_ENTRY: usize = 128 * 1024;
+const MAX_CONFIG_BYTES: usize = MAX_ENV_ENTRY - "OPENCODE_CONFIG_CONTENT=\0".len();
+
+pub(super) fn config_for_spawn(
+    mut config: Value,
+    env: &mut Vec<(String, String)>,
+) -> Result<String, crate::harness::HarnessSpawnError> {
+    let content = config.to_string();
+    if content.len() <= MAX_CONFIG_BYTES {
+        return Ok(content);
+    }
+    resolve_permission_effects(&mut config, &|effect| {
+        environment_reference(effect, env).filter(|value| matches!(value.as_str(), ALLOW | ASK | DENY))
+    });
+    let mut replacements = Vec::new();
+    let mut split = |rules: &mut Value| {
+        let references = permission_references(&rules.to_string(), env);
+        *rules = Value::String(crate::sys::random_hex(16));
+        replacements.push((rules.to_string(), references));
+    };
+    for agent in [ASK_FIRST_AGENT, ASK_FIRST_GENERAL_SUBAGENT] {
+        if let Some(rules) = config
+            .get_mut("agent")
+            .and_then(|a| a.get_mut(agent))
+            .and_then(|a| a.get_mut("permission"))
+        {
+            split(rules);
+        }
+    }
+    for key in ["permission", "permissions"] {
+        if let Some(rules) = config.get_mut(key) {
+            split(rules);
+        }
+    }
+    let mut content = config.to_string();
+    for (marker, references) in replacements {
+        content = content.replacen(&marker, &references, 1);
+    }
+    if content.len() > MAX_CONFIG_BYTES {
+        return Err(crate::harness::HarnessSpawnError::Harness(
+            "OpenCode settings still exceed 128 KiB after splitting permissions. Shorten the inline configuration or repeated references.".into(),
+        ));
+    }
+    Ok(content)
+}
+
+fn permission_references(rules: &str, env: &mut Vec<(String, String)>) -> String {
+    let mut references = String::new();
+    let mut start = 0;
+    for (at, _) in rules.match_indices('{') {
+        if at < start {
+            continue;
+        }
+        let rest = &rules[at..];
+        if !rest.starts_with("{env:") && !rest.starts_with("{file:") {
+            continue;
+        }
+        let bounded = &rest[..rest.floor_char_boundary(MAX_ENV_ENTRY.min(rest.len()))];
+        let Some(end) = bounded.find(['}', '"']).filter(|&i| bounded.as_bytes()[i] == b'}') else {
+            continue;
+        };
+        append_permission_chunks(&mut references, &rules[start..at], env);
+        references.push_str(&rest[..=end]);
+        start = at + end + 1;
+    }
+    append_permission_chunks(&mut references, &rules[start..], env);
+    references
+}
+
+fn append_permission_chunks(references: &mut String, mut text: &str, env: &mut Vec<(String, String)>) {
+    while !text.is_empty() {
+        let key = format!("CROWBAR_OPENCODE_RULES_{}", crate::sys::random_hex(8));
+        let limit = MAX_ENV_ENTRY - key.len() - 2;
+        let end = text.floor_char_boundary(text.len().min(limit));
+        let _ = write!(references, "{{env:{key}}}");
+        env.push((key, text[..end].to_owned()));
+        text = &text[end..];
+    }
 }
 
 fn ask_first_primary_permission(person: &[Value], actions: &[crate::actions::ActionPermission]) -> Value {
@@ -359,28 +447,186 @@ pub(crate) fn opencode_config_content(existing: Option<&str>, person: &[Value]) 
     opencode_config_content_with_mcp(existing, person, None, None)
 }
 
-/// Like [`opencode_config_content`], also configuring `mcp_server` (when
-/// provided) under `"mcp"` with `"codemode": false` so all Lever tools stay
-/// directly callable rather than hidden behind OpenCode's Code Mode catalog.
+#[cfg(test)]
 pub(crate) fn opencode_config_content_with_mcp(
     existing: Option<&str>,
     person: &[Value],
     mcp_server: Option<&McpServerSpec>,
     background_compaction: Option<bool>,
 ) -> String {
-    let existing_doc = existing.and_then(parse_jsonc);
-    let mut map = existing_doc
-        .as_ref()
-        .and_then(|val| val.as_object().cloned())
-        .unwrap_or_default();
-    let effective_person: Vec<Value>;
-    let person_docs: &[Value] = match &existing_doc {
-        Some(doc) if person.last() != Some(doc) => {
-            effective_person = person.iter().cloned().chain(std::iter::once(doc.clone())).collect();
-            &effective_person
+    opencode_config(existing, person, &[], mcp_server, background_compaction).to_string()
+}
+
+fn environment_reference(reference: &str, env: &[(String, String)]) -> Option<String> {
+    let name = reference.strip_prefix("{env:")?.strip_suffix('}')?;
+    if name.is_empty() || !name.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_') {
+        return None;
+    }
+    configured_var(env, name)
+}
+
+fn permission_reference(
+    reference: &str,
+    env: &[(String, String)],
+    directory: Option<&Path>,
+) -> Option<(String, String)> {
+    if let Some(value) = environment_reference(reference, env) {
+        return Some((reference.to_owned(), value));
+    }
+    let file = reference.strip_prefix("{file:")?.strip_suffix('}')?;
+    if file.contains(['{', '}']) {
+        return None;
+    }
+    let (path, inline) = if let Some(relative) = file.strip_prefix("~/") {
+        (
+            PathBuf::from(env_var(env, "HOME")?).join(relative),
+            reference.to_owned(),
+        )
+    } else if Path::new(file).is_absolute() {
+        (PathBuf::from(file), reference.to_owned())
+    } else {
+        let path = std::path::absolute(directory?.join(file)).ok()?;
+        let name = path.to_str()?;
+        if name.contains(['{', '}']) {
+            return None;
         }
-        _ => person,
+        let inline = format!("{{file:{name}}}");
+        (path, inline)
     };
+    let bytes = crowbar_fs::read_regular_bounded(&path, 4096).ok()?;
+    Some((inline, std::str::from_utf8(&bytes).ok()?.trim().to_owned()))
+}
+
+fn resolve_permission_effects(section: &mut Value, lookup: &impl Fn(&str) -> Option<String>) {
+    fn resolve(rule: &mut Value, lookup: &impl Fn(&str) -> Option<String>) {
+        match rule {
+            Value::Object(patterns) => {
+                for effect in patterns.values_mut() {
+                    resolve(effect, lookup);
+                }
+            }
+            Value::String(effect) => {
+                if let Some(value) = lookup(effect) {
+                    *effect = value;
+                }
+            }
+            _ => {}
+        }
+    }
+    if let Some(rules) = section.get_mut("permission") {
+        resolve(rules, lookup);
+    }
+    if let Some(rules) = section.get_mut("permissions").and_then(Value::as_array_mut) {
+        for rule in rules {
+            if let Some(effect) = rule.get_mut("effect") {
+                resolve(effect, lookup);
+            }
+        }
+    }
+}
+
+fn resource_pattern(mut rest: &str, lookup: &impl Fn(&str) -> Option<(String, String)>) -> Option<String> {
+    let mut pattern = String::with_capacity(rest.len());
+    let mut pending = String::new();
+    let mut wildcard = true;
+    let mut nonempty = false;
+    let mut append = |inline: &str, value: &str| {
+        pending.push_str(value);
+        if pending.contains("{env:") || pending.contains("{file:") {
+            return None;
+        }
+        if let Some(start) = pending.rfind('{')
+            && ("{env:".starts_with(&pending[start..]) || "{file:".starts_with(&pending[start..]))
+        {
+            pending.drain(..start);
+        } else {
+            pending.clear();
+        }
+        wildcard &= value.trim_matches('*').is_empty();
+        nonempty |= !value.is_empty();
+        pattern.push_str(inline);
+        Some(())
+    };
+    while let Some(start) = rest.find('{') {
+        let (literal, reference) = rest.split_at(start);
+        append(literal, literal)?;
+        if !reference.starts_with("{env:") && !reference.starts_with("{file:") {
+            append("{", "{")?;
+            rest = &reference[1..];
+            continue;
+        }
+        let (token, tail) = reference.split_at(reference.find('}')? + 1);
+        let (inline, value) = lookup(token)?;
+        append(&inline, &value)?;
+        rest = tail;
+    }
+    append(rest, rest)?;
+    Some(if wildcard && nonempty { "*".into() } else { pattern })
+}
+
+fn resolve_ask_first_rules(section: &mut Value, lookup: &impl Fn(&str) -> Option<(String, String)>) {
+    resolve_permission_effects(section, &|effect| {
+        if !effect.contains("{env:") && !effect.contains("{file:") {
+            return None;
+        }
+        Some(
+            lookup(effect)
+                .map(|(_, value)| value)
+                .filter(|value| matches!(value.as_str(), ALLOW | ASK | DENY))
+                .unwrap_or_else(|| DENY.to_owned()),
+        )
+    });
+    let resource = |pattern: String, effect: &mut Value| {
+        resource_pattern(&pattern, lookup).unwrap_or_else(|| {
+            *effect = Value::from(DENY);
+            pattern
+        })
+    };
+    if let Some(actions) = section.get_mut("permission").and_then(Value::as_object_mut) {
+        for rules in actions.values_mut().filter_map(Value::as_object_mut) {
+            for (pattern, mut effect) in std::mem::take(rules) {
+                let pattern = resource(pattern, &mut effect);
+                rules.shift_remove(&pattern);
+                rules.insert(pattern, effect);
+            }
+        }
+    }
+    if let Some(rules) = section.get_mut("permissions").and_then(Value::as_array_mut) {
+        for rule in rules {
+            if let Some(pattern) = rule.get("resource").and_then(Value::as_str).map(str::to_owned)
+                && let Some(effect) = rule.get_mut("effect")
+            {
+                rule["resource"] = Value::from(resource(pattern, effect));
+            }
+        }
+    }
+}
+
+fn ask_first_settings(mut doc: Value, env: &[(String, String)], directory: Option<&Path>) -> Value {
+    let lookup = |reference: &str| permission_reference(reference, env, directory);
+    resolve_ask_first_rules(&mut doc, &lookup);
+    for name in [ASK_FIRST_AGENT, ASK_FIRST_GENERAL_SUBAGENT, ASK_FIRST_EXPLORE_SUBAGENT] {
+        if let Some(agent) = doc.get_mut("agent").and_then(|a| a.get_mut(name)) {
+            resolve_ask_first_rules(agent, &lookup);
+        }
+    }
+    doc
+}
+
+fn opencode_config(
+    existing: Option<&str>,
+    person: &[Value],
+    env: &[(String, String)],
+    mcp_server: Option<&McpServerSpec>,
+    background_compaction: Option<bool>,
+) -> Value {
+    let mut documents = person.to_vec();
+    let mut map = Map::new();
+    if let Some(doc) = existing.and_then(parse_jsonc) {
+        map = doc.as_object().cloned().unwrap_or_default();
+        documents.push(ask_first_settings(doc, env, None));
+    }
+    let person_docs = documents.as_slice();
     if let Some(enabled) = background_compaction
         && let Some(compaction) = map.entry("compaction").or_insert_with(|| json!({})).as_object_mut()
     {
@@ -443,5 +689,5 @@ pub(crate) fn opencode_config_content_with_mcp(
         );
         map.insert("mcp".to_string(), Value::Object(mcp_map));
     }
-    Value::Object(map).to_string()
+    Value::Object(map)
 }

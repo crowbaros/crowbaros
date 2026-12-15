@@ -670,6 +670,12 @@ unavailable.
 
 [#1190](https://github.com/crowbaros/crowbaros/issues/1190) · **Needs** [Crowbar bridge](../../lever/README.md#reviews-through-the-crowbar-bridge)
 
+[How harnesses find OS actions](../../lever/README.md#how-harnesses-find-os-actions) · [Large catalog and installed CLI checks](lever-action-discovery-2026-12-15.md)
+
+[Permission checks](lever-action-permissions-2026-12-15.md) · [Ask first checks](lever-action-ask-first-2026-12-15.md) · [Permission files](lever-action-policy-files-2026-12-15.md)
+
+[Resource patterns](lever-action-resource-patterns-2026-12-15.md) · [Where Ask first reads a resource](lever-action-resource-sources-2026-12-15.md)
+
 Before expanding desktop tools, give each action a distinct purpose
 and a short description. Use the harness’s discovery support where it
 can expose the full permitted catalog reliably. Keep direct tools where

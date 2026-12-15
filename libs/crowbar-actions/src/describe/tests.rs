@@ -65,6 +65,7 @@ fn every_action_id_is_described_with_valid_two_word_name_and_schemas() {
     assert_eq!(catalog.actions.len(), ActionId::ALL.len());
 
     let mut seen = HashSet::new();
+    let mut summaries = HashSet::new();
     for id in ActionId::ALL {
         let desc = catalog
             .actions
@@ -79,7 +80,9 @@ fn every_action_id_is_described_with_valid_two_word_name_and_schemas() {
         );
         assert!(!desc.thing.is_empty() && !desc.thing.contains(' '));
         assert!(!desc.act.is_empty() && !desc.act.contains(' '));
-        assert!(!desc.summary.is_empty());
+        assert!(!desc.summary.trim().is_empty());
+        assert_eq!(desc.summary.lines().count(), 1, "{id:?}");
+        assert!(summaries.insert(desc.summary.trim()), "Duplicate summary for {id:?}");
         assert!(!desc.description.is_empty());
         assert_eq!(desc.input_schema["type"], "object");
         assert_eq!(desc.output_schema["type"], "object");

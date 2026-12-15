@@ -743,6 +743,7 @@ impl Service {
     /// its action catalog and marking running harnesses stale so permissions
     /// refresh once idle.
     pub fn on_actions_changed(&mut self, log: &mut Log) {
+        let had_tools = !self.actions.tools().is_empty();
         match self.actions.on_watcher_readable() {
             Ok(true) => {
                 let count = self.actions.tools().len();
@@ -754,6 +755,9 @@ impl Service {
             }
             Ok(false) => {}
             Err(err) => {
+                if had_tools {
+                    self.harnesses.mark_all_env_stale();
+                }
                 let _ = log.write(Event::Error, &format!("could not reload crowbar actions: {err}"));
             }
         }

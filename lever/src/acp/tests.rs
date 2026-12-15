@@ -381,11 +381,7 @@ fn strict_acp_modes_reject_unmapped_values_and_forget_failed_changes() {
             true
         }
 
-        fn prepare_spawn_env(
-            &self,
-            config: &HarnessConfig,
-            options: HarnessLaunchOptions,
-        ) -> (Vec<(String, String)>, Vec<&'static str>) {
+        fn prepare_spawn_env(&self, config: &HarnessConfig, options: HarnessLaunchOptions) -> SpawnEnvResult {
             GenericAcpDialect.prepare_spawn_env(config, options)
         }
 

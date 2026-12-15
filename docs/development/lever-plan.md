@@ -137,7 +137,7 @@ delegating. The next coordination work covers [group Stop][L13],
 | Coordination · [L47], [L14]–[L18] | Preserve the goal and stopping conditions through handoff and recovery. Let the parent choose dependencies and messages. Avoid automatic chains of specialists. |
 | Agent’s home · [L19]–[L22] | Resolve guidance globally and by machine, harness and project. Keep teams optional. Show where applicable guidance came from and distinguish availability from observed use. |
 | Activity · [L23]–[L27], [L42] | Explain queues and actual budgets. Preserve current work through a pause or compaction. Count the cost of summaries prepared but never used. |
-| Desktop · [L48], [L28]–[L30] | Check discovery as actions grow. Explain window ownership, active shares and the person’s priority. |
+| Desktop · [L28]–[L30] | Keep new actions [discoverable through the bridge][L48]. Explain window ownership, active shares and the person’s priority. |
 | Copies · [L31]–[L39] | Identify what is disposable, what touches the original and where approval is needed. Check the integrated result before declaring success. |
 | Paired machines · [L40]–[L41] | Recheck authority and limits at the destination. Preserve the goal across a disconnect and show when completion is unknown. |
 
@@ -156,7 +156,7 @@ goal is complete.
 | [3. Coordinating work](lever-issues.md#3-coordinating-work) | Parallel reviews return together. [Assignment conditions][L47] survive a move and restart. Group controls, deliberate recovery, dependencies, messaging and nesting remain. | Q9, Q13, Q16, Q22–29, Q47–51 |
 | [4. Teams and roles](lever-issues.md#4-teams-and-roles) | The council skill works with explicit choices. Saved roles, teams and project members remain. | Q29–36 |
 | [5. Managing activity](lever-issues.md#5-managing-activity) | The mark and Stop cover the machine. A parent can [check capacity][L46] before delegating. Direct navigation, Activity, budgets and Pause remain. | Q37, Q41, Q45–46, Q52 |
-| [6. Working alongside the Agent](lever-issues.md#6-working-alongside-the-agent) | Ordinary threads can use windows. Desktop assignments, visits and live previews remain. | Q14–15, Q19, Q40–41 |
+| [6. Working alongside the Agent](lever-issues.md#6-working-alongside-the-agent) | Ordinary threads can use windows. [L48] is complete with [checks of action discovery in a large catalog](lever-action-discovery-2026-12-15.md). Desktop assignments, visits and live previews remain. | Q14–15, Q19, Q40–41 |
 | [7. Room to experiment](lever-issues.md#7-room-to-experiment) | Reviewers can read the same folder. Shared edits, competing copies, integration and selective undo remain. | Q6, Q8, Q17, Q50, Q53–61 |
 | [8. Working across machines](lever-issues.md#8-working-across-machines) | Delegation is local. A single assignment across paired machines comes before a distributed group. | Q20, Q32 |
 

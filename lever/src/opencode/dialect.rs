@@ -2,7 +2,7 @@
 //! configuration it is started with, its agent names for Lever's modes, and
 //! its own steering, child-session, and retry extensions.
 
-use super::discoverer::configured_var;
+use super::environment::configured_var;
 use super::permissions::OPENCODE_MCP_META_SESSION_KEY;
 use super::{ASK_FIRST_AGENT, build_discovery_env, build_harness_env_with_mcp, person_settings, provider_name};
 use crate::acp::{AcpDialect, ChildUpdateBody, ChildUpdateEnvelope};
@@ -77,11 +77,7 @@ impl AcpDialect for OpenCodeAcpDialect {
             && !self.is_launcher_placeholder_title(update["title"].as_str().unwrap_or_default().trim())
     }
 
-    fn prepare_spawn_env(
-        &self,
-        config: &HarnessConfig,
-        options: HarnessLaunchOptions,
-    ) -> (Vec<(String, String)>, Vec<&'static str>) {
+    fn prepare_spawn_env(&self, config: &HarnessConfig, options: HarnessLaunchOptions) -> crate::acp::SpawnEnvResult {
         self.has_config_mcp.store(
             options
                 .mcp_server
@@ -90,7 +86,7 @@ impl AcpDialect for OpenCodeAcpDialect {
             std::sync::atomic::Ordering::Relaxed,
         );
         let existing_config = configured_var(&config.env, "OPENCODE_CONFIG_CONTENT");
-        let person = person_settings(&config.env, existing_config.as_deref());
+        let person = person_settings(&config.env);
         build_harness_env_with_mcp(
             &config.env,
             existing_config.as_deref(),
@@ -101,7 +97,7 @@ impl AcpDialect for OpenCodeAcpDialect {
         )
     }
 
-    fn prepare_discovery_env(&self, config: &HarnessConfig) -> (Vec<(String, String)>, Vec<&'static str>) {
+    fn prepare_discovery_env(&self, config: &HarnessConfig) -> crate::acp::SpawnEnvResult {
         build_discovery_env(config)
     }
 

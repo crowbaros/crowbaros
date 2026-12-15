@@ -10,13 +10,12 @@ use std::path::PathBuf;
 /// Reads the OS action catalog again, and marks every running harness stale
 /// when it changed. Says whether it changed.
 pub(super) fn refresh_actions_catalog(actions: &mut ActionCatalog, harnesses: &mut HarnessSlots) -> bool {
-    match actions.refresh() {
-        Ok(true) => {
-            harnesses.mark_all_env_stale();
-            true
-        }
-        Ok(false) | Err(_) => false,
+    let had_tools = !actions.tools().is_empty();
+    let changed = actions.refresh().unwrap_or(had_tools);
+    if changed {
+        harnesses.mark_all_env_stale();
     }
+    changed
 }
 
 struct PendingActionEntry {

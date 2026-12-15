@@ -100,6 +100,14 @@ pub(crate) struct HarnessProcess {
     stop_reading: StopReading,
 }
 
+pub(crate) fn launch_failure(err: &io::Error) -> String {
+    if err.kind() == io::ErrorKind::ArgumentListTooLong {
+        "The command or its environment exceeds the system limit. Shorten the arguments, inline settings or permission rules.".into()
+    } else {
+        err.to_string()
+    }
+}
+
 impl HarnessProcess {
     pub(crate) fn launch(name: &str, cmd: Command, cgroup_dir: Option<&Path>) -> Result<Self, HarnessSpawnError> {
         let procs = cgroup_dir
@@ -109,7 +117,7 @@ impl HarnessProcess {
         let child = sys::spawn_harness_command(cmd, procs).map_err(|e| match e {
             sys::SpawnHarnessError::Cgroup(err) => HarnessSpawnError::Cgroup(err),
             sys::SpawnHarnessError::Spawn(err) => {
-                HarnessSpawnError::Harness(format!("could not start harness {name}: {err}"))
+                HarnessSpawnError::Harness(format!("could not start harness {name}: {}", launch_failure(&err)))
             }
         })?;
         Self::from_child(name, child)
@@ -377,6 +385,20 @@ mod tests {
             std::thread::sleep(Duration::from_millis(5));
         }
         messages
+    }
+
+    #[test]
+    fn the_kernel_limit_on_the_whole_environment_names_the_remedy_without_settings() {
+        let mut cmd = Command::new("true");
+        let value = "fixture".repeat(14_000);
+        for i in 0..70 {
+            cmd.env(format!("PRIVATE_{i}"), &value);
+        }
+        let error = HarnessProcess::launch("test", cmd, None).err().unwrap().to_string();
+        assert!(error.contains("environment"), "{error}");
+        assert!(error.contains("Shorten"), "{error}");
+        assert!(!error.contains("PRIVATE"));
+        assert!(!error.contains("fixture"));
     }
 
     #[test]

@@ -348,7 +348,7 @@ pub(super) fn describe(id: ActionId, action: Action) -> ActionDescriptor {
         Action::Install => ActionDescriptor {
             thing: id.thing().to_string(),
             act: id.act().to_string(),
-            summary: "Install a vendor app from its recipe.".to_string(),
+            summary: "Install a vendor app from its recipe, which may require acts as root.".to_string(),
             description: "Install a vendor app by its recipe name (for example antigravity-cli, claude-code, codex, google-chrome, t3-code, or a recipe created with vendor-apps save). Downloads the vendor's release, verifies its SHA-256 (or the SHA-512 a release manifest gives), and places the app in ~/.local/share/crowbaros/apps/<name>/ as the person. If the recipe declares [root] acts, all root acts go to Base's root helper behind one Fulcrum ask before anything in home changes, and a refusal runs nothing. Recipes without [root] raise no ask.".to_string(),
             mutates: true,
             needs_root: false,
@@ -394,7 +394,7 @@ pub(super) fn describe(id: ActionId, action: Action) -> ActionDescriptor {
         Action::Remove => ActionDescriptor {
             thing: id.thing().to_string(),
             act: id.act().to_string(),
-            summary: "Remove an installed vendor app.".to_string(),
+            summary: "Remove a vendor app, keeping its settings. Removal may require acts as root.".to_string(),
             description: "Remove an installed vendor app's files, ~/.local/bin links, vendor install-step paths, and launcher entries while keeping the app's own settings and sign-in data in home. If the app recorded root removal commands, they run through Base's root helper behind one Fulcrum ask first, and nothing is removed on a refusal. A recipe's remove.before step (such as stopping the app's own background server) then runs as the person. The result names the app's own processes still running (still_running) and what it keeps in home with sizes (kept); nothing stops or deletes those.".to_string(),
             mutates: true,
             needs_root: false,
@@ -458,7 +458,7 @@ pub(super) fn describe(id: ActionId, action: Action) -> ActionDescriptor {
         Action::Update => ActionDescriptor {
             thing: id.thing().to_string(),
             act: id.act().to_string(),
-            summary: "Update installed vendor apps that do not update themselves.".to_string(),
+            summary: "Update vendor apps that do not update themselves. Recipes may require acts as root.".to_string(),
             description: "Check installed vendor apps (or only the recipes listed in 'names') against their upstream releases and install newer versions for apps that do not update themselves. Apps with updates_itself=true are skipped. If an app's recipe declares [root] acts and needs an update, those root acts run behind one Fulcrum ask first.".to_string(),
             mutates: true,
             needs_root: false,

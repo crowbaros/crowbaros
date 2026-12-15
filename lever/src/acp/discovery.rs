@@ -115,14 +115,19 @@ impl AcpSessionDiscoverer {
                 config.env.push((k, v.as_str().to_string()));
             }
         }
-        let (mut env_set, mut env_remove) = self.dialect.prepare_discovery_env(&config);
+        let (mut env_set, mut env_remove) = self.dialect.prepare_discovery_env(&config).map_err(|e| e.to_string())?;
         env_set.retain(|(k, _)| k != crate::actions::ENV_THREAD_ID);
         if !env_remove.contains(&crate::actions::ENV_THREAD_ID) {
             env_remove.push(crate::actions::ENV_THREAD_ID);
         }
         let cmd = config.command(&config.args, &env_set, &env_remove);
-        let mut child = sys::WorkerChild::spawn(cmd)
-            .map_err(|e| format!("could not start {} to list sessions: {e}", self.config.name))?;
+        let mut child = sys::WorkerChild::spawn(cmd).map_err(|e| {
+            format!(
+                "could not start {} to list sessions: {}",
+                self.config.name,
+                crate::harness_process::launch_failure(&e)
+            )
+        })?;
         let mut stdin = child
             .child()
             .stdin

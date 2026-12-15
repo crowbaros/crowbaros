@@ -389,10 +389,12 @@ mod tests {
             kind: HarnessKind::Acp,
         };
         let dialect = acp_dialect_for_config(&cfg);
-        let (env_set, env_remove) = dialect.prepare_spawn_env(&cfg, HarnessLaunchOptions::default());
+        let (env_set, env_remove) = dialect
+            .prepare_spawn_env(&cfg, HarnessLaunchOptions::default())
+            .unwrap();
         assert_eq!(env_set, vec![("CUSTOM".into(), "1".into())]);
         assert!(env_remove.is_empty());
-        let (disc_set, disc_remove) = dialect.prepare_discovery_env(&cfg);
+        let (disc_set, disc_remove) = dialect.prepare_discovery_env(&cfg).unwrap();
         assert_eq!(disc_set, vec![("CUSTOM".into(), "1".into())]);
         assert_eq!(disc_remove, vec!["PWD"]);
         assert!(dialect.initialize_client_meta().is_none());
@@ -416,14 +418,16 @@ mod tests {
                 .env
                 .contains(&(mcp::ENV_MCP_META_SESSION_KEY.into(), "ai.opencode/sessionID".into()))
         );
-        let (oc_env, _) = oc.prepare_spawn_env(
-            &cfg,
-            HarnessLaunchOptions {
-                free_hosted_models: false,
-                mcp_server: Some(spec.clone()),
-                ..HarnessLaunchOptions::default()
-            },
-        );
+        let (oc_env, _) = oc
+            .prepare_spawn_env(
+                &cfg,
+                HarnessLaunchOptions {
+                    free_hosted_models: false,
+                    mcp_server: Some(spec.clone()),
+                    ..HarnessLaunchOptions::default()
+                },
+            )
+            .unwrap();
         let oc_cfg: Value =
             serde_json::from_str(&oc_env.iter().find(|(k, _)| k == "OPENCODE_CONFIG_CONTENT").unwrap().1).unwrap();
         assert_eq!(oc_cfg["mcp"]["crowbar"]["codemode"], false);
@@ -452,12 +456,14 @@ mod tests {
             kind: HarnessKind::OpenCode,
         };
         let dialect = acp_dialect_for_config(&wrapper_cfg);
-        let (spawn_env, _) = dialect.prepare_spawn_env(&wrapper_cfg, HarnessLaunchOptions::default());
+        let (spawn_env, _) = dialect
+            .prepare_spawn_env(&wrapper_cfg, HarnessLaunchOptions::default())
+            .unwrap();
         assert!(
             spawn_env.iter().any(|(k, _)| k == "OPENCODE_CONFIG_CONTENT"),
             "wrapper launcher using default dialect must keep OpenCode spawn env"
         );
-        let (disc_env, _) = dialect.prepare_discovery_env(&wrapper_cfg);
+        let (disc_env, _) = dialect.prepare_discovery_env(&wrapper_cfg).unwrap();
         assert!(
             disc_env.iter().any(|(k, _)| k == "OPENCODE_CONFIG_CONTENT"),
             "wrapper launcher using default dialect must keep OpenCode discovery env"

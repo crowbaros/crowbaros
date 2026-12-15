@@ -3,6 +3,7 @@
 
 mod dialect;
 mod discoverer;
+mod environment;
 mod jsonc;
 mod permissions;
 mod probe;

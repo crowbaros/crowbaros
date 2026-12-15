@@ -229,6 +229,10 @@ conventions:
      `crowbar_protocol::describe`. This crate builds and prints them and offers
      them again under its own paths. Lever, which does not link this crate,
      reads the same types.
+   - Give each action a distinct one-line `summary` with its purpose and any
+     consequence the person needs to know before choosing it. The command's
+     help, request cards and [Lever's tools](../../lever/README.md#how-harnesses-find-os-actions)
+     use it. Keep the details in `description` and argument rules in the schema.
    - `input_schema` and `output_schema` are standard JSON Schema objects so
      Lever hands `input_schema` directly to MCP `tools/list` without per-action
      code.
@@ -375,8 +379,8 @@ Each may be started, and `services stop` and `services restart` refuse it.
 The library refuses that `permission-denied`, with what the service is,
 before it connects, and the root helper refuses it again on its own, which
 covers Lever's calls straight to the root helper. `services list` marks each in
-`kept_up`, and every service action's description names them, so a thread
-sees the rule before it calls.
+`kept_up`. The stop and restart summaries flag this restriction. Each
+service action's full description in `crowbar describe` names the services.
 
 ## Diagnostics
 

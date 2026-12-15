@@ -1095,7 +1095,8 @@ ACP today:
   ([`libs/crowbar-actions`](../libs/crowbar-actions/README.md)), exposing each OS
   action `<thing> <act>` as `<thing>_<act>` on the same `crowbar` MCP server and
   running it via `crowbar <thing> <act> --json --input -` from Lever's service
-  process (run synchronously with a 10 s timeout, for fast actions). An
+  process on a worker with a 170 s timeout. See
+  [how harnesses find OS actions](#how-harnesses-find-os-actions). An
   action that changes the system as root (`mutates` and `needs_root`, such as
   `software_install`) is not run through `crowbar`: it is a thread's act as
   root, below. Because Lever's own service process runs
@@ -1446,6 +1447,60 @@ ACP today:
     - Sending from both places at the same moment is not tested. Each harness
       process writes to the same session in the harness's store, and nothing
       orders the two turns.
+
+### How harnesses find OS actions
+
+The `crowbar` MCP server describes its scope at initialization. Its
+`tools/list` includes every available OS action by name with the full
+input schema from `crowbar describe`. The tool description uses the
+action's summary, falling back to the longer description or the two
+command words, and says when it needs root. The command gives the longer
+descriptions and output schemas. Lever accepts up to 4 MiB from
+`crowbar describe` on stdout. Action results and stderr each keep their
+256 KiB limit.
+
+A harness can index the list and look up tools as needed. Codex and
+Claude Code support this. Clients without search can use the list
+directly. Lever sets `codemode: false` for OpenCode because Code Mode
+can omit every Crowbar action from the initial catalog. The
+[installed CLI checks](../docs/development/lever-action-discovery-2026-12-15.md)
+show which names and schema fields reached a scripted provider.
+
+Lever resolves `allow`, `ask` and `deny` from the instance environment
+or a [permission file](../docs/development/lever-action-policy-files-2026-12-15.md)
+when building Ask first rules. A [blanket allowance](../docs/development/lever-action-ask-first-2026-12-15.md)
+still requires a decision for a change that needs no root ask.
+A [resource pattern](../docs/development/lever-action-resource-patterns-2026-12-15.md)
+supplied by an environment variable or file can also give `*`.
+Lever checks for that wildcard before applying the rules in order.
+Specific names and paths stay in OpenCode's references.
+
+Use an absolute path or `~/` in inline settings. In a settings file,
+a [relative path](../docs/development/lever-action-resource-sources-2026-12-15.md)
+starts in that file's directory. Lever keeps that directory when it
+passes a named resource to OpenCode. It reads regular files up to 4 KiB.
+Ask first denies rules with nested references or references it cannot
+resolve, including an inline path that depends on the project. Other
+modes keep the person's own settings.
+
+If the OpenCode settings exceed 128 KiB in one environment entry, Lever
+splits the Ask first and top-level permissions across bounded entries.
+Other references stay in the main configuration for OpenCode's single
+expansion. The [permission checks](../docs/development/lever-action-permissions-2026-12-15.md)
+cover a wildcard and the person's exceptions.
+
+Lever checks the remaining inline settings before launch and session
+discovery. Linux also limits the total size of arguments and environment,
+including inherited settings. If Linux refuses the launch, Lever reports
+the limit without printing the settings.
+
+Either way the harness calls the same named tool. A lookup grants no
+access. Lever uses one catalog for the permission check and the call.
+The thread's permissions, Fulcrum's protected asks and the record of
+the act still apply. Lever reloads the catalog when the command changes,
+including its owner, group or permissions. If the command disappears
+or fails to describe its actions, cached names are unavailable until a
+later refresh succeeds.
 
 ### The tree of a window's controls
 

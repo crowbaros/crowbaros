@@ -69,6 +69,8 @@ pub(crate) trait WorkerLinks {
     fn launch(&mut self, update: &Value) -> Option<ReadLaunch>;
 }
 
+pub(crate) type SpawnEnvResult = Result<(Vec<(String, String)>, Vec<&'static str>), crate::harness::HarnessSpawnError>;
+
 /// Per-harness ACP dialect hooks, handed to the ACP adapter by whoever starts it.
 pub(crate) trait AcpDialect: Send + Sync {
     fn review_read(&self, _update: &Value) -> bool {
@@ -76,16 +78,12 @@ pub(crate) trait AcpDialect: Send + Sync {
     }
 
     /// Builds `(env_set, env_remove)` for spawning the long-lived ACP child.
-    fn prepare_spawn_env(
-        &self,
-        config: &HarnessConfig,
-        options: HarnessLaunchOptions,
-    ) -> (Vec<(String, String)>, Vec<&'static str>);
+    fn prepare_spawn_env(&self, config: &HarnessConfig, options: HarnessLaunchOptions) -> SpawnEnvResult;
 
     /// Builds `(env_set, env_remove)` for a one-shot ACP discovery child.
-    fn prepare_discovery_env(&self, config: &HarnessConfig) -> (Vec<(String, String)>, Vec<&'static str>) {
+    fn prepare_discovery_env(&self, config: &HarnessConfig) -> SpawnEnvResult {
         let env_set: Vec<(String, String)> = config.env.iter().filter(|(k, _)| k != "PWD").cloned().collect();
-        (env_set, vec!["PWD"])
+        Ok((env_set, vec!["PWD"]))
     }
 
     /// Records the agent identity reported in the ACP `initialize` response.
@@ -259,12 +257,8 @@ pub(crate) trait AcpDialect: Send + Sync {
 pub(crate) struct GenericAcpDialect;
 
 impl AcpDialect for GenericAcpDialect {
-    fn prepare_spawn_env(
-        &self,
-        config: &HarnessConfig,
-        _options: HarnessLaunchOptions,
-    ) -> (Vec<(String, String)>, Vec<&'static str>) {
-        (config.env.clone(), Vec::new())
+    fn prepare_spawn_env(&self, config: &HarnessConfig, _options: HarnessLaunchOptions) -> SpawnEnvResult {
+        Ok((config.env.clone(), Vec::new()))
     }
 
     fn mode_pairs(&self) -> &'static [(&'static str, &'static str)] {

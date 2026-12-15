@@ -10,6 +10,7 @@ use crowbar_fs::dir_watcher::Target;
 use crowbar_protocol::lever::HarnessKind;
 use serde_json::{Value, json};
 use std::collections::HashMap;
+use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
@@ -623,9 +624,14 @@ fn the_persons_settings_are_read_where_opencode_reads_them() {
         ("OPENCODE_CONFIG".to_string(), named.display().to_string()),
         ("OPENCODE_CONFIG_DIR".to_string(), String::new()),
     ];
-    let documents = person_settings(&env, Some(r#"{"permission":{"bash":{"d":"deny"}}}"#));
+    let documents = person_settings(&env);
+    let config: Value = serde_json::from_str(&opencode_config_content(
+        Some(r#"{"permission":{"bash":{"d":"deny"}}}"#),
+        &documents,
+    ))
+    .unwrap();
     assert_eq!(
-        ask_first_permission(&documents)["bash"],
+        config["agent"][ASK_FIRST_AGENT]["permission"]["bash"],
         json!({ "*": "ask", "a": "deny", "b": "deny", "c": "deny", "d": "deny" })
     );
     std::fs::remove_dir_all(&dir).unwrap();
@@ -1083,6 +1089,467 @@ fn opencode_ask_first_allows_readonly_and_root_os_actions_and_asks_for_non_root_
     );
 }
 
+fn sensor_catalog(count: usize) -> McpServerSpec {
+    McpServerSpec::crowbar(
+        PathBuf::from("/usr/local/bin/crowbar-lever"),
+        Path::new("/tmp/tools.sock"),
+        "fixture",
+        "",
+    )
+    .with_action_permissions(
+        (0..count)
+            .map(|i| crate::actions::ActionPermission {
+                tool_name: format!("sensor_read_{i:04}"),
+                mutates: i % 2 == 0,
+                needs_root: i % 3 == 0,
+            })
+            .collect(),
+    )
+}
+
+#[test]
+fn large_action_permissions_fit_the_spawn_environment_without_changing_a_rule() {
+    let spec = sensor_catalog(4096);
+    let existing = json!({
+        "model":"{env:MY_MODEL}",
+        "permission":{"crowbar_sensor_read_4095":"deny","edit":{"{env:MY_FOLDER}/résumé":"ask"}},
+        "agent":{ASK_FIRST_GENERAL_SUBAGENT:{"permission":{"crowbar_sensor_read_0001":"ask"}}}
+    })
+    .to_string();
+    let expected = opencode_config_content_with_mcp(Some(&existing), &[], Some(&spec), None);
+    assert!(expected.len() > 2 * 128 * 1024);
+    let (env, _) = build_harness_env_with_mcp(&[], Some(&existing), &[], false, None, Some(&spec)).unwrap();
+    let content = expanded_config(&env);
+    assert!(content.contains("{env:MY_MODEL}"));
+    assert_eq!(content.matches("{env:MY_FOLDER}").count(), 3);
+    assert_eq!(content, expected);
+}
+
+#[test]
+fn a_personal_wildcard_effect_expands_once_for_every_action() {
+    let spec = sensor_catalog(2048);
+    let existing = json!({
+        "permission":{"crowbar_*":"{env:SENSOR_POLICY}", "crowbar_sensor_read_0000":"ask"},
+        "agent":{ASK_FIRST_GENERAL_SUBAGENT:{"permission":{"crowbar_sensor_read_0001":"allow"}}}
+    })
+    .to_string();
+    let extra = [("SENSOR_POLICY".to_string(), "deny".to_string())];
+    let literal = existing.replace("{env:SENSOR_POLICY}", "deny");
+    let expected = opencode_config_content_with_mcp(Some(&literal), &[], Some(&spec), None);
+    let (env, _) = build_harness_env_with_mcp(&extra, Some(&existing), &[], false, None, Some(&spec)).unwrap();
+    let content = expanded_config(&env);
+    assert_eq!(content, expected);
+    let config: Value = serde_json::from_str(&content).unwrap();
+    let primary = &config["agent"][ASK_FIRST_AGENT]["permission"];
+    assert_eq!(primary["crowbar_sensor_read_0000"]["*"], "ask");
+    assert_eq!(primary["crowbar_sensor_read_2047"]["*"], "deny");
+}
+
+#[test]
+fn an_environment_allow_keeps_ask_first_for_mutations_in_any_catalog() {
+    let existing = json!({"permission":{"crowbar_*":"{env:SENSOR_POLICY}"}}).to_string();
+    let literal = existing.replace("{env:SENSOR_POLICY}", "allow");
+    let extra = [("SENSOR_POLICY".to_string(), "allow".to_string())];
+    for count in [3, 2048] {
+        let spec = sensor_catalog(count);
+        let (env, _) = build_harness_env_with_mcp(&extra, Some(&existing), &[], false, None, Some(&spec)).unwrap();
+        let actual = expanded_config(&env);
+        let config: Value = serde_json::from_str(&actual).unwrap();
+        for agent in [ASK_FIRST_AGENT, ASK_FIRST_GENERAL_SUBAGENT] {
+            let rules = &config["agent"][agent]["permission"];
+            assert_eq!(rules["crowbar_sensor_read_0000"]["*"], "allow");
+            assert_eq!(rules["crowbar_sensor_read_0001"]["*"], "allow");
+            assert_eq!(rules["crowbar_sensor_read_0002"]["*"], "ask", "{count} {agent}");
+        }
+        assert_eq!(
+            actual,
+            opencode_config_content_with_mcp(Some(&literal), &[], Some(&spec), None)
+        );
+    }
+}
+
+#[test]
+fn file_and_agent_permissions_use_the_last_instance_effect() {
+    let spec = sensor_catalog(3);
+    let inline = json!({
+        "permissions":[{"action":"crowbar_*","effect":"{env:SENSOR_POLICY}"}],
+        "agent": {
+            ASK_FIRST_GENERAL_SUBAGENT: {
+                "permission":{"crowbar_sensor_read_0002":{"*":"{env:GENERAL_POLICY}"}}
+            }
+        }
+    })
+    .to_string();
+    let extra = [
+        ("SENSOR_POLICY".into(), "deny".into()),
+        ("SENSOR_POLICY".into(), "allow".into()),
+        ("GENERAL_POLICY".into(), "deny".into()),
+    ];
+    let (env, _) = build_harness_env_with_mcp(&extra, Some(&inline), &[], false, None, Some(&spec)).unwrap();
+    let config: Value = serde_json::from_str(&expanded_config(&env)).unwrap();
+    let agents = &config["agent"];
+    assert_eq!(
+        agents[ASK_FIRST_AGENT]["permission"]["crowbar_sensor_read_0002"]["*"],
+        "ask"
+    );
+    assert_eq!(
+        agents[ASK_FIRST_GENERAL_SUBAGENT]["permission"]["crowbar_sensor_read_0002"]["*"],
+        "deny"
+    );
+    assert_eq!(
+        agents[ASK_FIRST_GENERAL_SUBAGENT]["permission"]["crowbar_sensor_read_0001"]["*"],
+        "allow"
+    );
+}
+
+#[test]
+fn file_effects_keep_ask_first_and_personal_refusals_across_catalog_sizes() {
+    let dir = std::env::temp_dir().join(format!("lever-policy-{}", sys::random_hex(6)));
+    let settings = dir.join("settings");
+    std::fs::create_dir_all(&settings).unwrap();
+    std::fs::write(settings.join("policy"), "deny\n").unwrap();
+    std::fs::write(dir.join("policy"), "allow\n").unwrap();
+    std::fs::write(
+        settings.join("opencode.json"),
+        r#"{"permission":{"edit":"{file:policy}"}}"#,
+    )
+    .unwrap();
+    let extra = [
+        ("HOME".into(), dir.display().to_string()),
+        ("OPENCODE_CONFIG_DIR".into(), settings.display().to_string()),
+        ("OPENCODE_CONFIG".into(), String::new()),
+    ];
+    let person = person_settings(&extra);
+    for count in [3, 2048] {
+        let spec = sensor_catalog(count);
+        let existing = json!({
+            "permission":{"crowbar_*":format!("{{file:{}}}", dir.join("policy").display()),"bash":"{file:~/policy}"},
+            "agent":{ASK_FIRST_GENERAL_SUBAGENT:{"permission":{"crowbar_sensor_read_0002":"{file:~/settings/policy}"}}}
+        })
+        .to_string();
+        let (env, _) = build_harness_env_with_mcp(&extra, Some(&existing), &person, false, None, Some(&spec)).unwrap();
+        let config: Value = serde_json::from_str(&expanded_config(&env)).unwrap();
+        for agent in [ASK_FIRST_AGENT, ASK_FIRST_GENERAL_SUBAGENT] {
+            let rules = &config["agent"][agent]["permission"];
+            assert_eq!(
+                rules["crowbar_sensor_read_0002"]["*"],
+                if agent == ASK_FIRST_AGENT { "ask" } else { "deny" }
+            );
+            assert_eq!(rules["crowbar_sensor_read_0001"]["*"], "allow");
+            assert_eq!(rules["edit"]["*"], "deny");
+            assert_eq!(rules["bash"]["*"], "ask");
+        }
+    }
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn only_small_regular_files_with_permission_effects_can_supply_rules() {
+    let dir = std::env::temp_dir().join(format!("lever-effects-{}", sys::random_hex(6)));
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(dir.join("limit"), format!("allow{}", " ".repeat(4091))).unwrap();
+    std::fs::write(dir.join("oversized"), format!("allow{}", " ".repeat(4092))).unwrap();
+    std::fs::write(dir.join("other"), "unrelated data").unwrap();
+    std::fs::write(dir.join("{env:POLICY_NAME}"), "allow").unwrap();
+    let extra = [
+        ("HOME".into(), dir.display().to_string()),
+        ("UNRESOLVED_FIXTURE".into(), "unrelated data".into()),
+        ("POLICY_NAME".into(), "missing".into()),
+    ];
+    let inline = json!({"permission":{"bash":{
+        "one":"{file:~/limit}", "two":"{file:~/oversized}", "three":"{file:~/other}",
+        "four":"{file:~/missing}", "five":"{file:~/}", "six":"{env:UNRESOLVED_FIXTURE}",
+        "seven":"{file:~/{env:POLICY_NAME}}"
+    }}})
+    .to_string();
+    let (env, _) = build_harness_env_with_mcp(&extra, Some(&inline), &[], false, None, None).unwrap();
+    let content = expanded_config(&env);
+    let config: Value = serde_json::from_str(&content).unwrap();
+    assert!(!config["agent"].to_string().contains("unrelated data"));
+    assert_eq!(
+        config["agent"][ASK_FIRST_AGENT]["permission"]["bash"],
+        json!({"*":"ask","one":"allow","two":"deny","three":"deny","four":"deny","five":"deny","six":"deny","seven":"deny"})
+    );
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn an_unresolved_file_cannot_decide_an_ask_first_rule_for_the_project() {
+    let spec = sensor_catalog(3);
+    let existing = json!({"permission":{"crowbar_*":"{file:policy}"}}).to_string();
+    let (env, _) = build_harness_env_with_mcp(&[], Some(&existing), &[], false, None, Some(&spec)).unwrap();
+    let config: Value = serde_json::from_str(&expanded_config(&env)).unwrap();
+    assert_eq!(config["permission"]["crowbar_*"], "{file:policy}");
+    for agent in [ASK_FIRST_AGENT, ASK_FIRST_GENERAL_SUBAGENT] {
+        assert_eq!(
+            config["agent"][agent]["permission"]["crowbar_sensor_read_0002"]["*"],
+            "deny"
+        );
+    }
+}
+
+#[test]
+fn a_configured_wildcard_resource_matches_the_literal_for_both_permission_formats() {
+    let dir = std::env::temp_dir().join(format!("lever-pattern-{}", sys::random_hex(6)));
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(dir.join("resource"), "*\n").unwrap();
+    let extra = [
+        ("HOME".into(), dir.display().to_string()),
+        ("PATTERN".into(), "*".into()),
+        ("POLICY".into(), "allow".into()),
+    ];
+    for pattern in ["{env:PATTERN}", "{file:~/resource}"] {
+        let inline = json!({
+            "permission":{"crowbar_*":{pattern:"{env:POLICY}"}},
+            "agent":{ASK_FIRST_GENERAL_SUBAGENT:{"permissions":[
+                {"action":"crowbar_sensor_read_0001", "resource":pattern, "effect":"deny"},
+                {"action":"crowbar_sensor_read_0002", "resource":pattern, "effect":"allow"}
+            ]}}
+        })
+        .to_string();
+        for count in [3, 2048] {
+            let spec = sensor_catalog(count);
+            let (env, _) = build_harness_env_with_mcp(&extra, Some(&inline), &[], false, None, Some(&spec)).unwrap();
+            let config: Value = serde_json::from_str(&expanded_config(&env)).unwrap();
+            for agent in [ASK_FIRST_AGENT, ASK_FIRST_GENERAL_SUBAGENT] {
+                let rules = &config["agent"][agent]["permission"];
+                assert_eq!(rules["crowbar_sensor_read_0002"], json!({"*":"ask"}));
+                assert_eq!(rules["crowbar_sensor_read_0000"], json!({"*":"allow"}));
+                assert_eq!(
+                    rules["crowbar_sensor_read_0001"]["*"],
+                    if agent == ASK_FIRST_AGENT { "allow" } else { "deny" }
+                );
+            }
+        }
+    }
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn expanding_a_resource_keeps_rule_order_and_specific_exceptions() {
+    let inline = json!({
+        "permission":{"bash":{"*":"deny", "first":"deny", "{env:STAR}":"allow", "ls":"allow","{env:FOLDER}/run":"allow", "rm *":"deny"}},
+        "permissions":[{"action":"edit","resource":"{env:STAR}*","effect":"allow"}]
+    }).to_string();
+    let extra = [("STAR".into(), "*".into()), ("FOLDER".into(), "project".into())];
+    let (env, _) = build_harness_env_with_mcp(&extra, Some(&inline), &[], false, None, None).unwrap();
+    let config: Value = serde_json::from_str(&expanded_config(&env)).unwrap();
+    let rules = &config["agent"][ASK_FIRST_AGENT]["permission"];
+    assert_eq!(
+        rules["bash"].to_string(),
+        json!({"first":"deny","*":"ask","ls":"allow","project/run":"allow","rm *":"deny"}).to_string()
+    );
+    assert_eq!(rules["edit"], json!({"*":"ask"}));
+}
+
+#[test]
+fn relative_permission_resources_keep_their_settings_directory() {
+    let dir = std::env::temp_dir().join(format!("lever-resources-{}", sys::random_hex(6)));
+    let settings = dir.join("settings");
+    std::fs::create_dir_all(&settings).unwrap();
+    std::fs::write(settings.join("name"), "fixture-command\n").unwrap();
+    std::fs::write(settings.join("folder"), "fixture-folder\n").unwrap();
+    std::fs::write(dir.join("name"), "*").unwrap();
+    let extra = [
+        ("HOME".into(), dir.display().to_string()),
+        ("OPENCODE_CONFIG_DIR".into(), settings.display().to_string()),
+        ("OPENCODE_CONFIG".into(), String::new()),
+    ];
+    let name = format!("{{file:{}}}", settings.join("name").display());
+    let folder = format!("{{file:{}}}", settings.join("folder").display());
+    let doc = json!({
+        "permission":{"bash":{"*":"deny", "{file:name}":"allow", "run {file:folder}/*":"allow"}},
+        "permissions":[{"action":"edit","resource":"{file:folder}/run","effect":"allow"}],
+        "agent":{ASK_FIRST_GENERAL_SUBAGENT:{"permissions":[
+            {"action":"shell","resource":"{file:name}","effect":"deny"}
+        ]}}
+    });
+    std::fs::write(settings.join("opencode.json"), doc.to_string()).unwrap();
+    let inline = json!({"permission":{"edit":{"{file:name}":"allow"}}}).to_string();
+    let person = person_settings(&extra);
+    for count in [3, 2048] {
+        let spec = sensor_catalog(count);
+        let (env, _) = build_harness_env_with_mcp(&extra, Some(&inline), &person, false, None, Some(&spec)).unwrap();
+        let expanded = expanded_config(&env);
+        assert!(!expanded.contains("fixture-command") && !expanded.contains("fixture-folder"));
+        let config: Value = serde_json::from_str(&expanded).unwrap();
+        assert_eq!(config["permission"]["edit"]["{file:name}"], "allow");
+        for agent in [ASK_FIRST_AGENT, ASK_FIRST_GENERAL_SUBAGENT, ASK_FIRST_EXPLORE_SUBAGENT] {
+            let rules = &config["agent"][agent]["permission"];
+            assert_eq!(rules["bash"]["*"], "deny");
+            assert_eq!(
+                rules["bash"][&name],
+                if agent == ASK_FIRST_GENERAL_SUBAGENT {
+                    "deny"
+                } else {
+                    "allow"
+                }
+            );
+            assert_eq!(rules["bash"][format!("run {folder}/*")], "allow");
+            assert!(rules["bash"].get("{file:name}").is_none());
+            if agent != ASK_FIRST_EXPLORE_SUBAGENT {
+                assert_eq!(rules["edit"][format!("{folder}/run")], "allow");
+                assert_eq!(rules["edit"]["{file:name}"], "deny");
+            }
+        }
+    }
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn nested_permission_resources_cannot_allow_a_change() {
+    let extra = [
+        ("NESTED".into(), "{file:~/pattern}".into()),
+        ("DIR".into(), "/fixture".into()),
+        ("FILE".into(), "/fixture/pattern".into()),
+    ];
+    let inline = json!({
+        "permission":{"bash":{"{env:NESTED}":"allow","{file:{env:DIR}/pattern}":"allow"}},
+        "permissions":[
+            {"action":"edit","resource":"{file:{env:FILE}}","effect":"allow"},
+            {"action":"edit","resource":"{env:NESTED}*","effect":"allow"}
+        ]
+    })
+    .to_string();
+    for count in [3, 2048] {
+        let spec = sensor_catalog(count);
+        let (env, _) = build_harness_env_with_mcp(&extra, Some(&inline), &[], false, None, Some(&spec)).unwrap();
+        let config: Value = serde_json::from_str(&expanded_config(&env)).unwrap();
+        for agent in [ASK_FIRST_AGENT, ASK_FIRST_GENERAL_SUBAGENT] {
+            for key in ["bash", "edit"] {
+                let rules = config["agent"][agent]["permission"][key].as_object().unwrap();
+                assert_eq!(rules["*"], "ask");
+                assert_eq!(rules.values().filter(|v| *v == "deny").count(), 2, "{key}");
+                assert!(!rules.values().any(|v| v == "allow"));
+            }
+        }
+    }
+}
+
+#[test]
+fn a_reference_assembled_from_resource_parts_cannot_allow_a_change() {
+    let extra = [
+        ("OPEN".into(), "{".into()),
+        ("TAIL".into(), "e:~/second}".into()),
+        ("BEGIN".into(), "{fi".into()),
+        ("END".into(), "le:~/third}".into()),
+        ("EMPTY".into(), String::new()),
+    ];
+    let patterns = [
+        ("{env:OPEN}file:~/first}", "{file:~/first}"),
+        ("{fil{env:TAIL}", "{file:~/second}"),
+        ("{env:BEGIN}{env:EMPTY}{env:END}", "{file:~/third}"),
+        ("{env:OPEN}env:POLICY}", "{env:POLICY}"),
+        ("{env:OPEN}name}", "{name}"),
+    ];
+    let mut inline = json!({"permission":{"bash":{}}, "permissions":[]});
+    for (pattern, _) in patterns {
+        inline["permission"]["bash"][pattern] = "allow".into();
+        inline["permissions"]
+            .as_array_mut()
+            .unwrap()
+            .push(json!({"action":"edit","resource":pattern,"effect":"allow"}));
+    }
+    let inline = inline.to_string();
+    for count in [3, 2048] {
+        let spec = sensor_catalog(count);
+        let (env, _) = build_harness_env_with_mcp(&extra, Some(&inline), &[], false, None, Some(&spec)).unwrap();
+        let config: Value = serde_json::from_str(&expanded_config(&env)).unwrap();
+        for agent in [ASK_FIRST_AGENT, ASK_FIRST_GENERAL_SUBAGENT] {
+            for action in ["bash", "edit"] {
+                let rules = &config["agent"][agent]["permission"][action];
+                assert_eq!(rules["*"], "ask");
+                for (_, resource) in patterns {
+                    let expected = if resource == "{name}" { "allow" } else { "deny" };
+                    assert_eq!(rules[resource], expected, "{count} {agent} {action} {resource}");
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn an_empty_or_unresolved_resource_cannot_grant_blanket_access() {
+    let extra = [
+        ("EMPTY".into(), String::new()),
+        ("SPECIFIC".into(), "project/file".into()),
+    ];
+    let inline = json!({
+        "permission":{"crowbar_sensor_read_0001":{"*":"deny","{env:EMPTY}":"allow"}},
+        "permissions":[
+            {"action":"shell","resource":"{file:relative}","effect":"allow"},
+            {"action":"edit","resource":"{env:SPECIFIC}","effect":"allow"}
+        ]
+    })
+    .to_string();
+    let spec = sensor_catalog(3);
+    let (env, _) = build_harness_env_with_mcp(&extra, Some(&inline), &[], false, None, Some(&spec)).unwrap();
+    let raw = env.iter().find(|(k, _)| k == "OPENCODE_CONFIG_CONTENT").unwrap();
+    assert!(!raw.1.contains("project/file"));
+    let config: Value = serde_json::from_str(&expanded_config(&env)).unwrap();
+    let rules = &config["agent"][ASK_FIRST_AGENT]["permission"];
+    assert_eq!(rules["crowbar_sensor_read_0001"]["*"], "deny");
+    assert_eq!(rules["bash"]["{file:relative}"], "deny");
+    assert_eq!(rules["edit"]["project/file"], "allow");
+}
+
+#[test]
+fn a_large_personal_permission_map_with_an_unfinished_reference_stays_intact() {
+    let existing = json!({
+        "permission":{"edit":{"{file:unfinished":"ask"}, "read":{"*":"deny","long/path/".repeat(13500):"ask"}}
+    })
+    .to_string();
+    let expected = opencode_config_content_with_mcp(Some(&existing), &[], None, None);
+    let (env, _) = build_harness_env_with_mcp(&[], Some(&existing), &[], false, None, None).unwrap();
+    assert_eq!(expanded_config(&env), expected);
+    let config = opencode_config_with_env(vec![("OPENCODE_CONFIG_CONTENT".into(), existing.clone())]);
+    let (discovery, _) = build_discovery_env(&config).unwrap();
+    let mut expected: Value = serde_json::from_str(&existing).unwrap();
+    expected["update"] = "disable".into();
+    assert_eq!(expanded_config(&discovery), expected.to_string());
+}
+
+#[test]
+fn opencode_refuses_oversized_settings_without_exposing_their_contents() {
+    let existing = json!({"instructions":["fixture".repeat(20_000)]}).to_string();
+    let error = build_harness_env_with_mcp(&[], Some(&existing), &[], false, None, None)
+        .unwrap_err()
+        .to_string();
+    let config = opencode_config_with_env(vec![("OPENCODE_CONFIG_CONTENT".into(), existing)]);
+    let discovery = build_discovery_env(&config).unwrap_err().to_string();
+    assert_eq!(discovery, error);
+    assert!(error.contains("128 KiB"));
+    assert!(!error.contains("fixture"));
+}
+
+fn expanded_config(env: &[(String, String)]) -> String {
+    for (key, value) in env {
+        assert!(key.len() + value.len() + 2 <= 128 * 1024, "{key}");
+        if key.starts_with("CROWBAR_OPENCODE_RULES_") {
+            assert!(!value.contains("CROWBAR_MCP_AUTH"));
+        }
+    }
+    let mut rest = env
+        .iter()
+        .find(|(k, _)| k == "OPENCODE_CONFIG_CONTENT")
+        .unwrap()
+        .1
+        .as_str();
+    let mut expanded = String::new();
+    while let Some((before, after)) = rest.split_once("{env:") {
+        expanded.push_str(before);
+        let (key, tail) = after.split_once('}').unwrap();
+        if let Some((_, value)) = env.iter().find(|(k, _)| k == key) {
+            expanded.push_str(value);
+        } else {
+            write!(expanded, "{{env:{key}}}").unwrap();
+        }
+        rest = tail;
+    }
+    expanded.push_str(rest);
+    expanded
+}
+
 #[test]
 fn build_discovery_env_strips_crowbar_thread_id() {
     let config = HarnessConfig {
@@ -1098,7 +1565,7 @@ fn build_discovery_env_strips_crowbar_thread_id() {
         watch_paths: Vec::new(),
         kind: HarnessKind::OpenCode,
     };
-    let (env_set, env_remove) = build_discovery_env(&config);
+    let (env_set, env_remove) = build_discovery_env(&config).unwrap();
     assert!(env_set.iter().any(|(k, v)| k == "KEEP" && v == "1"));
     assert!(!env_set.iter().any(|(k, _)| k == crate::actions::ENV_THREAD_ID));
     assert!(env_remove.contains(&crate::actions::ENV_THREAD_ID));
@@ -1723,7 +2190,9 @@ fn settings_named_twice() -> Vec<(String, String)> {
 #[test]
 fn a_harness_is_started_with_the_settings_its_instance_names_last() {
     let config = opencode_config_with_env(settings_named_twice());
-    let (env_set, _) = OpenCodeAcpDialect::default().prepare_spawn_env(&config, HarnessLaunchOptions::default());
+    let (env_set, _) = OpenCodeAcpDialect::default()
+        .prepare_spawn_env(&config, HarnessLaunchOptions::default())
+        .unwrap();
     let contents = config_contents(&env_set);
     assert_eq!(contents.len(), 1);
     assert_eq!(contents[0]["theme"], "last");
@@ -1732,7 +2201,9 @@ fn a_harness_is_started_with_the_settings_its_instance_names_last() {
 #[test]
 fn a_harness_is_started_with_settings_of_levers_own_where_its_instance_names_none_that_parse() {
     let config = opencode_config_with_env(vec![("OPENCODE_CONFIG_CONTENT".into(), String::new())]);
-    let (env_set, _) = OpenCodeAcpDialect::default().prepare_spawn_env(&config, HarnessLaunchOptions::default());
+    let (env_set, _) = OpenCodeAcpDialect::default()
+        .prepare_spawn_env(&config, HarnessLaunchOptions::default())
+        .unwrap();
     let contents = config_contents(&env_set);
     assert_eq!(contents.len(), 1);
     assert_eq!(contents[0]["update"], "disable");
@@ -1742,7 +2213,7 @@ fn a_harness_is_started_with_settings_of_levers_own_where_its_instance_names_non
 #[test]
 fn discovery_runs_with_the_settings_its_instance_names_last_and_no_update() {
     let config = opencode_config_with_env(settings_named_twice());
-    let (env_set, _) = build_discovery_env(&config);
+    let (env_set, _) = build_discovery_env(&config).unwrap();
     let contents = config_contents(&env_set);
     assert_eq!(contents.len(), 1);
     assert_eq!(contents[0]["theme"], "last");
@@ -1782,7 +2253,7 @@ fn a_variable_an_instance_does_not_name_is_levers_own_and_one_it_names_is_its_ow
     else {
         return;
     };
-    let configured_var = super::discoverer::configured_var;
+    let configured_var = super::environment::configured_var;
     assert_eq!(configured_var(&[], &key), Some(value));
     let named = [(key.clone(), "first".to_string()), (key.clone(), String::new())];
     assert_eq!(configured_var(&named, &key), Some(String::new()));
