@@ -70,6 +70,7 @@ fn browse_layouts_at_high_scale_and_cancel_without_a_write(cx: &mut TestAppConte
     keypress(cx, "tab");
     let field = "Keyboard layout: English (US)";
     focused(cx, Role::Button, field);
+    let original = cx.debug_bounds("Keyboard layout").unwrap();
     keypress(cx, "enter");
     focused(cx, Role::RadioButton, field);
     let tree = assert_window_tree(cx);
@@ -96,6 +97,7 @@ fn browse_layouts_at_high_scale_and_cancel_without_a_write(cx: &mut TestAppConte
     }
     keypress(cx, "escape");
     focused(cx, Role::Button, field);
+    assert_eq!(cx.debug_bounds("Keyboard layout"), Some(original));
     assert!(assert_window_tree(cx).find(Role::RadioButton, field).is_none());
     keypress(cx, "space");
     keypress(cx, "down");
@@ -340,10 +342,13 @@ fn the_switch_and_each_setting_fit_above_the_footer_at_high_scale() {
             for &label in rows {
                 keypress(cx, "tab");
                 in_view(cx, &scroll, Role::Button, label);
+                let original = scroll.offset();
                 click_control(cx, Role::Button, label);
                 in_view(cx, &scroll, Role::RadioButton, label);
+                keypress(cx, "end");
                 keypress(cx, "escape");
                 in_view(cx, &scroll, Role::Button, label);
+                assert_eq!(scroll.offset(), original, "{label} at {width}");
             }
             if page == "Input" {
                 keypress(cx, "tab");
@@ -369,6 +374,7 @@ fn browsing_away_from_a_choice_cannot_apply_it_or_hide_the_way_back(cx: &mut Tes
     keypress(cx, "tab");
     keypress(cx, "tab");
     let field = "Keyboard layout: English (US)";
+    let original = cx.debug_bounds("Keyboard layout").unwrap();
     click_control(cx, Role::Button, field);
     keypress(cx, "end");
     in_view(cx, &scroll, Role::RadioButton, "Keyboard layout: Japanese");
@@ -378,10 +384,12 @@ fn browsing_away_from_a_choice_cannot_apply_it_or_hide_the_way_back(cx: &mut Tes
     assert_eq!(bridge.load_input_config().unwrap(), before);
     keypress(cx, "escape");
     in_view(cx, &scroll, Role::Button, field);
+    assert_eq!(cx.debug_bounds("Keyboard layout"), Some(original));
     keypress(cx, "space");
     keypress(cx, "end");
     keypress(cx, "f5");
     focused(cx, Role::Button, "Refresh");
+    assert_eq!(cx.debug_bounds("Keyboard layout"), Some(original));
     assert!(assert_window_tree(cx).find(Role::RadioButton, field).is_none());
     resize(cx, 980., 720.);
     click_control(cx, Role::Button, field);
@@ -762,6 +770,8 @@ fn returning_from_navigation_or_a_close_prompt_leaves_the_choices_ready_to_open(
             keypress(cx, "tab");
             keypress(cx, "tab");
             focused(cx, Role::Button, field);
+            let name = field.split_once(':').unwrap().0;
+            let original = cx.debug_bounds(name).unwrap();
             keypress(cx, "enter");
             focused(cx, Role::RadioButton, field);
             keypress(cx, "end");
@@ -779,6 +789,7 @@ fn returning_from_navigation_or_a_close_prompt_leaves_the_choices_ready_to_open(
                 Some(false),
                 "{page} after {key}"
             );
+            assert_eq!(cx.debug_bounds(name), Some(original), "{page} after {key}");
             keypress(cx, "tab");
             keypress(cx, "tab");
             focused(cx, Role::Button, field);
