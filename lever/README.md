@@ -583,7 +583,9 @@ needs the person's decision.
 One [submission](#reviews-through-the-crowbar-bridge) gives all three
 the same change to review independently. Open the group in the drawer
 to inspect an answer, ask a follow-up or stop a reviewer. The parent
-gets one report and cites the child turns in its answer. The
+weighs the findings in one answer, cites the assigned turns and flags
+disagreement or missing evidence. Reviewers give scores only when the
+person or applicable instructions ask for them. The
 [council check](../docs/development/lever-council-2026-12-13.md)
 records what ran with OpenCode and Codex parents. The
 [Lever plan](../docs/development/lever-plan.md) distinguishes these
@@ -1890,8 +1892,10 @@ desktop shares or queued messages to the child.
 
 The parent can keep working or finish its turn to wait. The person's
 queued messages go first. Lever then delivers one `task-result` turn
-headed `Research results for turn 1` for this example. [Tasks](#tasks)
-shows the work on both clients. No polling is needed.
+headed `Research results for turn 1` for this example. The result is
+evidence for any work still needed under the person's latest instructions.
+The parent can use the fact directly and cite the assigned turn.
+[Tasks](#tasks) shows the work on both clients. No polling is needed.
 
 #### `review`
 

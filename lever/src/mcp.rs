@@ -192,7 +192,7 @@ pub(crate) fn review_tool_definitions() -> Vec<Value> {
                 "key":{"type":"string","minLength":1,"maxLength":128},
                 "purpose":purpose,
                 "research":{"type":"object","additionalProperties":false,
-                    "description":"Include this object only for one read-only research task. Omit reuse_child to start fresh. An empty object sends only the brief. The parent may keep working or finish its turn to wait.",
+                    "description":"Include this object only for one read-only research task. Omit reuse_child to start fresh. An empty object sends only the brief. Keep working or finish the turn to wait. The result returns to the original request.",
                     "properties":{
                         "reuse_child":{"type":"string","minLength":1,"maxLength":128,"description":"Continue this parent’s idle child by thread ID, keeping its conversation. Match its folder, instance, Model and effort. Never reuse a child for an independent review."},
                         "context":{"type":"string","minLength":1,"description":"Only the text explicitly selected to accompany the brief. No parent history or shares are inherited."}

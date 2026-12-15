@@ -32,8 +32,9 @@ Identify the change and its base. For Git, resolve both to commit IDs.
 For uncommitted work, name the files and flag that the shared folder can
 change. Give everyone the same scope, evidence and checks. Each brief
 should ask for an independent, read-only review, the revision examined,
-findings with file and line references, and any limits on what the
-reviewer could check. For code review ask for a score out of ten.
+actionable findings with file and line references, and any limits on what
+the reviewer could check. Ask for a score only when the person or
+applicable instructions request one.
 Keep secrets, unrelated context and other reviewers' answers out.
 
 Use the `delegate` schema to submit all three assignments together in
@@ -46,7 +47,8 @@ keep the group ID and match the receipt's `tasks` to the reviewers in
 order. Each has a `task` ID and a child or a refusal. For a single review
 the receipt has the task directly. Tell the person which assignments
 Lever accepted and which it refused. A launch can still fail. Finish
-the parent turn. Lever returns one report when everyone has finished.
+the turn to wait. The review stays open until the parent weighs the
+results. Lever returns one report when everyone has finished.
 Do not poll or submit the group again.
 
 ## Follow the work
