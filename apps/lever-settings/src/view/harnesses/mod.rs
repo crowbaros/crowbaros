@@ -116,7 +116,19 @@ pub(crate) fn render_harnesses(
                 )),
         );
     if !connected {
-        content = content.child(disconnected_notice(state.connection_error.as_deref(), palette));
+        let status = disconnected_notice(state.connection_error.as_deref(), palette);
+        if state.snapshot().instances.is_empty() {
+            return content.child(
+                div()
+                    .flex_1()
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .pb(px(48.))
+                    .child(status.max_w(px(448.)).justify_center()),
+            );
+        }
+        content = content.child(status);
     }
     if state.snapshot().instances.is_empty() {
         return content.when(connected, |d| {

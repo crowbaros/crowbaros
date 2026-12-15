@@ -671,10 +671,10 @@ pub(crate) fn dropdown_wrap(
 
 fn disabled_button(button: Stateful<Div>, palette: UiPalette) -> Stateful<Div> {
     button
-        .bg(rgb(palette.surface_elevated))
+        .bg(rgb(palette.muted).opacity(0.08))
         .border_color(gpui::transparent_black())
         .text_color(rgb(palette.muted))
-        .opacity(if palette.is_dark { 0.58 } else { 0.72 })
+        .opacity(0.45)
 }
 
 pub(crate) fn subtle_button(
@@ -921,7 +921,7 @@ pub(crate) fn disconnected_notice(detail: Option<&str>, palette: UiPalette) -> D
         .px(px(16.))
         .py(px(12.))
         .rounded(px(RADIUS_CONTROL))
-        .bg(rgb(palette.warning).opacity(0.08))
+        .bg(rgb(palette.surface))
         .flex()
         .items_start()
         .gap(px(8.))
