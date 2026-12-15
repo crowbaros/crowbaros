@@ -191,6 +191,47 @@ fn working_parent(svc: &mut Service, handle: &FakeHarnessHandle, log: &mut Log) 
 }
 
 #[test]
+fn a_thread_cannot_change_the_model_or_effort_of_a_pending_parent_move() {
+    let dir = TempDir::new();
+    let (mut svc, handle, mut log, db, _) = collecting(&dir);
+    db.execute_batch("UPDATE threads SET session_instance='source',model='chosen',effort='high' WHERE id='parent';")
+        .unwrap();
+    let mut replies = Vec::new();
+    for op in [
+        json!({"op":"set-effort","thread":"parent","effort":"low"}),
+        json!({"op":"set-model","thread":"parent","model":"example"}),
+    ] {
+        let agent = crowbar_lever::channel::PeerProcess {
+            pid: std::process::id(),
+            start_time: None,
+        };
+        replies.push(
+            svc.handle_request_from(2, true, false, Some(agent), &op, &mut log)
+                .reply,
+        );
+    }
+    assert!(
+        replies
+            .iter()
+            .all(|r| r.as_ref().is_some_and(|r| r["code"] == "refused")),
+        "{replies:?}"
+    );
+    assert!(
+        db.query_row(
+            "SELECT model='chosen' AND effort='high' FROM threads WHERE id='parent'",
+            [],
+            |row| row.get::<_, bool>(0)
+        )
+        .unwrap()
+    );
+    assert!(handle.take_calls().is_empty());
+    let change = json!({"op":"set-effort","thread":"parent","effort":"low"});
+    let person = svc.handle_request(1, true, false, &change, &mut log).reply.unwrap();
+    assert_eq!(person["reply"], "effort-set", "{person}");
+    svc.shutdown(&mut log).unwrap();
+}
+
+#[test]
 fn a_thread_cannot_choose_the_destination_or_answer_a_relayed_child_request() {
     let dir = TempDir::new();
     let (mut svc, handle, mut log, _db, child) = collecting(&dir);

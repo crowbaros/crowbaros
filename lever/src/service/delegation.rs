@@ -172,7 +172,7 @@ impl Service {
         let record = self.recorded();
         let storage = |err| (ErrorCode::StorageError, err);
         check_review_change(self.recorded(), thread, false)?;
-        if (instance.is_none() && mode.is_none() && cwd.is_none())
+        if (person && instance.is_none() && mode.is_none() && cwd.is_none())
             || !record.needs_task_handoff(thread).map_err(storage)?
         {
             return Ok(());
