@@ -201,8 +201,8 @@ class Changes(unittest.TestCase):
         self.assertIn(
             "  guardrails:\n    name: Guardrails\n    needs: changes\n    if: needs.changes.outputs.code == 'true'\n",
             WORKFLOW.read_text())
-        self.assertIn('cargo test --locked -p xtask --all-features\n',
-                      step_script('Check formatting, bans, unused deps, and layering') + '\n')
+        self.assertIn('cargo test --locked -p xtask --all-features',
+                      step_script('Check formatting, bans, unused deps, and layering'))
         mod = load_classify()
         dir_to_pkg, _, _ = mod.load_workspace_graph(REPO_ROOT)
         scanned_dirs = sorted(d for d in dir_to_pkg if d.startswith('apps/'))
@@ -519,7 +519,7 @@ class Changes(unittest.TestCase):
                 cargo = 'cargo() { printf "%s\\n" "$*"; }\n'
                 args = ''.join(f' -p {package}' for package in tested)
                 result = subprocess.run(['bash', '-eo', 'pipefail', '-c', cargo + step_script('Test')],
-                                        env=env, check=True, text=True, capture_output=True)
+                                        cwd=REPO_ROOT, env=env, check=True, text=True, capture_output=True)
                 self.assertEqual(result.stdout.splitlines(), [f'test --locked --all-features{args}'] if tested else [])
 
     def test_interface_narrows_only_to_complete_binary_suites_on_pull_requests(self):
@@ -538,7 +538,7 @@ class Changes(unittest.TestCase):
             env = dict(os.environ, EVENT=event, AFFECTED=affected, INTERFACE_PACKAGES_ALL=' '.join(packages),
                        METADATA=json.dumps({'packages': targets}))
             result = subprocess.run(['bash', '-eo', 'pipefail', '-c', cargo + script],
-                                    env=env, text=True, check=True, capture_output=True)
+                                    cwd=REPO_ROOT, env=env, text=True, check=True, capture_output=True)
             argv = result.stdout.splitlines()
             prefix = ['test', '--locked', '--all-features', *all_packages]
             self.assertEqual(argv[:len(prefix)], prefix)
@@ -930,6 +930,37 @@ class Changes(unittest.TestCase):
 OLD = 946684800
 PREPARE = 'from pathlib import Path\nPath("third_party/gpui/gpui-source").mkdir(exist_ok=True)\n' \
           'Path("third_party/gpui/gpui-source/lib.rs").write_text("GPUI\\n")\n'
+
+
+class SuiteTimes(unittest.TestCase):
+    def test_a_failed_cargo_run_still_fails_and_reports_completed_suites(self):
+        log = (
+            '   \033[32mRunning\033[0m unittests src/main.rs (target/debug/deps/crowbaros_shell-0123456789abcdef)\n'
+            'test result: ok. 5 passed; 0 failed; 1 ignored; 0 measured; 0 filtered out; finished in 1.25s\n'
+            '     Running tests/check.rs (target/debug/deps/check-0123456789abcdef)\n'
+            'untrusted output | <details>\n'
+            'test result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 0 filtered out; finished in 3.40s\n'
+        )
+        with tempfile.TemporaryDirectory() as tmp:
+            summary = Path(tmp) / 'summary'
+            env = dict(os.environ, GITHUB_STEP_SUMMARY=str(summary), EVENT='pull_request', AFFECTED='crowbar-fs')
+            script = 'cargo() { cat; return 101; }\n' + step_script('Test')
+            result = subprocess.run(['bash', '-e', '-c', script], cwd=REPO_ROOT, env=env, input=log,
+                                    text=True, capture_output=True)
+            self.assertEqual(result.returncode, 101, result.stderr)
+            self.assertEqual(result.stdout, log)
+            report = summary.read_text()
+            self.assertIn('| check | 3.40 | 0 | 1 | 0 |', report)
+            self.assertIn('| crowbaros_shell | 1.25 | 5 | 0 | 1 |', report)
+            self.assertLess(report.index('check'), report.index('crowbaros_shell'))
+            self.assertNotIn('untrusted', report)
+
+    def test_all_test_pipelines_propagate_failure(self):
+        for workflow in [WORKFLOW, COMPOSITOR_WORKFLOW]:
+            for step in workflow.read_text().split('      - name: '):
+                if 'cargo test --locked' in step:
+                    self.assertIn('suite_times.py', step)
+                    self.assertIn('set -o pipefail', step)
 
 
 class CachedBuildTimes(unittest.TestCase):
