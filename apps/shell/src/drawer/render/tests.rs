@@ -1653,6 +1653,33 @@ fn picker_for_move(cx: &mut gpui::TestAppContext) -> (gpui::Entity<super::AgentS
 }
 
 #[gpui::test]
+fn the_provider_and_current_settings_reset_together_when_switching_harnesses(cx: &mut gpui::TestAppContext) {
+    use gpui::{Role, Toggled, px, size};
+
+    let (view, win) = picker_for_move(cx);
+    win.simulate_resize(size(px(880.), px(800.)));
+    win.run_until_parked();
+    let check = |win: &mut gpui::VisualTestContext, provider: &str, expanded| {
+        let tree = crowbar_ui::capture_window_tree(win).unwrap();
+        assert!(tree.nodes.iter().any(|(_, node)| {
+            node.role() == Role::Button && node.label() == Some(provider) && node.toggled() == Some(Toggled::True)
+        }));
+        assert!(tree.nodes.iter().any(|(_, node)| {
+            node.role() == Role::Button
+                && node.label() == Some("Current settings · Medium effort · Accept edits")
+                && node.is_expanded() == Some(expanded)
+        }));
+    };
+    check(win, "OpenCode Zen", false);
+    click_drawer_control(&view, win, "picker-current-settings");
+    click_drawer_control(&view, win, "picker-provider:local");
+    check(win, "Local", true);
+    click_drawer_control(&view, win, "picker-harness:work");
+    click_drawer_control(&view, win, "picker-harness:target");
+    check(win, "OpenCode Zen", false);
+}
+
+#[gpui::test]
 fn a_locked_picker_skips_disabled_choices_and_ignores_clicks(cx: &mut gpui::TestAppContext) {
     use crate::agent::wire::parse_agent_event;
     use gpui::{Role, px, size};
@@ -3165,7 +3192,7 @@ fn opening_a_review_by_keyboard_leaves_the_parents_picker_behind(cx: &mut gpui::
         cx.add_window_view(|_, cx| super::AgentSurface::new(model, "Virtual-1".into(), 0., 440., false, cx));
     win.simulate_resize(size(px(440.), px(950.)));
     win.run_until_parked();
-    click_review_control(&view, win, "reviews:check");
+    click_drawer_control(&view, win, "reviews:check");
     win.update(|w, cx| view.update(cx, |v, cx| v.toggle_picker(w, cx)));
     win.run_until_parked();
     assert!(view.read_with(win, |v, _| v.picker_open));
@@ -4056,7 +4083,7 @@ fn waiting_review_window(
     cx.add_window_view(|_, cx| super::AgentSurface::new(model, "Virtual-1".into(), 0., 440., false, cx))
 }
 
-fn click_review_control(view: &gpui::Entity<super::AgentSurface>, win: &mut gpui::VisualTestContext, control: &str) {
+fn click_drawer_control(view: &gpui::Entity<super::AgentSurface>, win: &mut gpui::VisualTestContext, control: &str) {
     let button = view.read_with(win, |v, _| {
         v.frame
             .borrow()
@@ -4084,7 +4111,7 @@ fn asking_to_detach_cancels_a_single_choice_before_auto_submit(cx: &mut gpui::Te
     win.simulate_keystrokes("alt-1");
     win.run_until_parked();
     assert!(view.read_with(win, |v, _| v.question_advance_task.is_some()));
-    click_review_control(&view, win, "ask-promotion");
+    click_drawer_control(&view, win, "ask-promotion");
     win.executor().advance_clock(std::time::Duration::from_millis(220));
     win.run_until_parked();
     view.read_with(win, |v, cx| {
@@ -4101,8 +4128,8 @@ fn stop_during_detach_keeps_escape_available(cx: &mut gpui::TestAppContext) {
     let (view, win) = waiting_review_window(cx);
     win.simulate_resize(size(px(480.), px(720.)));
     win.run_until_parked();
-    click_review_control(&view, win, "ask-promotion");
-    click_review_control(&view, win, "stop");
+    click_drawer_control(&view, win, "ask-promotion");
+    click_drawer_control(&view, win, "stop");
     assert!(view.read_with(win, |v, cx| v.model.read(cx).agent.confirm_promotion()));
     win.simulate_keystrokes("escape");
     win.run_until_parked();
@@ -4124,7 +4151,7 @@ fn confirming_detach_by_keyboard_returns_to_the_unfinished_answer(cx: &mut gpui:
         input.update(cx, |input, cx| input.set_text("Include docs", cx));
     });
     win.run_until_parked();
-    click_review_control(&view, win, "ask-promotion");
+    click_drawer_control(&view, win, "ask-promotion");
     for _ in 0..20 {
         win.simulate_keystrokes("tab");
         let tree = crowbar_ui::capture_window_tree(win).unwrap();
@@ -4194,7 +4221,7 @@ fn a_short_review_keeps_its_question_close_to_the_conversation(cx: &mut gpui::Te
             identity.y0 >= stop.y0 && identity.y1 <= stop.y1,
             "{identity:?} {stop:?}"
         );
-        click_review_control(&view, win, "ask-promotion");
+        click_drawer_control(&view, win, "ask-promotion");
         view.read_with(win, |v, cx| {
             assert!(v.model.read(cx).agent.confirm_promotion());
             let frame = v.frame.borrow();
@@ -4215,7 +4242,7 @@ fn a_short_review_keeps_its_question_close_to_the_conversation(cx: &mut gpui::Te
             win.simulate_keystrokes("escape");
             win.run_until_parked();
         } else {
-            click_review_control(&view, win, "cancel-promotion");
+            click_drawer_control(&view, win, "cancel-promotion");
         }
         view.read_with(win, |v, cx| {
             let agent = &v.model.read(cx).agent;

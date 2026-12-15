@@ -548,13 +548,14 @@ impl AgentSurface {
     }
 
     pub(super) fn share_trigger(
-        &self,
         button: Stateful<Div>,
         label: &'static str,
         menu: ShareMenuKind,
+        open_menu: Option<ShareMenuKind>,
         live: bool,
         cx: &mut Context<Self>,
     ) -> Stateful<Div> {
+        let open = open_menu == Some(menu);
         let activate = move |this: &mut Self, w: &mut Window, cx: &mut Context<Self>| {
             let action = match menu {
                 ShareMenuKind::Clipboard => ThreadAction::ToggleShareMenu,
@@ -568,7 +569,7 @@ impl AgentSurface {
             .role(Role::Button)
             .aria_label(label)
             .aria_disabled(!live)
-            .aria_expanded(self.share_menu_seen == Some(menu))
+            .aria_expanded(open)
             .when(!live, |d| d.opacity(0.5))
             .when(live, |d| {
                 d.tab_index(0)
@@ -582,7 +583,7 @@ impl AgentSurface {
                         if event.is_held {
                             return;
                         }
-                        if this.share_menu_seen == Some(menu) {
+                        if open {
                             this.activate_share_menu_row(false, w, cx);
                         } else {
                             activate(this, w, cx);
@@ -681,7 +682,7 @@ impl AgentSurface {
                 .child(icon(icon_name, icon_color, 16.))
                 .child(tracked(&self.frame, control.into(), false))
                 .tooltip(move |_, cx| cx.new(|_| style::Tip::new(tip, p)).into());
-            self.share_trigger(button, tip, menu, live, cx)
+            Self::share_trigger(button, tip, menu, controller.share_menu, live, cx)
         };
 
         Some(

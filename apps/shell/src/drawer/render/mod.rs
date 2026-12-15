@@ -522,7 +522,7 @@ impl Render for AgentSurface {
                             .text_color(rgb(ink))
                             .child(says),
                     );
-                self.share_trigger(button, says, menu, live, cx)
+                Self::share_trigger(button, says, menu, controller.share_menu, live, cx)
             };
             body = body.child(
                 div()

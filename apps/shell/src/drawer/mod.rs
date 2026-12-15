@@ -209,6 +209,13 @@ pub(crate) fn sync_agent_view(model: &Entity<Model>, cx: &App) {
     }
 }
 
+#[derive(Default)]
+struct PickerHarness {
+    id: Option<String>,
+    provider: Option<String>,
+    show_current_settings: bool,
+}
+
 /// GPUI view for the Agent's drawer surface.
 /// Holds only GPUI handles, inputs, scroll/layout tracking, and subscriptions;
 /// all domain and UI state lives in `Model::agent` (`AgentController`).
@@ -270,10 +277,7 @@ pub(crate) struct AgentSurface {
     /// The picker of Model, effort, and mode is up over the message box.
     pub(crate) picker_open: bool,
     /// The harness the person turned to on the picker's rail.
-    pub(crate) picker_harness: Option<String>,
-    /// The provider whose Models the picker shows.
-    pub(crate) picker_provider: Option<String>,
-    picker_show_current: bool,
+    picker_harness: PickerHarness,
     /// What the person typed to find a Model in the picker.
     pub(crate) picker_search: Entity<crowbar_ui::TextInput>,
     _picker_sub: Subscription,
@@ -495,9 +499,7 @@ impl AgentSurface {
             project_search,
             _project_search_sub: project_search_sub,
             picker_open: false,
-            picker_harness: None,
-            picker_provider: None,
-            picker_show_current: false,
+            picker_harness: PickerHarness::default(),
             picker_search,
             _picker_sub: picker_sub,
             picker_closed: None,
@@ -813,16 +815,17 @@ impl AgentSurface {
 
     /// Shows one harness's providers and Models in the picker.
     pub(crate) fn pick_harness(&mut self, harness: String, cx: &mut Context<Self>) {
-        self.picker_harness = Some(harness);
-        self.picker_provider = None;
-        self.picker_show_current = false;
+        self.picker_harness = PickerHarness {
+            id: Some(harness),
+            ..PickerHarness::default()
+        };
         self.picker_search.update(cx, |input, cx| input.set_text("", cx));
         cx.notify();
     }
 
     /// Shows one provider's Models in the picker.
     pub(crate) fn pick_provider(&mut self, provider: String, cx: &mut Context<Self>) {
-        self.picker_provider = Some(provider);
+        self.picker_harness.provider = Some(provider);
         self.picker_search.update(cx, |input, cx| input.set_text("", cx));
         cx.notify();
     }
@@ -841,9 +844,7 @@ impl AgentSurface {
             return self.close_picker(false, window, cx);
         }
         self.picker_open = true;
-        self.picker_harness = None;
-        self.picker_provider = None;
-        self.picker_show_current = false;
+        self.picker_harness = PickerHarness::default();
         self.picker_search.update(cx, |input, cx| input.set_text("", cx));
         self.dispatch_intent(AgentIntent::PickerOpened, window, cx);
         window.focus(&self.picker_search.focus_handle(cx), cx);

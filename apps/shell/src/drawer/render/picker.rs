@@ -1002,7 +1002,8 @@ impl AgentSurface {
             label.clone()
         };
         let toggle = |this: &mut Self, cx: &mut Context<Self>| {
-            this.picker_show_current = !this.picker_show_current;
+            let settings = &mut this.picker_harness.show_current_settings;
+            *settings = !*settings;
             cx.notify();
         };
         div()
@@ -1010,7 +1011,7 @@ impl AgentSurface {
             .role(Role::Button)
             .aria_label(label)
             .aria_description("Change effort and mode for the next message")
-            .aria_expanded(self.picker_show_current)
+            .aria_expanded(self.picker_harness.show_current_settings)
             .relative()
             .w_full()
             .min_h(px(28.))
@@ -1026,7 +1027,10 @@ impl AgentSurface {
             .border_color(transparent_black())
             .focus(move |s| s.border_color(rgb(p.focus)))
             .hover(move |s| s.bg(rgb(style::hover_fill(p))).text_color(rgb(p.text)))
-            .child(disclosure_icon(self.picker_show_current, style::accent_ink(p)))
+            .child(disclosure_icon(
+                self.picker_harness.show_current_settings,
+                style::accent_ink(p),
+            ))
             .when(warning, |row| row.child(icon("shield-off", p.warning(), 13.)))
             .child(
                 div()
@@ -1066,7 +1070,7 @@ impl AgentSurface {
             .copied()
             .filter(|inst| state.picker_offers(&inst.config.id))
             .collect();
-        let harness = state.picker_instance(self.picker_harness.as_deref());
+        let harness = state.picker_instance(self.picker_harness.id.as_deref());
         let harness_name = |inst: &HarnessInstanceStatus| rows::instance_name(inst, state.instances());
         let harness_id = harness.map(|inst| inst.config.id.as_str());
         let active = state.active_instance();
@@ -1079,7 +1083,8 @@ impl AgentSurface {
         };
         let providers = agent::providers(offered.unwrap_or_default());
         let provider = self
-            .picker_provider
+            .picker_harness
+            .provider
             .clone()
             .filter(|id| providers.iter().any(|each| &each.id == id))
             .or_else(|| {
@@ -1694,6 +1699,7 @@ impl AgentSurface {
             .when(reveal_sources, |row| row.child(reveal_picker_row(&[&panel_scroll])));
         let move_hint = if searching { focused_move } else { browse_hint };
         let summarize_settings = !locked && (searching || move_hint.is_some());
+        let settings_collapsed = summarize_settings && !self.picker_harness.show_current_settings;
         let show_effort = !summarize_settings || !levels.is_empty() || effort.as_deref().is_none_or(str::is_empty);
         let harnesses = (!searching && !harnesses.is_empty()).then_some(harness_rail);
         let (above, beside) = if stacked { (harnesses, None) } else { (None, harnesses) };
@@ -1779,7 +1785,7 @@ impl AgentSurface {
                     .flex_none()
                     .w_full()
                     .px(px(8.))
-                    .py(px(match (short, summarize_settings && !self.picker_show_current) {
+                    .py(px(match (short, settings_collapsed) {
                         (true, true) => 0.,
                         (false, false) => 8.,
                         _ => 4.,
@@ -1796,7 +1802,7 @@ impl AgentSurface {
                             cx,
                         ))
                     })
-                    .when(!summarize_settings || self.picker_show_current, |d| {
+                    .when(!settings_collapsed, |d| {
                         d.when(show_effort, |d| d.child(efforts)).child(modes).when_some(
                             mode.as_deref().and_then(crowbar_protocol::lever::AccessMode::parse),
                             |row, policy| {
