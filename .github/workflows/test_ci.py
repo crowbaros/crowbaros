@@ -718,6 +718,35 @@ class Changes(unittest.TestCase):
         self.assertIn('ci-rust-${{ hashFiles(\'Cargo.lock\') }}', text)
         self.assertIn('ci-interface-${{ hashFiles(\'Cargo.lock\'', text)
 
+    def test_the_main_cache_contains_the_lever_only_build_before_recording_its_revision(self):
+        job = WORKFLOW.read_text().split('  rust:\n', 1)[1].split('  shell:\n', 1)[0]
+        step = 'Prepare the Rust cache'
+        guard = "if: github.event_name != 'pull_request' && steps.cache.outputs.cache-hit != 'true'"
+        for name in (step, 'Save Cargo cache'):
+            self.assertIn(f'- name: {name}\n        {guard}\n', job)
+        self.assertLess(job.index(step), job.index('Save Cargo cache'))
+        self.assertIn("key: ci-rust-${{ hashFiles('Cargo.lock') }}-${{ steps.rustc.outputs.key }}-lever", job)
+        stamp = self.repo / 'target/.ci-built-sha'
+        stamp.parent.mkdir()
+        script = step_script(step)
+        for call in (1, 2, 3):
+            with self.subTest(failing_call=call):
+                fail = 'n=0; cargo() { (( ++n != FAIL )) || return 101; }\n'
+                failed = subprocess.run(['bash', '-e', '-c', fail + script], cwd=self.repo,
+                                        env=dict(self.env, FAIL=str(call)))
+                self.assertEqual(failed.returncode, 101)
+                self.assertFalse(stamp.exists())
+
+        cargo = 'cargo() { printf "%s\\n" "$*"; }\n'
+        result = subprocess.run(['bash', '-e', '-c', cargo + script], cwd=self.repo,
+                                check=True, text=True, capture_output=True)
+        self.assertEqual(result.stdout.splitlines(), [
+            'clippy --locked --all-targets --all-features -p crowbar-lever -- -D warnings',
+            'clippy --locked -p crowbar-lever -- -D warnings',
+            'test --locked --all-features -p crowbar-lever --no-run',
+        ])
+        self.assertEqual(stamp.read_text().strip(), self.git('rev-parse', 'HEAD'))
+
     def test_what_ships_is_linted_without_the_features_a_test_turns_on(self):
         self.assertEqual(WORKFLOW.read_text().count('          cargo clippy --locked "${args[@]}" -- -D warnings\n'), 2)
         self.assertIn('        run: cargo clippy --locked -- -D warnings\n', COMPOSITOR_WORKFLOW.read_text())
@@ -1007,7 +1036,7 @@ class SuiteTimes(unittest.TestCase):
     def test_all_test_pipelines_propagate_failure(self):
         for workflow in [WORKFLOW, COMPOSITOR_WORKFLOW]:
             for step in workflow.read_text().split('      - name: '):
-                if 'cargo test --locked' in step:
+                if any('cargo test --locked' in line and '--no-run' not in line.split() for line in step.splitlines()):
                     self.assertIn('suite_times.py', step)
                     self.assertIn('set -o pipefail', step)
 
