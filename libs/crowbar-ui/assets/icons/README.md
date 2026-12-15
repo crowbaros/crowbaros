@@ -1,0 +1,37 @@
+# CrowbarOS interface icons
+
+The [catalog](../../src/icons.rs) embeds three 24 × 24 SVGs for each symbol.
+[Outline](outline/) uses rounded strokes. [Solid](solid/) uses filled silhouettes
+and transparent cutouts. [Duotone](duotone/) uses the same ink at two intensities.
+All three work as alpha masks. GPUI supplies the foreground color at draw time.
+
+## Sources
+
+All of these drawings are original CrowbarOS work under the repository's
+[MIT license](../../../../LICENSE). Each name below identifies the file of
+that name in all three directories. The sources are the original
+[shell](https://github.com/crowbaros/crowbaros/tree/5f8f522c51e047b070613e940ed3ff2c6a7ca373/apps/shell/assets)
+and [Files](https://github.com/crowbaros/crowbaros/tree/5f8f522c51e047b070613e940ed3ff2c6a7ca373/apps/files/assets)
+drawings and new geometry drawn for this family. No external icon pack or
+font is required.
+
+| Geometry | Symbols |
+| --- | --- |
+| Shell controls and app silhouettes | `application`, `apps`, `arrow-left`, `arrow-right`, `bluetooth`, `brightness`, `browser`, `check`, `chevron-down`, `chevron-left`, `chevron-right`, `chevron-up`, `clock`, `close`, `copy`, `crop`, `cut`, `display`, `ellipse`, `file`, `highlight`, `image`, `line`, `lock`, `microphone`, `more`, `muted`, `number`, `palette`, `pencil`, `plus`, `pointer`, `power`, `reboot`, `rectangle`, `redact`, `redo`, `sample`, `search`, `settings`, `spotlight`, `suspend`, `terminal`, `text`, `undo`, `volume`, `wifi` |
+| Files controls, file types and folders | `archive`, `audio`, `columns`, `drive`, `file-code`, `file-text`, `folder`, `folder-plus`, `help`, `list`, `open-external`, `panel-right`, `pin`, `sort`, `split`, `trash`, `video` |
+| Files folder with an inset symbol for the contents | `documents`, `downloads`, `music`, `pictures`, `videos` |
+| New status, settings and app drawings | `bluetooth-off`, `calculator`, `info`, `keyboard`, `microphone-off`, `monitor`, `package`, `wifi-off` |
+
+The approved [CrowbarOS marks](../../../../apps/shell/assets/README.md)
+and [harness marks](../harness-marks/README.md) stay separate.
+The generic application symbol is a window with a title bar and sidebar.
+It stands in for unavailable launcher artwork. An app's own artwork keeps
+its original colors.
+
+## Checking a drawing
+
+Keep all three views of a symbol together in the catalog. Check the
+silhouette at 12, 16 and 24 pixels on both dark and light backgrounds.
+A change of state needs a shape cue, such as the slash on a muted
+microphone. Run `cargo test --locked -p crowbar-ui --test icons` to
+rasterize the family with the same renderer that draws the desktop.

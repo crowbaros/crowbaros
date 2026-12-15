@@ -34,6 +34,7 @@ pub struct UiPalette {
     pub is_dark: bool,
     pub interface: crate::Typeface,
     pub mono: crate::Typeface,
+    pub icons: crate::IconPalette,
 }
 
 impl UiPalette {
@@ -92,6 +93,10 @@ impl UiPalette {
             is_dark: dark,
             interface: crate::Typeface::regular(crate::FONT_UI),
             mono: crate::Typeface::regular(crate::FONT_MONO),
+            icons: crate::IconPalette {
+                treatment: crowbar_theme::icons::Treatment::Outline,
+                folder: colors.accent,
+            },
         }
     }
 
@@ -109,7 +114,9 @@ impl UiPalette {
         } else {
             Self::from_colors(&active.colors, active.appearance.is_dark())
         };
-        colors.with_fonts(fonts.resolve(active.typography))
+        colors
+            .with_fonts(fonts.resolve(active.typography))
+            .with_icons(active.icons.resolve(active.studio))
     }
 
     /// Derive a [`UiPalette`] from a [`Theme`] bundle.

@@ -14,6 +14,7 @@ mod desktop;
 pub mod draft;
 pub mod focus;
 pub mod harness_marks;
+mod icons;
 pub mod spelling;
 pub mod text_buffer;
 pub mod text_input;
@@ -31,6 +32,7 @@ pub use components::{
 };
 pub use desktop::{artwork_title, desktop_scene, styled_desktop_scene};
 pub use draft::DraftGuard;
+pub use icons::{Icon, IconPalette};
 pub use focus::FocusPool;
 pub use text_buffer::{OverflowPolicy, TextBuffer, TextBufferMode};
 pub use text_input::{TextInput, TextInputEvent, TextInputStyle, bind_text_input_keys};
