@@ -5,7 +5,8 @@ use crate::{model::Popover, ui::Close};
 use crowbar_theme::wallpaper::Status;
 use crowbar_ui::compact::{accent_caption, choice_frame, focus_ring, quiet_action, search_field, shortcut, signal};
 use crowbar_ui::{
-    ButtonVariant, UiPalette, artwork_title, bind_activate, button, styled_desktop_scene, wallpaper_label,
+    ButtonLabel, ButtonVariant, Icon, UiPalette, artwork_title, bind_activate, button, styled_desktop_scene,
+    wallpaper_label,
 };
 use gpui::{prelude::*, *};
 use std::{ops::Range, sync::Arc};
@@ -197,7 +198,7 @@ impl ThemeSwitcher {
     fn action(
         &mut self,
         control: Control,
-        title: &'static str,
+        title: impl Into<ButtonLabel>,
         enabled: bool,
         w: &Window,
         cx: &mut Context<Self>,
@@ -226,17 +227,15 @@ impl ThemeSwitcher {
     }
 
     fn arrow(&mut self, control: Control, w: &Window, cx: &mut Context<Self>) -> Stateful<Div> {
-        let (text, name) = match control {
-            Control::PreviousBackground => ("‹", "Previous wallpaper"),
-            Control::NextBackground => ("›", "Next wallpaper"),
-            Control::PreviousTheme => ("‹", "Previous theme"),
-            _ => ("›", "Next theme"),
+        let (icon, name) = match control {
+            Control::PreviousBackground => (Icon::ChevronLeft, "Previous wallpaper"),
+            Control::NextBackground => (Icon::ChevronRight, "Next wallpaper"),
+            Control::PreviousTheme => (Icon::ChevronLeft, "Previous theme"),
+            _ => (Icon::ChevronRight, "Next theme"),
         };
-        self.action(control, text, true, w, cx)
+        self.action(control, ButtonLabel::icon(icon, name), true, w, cx)
             .w(px(32.))
             .px_0()
-            .text_size(px(24.))
-            .aria_label(name)
     }
 
     fn tile(
@@ -380,24 +379,22 @@ impl ThemeSwitcher {
                             })
                             .child(label(name).font_weight(ui.interface.emphasis())),
                     )
+                    .when(selected, |row| {
+                        row.child(ui.icon(Icon::Check, palette_text, 15.).flex_none())
+                    })
                     .when(
-                        selected || candidate || !layout.compact && status != "Installed",
+                        !selected && (candidate || !layout.compact && status != "Installed"),
                         |row| {
+                            let text = if candidate && (layout.compact || status == "Installed") {
+                                "↵"
+                            } else {
+                                status
+                            };
                             row.child(
-                                label(if selected {
-                                    "✓"
-                                } else if candidate && (layout.compact || status == "Installed") {
-                                    "↵"
-                                } else {
-                                    status
-                                })
-                                .flex_shrink_0()
-                                .text_size(if selected { px(15.) } else { ui.interface.px(12.) })
-                                .text_color(rgb(if selected {
-                                    palette_text
-                                } else {
-                                    muted
-                                })),
+                                label(text)
+                                    .flex_shrink_0()
+                                    .text_size(ui.interface.px(12.))
+                                    .text_color(rgb(muted)),
                             )
                         },
                     ),
@@ -480,9 +477,7 @@ impl ThemeSwitcher {
                     .h(px(21.))
                     .justify_between()
                     .child(label(title).font_weight(ui.interface.emphasis()))
-                    .when(selected, |el| {
-                        el.child(label("✓").flex_shrink_0().text_size(px(15.)).text_color(rgb(check)))
-                    }),
+                    .when(selected, |el| el.child(ui.icon(Icon::Check, check, 15.).flex_none())),
             )
     }
 
@@ -740,17 +735,29 @@ impl ThemeSwitcher {
                 .font_weight(p.interface.emphasis())
                 .text_right()
         } else {
-            let clear = (!self.browser.query.is_empty() || self.browser.filter != Filter::All)
-                .then(|| self.action(Control::Clear, "×", true, w, cx).aria_label("Clear search"));
+            let clear = (!self.browser.query.is_empty() || self.browser.filter != Filter::All).then(|| {
+                self.action(
+                    Control::Clear,
+                    ButtonLabel::icon(Icon::Close, "Clear search"),
+                    true,
+                    w,
+                    cx,
+                )
+            });
             search_field(&self.input, clear, p.ui, w, cx)
         };
         let search = row()
             .min_h(px(34.))
             .child(field.w(px(if layout.width < 700. { 144. } else { 216. })))
             .child(
-                self.action(Control::More, "•••", true, w, cx)
-                    .aria_label("Theme options")
-                    .aria_description("Favorites, recent themes, defaults and Theme Studio"),
+                self.action(
+                    Control::More,
+                    ButtonLabel::icon(Icon::More, "Theme options"),
+                    true,
+                    w,
+                    cx,
+                )
+                .aria_description("Favorites, recent themes, defaults and Theme Studio"),
             );
         let count = match layout.results {
             0 => "0 matches".to_owned(),

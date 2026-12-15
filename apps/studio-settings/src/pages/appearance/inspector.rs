@@ -434,7 +434,7 @@ impl AppearancePage {
                         d.bg(gpui::rgba((crowbar_ui::compact::signal(p) << 8) | 0x24))
                     })
                     .gap_2()
-                    .child(crate::layout::disclosure(inspector.expanded()))
+                    .child(crate::layout::disclosure(p, inspector.expanded()))
                     .on_key_down(cx.listener(|this, event: &gpui::KeyDownEvent, window, cx| {
                         if !event.keystroke.modifiers.modified() && event.keystroke.key == "down" {
                             cx.stop_propagation();

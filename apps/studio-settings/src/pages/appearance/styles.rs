@@ -148,7 +148,7 @@ impl Controls {
             .aria_description("Bar height, dock icons, frame border, corners, shadow, opacity and effects")
             .aria_expanded(self.expanded)
             .gap_2()
-            .child(crate::layout::disclosure(self.expanded))
+            .child(crate::layout::disclosure(tools.palette, self.expanded))
     }
 
     fn reset(&self, tools: &Tools<'_, '_>, enabled: bool) -> gpui::Stateful<Div> {

@@ -217,7 +217,7 @@ impl Tools<'_, '_> {
         &self,
         id: &'static str,
         focus: &FocusHandle,
-        title: &'static str,
+        title: impl Into<crowbar_ui::ButtonLabel>,
         enabled: bool,
         activate: impl Fn(&mut Settings, &mut Window, &mut Context<Settings>) + 'static,
     ) -> Stateful<Div> {

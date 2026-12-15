@@ -22,14 +22,27 @@ pub enum ButtonVariant {
 
 pub struct ButtonLabel {
     name: SharedString,
-    icon: Option<crate::Icon>,
+    face: ButtonFace,
+}
+
+enum ButtonFace {
+    Text,
+    Icon(crate::Icon),
+    Leading(crate::Icon),
 }
 
 impl ButtonLabel {
     pub fn icon(icon: crate::Icon, name: impl Into<SharedString>) -> Self {
         Self {
             name: name.into(),
-            icon: Some(icon),
+            face: ButtonFace::Icon(icon),
+        }
+    }
+
+    pub fn leading(icon: crate::Icon, name: impl Into<SharedString>) -> Self {
+        Self {
+            name: name.into(),
+            face: ButtonFace::Leading(icon),
         }
     }
 }
@@ -38,7 +51,7 @@ impl<T: Into<SharedString>> From<T> for ButtonLabel {
     fn from(name: T) -> Self {
         Self {
             name: name.into(),
-            icon: None,
+            face: ButtonFace::Text,
         }
     }
 }
@@ -100,7 +113,7 @@ pub fn button<'a>(
 ) -> Stateful<Div> {
     let focus_handle = focus_handle.into();
     let focused = focus_handle.is_some_and(|h| h.is_focused(window));
-    let ButtonLabel { name, icon } = label.into();
+    let ButtonLabel { name, face } = label.into();
     let ink = match variant {
         ButtonVariant::Primary => palette.on_accent,
         ButtonVariant::Danger => palette.on_danger(),
@@ -151,9 +164,18 @@ pub fn button<'a>(
     };
 
     let styled = styled.when(!enabled, |d| d.opacity(0.5));
-    match icon {
-        Some(icon) => styled.child(palette.icon(icon, ink, 16.)),
-        None => styled.child(name),
+    match face {
+        ButtonFace::Text => styled.child(name),
+        ButtonFace::Icon(icon) => styled.child(palette.icon(icon, ink, 16.).flex_none()),
+        ButtonFace::Leading(icon) => styled
+            .gap_2()
+            .child(
+                palette
+                    .icon(icon, ink, 16.)
+                    .flex_none()
+                    .debug_selector(move || format!("Button icon: {}", icon.name())),
+            )
+            .child(div().debug_selector(|| name.to_string()).child(name)),
     }
 }
 

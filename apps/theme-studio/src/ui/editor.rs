@@ -193,7 +193,7 @@ impl Studio {
                         ControlSpec::new(
                             ("theme-delete", i),
                             Control::DeleteTheme(id.clone()),
-                            "×",
+                            ButtonLabel::icon(Icon::Trash, format!("Delete {}", self.themes[i].name)),
                             Action::Delete(id),
                         ),
                         w,
@@ -201,8 +201,6 @@ impl Studio {
                     )
                     .w(px(28.))
                     .px_0()
-                    .text_size(p.interface.px(17.))
-                    .aria_label(format!("Delete {}", self.themes[i].name))
                     .tooltip(|w, cx| Tooltip::new("Delete theme…").build(w, cx));
                 row = row.child(remove);
             }

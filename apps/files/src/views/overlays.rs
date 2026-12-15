@@ -152,14 +152,9 @@ fn render_sort_menu(app: &FilesApp, p: UiPalette, cx: &mut Context<FilesApp>) ->
         .gap(px(2.));
     for field in SortField::ALL {
         let active = ctrl.sort_field == field;
-        let arrow = if active {
-            if ctrl.sort_order == SortOrder::Asc {
-                "↑"
-            } else {
-                "↓"
-            }
-        } else {
-            ""
+        let (arrow, order) = match ctrl.sort_order {
+            SortOrder::Asc => (Icon::ArrowUp, "Ascending"),
+            SortOrder::Desc => (Icon::ArrowDown, "Descending"),
         };
         menu = menu.child(
             div()
@@ -175,8 +170,13 @@ fn render_sort_menu(app: &FilesApp, p: UiPalette, cx: &mut Context<FilesApp>) ->
                 .hover(move |s| s.bg(rgb(p.canvas)))
                 .text_size(p.interface.px(TEXT_BODY))
                 .text_color(rgb(if active { p.signal_fg() } else { p.text }))
+                .role(gpui::Role::RadioButton)
+                .aria_label(field.label())
+                .aria_toggled(active.into())
                 .child(field.label())
-                .child(arrow)
+                .when(active, |row| {
+                    row.aria_description(order).child(p.icon(arrow, p.signal_fg(), 15.))
+                })
                 .on_click(cx.listener(move |this, _, _, cx| {
                     this.set_sort(field, cx);
                     this.dismiss_overlay(cx);

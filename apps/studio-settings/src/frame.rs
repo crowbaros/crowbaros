@@ -233,7 +233,7 @@ impl Settings {
             .when(!open, |b| {
                 b.aria_label(format!("Settings pages: {label}"))
                     .gap_2()
-                    .child(disclosure(false))
+                    .child(disclosure(p, false))
             });
         row.h(px(Layout::PAGE_BAR))
             .when(history && !open, |row| {
@@ -260,6 +260,33 @@ impl Settings {
             .when(show_screen_button(w), |row| row.child(self.screen_button(p, w, cx)))
     }
 
+    pub(crate) fn page_tab(&self, page: PageId, p: Palette, w: &Window, cx: &Context<Self>) -> Stateful<Div> {
+        let selected = self.page == page;
+        let focus = &self.sidebar_focus[page.index()];
+        page_action_button(
+            PageAction {
+                id: ("sidebar", page.index()).into(),
+                focus,
+                label: crowbar_ui::ButtonLabel::leading(page.icon(), page.label()),
+                p,
+                primary: selected,
+                enabled: true,
+            },
+            w,
+            cx,
+            move |this, w, cx| this.select_page(page, w, cx),
+        )
+        .role(Role::Tab)
+        .aria_selected(selected)
+        .line_height(px(23.))
+        .justify_start()
+        .flex_none()
+        .px_2()
+        .when(!selected && !focus.is_focused(w), |tab| {
+            tab.border_color(gpui::transparent_black())
+        })
+    }
+
     pub(crate) fn page_list(&self, p: Palette, w: &Window, cx: &Context<Self>) -> Div {
         let list = div()
             .id("settings-pages-list")
@@ -277,33 +304,7 @@ impl Settings {
             .pl(px(6.))
             .pr(px(18.))
             .py(px(3.))
-            .children(PageId::ALL.map(|page| {
-                let selected = self.page == page;
-                let focus = &self.sidebar_focus[page.index()];
-                let item = page_action_button(
-                    PageAction {
-                        id: ("sidebar", page.index()).into(),
-                        focus,
-                        label: page.label().into(),
-                        p,
-                        primary: selected,
-                        enabled: true,
-                    },
-                    w,
-                    cx,
-                    move |this, w, cx| this.select_page(page, w, cx),
-                );
-                item.role(Role::Tab)
-                    .aria_selected(selected)
-                    .justify_start()
-                    .flex_none()
-                    .h(px(28.))
-                    .px_2()
-                    .rounded(px(6.))
-                    .when(!selected && !focus.is_focused(w), |b| {
-                        b.border_color(gpui::transparent_black())
-                    })
-            }));
+            .children(PageId::ALL.map(|page| self.page_tab(page, p, w, cx).h(px(28.)).rounded(px(6.))));
         div()
             .relative()
             .flex_1()

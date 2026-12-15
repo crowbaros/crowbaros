@@ -643,37 +643,8 @@ impl Render for Settings {
             .gap_1()
             .id("settings-sidebar")
             .role(Role::TabList)
-            .aria_label("Settings pages");
-        for page_id in PageId::ALL {
-            nav = nav.child(
-                page_action_button(
-                    PageAction {
-                        id: ("sidebar", page_id.index()).into(),
-                        focus: &self.sidebar_focus[page_id.index()],
-                        label: page_id.label().into(),
-                        p,
-                        primary: self.page == page_id,
-                        enabled: true,
-                    },
-                    window,
-                    cx,
-                    move |this, w, cx| this.select_page(page_id, w, cx),
-                )
-                .role(Role::Tab)
-                .h(px(34.))
-                .px_3()
-                .rounded(px(7.))
-                .aria_selected(self.page == page_id)
-                .justify_start()
-                .when(self.page != page_id, |tab| {
-                    tab.border_color(if self.sidebar_focus[page_id.index()].is_focused(window) {
-                        rgb(p.focus).into()
-                    } else {
-                        gpui::transparent_black()
-                    })
-                }),
-            );
-        }
+            .aria_label("Settings pages")
+            .children(PageId::ALL.map(|page| self.page_tab(page, p, window, cx).h(px(34.)).rounded(px(7.))));
         let wide_full = window.is_fullscreen();
         nav = nav
             .child(div().flex_1())

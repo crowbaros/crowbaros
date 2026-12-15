@@ -580,16 +580,22 @@ impl AppearancePage {
             .flex()
             .items_center()
             .justify_center()
-            .text_size(px(21.))
             .border_2()
             .rounded(px(7.))
             .border_color(gpui::transparent_black())
             .when(focus.is_focused(window), |d| focus_ring(d, p))
-            .text_color(rgb(if enabled { p.text } else { p.muted }))
             .bg(gpui::rgba((p.text << 8) | 0x11))
             .when(!enabled, |d| d.opacity(0.5))
             .when(enabled, |d| d.cursor_pointer().hover(|s| s.bg(rgb(p.surface))))
-            .child(if forward { "›" } else { "‹" })
+            .child(p.icon(
+                if forward {
+                    crowbar_ui::Icon::ChevronRight
+                } else {
+                    crowbar_ui::Icon::ChevronLeft
+                },
+                if enabled { p.text } else { p.muted },
+                16.,
+            ))
             .on_click(cx.listener(move |this, _, window, cx| {
                 if !enabled {
                     return;
@@ -666,17 +672,15 @@ impl AppearancePage {
             .when(separate, gpui::Styled::flex_wrap)
             .when(themes, |d| {
                 let clear = (!self.gallery.search.read(cx).is_empty()).then(|| {
-                    tools
-                        .link(
-                            "clear-theme-search",
-                            &self.gallery.clear,
-                            "×",
-                            !self.state.in_flight(),
-                            |this, window, cx| {
-                                this.pages.appearance.dismiss_search(window, cx);
-                            },
-                        )
-                        .aria_label("Clear search")
+                    tools.link(
+                        "clear-theme-search",
+                        &self.gallery.clear,
+                        crowbar_ui::ButtonLabel::icon(crowbar_ui::Icon::Close, "Clear search"),
+                        !self.state.in_flight(),
+                        |this, window, cx| {
+                            this.pages.appearance.dismiss_search(window, cx);
+                        },
+                    )
                 });
                 let show_key = !small && clear.is_none() && !self.gallery.search.focus_handle(cx).is_focused(window);
                 d.when(!small, |d| {
@@ -859,7 +863,7 @@ impl AppearancePage {
                             .child(name),
                     )
                     .when(selected, |d| {
-                        d.child(div().text_size(px(15.)).text_color(rgb(signal(p))).child("✓"))
+                        d.child(p.icon(crowbar_ui::Icon::Check, signal(p), 15.).flex_none())
                     }),
             )
     }
@@ -923,7 +927,7 @@ impl AppearancePage {
                             .child(label),
                     )
                     .when(selected, |d| {
-                        d.child(div().text_size(px(15.)).text_color(rgb(signal(p))).child("✓"))
+                        d.child(p.icon(crowbar_ui::Icon::Check, signal(p), 15.).flex_none())
                     }),
             )
     }

@@ -270,7 +270,7 @@ impl<'a> Rows<'a> {
             .aria_expanded(open)
             .when_some(field.description, gpui::StatefulInteractiveElement::aria_description)
             .child(pair)
-            .child(layout::disclosure(open));
+            .child(layout::disclosure(p, open));
         let top: Rc<Cell<Pixels>> = list.map_or_default(|item| item.top.clone());
         let position = top.clone();
         let location = self.location.map(|(scroll, reader)| (scroll.clone(), reader.clone()));
@@ -308,8 +308,9 @@ impl<'a> Rows<'a> {
                 .when(chosen, |d| d.font_weight(p.interface.emphasis()))
                 .child(div().w(px(14.)).flex_shrink_0().when(chosen, |mark| {
                     mark.debug_selector(|| "Selected option mark".into())
-                        .text_color(rgb(signal(p)))
-                        .child("✓")
+                        .flex()
+                        .items_center()
+                        .child(p.icon(crowbar_ui::Icon::Check, signal(p), 14.))
                 }))
                 .when_some(preview(index), |row, icon| row.child(icon.flex_none()))
                 .child(div().flex_1().min_w_0().child(label));

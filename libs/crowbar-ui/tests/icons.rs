@@ -54,6 +54,8 @@ fn status_changes_retain_a_readable_shape_without_any_color() -> gpui::Result<()
         (Icon::Clock, Icon::Check),
         (Icon::Folder, Icon::FolderPlus),
         (Icon::Plus, Icon::Minus),
+        (Icon::ArrowUp, Icon::ArrowDown),
+        (Icon::Favorite, Icon::Check),
         (Icon::Refresh, Icon::Reboot),
     ] {
         for treatment in Treatment::ALL {
@@ -131,4 +133,31 @@ fn desktop_identity_is_exact_and_missing_apps_keep_a_recognizable_window() -> gp
         }
     }
     Ok(())
+}
+
+#[test]
+fn each_catalog_symbol_has_a_source_and_exactly_three_assets() {
+    use std::collections::BTreeSet;
+    let sources = include_str!("../assets/icons/README.md");
+    let listed = sources
+        .lines()
+        .filter(|line| line.starts_with('|'))
+        .flat_map(|line| line.split('`').skip(1).step_by(2))
+        .collect::<Vec<_>>();
+    let catalog = Icon::ALL.iter().map(|icon| icon.name()).collect::<BTreeSet<_>>();
+    assert_eq!(catalog.len(), Icon::ALL.len());
+    assert_eq!(listed.len(), catalog.len());
+    assert_eq!(listed.into_iter().collect::<BTreeSet<_>>(), catalog);
+    let files = catalog
+        .iter()
+        .map(|name| format!("{name}.svg"))
+        .collect::<BTreeSet<_>>();
+    let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("assets/icons");
+    for dir in ["outline", "solid", "duotone"] {
+        let actual = std::fs::read_dir(root.join(dir))
+            .unwrap()
+            .map(|entry| entry.unwrap().file_name().into_string().unwrap())
+            .collect::<BTreeSet<_>>();
+        assert_eq!(actual, files, "{dir}");
+    }
 }

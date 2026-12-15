@@ -244,3 +244,69 @@ fn the_keyboard_reaches_the_preview_and_every_choice_at_large_type_and_small_win
         keypress(cx, "ctrl-z");
     }
 }
+
+#[test]
+fn both_page_lists_pair_every_label_with_its_symbol_at_large_type() {
+    use crowbar_theme::typography::{FontEdits, Size};
+    use gpui::px;
+    let platform = gpui_platform::current_platform(true);
+    let mut app = TestAppContext::build_with_text_system(gpui::TestDispatcher::new(0), None, platform.text_system());
+    app.update(crowbar_ui::load_fonts);
+    app.update(crate::bind_settings_keys);
+    let root = tempfile::tempdir().unwrap();
+    let (paths, backends) = fake_backends(&root);
+    appearance::set(
+        &paths,
+        &appearance::AppearanceSetArgs {
+            typography: FontEdits {
+                interface_size: Some(Size::Large),
+                ..Default::default()
+            },
+            icons: IconEdits {
+                treatment: Some(Treatment::Duotone),
+                ..Default::default()
+            },
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    let (_, cx) = app.add_window_view(|w, cx| Settings::new(paths, backends, w, cx));
+    for width in [704., 209.] {
+        resize(cx, width, 640.);
+        keypress(cx, "ctrl-l");
+        let scale = cx.update(|window, _| f64::from(window.scale_factor()));
+        let report = assert_window_tree(cx);
+        for (name, symbol) in [
+            ("Appearance", "Button icon: palette"),
+            ("Displays", "Button icon: display"),
+            ("Network", "Button icon: wifi"),
+            ("Sound", "Button icon: volume"),
+            ("Bluetooth", "Button icon: bluetooth"),
+            ("Input", "Button icon: keyboard"),
+            ("Power", "Button icon: power"),
+            ("Default Apps", "Button icon: apps"),
+            ("About", "Button icon: info"),
+            ("Storage", "Button icon: drive"),
+        ] {
+            let tab = report.find(Role::Tab, name).unwrap().bounds.unwrap();
+            let icon = cx
+                .debug_bounds(symbol)
+                .unwrap_or_else(|| panic!("{symbol} missing at {width}"));
+            assert_eq!(icon.size.width, px(16.));
+            assert_eq!(icon.size.height, px(16.));
+            let at = |value| f64::from(f32::from(value)) * scale;
+            assert!(
+                at(icon.left()) > tab.x0
+                    && at(icon.right()) < tab.x1
+                    && at(icon.top()) > tab.y0
+                    && at(icon.bottom()) < tab.y1,
+                "{name} at {width}: {icon:?} outside {tab:?}"
+            );
+            let title = cx.debug_bounds(name).unwrap();
+            assert!(
+                title.left() >= icon.right() + px(4.) && at(title.right()) <= tab.x1 && title.size.height <= px(24.),
+                "{name} at {width}: {title:?} {icon:?} {tab:?}"
+            );
+        }
+    }
+}

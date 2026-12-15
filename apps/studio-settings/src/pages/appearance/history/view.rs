@@ -324,18 +324,24 @@ fn card(
 impl Browser {
     pub(in crate::pages::appearance) fn back_button(&self, tools: &Tools<'_, '_>, busy: bool) -> Stateful<Div> {
         tools
-            .link("history-back", &self.controls.back, "←", !busy, |this, w, cx| {
-                if !this.close_guard.confirming_close && !this.pages.any_save_busy() {
-                    this.pages.appearance.history_command(Command::Back, w, cx);
-                    if crate::layout::Layout::fit(w) == crate::layout::Layout::Compact && !w.last_input_was_keyboard() {
-                        w.focus(this.page_focus(w), cx);
+            .link(
+                "history-back",
+                &self.controls.back,
+                crowbar_ui::ButtonLabel::icon(crowbar_ui::Icon::ArrowLeft, "Back to Appearance"),
+                !busy,
+                |this, w, cx| {
+                    if !this.close_guard.confirming_close && !this.pages.any_save_busy() {
+                        this.pages.appearance.history_command(Command::Back, w, cx);
+                        if crate::layout::Layout::fit(w) == crate::layout::Layout::Compact
+                            && !w.last_input_was_keyboard()
+                        {
+                            w.focus(this.page_focus(w), cx);
+                        }
                     }
-                }
-            })
-            .aria_label("Back to Appearance")
+                },
+            )
             .w(px(34.))
             .px_0()
-            .text_size(px(20.))
     }
 
     pub(in crate::pages::appearance) fn render(
