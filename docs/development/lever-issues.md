@@ -238,7 +238,6 @@ discoverable for an explicit request.
 
 [#1187](https://github.com/crowbaros/crowbaros/issues/1187) · **Needs** [L06](#l06-demonstrate-a-live-council-with-three-providers), [L07](#l07-give-a-read-only-research-task-outside-a-project)
 
-Lever gives research and reviews the same instruction to summarize.
 Give the parent research evidence to use toward the outstanding request.
 A council owes the person one answer weighing independent findings.
 Keep the result prompt and shipped guidance consistent.
