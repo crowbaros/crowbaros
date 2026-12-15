@@ -700,3 +700,42 @@ fn a_draft_leaves_the_theme_tools_fully_visible_below_the_sample_at_the_top(cx: 
     focused(cx, Role::Button, "Accent & details");
     assert!(cx.read(|cx| view.read(cx).pages.appearance.state.has_unsaved_edits()));
 }
+
+#[test]
+fn the_wallpaper_name_fits_beside_the_compact_preview() {
+    use gpui::{TestDispatcher, TextRun, font};
+    let platform = gpui_platform::current_platform(true);
+    let mut app = TestAppContext::build_with_text_system(TestDispatcher::new(0), None, platform.text_system());
+    app.update(crowbar_ui::load_fonts);
+    app.update(crate::bind_settings_keys);
+    let dir = tempfile::tempdir().unwrap();
+    let (paths, backends) = fake_backends(&dir);
+    let harbor = super::add_harbor(&paths);
+    let picture = "harbor-west.png";
+    crowbar_actions::appearance::apply_theme(&paths, &harbor.id, Some(picture)).unwrap();
+    let (_, cx) = app.add_window_view(|w, cx| Settings::new(paths, backends, w, cx));
+    resize(cx, 213., 133.);
+    wheel(cx, 40.);
+    let tree = capture_window_tree(cx).unwrap();
+    let report = crowbar_ui::audit_tree(Some(&tree)).unwrap();
+    let status = report.find(Role::Status, "Active theme: Harbor").unwrap();
+    let (_, node) = tree.nodes.iter().find(|(key, _)| *key == status.id).unwrap();
+    let caption = node.description().unwrap();
+    assert!(caption.contains(picture), "{caption}");
+    let needed = cx.update(|w, _| {
+        let run = TextRun {
+            font: font(crowbar_ui::FONT_UI),
+            len: caption.len(),
+            ..Default::default()
+        };
+        f64::from(
+            f32::from(
+                w.text_system()
+                    .shape_line(caption.to_owned().into(), px(13.), &[run], None)
+                    .width(),
+            ) * w.scale_factor(),
+        )
+    });
+    let width = status.bounds.unwrap().width();
+    assert!(width >= needed, "{caption} needs {needed}, has {width}");
+}
