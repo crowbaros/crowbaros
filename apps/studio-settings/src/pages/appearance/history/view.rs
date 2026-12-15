@@ -228,7 +228,7 @@ impl Browser {
         cx: &Context<Settings>,
     ) -> Div {
         let available = super::super::content_width(window);
-        let compact = crate::frame::Layout::fit(window) == crate::frame::Layout::Compact;
+        let compact = crate::layout::Layout::fit(window) == crate::layout::Layout::Compact;
         let stacked = available < 460.;
         let controls = &self.controls;
         let tools = Tools { palette: p, window, cx };
@@ -261,7 +261,7 @@ impl Browser {
                 .h(px(34.))
                 .whitespace_nowrap()
                 .rounded(px(8.))
-                .when(compact, crate::frame::small)
+                .when(compact, crate::layout::small)
                 .when(focus.is_focused(window), |b| focus_ring(b, p))
                 .map(|d| crate::scroll::target(d, focus.is_focused(window), window))
             } else {

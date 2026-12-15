@@ -6,6 +6,7 @@ mod default_apps;
 mod displays;
 mod frame;
 mod fulcrum;
+mod layout;
 mod network;
 mod pages;
 mod scroll;
@@ -24,11 +25,12 @@ use crowbar_ui::{
     DraftGuard, FONT_UI, SIDEBAR_WIDTH, WindowControlFocus, bind_text_input_keys, bootstrap_app, confirm_bar, sidebar,
     status_footer, titlebar, window_controls,
 };
-use frame::{Layout, Navigation};
+use frame::Navigation;
 use gpui::{
     App, Bounds, Context, FocusHandle, KeyBinding, Role, TitlebarOptions, Window, WindowBounds, WindowOptions, actions,
     div, prelude::*, px, rgb, size,
 };
+use layout::Layout;
 use pages::common::{PageAction, page_action_button, page_button, tab_focus};
 use pages::{Backends, FooterMode, PageId, Pages, SettingsPage};
 
@@ -639,7 +641,7 @@ impl Render for Settings {
                             cx,
                             |this, w, cx| this.reload(&Reload, w, cx),
                         )
-                        .when(compact, frame::small)
+                        .when(compact, layout::small)
                         .when(self.page == PageId::Appearance && !compact, |button| {
                             crowbar_ui::compact::quiet_action(button, p)
                                 .when(self.footer_refresh_focus.is_focused(window), |b| {
@@ -669,7 +671,7 @@ impl Render for Settings {
                             .h(px(34.))
                             .px_3()
                             .map(|b| crowbar_ui::compact::quiet_action(b, p))
-                            .when(compact, frame::small)
+                            .when(compact, layout::small)
                             .when(self.undo_focus.is_focused(window), |b| {
                                 crowbar_ui::compact::focus_ring(b, p)
                             }),
@@ -697,7 +699,7 @@ impl Render for Settings {
                             .px_3()
                             .rounded(px(8.))
                             .aria_label(primary_label)
-                            .when(compact, frame::small)
+                            .when(compact, layout::small)
                             .when(self.save_focus.is_focused(window), |b| {
                                 crowbar_ui::compact::focus_ring(b, p)
                             }),

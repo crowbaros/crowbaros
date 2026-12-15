@@ -113,7 +113,7 @@ fn track(
 }
 
 pub(crate) fn target<E: Styled + ParentElement>(element: E, focused: bool, window: &Window) -> E {
-    if !focused || crate::frame::Layout::fit(window) != crate::frame::Layout::Compact {
+    if !focused || crate::layout::Layout::fit(window) != crate::layout::Layout::Compact {
         return element;
     }
     element.relative().child(

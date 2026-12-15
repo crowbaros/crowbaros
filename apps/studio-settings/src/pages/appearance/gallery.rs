@@ -428,7 +428,7 @@ impl AppearancePage {
         self.pictures
             .prepare(&mut self.state, first..first + pictures, &designs, window, cx);
         let focus = window.focused(cx);
-        if crate::frame::Layout::fit(window) == crate::frame::Layout::Compact {
+        if crate::layout::Layout::fit(window) == crate::layout::Layout::Compact {
             gallery.last_focus = focus;
             return;
         }
@@ -723,10 +723,9 @@ impl AppearancePage {
             })
     }
 
-    fn mini_card(&self, window: &Window) -> Option<f32> {
+    fn mini_card(window: &Window) -> Option<f32> {
         let height = f32::from(window.viewport_size().height);
-        (super::content_width(window) < 336. || height < 194.)
-            .then(|| (height - if self.needs_footer() { 68. } else { 38. }).clamp(26., 46.))
+        (super::content_width(window) < 336. || height < 194.).then(|| (height - 68.).clamp(26., 46.))
     }
 
     fn radio(&self, row: Row, index: usize, p: Palette, window: &Window, cx: &Context<Settings>) -> Stateful<Div> {
@@ -752,7 +751,7 @@ impl AppearancePage {
             .gap_1()
             .p_1()
             .rounded(px(10.))
-            .when_some(self.mini_card(window), |d, h| {
+            .when_some(Self::mini_card(window), |d, h| {
                 d.flex_row().items_center().gap_2().p(px(2.)).h(px(h))
             });
         choice_frame(tile, p, selected, focused && window.last_input_was_keyboard())
@@ -794,7 +793,7 @@ impl AppearancePage {
         let image = self.pictures.theme(slot).map(|tile| tile.image.clone());
         let strip = &self.gallery.themes;
         let columns = strip.columns as f32;
-        let compact = self.mini_card(window);
+        let compact = Self::mini_card(window);
         let gutter = if self.state.results().len() > strip.capacity && super::content_width(window) >= 456. {
             SCROLL_WIDTH
         } else {
@@ -866,7 +865,7 @@ impl AppearancePage {
             .justify_center()
             .text_color(rgb(p.muted))
             .text_size(px(12.));
-        let compact = self.mini_card(window);
+        let compact = Self::mini_card(window);
         let preview = preview.when_some(compact, |d, h| d.flex_none().w(px((h - 8.) * 16. / 9.)).h(px(h - 8.)));
         let preview = if self.state.displayed().studio {
             preview.child("Neutral canvas")

@@ -1,0 +1,70 @@
+use gpui::{Div, Stateful, Window, prelude::*, px};
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Layout {
+    Sidebar,
+    Compact,
+    SingleRow,
+}
+
+impl Layout {
+    pub(crate) fn fit(window: &Window) -> Self {
+        let size = window.viewport_size();
+        let title = if window.is_fullscreen() || window.window_decorations() == gpui::Decorations::Server {
+            0.
+        } else {
+            crowbar_ui::TITLEBAR_HEIGHT
+        };
+        let height = f32::from(size.height) - title;
+        if height < 88. {
+            Self::SingleRow
+        } else if size.width < px(704.) || height < 440. {
+            Self::Compact
+        } else {
+            Self::Sidebar
+        }
+    }
+
+    pub(crate) fn inset(self, window: &Window) -> f32 {
+        match self {
+            Self::Sidebar => 24.,
+            _ if window.viewport_size().width < px(356.) => 12.,
+            _ => 18.,
+        }
+    }
+
+    pub(crate) fn sidebar(self) -> f32 {
+        if self == Self::Sidebar {
+            crowbar_ui::SIDEBAR_WIDTH
+        } else {
+            0.
+        }
+    }
+}
+
+pub(crate) fn small(button: Stateful<Div>) -> Stateful<Div> {
+    button
+        .h(px(24.))
+        .flex_none()
+        .px(px(5.))
+        .rounded(px(6.))
+        .whitespace_nowrap()
+        .text_size(px(12.))
+}
+
+pub(crate) fn disclosure(expanded: bool) -> impl IntoElement {
+    gpui::canvas(
+        |_, _, _| (),
+        move |bounds, (), window, _| {
+            let at = |x: f32, y: f32| bounds.origin + gpui::point(px(x), px(if expanded { 12. - y } else { y }));
+            let mut chevron = gpui::PathBuilder::stroke(px(1.5));
+            chevron.move_to(at(2., 4.));
+            chevron.line_to(at(6., 8.));
+            chevron.line_to(at(10., 4.));
+            if let Ok(path) = chevron.build() {
+                window.paint_path(path, window.text_style().color);
+            }
+        },
+    )
+    .size(px(12.))
+}

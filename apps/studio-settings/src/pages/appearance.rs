@@ -50,7 +50,7 @@ fn narrow_window(window: &Window) -> bool {
 pub(crate) fn content_width(window: &Window) -> f32 {
     let viewport = window.viewport_size();
     let limit = (756. + (f32::from(viewport.height) - 720.) * 1.35).clamp(756., 1056.);
-    let layout = crate::frame::Layout::fit(window);
+    let layout = crate::layout::Layout::fit(window);
     (f32::from(viewport.width) - layout.sidebar() - 2. * layout.inset(window)).clamp(1., limit)
 }
 
@@ -208,7 +208,7 @@ impl Tools<'_, '_> {
         );
         let focused = focus.is_focused(self.window);
         let button = quiet_action(button, self.palette)
-            .when(content_width(self.window) < 400., crate::frame::small)
+            .when(content_width(self.window) < 400., crate::layout::small)
             .when(focused, |b| focus_ring(b, self.palette));
         crate::scroll::target(button, focused, self.window)
     }
