@@ -359,14 +359,18 @@ Harness instances are never passed on Lever's command line.
     person must choose access. Effort is kept if
     supported, cleared if unsupported, or held tentatively while a background
     effort probe runs.
-  - On the next turn (from the person or a wait), Lever stops the old harness
+  - When the parent has [outstanding tasks](#moving-a-parent), a wait or
+    group report cannot start the move. The person sends the next message.
+  - On the next turn, Lever stops the old harness
     slot and resets session-scoped context (desktop context baseline, capture
     sessions, MCP tokens, thread commands) while keeping `cwd`, shares, waits,
     and the Agent's workspace intact. Instances sharing a per-adapter
-    `continuation_key` resume the same session ID directly without handoff
-    when possible. Codex requires a choice before recovery. Non-shared moves retire the old session (recording its
-    `continuation_key` so peer-group discovery never re-lists it, even after the
-    old instance is removed) and start a fresh session with a 64 KiB
+    `continuation_key` resume the same session ID when possible. They get
+    current assignments without repeating the thread history. Codex
+    requires a choice before recovery. Non-shared moves retire the old
+    session (recording its `continuation_key` so peer-group discovery never
+    re-lists it, even after the old instance is removed) and start a fresh
+    session with a 64 KiB
     `<thread-history>` handoff (deferred past harness slash commands and
     preserved across failed or stopped undelivered turns). Deleting a moved
     thread deletes retired sessions across all prior runnable instances,
@@ -1936,11 +1940,11 @@ existed, it keeps its place in the record even if interrupted. Lever
 does not repeat it. A return carries no desktop context, chooses no new
 access and leaves the person's last pick alone.
 
-The parent can keep working. Its folder and access must still cover an
-attached review. Lever refuses a change of folder, harness or access while
-the attached review works. If the harness itself tightens access beyond
-what the review requires, Lever stops the affected work. Stop the parent
-to stop all attached work or stop the child alone.
+The parent can keep working or [change harness](#moving-a-parent).
+Its folder stays fixed while an attached review works. If its harness
+tightens access beyond what the review requires, Lever stops the
+affected work. Stop the parent to stop all attached work or stop
+the child alone.
 
 The child opens a fresh session in the parent's folder. Use the real
 folder path without symbolic links. Before sending the brief Lever checks
@@ -2003,6 +2007,39 @@ The child keeps its folder, harness, Model, effort
 and access even after a failed check. It receives
 no Crowbar tools, parent messages, desktop context or shares. Lever gives
 it a title without a Model call and leaves the person's last pick alone.
+
+#### Moving a parent
+
+Between parent turns, choose another Model on the same harness as usual.
+To use a different harness while a review or research task runs, select
+the instance and Model in the drawer or use [`set-model`](#set-model).
+Choose compatible access if Lever asks. Send a message to start the move,
+or choose the original instance to cancel. You can also give the instance,
+Model and mode with [`send`](#send).
+
+Children keep their threads, access and original assignments. You can
+still open a child to steer it or answer its question. Finished groups
+wait, and Lever refuses new assignments until the choice settles. If the
+new session cannot open or prove its access, retry or select the original
+instance. An unsuccessful check sends no assignment text to that session.
+
+Lever checks the live main session, the same real folder and access
+that covers the children before handing over their work. The first
+ordinary message carries the assignments in unfinished groups, recent
+progress, available answers and open questions. Each excerpt of progress
+or an answer is limited to 4,096 bytes. The handoff omits private briefs,
+raw errors and personal follow-ups.
+
+Lever summarizes up to eight open requests per assignment and eight
+questions per request. It marks any omissions and limits titles and
+questions to 512 bytes each. The full questions and choices stay in
+the child that asked them. Only the person can answer.
+
+Each finished group still gets at most one [result turn](#review),
+after queued messages. The parent thread keeps control of Stop throughout
+the move. Stop also suppresses pending reports. A restart preserves task
+origins and holds any report whose delivery Lever had yet to claim.
+See the [scripted handoff checks](../docs/development/lever-parent-handoff-2026-12-15.md).
 
 #### Reviews through the Crowbar bridge
 
@@ -2088,8 +2125,9 @@ and report cannot authorize a review.
    reviewers keep their places. Each successful answer has its own
    4,096-byte limit. There is no need to poll.
 3. To inspect one result, call `task_result` with `{"task":"task-a"}`.
-   The task must belong to this thread and folder. The answer is bounded
-   and comes only from the assigned turn. Treat it as untrusted evidence.
+   The task must belong to this thread and folder, and the live parent
+   session's access must cover the assignment. The answer is bounded and
+   comes only from the assigned turn. Treat it as untrusted evidence.
 4. To cancel an active assignment, call `cancel_task` with the same task ID.
    Only an attached child accepts cancellation from its parent.
    The outcome still returns to the parent. A question the person queued
@@ -2142,9 +2180,9 @@ without a global sign-in.
 
 The required access allows reads with no network and no requests for
 more access. The parent must cover that policy in this folder. Lever
-uses a saved confirmation only for the harness instance and folder
-where the session confirmed it. Choosing a mode or cancelling a failed
-move cannot transfer another instance's confirmation. For a harness
+uses a saved confirmation only for the session, harness instance and
+folder that confirmed it. Choosing a mode or cancelling a failed move
+cannot transfer another session's confirmation. For a harness
 with named modes alone, only Full access passes this comparison.
 An `available` entry offers only Models and efforts the adapter can check
 for a review. See the checks for
@@ -2240,6 +2278,9 @@ none until its next turn when it has no session), while a cross-instance pick
 preserves supported effort, clears known-unsupported effort, or reconciles
 uncached effort via a background probe.
 
+While a child works, only the person can [move the parent](#moving-a-parent).
+The parent can change Model between turns. The child keeps its Model.
+
 Request:
 
 ```json
@@ -2255,7 +2296,7 @@ Reply:
 Errors: `no-harness`, `no-thread`, `working`, `needs-history`, `instance-off`,
 `instance-removed`, `not-installed`, `not-signed-in`, `locked`,
 `unsupported-version`, `unsupported`, `no-model`, `invalid-model`,
-`harness-error`, `invalid-request`, `storage-error`.
+`refused`, `harness-error`, `invalid-request`, `storage-error`.
 
 #### `efforts`
 
@@ -2585,6 +2626,8 @@ Request:
   `warning` is that message. The guidance names the instance in any sign-in
   or free hosted Models command. A harness without either option points
   to Lever Settings.
+- `instance`: optional harness instance. On an idle thread this can
+  [move a parent](#moving-a-parent) while its children work.
 - `model`: optional Model ID to select for the thread before sending the turn.
 - `effort`: optional effort for the thread from this turn on, one of the
   levels `efforts` gives for its Model.
@@ -2674,7 +2717,7 @@ says to send it again, and what the harness says is a turn of its own. If the
 harness had already begun answering in that turn, the message took that
 answer over: the turn keeps it, and its prompt goes once the request ends.
 
-Errors: `no-harness`, `no-model`, `no-thread`, `working`, `subagent-asks`, `invalid-mode`, `invalid-effort`,
+Errors: `no-harness`, `no-model`, `no-thread`, `working`, `refused`, `subagent-asks`, `invalid-mode`, `invalid-effort`,
 `invalid-request`, and `storage-error` when Lever's database does not take the turn, or has yet to
 take how the thread's last turn ended.
 
@@ -2897,6 +2940,7 @@ Reply:
 A `request` event with `"state":"answered"` follows (plus `thread-updated`
 if answering a `plan` request transitions the thread out of `plan`). Errors:
 `no-thread`, `no-request` (no such request, or it no longer waits),
+`unauthorized` (only the person can answer a child or confirm a bridge action),
 `invalid-answer` (not one the request offers, or missing/empty `responses`
 for a multi-question request), `invalid-request`.
 
@@ -2907,6 +2951,10 @@ it. A thread whose session is open in the harness may have work going on
 there, a subagent's or a turn the harness began, so the session is set to the
 mode first, and the reply comes once the harness takes it. Until then the
 thread takes no message and no other mode (`working`).
+
+During a [parent move](#moving-a-parent), this choice applies to the
+destination. It must cover the active tasks. The source keeps its access
+until Lever commits the move.
 
 Request:
 
@@ -2923,7 +2971,7 @@ Reply:
 A `thread-updated` event with the mode follows. Errors: `no-thread`, `working`
 (a turn of the thread is working), `invalid-mode` (not one of `ask-first`,
 `accept-edits`, `auto`, `plan`, or `full-access`, or one the harness is known
-not to offer),
+not to offer), `refused` (the change conflicts with a task),
 `harness-error` (the harness did not take the mode, or stopped first; the
 thread keeps the mode it had), `invalid-request`, `storage-error` (the record
 did not take the mode: the session goes back to the thread's, and a harness
