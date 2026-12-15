@@ -295,6 +295,8 @@ The **Reduced motion** row says “Skip the fade between wallpapers.” This swi
 
 On [Input and Power](apps/studio-settings/README.md#input-and-power), give each list of choices one row with the current value and a chevron. Put the value below the name in narrow windows. Open one list at a time, directly below its row. Put a check mark next to the current choice while the focus ring follows the keyboard. In a narrow window, hide the repeated value while its checked option is in the open list. Keep **Natural scrolling** as a single switch and show its On or Off label where it fits. In compact windows, put the live or saved status beside **Refresh**.
 
+On [Default Apps](apps/studio-settings/README.md#default-apps), each category shows its purpose and the name of the app that handles it. Only rows with a choice have a chevron and a tab stop. The open list uses the same check mark and focus ring as Input and Power. The footer explains when choices take effect.
+
 ### Status, errors and close protection
 
 The footer uses supporting text on the surface color with 8px vertical padding, or 4px in compact windows. In Appearance, show it when a change, status or action needs attention. Keep Undo and Save changes together at the trailing edge while editing. Saving disables conflicting actions. Undo discards the preview and reveals the latest saved choices. When a short message needs the footer, move the preview scope to the header as **Live** or **Local**.

@@ -5,10 +5,11 @@ use crate::Settings;
 use crate::async_state::AsyncState;
 use crate::default_apps::{self, AppCategory, CategoryState, DefaultAppsPaths};
 use crate::pages::SettingsPage;
-use crate::pages::common::{message_card, page_header, toggled};
+use crate::pages::choices::{Choices, Field};
+use crate::pages::common::{message_card, page_header};
 use crate::theme::Palette;
-use crowbar_ui::{TEXT_LABEL, TEXT_SUPPORTING, action_chip, badge, card, divider};
-use gpui::{Context, Div, FontWeight, Role, Window, div, prelude::*, px, rgb};
+use crowbar_ui::card;
+use gpui::{Context, Div, FocusHandle, Window, div, prelude::*, px};
 
 /// Pure, GPUI-independent state machine for the Default Apps page.
 pub(crate) struct DefaultAppsState {
@@ -59,13 +60,27 @@ impl DefaultAppsState {
         }
     }
 
+    pub(crate) fn compact_notice(&self) -> Option<&'static str> {
+        if self.async_state.is_loading() {
+            Some("Scanning…")
+        } else if self.async_state.busy {
+            Some("Saving…")
+        } else if self.async_state.error().is_some() {
+            None
+        } else if self.async_state.status.is_empty() {
+            Some("Saves on selection")
+        } else {
+            Some("Saved")
+        }
+    }
+
     pub(crate) fn footer_status(&self) -> String {
         if !self.async_state.status.is_empty() {
             self.async_state.status.clone()
         } else if self.async_state.is_loading() {
             "Scanning default applications…".into()
         } else {
-            format!("{} default app categories", self.categories().len())
+            "Your choices take effect immediately.".into()
         }
     }
 }
@@ -73,13 +88,18 @@ impl DefaultAppsState {
 pub(crate) struct DefaultAppsPage {
     pub(crate) state: DefaultAppsState,
     paths: DefaultAppsPaths,
+    fields: [Field; AppCategory::ALL.len()],
+    choices: Choices,
 }
 
 impl DefaultAppsPage {
-    pub(crate) fn new(paths: DefaultAppsPaths) -> Self {
+    pub(crate) fn new(paths: DefaultAppsPaths, cx: &mut Context<Settings>) -> Self {
         Self {
             state: DefaultAppsState::new(),
             paths,
+            fields: AppCategory::ALL
+                .map(|category| Field::new(category.label(), cx).described_by(category.description())),
+            choices: Choices::default(),
         }
     }
 
@@ -163,6 +183,24 @@ impl SettingsPage for DefaultAppsPage {
         self.state.async_state.error().map(str::to_string)
     }
 
+    fn on_leave(&mut self, _: &mut Context<Settings>) {
+        self.choices.hide();
+    }
+
+    fn close_choices(&mut self, window: &mut Window, cx: &mut Context<Settings>) -> bool {
+        self.choices.close(window, cx)
+    }
+
+    fn prepare_render(&mut self, _: Palette, window: &mut Window, fallback: &FocusHandle, cx: &mut Context<Settings>) {
+        self.choices.prepare(window);
+        for (field, state) in self.fields.iter().zip(self.state.categories()) {
+            if field.is_focused(window) && !state.has_alternatives() {
+                window.focus(fallback, cx);
+                break;
+            }
+        }
+    }
+
     fn render(&self, p: Palette, window: &Window, cx: &Context<Settings>) -> Div {
         let page = div().flex().flex_col().gap_4().children(page_header(
             "Default Apps",
@@ -173,85 +211,43 @@ impl SettingsPage for DefaultAppsPage {
         ));
 
         if self.state.async_state.is_initial_loading() {
-            return page.child(message_card(
-                p,
-                "Scanning installed applications and MIME associations…",
-            ));
+            return page.child(message_card(p, "Scanning installed apps…"));
         }
 
-        let mut list_card = card(p).child(
-            div()
-                .debug_selector(|| "App choices".into())
-                .text_size(px(TEXT_SUPPORTING))
-                .text_color(rgb(p.muted))
-                .child("Your choices take effect immediately."),
+        let rows = self.choices.rows(
+            |this| &mut this.pages.default_apps.choices,
+            !self.state.async_state.is_in_flight(),
+            p,
+            window,
+            cx,
         );
-
-        for (ci, cat) in self.state.categories().iter().enumerate() {
-            let current_badge = cat.current.clone().unwrap_or_else(|| "Not set".to_string());
-            let mut chips = div().flex().flex_wrap().gap_2();
-            if cat.candidates.is_empty() {
-                chips = chips.child(
-                    div()
-                        .text_size(px(TEXT_SUPPORTING))
-                        .text_color(rgb(p.muted))
-                        .child("No registered applications found."),
-                );
-            } else {
-                for (ai, candidate) in cat.candidates.iter().enumerate() {
-                    let selected = cat.current.as_deref() == Some(candidate.desktop_id.as_str());
-                    let category = cat.category;
-                    let id = candidate.desktop_id.clone();
-                    let name = candidate.name.clone();
-                    chips = chips.child(
-                        action_chip(("default-app", ci * 100 + ai), candidate.name.clone(), p, selected)
-                            .role(Role::RadioButton)
-                            .aria_label(format!("{}: {}", cat.category.label(), candidate.name))
-                            .aria_toggled(toggled(selected))
-                            .on_click(cx.listener(move |this, _, _, cx| {
-                                this.pages
-                                    .default_apps
-                                    .update_default_app(category, id.clone(), name.clone(), cx);
-                            })),
-                    );
-                }
-            }
-
-            list_card = list_card.child(divider(p)).child(
-                div()
-                    .flex()
-                    .flex_col()
-                    .gap_2()
-                    .py_1()
-                    .child(
-                        div()
-                            .flex()
-                            .items_center()
-                            .justify_between()
-                            .gap_3()
-                            .child(
-                                div()
-                                    .flex()
-                                    .flex_col()
-                                    .gap(px(2.))
-                                    .child(
-                                        div()
-                                            .text_size(px(TEXT_LABEL))
-                                            .font_weight(FontWeight::SEMIBOLD)
-                                            .child(cat.category.label()),
-                                    )
-                                    .child(
-                                        div()
-                                            .text_size(px(TEXT_SUPPORTING))
-                                            .text_color(rgb(p.muted))
-                                            .child(cat.category.description()),
-                                    ),
-                            )
-                            .child(badge(current_badge, p, cat.current.is_some())),
-                    )
-                    .child(chips),
-            );
-        }
+        let list_card = card(p)
+            .p_2()
+            .gap(px(6.))
+            .children(self.fields.iter().zip(self.state.categories()).map(|(field, state)| {
+                let category = state.category;
+                rows.row(
+                    field,
+                    state.current_label(),
+                    state
+                        .candidates
+                        .iter()
+                        .map(|app| (app.name.clone(), state.selected(app))),
+                    move |this, index, cx| {
+                        let page = &mut this.pages.default_apps;
+                        let Some(app) = page
+                            .state
+                            .categories()
+                            .iter()
+                            .find(|item| item.category == category)
+                            .and_then(|item| item.candidates.get(index))
+                        else {
+                            return;
+                        };
+                        page.update_default_app(category, app.desktop_id.clone(), app.name.clone(), cx);
+                    },
+                )
+            }));
 
         page.child(list_card)
     }
@@ -284,7 +280,7 @@ mod tests {
         assert!(!state.begin_update(AppCategory::Browser, "Firefox"));
         state.finish_refresh(default_apps::load_default_apps_from(&paths));
         assert_eq!(state.categories().len(), 6);
-        assert_eq!(state.footer_status(), "6 default app categories");
+        assert_eq!(state.footer_status(), "Your choices take effect immediately.");
 
         assert!(state.begin_update(AppCategory::Browser, "Firefox"));
         assert!(!state.begin_update(AppCategory::Browser, "Other"));

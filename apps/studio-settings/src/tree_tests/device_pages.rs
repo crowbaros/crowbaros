@@ -659,7 +659,7 @@ fn the_first_lines_of_system_pages_leave_room_for_the_scrollbar() {
     let dir = tempfile::tempdir().unwrap();
     let (paths, backends) = fake_backends(&dir);
     let (_, cx) = app.add_window_view(|w, cx| Settings::new(paths, backends, w, cx));
-    for (page, label) in [("Default Apps", "App choices"), ("Displays", "Display count")] {
+    for (page, label) in [("Default Apps", "Web Browser"), ("Displays", "Display count")] {
         resize(cx, 980., 720.);
         click_control(cx, Role::Tab, page);
         for width in [209., 213., 284., 316., 456., 640.] {
@@ -967,6 +967,7 @@ fn lose_control_while_closing(cx: &mut TestAppContext, page: PageId, role: Role,
     let (paths, mut backends) = fake_backends(&dir);
     let missing = super::tests::removable_adapters(&mut backends);
     let collect = backends.collect_storage;
+    let browser = backends.default_apps_paths.desktop_dirs[0].join("firefox.desktop");
     let retired = missing.clone();
     backends.collect_storage = Arc::new(move || {
         let mut report = collect()?;
@@ -986,6 +987,9 @@ fn lose_control_while_closing(cx: &mut TestAppContext, page: PageId, role: Role,
     keypress(cx, "shift-tab");
     focused(cx, role, control);
     missing.store(true, Ordering::SeqCst);
+    if page == PageId::DefaultApps {
+        std::fs::remove_file(browser).unwrap();
+    }
     cx.update(|window, cx| {
         let prior = window.focused(cx).unwrap();
         view.update(cx, |this, cx| {
@@ -1023,6 +1027,11 @@ fn losing_bluetooth_while_closing_returns_to_keep_editing(cx: &mut TestAppContex
 #[gpui::test]
 fn losing_wifi_while_closing_returns_to_keep_editing(cx: &mut TestAppContext) {
     lose_control_while_closing(cx, PageId::Network, Role::Button, "Scan");
+}
+
+#[gpui::test]
+fn losing_the_browser_while_closing_returns_to_keep_editing(cx: &mut TestAppContext) {
+    lose_control_while_closing(cx, PageId::DefaultApps, Role::Button, "Web Browser: Not set");
 }
 
 #[gpui::test]

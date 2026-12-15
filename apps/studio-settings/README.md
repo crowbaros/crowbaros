@@ -309,6 +309,35 @@ time it starts. In a small window, look for this status beside **Refresh**.
 | --- | --- |
 | ![English (UK) has focus while the check mark stays on English (US)](docs/assets/keyboard-layouts.webp) | ![Screen lock set to Never in One Light](docs/assets/power-timers.webp) |
 
+## Default Apps
+
+Choose which apps open web links, folders, text files, images, PDFs,
+audio and video. **Terminal** sets the app that opens with
+**Super+Enter**. With no terminal set, the shortcut opens foot. The
+Agent can read text in foot. In other terminals it sees pictures.
+
+Click a row with a chevron, or Tab to it and press Enter or Space.
+Browse with Up and Down. The check mark stays on the current app.
+Click an app or press Enter or Space to save it for the whole category.
+Escape closes the list without saving. Tab and Shift+Tab close it and
+move to the next or previous control.
+
+**Not set** means the category has no default. **Varies by type**
+means its file types or links have different defaults, or only some
+have a default. When apps share a name, the desktop file names tell
+them apart. A default missing from the app list is marked
+**unavailable**. **No apps available** means there is no installed
+choice for the category.
+
+Choose **Refresh** or press **F5** to close the list and scan again
+after installing or removing apps.
+
+![Default Apps in One Light](docs/assets/default-apps.webp)
+
+| Browsing image and PDF viewers | Last category at 300% |
+| --- | --- |
+| ![Chromium has focus and Viewer is checked in One Dark](docs/assets/viewer-choices.webp) | ![Media Player with its app and purpose in One Light](docs/assets/media-player.webp) |
+
 ## About
 
 Open **About** to see the computer name, operating system, kernel,

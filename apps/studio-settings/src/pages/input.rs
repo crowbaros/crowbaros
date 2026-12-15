@@ -345,7 +345,7 @@ impl SettingsPage for InputPage {
             .child(rows.row(
                 &self.layout,
                 layout,
-                LAYOUTS.map(|(_, name)| name.to_owned()),
+                LAYOUTS.map(|(id, name)| (name.to_owned(), id == current.layout)),
                 |this, index, cx| {
                     this.pages.input.apply_change(
                         InputSetArgs {
@@ -359,7 +359,7 @@ impl SettingsPage for InputPage {
             .child(rows.row(
                 &self.rate,
                 format!("{} keys/s", current.repeat_rate),
-                REPEAT_RATES.map(|rate| format!("{rate} keys/s")),
+                REPEAT_RATES.map(|rate| (format!("{rate} keys/s"), rate == current.repeat_rate)),
                 |this, index, cx| {
                     this.pages.input.apply_change(
                         InputSetArgs {
@@ -373,7 +373,7 @@ impl SettingsPage for InputPage {
             .child(rows.row(
                 &self.delay,
                 format!("{} ms", current.repeat_delay),
-                REPEAT_DELAYS.map(|delay| format!("{delay} ms")),
+                REPEAT_DELAYS.map(|delay| (format!("{delay} ms"), delay == current.repeat_delay)),
                 |this, index, cx| {
                     this.pages.input.apply_change(
                         InputSetArgs {
@@ -408,7 +408,7 @@ impl SettingsPage for InputPage {
             .child(rows.row(
                 &self.speed,
                 speed,
-                POINTER_SPEEDS.map(|(_, name)| name.to_owned()),
+                POINTER_SPEEDS.map(|(offset, name)| (name.to_owned(), offset == current.pointer_speed)),
                 |this, index, cx| {
                     this.pages.input.apply_change(
                         InputSetArgs {

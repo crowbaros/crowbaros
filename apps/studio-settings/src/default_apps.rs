@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MIT
 //! Default Applications management via `$XDG_CONFIG_HOME/mimeapps.list`.
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::BTreeMap;
 use std::fs;
 use std::path::{Path, PathBuf};
 
@@ -38,14 +38,14 @@ impl AppCategory {
 
     pub(crate) fn description(self) -> &'static str {
         match self {
-            Self::Browser => "Opens web links and HTML documents",
+            Self::Browser => "Opens links and HTML",
             Self::Terminal => {
-                "Opens with Super+Enter. The Agent reads text only in foot; in other terminals it sees pictures"
+                "Super+Enter opens this app, or foot if none is set. The Agent reads text in foot. In other terminals it sees pictures."
             }
-            Self::FileManager => "Opens folders and directories",
-            Self::TextEditor => "Opens plain text and Markdown files",
-            Self::Viewer => "Opens images and PDF documents",
-            Self::MediaPlayer => "Plays video and audio files",
+            Self::FileManager => "Opens folders",
+            Self::TextEditor => "Opens text and Markdown",
+            Self::Viewer => "Opens images and PDFs",
+            Self::MediaPlayer => "Plays audio and video",
         }
     }
 
@@ -95,7 +95,32 @@ pub(crate) struct AppCandidate {
 pub(crate) struct CategoryState {
     pub(crate) category: AppCategory,
     pub(crate) current: Option<String>,
+    varies_by_type: bool,
     pub(crate) candidates: Vec<AppCandidate>,
+}
+
+impl CategoryState {
+    pub(crate) fn selected(&self, app: &AppCandidate) -> bool {
+        !self.varies_by_type && self.current.as_ref() == Some(&app.desktop_id)
+    }
+
+    pub(crate) fn has_alternatives(&self) -> bool {
+        self.candidates.iter().any(|app| !self.selected(app))
+    }
+
+    pub(crate) fn current_label(&self) -> String {
+        if self.candidates.is_empty() && (self.current.is_none() || self.varies_by_type) {
+            "No apps available".into()
+        } else if self.varies_by_type {
+            "Varies by type".into()
+        } else if let Some(app) = self.candidates.iter().find(|app| self.selected(app)) {
+            app.name.clone()
+        } else if let Some(id) = &self.current {
+            format!("{} (unavailable)", id.trim_end_matches(".desktop"))
+        } else {
+            "Not set".into()
+        }
+    }
 }
 
 /// Lossless INI representation of `mimeapps.list` preserving section order and
@@ -250,7 +275,9 @@ fn parse_desktop_entry(desktop_id: String, text: &str) -> Option<DesktopInfo> {
         return None;
     }
     Some(DesktopInfo {
-        name: name.unwrap_or_else(|| desktop_id.trim_end_matches(".desktop").to_string()),
+        name: name
+            .filter(|name| !name.is_empty())
+            .unwrap_or_else(|| desktop_id.trim_end_matches(".desktop").to_string()),
         desktop_id,
         mimes,
         categories,
@@ -325,24 +352,22 @@ fn build_category_states(
     system_mime: &MimeApps,
     installed: &[DesktopInfo],
 ) -> Vec<CategoryState> {
-    let names_by_id: HashMap<&str, &str> = installed
-        .iter()
-        .map(|d| (d.desktop_id.as_str(), d.name.as_str()))
-        .collect();
-
     AppCategory::ALL
         .into_iter()
         .map(|category| {
-            let primary_mime = category.mimes()[0];
-            let current = user_mime
-                .get_default(primary_mime)
-                .or_else(|| system_mime.get_default(primary_mime))
-                .map(str::to_string);
+            let defaults: Vec<_> = category
+                .mimes()
+                .iter()
+                .map(|mime| user_mime.get_default(mime).or_else(|| system_mime.get_default(mime)))
+                .collect();
+            let current = defaults[0];
+            let varies_by_type = defaults.iter().any(|id| *id != current);
 
             let mut candidates: Vec<AppCandidate> = installed
                 .iter()
                 .filter(|d| {
-                    category.mimes().iter().any(|m| d.mimes.iter().any(|dm| dm == m))
+                    defaults.contains(&Some(d.desktop_id.as_str()))
+                        || category.mimes().iter().any(|m| d.mimes.iter().any(|dm| dm == m))
                         || d.categories.iter().any(|c| c == category.desktop_category_hint())
                 })
                 .map(|d| AppCandidate {
@@ -351,22 +376,19 @@ fn build_category_states(
                 })
                 .collect();
 
-            if let Some(cur) = &current
-                && !candidates.iter().any(|c| &c.desktop_id == cur)
-            {
-                candidates.push(AppCandidate {
-                    desktop_id: cur.clone(),
-                    name: names_by_id
-                        .get(cur.as_str())
-                        .copied()
-                        .unwrap_or_else(|| cur.trim_end_matches(".desktop"))
-                        .to_string(),
-                });
-            }
             candidates.sort_by_key(|a| a.name.to_lowercase());
+            for group in candidates.chunk_by_mut(|a, b| a.name.to_lowercase() == b.name.to_lowercase()) {
+                let ambiguous = group.len() > 1;
+                for app in group {
+                    if ambiguous || matches!(app.name.as_str(), "Not set" | "No apps available" | "Varies by type") {
+                        app.name = format!("{} ({})", app.name, app.desktop_id);
+                    }
+                }
+            }
             CategoryState {
                 category,
-                current,
+                current: current.map(str::to_owned),
+                varies_by_type,
                 candidates,
             }
         })
@@ -389,6 +411,54 @@ pub(crate) fn set_category_default_at(path: &Path, category: AppCategory, deskto
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_current_app_is_a_choice_only_when_installed_even_without_type_hints() {
+        let installed = parse_desktop_entry("other.desktop".into(), "[Desktop Entry]\nName=Other").unwrap();
+        let user = MimeApps::parse("[Default Applications]\nx-scheme-handler/http=absent.desktop\n");
+        let system = MimeApps::parse("[Default Applications]\nx-scheme-handler/http=other.desktop\n");
+        let entries = [installed];
+        let stale = build_category_states(&user, &system, &entries);
+        assert_eq!(stale[0].current.as_deref(), Some("absent.desktop"));
+        assert!(stale[0].candidates.is_empty());
+        let system = build_category_states(&MimeApps::default(), &system, &entries);
+        assert_eq!(system[0].current.as_deref(), Some("other.desktop"));
+        assert_eq!(system[0].candidates.len(), 1);
+        assert_eq!(system[0].candidates[0].name, "Other");
+        assert!(system[1].candidates.is_empty());
+    }
+
+    #[test]
+    fn matching_names_stay_distinct_across_unicode_case_variants() {
+        let apps = [
+            ("a.desktop", "Éditeur"),
+            ("b.desktop", "éditeur"),
+            ("c.desktop", "Éditeur"),
+        ]
+        .map(|(id, name)| {
+            parse_desktop_entry(
+                id.into(),
+                &format!("[Desktop Entry]\nName={name}\nMimeType=text/plain;\n"),
+            )
+            .unwrap()
+        });
+        let states = build_category_states(&MimeApps::default(), &MimeApps::default(), &apps);
+        let editor = states.iter().find(|s| s.category == AppCategory::TextEditor).unwrap();
+        let labels: Vec<_> = editor.candidates.iter().map(|app| app.name.as_str()).collect();
+        assert_eq!(
+            labels,
+            ["Éditeur (a.desktop)", "éditeur (b.desktop)", "Éditeur (c.desktop)"]
+        );
+    }
+
+    #[test]
+    fn split_file_types_with_no_installed_handler_say_no_apps_are_available() {
+        let user = MimeApps::parse("[Default Applications]\ntext/plain=missing.desktop\ntext/markdown=gone.desktop\n");
+        let states = build_category_states(&user, &MimeApps::default(), &[]);
+        let editor = states.iter().find(|s| s.category == AppCategory::TextEditor).unwrap();
+        assert!(!editor.has_alternatives());
+        assert_eq!(editor.current_label(), "No apps available");
+    }
 
     #[test]
     fn mimeapps_roundtrip_preserves_unrelated_sections_and_keys() {
