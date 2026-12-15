@@ -117,7 +117,7 @@ fn at(cx: &mut VisualTestContext, role: Role, name: &str, fraction: f32) -> Poin
     let scale = cx.update(|w, _| w.scale_factor());
     point(
         px((bounds.x0 as f32 + bounds.width() as f32 * fraction) / scale),
-        px(((bounds.y0 + bounds.y1) * 0.5) as f32 / scale),
+        px(f64::midpoint(bounds.y0, bounds.y1) as f32 / scale),
     )
 }
 
@@ -417,7 +417,8 @@ fn long_device_names_wrap_and_the_focused_controls_fit_above_refresh() {
             "{group} at {width}: {bounds:?} in {area:?}"
         );
         if width < 356. {
-            assert!(bounds.height() > 75. * scale);
+            let title = cx.debug_bounds("Default microphone name").unwrap();
+            assert!(title.size.height >= px(32.), "{width}: {title:?}");
         }
         visible(cx, Role::Slider, &format!("{name} volume"));
         visible(cx, Role::Switch, &format!("Mute {name}"));

@@ -385,6 +385,7 @@ impl Settings {
         let notice = match self.page {
             PageId::Appearance => self.pages.appearance.state.compact_notice(),
             PageId::Displays => self.pages.displays.state.compact_notice(),
+            PageId::Sound => self.pages.sound.state.compact_notice(),
             PageId::About => self.pages.about.state.compact_notice(),
             PageId::DefaultApps => self.pages.default_apps.state.compact_notice(),
             PageId::Input => self.pages.input.state.compact_notice(),

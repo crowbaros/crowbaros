@@ -2673,15 +2673,15 @@ pub(crate) mod tests {
             amplified_max.is_some_and(|max| max >= 125.0),
             "amplified slider max ({amplified_max:?}) must be >= current value 125%"
         );
-        assert!(sound.find(Role::Button, "Decrease Speakers volume").is_some());
-        assert!(sound.find(Role::Button, "Increase Speakers volume").is_some());
+        assert!(sound.find(Role::Button, "Decrease Speakers volume").is_none());
+        assert!(sound.find(Role::Button, "Increase Speakers volume").is_none());
         assert_eq!(
-            sound.find(Role::Button, "Mute Speakers").and_then(|n| n.toggled),
+            sound.find(Role::Switch, "Mute Speakers").and_then(|n| n.toggled),
             Some(Toggled::False)
         );
         assert!(sound.find(Role::Button, "Set HDMI Output as default").is_some());
         assert_eq!(
-            sound.find(Role::Button, "Mute HDMI Output").and_then(|n| n.toggled),
+            sound.find(Role::Switch, "Mute HDMI Output").and_then(|n| n.toggled),
             Some(Toggled::True)
         );
 
