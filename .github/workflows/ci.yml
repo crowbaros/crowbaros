@@ -352,7 +352,7 @@ jobs:
             ~/.cargo/git
             ~/.cache/crowbaros/gpui
             target
-          key: ci-interface-${{ hashFiles('Cargo.lock', 'third_party/gpui/patches/*', 'third_party/gpui/packaging/prepare-gpui.py') }}-${{ steps.rustc.outputs.key }}-${{ steps.fontconfig.outputs.key }}
+          key: ci-interface-${{ hashFiles('Cargo.lock', 'third_party/gpui/patches/*', 'third_party/gpui/packaging/prepare-gpui.py') }}-${{ steps.rustc.outputs.key }}-${{ steps.fontconfig.outputs.key }}-${{ hashFiles('Cargo.toml') }}
           restore-keys: |
             ci-interface-${{ hashFiles('Cargo.lock', 'third_party/gpui/patches/*', 'third_party/gpui/packaging/prepare-gpui.py') }}-
             ci-interface-
