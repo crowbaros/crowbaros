@@ -529,5 +529,10 @@ fn a_menu_uses_the_dock_width_at_a_fractional_paging_boundary(cx: &mut TestAppCo
     menu.simulate_resize(size(px(378.), px(286.)));
     menu.run_until_parked();
     let panel = menu.debug_bounds("Dock menu panel").unwrap();
-    assert!((panel.center().x - icon.x).abs() <= px(1.), "{panel:?} {icon:?}");
+    let icon_offset = icon.x - win.update(|w, _| w.viewport_size().width) / 2.;
+    let menu_offset = panel.center().x - menu.update(|w, _| w.viewport_size().width) / 2.;
+    assert!(
+        (menu_offset - icon_offset).abs() <= px(1.),
+        "{menu_offset:?} {icon_offset:?}"
+    );
 }
