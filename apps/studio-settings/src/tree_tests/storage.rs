@@ -424,3 +424,51 @@ fn the_pending_restore_stays_clear_when_the_reread_fails(cx: &mut TestAppContext
     visible(cx, Role::Status, "Restore pending");
     assert_eq!(data.lock().unwrap().requests.len(), 1);
 }
+
+#[gpui::test]
+fn an_empty_inventory_explains_the_snapshot_scope_and_keeps_creation_available(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let (_, cx) = open(cx, &dir, |report| {
+        report.inventory.as_mut().unwrap().snapshots.clear();
+        report.volumes.push(volume("/home", Some(1 << 30), Some(2 << 30)));
+        report.volumes.push(volume("/var/log", Some(1024), Some(1 << 20)));
+    });
+    let tree = assert_window_tree(cx);
+    let group = tree.find(Role::Group, "System snapshots").expect("snapshot scope");
+    let raw = capture_window_tree(cx).unwrap();
+    let (_, node) = raw.nodes.iter().find(|(id, _)| *id == group.id).unwrap();
+    assert_eq!(
+        node.description(),
+        Some("Btrfs subvolume ID 256 · root /@. System snapshots exclude /home.")
+    );
+    visible(cx, Role::Status, "No system snapshots yet.");
+    assert!(!tree.find(Role::Button, "Create snapshot…").unwrap().disabled);
+    assert!(!tree.controls.iter().any(|c| c.name.starts_with("Restore snapshot ")));
+    resize(cx, 209., 129.);
+    visible(cx, Role::Status, "3 mounted volumes");
+    keypress(cx, "end");
+    visible(cx, Role::Status, "No system snapshots yet.");
+    visible(cx, Role::Button, "Create snapshot…");
+}
+
+#[gpui::test]
+fn reading_a_missing_inventory_keeps_a_known_pending_restore_until_a_fresh_read(cx: &mut TestAppContext) {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    let dir = tempfile::tempdir().unwrap();
+    let reads = AtomicUsize::new(0);
+    let (_, cx) = open(cx, &dir, move |report| match reads.fetch_add(1, Ordering::SeqCst) {
+        0 => report.inventory.as_mut().unwrap().pending = Some("pre-upgrade".into()),
+        1 => report.inventory = Err("Snapshot inventory is unavailable.".into()),
+        _ => (),
+    });
+    resize(cx, 213., 133.);
+    for _ in 0..2 {
+        visible(cx, Role::Status, "Restore pending");
+        let tree = assert_window_tree(cx);
+        assert!(tree.find(Role::Status, "Restore pre-upgrade at next boot").is_some());
+        keypress(cx, "f5");
+    }
+    let tree = assert_window_tree(cx);
+    assert!(tree.find(Role::Status, "Restore pending").is_none());
+    assert!(!tree.find(Role::Button, "Create snapshot…").unwrap().disabled);
+}
