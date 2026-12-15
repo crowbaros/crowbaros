@@ -147,3 +147,121 @@ fn a_late_resize_for_a_closed_window_does_not_leave_the_dock_off_center(cx: &mut
     win.run_until_parked();
     assert_eq!(win.update(|w, _| w.bounds().size.width), px(empty));
 }
+
+fn button(win: &mut VisualTestContext, name: &str) -> gpui::Point<gpui::Pixels> {
+    crowbar_ui::assert_window_tree(win)
+        .find(Role::Button, name)
+        .unwrap_or_else(|| panic!("Missing {name}"))
+        .center_logical(win.update(|w, _| w.scale_factor()))
+        .unwrap()
+}
+
+fn page(win: &mut VisualTestContext, name: &str) {
+    let position = button(win, name);
+    win.simulate_click(position, Default::default());
+    win.run_until_parked();
+}
+
+#[gpui::test]
+fn the_last_partial_page_leads_back_to_the_same_minimized_windows(cx: &mut TestAppContext) {
+    let (_, win) = crowded(cx, 4, 7);
+    let next = "Next dock items";
+    let previous = "Previous dock items";
+    let count = button(win, "2 more minimized");
+    let first = button(win, "App 0");
+    page(win, next);
+    let document = "Restore Document 0 · Workspace 1";
+    let pos = button(win, document);
+    assert_eq!(button(win, "2 more minimized"), count);
+    page(win, next);
+    assert_eq!(button(win, "2 more minimized"), count);
+    assert!(button(win, "Restore Document 4 · Workspace 1").x < count.x);
+    page(win, previous);
+    assert_eq!(button(win, document), pos);
+    page(win, previous);
+    assert_eq!(button(win, "App 0"), first);
+}
+
+#[gpui::test]
+fn the_wheel_moves_whole_dock_items_and_stops_at_both_ends(cx: &mut TestAppContext) {
+    use gpui::{ScrollDelta, ScrollEvent};
+    let (_, win) = crowded(cx, 4, 7);
+    let first = button(win, "App 0");
+    let over = button(win, "2 more minimized");
+    let scroll = |win: &mut VisualTestContext, dx, dy, control| {
+        win.simulate_event(ScrollEvent {
+            position: first,
+            delta: ScrollDelta::Lines(point(dx, dy)),
+            modifiers: gpui::Modifiers {
+                control,
+                ..Default::default()
+            },
+            ..Default::default()
+        });
+        win.run_until_parked();
+    };
+    scroll(win, 0., -0.5, false);
+    scroll(win, 0., -2., true);
+    scroll(win, 0., -0.5, false);
+    assert_eq!(button(win, "App 0"), first);
+    scroll(win, 0., -0.5, false);
+    assert_eq!(button(win, "App 1"), first);
+    scroll(win, -1., 0., false);
+    assert_eq!(button(win, "App 2"), first);
+    scroll(win, 0., -100., false);
+    assert!(button(win, "Restore Document 4 · Workspace 1").x < over.x);
+    assert_eq!(button(win, "2 more minimized"), over);
+    scroll(win, 100., 0., false);
+    assert_eq!(button(win, "App 0"), first);
+}
+
+#[gpui::test]
+fn a_dock_press_cannot_open_a_menu_after_scrolling_away_and_back(cx: &mut TestAppContext) {
+    use gpui::{MouseButton, MouseDownEvent, MouseUpEvent, PlatformInput, ScrollDelta, ScrollEvent};
+    let (dock, win) = crowded(cx, 4, 7);
+    let position = button(win, "App 0");
+    let button = MouseButton::Right;
+    win.simulate_mouse_move(position, None, Default::default());
+    win.update(|w, cx| {
+        w.dispatch_event(
+            PlatformInput::MouseDown(MouseDownEvent {
+                position,
+                button,
+                click_count: 1,
+                modifiers: Default::default(),
+                first_mouse: false,
+            }),
+            cx,
+        );
+        for step in [-1., 1.] {
+            w.dispatch_event(
+                PlatformInput::Scroll(ScrollEvent {
+                    position,
+                    delta: ScrollDelta::Lines(point(0., step)),
+                    ..Default::default()
+                }),
+                cx,
+            );
+        }
+        w.dispatch_event(
+            PlatformInput::MouseUp(MouseUpEvent {
+                position,
+                button,
+                click_count: 1,
+                modifiers: Default::default(),
+            }),
+            cx,
+        );
+    });
+    win.run_until_parked();
+    win.update(|_, cx| assert!(dock.read(cx).model.read(cx).active_popover.is_none()));
+    win.simulate_mouse_down(position, button, Default::default());
+    win.simulate_mouse_up(position, button, Default::default());
+    win.run_until_parked();
+    win.update(|_, cx| {
+        assert_eq!(
+            dock.read(cx).model.read(cx).dock_menu_for,
+            Some(crate::dock::Target::App("app-0.desktop".into()))
+        )
+    });
+}
