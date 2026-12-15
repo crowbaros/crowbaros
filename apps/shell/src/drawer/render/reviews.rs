@@ -246,11 +246,12 @@ pub(super) enum ReviewLink<'a> {
 impl AgentSurface {
     pub(super) fn review_identity(
         &self,
-        state: &agent::AgentState,
+        controller: &AgentRenderSnapshot,
         column: f32,
         p: Palette,
         cx: &mut Context<Self>,
     ) -> Div {
+        let state = &controller.state;
         let instance = state
             .active_instance()
             .and_then(|id| state.instances().iter().find(|i| i.config.id == id));
@@ -276,13 +277,14 @@ impl AgentSurface {
             let _ = write!(identity, " · {effort}");
             let _ = write!(full, " · {effort}");
         }
+        let promote = state
+            .thread()
+            .filter(|_| state.task_parent().is_some_and(|parent| !parent.independent) && !controller.confirm_promotion);
+        let stop = state.can_stop();
         let compact = column < 390.;
-        div()
-            .flex_none()
-            .w(px(column))
-            .mx_auto()
-            .px(px(style::GUTTER))
-            .pt(px(10.))
+        let stacked = promote.is_some() && stop && column < 480.;
+        let metadata = div()
+            .min_w_0()
             .flex()
             .items_center()
             .gap(px(if compact { 4. } else { 7. }))
@@ -314,9 +316,43 @@ impl AgentSurface {
                         .child(agent::mode_name(&mode, state.modes()))
                         .tooltip(move |_, cx| cx.new(|_| style::Tip::new("Access to this folder", p)).into()),
                 )
-            })
-            .when(state.can_stop(), |line| {
-                line.child(div().flex_1()).child(self.stop_control(state, p, cx))
+            });
+        div()
+            .flex_none()
+            .w(px(column))
+            .mx_auto()
+            .px(px(style::GUTTER))
+            .pt(px(10.))
+            .flex()
+            .justify_between()
+            .items_center()
+            .gap(px(if stacked { 2. } else { 8. }))
+            .when(stacked, |row| row.flex_col().items_stretch())
+            .child(metadata)
+            .when(stop || promote.is_some(), |row| {
+                row.child(
+                    div()
+                        .flex_none()
+                        .flex()
+                        .justify_end()
+                        .items_center()
+                        .gap(px(10.))
+                        .text_color(rgb(p.muted))
+                        .when_some(promote, |actions, thread| {
+                            actions.child(
+                                self.evidence_action(
+                                    ThreadAction::AskPromotion(thread.into()),
+                                    "Make independent…".into(),
+                                    state.connected() && !state.is_busy(),
+                                    p,
+                                    cx,
+                                )
+                                .text_color(rgb(p.muted))
+                                .font_weight(FontWeight::MEDIUM),
+                            )
+                        })
+                        .when(stop, |actions| actions.child(self.stop_control(state, p, cx))),
+                )
             })
     }
 
@@ -330,6 +366,9 @@ impl AgentSurface {
         let state = &controller.state;
         let thread = state.thread()?;
         let source = state.task_parent()?;
+        if !source.independent && !controller.confirm_promotion {
+            return None;
+        }
         let enabled = state.connected() && !state.is_busy();
         let row = div()
             .flex_none()
@@ -359,15 +398,6 @@ impl AgentSurface {
                 ));
             }
             return Some(row);
-        }
-        if !controller.confirm_promotion {
-            return Some(row.child(self.evidence_action(
-                ThreadAction::AskPromotion(thread.into()),
-                "Make independent…".into(),
-                enabled,
-                p,
-                cx,
-            )));
         }
         let panel = div()
             .w_full()

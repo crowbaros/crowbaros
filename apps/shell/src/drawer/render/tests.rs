@@ -3094,15 +3094,19 @@ fn a_short_review_keeps_its_question_close_to_the_conversation(cx: &mut gpui::Te
     });
     let (view, win) =
         cx.add_window_view(|_, cx| super::AgentSurface::new(model, "Virtual-1".into(), 0., 440., false, cx));
-    for height in [960., 480., 720.] {
-        win.simulate_resize(size(px(360.), px(height)));
+    for (width, height) in [(360., 960.), (360., 480.), (360., 720.), (396., 480.), (480., 720.)] {
+        win.simulate_resize(size(px(width), px(height)));
         win.run_until_parked();
         view.read_with(win, |v, _| {
             let frame = v.frame.borrow();
             let bounds = |key| frame.controls.iter().find(|(id, _, _)| id == key).unwrap().1;
             let scroll = frame.thread_area.unwrap();
             let submit = bounds("submit-answer");
-            assert!(bounds("stop").bottom() <= scroll.top());
+            let stop = bounds("stop");
+            let promote = bounds("ask-promotion");
+            assert!(promote.left() >= px(0.) && promote.right() < stop.left() && stop.right() <= px(width));
+            assert!((promote.center().y - stop.center().y).abs() <= px(1.));
+            assert!(stop.bottom() <= scroll.top());
             assert!(scroll.size.height > px(20.) && scroll.bottom() < submit.top());
             assert!(submit.bottom() <= px(height));
             assert!(scroll.size.height < px(260.), "{scroll:?}");
