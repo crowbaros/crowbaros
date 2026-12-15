@@ -289,6 +289,14 @@ impl Model {
         )
     }
 
+    pub(crate) fn surface_style(&self) -> crowbar_theme::style::SurfaceStyle {
+        self.themes
+            .as_ref()
+            .map(|catalog| catalog.active.visuals)
+            .unwrap_or_default()
+            .resolve(true)
+    }
+
     pub(crate) fn palette(&self) -> theme::Palette {
         self.themes.as_ref().map_or_else(
             || theme::Palette::for_preferences(&self.preferences),

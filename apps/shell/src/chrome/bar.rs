@@ -494,6 +494,8 @@ impl Render for Bar {
             (None, timer, None)
         };
         let stacked = below.is_some();
+        let height = f32::from(m.surface_style().bar_height);
+        let half = px((height / 2.).min(11.));
         let launcher = m.popover::<launcher::Launcher>().is_some();
         let yolo_open = m.popover::<yolo::YoloPopover>().is_some();
         let shield = yolo::switch(m.agent.state().yolo_mode(), yolo_open, p)
@@ -562,7 +564,9 @@ impl Render for Bar {
             m.lock_time.clone()
         };
         div()
-            .size_full()
+            .debug_selector(|| "Desktop bar surface".to_string())
+            .w_full()
+            .h(px(height))
             .flex()
             .items_center()
             .px(px(fit.pad))
@@ -572,8 +576,10 @@ impl Render for Bar {
             .line_height(px(15.))
             .text_color(rgb(p.text))
             .bg(rgb(p.canvas))
-            .border_b_1()
-            .border_color(rgb(crowbar_theme::mix(p.canvas, p.text, 0.16)))
+            .when(height > 20. && (!stacked || height > 22.), |d| {
+                d.border_b_1()
+                    .border_color(rgb(crowbar_theme::mix(p.canvas, p.text, 0.16)))
+            })
             .child(
                 div()
                     .flex_none()
@@ -614,11 +620,11 @@ impl Render for Bar {
                             .aria_label(format!("Calendar, {}", m.clock))
                             .font_weight(FontWeight::SEMIBOLD)
                             .whitespace_nowrap()
-                            .when(stacked, |d| d.h(px(11.)).line_height(px(11.)).text_size(px(10.)))
+                            .when(stacked, |d| d.h(half).line_height(half).text_size(px(10.)))
                             .child(time)
                             .on_click(cx.listener(|this, _, _, cx| calendar::toggle(this.model.clone(), cx))),
                     )
-                    .when_some(below, |d, t| d.child(t.line_height(px(11.)))),
+                    .when_some(below, |d, t| d.child(t.h(half).line_height(half))),
             )
             .child(Self::tools(m, fit, width, p, after, cx))
     }

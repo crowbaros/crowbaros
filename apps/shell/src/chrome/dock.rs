@@ -322,7 +322,7 @@ impl Render for Dock {
                 } else {
                     p.muted
                 },
-                20.,
+                fit.icon(),
             ))
             .child(div().h(px(4.)))
             .on_hover(
