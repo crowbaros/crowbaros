@@ -1805,15 +1805,15 @@ pub(crate) fn move_divider_aria_label(
 }
 
 fn move_divider(spec: MoveDividerSpec<'_>, p: Palette) -> Stateful<Div> {
+    let (verb, symbol, heading_color) = if spec.failed {
+        ("Move failed", "alert", p.danger())
+    } else if spec.pending {
+        ("Move pending", "clock", style::accent_ink(p))
+    } else {
+        ("Moved", "swap", p.muted)
+    };
     let muted_color = if spec.failed { p.danger() } else { p.muted };
     let text_color = if spec.failed { p.danger() } else { p.text };
-    let verb = if spec.failed {
-        "Move failed"
-    } else if spec.pending {
-        "Move pending"
-    } else {
-        "Moved"
-    };
     let endpoint_label = |mark: &rows::HarnessMark, model: Option<&str>| {
         move_endpoint_tip(&mark.name, model.map(picker::short_model_name))
     };
@@ -1836,8 +1836,12 @@ fn move_divider(spec: MoveDividerSpec<'_>, p: Palette) -> Stateful<Div> {
     let verb_el = div()
         .id(SharedString::from(format!("move-verb-{}", spec.key)))
         .flex_none()
-        .font_weight(FontWeight::MEDIUM)
-        .text_color(rgb(muted_color))
+        .font_weight(if spec.pending || spec.failed {
+            FontWeight::SEMIBOLD
+        } else {
+            FontWeight::MEDIUM
+        })
+        .text_color(rgb(heading_color))
         .child(verb)
         .when_some(err_tip, |el, tip| {
             el.tooltip(move |_, cx| cx.new(|_| style::Tip::new(tip.clone(), p)).into())
@@ -1865,7 +1869,7 @@ fn move_divider(spec: MoveDividerSpec<'_>, p: Palette) -> Stateful<Div> {
         .justify_center()
         .gap(px(6.))
         .text_color(rgb(muted_color))
-        .child(icon("swap", muted_color, 13.))
+        .child(icon(symbol, heading_color, 13.))
         .child(verb_el)
         .when_some(spec.mode_label, |d, mode| {
             d.child(div().min_w_0().truncate().child(format!("· {mode}")))
