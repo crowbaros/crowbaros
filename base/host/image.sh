@@ -115,6 +115,7 @@ install -m 755 "$DESKTOP/apps-finish" "$R/etc/sv/crowbar-apps/finish"
 for path in "$@"; do install -D -m 755 "$path" "$R/usr/local/bin/$(basename "$path")"; done
 install -D -m 755 "$OPENCODE" "$R/usr/local/bin/opencode"
 install -D -m 644 "$OPENCODE_LICENSE" "$R/usr/share/licenses/opencode/LICENSE"
+sh "$REPO_ROOT/base/host/install-spelling.sh" "$R"
 install -d "$R/usr/share/crowbaros/recipes"
 install -m 644 "$REPO_ROOT"/libs/crowbar-actions/recipes/*.toml "$R/usr/share/crowbaros/recipes/"
 install -m 644 "$REPO_ROOT"/libs/crowbar-actions/recipes/*.png "$R/usr/share/crowbaros/recipes/"

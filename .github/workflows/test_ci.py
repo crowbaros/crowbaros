@@ -1060,6 +1060,14 @@ class SuiteTimes(unittest.TestCase):
         log = (
             '   \033[32mRunning\033[0m unittests src/main.rs (target/debug/deps/crowbaros_shell-0123456789abcdef)\n'
             'test result: ok. 5 passed; 0 failed; 1 ignored; 0 measured; 0 filtered out; finished in 1.25s\n'
+            '     Running tests/suite/main.rs (target/debug/build/crowbar-cli/a1/out/suite-a1)\n'
+            'test result: ok. 3 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.45s\n'
+            '     Running unittests src/lib.rs (target/debug/build/crowbar-lever/b2/out/crowbar_lever-b2)\n'
+            'test result: ok. 2 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.12s\n'
+            '     Running unittests src/main.rs (target/debug/build/crowbar-lever/c3/out/crowbar_lever-c3)\n'
+            'test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.01s\n'
+            '     Running tests/suite/main.rs (target/debug/build/crowbar-lever/d4/out/suite-d4)\n'
+            'test result: ok. 7 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 2.01s\n'
             '     Running tests/check.rs (target/debug/deps/check-0123456789abcdef)\n'
             'untrusted output | <details>\n'
             'test result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 0 filtered out; finished in 3.40s\n'
@@ -1075,6 +1083,10 @@ class SuiteTimes(unittest.TestCase):
             report = summary.read_text()
             self.assertIn('| check | 3.40 | 0 | 1 | 0 |', report)
             self.assertIn('| crowbaros_shell | 1.25 | 5 | 0 | 1 |', report)
+            self.assertIn('| crowbar-cli / suite | 0.45 | 3 | 0 | 0 |', report)
+            self.assertIn('| crowbar-lever / suite | 2.01 | 7 | 0 | 0 |', report)
+            self.assertIn('| crowbar-lever / src/lib.rs | 0.12 | 2 | 0 | 0 |', report)
+            self.assertIn('| crowbar-lever / src/main.rs | 0.01 | 1 | 0 | 0 |', report)
             self.assertLess(report.index('check'), report.index('crowbaros_shell'))
             self.assertNotIn('untrusted', report)
 

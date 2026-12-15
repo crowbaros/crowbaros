@@ -339,6 +339,84 @@ class PinFixture(unittest.TestCase):
         return out.getvalue()
 
 
+class Spelling(PinFixture):
+    def setUp(self):
+        super().setUp()
+        self.install = rootfs.HERE / 'host/install-spelling.sh'
+        self.here = self.cache.parent / 'base for tests'
+        self.desktop = self.here / 'desktop'
+        self.data = self.desktop / 'spelling'
+        self.data.mkdir(parents=True)
+        self.files = {'en_US.aff': b'SET UTF-8\n', 'en_US.dic': b'1\nexample\n',
+                      'README_en_US.txt': b'Example permission notice\n', 'crowbaros.txt': b'ExampleOS\n'}
+        (self.data / 'crowbaros.txt').write_bytes(self.files['crowbaros.txt'])
+        (self.data / 'SHA256SUMS').write_text(''.join(
+            f'{hashlib.sha256(content).hexdigest()}  {name}\n' for name, content in self.files.items()))
+        revision = rootfs.CFG['spelling_revision']
+        self.assertRegex(revision, r'^[a-f0-9]{40}$')
+        self.source = f'https://raw.githubusercontent.com/LibreOffice/dictionaries/{revision}/en/'
+        for name, content in self.files.items():
+            if name != 'crowbaros.txt':
+                self.downloads[self.source + name] = content
+
+    def stage(self, root, env):
+        return subprocess.run(['sh', self.install, root], cwd=self.here,
+                              env=dict(os.environ, DESKTOP='desktop', LC_ALL='C', **env),
+                              capture_output=True, text=True)
+
+    def test_the_reviewed_list_and_the_three_upstream_pins(self):
+        data = rootfs.HERE / 'desktop/spelling'
+        pins = (data / 'SHA256SUMS').read_text().splitlines()
+        self.assertCountEqual([line[66:] for line in pins], self.files)
+        for line in pins:
+            self.assertRegex(line, r'^[a-f0-9]{64}  \S+$')
+        self.assertIn(f"{rootfs.sha256(data / 'crowbaros.txt')}  crowbaros.txt", pins)
+        self.assertEqual((data / 'crowbaros.txt').read_text().splitlines(),
+                         'Codex CrowbarOS Fulcrum GPUI Hone Lever OpenCode runit Wayland XBPS'.split())
+
+    def test_two_images_install_the_same_verified_files_from_one_download(self):
+        with patch.object(rootfs, 'HERE', self.here):
+            for name in ('first image', 'second image'):
+                root = self.cache.parent / name
+                result = self.stage(root, image.spelling_files())
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertEqual(self.downloads, {})
+                installed = root / 'usr/share/crowbaros/spelling'
+                self.assertEqual({f.name: f.read_bytes() for f in installed.iterdir()}, self.files)
+                for path in installed.iterdir():
+                    self.assertEqual(path.stat().st_mode & 0o777, 0o644)
+                notice = root / 'usr/share/licenses/crowbaros/README_en_US.txt'
+                self.assertTrue(notice.samefile(installed / 'README_en_US.txt'))
+
+    def test_a_mismatched_pair_or_notice_stops_the_build(self):
+        with patch.object(rootfs, 'HERE', self.here):
+            for name in ('en_US.aff', 'en_US.dic', 'README_en_US.txt'):
+                with self.subTest(name=name):
+                    self.downloads[self.source + name] = b'from another revision'
+                    with self.assertRaisesRegex(SystemExit, 'SHA-256'):
+                        image.spelling_files()
+                    self.downloads[self.source + name] = self.files[name]
+
+    def test_an_unreviewed_change_to_the_project_words_stops_the_image_step(self):
+        with patch.object(rootfs, 'HERE', self.here):
+            (self.data / 'crowbaros.txt').write_bytes(b'OtherOS\n')
+            result = self.stage(self.cache.parent / 'root', image.spelling_files())
+            self.assertNotEqual(result.returncode, 0)
+            self.assertIn('crowbaros.txt: FAILED', result.stdout)
+
+    def test_corruption_between_download_and_install_stops_the_image_step_and_cache_reuse(self):
+        with patch.object(rootfs, 'HERE', self.here):
+            env = image.spelling_files()
+            path = Path(env['SPELLING_DIC'])
+            path.write_bytes(b'1\nother\n')
+            result = self.stage(self.cache.parent / 'root', env)
+            self.assertNotEqual(result.returncode, 0)
+            self.assertIn('en_US.dic: FAILED', result.stdout)
+            with self.assertRaisesRegex(SystemExit, 'SHA-256'):
+                image.spelling_files()
+            self.assertFalse(path.exists())
+
+
 class RustToolchain(PinFixture):
     """The desktop is built with the Rust the configuration pins, installed
     once for each pin."""
@@ -545,6 +623,8 @@ class BuildFixture(unittest.TestCase):
                      ('BUILD_ROOT', self.work / 'buildroot'), ('KEY', self.work / 'id_ed25519'),
                      ('preflight', lambda **kw: None), ('opencode', lambda: Path('/opencode')),
                      ('opencode_license', lambda: Path('/opencode-license')),
+                     ('spelling_files', lambda: dict(SPELLING_AFF='/rules', SPELLING_DIC='/words',
+                                                     SPELLING_NOTICE='/notice')),
                      ('rust_toolchain', lambda: Path('/rust')),
                      ('appimage_runtime', lambda: Path('/appimage-runtime')),
                      ('ACCOUNT_FILE', Path(temporary.name) / 'account.json')]),
@@ -858,6 +938,11 @@ class Desktop(BuildFixture):
         self.assertEqual(lab['XBPS'], '/xbps-static/usr/bin')
         self.assertTrue(lab['STUB_MODEL'].endswith('lab/void/stub_model.py'))
         self.assertEqual(lab['OPENCODE'], '/opencode')
+        for env in (person, lab):
+            self.assertEqual((env['SPELLING_AFF'], env['SPELLING_DIC'], env['SPELLING_NOTICE']),
+                             ('/rules', '/words', '/notice'))
+        self.assertIn('sh "$REPO_ROOT/base/host/install-spelling.sh" "$R"',
+                      (rootfs.HERE / 'host/image.sh').read_text())
 
     def test_base_carries_the_packages_of_the_commands_people_expect(self):
         for pkg in ('ncurses', 'iputils', 'traceroute', 'mdocml', 'man-pages', 'file', 'e2fsprogs', 'iw',

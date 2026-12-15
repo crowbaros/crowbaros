@@ -5,7 +5,10 @@ import sys
 
 
 COLOR = re.compile(r'\x1b\[[0-9;]*[mK]')
-BINARY = re.compile(r'Running .* \(.*/([A-Za-z0-9_-]+)-[a-f0-9]+\)')
+BINARY = re.compile(
+    r'Running (?:unittests (src/(?:lib|main)\.rs)|.*) \(.*?/'
+    r'(?:build/([A-Za-z0-9_-]+)/[a-f0-9]+/out/)?([A-Za-z0-9_-]+)-[a-f0-9]+\)'
+)
 RESULT = re.compile(
     r'test result: (?:ok|FAILED)\. (\d+) passed; (\d+) failed; (\d+) ignored; '
     r'\d+ measured; \d+ filtered out; finished in (\d+(?:\.\d+)?)s'
@@ -18,7 +21,8 @@ def suites(lines):
         sys.stdout.buffer.write(raw)
         line = COLOR.sub('', raw.decode(errors='replace')).strip()
         if binary := BINARY.fullmatch(line):
-            name = binary[1]
+            source, package, target = binary.groups()
+            name = f'{package} / {source or target}' if package else target
         elif docs := re.fullmatch(r'Doc-tests ([A-Za-z0-9_-]+)', line):
             name = docs[1] + ' docs'
         elif name and (result := RESULT.fullmatch(line)):
