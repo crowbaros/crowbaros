@@ -88,7 +88,7 @@ fn about_keeps_the_full_value_with_each_label_on_refresh(cx: &mut TestAppContext
     let (_, cx) = cx.add_window_view(|w, cx| Settings::new(paths, backends, w, cx));
     resize(cx, 980., 720.);
     click_control(cx, Role::Tab, "About");
-    for (index, width, height) in [(0, 980., 720.), (1, 213., 133.), (2, 704., 480.)] {
+    for (index, width, height) in [(0, 980., 720.), (1, 213., 133.), (2, 640., 400.), (3, 704., 480.)] {
         resize(cx, width, height);
         if index > 0 {
             keypress(cx, "f5");
@@ -112,10 +112,11 @@ fn about_keeps_the_full_value_with_each_label_on_refresh(cx: &mut TestAppContext
             let node = tree.nodes.iter().find(|(id, _)| *id == detail.id).unwrap();
             assert_eq!(node.1.description(), Some(value.as_str()));
         }
-        if width == 213. {
+        if width < 704. {
             let status = report.find(Role::Status, "Details loaded").unwrap();
             let node = tree.nodes.iter().find(|(id, _)| *id == status.id).unwrap();
-            assert_eq!(node.1.description(), Some("example-computer-1 · Linux 6.18.1-example"));
+            let summary = format!("example-computer-{index} · Linux 6.18.{index}-example");
+            assert_eq!(node.1.description(), Some(summary.as_str()));
         }
     }
 }
