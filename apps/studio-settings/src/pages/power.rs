@@ -290,16 +290,8 @@ impl SettingsPage for PowerPage {
         self.choices.close(window, cx)
     }
 
-    fn prepare_render(
-        &mut self,
-        _: Palette,
-        window: &mut Window,
-        refresh: &gpui::FocusHandle,
-        _: &mut Context<Settings>,
-    ) {
-        if refresh.is_focused(window) {
-            self.choices.hide();
-        }
+    fn prepare_render(&mut self, _: Palette, window: &mut Window, _: &gpui::FocusHandle, cx: &mut Context<Settings>) {
+        self.choices.prepare(window, cx);
     }
 
     fn render(&self, p: Palette, window: &Window, cx: &Context<Settings>) -> Div {

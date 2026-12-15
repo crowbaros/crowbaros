@@ -35,6 +35,7 @@ impl Field {
 }
 
 struct List {
+    reader: FocusHandle,
     trigger: FocusHandle,
     items: Vec<FocusHandle>,
 }
@@ -54,6 +55,15 @@ impl Choices {
 
     pub(super) fn hide(&mut self) {
         self.0 = None;
+    }
+
+    pub(super) fn prepare(&mut self, window: &Window, cx: &Context<Settings>) {
+        if let Some(list) = &self.0
+            && !list.reader.contains_focused(window, cx)
+            && !list.items.iter().any(|item| item.is_focused(window))
+        {
+            self.hide();
+        }
     }
 
     pub(super) fn rows<'a>(
@@ -165,13 +175,13 @@ impl Rows<'_> {
             )
             .child(layout::disclosure(open));
         let trigger = activate(main, enabled, cx, move |this, w, cx| {
-            let choices = owner(this);
             if open {
-                choices.close(w, cx);
+                owner(this).close(w, cx);
             } else {
                 let items: Vec<_> = (0..count).map(|_| cx.focus_handle()).collect();
                 w.focus(&items[selected.unwrap_or(0)], cx);
-                choices.0 = Some(List {
+                owner(this).0 = Some(List {
+                    reader: this.navigation.reader.clone(),
                     trigger: focus.clone(),
                     items,
                 });
