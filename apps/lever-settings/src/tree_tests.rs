@@ -76,6 +76,16 @@ fn setup_actions_are_available_at_the_minimum_size(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+fn connecting_to_lever_announces_progress_before_the_harnesses_arrive(cx: &mut TestAppContext) {
+    let (_, window) = open("connecting", cx);
+    let tree = assert_window_tree(window);
+    let status = tree.find(Role::Status, "Connecting to Lever…").unwrap();
+    assert!(!status.hidden && status.bounds.is_some());
+    assert!(tree.find(Role::Button, "Check harnesses").unwrap().disabled);
+    assert!(tree.find(Role::Button, "Add harness").unwrap().disabled);
+}
+
+#[gpui::test]
 fn offline_settings_announce_unavailable_actions_and_keep_navigation(cx: &mut TestAppContext) {
     let (view, window) = open("stopped", cx);
     let tree = assert_window_tree(window);

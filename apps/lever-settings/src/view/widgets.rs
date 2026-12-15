@@ -900,9 +900,21 @@ pub(super) fn status_text(id: &'static str, text: &str, color: u32) -> Stateful<
 pub(crate) fn disconnected_notice(detail: Option<&str>, palette: UiPalette) -> Div {
     let Some(detail) = detail else {
         return div()
-            .text_size(px(TEXT_BODY))
-            .text_color(rgb(palette.muted))
-            .child("Connecting to Lever…");
+            .w_full()
+            .flex_none()
+            .px(px(16.))
+            .py(px(12.))
+            .rounded(px(RADIUS_CONTROL))
+            .bg(rgb(palette.surface))
+            .flex()
+            .items_center()
+            .gap(px(8.))
+            .child(Icon::progress(16., palette.signal_fg()))
+            .child(
+                message("connection-status", "Connecting to Lever…".into(), palette.text)
+                    .text_size(px(TEXT_LABEL))
+                    .font_weight(FontWeight::SEMIBOLD),
+            );
     };
     div()
         .w_full()
