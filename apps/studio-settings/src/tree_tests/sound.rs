@@ -800,11 +800,14 @@ fn opening_sound_with_a_long_default_name_keeps_the_level_and_controls_in_view()
     devices.update(1, |ep| ep.name = name.into());
     devices.sync(&view, cx);
     let scroll = cx.read(|cx| view.read(cx).navigation.content.clone());
-    for (width, height) in [(213., 133.), (209., 129.), (356., 145.)] {
+    for (width, height) in [(213., 133.), (209., 129.), (356., 145.), (213., 395.)] {
         resize(cx, width, height);
         keypress(cx, "home");
         let area = scroll.bounds();
         let title = cx.debug_bounds("Default output name").unwrap();
+        if height > 300. {
+            assert!(title.size.height >= px(48.));
+        }
         assert!(
             title.top() >= area.top() && title.top() + px(16.) <= area.bottom(),
             "{width}: {title:?}"
@@ -893,4 +896,33 @@ fn the_bar_stays_still_as_the_volume_preview_gains_or_loses_digits() {
     }
     release(cx, middle);
     assert_eq!(devices.changes(), vec![Change::Volume(2, 50)]);
+}
+
+#[test]
+fn the_first_device_keeps_its_default_action_in_view_when_none_is_selected() {
+    let platform = gpui_platform::current_platform(true);
+    let mut app = TestAppContext::build_with_text_system(gpui::TestDispatcher::new(0), None, platform.text_system());
+    app.update(crowbar_ui::load_fonts);
+    let dir = tempfile::tempdir().unwrap();
+    let (devices, view, cx) = open(&mut app, &dir);
+    let name = "Conference Speakers with Echo Cancellation";
+    devices.update(1, |ep| {
+        ep.is_default = false;
+        ep.name = name.into();
+    });
+    devices.sync(&view, cx);
+    for (width, height) in [(209., 129.), (213., 133.)] {
+        resize(cx, width, height);
+        let scale = cx.update(|w, _| f64::from(w.scale_factor()));
+        for (role, label) in [
+            (Role::Slider, format!("{name} volume")),
+            (Role::Switch, format!("Mute {name}")),
+            (Role::Button, format!("Set {name} as default")),
+        ] {
+            visible(cx, role, &label);
+            let bounds = assert_window_tree(cx).find(role, &label).unwrap().bounds.unwrap();
+            assert!(bounds.height() >= 24. * scale, "{label}: {bounds:?}");
+        }
+    }
+    assert!(devices.changes().is_empty());
 }
