@@ -157,9 +157,12 @@ workspaces, lock by Super+L and by the bar's button, Ctrl+Alt+Enter neither
 locking nor unlocking, the suspend hook's lock, a restart of the compositor's
 service mid-session that comes back locked behind the lock screen, with an
 app's window behind it hearing none of the keys typed, Settings
-preview/Save/Undo, and relaunch. It checks saved appearance, and a file the
-person wrote in their home, after a clean reboot, service identities, linked
-libraries, binary hashes, render activity, and shell restart. It checks that a
+preview/Save/Undo, and relaunch. It visits all nine system pages by keyboard
+in Dark before saving Light, then in Light after reboot. Each capture waits
+for that page to load. The Light pass also checks volume and mute in Sound.
+The check verifies that the saved appearance and a file in the person’s home
+survive a clean reboot. It also checks service identities, linked libraries,
+binary hashes, render activity, and shell restart. It checks that a
 PNG and a PDF open through their MIME defaults in Viewer, with Dark and Light
 captures, and exercises zoom, rotation, metadata, PDF page navigation, and search.
 Viewer checks also browse independently loaded thumbnails, copy image pixels
@@ -268,6 +271,17 @@ row before, at the confirm, during, and after are in the run's directory, as
 `lever-settings-install-*.png`.
 
 The focused `lab/void/desktop_check.py --only snapshots` check creates a named system snapshot, changes system and personal files, stages a restore and boots it. It checks that edits, additions and deletions in the person’s home all survive.
+
+### Checking Studio Settings captures
+
+Pair each `06*-settings-*-dark.png` with the corresponding
+`05*-settings-*-light.png` in the run directory. The page heading and the
+focused sidebar entry should agree in both images. The palette should
+change across the whole page, including the sidebar and footer.
+
+| `06f-settings-defaults-dark.png` | `05f-settings-defaults-light.png` |
+| --- | --- |
+| ![Default Apps selected in the dark sidebar with six categories visible](docs/assets/settings-defaults-dark.webp) | ![Default Apps selected in the light sidebar with the same six categories visible](docs/assets/settings-defaults-light.webp) |
 
 ## The ask card's captures
 

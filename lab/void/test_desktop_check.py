@@ -76,6 +76,151 @@ class NotificationCardsReadTheirOwnLog(unittest.TestCase):
         self.assertNotIn('wait_logged(session, ', body)
 
 
+class StudioSettingsNavigation(unittest.TestCase):
+    pages = ['displays', 'network', 'sound', 'bluetooth', 'input', 'power', 'defaults', 'about', 'storage']
+
+    def setUp(self):
+        self.enterContext(patch.object(apps.time, 'sleep'))
+        self.session = Mock(spec=desktop_session.DesktopSession)
+        self.actions = []
+        self.session.key.side_effect = lambda *keys: self.actions.append('+'.join(keys))
+        self.session.capture.side_effect = self.actions.append
+        self.session.click.side_effect = lambda x, y: self.actions.append((x, y))
+        self.session.app_log.return_value = ''
+        self.session.shell_log.return_value = ''
+        self.session.snapshot.return_value = {'clients': [{'class': 'foot'}], 'active': {'address': ''}}
+        self.session.person.return_value = ('person', '/home/person')
+        self.session.run.return_value = ''
+        self.session.wait.return_value = {'class': 'com.crowbaros.StudioSettings', 'theme': 'light'}
+
+    def visits(self, theme):
+        prefix = '05' if theme == 'light' else '06'
+        steps = []
+        for suffix, page in zip(['', *'abcdefgh'], self.pages, strict=True):
+            steps.extend(['ctrl+l', 'tab', 'ret', f'{prefix}{suffix}-settings-{page}-{theme}'])
+            if theme == 'light' and page == 'sound':
+                steps.extend(['tab'] * 7 + ['left', 'tab', 'spc'])
+        return steps
+
+    def test_each_page_waits_for_its_own_new_load_before_capture(self):
+        events = ['system' if page == 'about' else page for page in self.pages]
+        self.session.app_log.return_value = ''.join(f'STUDIO event={event}-loaded old\n' for event in events)
+        loaded = []
+
+        def wait(name, probe):
+            event = events[len(loaded)]
+            self.assertEqual(self.actions[-1], 'ret')
+            self.assertEqual(len(loaded), self.session.capture.call_count)
+            self.assertFalse(probe(), name)
+            self.session.app_log.return_value += 'STUDIO event=other-loaded new\n'
+            self.assertFalse(probe(), name)
+            self.session.app_log.return_value += f'STUDIO event={event}-loaded new\n'
+            self.assertTrue(probe(), name)
+            loaded.append(event)
+
+        self.session.wait.side_effect = wait
+        apps.visit_settings_pages(self.session, 'dark')
+        self.assertEqual(loaded, events)
+        self.assertEqual(self.actions, self.visits('dark'))
+        self.session.run.assert_not_called()
+
+    def test_launch_waits_for_a_fresh_theme_and_the_focused_settings_window(self):
+        active = {'class': 'com.crowbaros.StudioSettings', 'address': 'settings'}
+        self.session.app_log.return_value = 'STUDIO event=opened theme=Dark studio=false\n'
+
+        def wait(name, probe):
+            self.assertFalse(probe(), name)
+            if self.session.wait.call_count == 1:
+                self.session.app_log.return_value += 'STUDIO event=opened theme=Light studio=false\n'
+                self.assertFalse(probe(), name)
+                self.session.app_log.return_value += 'STUDIO event=opened theme=Dark studio=false\n'
+            else:
+                self.session.snapshot.return_value = {'active': active}
+            result = probe()
+            self.assertTrue(result, name)
+            return result
+
+        self.session.wait.side_effect = wait
+        self.assertEqual(apps.launch_settings(self.session, 'Dark'), active)
+        self.assertEqual(self.actions, [(720, 935)])
+
+    def test_the_light_pass_gets_back_to_the_sidebar_from_mute_before_bluetooth(self):
+        events = iter([
+            'opened theme=Light studio=false', 'displays-loaded count=1',
+            'network-loaded ethernet=1 wifi=unavailable', 'sound-loaded sinks=1 sources=0',
+            'sound-synced sinks=1 sources=0', 'sound-updated id=1 op=volume', 'sound-updated id=1 op=mute',
+            'bluetooth-loaded state=unavailable devices=0', 'input-loaded live=true',
+            'power-loaded live=true', 'defaults-loaded count=6', 'system-loaded hostname=example',
+            'storage-loaded volumes=1',
+        ])
+
+        def wait(name, probe):
+            result = probe()
+            if not result:
+                self.session.app_log.return_value += 'STUDIO event=' + next(events) + '\n'
+                result = probe()
+            self.assertTrue(result, name)
+            return result
+
+        self.session.wait.side_effect = wait
+        self.session.snapshot.return_value = {'active': {'class': 'com.crowbaros.StudioSettings'}}
+        self.session.run.side_effect = ['digest  settings', '', 'Volume: 0.60', 'Volume: 0.60 [MUTED]', '', 'btrfs']
+        self.session.check.side_effect = lambda name, result, *_: self.assertTrue(result, name)
+        apps.studio_settings_pages_flow(self.session, {'class': 'com.crowbaros.StudioSettings'},
+                                        {'crowbaros-studio-settings': 'digest'})
+        self.assertIsNone(next(events, None))
+        self.assertEqual(self.actions, [(720, 935), '04-restored-after-reboot', *self.visits('light')])
+
+    def test_save_and_undo_wait_for_fresh_events_in_the_active_session(self):
+        settings = {'class': 'com.crowbaros.StudioSettings', 'address': 'settings'}
+        terminal = {'class': 'foot', 'address': 'terminal'}
+        saved = {'theme': 'light'}
+        events = [
+            'preview theme=Light studio=false', 'saved theme=Light studio=false',
+            'preview theme=WarmPaper studio=false', 'undo',
+        ]
+        self.session.app_log.return_value = ''.join(f'STUDIO event={event}\n' for event in events)
+        self.session.shell_log.return_value = 'SHELL appearance theme=Light\n'
+        self.session.preferences.return_value = None
+        self.session.check.side_effect = lambda name, result, *_: self.assertTrue(result, name)
+
+        def click(x, _y):
+            active = {680: terminal, 80: {'address': ''}, 60: terminal, 720: settings}[x]
+            self.session.snapshot.return_value = {
+                'clients': [terminal], 'active': active, 'workspace': 2 if x == 80 else 1,
+            }
+
+        def wait(name, probe):
+            result = probe()
+            if not result:
+                event = events.pop(0)
+                self.session.app_log.return_value += f'STUDIO event={event}\n'
+                result = probe()
+                if event.startswith('saved '):
+                    self.session.preferences.return_value = saved
+                    self.session.shell_log.return_value += 'SHELL appearance theme=Light\n'
+            self.assertTrue(result, name)
+            return result
+
+        self.session.click.side_effect = click
+        self.session.wait.side_effect = wait
+        with patch.object(apps, 'launch_settings', return_value=settings), \
+                patch.object(apps, 'visit_settings_pages'), patch.object(shell, 'bar_follows_workspaces'):
+            self.assertEqual(apps.studio_settings_appearance_flow(self.session, terminal), (settings, saved))
+        self.assertEqual(events, [])
+
+    def test_dark_captures_precede_the_first_save_and_the_gallery_has_keyboard_focus(self):
+        with patch.object(shell, 'bar_follows_workspaces'):
+            apps.studio_settings_appearance_flow(self.session, {'address': 'terminal'})
+        self.assertIn('ctrl+l', self.actions)
+        first = self.actions.index('ctrl+l')
+        self.assertEqual(self.actions[first:], [
+            *self.visits('dark'), 'ctrl+l', *(['shift+tab'] * len(self.pages)), 'ret',
+            'ctrl+f', 'ret', 'right', 'ctrl+s', '03-settings-saved', 'right', 'ctrl+z', 'ctrl+q', (720, 935),
+        ])
+        self.session.run.assert_not_called()
+
+
 class StudioPicker(unittest.TestCase):
     def test_waits_for_files_and_for_each_decoded_picture_before_continuing(self):
         session = Mock()
