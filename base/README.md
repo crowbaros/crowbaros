@@ -693,7 +693,9 @@ their Git blob IDs with the commit, run
 `sha256sum crowbaros.txt` in `base/desktop/spelling/`. Update the revision
 and four checksums together. Repeat the
 [engine checks](../docs/development/spelling-plan.md#dictionary-qualification)
-on that pair and run `python3 -m unittest discover -s base`.
+on that pair, run the
+[pinned dictionary test](../docs/development/spelling-plan.md#verifying-a-dictionary-refresh)
+and run `python3 -m unittest discover -s base`.
 
 ## Offline appearance
 

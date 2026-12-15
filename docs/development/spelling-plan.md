@@ -196,6 +196,17 @@ It gives the three vocabularies one ranking policy with existing
 workspace dependencies. A normal lookup never walks the suggestion
 candidates. The parser and ranking belong to CrowbarOS to maintain.
 
+### Verifying a dictionary refresh
+
+Stage `en_US.aff`, `en_US.dic` and the reviewed `crowbaros.txt` together.
+Set `SPELLING_DATA_DIR` to the absolute path of that directory, or
+leave it unset on a system with those files installed by Base. Run
+`cargo test --locked -p crowbar-spelling tests::pinned_english -- --ignored --exact`
+from the workspace. The check uses the production loader, compiled pins,
+drawer example and common corrections. It needs no network access.
+Routine CI uses synthetic data and leaves this refresh check to the
+person qualifying the files.
+
 ## Delivery and acceptance
 
 | Issue | Needs | Outcome |

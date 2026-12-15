@@ -51,18 +51,18 @@ fn replacement(typed: &str, candidate: &str, preferred: bool) -> String {
     if preferred {
         return candidate.to_owned();
     }
-    let mut result = if typed.contains('’') {
+    let result = if typed.contains('’') {
         candidate.replace('\'', "’")
     } else {
         candidate.to_owned()
     };
     if typed.starts_with(char::is_uppercase) {
-        if typed.contains(char::is_lowercase) {
-            if let Some(initial) = result.get_mut(..1) {
-                initial.make_ascii_uppercase();
-            }
-        } else {
-            result.make_ascii_uppercase();
+        if !typed.contains(char::is_lowercase) {
+            return result.to_uppercase();
+        }
+        let mut letters = result.chars();
+        if let Some(initial) = letters.next() {
+            return initial.to_uppercase().chain(letters).collect();
         }
     }
     result

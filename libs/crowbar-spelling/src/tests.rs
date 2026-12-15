@@ -329,3 +329,70 @@ fn an_interrupted_load_leaves_no_snapshot_and_can_retry() {
     let checker = Checker::shared(&cache, || english::expand(AFFIXES, ENGLISH)).unwrap();
     assert_eq!(checker.check("installation"), Check::Shipped);
 }
+
+#[test]
+fn ordinary_words_with_non_ascii_letters_follow_capitalization() {
+    let checker = Checker::shared(&Mutex::new(None), || english::expand("SET UTF-8", "2\néclair\ncafé")).unwrap();
+    assert_eq!(checker.suggestions("Écliar")[0], "Éclair");
+    assert_eq!(checker.suggestions("CAFE")[0], "CAFÉ");
+}
+
+#[test]
+#[ignore = "requires the verified files staged for a Base dictionary refresh"]
+fn pinned_english() {
+    let checker = Checker::shared(&Mutex::new(None), || match std::env::var_os("SPELLING_DATA_DIR") {
+        Some(dir) => load::verified(Path::new(&dir), load::PINS),
+        None => load::installed(),
+    })
+    .unwrap();
+    let text = "$review the instalation notes in README.md";
+    let flagged = Prose::Drawer
+        .words(text, &[])
+        .into_iter()
+        .map(|range| &text[range])
+        .filter(|word| checker.check(word) == Check::Misspelled)
+        .collect::<Vec<_>>();
+    assert_eq!(flagged, ["instalation"]);
+    for word in [
+        "notes",
+        "writing",
+        "organizing",
+        "don't",
+        "don’t",
+        "CrowbarOS",
+        "GPUI",
+        "runit",
+        "Wayland",
+    ] {
+        assert_eq!(checker.check(word), Check::Shipped, "{word}");
+    }
+    for (typo, expected) in [
+        ("instalation", "installation"),
+        ("teh", "the"),
+        ("recieve", "receive"),
+        ("seperate", "separate"),
+        ("speling", "spelling"),
+        ("definately", "definitely"),
+        ("raeding", "reading"),
+        ("feilds", "fields"),
+        ("levr", "lever"),
+        ("Levr", "Lever"),
+        ("RNUIT", "runit"),
+        ("CrobwarOS", "CrowbarOS"),
+    ] {
+        assert_eq!(
+            checker.suggestions(typo).first().map(String::as_str),
+            Some(expected),
+            "{typo}"
+        );
+    }
+    let learned = checker.with_personal(["Omarchy"]);
+    assert_eq!(learned.suggestions("Omachry")[0], "Omarchy");
+    assert!(
+        !learned
+            .with_personal([])
+            .suggestions("Omachry")
+            .iter()
+            .any(|s| s == "Omarchy")
+    );
+}

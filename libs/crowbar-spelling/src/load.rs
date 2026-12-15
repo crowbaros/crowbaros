@@ -6,7 +6,7 @@ use sha2::{Digest, Sha256};
 
 use super::{Source, Unavailable, Words, english, insert};
 
-const PINS: &str = include_str!("../../../base/desktop/spelling/SHA256SUMS");
+pub(super) const PINS: &str = include_str!("../../../base/desktop/spelling/SHA256SUMS");
 
 pub(super) fn installed() -> Result<Words, Unavailable> {
     verified(Path::new("/usr/share/crowbaros/spelling"), PINS)
