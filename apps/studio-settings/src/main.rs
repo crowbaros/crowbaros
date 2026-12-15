@@ -565,6 +565,14 @@ impl Render for Settings {
                 d.track_focus(focus)
                     .role(Role::Group)
                     .aria_label(format!("{} settings", self.page.label()))
+                    .on_action(cx.listener(|this, _: &Next, w, cx| {
+                        this.pages.active_mut(this.page).close_choices(w, cx);
+                        cx.propagate();
+                    }))
+                    .on_action(cx.listener(|this, _: &Previous, w, cx| {
+                        this.pages.active_mut(this.page).close_choices(w, cx);
+                        cx.propagate();
+                    }))
             });
 
         let viewport = div()

@@ -2,6 +2,7 @@
 //! Window-tree audit and tree-driven click tests for Studio Settings (#542).
 
 mod accents;
+mod choices;
 mod compact;
 mod device_pages;
 mod history;
@@ -2697,17 +2698,21 @@ pub(crate) mod tests {
 
         click_control(cx, Role::Tab, "Input");
         let input = assert_window_tree(cx);
-        assert!(input.find(Role::RadioButton, "Keyboard layout: English (US)").is_some());
         assert!(input.find(Role::Switch, "Natural scrolling").is_some());
-
-        click_control(cx, Role::Tab, "Power");
-        let power = assert_window_tree(cx);
+        click_control(cx, Role::Button, "Keyboard layout: English (US)");
         assert!(
-            power
-                .find(Role::RadioButton, "Automatic screen lock: 5 minutes")
+            assert_window_tree(cx)
+                .find(Role::RadioButton, "Keyboard layout: English (US)")
                 .is_some()
         );
-        assert!(power.find(Role::RadioButton, "Automatic suspend: Never").is_some());
+        keypress(cx, "escape");
+
+        click_control(cx, Role::Tab, "Power");
+        for field in ["Screen lock: 5 minutes", "Suspend: Never"] {
+            click_control(cx, Role::Button, field);
+            assert!(assert_window_tree(cx).find(Role::RadioButton, field).is_some());
+            keypress(cx, "escape");
+        }
 
         click_control(cx, Role::Tab, "Default Apps");
         let defaults = assert_window_tree(cx);

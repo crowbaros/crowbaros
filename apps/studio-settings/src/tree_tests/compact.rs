@@ -393,22 +393,11 @@ fn a_long_settings_error_leaves_the_draft_and_recovery_controls_reachable(cx: &m
     assert!(assert_window_tree(cx).find(Role::Button, "Error details").is_none());
 }
 
-#[gpui::test]
-fn a_repeated_click_cannot_confirm_the_restore_under_the_pointer(cx: &mut TestAppContext) {
+pub(super) fn repeated_click(cx: &mut VisualTestContext, role: Role, label: &str) {
     use gpui::{MouseButton, MouseDownEvent, MouseUpEvent};
-    let dir = tempfile::tempdir().unwrap();
-    let (paths, backends) = super::history::setup(&dir);
-    let store = paths.theme_store();
-    let before = store.display_appearance().unwrap();
-    cx.update(crate::bind_settings_keys);
-    let (_, cx) = cx.add_window_view(|w, cx| Settings::new(paths, backends, w, cx));
-    resize(cx, 213., 133.);
-    keypress(cx, "ctrl-h");
-    keypress(cx, "enter");
-    focused(cx, Role::Button, "Cancel");
     let scale = cx.update(|w, _| w.scale_factor());
     let position = assert_window_tree(cx)
-        .find(Role::Button, "Confirm restore")
+        .find(role, label)
         .unwrap()
         .center_logical(scale)
         .unwrap();
@@ -427,6 +416,21 @@ fn a_repeated_click_cannot_confirm_the_restore_under_the_pointer(cx: &mut TestAp
         click_count: 2,
     });
     cx.run_until_parked();
+}
+
+#[gpui::test]
+fn a_repeated_click_cannot_confirm_the_restore_under_the_pointer(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let (paths, backends) = super::history::setup(&dir);
+    let store = paths.theme_store();
+    let before = store.display_appearance().unwrap();
+    cx.update(crate::bind_settings_keys);
+    let (_, cx) = cx.add_window_view(|w, cx| Settings::new(paths, backends, w, cx));
+    resize(cx, 213., 133.);
+    keypress(cx, "ctrl-h");
+    keypress(cx, "enter");
+    focused(cx, Role::Button, "Cancel");
+    repeated_click(cx, Role::Button, "Confirm restore");
     assert_eq!(store.display_appearance().unwrap().revision(), before.revision());
     focused(cx, Role::Button, "Cancel");
     click_control(cx, Role::Button, "Confirm restore");

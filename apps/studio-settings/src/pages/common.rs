@@ -98,8 +98,7 @@ pub(crate) fn page_header(
     p: Palette,
     window: &Window,
 ) -> Option<Div> {
-    let compact = crate::layout::Layout::fit(window) == crate::layout::Layout::Compact;
-    if compact && live.is_none() {
+    if crate::layout::Layout::fit(window) == crate::layout::Layout::Compact {
         return None;
     }
     Some(
@@ -107,28 +106,26 @@ pub(crate) fn page_header(
             .flex()
             .items_start()
             .gap_4()
-            .when(!compact, |row| {
-                row.child(
-                    div()
-                        .flex_1()
-                        .min_w_0()
-                        .flex()
-                        .flex_col()
-                        .gap_1()
-                        .child(
-                            div()
-                                .id("settings-page-title")
-                                .role(gpui::Role::Heading)
-                                .aria_label(title)
-                                .text_size(px(TEXT_TITLE))
-                                .font_weight(FontWeight::BOLD)
-                                .child(title),
-                        )
-                        .child(div().text_size(px(TEXT_BODY)).text_color(rgb(p.muted)).child(subtitle)),
-                )
-            })
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .flex()
+                    .flex_col()
+                    .gap_1()
+                    .child(
+                        div()
+                            .id("settings-page-title")
+                            .role(gpui::Role::Heading)
+                            .aria_label(title)
+                            .text_size(px(TEXT_TITLE))
+                            .font_weight(FontWeight::BOLD)
+                            .child(title),
+                    )
+                    .child(div().text_size(px(TEXT_BODY)).text_color(rgb(p.muted)).child(subtitle)),
+            )
             .when_some(live, |row, live| {
-                let label = if live { "Live via Fulcrum" } else { "Saved locally" };
+                let label = scope_label(live);
                 row.child(
                     badge(label, p, live)
                         .id("settings-scope")
@@ -137,6 +134,10 @@ pub(crate) fn page_header(
                 )
             }),
     )
+}
+
+pub(super) fn scope_label(live: bool) -> &'static str {
+    if live { "Live via Fulcrum" } else { "Saved locally" }
 }
 
 /// Calm single-message loading/empty card.

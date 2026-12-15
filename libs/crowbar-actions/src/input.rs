@@ -45,7 +45,13 @@ pub const LAYOUTS: [(&str, &str); 8] = [
 
 pub const REPEAT_RATES: [i32; 5] = [15, 25, 35, 50, 65];
 pub const REPEAT_DELAYS: [i32; 5] = [150, 200, 300, 450, 600];
-pub const POINTER_SPEEDS: [(i32, &str); 5] = [(-6, "Slow"), (-3, "Slower"), (0, "Default"), (4, "Faster"), (8, "Fast")];
+pub const POINTER_SPEEDS: [(i32, &str); 5] = [
+    (-6, "Very slow"),
+    (-3, "Slower"),
+    (0, "Default"),
+    (4, "Faster"),
+    (8, "Very fast"),
+];
 
 /// Validates layout syntax and checks that the layout exists in the installed
 /// XKB `! layout` registry (used for new offline layout requests when Fulcrum

@@ -385,6 +385,8 @@ impl Settings {
         let notice = match self.page {
             PageId::Appearance => self.pages.appearance.state.compact_notice(),
             PageId::Displays => self.pages.displays.state.compact_notice(),
+            PageId::Input => self.pages.input.state.compact_notice(),
+            PageId::Power => self.pages.power.state.compact_notice(),
             _ => None,
         };
         let label = match (scope, notice) {

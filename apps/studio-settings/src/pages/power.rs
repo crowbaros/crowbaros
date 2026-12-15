@@ -7,15 +7,16 @@
 use crate::Settings;
 use crate::async_state::{AsyncData, AsyncState};
 use crate::pages::SettingsPage;
-use crate::pages::common::{message_card, page_header, toggled};
+use crate::pages::choices::{self, Choices, Field};
+use crate::pages::common::{message_card, page_header};
 use crate::theme::Palette;
 use crowbar_actions::fulcrum::FulcrumBridge;
 use crowbar_actions::power::{
     self, LOCK_TIMEOUTS, Power, PowerPaths, PowerSetArgs, PowerSettings, SUSPEND_TIMEOUTS, format_timeout,
 };
 use crowbar_actions::watch::PowerSnapshot;
-use crowbar_ui::{action_chip, badge, card, divider, section_header};
-use gpui::{Context, Div, Role, Window, div, prelude::*};
+use crowbar_ui::{TEXT_SUPPORTING, card};
+use gpui::{Context, Div, Window, div, prelude::*, px, rgb};
 use std::sync::Arc;
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -78,13 +79,8 @@ impl PowerState {
     pub(crate) fn finish_apply(&mut self, result: Result<Power, String>) -> Result<Power, String> {
         match result {
             Ok(applied) => {
-                let status = if applied.live {
-                    "Power & lock timers updated live."
-                } else {
-                    "Power & lock timers saved."
-                };
                 self.async_state
-                    .finish_mutation_ok(PowerData::from(applied.clone()), status);
+                    .finish_mutation_ok(PowerData::from(applied.clone()), "Power settings saved.");
                 Ok(applied)
             }
             Err(err) => {
@@ -146,6 +142,10 @@ impl PowerState {
         }
     }
 
+    pub(crate) fn compact_notice(&self) -> Option<&'static str> {
+        choices::notice(&self.async_state, self.live(), "Saved")
+    }
+
     pub(crate) fn footer_status(&self) -> String {
         if !self.async_state.status.is_empty() {
             self.async_state.status.clone()
@@ -168,14 +168,21 @@ pub(crate) struct PowerPage {
     pub(crate) state: PowerState,
     paths: PowerPaths,
     bridge: Arc<dyn FulcrumBridge>,
+    choices: Choices,
+    lock: Field,
+    suspend: Field,
 }
 
 impl PowerPage {
-    pub(crate) fn new(paths: PowerPaths, bridge: Arc<dyn FulcrumBridge>) -> Self {
+    pub(crate) fn new(paths: PowerPaths, bridge: Arc<dyn FulcrumBridge>, cx: &mut Context<Settings>) -> Self {
         Self {
             state: PowerState::new(),
             paths,
             bridge,
+            choices: Choices::default(),
+            lock: Field::new("Screen lock", cx),
+            suspend: Field::new("Suspend", cx)
+                .described_by("CrowbarOS saves your choice. Automatic suspend is unavailable."),
         }
     }
 
@@ -271,10 +278,22 @@ impl SettingsPage for PowerPage {
         self.state.async_state.error().map(str::to_string)
     }
 
+    fn on_leave(&mut self, _: &mut Context<Settings>) {
+        self.choices.hide();
+    }
+
+    fn close_choices(&mut self, window: &mut Window, cx: &mut Context<Settings>) -> bool {
+        self.choices.close(window, cx)
+    }
+
+    fn prepare_render(&mut self, _: Palette, window: &mut Window, _: &gpui::FocusHandle, _: &mut Context<Settings>) {
+        self.choices.prepare(window);
+    }
+
     fn render(&self, p: Palette, window: &Window, cx: &Context<Settings>) -> Div {
         let page = div().flex().flex_col().gap_4().children(page_header(
             "Power & Lock",
-            "Automatic screen lock and sleep timers.",
+            "Screen lock and suspend preferences.",
             self.state.live(),
             p,
             window,
@@ -288,88 +307,56 @@ impl SettingsPage for PowerPage {
             return page.child(message_card(p, "Choose Refresh to read power settings again."));
         };
         let current = &data.settings;
-
-        let lock_card = card(p)
-            .p_4()
-            .gap_3()
-            .child(
-                div()
-                    .flex()
-                    .items_center()
-                    .justify_between()
-                    .gap_3()
-                    .child(section_header(
-                        "Automatic screen lock",
-                        Some("Locks the session through Fulcrum when idle. Media playback can inhibit automatic locking."),
-                        p,
-                    ))
-                    .child(badge(
-                        format_timeout(current.lock_after_secs),
-                        p,
-                        current.lock_after_secs > 0,
-                    )),
-            )
-            .child(divider(p))
-            .child(div().flex().flex_wrap().gap_2().children(
-                LOCK_TIMEOUTS.into_iter().enumerate().map(|(i, (secs, label))| {
-                    let selected = current.lock_after_secs == secs;
-                    let change = PowerSetArgs {
-                        lock_after_secs: Some(secs),
-                        suspend_after_secs: None,
-                    };
-                    action_chip(("power-lock", i), label, p, selected)
-                        .role(Role::RadioButton)
-                        .aria_label(format!("Automatic screen lock: {label}"))
-                        .aria_toggled(toggled(selected))
-                        .on_click(cx.listener(move |this, _, _, cx| {
-                            this.pages.power.apply_change(change.clone(), cx);
-                        }))
+        let choices = self.choices.rows(
+            |this| &mut this.pages.power.choices,
+            !self.state.async_state.is_in_flight(),
+            p,
+            window,
+            cx,
+        );
+        page.child(
+            card(p)
+                .p_2()
+                .gap(px(2.))
+                .child(choices.row(
+                    &self.lock,
+                    format_timeout(current.lock_after_secs),
+                    LOCK_TIMEOUTS.map(|(_, label)| label.to_owned()),
+                    |this, index, cx| {
+                        this.pages.power.apply_change(
+                            PowerSetArgs {
+                                lock_after_secs: Some(LOCK_TIMEOUTS[index].0),
+                                suspend_after_secs: None,
+                            },
+                            cx,
+                        );
+                    },
+                ))
+                .child(choices.row(
+                    &self.suspend,
+                    format_timeout(current.suspend_after_secs),
+                    SUSPEND_TIMEOUTS.map(|(_, label)| label.to_owned()),
+                    |this, index, cx| {
+                        this.pages.power.apply_change(
+                            PowerSetArgs {
+                                lock_after_secs: None,
+                                suspend_after_secs: Some(SUSPEND_TIMEOUTS[index].0),
+                            },
+                            cx,
+                        );
+                    },
+                )),
+        )
+        .child(
+            div()
+                .text_size(px(TEXT_SUPPORTING))
+                .text_color(rgb(p.muted))
+                .child(if data.live {
+                    "Screen lock changes take effect immediately. Media playback can delay locking."
+                } else {
+                    "Screen lock changes are saved for your next session. Media playback can delay locking."
                 }),
-            ));
-
-        let suspend_card = card(p)
-            .p_4()
-            .gap_3()
-            .child(
-                div()
-                    .flex()
-                    .items_center()
-                    .justify_between()
-                    .gap_3()
-                    .child(section_header(
-                        "Automatic suspend",
-                        Some("Preferred inactivity timeout before suspending the machine."),
-                        p,
-                    ))
-                    .child(badge(
-                        format_timeout(current.suspend_after_secs),
-                        p,
-                        current.suspend_after_secs > 0,
-                    )),
-            )
-            .child(divider(p))
-            .child(
-                div()
-                    .flex()
-                    .flex_wrap()
-                    .gap_2()
-                    .children(SUSPEND_TIMEOUTS.into_iter().enumerate().map(|(i, (secs, label))| {
-                        let selected = current.suspend_after_secs == secs;
-                        let change = PowerSetArgs {
-                            lock_after_secs: None,
-                            suspend_after_secs: Some(secs),
-                        };
-                        action_chip(("power-suspend", i), label, p, selected)
-                            .role(Role::RadioButton)
-                            .aria_label(format!("Automatic suspend: {label}"))
-                            .aria_toggled(toggled(selected))
-                            .on_click(cx.listener(move |this, _, _, cx| {
-                                this.pages.power.apply_change(change.clone(), cx);
-                            }))
-                    })),
-            );
-
-        page.child(lock_card).child(suspend_card)
+        )
     }
 }
 
@@ -445,7 +432,7 @@ mod tests {
         .map_err(|e| e.message);
         let applied = state.finish_apply(res).unwrap();
         assert!(applied.live);
-        assert_eq!(state.footer_status(), "Power & lock timers updated live.");
+        assert_eq!(state.footer_status(), "Power settings saved.");
         assert_eq!(state.current().lock_after_secs, 900);
         assert_eq!(power::load_saved(&paths).unwrap().unwrap().lock_after_secs, 900);
 
