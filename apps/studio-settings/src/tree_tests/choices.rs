@@ -585,3 +585,76 @@ fn pointer_speed_labels_progress_from_slowest_to_fastest(cx: &mut TestAppContext
         current = name;
     }
 }
+
+#[gpui::test]
+fn a_second_click_on_a_newly_opened_list_cannot_apply_a_timer(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let (paths, backends) = fake_backends(&dir);
+    let power = crowbar_actions::power::PowerPaths::in_dir(paths.config_dir().to_owned());
+    let bridge = backends.settings_bridge.clone();
+    let before = bridge.load_power_config().unwrap();
+    cx.update(crate::bind_settings_keys);
+    let (_, cx) = cx.add_window_view(|w, cx| Settings::new(paths, backends, w, cx));
+    resize(cx, 980., 720.);
+    click_control(cx, Role::Tab, "Power");
+    click_control(cx, Role::Button, "Screen lock: 5 minutes");
+    super::compact::repeated_click(cx, Role::RadioButton, "Screen lock: Never");
+    focused(cx, Role::RadioButton, "Screen lock: 5 minutes");
+    assert_eq!(bridge.load_power_config().unwrap(), before);
+    assert!(crowbar_actions::power::load_saved(&power).unwrap().is_none());
+    keypress(cx, "shift-tab");
+    focused(cx, Role::Tab, "Storage");
+    assert!(
+        assert_window_tree(cx)
+            .find(Role::RadioButton, "Screen lock: Never")
+            .is_none()
+    );
+}
+
+#[test]
+fn a_long_custom_layout_can_be_read_without_choosing_a_preset() {
+    let platform = gpui_platform::current_platform(true);
+    let mut app = TestAppContext::build_with_text_system(gpui::TestDispatcher::new(0), None, platform.text_system());
+    app.update(crowbar_ui::load_fonts);
+    app.update(crate::bind_settings_keys);
+    let dir = tempfile::tempdir().unwrap();
+    let (paths, backends) = fake_backends(&dir);
+    let bridge = backends.settings_bridge.clone();
+    let mut input = bridge.load_input_config().unwrap();
+    input.layout = "a_long_custom_layout_identifier_".into();
+    bridge.configure_input(&input).unwrap();
+    let (view, cx) = app.add_window_view(|w, cx| Settings::new(paths, backends, w, cx));
+    let scroll = cx.read(|cx| view.read(cx).navigation.content.clone());
+    resize(cx, 980., 720.);
+    click_control(cx, Role::Tab, "Input");
+    let name = format!("Keyboard layout: {}", input.layout);
+    for width in [209., 213., 284., 356., 640.] {
+        resize(cx, width, 133.);
+        keypress(cx, "home");
+        let row = cx.debug_bounds("Keyboard layout").unwrap();
+        assert!(row.right() <= scroll.bounds().right() - gpui::px(16.));
+        if width < 250. {
+            assert!(
+                row.size.height > gpui::px(64.),
+                "missing wrapped layout at {width}: {row:?}"
+            );
+        }
+        while cx.debug_bounds("Keyboard layout").unwrap().bottom() > scroll.bounds().bottom() {
+            let before = scroll.offset().y;
+            keypress(cx, "down");
+            assert!(scroll.offset().y < before);
+        }
+        click_control(cx, Role::Button, &name);
+        focused(cx, Role::RadioButton, "Keyboard layout: English (US)");
+        let tree = assert_window_tree(cx);
+        assert!(
+            tree.controls
+                .iter()
+                .filter(|n| n.role == Role::RadioButton)
+                .all(|n| n.toggled == Some(Toggled::False))
+        );
+        keypress(cx, "escape");
+        focused(cx, Role::Button, &name);
+    }
+    assert_eq!(bridge.load_input_config().unwrap(), input);
+}
