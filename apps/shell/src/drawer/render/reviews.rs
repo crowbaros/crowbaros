@@ -334,9 +334,9 @@ impl AgentSurface {
                     div()
                         .flex_none()
                         .flex()
-                        .justify_end()
                         .items_center()
                         .gap(px(10.))
+                        .when(stacked, |actions| actions.ml(px(-4.)))
                         .text_color(rgb(p.muted))
                         .when_some(promote, |actions, thread| {
                             actions.child(
@@ -347,7 +347,6 @@ impl AgentSurface {
                                     p,
                                     cx,
                                 )
-                                .text_color(rgb(p.muted))
                                 .font_weight(FontWeight::MEDIUM),
                             )
                         })

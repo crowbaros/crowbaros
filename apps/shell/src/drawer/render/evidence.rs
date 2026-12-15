@@ -351,6 +351,7 @@ impl AgentSurface {
         &self,
         controller: &AgentRenderSnapshot,
         record: &ReviewEvidence,
+        short_window: bool,
         p: Palette,
         cx: &mut Context<Self>,
     ) -> Option<Div> {
@@ -396,7 +397,12 @@ impl AgentSurface {
                     .child(line("Reviewer reported a read · Parent reported an edit", p)),
             );
         }
-        let mut links = div().w_full().mt(px(3.)).mb(px(6.)).flex().flex_col();
+        let mut links = div()
+            .w_full()
+            .mt(px(if short_window { 3. } else { 8. }))
+            .mb(px(if short_window { 6. } else { 12. }))
+            .flex()
+            .flex_col();
         let assigned = state.turns().iter().find(|t| t.turn == turn);
         for (is_parent, label, source) in [
             (false, format!("Review turn {turn} · {result}"), assigned),
@@ -653,7 +659,7 @@ impl AgentSurface {
         }
         panel = panel.child(actions);
         if expanded && let Some(record) = evidence {
-            panel = panel.children(self.review_details(controller, record, p, cx));
+            panel = panel.children(self.review_details(controller, record, short_window, p, cx));
         }
         Some(panel)
     }
