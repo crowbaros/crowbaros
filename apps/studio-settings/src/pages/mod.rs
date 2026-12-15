@@ -33,6 +33,7 @@ use std::sync::Arc;
 pub(crate) type AppStarter =
     Arc<dyn Fn(&crowbar_actions::apps::AppsStartArgs) -> Result<(), crowbar_actions::ActionError> + Send + Sync>;
 pub(crate) type StorageCollector = Arc<dyn Fn() -> Result<StorageReport, String> + Send + Sync>;
+pub(crate) type SnapshotAction = Arc<dyn Fn(storage_info::Action, &str) -> Result<(), String> + Send + Sync>;
 pub(crate) type SystemInfoCollector = Arc<dyn Fn() -> SystemSummary + Send + Sync>;
 
 /// Injected OS ports used across Studio Settings pages.
@@ -46,6 +47,7 @@ pub(crate) struct Backends {
     pub(crate) bluetooth: Arc<dyn BluetoothBackend>,
     pub(crate) audio: Arc<dyn AudioBackend>,
     pub(crate) collect_storage: StorageCollector,
+    pub(crate) snapshot_action: SnapshotAction,
     pub(crate) collect_system_info: SystemInfoCollector,
     pub(crate) default_apps_paths: DefaultAppsPaths,
 }
@@ -62,6 +64,7 @@ impl Backends {
             bluetooth: Arc::new(SystemBluetoothBackend),
             audio: Arc::new(SystemAudioBackend),
             collect_storage: Arc::new(storage_info::collect),
+            snapshot_action: Arc::new(storage_info::Action::execute),
             collect_system_info: Arc::new(system_info::collect),
             default_apps_paths: DefaultAppsPaths::for_user(),
         }
@@ -222,7 +225,7 @@ impl Pages {
             input: input::InputPage::new(input_paths, Arc::clone(&backends.settings_bridge), cx),
             power: power::PowerPage::new(power_paths, backends.settings_bridge, cx),
             default_apps: default_apps::DefaultAppsPage::new(backends.default_apps_paths, cx),
-            storage: storage::StoragePage::new(backends.collect_storage, cx),
+            storage: storage::StoragePage::new(backends.collect_storage, backends.snapshot_action, cx),
             about: about::AboutPage::new(backends.collect_system_info),
         }
     }

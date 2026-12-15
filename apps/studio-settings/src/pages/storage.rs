@@ -3,7 +3,7 @@
 mod details;
 
 use super::common::{PageAction, fresh_click, message_card, page_action_button, page_header, tab_focus};
-use super::{SettingsPage, StorageCollector, choices};
+use super::{SettingsPage, SnapshotAction, StorageCollector, choices};
 use crate::Settings;
 use crate::async_state::AsyncState;
 use crate::layout::{self, Layout};
@@ -22,16 +22,18 @@ struct RestoreButton {
 pub(crate) struct StoragePage {
     state: AsyncState<StorageReport>,
     collect: StorageCollector,
+    execute: SnapshotAction,
     name: Entity<TextInput>,
     create_focus: FocusHandle,
     restore: Vec<RestoreButton>,
 }
 
 impl StoragePage {
-    pub(crate) fn new(collect: StorageCollector, cx: &mut Context<Settings>) -> Self {
+    pub(crate) fn new(collect: StorageCollector, execute: SnapshotAction, cx: &mut Context<Settings>) -> Self {
         Self {
             state: AsyncState::new(),
             collect,
+            execute,
             name: cx.new(|cx| {
                 TextInput::new("Snapshot name", 48, cx)
                     .with_style(TextInputStyle::Bare)
@@ -94,8 +96,9 @@ impl StoragePage {
         }
         self.state.begin_mutation(action.waiting(&name));
         let collect = Arc::clone(&self.collect);
+        let execute = Arc::clone(&self.execute);
         let task = cx.background_executor().spawn(async move {
-            let outcome = action.execute(&name);
+            let outcome = execute(action, &name);
             (outcome, collect(), name)
         });
         cx.spawn(async move |this, cx| {

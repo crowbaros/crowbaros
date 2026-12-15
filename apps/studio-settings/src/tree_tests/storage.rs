@@ -1,10 +1,11 @@
 use super::compact::{focused, resize, visible};
 use super::tests::{click_control, fake_backends, keypress};
 use crate::Settings;
-use crate::storage::{StorageReport, Volume};
+use crate::storage::{Action, Inventory, StorageReport, Volume};
+use crowbar_actions::snapshots::Snapshot;
 use crowbar_ui::{assert_window_tree, bind_text_input_keys, capture_window_tree};
-use gpui::{Entity, Role, TestAppContext, VisualTestContext, px};
-use std::sync::Arc;
+use gpui::{Entity, Modifiers, MouseButton, Role, TestAppContext, VisualTestContext, px};
+use std::sync::{Arc, Mutex};
 
 const LONG_MOUNT: &str = "/media/VolumeWithAVeryLongNameAndNoWordBreaksForTesting";
 const LONG_LABEL: &str = "before-the-upgrade-with-a-long-snapshot-name";
@@ -245,4 +246,181 @@ fn a_focused_restore_identifies_its_snapshot_in_a_short_window(cx: &mut TestAppC
         keypress(cx, "tab");
         focused(cx, Role::Button, "Refresh");
     }
+}
+
+struct Snapshots {
+    inventory: Inventory,
+    requests: Vec<String>,
+    refuse: bool,
+    read_error: Option<String>,
+}
+
+fn actions<'a>(
+    app: &'a mut TestAppContext,
+    dir: &tempfile::TempDir,
+) -> (Arc<Mutex<Snapshots>>, Entity<Settings>, &'a mut VisualTestContext) {
+    let (paths, mut backends) = fake_backends(dir);
+    let collect = backends.collect_storage;
+    let data = Arc::new(Mutex::new(Snapshots {
+        inventory: collect().unwrap().inventory.unwrap(),
+        requests: Vec::new(),
+        refuse: false,
+        read_error: None,
+    }));
+    let read = data.clone();
+    backends.collect_storage = Arc::new(move || {
+        let mut report = collect()?;
+        let mut data = read.lock().unwrap();
+        if let Some(error) = data.read_error.take() {
+            return Err(error);
+        }
+        report.inventory = Ok(data.inventory.clone());
+        Ok(report)
+    });
+    let write = data.clone();
+    backends.snapshot_action = Arc::new(move |action, name| {
+        let mut data = write.lock().unwrap();
+        let request = match action {
+            Action::Create => format!("create {name}"),
+            Action::Rollback => format!("restore {name}"),
+        };
+        data.requests.push(request);
+        if std::mem::take(&mut data.refuse) {
+            return Err("Cancelled.".into());
+        }
+        match action {
+            Action::Create => data.inventory.snapshots.insert(
+                0,
+                Snapshot {
+                    label: name.into(),
+                    created: DATE.into(),
+                    exclusive_bytes: None,
+                },
+            ),
+            Action::Rollback => data.inventory.pending = Some(name.into()),
+        }
+        Ok(())
+    });
+    app.update(crate::bind_settings_keys);
+    app.update(bind_text_input_keys);
+    let (view, cx) = app.add_window_view(|w, cx| Settings::new(paths, backends, w, cx));
+    resize(cx, 980., 720.);
+    click_control(cx, Role::Tab, "Storage");
+    (data, view, cx)
+}
+
+fn field(cx: &mut VisualTestContext) -> String {
+    assert_window_tree(cx)
+        .find(Role::TextInput, "Snapshot name")
+        .unwrap()
+        .value
+        .clone()
+        .unwrap_or_default()
+}
+
+#[gpui::test]
+fn create_by_keyboard_and_restore_by_pointer_request_each_change_once(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let (data, _, cx) = actions(cx, &dir);
+    resize(cx, 213., 133.);
+    keypress(cx, "tab");
+    keypress(cx, "tab");
+    focused(cx, Role::TextInput, "Snapshot name");
+    cx.simulate_input("before_update");
+    keypress(cx, "tab");
+    focused(cx, Role::Button, "Create snapshot…");
+    keypress(cx, "enter");
+    assert_eq!(data.lock().unwrap().requests, ["create before_update"]);
+    assert_eq!(field(cx), "");
+    visible(cx, Role::Status, "Snapshot created");
+    keypress(cx, "tab");
+    let restore = "Restore snapshot before_update";
+    focused(cx, Role::Button, restore);
+    click_control(cx, Role::Button, restore);
+    assert_eq!(
+        data.lock().unwrap().requests,
+        ["create before_update", "restore before_update"]
+    );
+    visible(cx, Role::Status, "Restore pending");
+    let tree = assert_window_tree(cx);
+    assert!(tree.find(Role::Status, "Restore before_update at next boot").is_some());
+    assert!(tree.find(Role::Button, restore).unwrap().disabled);
+    focused(cx, Role::Button, "Refresh");
+    resize(cx, 980., 720.);
+    click_control(cx, Role::Button, restore);
+    keypress(cx, "space");
+    assert_eq!(data.lock().unwrap().requests.len(), 2);
+}
+
+#[gpui::test]
+fn invalid_or_duplicate_names_stay_local_and_cancelling_the_ask_keeps_the_name(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let (data, _, cx) = actions(cx, &dir);
+    for name in ["before upgrade", "pre-upgrade", "before"] {
+        click_control(cx, Role::TextInput, "Snapshot name");
+        keypress(cx, "ctrl-a");
+        cx.simulate_input(name);
+        data.lock().unwrap().refuse = true;
+        click_control(cx, Role::Button, "Create snapshot…");
+        assert_eq!(field(cx), name);
+        if name != "before" {
+            assert!(data.lock().unwrap().requests.is_empty());
+        }
+    }
+    assert_eq!(data.lock().unwrap().requests, ["create before"]);
+    resize(cx, 640., 360.);
+    click_control(cx, Role::Button, "Error details");
+    visible(cx, Role::Alert, "Cancelled.");
+    keypress(cx, "escape");
+    resize(cx, 980., 720.);
+    click_control(cx, Role::Button, "Create snapshot…");
+    assert_eq!(data.lock().unwrap().requests, ["create before", "create before"]);
+    assert_eq!(field(cx), "");
+    visible(cx, Role::Button, "Restore snapshot before");
+}
+
+#[gpui::test]
+fn a_pressed_restore_does_not_transfer_to_a_new_snapshot_with_the_same_label(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let (data, _, cx) = actions(cx, &dir);
+    let tree = assert_window_tree(cx);
+    let restore = tree.find(Role::Button, "Restore snapshot pre-upgrade").unwrap();
+    let position = restore
+        .center_logical(cx.update(|window, _| window.scale_factor()))
+        .unwrap();
+    cx.simulate_mouse_move(position, None, Modifiers::none());
+    cx.simulate_mouse_down(position, MouseButton::Left, Modifiers::none());
+    data.lock().unwrap().inventory.snapshots[0].created = DATE.into();
+    keypress(cx, "f5");
+    cx.simulate_mouse_up(position, MouseButton::Left, Modifiers::none());
+    cx.run_until_parked();
+    focused(cx, Role::Button, "Refresh");
+    assert!(data.lock().unwrap().requests.is_empty());
+    keypress(cx, "shift-tab");
+    focused(cx, Role::Button, "Restore snapshot pre-upgrade");
+    keypress(cx, "space");
+    assert_eq!(data.lock().unwrap().requests, ["restore pre-upgrade"]);
+}
+
+#[gpui::test]
+fn the_pending_restore_stays_clear_when_the_reread_fails(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let (data, _, cx) = actions(cx, &dir);
+    data.lock().unwrap().read_error = Some("Could not read mounted volumes.".into());
+    click_control(cx, Role::Button, "Restore snapshot pre-upgrade");
+    assert_eq!(data.lock().unwrap().requests, ["restore pre-upgrade"]);
+    let tree = assert_window_tree(cx);
+    assert!(tree.find(Role::Status, "Restore pre-upgrade at next boot").is_some());
+    assert!(tree.find(Role::Button, "Create snapshot…").unwrap().disabled);
+    assert!(
+        tree.find(Role::Button, "Restore snapshot pre-upgrade")
+            .unwrap()
+            .disabled
+    );
+    resize(cx, 213., 133.);
+    click_control(cx, Role::Button, "Error details");
+    visible(cx, Role::Alert, "Could not read mounted volumes.");
+    keypress(cx, "f5");
+    visible(cx, Role::Status, "Restore pending");
+    assert_eq!(data.lock().unwrap().requests.len(), 1);
 }
