@@ -803,3 +803,86 @@ fn returning_from_navigation_or_a_close_prompt_leaves_the_choices_ready_to_open(
     assert_eq!(bridge.load_input_config().unwrap(), input);
     assert_eq!(bridge.load_power_config().unwrap(), power);
 }
+
+#[gpui::test]
+fn tab_leaves_the_list_even_after_the_wheel_moves_focus_to_the_page(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let (paths, backends) = fake_backends(&dir);
+    let input = crowbar_actions::input::InputPaths::in_dir(paths.config_dir().to_owned());
+    let bridge = backends.settings_bridge.clone();
+    let before = bridge.load_input_config().unwrap();
+    cx.update(crate::bind_settings_keys);
+    let (view, cx) = cx.add_window_view(|w, cx| Settings::new(paths, backends, w, cx));
+    let scroll = cx.read(|cx| view.read(cx).navigation.content.clone());
+    resize(cx, 980., 720.);
+    click_control(cx, Role::Tab, "Input");
+    resize(cx, 213., 133.);
+    keypress(cx, "tab");
+    keypress(cx, "tab");
+    let field = "Keyboard layout: English (US)";
+    for (key, next, back) in [
+        ("tab", "Repeat rate: 25 keys/s", "shift-tab"),
+        ("shift-tab", "Full screen", "tab"),
+    ] {
+        focused(cx, Role::Button, field);
+        keypress(cx, "enter");
+        keypress(cx, "end");
+        in_view(cx, &scroll, Role::RadioButton, "Keyboard layout: Japanese");
+        super::compact::wheel(cx, 50.);
+        focused(cx, Role::Group, "Input settings");
+        assert_eq!(
+            assert_window_tree(cx).find(Role::Button, field).unwrap().expanded,
+            Some(true)
+        );
+        keypress(cx, key);
+        assert_eq!(
+            assert_window_tree(cx).find(Role::Button, field).unwrap().expanded,
+            Some(false),
+            "{key}"
+        );
+        focused(cx, Role::Button, next);
+        keypress(cx, back);
+        in_view(cx, &scroll, Role::Button, field);
+    }
+    assert_eq!(bridge.load_input_config().unwrap(), before);
+    assert!(crowbar_actions::input::load_saved(&input).unwrap().is_none());
+}
+
+#[gpui::test]
+fn suspend_explains_the_saved_preference_before_and_after_selection(cx: &mut TestAppContext) {
+    use crowbar_ui::capture_window_tree;
+    let dir = tempfile::tempdir().unwrap();
+    let (paths, backends) = fake_backends(&dir);
+    let bridge = backends.settings_bridge.clone();
+    let mut prefs = bridge.load_power_config().unwrap();
+    prefs.lock_after_secs = 0;
+    bridge.configure_power(&prefs).unwrap();
+    cx.update(crate::bind_settings_keys);
+    let (_, cx) = cx.add_window_view(|w, cx| Settings::new(paths, backends, w, cx));
+    resize(cx, 980., 720.);
+    click_control(cx, Role::Tab, "Power");
+    for (name, compact) in [("Suspend: Never", false), ("Suspend: 15 minutes", true)] {
+        if compact {
+            resize(cx, 213., 133.);
+            keypress(cx, "tab");
+            keypress(cx, "tab");
+            keypress(cx, "tab");
+            focused(cx, Role::Button, "Suspend: Never");
+            keypress(cx, "enter");
+            keypress(cx, "down");
+            keypress(cx, "enter");
+            focused(cx, Role::Button, name);
+            super::compact::visible(cx, Role::Status, "Saved");
+        }
+        let report = assert_window_tree(cx);
+        let button = report.find(Role::Button, name).unwrap();
+        let tree = capture_window_tree(cx).unwrap();
+        let node = tree.nodes.iter().find(|(id, _)| *id == button.id).unwrap();
+        assert_eq!(
+            node.1.description(),
+            Some("CrowbarOS saves your choice. Automatic suspend is unavailable.")
+        );
+    }
+    prefs.suspend_after_secs = 900;
+    assert_eq!(bridge.load_power_config().unwrap(), prefs);
+}
