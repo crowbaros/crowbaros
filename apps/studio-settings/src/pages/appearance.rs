@@ -50,7 +50,8 @@ fn narrow_window(window: &Window) -> bool {
 pub(crate) fn content_width(window: &Window) -> f32 {
     let viewport = window.viewport_size();
     let limit = (756. + (f32::from(viewport.height) - 720.) * 1.35).clamp(756., 1056.);
-    (f32::from(viewport.width) - crowbar_ui::SIDEBAR_WIDTH - 48.).min(limit)
+    let layout = crate::frame::Layout::fit(window);
+    (f32::from(viewport.width) - layout.sidebar() - 2. * layout.inset(window)).clamp(1., limit)
 }
 
 struct HeaderLayout {
@@ -1075,6 +1076,14 @@ impl AppearancePage {
                 ),
             ),
         )
+    }
+
+    pub(crate) fn preview_scope(&self) -> Option<&'static str> {
+        self.state.has_unsaved_edits().then_some(if self.state.trial.is_some() {
+            "Desktop preview"
+        } else {
+            "Settings preview"
+        })
     }
 
     pub(crate) fn needs_footer(&self) -> bool {
