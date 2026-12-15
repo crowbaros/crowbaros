@@ -925,3 +925,30 @@ fn resizing_a_restore_question_moves_focus_off_hidden_history_controls(cx: &mut 
     }
     assert_eq!(store.display_appearance().unwrap(), before);
 }
+
+#[gpui::test]
+fn opening_an_empty_search_keeps_the_previewed_theme_in_view(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let (paths, backends) = fake_backends(&dir);
+    super::add_harbor(&paths);
+    cx.update(crate::bind_settings_keys);
+    cx.update(bind_text_input_keys);
+    let (_, cx) = cx.add_window_view(|w, cx| Settings::new(paths, backends, w, cx));
+    for (width, height) in [(1280., 800.), (213., 133.)] {
+        resize(cx, width, height);
+        keypress(cx, "end");
+        focused(cx, Role::RadioButton, "Theme: Harbor");
+        keypress(cx, "ctrl-f");
+        focused(cx, Role::TextInput, "Search themes");
+        visible(cx, Role::RadioButton, "Theme: Harbor");
+        keypress(cx, "enter");
+        focused(cx, Role::RadioButton, "Theme: Harbor");
+        keypress(cx, "ctrl-f");
+        cx.simulate_input("nullkeel");
+        cx.run_until_parked();
+        visible(cx, Role::RadioButton, "Theme: Nullkeel Dark");
+        keypress(cx, "enter");
+        focused(cx, Role::RadioButton, "Theme: Nullkeel Dark");
+        keypress(cx, "escape");
+    }
+}
