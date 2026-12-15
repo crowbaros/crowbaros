@@ -360,10 +360,10 @@ precedence, including when a dictionary update adds a learned word.
 `SpellingWatcher::spawn_with` subscribes to the directory with inotify
 before reading the initial snapshot. It delivers that snapshot and then
 changes, including failures and recovery, without polling. A subscriber
-takes a fresh snapshot on reconnect. The separate shell account needs the launcher
-to subscribe on its behalf. Only the switch and vocabulary are needed to
-refresh checkers. Drafts, routine checks and temporary ignores stay in
-the field's process.
+takes a fresh snapshot on reconnect. Editor subscribes directly. The
+[launcher](../../base/launcher/README.md#spelling) subscribes for the
+separate shell account and sends only the switch and needed vocabulary.
+Drafts, routine checks and temporary ignores stay in the field's process.
 
 ## Input and power files and Fulcrum's settings bridge
 

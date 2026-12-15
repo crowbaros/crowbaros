@@ -14,6 +14,7 @@ mod desktop;
 pub mod draft;
 pub mod focus;
 pub mod harness_marks;
+pub mod spelling;
 pub mod text_buffer;
 pub mod text_input;
 pub mod theme;

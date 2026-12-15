@@ -28,6 +28,7 @@ mod file_picker;
 mod person_state;
 mod quick_controls;
 mod session_bus;
+mod spelling;
 #[expect(unsafe_code, reason = "POSIX credential, session, and parent-death syscalls")]
 mod sys;
 mod terminal;
@@ -281,6 +282,8 @@ fn dispatch(
             Ok(done())
         }
         Request::ThemeTrial { .. } => Err("A theme trial needs a connection".into()),
+        Request::WatchSpelling {} => Err("A spelling watch needs a connection".into()),
+        Request::ChangeSpelling { edit } => spelling::change(person, edit).map(|()| done()),
         Request::WatchAppearance {} => Err("An appearance watch needs a connection".into()),
         Request::Appearance {} => Ok(Reply::Accepted(person_state::appearance(
             &person.dir,
@@ -554,6 +557,7 @@ struct ShellServer {
     backlight_root: PathBuf,
     picker_busy: AtomicBool,
     appearance_watch: Arc<InFlight>,
+    spelling_watch: Arc<InFlight>,
     writes: Arc<WriteLocks>,
     in_flight: Arc<InFlight>,
 }
@@ -586,6 +590,22 @@ impl ShellServer {
         if let Request::ThemeTrial { command } = parsed {
             drop(reader);
             self.writes.trials.serve(connection, &self.person, command, true);
+            return;
+        }
+        if let Request::WatchSpelling {} = parsed {
+            if !reader.buffer().is_empty() {
+                return;
+            }
+            drop(reader);
+            let person = self.person.clone();
+            drop(spawn_bounded(
+                &self.spelling_watch,
+                connection,
+                "spelling-watch",
+                move |stream| {
+                    spelling::serve(&person, stream);
+                },
+            ));
             return;
         }
         if let Request::WatchAppearance {} = parsed {
@@ -745,6 +765,7 @@ fn run(args: &[String]) -> Result<(), String> {
         backlight_root: PathBuf::from(quick_controls::BACKLIGHT_ROOT),
         picker_busy: AtomicBool::new(false),
         appearance_watch: InFlight::new(1),
+        spelling_watch: InFlight::new(1),
         writes,
         in_flight: InFlight::new(MAX_IN_FLIGHT),
     });
@@ -1590,6 +1611,7 @@ mod tests {
             backlight_root: backlight.path().to_path_buf(),
             picker_busy: AtomicBool::new(false),
             appearance_watch: InFlight::new(1),
+            spelling_watch: InFlight::new(1),
             writes: Arc::new(WriteLocks::default()),
             in_flight: InFlight::new(MAX_IN_FLIGHT),
         };
@@ -2793,6 +2815,7 @@ mod tests {
             backlight_root: backlight.path().to_path_buf(),
             picker_busy: AtomicBool::new(true),
             appearance_watch: InFlight::new(1),
+            spelling_watch: InFlight::new(1),
             writes: Arc::new(WriteLocks::default()),
             in_flight: InFlight::new(MAX_IN_FLIGHT),
         };
@@ -2852,6 +2875,7 @@ mod tests {
             backlight_root: backlight.path().to_path_buf(),
             picker_busy: AtomicBool::new(false),
             appearance_watch: InFlight::new(1),
+            spelling_watch: InFlight::new(1),
             writes: Arc::new(WriteLocks::default()),
             in_flight: InFlight::new(MAX_IN_FLIGHT),
         };
@@ -2958,9 +2982,84 @@ mod tests {
             backlight_root: backlight.path().to_path_buf(),
             picker_busy: AtomicBool::new(false),
             appearance_watch: InFlight::new(1),
+            spelling_watch: InFlight::new(1),
             writes: Arc::new(WriteLocks::default()),
             in_flight: InFlight::new(limit),
         })
+    }
+
+    #[test]
+    fn spelling_watch_sees_edits_from_both_accounts_and_the_current_state_on_reconnect() {
+        use crowbar_actions::spelling::{self, SpellingPaths, SpellingSetArgs, SpellingWordArgs};
+        use crowbar_protocol::launcher::MAX_SPELLING_REPLY_BYTES;
+        let home = Home::new();
+        std::fs::remove_dir(home.folder()).unwrap();
+        let paths = SpellingPaths::in_dir(home.folder());
+        let backlight = TempDir::new().unwrap();
+        let socket = backlight.path().join("shell.sock");
+        let listener = UnixListener::bind(&socket).unwrap();
+        let server = test_shell_server(&home, &backlight, 1);
+        let accept = accept_shell_connections(Arc::clone(&server), listener, 6, FakeRunner::new);
+        let idle = || {
+            wait_until(
+                || server.in_flight.active.load(Ordering::Acquire) == 0,
+                Duration::from_secs(2),
+            );
+        };
+        let connect = || {
+            idle();
+            let mut stream = UnixStream::connect(&socket).unwrap();
+            stream.set_read_timeout(Some(Duration::from_secs(3))).unwrap();
+            line::write_json_line(&mut stream, &Request::WatchSpelling {}).unwrap();
+            io::BufReader::new(stream)
+        };
+        let next = |reader: &mut io::BufReader<UnixStream>| {
+            let line = line::read_buffered_bounded_bytes(reader, MAX_SPELLING_REPLY_BYTES, false).unwrap();
+            serde_json::from_slice::<Value>(&line).unwrap()
+        };
+        let mut events = connect();
+        let empty = json!({"ok":true, "enabled":true,"words":[]});
+        let learned = json!({"ok":true, "enabled":true,"words":["Northwind"]});
+        assert_eq!(next(&mut events), empty);
+        assert!(!home.folder().exists());
+        let change = |edit: Value| {
+            idle();
+            exchange_json(&socket, &json!({"op":"change_spelling","edit":edit}))
+        };
+        assert_eq!(change(json!({"add":"Northwind"})), json!({"ok":true}));
+        assert_eq!(next(&mut events), learned);
+        assert_eq!(spelling::snapshot(&paths).unwrap().words, ["Northwind"]);
+        let bad = change(json!({"add":"Privateword invalid"}));
+        assert_eq!(bad["ok"], false);
+        assert!(!bad.to_string().contains("Privateword"));
+        spelling::set(&paths, &SpellingSetArgs { enabled: false }).unwrap();
+        assert_eq!(next(&mut events), json!({"ok":true,"enabled":false,"words":[]}));
+        spelling::set(&paths, &SpellingSetArgs { enabled: true }).unwrap();
+        assert_eq!(next(&mut events), learned);
+        assert_eq!(change(json!({"remove":"NORTHWIND"})), json!({"ok":true}));
+        assert_eq!(next(&mut events), empty);
+        drop(events);
+        wait_until(
+            || server.spelling_watch.active.load(Ordering::Acquire) == 0,
+            Duration::from_secs(2),
+        );
+        spelling::add(
+            &paths,
+            &SpellingWordArgs {
+                word: "Northwind".into(),
+            },
+        )
+        .unwrap();
+        let mut events = connect();
+        assert_eq!(next(&mut events), learned);
+        idle();
+        assert_eq!(exchange_json(&socket, &json!({"op":"watch_spelling"}))["ok"], false);
+        drop(events);
+        accept.join().unwrap();
+        wait_until(
+            || server.spelling_watch.active.load(Ordering::Acquire) == 0,
+            Duration::from_secs(2),
+        );
     }
 
     #[test]
@@ -3197,6 +3296,7 @@ mod tests {
             backlight_root: backlight.path().to_path_buf(),
             picker_busy: AtomicBool::new(false),
             appearance_watch: InFlight::new(1),
+            spelling_watch: InFlight::new(1),
             writes: Arc::clone(&writes),
             in_flight: InFlight::new(MAX_IN_FLIGHT),
         });

@@ -423,6 +423,7 @@ pub(crate) mod tests {
         .expect("seed saved appearance preferences");
         let backends = Backends {
             watch_settings: false,
+            spelling_available: || true,
             trial_invitation: None,
             start_app: Arc::new(|_| panic!("unexpected app launch")),
             fulcrum: Arc::new(FakeFulcrumControl),

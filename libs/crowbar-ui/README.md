@@ -33,6 +33,25 @@ space without reading any window content. In history, include artwork only
 for verified bundled pictures outside Studio Mode. For installed themes, `artwork_title` turns simple filenames
 like `blue-vent.webp` into **Blue Vent**. Keep personal filenames intact.
 
+## Spelling settings
+
+A participating app calls `spelling::install` once with a subscription,
+a stream of complete `SpellingSnapshot` values and a callback for explicit
+word edits. Editor uses the [actions](../crowbar-actions/README.md#spelling)
+and the shell uses the [launcher](../../base/launcher/README.md#spelling).
+Each app owns its subscription and writes. The toolkit has no action dependency.
+Editor and Studio Settings use `spelling::subscribe` to retry a failed
+subscription with increasing delays. No timer runs while subscribed.
+
+A writing field calls `Dictionary::observe` and reads `Dictionary::current`
+when it opens and on each change. Clear marks and dismiss spelling choices
+when the dictionary changes. A missing snapshot or a disabled preference
+means checking stops. Call `checker` on a worker and confirm `is_current`
+before applying a result. A new snapshot retires every outstanding copy.
+`Dictionary::change` returns a task with the save result. Only a
+published change updates vocabulary, so a failed save leaves the
+previous checker intact.
+
 ## Choosing a file
 
 Call `choose_file` from an Open or Choose action and await its answer.

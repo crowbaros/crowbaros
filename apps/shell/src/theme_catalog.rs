@@ -7,12 +7,11 @@ pub(crate) use locks::LockReporter;
 pub(crate) use previews::Preview;
 pub(crate) use recovery::{Recovery, fallback};
 
+use crate::launcher_client::watch::{Wake, poll_sockets};
 use crate::launcher_client::{AppearanceStream, LauncherClient};
 use crate::theme::Appearance;
 use crate::wallpaper::{self, RenderedWallpaper};
 use crowbar_theme::ActiveTheme;
-use rustix::event::{PollFd, PollFlags, Timespec, poll};
-use rustix::io::Errno;
 use std::{
     io,
     os::unix::net::UnixStream,
@@ -118,34 +117,11 @@ impl Subscription {
     }
 }
 
-enum Wake {
-    Changed,
-    Retry,
-    Stopped,
-}
-
 fn wait(stop: &UnixStream, stream: Option<&Subscription>, retry: Option<Duration>) -> io::Result<Wake> {
     if stream.is_some_and(Subscription::buffered) {
         return Ok(Wake::Changed);
     }
     poll_sockets(stop, stream.map(|watch| watch.socket.as_ref()), retry)
-}
-
-fn poll_sockets(stop: &UnixStream, stream: Option<&UnixStream>, retry: Option<Duration>) -> io::Result<Wake> {
-    let mut fds = vec![PollFd::new(stop, PollFlags::IN)];
-    if let Some(stream) = stream {
-        fds.push(PollFd::new(stream, PollFlags::IN));
-    }
-    let timeout = retry.map(Timespec::try_from).transpose().map_err(io::Error::other)?;
-    loop {
-        match poll(&mut fds, timeout.as_ref()) {
-            Err(Errno::INTR) => continue,
-            Err(error) => return Err(error.into()),
-            Ok(0) => return Ok(Wake::Retry),
-            Ok(_) if !fds[0].revents().is_empty() => return Ok(Wake::Stopped),
-            Ok(_) => return Ok(Wake::Changed),
-        }
-    }
 }
 
 struct Delivery {

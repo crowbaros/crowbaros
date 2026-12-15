@@ -603,6 +603,7 @@ fn run() -> anyhow::Result<()> {
 
     gpui_platform::application().with_assets(Assets).run(move |cx| {
         crowbar_ui::load_fonts(cx);
+        launcher_client::spelling::install(&launcher_client, cx);
         crowbar_ui::bind_text_input_keys(cx);
         composer::bind(cx);
         ui::bind_keys(cx);

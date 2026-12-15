@@ -19,6 +19,7 @@ crowbar-ipc = { path = "../crowbar-ipc" }
 crowbar-protocol = { path = "../crowbar-protocol" }
 rustix = { workspace = true, features = ["event"] }
 serde_json = { workspace = true }
+crowbar-spelling = { path = "../crowbar-spelling" }
 crowbar-theme = { path = "../crowbar-theme" }
 image = { workspace = true }
 unicode-segmentation = "1"

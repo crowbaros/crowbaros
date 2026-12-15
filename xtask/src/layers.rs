@@ -140,7 +140,7 @@ fn edge_allowed(src_name: &str, src_layer: Layer, dep_name: &str, dep_kind: DepK
             "crowbar-vendor-apps" => matches!(dst_layer, Layer::Foundation) || dep_name == "crowbar-actions",
             _ => false,
         },
-        Layer::Ui => matches!(dst_layer, Layer::Foundation) || dep_name == "crowbar-theme",
+        Layer::Ui => matches!(dst_layer, Layer::Foundation) || matches!(dep_name, "crowbar-theme" | "crowbar-spelling"),
         Layer::App => {
             matches!(dst_layer, Layer::Foundation | Layer::Domain | Layer::Ui)
                 && (dep_name != INSTALLER || INSTALLING_APPS.contains(&src_name))
@@ -646,6 +646,7 @@ mod tests {
                 "crowbar-ui",
                 vec![
                     ("crowbar-theme", DepKind::Normal),
+                    ("crowbar-spelling", DepKind::Normal),
                     ("gpui-pre", DepKind::Normal),
                     ("gpui-pre", DepKind::Dev),
                 ],
@@ -806,6 +807,7 @@ mod tests {
         assert_edge_rejected("crowbar-lever", "crowbar-vendor-apps", DepKind::Normal);
         assert_edge_rejected("crowbar-helpers", "crowbar-vendor-apps", DepKind::Normal);
         assert_edge_rejected("crowbar-theme", "crowbar-vendor-apps", DepKind::Normal);
+        assert_edge_rejected("crowbar-ui", "crowbar-actions", DepKind::Normal);
         assert_edge_rejected("crowbar-ui", "crowbar-vendor-apps", DepKind::Normal);
         assert_edge_rejected("crowbar-vendor-apps", "crowbar-theme", DepKind::Normal);
         assert_edge_rejected("crowbar-vendor-apps", "fulcrum-wire", DepKind::Normal);
