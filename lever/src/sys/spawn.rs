@@ -24,6 +24,22 @@ struct PreparedCgroup {
     err_pipe: (OwnedFd, OwnedFd),
 }
 
+enum ChildOwner {
+    Harness,
+    Worker,
+}
+
+impl ChildOwner {
+    fn spawn(self, start: impl FnOnce() -> io::Result<Child>) -> io::Result<Child> {
+        let mut workers = worker_children();
+        let child = start()?;
+        if matches!(self, Self::Worker) {
+            workers.push(child.id());
+        }
+        Ok(child)
+    }
+}
+
 fn prepare_cgroup_exec(cgroup_procs: Option<File>) -> Result<Option<PreparedCgroup>, SpawnHarnessError> {
     let Some(procs) = cgroup_procs else {
         return Ok(None);
@@ -35,7 +51,11 @@ fn prepare_cgroup_exec(cgroup_procs: Option<File>) -> Result<Option<PreparedCgro
 /// Spawns `cmd` in its own POSIX process group, arranged so the kernel sends
 /// `SIGTERM` to the child if Lever dies unexpectedly, and optionally placed
 /// into `cgroup` before `exec`.
-fn spawn_command_with_cgroup(mut cmd: Command, cgroup: Option<PreparedCgroup>) -> Result<Child, SpawnHarnessError> {
+fn spawn_command_with_cgroup(
+    mut cmd: Command,
+    cgroup: Option<PreparedCgroup>,
+    owner: ChildOwner,
+) -> Result<Child, SpawnHarnessError> {
     // SAFETY: `getpid` cannot fail.
     let parent_pid = unsafe { libc::getpid() };
     let procs_fd = cgroup.as_ref().map(|cg| cg.procs.as_raw_fd());
@@ -86,7 +106,7 @@ fn spawn_command_with_cgroup(mut cmd: Command, cgroup: Option<PreparedCgroup>) -
         });
     }
 
-    let spawn_result = cmd.spawn();
+    let spawn_result = owner.spawn(|| cmd.spawn());
     let err_pipe = cgroup.map(|cg| {
         drop(cg.procs);
         cg.err_pipe
@@ -148,7 +168,7 @@ pub fn spawn_harness_in_cgroup_cwd(
 
 pub(crate) fn spawn_harness_command(mut cmd: Command, cgroup_procs: Option<File>) -> Result<Child, SpawnHarnessError> {
     cmd.stderr(Stdio::piped());
-    spawn_command_with_cgroup(cmd, prepare_cgroup_exec(cgroup_procs)?)
+    spawn_command_with_cgroup(cmd, prepare_cgroup_exec(cgroup_procs)?, ChildOwner::Harness)
 }
 
 /// Spawns a harness child with piped stdin, stdout, and stderr, arranged
@@ -216,9 +236,7 @@ impl WorkerChild {
     /// Lever does.
     pub fn spawn_in_cgroup(cmd: Command, cgroup_procs: Option<File>) -> Result<Self, SpawnHarnessError> {
         let cgroup = prepare_cgroup_exec(cgroup_procs)?;
-        let mut owned = worker_children();
-        let child = spawn_command_with_cgroup(cmd, cgroup)?;
-        owned.push(child.id());
+        let child = spawn_command_with_cgroup(cmd, cgroup, ChildOwner::Worker)?;
         Ok(Self { child, done: false })
     }
 
@@ -356,4 +374,25 @@ pub(crate) fn bounded_output_until(
         success: status.is_some_and(|s| s.success()),
         stdout: out,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_reaper_cannot_take_a_child_while_spawn_collects_a_failed_exec() {
+        for owner in [ChildOwner::Harness, ChildOwner::Worker] {
+            let error = owner
+                .spawn(|| {
+                    assert!(matches!(
+                        WORKER_CHILDREN.try_lock(),
+                        Err(std::sync::TryLockError::WouldBlock)
+                    ));
+                    Err(io::ErrorKind::ArgumentListTooLong.into())
+                })
+                .unwrap_err();
+            assert_eq!(error.kind(), io::ErrorKind::ArgumentListTooLong);
+        }
+    }
 }
