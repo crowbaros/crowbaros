@@ -2061,6 +2061,10 @@ pub(crate) mod tests {
         super::styles::choose(cx, "Interface size", "Large");
         super::styles::choose(cx, "Monospace weight", "Semibold");
         click_control(cx, Role::Switch, "Lock interface font");
+        keypress(cx, "ctrl-shift-o");
+        super::styles::choose(cx, "Icon treatment", "Duotone");
+        super::styles::choose(cx, "Folder color", "Gold");
+        click_control(cx, Role::Switch, "Lock icons");
         cx.simulate_keystrokes("ctrl-i ctrl-f");
         keypress(cx, "enter");
         keypress(cx, "down");
@@ -2094,6 +2098,10 @@ pub(crate) mod tests {
             assert_eq!(current.colors(), &harbor.colors);
             assert_eq!(current.preferences().reduced_motion, revision == 1);
             assert_eq!(current.preferences().studio, studio);
+            let icons = current.icons().resolve(studio);
+            assert_eq!(icons.treatment.value, crowbar_theme::icons::Treatment::Duotone);
+            assert_eq!(icons.folder.choice, crowbar_theme::icons::FolderColor::Gold);
+            assert_eq!(icons.folder.value == crowbar_theme::icons::FolderColor::Neutral, studio);
             assert_eq!(
                 current.personalization().visuals,
                 StyleSettings {

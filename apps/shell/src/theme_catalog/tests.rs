@@ -1019,7 +1019,8 @@ fn appearance_journey_shell() {
     while let Ok(update) = watcher.updates.recv_blocking() {
         let state = update.saved;
         let active = state.catalog.active;
-        let current = (active.colors.clone(), active.visuals);
+        let icons = active.icons.resolve(active.studio).treatment.value;
+        let current = (active.colors.clone(), active.visuals, icons);
         if last.as_ref() != Some(&current) {
             let colors = &active.colors;
             let frame = active.visuals.resolve(false);
@@ -1029,7 +1030,7 @@ fn appearance_journey_shell() {
                     "op": "set_frame_style", "version": 1, "focused": crowbar_theme::hex(colors.focus),
                     "unfocused": crowbar_theme::hex(colors.line), "background": crowbar_theme::hex(colors.canvas),
                     "border": frame.frame_border, "radius": frame.corners, "shadow": frame.shadow,
-                    "opacity": 100,
+                    "opacity": 100, "icons": icons,
                 })
             );
             last = Some(current);

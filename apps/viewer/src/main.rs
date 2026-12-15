@@ -239,6 +239,8 @@ mod tests {
         let report = serde_json::json!({
             "theme_id": active.theme_id, "background": active.background,
             "accent": crowbar_theme::hex(palette.accent), "canvas": crowbar_theme::hex(palette.canvas),
+            "icons": palette.icons.treatment,
+            "neutral_folders": palette.icons.folder == palette.text,
         });
         writeln!(driver, "{report}").unwrap();
     }
