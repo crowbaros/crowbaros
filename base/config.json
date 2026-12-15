@@ -3,6 +3,7 @@
   "void_repository": "https://repo-default.voidlinux.org/current",
   "xbps_static_url": "https://repo-default.voidlinux.org/static/xbps-static-static-0.60.4_1.x86_64-musl.tar.xz",
   "xbps_static_sha256": "603b3c55e9cabd5af79b461b929b14e1556a443c97b5714d188681c2172d9e28",
+  "spelling_revision": "e7f163feb2beaf526135132d8716e68e19d2716e",
   "opencode_version": "2.4.5",
   "opencode_url": "https://github.com/anomalyco/opencode/releases/download/v2.4.5/opencode-linux-x64.tar.gz",
   "opencode_sha256": "51a439e5522d4dd05c2ac8e97cf3cfddeffdc3d4116f644acb901741d940fdff",
