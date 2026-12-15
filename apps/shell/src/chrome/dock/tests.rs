@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: MIT
 mod compact;
+mod crowded;
 
 use super::{DOCK_WIDTH, Dock, compositor, dock_fit, shelf_slot_offset};
 use crate::{launcher_client::LauncherClient, tests::test_model};

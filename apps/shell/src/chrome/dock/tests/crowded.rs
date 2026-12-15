@@ -1,0 +1,116 @@
+// SPDX-License-Identifier: MIT
+
+use super::{Dock, minimized, test_model};
+use crate::{catalog::AppEntry, dock::MAX_PINS, launcher_client::LauncherClient, ui::DOCK_LAYER_HEIGHT};
+use gpui::{Bounds, DevicePixels, DisplayId, Entity, Role, TestAppContext, VisualTestContext, point, px, size};
+
+fn display(cx: &mut TestAppContext, width: i32) {
+    cx.simulate_display_geometry_change(
+        DisplayId::new(1),
+        Bounds::new(point(px(0.), px(0.)), size(px(width as f32), px(400.))),
+        Some(size(DevicePixels(width), DevicePixels(400))),
+    );
+}
+
+fn crowded(cx: &mut TestAppContext, apps: usize, minimized_count: usize) -> (Entity<Dock>, &mut VisualTestContext) {
+    display(cx, 213);
+    let model = test_model(LauncherClient::default(), cx);
+    model.update(cx, |m, _| {
+        m.apps = (0..apps)
+            .map(|i| AppEntry {
+                id: format!("app-{i}.desktop"),
+                name: format!("App {i}"),
+                description: String::new(),
+                path: Default::default(),
+                wm_class: String::new(),
+                keywords: String::new(),
+                icon_name: String::new(),
+            })
+            .collect();
+        m.dock = crate::dock::Dock::with_pins(m.apps.iter().map(|a| a.id.clone()).collect());
+        m.snapshot.clients = (0..minimized_count)
+            .map(|i| {
+                let mut c = minimized(&format!("window-{i}"));
+                c.title = format!("Document {i}");
+                c
+            })
+            .collect();
+        crate::model::reconcile_dock(m);
+    });
+    let (dock, win) = cx.add_window_view(|_, _| Dock {
+        model,
+        hovered: None,
+        width: 213.,
+        drawn: true,
+        pulse_redraw: None,
+    });
+    win.simulate_resize(size(px(213.), px(DOCK_LAYER_HEIGHT)));
+    win.run_until_parked();
+    (dock, win)
+}
+
+#[test]
+fn a_full_dock_with_a_minimized_shelf_fits_between_the_display_margins() {
+    use super::super::{dock_fit_with_shelf, dock_pill_width_with_shelf};
+    for (apps, shelf) in [(4, 6), (MAX_PINS, 0), (MAX_PINS, 6), (MAX_PINS + 8, 1)] {
+        for width in [213., 232., 256., 320., 426., 640., 800., 1024., 1280., 1920.] {
+            let fit = dock_fit_with_shelf(apps, shelf, Some(width));
+            let pill = dock_pill_width_with_shelf(apps, shelf, fit);
+            assert!(
+                pill <= width - 16.,
+                "{apps} apps and {shelf} shelf slots take {pill} of {width}"
+            );
+            assert!(fit.slot >= 20. && fit.icon() >= 11.);
+        }
+    }
+}
+
+#[gpui::test]
+fn applications_and_the_count_are_reachable_with_seven_minimized_windows(cx: &mut TestAppContext) {
+    use super::super::Target;
+    let (dock, win) = crowded(cx, 4, 7);
+    for (x, target) in [(24., Target::Applications), (189., Target::Overflow)] {
+        win.simulate_mouse_move(point(px(x), px(DOCK_LAYER_HEIGHT - 25.)), None, Default::default());
+        win.run_until_parked();
+        win.update(|_, cx| {
+            let hover = dock.read(cx).hovered.as_ref();
+            assert_eq!(hover.map(|h| &h.target), Some(&target), "x={x}");
+        });
+    }
+}
+
+#[gpui::test]
+fn every_pin_is_reachable_without_a_wheel(cx: &mut TestAppContext) {
+    let (_, win) = crowded(cx, MAX_PINS, 0);
+    let mut visited = Vec::new();
+    for _ in 0..MAX_PINS {
+        let report = crowbar_ui::assert_window_tree(win);
+        let mut xs = Vec::new();
+        for control in &report.controls {
+            let b = control.bounds.unwrap();
+            let scale = win.update(|w, _| f64::from(w.scale_factor()));
+            assert!(
+                !control.hidden && b.x0 / scale >= 8. && b.x1 / scale <= 205.,
+                "{control:?}"
+            );
+            assert!((b.x1 - b.x0) / scale >= 20., "{control:?}");
+            xs.push((b.x0, b.x1));
+            if let Some(n) = control.name.strip_prefix("App ") {
+                let i = n.parse::<usize>().unwrap();
+                if !visited.contains(&i) {
+                    visited.push(i);
+                }
+            }
+        }
+        xs.sort_by(|a, b| a.0.total_cmp(&b.0));
+        assert!(xs.windows(2).all(|p| p[0].1 < p[1].0));
+        let next = report.find(Role::Button, "Next dock items").unwrap();
+        if next.disabled {
+            break;
+        }
+        let point = next.center_logical(win.update(|w, _| w.scale_factor())).unwrap();
+        win.simulate_click(point, Default::default());
+        win.run_until_parked();
+    }
+    assert_eq!(visited, (0..MAX_PINS).collect::<Vec<_>>());
+}
