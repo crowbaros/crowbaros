@@ -250,6 +250,8 @@ for line in sys.stdin:
             assert params["config"]["mcp_servers"]["example"]["enabled"] is False
             assert "mcp_servers.crowbar" not in params["config"]
             assert params["sandbox"] == "read-only" and params["approvalPolicy"] == "never"
+            with (home / "review-sessions").open("a") as output:
+                print(method, file=output)
             if method == "thread/start":
                 assert params["allowProviderModelFallback"] is False
         elif owner:

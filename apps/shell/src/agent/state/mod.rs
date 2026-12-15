@@ -1080,6 +1080,7 @@ impl AgentState {
         (last.turn == hint.turn
             && matches!(last.state, TurnState::Done)
             && !last.from_task
+            && last.assignment.is_none()
             && !last.from_wait
             && !last.from_harness
             && self.task_parent().is_none()

@@ -56,6 +56,33 @@ fn launch(peer: &mut UnixStream, parent: &str, key: &str) -> Value {
 }
 
 #[test]
+fn opencode_reassignment_loads_the_review_session_and_checks_the_policy_again() {
+    let dir = TempDir::new();
+    let (_lever, mut peer, parent) = setup(&dir.0);
+    let first = launch(&mut peer, &parent, "check");
+    assert_eq!(review_ended(&mut peer, &first)["state"], "done");
+    turn_events(&mut peer, &parent, 2);
+    let mut next = request(&parent, "again");
+    next["op"] = json!("research");
+    next["reuse_child"] = first["child"].clone();
+    next["brief"] = json!("Check the count");
+    let receipt = call(&mut peer, next);
+    assert_eq!(receipt["child"], first["child"], "{receipt}");
+    let task = review_ended(&mut peer, &receipt);
+    assert_eq!(task["state"], "done", "{task}");
+    assert_eq!(task["child"]["turn"], 2);
+    let log = calls(&dir.0);
+    for (name, count) in [
+        ("session.create", 1),
+        ("session.get", 1),
+        ("/api/config", 2),
+        ("Check the count", 1),
+    ] {
+        assert_eq!(log.matches(name).count(), count, "{log}");
+    }
+}
+
+#[test]
 fn opencode_review_checks_the_saved_policy_again_and_denies_access_requests() {
     let dir = TempDir::new();
     let (_lever, mut peer, parent) = setup(&dir.0);

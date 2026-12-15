@@ -49,7 +49,13 @@ conversation, clipboard or desktop shares. The whole message, including
 quoted context, must fit in 64 KiB. When confirmation is required, all
 `delegate` arguments together must fit in 16 KiB of JSON so the person can
 inspect them. Keep working or finish the turn to wait for the automatic
-return. Omit `research` for independent reviews.
+return.
+
+Start fresh unless the work needs this parent’s earlier child conversation.
+To continue, set `research.reuse_child` to the idle child’s thread ID
+from its receipt. Keep the folder, harness instance, Model and effort.
+Use a new key for the new assignment. Read each result by its own task ID.
+Omit `research` for independent reviews. They always start fresh.
 
 ## Independent reviews
 

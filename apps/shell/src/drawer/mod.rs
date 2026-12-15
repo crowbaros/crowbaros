@@ -601,6 +601,7 @@ impl AgentSurface {
         let leaving = match &intent {
             AgentIntent::Action(
                 ThreadAction::Open(_)
+                | ThreadAction::OpenAssignment { .. }
                 | ThreadAction::ReviewSource {
                     target: agent::ReviewTarget::Parent,
                     ..

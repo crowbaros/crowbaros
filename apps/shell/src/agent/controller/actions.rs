@@ -452,6 +452,18 @@ impl AgentController {
                 self.set_composer_text("", effects);
                 effects.push(AgentEffect::Focus(FocusTarget::Composer));
             }
+            ThreadAction::OpenAssignment { thread, turn } => {
+                if self.state.thread() == Some(&thread) && !self.state.list_view() {
+                    if !self.state.connected() {
+                        return false;
+                    }
+                    effects.push(AgentEffect::ResetScroll);
+                } else if !self.apply_action(ThreadAction::Open(thread.clone()), effects) {
+                    return false;
+                }
+                self.in_hand.review.details = false;
+                self.read_turn(thread, turn, effects);
+            }
             ThreadAction::ReviewSource { child, target } => {
                 if !self.open_assignment(&child) || !self.state.connected() {
                     return false;
@@ -485,19 +497,7 @@ impl AgentController {
                     self.unfolded.opened_turns.insert(turn);
                     self.unfolded.expanded_context.insert(turn);
                 }
-                self.in_hand.remember(
-                    thread,
-                    ReadingPlace {
-                        turn,
-                        offset: 0,
-                        distance: 8,
-                        height: 0,
-                        at_bottom: false,
-                        composer: false,
-                    },
-                );
-                self.in_hand.restore_history(&self.state, effects);
-                effects.push(AgentEffect::Focus(FocusTarget::Surface));
+                self.read_turn(thread, turn, effects);
             }
             ThreadAction::ReadAnswer { thread, turn } => {
                 if !self.open_assignment(&thread) || !self.state.connected() {
@@ -579,6 +579,22 @@ impl AgentController {
         effects.push(AgentEffect::SyncAgentView);
         effects.push(AgentEffect::NotifyDrawer);
         true
+    }
+
+    fn read_turn(&mut self, thread: String, turn: u64, effects: &mut Vec<AgentEffect>) {
+        self.in_hand.remember(
+            thread,
+            ReadingPlace {
+                turn,
+                offset: 0,
+                distance: 8,
+                height: 0,
+                at_bottom: false,
+                composer: false,
+            },
+        );
+        self.in_hand.restore_history(&self.state, effects);
+        effects.push(AgentEffect::Focus(FocusTarget::Surface));
     }
 
     fn open_assignment(&self, thread: &str) -> bool {

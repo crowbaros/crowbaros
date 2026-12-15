@@ -1689,8 +1689,9 @@ position zero. Each names the parent turn, requested harness instance,
 Model and optional effort. A named review has a `purpose` and a named
 group has a `group_purpose` on each task. Both are optional. A refusal
 can have an `error` and no child.
-A deleted child leaves its task with no link. Open the assigned turn for
-the brief and full answer. Reading that thread's tasks gives the link back in
+Several tasks can name the same child. Each links to the turn with
+its own brief and full answer. Deleting the child removes all those links.
+Reading the child’s tasks gives the latest assignment’s link back in
 `parent`, with the parent `thread`, `turn`, `group` and `task`. Ordinary
 threads have no `parent`. Give a [review](#review) or a [research task](#research).
 
@@ -1804,7 +1805,7 @@ Ask the Agent to research a question in a separate thread, or use
 [`crowbar-agent research`](client/README.md#using-it). The folder needs
 no Git repository or registered project. When the
 harness’s own helper can answer in the same thread, the Agent can use
-that helper. A separate assignment has its own session and record.
+that helper. A fresh child has its own session and record.
 
 The person socket accepts one assignment with the same choices, limits
 and automatic return as [`review`](#review). Choose an available target
@@ -1820,15 +1821,28 @@ before trying again. Lever never widens access to make an assignment fit.
 {"reply":"research-accepted","thread":"t-01a2b3c4d5e6","turn":1,"key":"fruit","group":"group-b","task":"task-b","child":"t-abcdef012346"}
 ```
 
+By default, each request starts a fresh child. To continue the conversation
+in an idle child of this parent, give its thread ID in `reuse_child`.
+Match its folder, harness instance, Model, effort and read-only access.
+The child keeps its own history, including the person’s follow-ups.
+A busy, archived, stopped or incompatible child cannot take the work.
+Lever never falls back to a fresh child on a request to continue.
+
+```json
+{"op":"research","thread":"t-01a2b3c4d5e6","turn":2,"key":"fruit-count","instance":"work","model":"work/one","effort":"high","brief":"How many were there?","reuse_child":"t-abcdef012346"}
+```
+
+The new task has its own ID, assigned turn, answer and return. Reuse the
+same key on that parent turn only to retry the identical request, including
+the child ID. Independent reviews always start fresh.
+
 Omit `context` to send just the brief. If supplied, it must be nonempty
 text. Lever quotes it as untrusted JSON after the brief. The complete
 message, including formatting, must fit in 64 KiB. If the bridge needs
 confirmation, its complete `delegate` arguments must fit in 16 KiB of
 JSON so the person can inspect them. Open the child to read the message
 and the answer. Lever sends no parent history,
-desktop shares or queued messages to the child. Only an identical retry
-on the same parent turn may use the same key, including the selected text
-and the kind of task.
+desktop shares or queued messages to the child.
 
 The parent can keep working or finish its turn to wait. The person's
 queued messages go first. Lever then delivers one `task-result` turn
@@ -2010,7 +2024,9 @@ and report cannot authorize a review.
 
    For research, include `"research":{}` alongside `key` and a single
    assignment. Use `"research":{"context":"The sample contains twelve pears."}`
-   to pass selected text. The reply is [`research-accepted`](#research).
+   to pass selected text. To continue an idle child with a new assignment,
+   include its ID in `"research":{"reuse_child":"t-abcdef012346"}`.
+   The reply is [`research-accepted`](#research).
    Omit `research` entirely for independent reviews.
 
    One review gets the [single receipt](#review). A group gets
@@ -2999,6 +3015,9 @@ which the examples below leave out:
 
   A turn a wait started carries `"origin":"wait"` and the wait's ID in
   `"wait"`, with the message Lever wrote for it.
+
+  An assigned child turn carries `"origin":"review"` or `"origin":"research"`.
+  A personal follow-up in the same child has no `origin`.
 
   A turn returning [review results](#review) carries `"origin":"task-result"`
   and the message Lever prepared from the assigned turn.

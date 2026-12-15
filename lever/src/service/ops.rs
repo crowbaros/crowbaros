@@ -36,7 +36,7 @@ enum SendOrigin<'a> {
     Queued { from_surface: bool, from_person: bool },
     Wait(&'a WaitRecord),
     TaskResult(&'a ReviewReturn),
-    Review,
+    Review(&'a ReviewGroup),
 }
 
 impl SendOrigin<'_> {
@@ -44,7 +44,7 @@ impl SendOrigin<'_> {
         match self {
             Self::Client(client) => client.from_surface,
             Self::Queued { from_surface, .. } => from_surface,
-            Self::Wait(_) | Self::TaskResult(_) | Self::Review => false,
+            Self::Wait(_) | Self::TaskResult(_) | Self::Review(_) => false,
         }
     }
 
@@ -52,7 +52,7 @@ impl SendOrigin<'_> {
         match self {
             Self::Client(client) => client.caller == SendCaller::Person,
             Self::Queued { from_person, .. } => from_person,
-            Self::Wait(_) | Self::TaskResult(_) | Self::Review => false,
+            Self::Wait(_) | Self::TaskResult(_) | Self::Review(_) => false,
         }
     }
 
@@ -2155,8 +2155,15 @@ impl Service {
         let mut launches = Vec::new();
         let mode = REVIEW_ACCESS.id();
         for (choice, plan) in request.assignments.iter().zip(&plans) {
-            let ReviewPlan::Launch { child, name, .. } = plan else {
-                continue;
+            let (child, name, existing_session_id) = match plan {
+                ReviewPlan::Launch { child, name, .. } => (child, name, None),
+                ReviewPlan::Resume {
+                    child,
+                    name,
+                    session_id,
+                    ..
+                } => (child, name, Some(session_id.clone())),
+                ReviewPlan::Refused(_) => continue,
             };
             let mut message = match SendRequest::to_thread(child, &request.prompt(choice)) {
                 Ok(message) => message,
@@ -2168,11 +2175,11 @@ impl Service {
                 instance_id: choice.instance.clone(),
                 harness_name: name.clone(),
                 cwd: parent.cwd.clone(),
-                existing_session_id: None,
+                new_thread: existing_session_id.is_none(),
+                existing_session_id,
                 desired_model: Some(choice.model.clone()),
                 desired_effort: Some(choice.effort.clone()),
                 mode: mode.clone(),
-                new_thread: true,
                 mode_changed: false,
                 effort_changed: false,
                 needs_handoff: false,
@@ -2186,13 +2193,17 @@ impl Service {
             launches.push((target, message));
         }
         let started_at = unix_now();
-        let (receipt, mut broadcasts) = match self.record().begin_review(request, &parent.cwd, &plans, started_at) {
+        let super::record::RecordedReviews {
+            receipt,
+            mut broadcasts,
+            turns,
+        } = match self.record().begin_review(request, &parent.cwd, &plans, started_at) {
             Ok(saved) => saved,
             Err(err) => return turn_write_failed(Vec::new(), &err, log),
         };
-        for (target, message) in launches {
+        for ((target, message), turn) in launches.into_iter().zip(turns) {
             let prepared = PreparedTurn {
-                origin: SendOrigin::Review,
+                origin: SendOrigin::Review(request),
                 request: &message,
                 target,
                 access: Some(mode.clone()),
@@ -2208,7 +2219,7 @@ impl Service {
                     images: Vec::new(),
                     documents: Vec::new(),
                 },
-                turn: 1,
+                turn,
             };
             broadcasts.extend(self.launch_recorded_turn(recorded, log).broadcasts);
         }
@@ -2246,7 +2257,11 @@ impl Service {
                 turn,
                 text: request.text.clone(),
                 context: None,
-                origin: matches!(origin, SendOrigin::TaskResult(_)).then_some(TurnOrigin::TaskResult),
+                origin: match origin {
+                    SendOrigin::Review(request) => Some(request.origin()),
+                    SendOrigin::TaskResult(_) => Some(TurnOrigin::TaskResult),
+                    _ => None,
+                },
                 images: files.images.clone(),
                 documents: files.documents.clone(),
             }
@@ -2265,14 +2280,14 @@ impl Service {
         if target.effort_changed {
             broadcasts.extend(self.save_effort(&target.thread_id, target.desired_effort.as_deref(), log));
         }
-        if !matches!(origin, SendOrigin::Review | SendOrigin::TaskResult(_)) {
+        if !matches!(origin, SendOrigin::Review(_) | SendOrigin::TaskResult(_)) {
             self.remember_send_pick(&target, request, log);
         }
         broadcasts.push(Broadcast {
             thread_id: target.thread_id.clone(),
             message: msg_event,
         });
-        if target.new_thread && !matches!(origin, SendOrigin::Review) {
+        if target.new_thread && !matches!(origin, SendOrigin::Review(_)) {
             broadcasts.extend(self.ask_for_first_title(
                 &target.thread_id,
                 super::titles::FirstTitleAt::FirstMessage,

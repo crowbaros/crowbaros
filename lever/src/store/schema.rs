@@ -5,7 +5,7 @@ use std::path::Path;
 
 /// The version of the schema this Lever writes. A database whose stored
 /// version is newer was written by a newer Lever and is not opened.
-pub(super) const SCHEMA_VERSION: u32 = 22;
+pub(super) const SCHEMA_VERSION: u32 = 23;
 
 fn stored_text(conn: &Connection) -> Option<String> {
     conn.query_row("SELECT value FROM meta WHERE key = 'schema_version'", [], |r| {
@@ -372,6 +372,20 @@ pub(super) fn initialize(conn: &Connection, path: &Path, now: i64) -> Result<(),
     let migration = conn
         .unchecked_transaction()
         .map_err(|e| format!("could not start the task history upgrade: {e}"))?;
+    let rebuild_tasks =
+        prev_schema_version.is_none_or(|v| v < 23) && table_has_column(&migration, "tasks", "child_thread")?;
+    if rebuild_tasks {
+        ensure_column(&migration, "tasks", "purpose", "TEXT")?;
+        ensure_column(
+            &migration,
+            "tasks",
+            "stop_scope",
+            "TEXT CHECK(stop_scope IN ('thread','task'))",
+        )?;
+        migration
+            .execute_batch("ALTER TABLE tasks RENAME TO previous_tasks;")
+            .map_err(|e| format!("could not prepare the task history upgrade: {e}"))?;
+    }
     migration.execute_batch(
         "CREATE TABLE IF NOT EXISTS task_groups (
              seq INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -404,15 +418,17 @@ pub(super) fn initialize(conn: &Connection, path: &Path, now: i64) -> Result<(),
              created_at INTEGER NOT NULL,
              ended_at INTEGER,
              error TEXT,
-             child_thread TEXT UNIQUE,
+             child_thread TEXT,
              child_turn INTEGER,
+             purpose TEXT,
+             stop_scope TEXT CHECK(stop_scope IN ('thread','task')),
+             UNIQUE(child_thread, child_turn),
              FOREIGN KEY(child_thread, child_turn) REFERENCES turns(thread_id, turn_number) ON DELETE SET NULL,
              UNIQUE(group_id, position),
              CHECK ((child_thread IS NULL) = (child_turn IS NULL)),
              CHECK (state <> 'refused' OR child_thread IS NULL),
              CHECK ((state IN ('starting','working')) = (ended_at IS NULL))
-         );
-         CREATE INDEX IF NOT EXISTS active_tasks ON tasks(group_id) WHERE ended_at IS NULL;"
+         );"
     ).map_err(|e| format!("could not open task history: {e}"))?;
     ensure_column(&migration, "task_groups", "purpose", "TEXT")?;
     ensure_column(
@@ -422,13 +438,25 @@ pub(super) fn initialize(conn: &Connection, path: &Path, now: i64) -> Result<(),
         "TEXT NOT NULL DEFAULT 'review' CHECK(kind IN ('review','research'))",
     )?;
     ensure_column(&migration, "turns", "review_source", "TEXT")?;
-    ensure_column(&migration, "tasks", "purpose", "TEXT")?;
-    ensure_column(
-        &migration,
-        "tasks",
-        "stop_scope",
-        "TEXT CHECK(stop_scope IN ('thread','task'))",
-    )?;
+    if rebuild_tasks {
+        migration
+            .execute_batch(
+                "INSERT INTO tasks (id,group_id,position,instance,model,effort,cwd,access,state,created_at,
+                                 ended_at,error,child_thread,child_turn,purpose,stop_scope)
+             SELECT id,group_id,position,instance,model,effort,cwd,access,state,created_at,
+                    ended_at,error,child_thread,child_turn,purpose,stop_scope FROM previous_tasks;
+             UPDATE turns SET origin=g.kind FROM tasks t JOIN task_groups g ON g.id=t.group_id
+             WHERE turns.thread_id=t.child_thread AND turns.turn_number=t.child_turn AND turns.origin IS NULL;
+             DROP TABLE previous_tasks;",
+            )
+            .map_err(|e| format!("could not upgrade the assigned turns: {e}"))?;
+    }
+    migration
+        .execute_batch(
+            "CREATE INDEX IF NOT EXISTS active_tasks ON tasks(group_id) WHERE ended_at IS NULL;
+         CREATE UNIQUE INDEX IF NOT EXISTS active_child ON tasks(child_thread) WHERE ended_at IS NULL;",
+        )
+        .map_err(|e| format!("could not index task history: {e}"))?;
     migration
         .execute(
             "INSERT OR REPLACE INTO meta (key, value) VALUES ('schema_version', ?1)",

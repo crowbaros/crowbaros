@@ -137,6 +137,8 @@ wire_word! {
         /// A wait the thread set came.
         Wait => "wait",
         TaskResult => "task-result",
+        Review => "review",
+        Research => "research",
     }
 }
 
@@ -292,6 +294,16 @@ impl ParentActivity {
             Self::WaitingForResearch => "Parent waiting for research",
             Self::WaitingForPerson => "Parent waiting for you",
             Self::Other(_) => "Parent activity unknown",
+        }
+    }
+}
+
+impl TurnOrigin {
+    pub fn assignment(&self) -> Option<TaskKind> {
+        match self {
+            Self::Review => Some(TaskKind::Review),
+            Self::Research => Some(TaskKind::Research),
+            _ => None,
         }
     }
 }

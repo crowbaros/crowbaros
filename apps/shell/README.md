@@ -626,6 +626,9 @@ historical behavior evidence, not a current Fedora workflow.
   the parent is working, waiting for research or waiting for you. Open
   the child to see the brief, any selected text and the answer. Lever
   brings the result back automatically when the parent is free.
+  If the parent reuses an idle child, each task still opens at its
+  assigned turn. Only the latest task shows the child’s current activity.
+  The brief and answer are labelled separately from personal follow-ups.
 - A group of [reviews](../../lever/README.md#tasks) appears on the turn
   that asked. Its heading (`reviews:<group>`) names the work and shows
   progress and elapsed time. Working groups open by default. A successful
@@ -650,7 +653,7 @@ historical behavior evidence, not a current Fedora workflow.
   pixels the list fits too. If the parent is archived or unavailable,
   the child still opens on its own. See the [desktop walkthrough](../../docs/development/lever-drawer-2026-12-14.md).
 - **Show evidence** opens the [local comparison](../../lever/README.md#review-evidence)
-  for the assigned turn. A change to the revision, folder or Lever settings
+  for the latest assigned turn. A change to the revision, folder or Lever settings
   can make the answer stale. **Refresh** checks again without contacting a
   Model. A missing observation stays unknown. Choose the revision to copy
   it, or a turn to inspect its work. When the assigned turn has an

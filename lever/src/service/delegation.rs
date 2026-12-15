@@ -198,6 +198,49 @@ impl Service {
         Ok(ReviewChoice::Available(target.name))
     }
 
+    fn research_continuation(
+        &self,
+        request: &ReviewGroup,
+        child: &str,
+        cwd: &str,
+        instance: &str,
+        name: String,
+    ) -> Result<ReviewPlan, RequestOutcome> {
+        let record = self.recorded();
+        let unavailable = || {
+            refused(
+                "Choose an idle child of this parent with the same folder, harness, Model, effort and access, or start fresh.",
+            )
+        };
+        let configured = self.continuation_key_for_instance(instance).ok_or_else(unavailable)?;
+        let harness = self.instance_config(instance).ok_or_else(unavailable)?;
+        let continuation_key = record
+            .meta(child)
+            .map_err(storage)?
+            .filter(|meta| !meta.has_pending_move())
+            .and_then(|meta| meta.session_continuation_key)
+            .filter(|key| factory::can_resume_review(harness.kind, &configured, key))
+            .ok_or_else(unavailable)?;
+        let session_id = record
+            .research_session(request, cwd, &continuation_key)
+            .map_err(storage)?
+            .ok_or_else(unavailable)?;
+        if !self.free_for_machine_turn(child)
+            || record.return_waits_for_work(child)
+            || record.holds_old_session(child)
+            || self.session_owned_or_loading_elsewhere(instance, child, &session_id)
+            || self.session_disputed(instance, &session_id)
+        {
+            return Err(unavailable());
+        }
+        Ok(ReviewPlan::Resume {
+            child: child.into(),
+            name,
+            session_id,
+            continuation_key,
+        })
+    }
+
     pub(super) fn plan_reviews(
         &self,
         request: &ReviewGroup,
@@ -211,6 +254,9 @@ impl Service {
         for (index, choice) in request.assignments.iter().enumerate() {
             let plan =
                 match self.review_choice(&choice.instance, &choice.model, &choice.effort, &parent.cwd, &limits)? {
+                    ReviewChoice::Available(name) if let Some(child) = request.reuse_child() => {
+                        self.research_continuation(request, child, &parent.cwd, &choice.instance, name)?
+                    }
                     ReviewChoice::Available(name) => ReviewPlan::Launch {
                         child: format!("t-{}", crate::sys::random_hex(6)),
                         continuation_key: self

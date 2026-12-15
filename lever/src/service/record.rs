@@ -39,6 +39,12 @@ pub(super) struct Recorder<'a> {
     turns: &'a mut TurnTracker,
 }
 
+pub(super) struct RecordedReviews {
+    pub(super) receipt: ReviewReceipt,
+    pub(super) turns: Vec<u64>,
+    pub(super) broadcasts: Vec<Broadcast>,
+}
+
 fn task_event(thread: String, task: TaskSummary) -> Broadcast {
     Broadcast {
         thread_id: thread.clone(),
@@ -370,6 +376,15 @@ impl<'a> Recorded<'a> {
         self.store.prior_review(request)
     }
 
+    pub(super) fn research_session(
+        &self,
+        request: &ReviewGroup,
+        cwd: &str,
+        continuation_key: &str,
+    ) -> Result<Option<String>, String> {
+        self.store.research_session(request, cwd, continuation_key)
+    }
+
     pub(super) fn review_count(&self, thread: &str, except: Option<&str>) -> Result<usize, String> {
         let mut active = self.store.active_reviews(thread)?;
         active.extend(
@@ -582,17 +597,23 @@ impl<'a> Recorder<'a> {
         cwd: &str,
         plans: &[ReviewPlan],
         now: i64,
-    ) -> Result<(ReviewReceipt, Vec<Broadcast>), String> {
+    ) -> Result<RecordedReviews, String> {
         let (receipt, tasks) = self.store.begin_review(request, cwd, plans, now)?;
-        let mut events = Vec::new();
+        let mut turns = Vec::new();
+        let mut broadcasts = Vec::new();
         for task in tasks {
             let assignment = (request.thread.clone(), task);
             if let Some(child) = &assignment.1.child {
+                turns.push(child.turn);
                 self.turns.remember_parent(&child.thread, Some(&assignment));
             }
-            events.push(task_event(assignment.0, assignment.1));
+            broadcasts.push(task_event(assignment.0, assignment.1));
         }
-        Ok((receipt, events))
+        Ok(RecordedReviews {
+            receipt,
+            turns,
+            broadcasts,
+        })
     }
 
     pub(super) fn stop_new_waits(&mut self, thread: Option<&str>) -> Result<(), String> {
@@ -879,8 +900,8 @@ impl<'a> Recorder<'a> {
 
     /// Deletes a thread's record, and forgets what the turns kept of the
     /// thread between its turns.
-    pub(super) fn thread_deleted(&mut self, thread_id: &str) -> Result<Option<Broadcast>, String> {
-        let assignment = self.store.task_for_child(thread_id)?;
+    pub(super) fn thread_deleted(&mut self, thread_id: &str) -> Result<Vec<Broadcast>, String> {
+        let assignments = self.store.assignments_for_child(thread_id)?;
         self.store.delete_thread(thread_id, unix_now())?;
         self.journal.forget_returns(Some(thread_id), None);
         self.turns.remember_parent(thread_id, None);
@@ -889,10 +910,13 @@ impl<'a> Recorder<'a> {
         self.turns.drain_done(thread_id);
         self.turns.take_session_reset(thread_id);
         self.turns.purge_desktop_context(thread_id);
-        Ok(assignment.map(|(thread, mut task)| {
-            task.child = None;
-            task_event(thread, task)
-        }))
+        Ok(assignments
+            .into_iter()
+            .map(|(thread, mut task)| {
+                task.child = None;
+                task_event(thread, task)
+            })
+            .collect())
     }
 
     /// Takes a piece of a turn's answer as the harness sends it. What of it

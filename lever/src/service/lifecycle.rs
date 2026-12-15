@@ -234,8 +234,8 @@ impl Service {
             Err(err) => return error_outcome(ErrorCode::StorageError, &err),
         };
         let ended_waits = self.end_thread_waits(thread, log);
-        let task = match self.record().thread_deleted(thread) {
-            Ok(task) => task,
+        let tasks = match self.record().thread_deleted(thread) {
+            Ok(tasks) => tasks,
             Err(e) => {
                 let mut outcome = error_outcome(ErrorCode::StorageError, &e);
                 outcome.broadcasts = ended_waits;
@@ -256,7 +256,7 @@ impl Service {
         self.reply_later_all(ended.replies);
         self.remove_thread_files(thread, log);
         let warning = if private_store
-            && task.is_some()
+            && !tasks.is_empty()
             && let Err(err) = self.remove_review_home(thread)
         {
             let _ = log.write(
@@ -286,7 +286,7 @@ impl Service {
         self.forget_thread_commands(thread);
         let mut broadcasts = ended_waits;
         broadcasts.extend(ended.broadcasts);
-        broadcasts.extend(task);
+        broadcasts.extend(tasks);
         broadcasts.push(Broadcast {
             thread_id: thread.into(),
             message: WireEvent::Deleted {

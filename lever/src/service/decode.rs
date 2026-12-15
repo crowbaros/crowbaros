@@ -316,7 +316,9 @@ fn listed_thread(value: &Value) -> Decoded<String> {
 const INSTANCE_OR_NULL: &str = "Expected instance to be a non-empty string or null.";
 
 pub(super) fn research_fields(value: &Value) -> bool {
-    value.is_object() && value.get("context").is_none_or(Value::is_string)
+    value.is_object()
+        && value.get("context").is_none_or(Value::is_string)
+        && value.get("reuse_child").is_none_or(Value::is_string)
 }
 
 pub(super) fn validate_review(review: &crate::store::ReviewGroup) -> Result<(), RequestOutcome> {
@@ -331,6 +333,12 @@ pub(super) fn validate_review(review: &crate::store::ReviewGroup) -> Result<(), 
         let [choice] = review.assignments.as_slice() else {
             return Err(invalid());
         };
+        if research.reuse_child.as_deref().is_some_and(|child| !valid(child, 128)) {
+            return Err(error_outcome(
+                ErrorCode::InvalidRequest,
+                "Give the child thread ID or omit reuse_child to start fresh.",
+            ));
+        }
         if research.context.as_ref().is_some_and(|context| {
             context.trim().is_empty()
                 || context.contains('\0')
@@ -554,11 +562,11 @@ fn decode(op: &str, value: &Value) -> Decoded<ClientRequest> {
         }
         "research" => {
             if !research_fields(value) {
-                return refused("Give the selected text as a string or omit context.");
+                return refused("Give context and reuse_child as text, or omit them.");
             }
             let Ok(ClientRequest::Research(task)) = serde_json::from_value(value.clone()) else {
                 return refused(
-                    "Specify the parent thread and turn, key, harness, Model, effort, research brief and optional context text.",
+                    "Specify the parent thread and turn, key, harness, Model, effort, research brief and optional context or child thread.",
                 );
             };
             validate_review(&task.clone().into()).map_err(Box::new)?;
@@ -1206,6 +1214,7 @@ mod tests {
                 effort: "high".into(),
                 brief: "Read the change.".into(),
                 context: Some("Example context".into()),
+                reuse_child: some("t-child"),
             }),
             ClientRequest::ReviewTargets {
                 thread: thread(),

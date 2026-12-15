@@ -224,6 +224,28 @@ fn calls(dir: &Path) -> String {
 }
 
 #[test]
+fn antigravity_reassignment_keeps_the_checked_session() {
+    let dir = TempDir::new();
+    let (_lever, mut peer, parent) = checked_parent(&dir.0);
+    let first = launch(&mut peer, &parent, &dir.0, "ok");
+    assert_eq!(review_ended(&mut peer, &first)["state"], "done");
+    turn_events(&mut peer, &parent, 2);
+    let receipt = call(
+        &mut peer,
+        json!({"op":"research","thread":parent,"turn":1,"key":"again","instance":ID,
+        "model":NEON,"effort":"high","brief":"Check the count","reuse_child":first["child"]}),
+    );
+    assert_eq!(receipt["child"], first["child"], "{receipt}");
+    let task = review_ended(&mut peer, &receipt);
+    assert_eq!(task["state"], "done", "{task}");
+    assert_eq!(task["child"]["turn"], 2);
+    let log = calls(&dir.0);
+    for name in ["session/new", "session/resume", "Check the count"] {
+        assert_eq!(log.matches(name).count(), 1, "{log}");
+    }
+}
+
+#[test]
 fn antigravity_checks_the_effective_session_before_every_prompt() {
     let dir = TempDir::new();
     let (_lever, mut peer, parent) = checked_parent(&dir.0);

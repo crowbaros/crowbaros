@@ -132,7 +132,8 @@ impl Store {
         self.conn
             .query_row(
                 "SELECT g.parent_thread, g.parent_turn, g.id, t.id, g.kind
-             FROM tasks t JOIN task_groups g ON g.id=t.group_id WHERE t.child_thread=?1",
+             FROM tasks t JOIN task_groups g ON g.id=t.group_id WHERE t.child_thread=?1
+             ORDER BY t.child_turn DESC LIMIT 1",
                 [thread],
                 |r| {
                     Ok(TaskParent {
@@ -157,7 +158,7 @@ impl Store {
                 "SELECT t.child_thread FROM task_groups g JOIN tasks t ON t.group_id=g.id
              WHERE g.parent_thread=?1 AND t.child_thread IS NOT NULL
                AND (?2 IS NULL OR (g.parent_turn=?2 AND t.ended_at IS NULL))
-             ORDER BY g.seq,t.position",
+             GROUP BY t.child_thread ORDER BY min(g.seq),t.position",
             )
             .map_err(failed)?;
         statement
@@ -240,20 +241,40 @@ impl Store {
                 }
                 return Ok(None);
             }
-            let assignment = self.task_for_child(thread)?.ok_or("The finished task has no parent.")?;
+            let assignment = self.child_assignment(thread, Some(turn))?.ok_or("The finished task has no parent.")?;
             let ready = self.finish_review_group(&assignment.0, &assignment.1)?;
             Ok(Some(FinishedTask { assignment, ready }))
         })
     }
 
     pub(crate) fn task_for_child(&self, thread: &str) -> Result<Option<(String, TaskSummary)>, String> {
+        self.child_assignment(thread, None)
+    }
+
+    pub(crate) fn assignments_for_child(&self, thread: &str) -> Result<Vec<(String, TaskSummary)>, String> {
+        let failed = |e| format!("could not read the child's assignments: {e}");
+        self.conn
+            .prepare(&format!(
+                "SELECT g.parent_thread,{TASK_COLUMNS}
+                 FROM tasks t JOIN task_groups g ON g.id=t.group_id
+                 WHERE t.child_thread=?1 ORDER BY t.child_turn"
+            ))
+            .map_err(failed)?
+            .query_map([thread], |row| Ok((row.get(0)?, task_summary(row)?)))
+            .map_err(failed)?
+            .collect::<Result<_, _>>()
+            .map_err(failed)
+    }
+
+    fn child_assignment(&self, thread: &str, turn: Option<u64>) -> Result<Option<(String, TaskSummary)>, String> {
         self.conn
             .query_row(
                 &format!(
                     "SELECT g.parent_thread,{TASK_COLUMNS}
-             FROM tasks t JOIN task_groups g ON g.id=t.group_id WHERE t.child_thread=?1"
+             FROM tasks t JOIN task_groups g ON g.id=t.group_id
+             WHERE t.child_thread=?1 AND (?2 IS NULL OR t.child_turn=?2) ORDER BY t.child_turn DESC LIMIT 1"
                 ),
-                [thread],
+                params![thread, turn.map(|n| n as i64)],
                 |row| Ok((row.get(0)?, task_summary(row)?)),
             )
             .optional()
@@ -2138,7 +2159,8 @@ impl Store {
                         t.harness_instance, t.harness_name, t.unread, \
                         g.parent_thread, g.parent_turn, g.id, task.id, g.kind \
                  FROM threads t \
-                 LEFT JOIN tasks task ON task.child_thread=t.id \
+                 LEFT JOIN tasks task ON task.child_thread=t.id AND task.child_turn=(\
+                     SELECT max(child_turn) FROM tasks WHERE child_thread=t.id) \
                  LEFT JOIN task_groups g ON g.id=task.group_id \
                  WHERE (?1 OR t.archived = 0) \
                  ORDER BY t.updated_at DESC, t.rowid DESC \

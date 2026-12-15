@@ -490,7 +490,11 @@ fn format_turn_head(
             Some(cap) => truncate_head(&text, cap),
             None => text,
         };
-        head.push(format!("Person: {text}"));
+        if let Some(kind) = turn.origin.as_ref().and_then(TurnOrigin::assignment) {
+            head.push(format!("{} brief: {text}", kind.label()));
+        } else {
+            head.push(format!("Person: {text}"));
+        }
     } else if !turn.images.is_empty() && !turn.documents.is_empty() {
         head.push("Person: (attached files)".to_string());
     } else if !turn.images.is_empty() {
@@ -907,6 +911,14 @@ mod tests {
     #[test]
     fn max_handoff_bytes_is_64_kib() {
         assert_eq!(MAX_HANDOFF_BYTES, 64 * 1024);
+    }
+
+    #[test]
+    fn an_assigned_brief_keeps_its_origin_in_a_handoff() {
+        let mut turn = sample_turn(3, "Count the fruit", "Twelve pears.");
+        turn.origin = Some(TurnOrigin::Research);
+        let text = format_turn(&turn, None);
+        assert!(text.contains("Research brief: Count the fruit") && !text.contains("Person:"));
     }
 
     #[test]

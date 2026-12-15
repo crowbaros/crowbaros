@@ -41,7 +41,7 @@ usage: crowbar-agent                          talk with the Agent, a line at a t
        crowbar-agent review THREAD TURN --harness ID --model MODEL --effort LEVEL [--key KEY] BRIEF
                                               give one read-only review
        crowbar-agent research THREAD TURN --harness ID --model MODEL --effort LEVEL
-                     [--key KEY] [--context TEXT] BRIEF
+                     [--key KEY] [--context TEXT] [--reuse-child ID] BRIEF
                                               give one read-only research task
        crowbar-agent efforts [--harness ID] M list the effort levels of Model M
        crowbar-agent commands [--harness ID | --resume ID]  list commands and skills
@@ -360,7 +360,7 @@ fn parse_default_start(args: &[String]) -> Result<Command, String> {
 
 fn parse_assignment(args: &[String], research: bool) -> Result<Command, String> {
     let usage = if research {
-        "Use research THREAD TURN --harness ID --model MODEL --effort LEVEL [--key KEY] [--context TEXT] BRIEF."
+        "Use research THREAD TURN --harness ID --model MODEL --effort LEVEL [--key KEY] [--context TEXT] [--reuse-child ID] BRIEF."
     } else {
         "Use review THREAD TURN --harness ID --model MODEL --effort LEVEL [--key KEY] BRIEF."
     };
@@ -379,6 +379,7 @@ fn parse_assignment(args: &[String], research: bool) -> Result<Command, String> 
     while let [name, value, tail @ ..] = rest {
         let allowed = match name.as_str() {
             "--harness" | "--model" | "--effort" | "--key" => valid(value),
+            "--reuse-child" if research => valid(value),
             "--context" if research => !value.trim().is_empty() && value.len() <= 64 * 1024,
             _ => false,
         };
@@ -393,6 +394,7 @@ fn parse_assignment(args: &[String], research: bool) -> Result<Command, String> 
     let task = if research {
         Assignment::Research {
             context: values.remove("--context"),
+            reuse_child: values.remove("--reuse-child"),
         }
     } else {
         Assignment::Review
@@ -894,7 +896,7 @@ mod tests {
             ])
         };
         for sample in ["--- a/old\n+++ b/new", "--model", "-- SQL comment"] {
-            let Command::Assign(_, Assignment::Research { context }) = parse("research", sample).unwrap() else {
+            let Command::Assign(_, Assignment::Research { context, .. }) = parse("research", sample).unwrap() else {
                 panic!("expected a research task");
             };
             assert_eq!(context.as_deref(), Some(sample));
@@ -902,6 +904,33 @@ mod tests {
         assert!(parse("research", " ").is_err());
         assert!(parse("research", &"x".repeat(65537)).is_err());
         assert!(parse("review", "selected text").is_err());
+    }
+
+    #[test]
+    fn only_research_can_ask_for_an_existing_child() {
+        let parse = |op: &str, child: &str| {
+            read(&[
+                op,
+                "parent",
+                "7",
+                "--harness",
+                "work",
+                "--model",
+                "example",
+                "--effort",
+                "high",
+                "--reuse-child",
+                child,
+                "Check the count",
+            ])
+        };
+        let Command::Assign(_, Assignment::Research { reuse_child, .. }) = parse("research", "t-child").unwrap() else {
+            panic!("expected a research task");
+        };
+        assert_eq!(reuse_child.as_deref(), Some("t-child"));
+        assert!(parse("review", "t-child").is_err());
+        assert!(parse("research", " ").is_err());
+        assert!(parse("research", "--key").is_err());
     }
 
     #[test]
