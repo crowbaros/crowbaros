@@ -33,10 +33,11 @@ pub(crate) fn rows(
 }
 
 fn thumb_height(length: Pixels, visible: Pixels, hidden: Pixels) -> Option<Pixels> {
-    if hidden <= px(0.) || length <= px(24.) {
+    if hidden <= px(0.) {
         return None;
     }
-    let thumb = (length * (visible / (visible + hidden))).max(px(24.));
+    let minimum = (length * (2. / 3.)).clamp(px(8.), px(24.));
+    let thumb = (length * (visible / (visible + hidden))).max(minimum);
     (thumb < length).then_some(thumb)
 }
 

@@ -14,8 +14,15 @@ fn one_refresh(cx: &mut VisualTestContext) {
     assert_eq!(buttons, 1);
     visible(cx, Role::Button, "Refresh");
     let refresh = tree.find(Role::Button, "Refresh").unwrap();
-    let bottom = cx.update(|w, _| f64::from(f32::from(w.viewport_size().height) * w.scale_factor()));
-    assert!(refresh.bounds.unwrap().y0 > bottom * 0.7);
+    let top = cx.update(|w, _| {
+        let height = if crate::layout::Layout::fit(w) == crate::layout::Layout::Compact {
+            crate::layout::Layout::ACTIONS
+        } else {
+            52.
+        };
+        f64::from((f32::from(w.viewport_size().height) - height) * w.scale_factor())
+    });
+    assert!(refresh.bounds.unwrap().y0 >= top);
 }
 
 #[gpui::test]
