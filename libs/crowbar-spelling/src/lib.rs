@@ -5,7 +5,7 @@ use std::{
     sync::{Arc, Mutex},
 };
 
-use unicode_properties::{GeneralCategoryGroup, UnicodeGeneralCategory};
+use unicode_properties::{GeneralCategoryGroup, UnicodeEmoji, UnicodeGeneralCategory};
 
 mod english;
 mod load;
@@ -47,7 +47,7 @@ pub fn word_key(word: &str) -> Option<String> {
             letter = true;
         } else if matches!(ch, '\'' | '’') && letter {
             letter = false;
-        } else if !ch.is_ascii() {
+        } else if !ch.is_ascii() && !ch.is_emoji_char_or_emoji_component() {
             match ch.general_category_group() {
                 GeneralCategoryGroup::Letter => letter = true,
                 GeneralCategoryGroup::Mark if letter => {}
@@ -87,7 +87,7 @@ fn insert(words: &mut Words, word: &str, source: Source) -> Result<(), Unavailab
     let key = word_key(word).ok_or(Unavailable)?;
     let form = Form {
         source,
-        preferred: (word != key).then(|| word.into()),
+        preferred: (source == Source::Project || word != key).then(|| word.into()),
     };
     match words.entry(key.into_boxed_str()) {
         Entry::Vacant(slot) => {

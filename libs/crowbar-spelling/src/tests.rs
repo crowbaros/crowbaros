@@ -51,7 +51,7 @@ open
 lever
 ";
 
-const PROJECT: &str = "Lever\nCrowbarOS\nWayland\nGPUI\n";
+const PROJECT: &str = "Lever\nCrowbarOS\nWayland\nGPUI\nrunit\n";
 
 fn checker() -> Checker {
     Checker::shared(&Mutex::new(None), || {
@@ -183,6 +183,8 @@ fn invalid_or_extreme_input_is_ignored_before_lookup_and_ranking() {
         "foo_bar",
         "word.",
         "🦀",
+        "ℹ️",
+        "word\u{fe0f}",
         &"é".repeat(500_000),
     ] {
         assert!(word_key(text).is_none());
@@ -296,6 +298,7 @@ fn ordinary_replacements_follow_the_typed_case_and_names_keep_their_preferred_fo
         ("OMACHRY", "Omarchy"),
         ("gupi", "GPUI"),
         ("waylnd", "Wayland"),
+        ("RNUIT", "runit"),
     ] {
         assert_eq!(checker.suggestions(typo)[0], expected, "{typo}");
     }
