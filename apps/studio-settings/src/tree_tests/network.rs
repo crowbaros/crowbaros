@@ -741,3 +741,42 @@ fn wide_networks_pair_the_details_and_keep_the_field_and_actions_together() {
     }
     assert!(interfaces.requests().is_empty());
 }
+
+#[test]
+fn two_short_networks_stay_readable_while_tabbing_in_either_direction() {
+    let platform = gpui_platform::current_platform(true);
+    let mut app = TestAppContext::build_with_text_system(gpui::TestDispatcher::new(0), None, platform.text_system());
+    app.update(crowbar_ui::load_fonts);
+    let dir = tempfile::tempdir().unwrap();
+    let (view, interfaces, cx) = open(&mut app, &dir, saved_and_open);
+    let scroll = cx.read(|cx| view.read(cx).navigation.content.clone());
+    for (width, height) in [(213., 133.), (209., 129.)] {
+        resize(cx, width, height);
+        click_control(cx, Role::Button, "Refresh");
+        for _ in 0..5 {
+            keypress(cx, "shift-tab");
+        }
+        focused(cx, Role::Button, "Scan");
+        keypress(cx, "tab");
+        keypress(cx, "tab");
+        focused(cx, Role::Button, "CoffeeShop");
+        let pair = |cx: &mut VisualTestContext| {
+            for selector in [
+                "StudioNet",
+                "Current · WPA · Excellent",
+                "CoffeeShop",
+                "Available · WPA · Good",
+            ] {
+                fits_page(cx, &scroll, selector);
+            }
+        };
+        pair(cx);
+        keypress(cx, "tab");
+        focused(cx, Role::Button, "Library");
+        keypress(cx, "shift-tab");
+        keypress(cx, "shift-tab");
+        focused(cx, Role::Button, "StudioNet");
+        pair(cx);
+    }
+    assert!(interfaces.requests().is_empty());
+}
