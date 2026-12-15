@@ -563,8 +563,9 @@ pub(crate) enum CopyWhat {
     Id,
 }
 
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Debug, Default)]
 pub(crate) struct PendingQuestionDraft {
+    pub(crate) ignored: crowbar_spelling::IgnoredWords,
     pub(crate) selected: Vec<String>,
     pub(crate) custom: String,
 }

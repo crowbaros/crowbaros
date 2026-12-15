@@ -153,6 +153,23 @@ impl AgentController {
         &self.composer.current_draft
     }
 
+    pub(crate) fn spelling_scope(&mut self) -> crowbar_spelling::IgnoredWords {
+        if let Some(pending) = &mut self.asks.pending_question
+            && let Some((request, _)) = active_structured_question(&self.state)
+            && pending.request_id == request.id
+            && let Some(question) = request.questions.get(pending.question_index)
+        {
+            return pending.drafts.entry(question.id.clone()).or_default().ignored.clone();
+        }
+        let key = self.composer.active_key(&self.state);
+        if !self.composer.ignored.contains_key(&key) {
+            self.composer
+                .ignored
+                .retain(|id, _| self.composer.drafts.contains_key(id));
+        }
+        self.composer.ignored.entry(key).or_default().clone()
+    }
+
     pub(crate) fn project_form_open(&self) -> bool {
         self.project.making && self.state.thread().is_some() && !self.state.list_view()
     }

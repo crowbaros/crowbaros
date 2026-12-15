@@ -1149,7 +1149,9 @@ impl Render for AgentSurface {
             .children(self.header_menu_layer(&controller, p, cx))
             .children(self.lightbox_layer(p, cx))
             .children(self.thread_menu_layer(&controller, p, window, cx))
-            .children(crate::composer::Composer::context_menu_overlay(&self.input, window, cx))
+            .when(composing, |root| {
+                root.children(crate::composer::Composer::context_menu_overlay(&self.input, window, cx))
+            })
             .children(crate::composer::Composer::context_menu_overlay(
                 &self.quote_comment_entity(),
                 window,

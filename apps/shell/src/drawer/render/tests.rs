@@ -4989,3 +4989,138 @@ fn prompt_suggestion_is_editable_only_after_tab_or_click(cx: &mut gpui::TestAppC
         });
     }
 }
+
+#[gpui::test]
+fn spelling_menu_corrects_a_custom_answer_without_submitting_it(cx: &mut gpui::TestAppContext) {
+    use gpui::{Focusable, Role, px, size};
+    let _updates = cx.update(|cx| {
+        crowbar_ui::spelling::install_for_tests(
+            || crowbar_spelling::Checker::for_tests(&["installation"]),
+            |_| Ok(()),
+            cx,
+        )
+    });
+    let (view, win) = waiting_review_window(cx);
+    win.simulate_resize(size(px(360.), px(720.)));
+    win.update(|w, cx| w.focus(&view.read(cx).input.focus_handle(cx), cx));
+    win.run_until_parked();
+    win.simulate_input("instalation");
+    win.simulate_keystrokes("shift-f10");
+    win.run_until_parked();
+    let tree = crowbar_ui::capture_window_tree(win).unwrap();
+    let labels = tree
+        .nodes
+        .iter()
+        .filter_map(|(_, n)| (n.role() == Role::MenuItem).then(|| n.label()).flatten())
+        .collect::<Vec<_>>();
+    for label in [
+        "installation",
+        "Ignore",
+        "Add to Dictionary",
+        "Cut",
+        "Paste",
+        "Copy",
+        "Select All",
+    ] {
+        assert!(labels.contains(&label), "{labels:?}");
+    }
+    win.simulate_keystrokes("down up enter");
+    win.run_until_parked();
+    view.read_with(win, |v, cx| {
+        let answer = v.model.read(cx).agent.pending_question().unwrap();
+        assert_eq!(answer.custom_answer, "installation");
+        assert!(!answer.sending);
+        assert!(!v.input.read(cx).has_context_menu());
+    });
+    win.simulate_keystrokes("ctrl-z menu escape");
+    win.run_until_parked();
+    view.read_with(win, |v, cx| {
+        assert_eq!(v.model.read(cx).agent.current_draft(), "instalation");
+        assert!(!v.input.read(cx).has_context_menu());
+    });
+    win.simulate_keystrokes("enter");
+    win.run_until_parked();
+    assert!(view.read_with(win, |v, cx| v.model.read(cx).agent.pending_question().unwrap().sending));
+}
+
+#[gpui::test]
+fn spelling_never_sends_on_enter_even_before_the_first_menu_frame(cx: &mut gpui::TestAppContext) {
+    use gpui::{Focusable, Keystroke, px, size};
+    let _updates = cx.update(|cx| {
+        crowbar_ui::spelling::install_for_tests(
+            || crowbar_spelling::Checker::for_tests(&["installation"]),
+            |_| Ok(()),
+            cx,
+        )
+    });
+    cx.update(crate::ui::bind_keys);
+    cx.update(crate::composer::bind);
+    let model = new_thread_before_inventory(cx);
+    let (view, win) =
+        cx.add_window_view(|_, cx| super::AgentSurface::new(model.clone(), "Virtual-1".into(), 0., 420., false, cx));
+    win.simulate_resize(size(px(420.), px(780.)));
+    win.update(|w, cx| w.focus(&view.read(cx).input.focus_handle(cx), cx));
+    win.run_until_parked();
+    win.simulate_input("instalation");
+    win.update(|w, cx| {
+        for key in ["shift-f10", "enter"] {
+            w.dispatch_keystroke(Keystroke::parse(key).unwrap(), cx);
+        }
+        assert!(!model.read(cx).agent.state().sending());
+        assert!(view.read(cx).input.read(cx).has_context_menu());
+    });
+    win.run_until_parked();
+    win.simulate_keystrokes("escape");
+    win.simulate_keystrokes("enter");
+    assert!(model.read_with(win, |m, _| m.agent.state().sending()));
+}
+
+#[gpui::test]
+fn leaving_the_composer_cancels_pending_and_ready_spelling_menus(cx: &mut gpui::TestAppContext) {
+    use gpui::{Focusable, Keystroke, px, size};
+    let _updates = cx.update(|cx| {
+        crowbar_ui::spelling::install_for_tests(
+            || crowbar_spelling::Checker::for_tests(&["installation"]),
+            |_| Ok(()),
+            cx,
+        )
+    });
+    cx.update(crate::ui::bind_keys);
+    cx.update(crate::composer::bind);
+    for ready in [false, true] {
+        let model = open_review(cx);
+        let (view, win) = cx
+            .add_window_view(|_, cx| super::AgentSurface::new(model.clone(), "Virtual-1".into(), 0., 480., false, cx));
+        win.simulate_resize(size(px(480.), px(800.)));
+        win.update(|w, cx| w.focus(&view.read(cx).input.focus_handle(cx), cx));
+        win.run_until_parked();
+        win.simulate_input("instalation");
+        if ready {
+            win.simulate_keystrokes("menu");
+            assert!(
+                crowbar_ui::capture_window_tree(win)
+                    .unwrap()
+                    .nodes
+                    .iter()
+                    .any(|(_, n)| n.label() == Some("installation"))
+            );
+        }
+        win.update(|w, cx| {
+            if !ready {
+                w.dispatch_keystroke(Keystroke::parse("shift-f10").unwrap(), cx);
+            }
+            assert!(view.read(cx).input.read(cx).has_context_menu());
+            w.dispatch_keystroke(Keystroke::parse("ctrl-l").unwrap(), cx);
+        });
+        win.run_until_parked();
+        assert!(model.read_with(win, |m, _| m.agent.state().list_view()));
+        assert!(!view.read_with(win, |v, cx| v.input.read(cx).has_context_menu()));
+        assert!(
+            crowbar_ui::capture_window_tree(win)
+                .unwrap()
+                .nodes
+                .iter()
+                .all(|(_, n)| n.label() != Some("installation"))
+        );
+    }
+}

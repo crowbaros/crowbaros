@@ -9573,3 +9573,82 @@ fn prompt_suggestions_never_send_or_overwrite_a_draft_and_dismissal_survives_res
     ctrl.handle_event(resume());
     assert_eq!(ctrl.suggestion(), None);
 }
+
+#[test]
+fn spelling_ignores_follow_a_draft_until_it_is_discarded_or_sent() {
+    let mut ctrl = controller_with_two_threads();
+    act(&mut ctrl, ThreadAction::New);
+    let first = ctrl.spelling_scope();
+    ctrl.handle_intent(AgentIntent::DraftChanged("instalation".into()));
+    assert!(ctrl.spelling_scope().same_scope(&first));
+    first.ignore("instalation");
+    let id = ctrl.render_snapshot().active_unsent.unwrap();
+    act(&mut ctrl, ThreadAction::New);
+    ctrl.handle_intent(AgentIntent::DraftChanged("instalation".into()));
+    assert!(!ctrl.spelling_scope().contains("instalation"));
+    ctrl.spelling_scope().ignore("other");
+    let second = ctrl.render_snapshot().active_unsent.unwrap();
+    act(&mut ctrl, ThreadAction::DiscardDraft(second));
+    assert!(!ctrl.spelling_scope().contains("other"));
+    act(&mut ctrl, ThreadAction::OpenDraft(id));
+    assert!(ctrl.spelling_scope().contains("instalation"));
+    ctrl.handle_intent(AgentIntent::DrawerClosed);
+    ctrl.handle_intent(AgentIntent::DrawerOpened);
+    assert!(ctrl.spelling_scope().same_scope(&first));
+    ctrl.handle_intent(AgentIntent::Enter);
+    assert!(ctrl.spelling_scope().same_scope(&first));
+    ctrl.handle_event(AgentEvent::Sent {
+        thread: "third".into(),
+        turn: 1,
+    });
+    assert!(!ctrl.spelling_scope().contains("instalation"));
+    ctrl.handle_event(AgentEvent::Done {
+        thread: "third".into(),
+        turn: 1,
+    });
+    ctrl.handle_intent(AgentIntent::DraftChanged("mistkae".into()));
+    ctrl.spelling_scope().ignore("mistkae");
+    ctrl.handle_intent(AgentIntent::Enter);
+    ctrl.handle_intent(AgentIntent::DraftChanged("mistkae\nmistkae".into()));
+    ctrl.handle_event(AgentEvent::Sent {
+        thread: "third".into(),
+        turn: 2,
+    });
+    assert_eq!(ctrl.current_draft(), "mistkae");
+    assert!(!ctrl.spelling_scope().contains("mistkae"));
+}
+
+#[test]
+fn spelling_ignores_never_cross_answers_threads_or_the_stashed_draft() {
+    let mut ctrl = connected_controller();
+    ctrl.handle_intent(AgentIntent::DrawerOpened);
+    act(&mut ctrl, ThreadAction::Open("first".into()));
+    ctrl.handle_intent(AgentIntent::DraftChanged("stashed".into()));
+    ctrl.spelling_scope().ignore("stashed");
+    ctrl.handle_event(waiting_review("first"));
+    assert!(!ctrl.spelling_scope().contains("stashed"));
+    ctrl.handle_intent(AgentIntent::DraftChanged("mistkae".into()));
+    ctrl.spelling_scope().ignore("mistkae");
+    ctrl.handle_intent(AgentIntent::DrawerClosed);
+    ctrl.handle_intent(AgentIntent::DrawerOpened);
+    assert!(ctrl.spelling_scope().contains("mistkae"));
+    act(&mut ctrl, ThreadAction::Open("second".into()));
+    ctrl.handle_event(waiting_review("second"));
+    ctrl.handle_intent(AgentIntent::DraftChanged("mistkae".into()));
+    assert!(!ctrl.spelling_scope().contains("mistkae"));
+    act(&mut ctrl, ThreadAction::Open("first".into()));
+    ctrl.handle_event(waiting_review("first"));
+    assert!(ctrl.spelling_scope().contains("mistkae"));
+    let mut request = ctrl.state().turns()[0].requests[0].clone();
+    request.state = RequestState::Answered;
+    ctrl.handle_event(AgentEvent::Request {
+        thread: "first".into(),
+        turn: 1,
+        request,
+    });
+    assert_eq!(ctrl.current_draft(), "stashed");
+    assert!(ctrl.spelling_scope().contains("stashed"));
+    assert!(!ctrl.spelling_scope().contains("mistkae"));
+    ctrl.handle_event(waiting_review("first"));
+    assert!(!ctrl.spelling_scope().contains("mistkae"));
+}

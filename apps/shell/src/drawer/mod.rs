@@ -318,6 +318,7 @@ impl AgentSurface {
         popped: bool,
         cx: &mut Context<Self>,
     ) -> Self {
+        let ignored = model.update(cx, |m, _| m.agent.spelling_scope());
         let initial_placeholder = model.read(cx).agent.composer_placeholder();
         let palette = model.read(cx).palette();
         let ui_palette = palette.to_ui_palette();
@@ -325,6 +326,7 @@ impl AgentSurface {
             let mut composer = Composer::new(initial_placeholder, 16384, cx);
             composer.palette = palette;
             composer.is_thread_input = true;
+            composer.check_spelling(ignored, cx);
             composer.set_suggestion(model.read(cx).agent.suggestion().map(str::to_owned), cx);
             composer
         });
@@ -411,9 +413,11 @@ impl AgentSurface {
 
         let input_sub = cx.observe(&input, |this, input, cx| {
             let text = input.read(cx).text();
-            if text != this.model.read(cx).agent.current_draft() {
-                this.question_advance_task = None;
+            if text == this.model.read(cx).agent.current_draft() {
+                cx.notify();
+                return;
             }
+            this.question_advance_task = None;
             let effects = this
                 .model
                 .update(cx, |m, _| m.agent.handle_intent(AgentIntent::DraftChanged(text)));
@@ -668,8 +672,16 @@ impl AgentSurface {
     }
 
     fn apply_view_effect(&mut self, effect: ViewEffect, window: Option<&mut Window>, cx: &mut Context<Self>) {
-        if matches!(effect, ViewEffect::NotifyDrawer | ViewEffect::SyncComposerMenu { .. }) {
+        if matches!(
+            effect,
+            ViewEffect::NotifyDrawer | ViewEffect::SyncComposerMenu { .. } | ViewEffect::SetComposerText(_)
+        ) {
+            let ignored = self.model.update(cx, |m, _| m.agent.spelling_scope());
             self.input.update(cx, |input, cx| {
+                if !self.model.read(cx).agent.composer_visible() {
+                    input.close_context_menu(cx);
+                }
+                input.check_spelling(ignored, cx);
                 input.set_suggestion(self.model.read(cx).agent.suggestion().map(str::to_owned), cx);
             });
         }
