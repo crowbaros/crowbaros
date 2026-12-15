@@ -197,7 +197,8 @@ state tests and deeper branches in the store.
 
 [Parent handoff checks and limits](lever-parent-handoff-2026-12-15.md) ·
 [Reused and independent children](lever-handoff-integration-2026-12-15.md) ·
-[Queued messages and folder checks](lever-parent-recovery-2026-12-15.md)
+[Queued messages and folder checks](lever-parent-recovery-2026-12-15.md) ·
+[Stop and queued input across an upgrade](lever-parent-stop-2026-12-15.md)
 
 Let the person change the parent’s harness while compatible children work.
 Preserve ordinary same-instance Model changes on an idle parent. Keep
