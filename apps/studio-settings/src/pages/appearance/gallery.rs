@@ -456,7 +456,10 @@ impl AppearancePage {
             if !window.last_input_was_keyboard() {
                 return;
             }
-            if self.inspector.focused(window) || gallery.wallpapers.focused(window) || self.wallpaper.focused(window) {
+            if self.inspector.controls_focused(window)
+                || gallery.wallpapers.focused(window)
+                || self.wallpaper.focused(window)
+            {
                 self.scroll.scroll_to_item(0);
             } else if gallery.themes.focused(window)
                 || gallery.clear.is_focused(window)

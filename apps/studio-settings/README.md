@@ -109,8 +109,12 @@ unreadable files and a newer selection leave the saved choice alone.
 **Accent & details** shows the variant, source and ID, the wallpaper choice
 and the personal accent. From a switch or a wallpaper,
 **Ctrl+I** moves focus to **Accent & details** so the next keypress reaches
-a visible control. **Reset theme** clears the selected design's local
-accent and tries its first wallpaper. It keeps a locked accent, a pinned
+a visible control. With details open, use **Shift+Page Down** and
+**Shift+Page Up** to read the variant and wallpaper source without
+changing the draft. Tab continues to **Reset theme**.
+
+**Reset theme** clears the selected design's local accent and tries its
+first wallpaper. It keeps a locked accent, a pinned
 picture, Studio Mode and reduced motion, including changes you have
 yet to save. Undo can still return you to the saved desktop.
 
@@ -193,7 +197,7 @@ entries from oldest to newest. Revision numbers stay the same after removal.
 | Right / Down, Left / Up | Browse older or newer choices |
 | Home / End | First or last entry on this page |
 | Page Down / Page Up | Older or newer page |
-| Shift+Page Down / Shift+Page Up | Scroll the comparison without changing the selected revision |
+| Shift+Page Down / Shift+Page Up on the comparison | Scroll without changing the selected revision |
 | A | Cycle through changes to other themes' accents |
 | P | Pin the selection or ask to unpin it |
 | Delete | Ask to remove a prior unpinned entry |
@@ -260,6 +264,7 @@ Older shared-home images can display storage usage but cannot stage a restore.
 | Ctrl+H | Open or close [Appearance history](#appearance-history) |
 | Ctrl+F | Search the theme gallery |
 | Ctrl+I | Show or hide the theme details |
+| Shift+Page Down / Shift+Page Up in theme details | Scroll without changing the draft |
 | Alt+R | Reset the selected theme within the draft |
 | Ctrl+Shift+E | Open Theme Studio and keep the current draft |
 | Ctrl+Shift+W | Choose a personal picture to pin across themes |

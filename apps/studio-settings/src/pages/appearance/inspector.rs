@@ -9,6 +9,7 @@ use gpui::{Context, Div, FocusHandle, FontWeight, Role, Window, div, prelude::*,
 pub(super) struct Inspector {
     pub(super) accents: accents::Controls,
     details: FocusHandle,
+    reading: FocusHandle,
     reset: FocusHandle,
     studio: FocusHandle,
     history: FocusHandle,
@@ -28,7 +29,7 @@ impl Inspector {
         &self.history
     }
 
-    pub(super) fn focused(&self, window: &Window) -> bool {
+    pub(super) fn controls_focused(&self, window: &Window) -> bool {
         self.accents.focused(window)
             || [&self.details, &self.reset, &self.studio, &self.history]
                 .iter()
@@ -39,6 +40,7 @@ impl Inspector {
         Self {
             accents: accents::Controls::new(cx),
             details: tab_focus(cx),
+            reading: cx.focus_handle(),
             reset: tab_focus(cx),
             studio: tab_focus(cx),
             history: tab_focus(cx),
@@ -121,7 +123,7 @@ fn variant(state: &AppearanceState) -> String {
     )
 }
 
-fn details(state: &AppearanceState, accents: Div, tools: Div, p: Palette, width: f32) -> Div {
+fn details(state: &AppearanceState, accents: Div, tools: Div, reading: &FocusHandle, p: Palette, width: f32) -> Div {
     let stack = width < 568.;
     let narrow = width < 336.;
     let (name, source) = picture_description(state);
@@ -157,6 +159,11 @@ fn details(state: &AppearanceState, accents: Div, tools: Div, p: Palette, width:
         (false, false) => "Reset restores the original accent and wallpaper.",
     };
     let sources = div()
+        .id("theme-details")
+        .role(Role::Group)
+        .aria_label("Theme details")
+        .aria_description("Shift with Page Down or Page Up scrolls the details. Tab moves to Reset theme.")
+        .track_focus(reading)
         .flex_1()
         .when(stack, gpui::Styled::flex_none)
         .min_w_0()
@@ -206,7 +213,7 @@ impl AppearancePage {
             self.scroll.set_offset(gpui::Point::default());
         } else if self.inspector.from_gallery && self.inspector.details.is_focused(window) {
             self.focus_choice(window, cx);
-        } else if self.inspector.focused(window) {
+        } else if self.inspector.controls_focused(window) || self.inspector.reading.is_focused(window) {
             window.focus(&self.inspector.details, cx);
         }
         cx.notify();
@@ -287,7 +294,10 @@ impl AppearancePage {
                             this.pages.appearance.focus_wallpaper(window, cx);
                         }
                     }))
-                    .aria_description("Personal accent, theme sources, reset and Theme Studio. Ctrl I"),
+                    .aria_description(
+                        "Personal accent, theme sources, reset and Theme Studio. Ctrl I. \
+                        When open, hold Shift with Page Down or Page Up to scroll.",
+                    ),
             )
             .child(
                 tools
@@ -527,10 +537,23 @@ impl AppearancePage {
                 d.child(status("studio-launch", message, p.text).truncate())
             })
             .when(self.inspector.expanded, |d| {
-                d.child(details(
+                d.on_key_down(cx.listener(|this, event: &gpui::KeyDownEvent, w, cx| {
+                    let page = &this.pages.appearance;
+                    if !this.close_guard.confirming_close
+                        && !this.pages.any_save_busy()
+                        && crate::scroll::page(&page.scroll, event)
+                    {
+                        w.focus(&page.inspector.reading, cx);
+                        this.navigation.browsing = true;
+                        cx.stop_propagation();
+                        cx.notify();
+                    }
+                }))
+                .child(details(
                     state,
                     self.inspector.accents.render(state, p, window, cx),
                     self.theme_tools(p, window, cx),
+                    &self.inspector.reading,
                     p,
                     available,
                 ))
