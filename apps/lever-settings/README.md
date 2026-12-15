@@ -164,7 +164,9 @@ directly to Lever over the person socket (`$XDG_RUNTIME_DIR/crowbar-lever/person
 The [desktop walkthrough](../../docs/development/lever-settings-2026-12-14.md)
 covers setup, masked input, folder limits and keyboard recovery. The
 [compact gallery check](../../docs/development/lever-settings-entries-2026-12-14.md)
-shows unfinished edits and a harness that chooses its own Model.
+shows unfinished edits and a harness that chooses its own Model. The
+[gallery walkthrough](../../docs/development/lever-workflows-2026-12-15.md)
+shows how to reorder Models and check inherited project limits.
 
 On an existing instance, typing a name, an accent code or a runtime setting
 creates a draft. In Setup, editing a field enables **Save** and reveals

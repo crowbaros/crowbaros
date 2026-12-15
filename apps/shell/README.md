@@ -31,7 +31,11 @@ cargo run --release --locked --features gallery -- --drawer-gallery thread \
 Its scenes are `thread`, `thread-more`, `quotes-one`, `quotes-mixed`, `quotes-many`, `quotes-all`, `quotes-clear`, `quotes-undo`, `quote-edit`, `quote-edit-words`, `quote-edit-pictures`, `quotes-sent`, `quotes-sent-details`, `request`, `request-act`, `request-question`, `request-question-multi`, `request-plan`, `share`, `share-menu`, `share-clipboard-menu`, `share-both`, `share-use`, `share-use-menu`, `mark-using`, `list`, `list-menu`, `list-menu-copy`, `list-rename`, `list-delete`, `empty`, `first-run`, `first-run-no-harness`, `commands`,
 `models`, `picker`, `picker-instances`, `picker-claude`, `picker-move`, `thread-moved`, `thread-instance-off`, `thread-instance-removed`, `thread-no-harness`, `trouble`, `subagents`, `subagents-open`, `failed`, `offline`, `project`, `project-name`, `project-folder`, `delete`, `long`,
 `reviews`, `reviews-done`, `reviews-failed`, `review-child`, `review-question`,
-`waits`, `waits-list`, `waits-folded`, and `waits-many`.
+`review-finding`, `review-stale`, `review-proof`, `review-recheck`,
+`review-unknown`, `waits`, `waits-list`, `waits-folded`, and `waits-many`.
+
+The [gallery walkthrough](../../docs/development/lever-workflows-2026-12-15.md)
+shows the Model picker, a pending move, reviews and their evidence.
 
 The bar gallery shows the real bar, a 24-pixel layer across the top, from a
 fixed snapshot of the desktop and fixed threads, built the same way:
