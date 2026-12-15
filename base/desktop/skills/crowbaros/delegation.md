@@ -43,7 +43,9 @@ with actionable findings and cite the assigned turns. Flag disagreement,
 missing answers and any limits from truncated evidence.
 
 Use `task_result` with the task ID for a specific assignment, even after
-a follow-up. Use `cancel_task` to stop just that assignment. Both require
+a follow-up. If a finding needs evidence beyond the excerpt, follow
+`next_task_result` to read more of that answer. Use `cancel_task` to
+stop just that assignment. Both tools require
 the original parent and folder. If the person makes the child independent,
 the parent can still read its assigned result but cannot stop or reuse it.
 
