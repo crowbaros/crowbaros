@@ -2083,7 +2083,7 @@ class SessionBusChecks(unittest.TestCase):
                               ('ready 1\n', ''),
                               (f'directory {uid} 700', f'directory {uid} 755'),
                               (f'socket {uid} socket', 'socket 0 socket'),
-                              (f'process {uid} {uid} {uid} {uid}', f'process 0 0 0 0'),
+                              (f'process {uid} {uid} {uid} {uid}', 'process 0 0 0 0'),
                               (f'parent {boot_checks.LAUNCHER_PROGRAM}', 'parent /usr/bin/runsv'),
                               ('env XDG_CURRENT_DESKTOP=CrowbarOS:GNOME\n', ''),
                               ('XDG_CURRENT_DESKTOP=CrowbarOS:GNOME', 'XDG_CURRENT_DESKTOP=CrowbarOS'),
@@ -2643,11 +2643,13 @@ class PersonEntriesCheck(unittest.TestCase):
                             asked.append(connection.recv(4096))
                         connection.sendall(json.dumps(reply).encode() + b"\n")
 
+            def run():
+                return subprocess.run(
+                    ["python3", "-c", boot_checks.ENTRIES_ASK, path, boot_checks.CHECK_ENTRY, "crowbar-check"],
+                    capture_output=True, text=True, timeout=30).stdout
+
             thread = threading.Thread(target=serve)
             thread.start()
-            run = lambda: subprocess.run(
-                ["python3", "-c", boot_checks.ENTRIES_ASK, path, boot_checks.CHECK_ENTRY, "crowbar-check"],
-                capture_output=True, text=True, timeout=30).stdout
             self.assertEqual(run(), "entry 1 /home/x/.local/share/applications/crowbar-check.desktop\n"
                                     "icon 48 9216 ff0000ff\n")
             self.assertEqual(run(), "refused Only the shell may make a request\n")

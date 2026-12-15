@@ -39,15 +39,15 @@ import tempfile
 import threading
 import time
 
-HERE = Path(__file__).resolve().parent
-if str(HERE) not in sys.path:
-    sys.path.insert(0, str(HERE))
+if (here := str(Path(__file__).resolve().parent)) not in sys.path:
+    sys.path.insert(0, here)
 
-import boot_checks as boot_checks_mod  # noqa: E402
-import image  # noqa: E402
-import rootfs  # noqa: E402
-import vm  # noqa: E402
+import boot_checks as boot_checks_mod
+import image
+import rootfs
+import vm
 
+HERE = rootfs.HERE
 ROOT = rootfs.ROOT
 CFG = rootfs.CFG
 WORK = rootfs.WORK
@@ -269,9 +269,9 @@ def run_checks(checks, lines):
         passed = result.returncode == 0 and ok(result.stdout)
         failed += not passed
         lines.append(f"{'PASS' if passed else 'FAIL'}: {name}")
-        lines += [f"    $ {l}" for l in command.splitlines()] + [f"    {l}" for l in result.stdout.strip().splitlines()]
-        if result.stderr.strip():
-            lines += [f"    ! {l}" for l in result.stderr.strip().splitlines()]
+        lines.extend(f"    $ {line}" for line in command.splitlines())
+        lines.extend(f"    {line}" for line in result.stdout.strip().splitlines())
+        lines.extend(f"    ! {line}" for line in result.stderr.strip().splitlines())
     return failed
 
 
@@ -355,7 +355,7 @@ def check():
               "--- installed packages ---", *packages]
     log = WORK / f"boot-{stamp}.log"
     log.write_text("\n".join(lines))
-    print("\n".join(l for l in lines[:lines.index("--- serial console ---")]))
+    print("\n".join(lines[:lines.index("--- serial console ---")]))
     print(f"Log: {log}")
     if stop_error is not None:
         raise stop_error

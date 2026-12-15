@@ -24,14 +24,12 @@ import statistics
 import subprocess
 import sys
 import tempfile
-import time
 
-HERE = Path(__file__).resolve().parent
-if str(HERE) not in sys.path:
-    sys.path.insert(0, str(HERE))
+if (here := str(Path(__file__).resolve().parent)) not in sys.path:
+    sys.path.insert(0, here)
 
-import desktop_session  # noqa: E402
-import guest  # noqa: E402
+import desktop_session
+import guest
 
 void_base = guest.void_base
 

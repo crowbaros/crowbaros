@@ -262,7 +262,10 @@ def between_apps(session):
     session.click(100, 12)
     session.wait('workspace 3', lambda: session.snapshot()['workspace'] == 3)
     token = os.urandom(6).hex()
-    output = lambda name: session.guest.ssh(f'cat /tmp/{name}.out', check=False).stdout
+
+    def output(name):
+        return session.guest.ssh(f'cat /tmp/{name}.out', check=False).stdout
+
     try:
         session.probe_window(f'crowbar-probe copy copied-{token}', 'org.crowbaros.ProbeCopy', '/tmp/copy.out')
         session.check('a new window an app opens takes the keyboard, with no click', True)

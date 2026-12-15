@@ -141,7 +141,10 @@ def rust_toolchain():
     name = rootfs.CFG["rust_url"].rsplit("/", 1)[1].removesuffix(".tar.xz")
     toolchain = rootfs.CACHE / f"rust-{rootfs.CFG['rust_sha256']}-toolchain"
     parts = ("bin/cargo", "bin/rustc", "lib/rustlib/x86_64-unknown-linux-gnu/lib")
-    whole = lambda: all((toolchain / part).exists() for part in parts)
+
+    def whole():
+        return all((toolchain / part).exists() for part in parts)
+
     if whole():
         return toolchain
     archive = rootfs.pinned_file(rootfs.CFG["rust_url"], rootfs.CFG["rust_sha256"])

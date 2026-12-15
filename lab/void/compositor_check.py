@@ -229,7 +229,7 @@ def main():
         vm.start()
         vm.wait_ssh()
         run_checks(ev, built)
-    except BaseException as error:  # noqa: BLE001 - record whatever stopped the run
+    except BaseException as error:
         # Record non-Exception aborts (e.g. Ctrl-C) as failures so the run keeps its disk.
         ev.check("the run finished", False, repr(error))
         if not isinstance(error, Exception):
