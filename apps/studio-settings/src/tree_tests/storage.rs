@@ -652,3 +652,29 @@ fn switching_between_similar_snapshot_names_reveals_the_whole_target() {
         }
     }
 }
+
+#[gpui::test]
+fn scrolling_a_restore_button_past_the_footer_drops_focus_before_the_title_leaves(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let (data, view, cx) = actions(cx, &dir);
+    data.lock().unwrap().inventory.snapshots[0].label = LONG_LABEL.into();
+    resize(cx, 213., 133.);
+    click_control(cx, Role::Button, "Refresh");
+    keypress(cx, "shift-tab");
+    visible_target(&view, cx, LONG_LABEL);
+    let area = cx.read(|cx| view.read(cx).navigation.content.bounds());
+    let button = assert_window_tree(cx)
+        .find(Role::Button, &format!("Restore snapshot {LONG_LABEL}"))
+        .unwrap()
+        .center_logical(cx.update(|w, _| w.scale_factor()))
+        .unwrap();
+    let mut y = button.y;
+    while y < area.bottom() {
+        keypress(cx, "up");
+        y += px(18.);
+    }
+    assert!(cx.debug_bounds(LONG_LABEL).unwrap().top() < area.bottom());
+    focused(cx, Role::Group, "Storage settings");
+    keypress(cx, "enter");
+    assert!(data.lock().unwrap().requests.is_empty());
+}
