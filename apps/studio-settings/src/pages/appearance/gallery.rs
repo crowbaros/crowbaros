@@ -743,7 +743,7 @@ impl AppearancePage {
         } else {
             0.
         };
-        Some((super::compact_content_height(&self.state, window) - search).clamp(26., 46.))
+        Some((super::compact_content_height(&self.state, window) - search).clamp(25., 46.))
     }
 
     fn radio(&self, row: Row, index: usize, p: Palette, window: &Window, cx: &Context<Settings>) -> Stateful<Div> {
@@ -1000,7 +1000,15 @@ impl AppearancePage {
     }
 
     pub(super) fn themes(&self, p: Palette, window: &Window, cx: &Context<Settings>) -> Div {
-        let choices = self.choices(Row::Theme, p, window, cx);
-        crate::scroll::target(choices, self.gallery.search.focus_handle(cx).is_focused(window), window)
+        let strip = &self.gallery.themes;
+        let together = strip.capacity == strip.columns
+            && self.mini_card(Row::Theme, window).is_some_and(|height| {
+                SEARCH_HEIGHT + ROW_GAP + height + FOCUS_OUTSET <= super::compact_content_height(&self.state, window)
+            });
+        let choices = self
+            .choices(Row::Theme, p, window, cx)
+            .when(together, |d| d.pb(px(FOCUS_OUTSET)));
+        let focused = self.gallery.search.focus_handle(cx).is_focused(window) || (together && strip.focused(window));
+        crate::scroll::target(choices, focused, window)
     }
 }
