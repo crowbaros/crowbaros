@@ -289,9 +289,11 @@ Tab moves focus without changing the draft. Keep the focused group in view above
 
 ### Setting rows and switches
 
-A setting row pairs its semibold name and explanation with On/Off text and a switch. Group each Appearance switch with its label on a quiet surface with 8px vertical and 12px horizontal padding. Off uses line/text for the track and thumb. On uses accent/on-accent and moves the thumb to the end. Studio Mode uses neutral grays immediately and leaves display calibration alone.
+A switch row pairs its semibold name and explanation with On/Off text and a switch. Group each Appearance switch with its label on a quiet surface with 8px vertical and 12px horizontal padding. Off uses line/text for the track and thumb. On uses accent/on-accent and moves the thumb to the end. Studio Mode uses neutral grays immediately and leaves display calibration alone.
 
 The **Reduced motion** row says “Skip the fade between wallpapers.” This switch is on by default. Saving it takes effect on the desktop. The preview status explains when apps may need reopening.
+
+On [Input and Power](apps/studio-settings/README.md#input-and-power), give each list of choices one row with the current value and a chevron. Put the value below the name in narrow windows. Open one list at a time, directly below its row. Put a check mark next to the current choice while the focus ring follows the keyboard. In a narrow window, hide the repeated value while its checked option is in the open list. Keep **Natural scrolling** as a single switch and show its On or Off label where it fits. In compact windows, put the live or saved status beside **Refresh**.
 
 ### Status, errors and close protection
 

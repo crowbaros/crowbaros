@@ -277,6 +277,35 @@ Use **Refresh** after Undo to check the displays again.
 | --- | --- |
 | ![Refresh in One Light](docs/assets/displays-refresh.webp) | ![Undo and Apply in One Dark](docs/assets/displays-draft.webp) |
 
+## Input and Power
+
+Open **Input** to choose a keyboard layout, repeat rate, repeat delay or
+pointer speed. Turn on **Natural scrolling** to move the contents in the
+same direction as your fingers. Use **Screen lock** and **Suspend** on
+**Power** to choose how long the computer can sit idle before each action.
+
+Rows with a chevron show the current value. Click one to see the choices,
+or Tab to it and press Enter or Space. The check mark stays on the current
+value as you browse with Up and Down. Home and End move to the first and
+last options. Page Up and Page Down do the same. If no preset matches,
+the row shows the actual value and no option carries a check mark.
+
+Click a choice or press Enter or Space to use it. Escape returns to the
+row without changing anything. Tab and Shift+Tab close the list and move
+to the next or previous control. In a compact window, Ctrl+L closes the
+choices and opens the page list. Press Escape there to return to the
+same row without applying a change.
+
+With **Live via Fulcrum**, changes take effect immediately. With
+**Saved locally**, the desktop reads them the next time it starts.
+In a small window, look for this status beside **Refresh**.
+
+![Keyboard and pointer settings in One Dark](docs/assets/input-settings.webp)
+
+| Browse keyboard layouts | Check the lock timer |
+| --- | --- |
+| ![English (UK) has focus while the check mark stays on English (US)](docs/assets/keyboard-layouts.webp) | ![Screen lock set to Never in One Light](docs/assets/power-timers.webp) |
+
 ## Storage & Snapshots
 
 Open **Storage** to see mounted disks, free space, the Btrfs root and its
@@ -316,6 +345,7 @@ Older shared-home images can display storage usage but cannot stage a restore.
 | Ctrl+Shift+W | Choose a personal picture to pin across themes |
 | Ctrl+Alt+W | Follow the theme wallpaper again |
 | Enter / Space | Activate the focused control |
+| Up / Down in an open [Input or Power list](#input-and-power) | Browse choices without applying them |
 | Left / Right | Try the previous or next design or wallpaper, wrapping at either end |
 | Home / End | Try the first or last choice in the focused group |
 | Down / Up | Move from a theme to its wallpapers or back to the theme |
@@ -323,7 +353,7 @@ Older shared-home images can display storage usage but cannot stage a restore.
 | Ctrl+S | Save or apply draft changes on the active page (Appearance or Displays) |
 | Ctrl+Z | Undo draft changes on the active page (Appearance or Displays) |
 | Ctrl+Q | Close with unsaved-change protection |
-| Escape | Clear a focused search, dismiss details or cancel the close confirmation or Wi-Fi prompt |
+| Escape | Clear a focused search, dismiss details, close a choice list or cancel a prompt |
 | Drag title bar | Move the window |
 | Double-click title bar | Maximize or restore the window |
 
