@@ -613,3 +613,90 @@ fn changing_only_signal_and_order_does_not_block_the_selected_connection(cx: &mu
         [Request::Connect("/example/saved".into(), false)]
     );
 }
+
+fn fits_page(cx: &mut VisualTestContext, scroll: &gpui::ScrollHandle, selector: &'static str) {
+    let area = scroll.bounds();
+    let control = cx
+        .debug_bounds(selector)
+        .unwrap_or_else(|| panic!("missing {selector}"));
+    assert!(
+        control.top() >= area.top()
+            && control.bottom() <= area.bottom()
+            && control.left() >= area.left()
+            && control.right() <= area.right() - px(16.),
+        "{selector} at {control:?} outside {area:?}"
+    );
+}
+
+#[test]
+fn the_network_name_stays_with_the_focused_connection_form() {
+    let platform = gpui_platform::current_platform(true);
+    let mut app = TestAppContext::build_with_text_system(gpui::TestDispatcher::new(0), None, platform.text_system());
+    app.update(crowbar_ui::load_fonts);
+    let dir = tempfile::tempdir().unwrap();
+    let (view, interfaces, cx) = open(&mut app, &dir, |_| {});
+    let scroll = cx.read(|cx| view.read(cx).navigation.content.clone());
+    for ssid in [
+        "CoffeeShop",
+        "Workshop and Conference Rooms",
+        "WWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWW",
+    ] {
+        interfaces.update(|st| st.networks[1].ssid = ssid.into());
+        for (width, height) in [(213., 133.), (209., 129.), (356., 133.)] {
+            resize(cx, width, height);
+            click_control(cx, Role::Button, "Refresh");
+            keypress(cx, "shift-tab");
+            focused(cx, Role::Button, ssid);
+            keypress(cx, "enter");
+            keypress(cx, "tab");
+            keypress(cx, "enter");
+            focused(cx, Role::PasswordInput, "Wi-Fi passphrase");
+            fits_page(cx, &scroll, "Connection form");
+            cx.simulate_input("example only");
+            for action in ["Show passphrase", "Cancel", &format!("Submit passphrase for {ssid}")] {
+                keypress(cx, "tab");
+                focused(cx, Role::Button, action);
+                fits_page(cx, &scroll, "Connection form");
+            }
+            keypress(cx, "escape");
+            focused(cx, Role::Button, "Scan");
+        }
+    }
+    assert!(interfaces.requests().is_empty());
+}
+
+#[test]
+fn opening_a_long_network_reveals_its_name_and_actions_together() {
+    let platform = gpui_platform::current_platform(true);
+    let mut app = TestAppContext::build_with_text_system(gpui::TestDispatcher::new(0), None, platform.text_system());
+    app.update(crowbar_ui::load_fonts);
+    let dir = tempfile::tempdir().unwrap();
+    let (view, interfaces, cx) = open(&mut app, &dir, |snapshot| {
+        let net = &mut station(snapshot).networks[1];
+        net.known = true;
+        net.known_network_path = Some("/example/known".into());
+    });
+    let scroll = cx.read(|cx| view.read(cx).navigation.content.clone());
+    for ssid in ["Workshop and Conference Rooms", "WWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWW"] {
+        interfaces.update(|st| st.networks[1].ssid = ssid.into());
+        for (width, height) in [(213., 133.), (209., 129.), (356., 133.)] {
+            resize(cx, width, height);
+            click_control(cx, Role::Button, "Refresh");
+            keypress(cx, "shift-tab");
+            focused(cx, Role::Button, ssid);
+            keypress(cx, "enter");
+            for _ in 0..3 {
+                fits_page(cx, &scroll, ssid);
+                fits_page(cx, &scroll, "Network actions");
+                keypress(cx, "tab");
+            }
+            keypress(cx, "shift-tab");
+            focused(cx, Role::Button, &format!("Forget {ssid}"));
+            fits_page(cx, &scroll, ssid);
+            fits_page(cx, &scroll, "Network actions");
+            keypress(cx, "escape");
+            focused(cx, Role::Button, ssid);
+        }
+    }
+    assert!(interfaces.requests().is_empty());
+}

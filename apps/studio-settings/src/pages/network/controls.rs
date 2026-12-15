@@ -271,7 +271,12 @@ impl Controls<'_> {
         if !open {
             return group;
         }
-        let mut actions = div().flex().items_center().gap_1().min_w_0();
+        let mut actions = div()
+            .debug_selector(|| "Network actions".into())
+            .flex()
+            .items_center()
+            .gap_1()
+            .min_w_0();
         let name = net.ssid.clone();
         if net.connected {
             let network = net.clone();
@@ -362,6 +367,7 @@ impl Controls<'_> {
             );
         let focused = typing || page.show.is_focused(w) || page.cancel.is_focused(w) || page.submit.is_focused(w);
         div()
+            .debug_selector(|| "Connection form".into())
             .flex()
             .flex_col()
             .min_w_0()
