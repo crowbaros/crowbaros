@@ -542,14 +542,17 @@ historical behavior evidence, not a current Fedora workflow.
   thread's mode. Either opens the picker. Each harness has a name and a
   mark. The Harness, Provider and Model lists sit side by side. In a
   narrow drawer the harnesses sit above the providers and Models.
-  Checks mark the current harness and Model. A fill shows the harness
-  and provider being browsed. Keyboard focus has its own outline.
+  **Current** marks the thread’s harness and a check marks the selected
+  Model. During a pending move **Next** marks the new destination.
+  A fill shows the harness and provider being browsed. Keyboard focus
+  has its own outline.
   A search looks through every enabled harness and shows the harness and
   provider for each match. On an idle thread, picking a harness lets
   the person browse its Models without moving the thread. A note
   names the destination and says when to choose access or how the mode
   will change. When browsing a destination, expand **Current settings**
-  to adjust the current harness’s effort and mode. Browsing back to the
+  to adjust effort and mode. This row is called **Next message** during
+  a pending move. Browsing back to the
   live session during a pending move shows which harness the thread will stay on.
   Picking a Model sends `set-model` with that instance. While a turn works, other
   harnesses are dimmed and locked until the turn ends. When a

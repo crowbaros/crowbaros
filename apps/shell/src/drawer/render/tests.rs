@@ -989,7 +989,7 @@ fn quote_overlay_placement_and_preview_clamp_cleanly() {
 
 #[test]
 fn picker_move_hint_predicts_mode_tightening_and_back_to_session_instance() {
-    use super::picker::picker_move_hint;
+    use super::picker::{harness_position, picker_move_hint};
     use crate::agent::types::{AgentEvent, ModeInfo, Offer, PendingMoveWire, ResumedThread};
     use crowbar_protocol::lever::{
         HarnessInstanceConfig, HarnessInstanceStatus, HarnessKind, InstanceModelsConfig, InstanceState,
@@ -1097,6 +1097,8 @@ fn picker_move_hint_predicts_mode_tightening_and_back_to_session_instance() {
         true,
     );
 
+    assert_eq!(harness_position(&state, "claude-code"), Some("Current"));
+    assert_eq!(harness_position(&state, "opencode"), None);
     assert_eq!(picker_move_hint(&state, Some("claude-code"), Some("Claude Code")), None);
     assert_eq!(
         picker_move_hint(&state, Some("opencode"), Some("OpenCode")).as_deref(),
@@ -1135,6 +1137,9 @@ fn picker_move_hint_predicts_mode_tightening_and_back_to_session_instance() {
         },
         true,
     );
+    assert_eq!(harness_position(&state, "claude-code"), Some("Current"));
+    assert_eq!(harness_position(&state, "opencode"), Some("Next"));
+    assert_eq!(harness_position(&state, "custom-acp"), None);
     assert_eq!(
         picker_move_hint(&state, Some("claude-code"), Some("Claude Code")).as_deref(),
         Some("Picking a Model keeps this thread on Claude Code")

@@ -180,6 +180,18 @@ pub(crate) fn model_matches(model: &agent::types::ModelInfo, harness: Option<&st
     has(model.label()) || has(&model.id) || model.provider_name.as_deref().is_some_and(has) || harness.is_some_and(has)
 }
 
+pub(super) fn harness_position(state: &agent::AgentState, id: &str) -> Option<&'static str> {
+    if let Some(pending) = state.pending_move() {
+        if pending.to_instance == id {
+            Some("Next")
+        } else {
+            (pending.from_instance == id).then_some("Current")
+        }
+    } else {
+        (state.active_instance() == Some(id)).then_some("Current")
+    }
+}
+
 fn unrestricted_writes(id: &str) -> bool {
     id == "full-access"
         || crowbar_protocol::lever::AccessMode::parse(id)
@@ -899,7 +911,12 @@ impl AgentSurface {
     }
 
     fn current_settings(&self, state: &agent::AgentState, p: Palette, cx: &mut Context<Self>) -> Stateful<Div> {
-        let mut summary = "Current settings".to_string();
+        let mut summary = if state.pending_move().is_some() {
+            "Next message"
+        } else {
+            "Current settings"
+        }
+        .to_string();
         if let Some(effort) = state.shown_effort().filter(|level| !level.is_empty()) {
             let label = state.effort_label(state.shown_model().as_deref(), &effort);
             let _ = write!(summary, " · {label} effort");
@@ -918,7 +935,7 @@ impl AgentSurface {
             .id("picker-current-settings")
             .role(Role::Button)
             .aria_label(summary.clone())
-            .aria_description("Change the current harness’s effort and mode")
+            .aria_description("Change effort and mode for the next message")
             .aria_expanded(self.picker_show_current)
             .relative()
             .w_full()
@@ -1118,7 +1135,7 @@ impl AgentSurface {
             .flex()
             .gap(px(2.))
             .when(stacked, |d| d.w_full().items_center().flex_wrap())
-            .when(!stacked, |d| d.w(px((column * 0.26).clamp(144., 160.))).flex_col())
+            .when(!stacked, |d| d.w(px(172.)).flex_col())
             .child(heading("Harness").when(stacked, gpui::Styled::w_full));
         let stays_on = state
             .thread_harness_name()
@@ -1128,7 +1145,7 @@ impl AgentSurface {
         for inst in &harnesses {
             let id = inst.config.id.clone();
             let offers = state.picker_offers(&id);
-            let is_current = Some(id.as_str()) == active;
+            let position = harness_position(state, &id);
             let on = !searching && Some(id.as_str()) == harness_id;
             let says = if !offers {
                 if locked {
@@ -1146,8 +1163,8 @@ impl AgentSurface {
             } else {
                 inst.config.name.clone()
             };
-            let tip = if is_current {
-                format!("{says} · Current harness")
+            let tip = if let Some(label) = position {
+                format!("{says} · {label} harness")
             } else {
                 says.clone()
             };
@@ -1157,13 +1174,13 @@ impl AgentSurface {
                     .id(SharedString::from(format!("picker-harness-{id}")))
                     .role(Role::Button)
                     .aria_label(says)
-                    .when(is_current, |r| r.aria_description("Current harness"))
+                    .when_some(position, |r, label| r.aria_description(format!("{label} harness")))
                     .aria_toggled(if on { Toggled::True } else { Toggled::False })
                     .aria_disabled(!offers)
                     .relative()
                     .flex_none()
                     .h(px(style::CONTROL))
-                    .when(stacked, |r| r.max_w(px(168.)))
+                    .when(stacked, |r| r.max_w(px(172.)))
                     .when(!stacked, gpui::Styled::w_full)
                     .px(px(8.))
                     .rounded(px(style::RADIUS_S))
@@ -1201,8 +1218,14 @@ impl AgentSurface {
                             .when(!stacked, gpui::Styled::flex_1)
                             .child(inst.config.name.clone()),
                     )
-                    .when(is_current, |r| {
-                        r.child(div().flex_none().child(icon("check", p.focus, 14.)))
+                    .when_some(position, |r, label| {
+                        r.child(
+                            div()
+                                .flex_none()
+                                .text_size(px(style::META))
+                                .text_color(rgb(p.muted))
+                                .child(label),
+                        )
                     })
                     .child(tracked(&self.frame, format!("picker-harness:{id}"), false))
                     .tooltip(move |_, cx| cx.new(|_| style::Tip::new(tip.clone(), p)).into())
