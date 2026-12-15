@@ -145,3 +145,20 @@ fn three_cards_use_the_available_lines_at_fractional_scale(cx: &mut TestAppConte
         assert_eq!(cx.frame_wake_count(handle), wakes);
     }
 }
+
+#[gpui::test]
+fn three_summaries_keep_their_own_lines_when_the_last_body_drops_out(cx: &mut TestAppContext) {
+    cx.read(|cx| {
+        for bodies in 0..8 {
+            let cards = [1, 2, 4].map(|bit| {
+                let body = if bodies & bit == 0 { "" } else { "Review sketches." };
+                card("Meeting in ten minutes", body)
+            });
+            let layout = Layout::fit(&cards, size(px(365.), px(228.)), cx);
+            assert!(!layout.inline, "bodies {bodies:03b}");
+            assert!(layout.rows.iter().all(|row| row.summary == 1 && row.body == 0));
+            let place = layout.place(None).unwrap();
+            assert!(place.top + place.height + DOCK_HEIGHT < 228.);
+        }
+    });
+}
