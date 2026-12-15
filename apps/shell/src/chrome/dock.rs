@@ -1,9 +1,12 @@
 // SPDX-License-Identifier: MIT
+mod layout;
 mod menu;
 mod paging;
 #[cfg(test)]
 mod tests;
 
+use layout::{DOCK_INSET, SHELF_INSET};
+pub(crate) use layout::{DockFit, dock_layer_width};
 use menu::toggle_shelf_menu;
 pub(crate) use menu::{toggle_dock_menu, toggle_minimized_overflow};
 
@@ -17,7 +20,7 @@ use crate::{
     launcher,
     model::{LAUNCH_PULSE, Model, activate_app, focus_window, launch_app, move_app},
     theme,
-    ui::{DOCK_LAYER_HEIGHT, DOCK_WIDTH, icon, layer_display_size},
+    ui::{DOCK_LAYER_HEIGHT, icon, layer_display_size},
 };
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -92,24 +95,21 @@ impl Target {
             return None;
         }
         let slots = &model.dock.slots;
-        let count = crate::dock::shelf_slot_count(shelf.len());
-        let app_offset = |index| slot_offset_with_shelf(slots.len(), count, index, fit);
-        let shelf_offset = |index| shelf_slot_offset(slots.len(), count, index, fit);
         let (visible, overflow) = crate::dock::shelf_split(shelf);
         let (offset, title, place) = match self {
-            Self::Applications => (app_offset(0), "Applications".into(), None),
+            Self::Applications => (fit.app_offset(0), "Applications".into(), None),
             Self::App(id) => {
                 let index = slots.iter().position(|slot| slot == id)?;
                 let app = model.apps.iter().find(|app| &app.id == id)?;
-                (app_offset(index + 1), app.name.clone(), None)
+                (fit.app_offset(index + 1), app.name.clone(), None)
             }
             Self::Window(address) => {
                 let index = visible.iter().position(|entry| &entry.address == address)?;
                 let entry = &visible[index];
-                (shelf_offset(index), entry.title.clone(), Some(entry.place()))
+                (fit.shelf_offset(index), entry.title.clone(), Some(entry.place()))
             }
             Self::Overflow if !overflow.is_empty() => (
-                shelf_offset(visible.len()),
+                fit.shelf_offset(visible.len()),
                 format!("{} more minimized", overflow.len()),
                 None,
             ),
@@ -164,198 +164,6 @@ pub(crate) fn pulse_redraw_in(elapsed: impl IntoIterator<Item = std::time::Durat
     let step = PULSE_STEP.as_nanos();
     let wait = step - oldest.as_nanos() % step;
     Some(std::time::Duration::from_nanos(u64::try_from(wait).unwrap_or(u64::MAX)))
-}
-
-/// Each slot's width and the gap between slots.
-const SLOT_WIDTH: f32 = 36.;
-const SLOT_GAP: f32 = 4.;
-/// The dock's padding and border, each side, around its slots.
-const DOCK_INSET: f32 = 6.;
-const SHELF_INSET: f32 = 5.;
-
-/// The least a slot shrinks to on a narrow display.
-const MIN_SLOT_WIDTH: f32 = 20.;
-/// What the dock leaves of its display on each side.
-const DOCK_MARGIN: f32 = 8.;
-
-/// How big the dock's slots are: full size, or smaller on a display too
-/// narrow for all of them.
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub(crate) struct DockFit {
-    pub(crate) slot: f32,
-    pub(crate) gap: f32,
-    count_extra: f32,
-    first: usize,
-    visible: usize,
-    last: usize,
-}
-
-impl DockFit {
-    /// How big an app's icon is in a slot of this size.
-    pub(crate) fn icon(self) -> f32 {
-        if self.paged() {
-            14.
-        } else {
-            (20. * self.slot / SLOT_WIDTH).round()
-        }
-    }
-
-    fn range(self) -> std::ops::Range<usize> {
-        self.first..self.first + self.visible
-    }
-
-    fn paged(self) -> bool {
-        self.last > 0
-    }
-
-    fn for_model(
-        model: &Model,
-        shelf: &[crate::dock::ShelfEntry],
-        display_width: Option<f32>,
-        reveal: Option<&Target>,
-    ) -> Self {
-        let apps = &model.dock.slots;
-        let mut fit = dock_fit_with_shelf(apps.len(), shelf.len(), display_width);
-        fit.first = model.dock_first.min(fit.last);
-        if let Some(target) = reveal
-            && let Some(index) = target.item(model, shelf)
-        {
-            fit.first = fit.first.min(index).max((index + 1).saturating_sub(fit.visible));
-        }
-        fit
-    }
-}
-
-/// The slots' size for `slots` apps besides Applications and `shelf_slots`
-/// minimized shelf slots on a display of `display_width`, or full size where
-/// its width is not known.
-pub(crate) fn dock_fit_with_shelf(slots: usize, minimized: usize, display_width: Option<f32>) -> DockFit {
-    let shelf_slots = crate::dock::shelf_slot_count(minimized);
-    let count_width = minimized
-        .saturating_sub(crate::dock::MAX_SHELF_ICONS)
-        .checked_ilog10()
-        .map_or(0., |digits| MIN_SLOT_WIDTH + 8. * digits as f32);
-    let room = display_width.unwrap_or(f32::INFINITY) - 2. * (DOCK_MARGIN + DOCK_INSET);
-    let overflow = usize::from(shelf_slots > crate::dock::MAX_SHELF_ICONS);
-    let items = slots + shelf_slots - overflow;
-    let mut fit = DockFit {
-        slot: SLOT_WIDTH,
-        gap: SLOT_GAP,
-        count_extra: (count_width - SLOT_WIDTH).max(0.),
-        first: 0,
-        visible: items,
-        last: 0,
-    };
-    let total = (1 + slots + shelf_slots) as f32;
-    let shelf = shelf_slots > 0;
-    let inset = if shelf { SHELF_INSET } else { 0. };
-    let gaps = if shelf { total } else { total - 1. };
-    let full = total * SLOT_WIDTH + gaps * SLOT_GAP;
-    if full + inset + fit.count_extra <= room {
-        return fit;
-    }
-    let mut scale = (room - inset) / full;
-    if overflow > 0 {
-        scale = scale.min((room - inset - count_width) / (full - SLOT_WIDTH));
-    }
-    let scale = scale.clamp(MIN_SLOT_WIDTH / SLOT_WIDTH, 1.);
-    fit.slot = (SLOT_WIDTH * scale).floor();
-    fit.gap = (SLOT_GAP * scale).floor();
-    fit.count_extra = (count_width - fit.slot).max(0.);
-    if total * fit.slot + gaps * fit.gap + inset + fit.count_extra > room {
-        let available = if shelf {
-            room - inset - fit.count_extra
-        } else {
-            room + fit.gap
-        };
-        let count = (available / (fit.slot + fit.gap)).floor() as usize;
-        fit.visible = count.saturating_sub(3 + overflow).max(1).min(items);
-        fit.last = items - fit.visible;
-    }
-    fit
-}
-
-/// The slots' size for `slots` apps besides Applications on a display of
-/// `display_width`, or full size where its width is not known.
-#[cfg(test)]
-pub(crate) fn dock_fit(slots: usize, display_width: Option<f32>) -> DockFit {
-    dock_fit_with_shelf(slots, 0, display_width)
-}
-
-/// How wide the dock's pill is with `slots` apps besides Applications and
-/// `shelf_slots` minimized shelf slots.
-pub(crate) fn dock_pill_width_with_shelf(slots: usize, shelf_slots: usize, fit: DockFit) -> f32 {
-    let total_slots = if fit.paged() {
-        3 + fit.visible + usize::from(shelf_slots > crate::dock::MAX_SHELF_ICONS)
-    } else {
-        1 + slots + shelf_slots
-    } as f32;
-    let (gaps, inset) = if shelf_slots > 0 {
-        (total_slots, SHELF_INSET)
-    } else {
-        (total_slots - 1., 0.)
-    };
-    total_slots * fit.slot + gaps * fit.gap + inset + fit.count_extra + 2. * DOCK_INSET
-}
-
-/// How wide the dock's pill is with `slots` apps besides Applications.
-#[cfg(test)]
-pub(crate) fn dock_pill_width(slots: usize, fit: DockFit) -> f32 {
-    dock_pill_width_with_shelf(slots, 0, fit)
-}
-
-/// How wide the dock's layer is with `shelf_slots` minimized shelf slots, with
-/// room either side for the name of the item under the pointer, and no wider
-/// than its display.
-pub(crate) fn dock_layer_width_with_shelf(slots: usize, minimized: usize, display_width: Option<f32>) -> f32 {
-    let fit = dock_fit_with_shelf(slots, minimized, display_width);
-    let shelf_slots = crate::dock::shelf_slot_count(minimized);
-    let width = (dock_pill_width_with_shelf(slots, shelf_slots, fit) + 120.).max(DOCK_WIDTH);
-    display_width.map_or(width, |display| width.min(display))
-}
-
-/// How wide the dock's layer is, with room either side for the name of the
-/// app under the pointer, and no wider than its display.
-pub(crate) fn dock_layer_width(slots: usize, display_width: Option<f32>) -> f32 {
-    dock_layer_width_with_shelf(slots, 0, display_width)
-}
-
-/// How far the centre of app slot `index` (Applications is 0) is from the
-/// centre of the dock when `shelf_slots` shelf slots are present.
-pub(crate) fn slot_offset_with_shelf(slots: usize, shelf_slots: usize, index: usize, fit: DockFit) -> f32 {
-    let index = if fit.paged() && index > 0 {
-        index + 1 - fit.first
-    } else {
-        index
-    };
-    DOCK_INSET + index as f32 * (fit.slot + fit.gap) + fit.slot / 2.
-        - dock_pill_width_with_shelf(slots, shelf_slots, fit) / 2.
-}
-
-/// How far the centre of slot `index` (Applications is 0) is from the
-/// centre of the dock.
-#[cfg(test)]
-pub(crate) fn slot_offset(slots: usize, index: usize, fit: DockFit) -> f32 {
-    slot_offset_with_shelf(slots, 0, index, fit)
-}
-
-/// How far the centre of minimized shelf slot `shelf_index` is from the centre
-/// of the dock.
-pub(crate) fn shelf_slot_offset(slots: usize, shelf_slots: usize, shelf_index: usize, fit: DockFit) -> f32 {
-    let index = if !fit.paged() {
-        1 + slots + shelf_index
-    } else if shelf_index == crate::dock::MAX_SHELF_ICONS {
-        3 + fit.visible
-    } else {
-        2 + slots + shelf_index - fit.first
-    };
-    let width = if shelf_index == crate::dock::MAX_SHELF_ICONS {
-        fit.slot + fit.count_extra
-    } else {
-        fit.slot
-    };
-    DOCK_INSET + index as f32 * (fit.slot + fit.gap) + SHELF_INSET + fit.gap + width / 2.
-        - dock_pill_width_with_shelf(slots, shelf_slots, fit) / 2.
 }
 
 fn render_shelf_glyph(
@@ -436,7 +244,7 @@ impl Render for Dock {
             .map(|display| f32::from(display.width))
             .filter(|width| *width >= 1.);
         let fit = DockFit::for_model(m, &shelf_entries, display_width, menu_for.as_ref());
-        let width = dock_layer_width_with_shelf(slots.len(), shelf_entries.len(), display_width);
+        let width = fit.layer_width(display_width);
         let viewport = window.viewport_size();
         let changed = (width - self.width).abs() > 0.5;
         let tip = self.hovered.as_ref().and_then(|hover| {
@@ -483,7 +291,7 @@ impl Render for Dock {
         }
 
         let slot_count = slots.len();
-        let start = slot_offset_with_shelf(slot_count, shelf_slots, 0, fit);
+        let start = fit.app_offset(0);
         let applications = div()
             .id("dock-apps")
             .role(Role::Button)
@@ -522,7 +330,7 @@ impl Render for Dock {
             let state = dock_pin_state(&windows, &snapshot.active);
             let pulse = pulses.get(&id).copied().and_then(launch_pulse_opacity);
             let is_focused = matches!(state, DockPinState::Focused { .. });
-            let offset = slot_offset_with_shelf(slot_count, shelf_slots, index + 1, fit);
+            let offset = fit.app_offset(index + 1);
             let indicator = div()
                 .h(px(4.))
                 .flex()
@@ -619,7 +427,7 @@ impl Render for Dock {
                 let target = Target::Window(entry.address.clone());
                 let focus_addr = entry.address.clone();
                 let menu_address = entry.address.clone();
-                let offset = shelf_slot_offset(slot_count, shelf_slots, shelf_index, fit);
+                let offset = fit.shelf_offset(shelf_index);
                 let glyph = render_shelf_glyph(&entry.icon, &apps, &icons, &mark, p.text, fit.icon());
                 let indicator = div().h(px(4.)).flex().items_center().justify_center().child(
                     div()
@@ -675,7 +483,7 @@ impl Render for Dock {
             }
             if !overflow_shelf.is_empty() {
                 let overflow_count = overflow_shelf.len();
-                let overflow_offset = shelf_slot_offset(slot_count, shelf_slots, visible_shelf.len(), fit);
+                let overflow_offset = fit.shelf_offset(visible_shelf.len());
                 items.push(
                     div()
                         .id("dock-shelf-overflow")

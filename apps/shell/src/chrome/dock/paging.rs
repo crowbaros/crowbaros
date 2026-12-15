@@ -28,7 +28,7 @@ impl Dock {
             self.paging.wheel = 0.;
             return;
         }
-        let stride = px(fit.slot + fit.gap);
+        let stride = px(fit.stride());
         let delta = event.delta.pixel_delta(stride);
         let amount = -if delta.x.abs() > delta.y.abs() {
             delta.x
@@ -42,7 +42,7 @@ impl Dock {
         let steps = self.paging.wheel.trunc() as isize;
         self.paging.wheel = self.paging.wheel.fract();
         let first = self.model.read(cx).dock_first;
-        let next = first.saturating_add_signed(steps).min(fit.last);
+        let next = first.saturating_add_signed(steps).min(fit.last());
         if next != first {
             self.page(next, cx);
         }
@@ -54,7 +54,7 @@ impl Dock {
             (
                 "chevron-right",
                 "Next dock items",
-                ((fit.first / fit.visible + 1) * fit.visible).min(fit.last),
+                ((fit.first / fit.visible + 1) * fit.visible).min(fit.last()),
             )
         } else {
             (

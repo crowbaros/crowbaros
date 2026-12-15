@@ -46,7 +46,7 @@ fn with_display(
             .collect();
         crate::model::reconcile_dock(m);
     });
-    let layer = super::super::dock_layer_width_with_shelf(apps, minimized_count, Some(width as f32));
+    let layer = super::super::dock_layer_width(apps, minimized_count, Some(width as f32));
     let (dock, win) = cx.add_window_view(|_, _| Dock {
         drawn: true,
         ..Dock::new(model, layer)
@@ -58,14 +58,21 @@ fn with_display(
 
 #[test]
 fn a_full_dock_with_a_minimized_shelf_fits_between_the_display_margins() {
-    use super::super::{dock_fit_with_shelf, dock_pill_width_with_shelf};
-    for (apps, shelf) in [(4, 6), (MAX_PINS, 0), (MAX_PINS, 6), (MAX_PINS + 8, 1)] {
+    use super::super::DockFit;
+    for (apps, minimized) in [
+        (4, 7),
+        (MAX_PINS, 0),
+        (MAX_PINS, 6),
+        (MAX_PINS + 8, 1),
+        (4, 93),
+        (34, 893),
+    ] {
         for width in [213., 232., 256., 320., 426., 640., 800., 1024., 1280., 1920.] {
-            let fit = dock_fit_with_shelf(apps, shelf, Some(width));
-            let pill = dock_pill_width_with_shelf(apps, shelf, fit);
+            let fit = DockFit::new(apps, minimized, Some(width));
+            let pill = fit.pill_width();
             assert!(
                 pill <= width - 16.,
-                "{apps} apps and {shelf} shelf slots take {pill} of {width}"
+                "{apps} apps and {minimized} minimized windows take {pill} of {width}"
             );
             assert!(fit.slot >= 20. && fit.icon() >= 11.);
         }
@@ -125,8 +132,8 @@ fn every_pin_is_reachable_without_a_wheel(cx: &mut TestAppContext) {
 #[gpui::test]
 fn a_late_resize_for_a_closed_window_does_not_leave_the_dock_off_center(cx: &mut TestAppContext) {
     let (dock, win) = with_display(cx, 4, 7, 1280);
-    let remaining = super::super::dock_layer_width_with_shelf(4, 1, Some(1280.));
-    let empty = super::super::dock_layer_width(4, Some(1280.));
+    let remaining = super::super::dock_layer_width(4, 1, Some(1280.));
+    let empty = super::super::dock_layer_width(4, 0, Some(1280.));
     win.update(|_, cx| {
         dock.read(cx).model.clone().update(cx, |m, _| {
             m.snapshot.clients.clear();
@@ -285,7 +292,7 @@ fn the_menu_and_the_dock_keep_the_same_window_in_view_when_the_display_changes(c
     menu.simulate_keystrokes("down");
     for width in [213, 320, 1280, 213] {
         display(win, width);
-        let layer = super::super::dock_layer_width_with_shelf(4, 7, Some(width as f32));
+        let layer = super::super::dock_layer_width(4, 7, Some(width as f32));
         win.simulate_resize(size(px(layer), px(DOCK_LAYER_HEIGHT)));
         menu.simulate_resize(size(px(width as f32), px(200.)));
         win.run_until_parked();

@@ -11,16 +11,12 @@ pub(crate) use background::{finish_transition, open_backgrounds, sync_native, tr
 pub(crate) use bar::Bar;
 #[cfg(test)]
 pub(crate) use bar::{WorkspaceOccupancy, bar_workspaces, workspace_occupancy};
-#[cfg(any(test, feature = "gallery"))]
-pub(crate) use dock::dock_layer_width_with_shelf;
 pub(crate) use dock::{Dock, dock_layer_width};
 #[cfg(test)]
 pub(crate) use dock::{
-    DockMenuItem, DockMenuWindow, DockPinState, dock_fit, dock_menu_window_subtitle, dock_menu_windows,
-    dock_pill_width, dock_pill_width_with_shelf, dock_pin_state, launch_pulse_opacity, pulse_redraw_in, slot_offset,
+    DockFit, DockMenuItem, DockMenuWindow, DockPinState, dock_menu_window_subtitle, dock_menu_windows, dock_pin_state,
+    launch_pulse_opacity, pulse_redraw_in,
 };
-#[cfg(test)]
-pub(crate) use dock::{dock_fit_with_shelf, shelf_slot_offset, slot_offset_with_shelf};
 #[cfg(feature = "gallery")]
 pub(crate) use dock::{toggle_dock_menu, toggle_minimized_overflow};
 
@@ -353,20 +349,15 @@ mod tests {
 
     #[test]
     fn dock_shelf_sizing_accounts_for_the_gap_and_stays_within_display() {
-        use super::{
-            dock_fit, dock_fit_with_shelf, dock_layer_width_with_shelf, dock_pill_width, dock_pill_width_with_shelf,
-            shelf_slot_offset, slot_offset_with_shelf,
-        };
-        assert_eq!(dock_fit_with_shelf(4, 0, Some(1024.)), dock_fit(4, Some(1024.)));
-        assert_eq!(
-            dock_pill_width_with_shelf(4, 0, dock_fit(4, None)),
-            dock_pill_width(4, dock_fit(4, None))
-        );
-        let fit = dock_fit_with_shelf(0, 1, None);
-        assert_eq!(slot_offset_with_shelf(0, 1, 0, fit), -shelf_slot_offset(0, 1, 0, fit));
-        let narrow = dock_fit_with_shelf(crate::dock::MAX_PINS, 6, Some(1280.));
-        assert!(dock_pill_width_with_shelf(crate::dock::MAX_PINS, 6, narrow) <= 1280. - 16.);
-        assert!(dock_layer_width_with_shelf(crate::dock::MAX_PINS, 6, Some(1280.)) <= 1280.);
+        use super::DockFit;
+        let pins = DockFit::new(4, 0, Some(1024.));
+        assert_eq!(pins.pill_width(), 208.);
+        let fit = DockFit::new(0, 1, None);
+        assert_eq!(fit.pill_width(), 97.);
+        assert_eq!(fit.app_offset(0), -fit.shelf_offset(0));
+        let narrow = DockFit::new(crate::dock::MAX_PINS, 6, Some(1280.));
+        assert!(narrow.pill_width() <= 1280. - 16.);
+        assert!(narrow.layer_width(Some(1280.)) <= 1280.);
     }
 
     #[test]
@@ -385,26 +376,26 @@ mod tests {
 
     #[test]
     fn the_dock_grows_with_its_apps_and_a_menu_opens_over_its_slot() {
-        use super::{dock_fit, dock_layer_width, dock_pill_width, slot_offset};
-        let full = dock_fit(1, None);
-        assert_eq!(dock_layer_width(0, None), crate::ui::DOCK_WIDTH);
-        assert!(dock_layer_width(12, None) > dock_pill_width(12, dock_fit(12, None)));
-        assert_eq!(slot_offset(1, 0, full), -slot_offset(1, 1, full));
-        assert_eq!(slot_offset(2, 1, full), 0.);
+        use super::{DockFit, dock_layer_width};
+        let full = DockFit::new(1, 0, None);
+        assert_eq!(dock_layer_width(0, 0, None), crate::ui::DOCK_WIDTH);
+        assert!(dock_layer_width(12, 0, None) > DockFit::new(12, 0, None).pill_width());
+        assert_eq!(full.app_offset(0), -full.app_offset(1));
+        assert_eq!(DockFit::new(2, 0, None).app_offset(1), 0.);
     }
 
     #[test]
     fn the_dock_fits_its_display_with_every_pin_the_launcher_service_keeps() {
-        use super::{dock_fit, dock_layer_width, dock_pill_width};
+        use super::DockFit;
         let slots = crate::dock::MAX_PINS;
-        assert!(dock_pill_width(slots, dock_fit(slots, None)) > 1024.);
+        assert!(DockFit::new(slots, 0, None).pill_width() > 1024.);
         for display in [1024., 1280., 1920.] {
-            let fit = dock_fit(slots, Some(display));
-            assert!(dock_pill_width(slots, fit) <= display - 16., "{display}: {fit:?}");
-            assert!(dock_layer_width(slots, Some(display)) <= display);
+            let fit = DockFit::new(slots, 0, Some(display));
+            assert!(fit.pill_width() <= display - 16., "{display}: {fit:?}");
+            assert!(fit.layer_width(Some(display)) <= display);
             assert!(fit.icon() >= 11.);
         }
-        assert_eq!(dock_fit(4, Some(1024.)), dock_fit(4, None));
+        assert_eq!(DockFit::new(4, 0, Some(1024.)), DockFit::new(4, 0, None));
     }
 
     #[test]

@@ -640,7 +640,7 @@ fn run() -> anyhow::Result<()> {
         })
         .detach();
 
-        let dock_width = chrome::dock_layer_width(model.read(cx).dock.slots.len(), None);
+        let dock_width = chrome::dock_layer_width(model.read(cx).dock.slots.len(), 0, None);
         #[expect(
             clippy::expect_used,
             reason = "startup layer window creation cannot recover on failure"
