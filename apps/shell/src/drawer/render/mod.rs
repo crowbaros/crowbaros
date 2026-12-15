@@ -215,7 +215,9 @@ impl Render for AgentSurface {
             .mx_auto()
             .px(px(style::GUTTER))
             .pt(px(16.))
-            .pb(px(if controller.review_details {
+            .pb(px(if self.picker_open {
+                8.
+            } else if controller.review_details {
                 12.
             } else if inline_question {
                 14.
