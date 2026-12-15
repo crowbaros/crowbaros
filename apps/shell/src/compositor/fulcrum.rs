@@ -115,7 +115,7 @@ impl Compositor {
     fn frame_ack(reply: ReplyBody) -> Result<()> {
         match reply.decode::<FrameReply>()? {
             FrameReply::Ok => Ok(()),
-            _ => bail!("Unexpected frame acknowledgement"),
+            FrameReply::FrameCapabilities(_) => bail!("Unexpected frame acknowledgement"),
         }
     }
 
