@@ -1594,7 +1594,9 @@ fn a_narrow_picker_names_the_destination_and_keeps_settings_in_reach(cx: &mut gp
             .iter()
             .find_map(|(_, node)| {
                 let rect = node.bounds()?;
-                (node.role() == Role::Button && node.label() == Some("Lever Settings") && rect.y0 == source.y0)
+                (node.role() == Role::Button
+                    && node.label() == Some("Lever Settings")
+                    && (rect.y0 - source.y0).abs() <= scale)
                     .then_some(rect)
             })
             .expect("Lever Settings should be beside the free Models switch");

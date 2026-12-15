@@ -429,7 +429,7 @@ fn project_limits(
                     cx.notify();
                 }),
             )
-            .when_some(availability, |toggle, status| toggle.aria_description(status));
+            .when_some(availability, gpui::StatefulInteractiveElement::aria_description);
             list = list.child(
                 div()
                     .id(format!("project-{i}-row-{}", instance.config.id))
