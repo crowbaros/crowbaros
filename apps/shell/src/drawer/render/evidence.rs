@@ -15,6 +15,14 @@ pub(super) fn link_ink(p: Palette) -> u32 {
     crowbar_theme::ensure_contrast(p.accent, style::block_fill(p), 4.5)
 }
 
+fn warning_fill(p: Palette) -> u32 {
+    if p.is_dark() {
+        style::mix(style::block_fill(p), p.warning(), 0.06)
+    } else {
+        style::mix(p.elevated(), p.warning(), 0.08)
+    }
+}
+
 pub(super) fn stale_note(p: Palette) -> Div {
     let fill = style::mix(style::block_fill(p), p.warning(), if p.is_dark() { 0.08 } else { 0.12 });
     div()
@@ -378,7 +386,7 @@ impl AgentSurface {
             );
             detail = detail.child(
                 div()
-                    .mt(px(6.))
+                    .mt(px(if short_window { 6. } else { 10. }))
                     .child(
                         line(path.to_owned(), p)
                             .font_family("IBM Plex Mono")
@@ -395,8 +403,8 @@ impl AgentSurface {
         }
         let mut links = div()
             .w_full()
-            .mt(px(if short_window { 3. } else { 8. }))
-            .mb(px(if short_window { 6. } else { 12. }))
+            .mt(px(if short_window { 3. } else { 12. }))
+            .mb(px(if short_window { 6. } else { 16. }))
             .flex()
             .flex_col();
         let assigned = state.turns().iter().find(|t| t.turn == turn);
@@ -518,11 +526,7 @@ impl AgentSurface {
         let observed = evidence
             .filter(|e| e.checked.is_some())
             .and_then(|e| recheck_target(e).source.as_ref());
-        let fill = if caution {
-            style::mix(style::block_fill(p), p.warning(), 0.06)
-        } else {
-            style::block_fill(p)
-        };
+        let fill = if caution { warning_fill(p) } else { style::block_fill(p) };
         let (symbol, color) = if !state.connected() {
             ("clock", p.muted)
         } else if caution {
@@ -546,7 +550,7 @@ impl AgentSurface {
             .rounded(px(style::RADIUS_M))
             .bg(rgb(fill))
             .px(px(12.))
-            .py(px(8.))
+            .py(px(if short_window { 8. } else { 12. }))
             .flex()
             .flex_col()
             .gap(px(3.))
@@ -666,6 +670,18 @@ mod tests {
     use crate::agent::types::ActState;
     use crate::agent::wire::parse_agent_event;
     use serde_json::json;
+
+    #[test]
+    fn evidence_keeps_text_and_links_readable_on_the_warning_surface() {
+        for theme in crowbar_theme::builtin_themes() {
+            let p = super::Palette::from_colors(&theme.colors);
+            let fill = super::warning_fill(p);
+            for ink in [p.text, p.muted, super::link_ink(p)] {
+                let ratio = crowbar_theme::contrast_ratio(ink, fill);
+                assert!(ratio >= 4.5, "{} {ink:#08x} on {fill:#08x} gives {ratio:.2}", theme.id);
+            }
+        }
+    }
 
     #[test]
     fn an_unknown_revision_or_incomplete_comparison_never_certifies_the_answer() {
