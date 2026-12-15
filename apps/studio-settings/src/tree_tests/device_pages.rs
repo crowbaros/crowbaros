@@ -113,3 +113,77 @@ fn the_display_draft_owns_the_footer_until_it_is_undone(cx: &mut TestAppContext)
     keypress(cx, "ctrl-l");
     super::compact::visible(cx, Role::Tab, "Displays");
 }
+
+#[gpui::test]
+fn a_read_in_progress_and_a_failure_share_the_footer_refresh(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let (paths, backends) = fake_backends(&dir);
+    cx.update(crate::bind_settings_keys);
+    let (view, cx) = cx.add_window_view(|w, cx| Settings::new(paths, backends, w, cx));
+    resize(cx, 980., 720.);
+    click_control(cx, Role::Tab, "About");
+    let message = "The system summary could not be read.";
+    view.update(cx, |this, cx| {
+        this.pages.about.state.async_state.finish_load_failed(message);
+        cx.notify();
+    });
+    cx.run_until_parked();
+    one_refresh(cx);
+    super::compact::visible(cx, Role::Status, message);
+    click_control(cx, Role::Button, "Refresh");
+    assert!(assert_window_tree(cx).find(Role::Status, message).is_none());
+    resize(cx, 213., 133.);
+    view.update(cx, |this, cx| {
+        assert!(this.pages.about.state.begin_refresh());
+        cx.notify();
+    });
+    cx.run_until_parked();
+    keypress(cx, "f5");
+    let reading = assert_window_tree(cx);
+    assert!(reading.find(Role::Button, "Refresh").unwrap().disabled);
+    super::compact::visible(cx, Role::Status, "Reading system summary…");
+    view.update(cx, |this, cx| {
+        this.pages.about.state.async_state.finish_load_failed(message);
+        cx.notify();
+    });
+    cx.run_until_parked();
+    one_refresh(cx);
+    click_control(cx, Role::Button, "Error details");
+    super::compact::visible(cx, Role::Alert, message);
+    click_control(cx, Role::Button, "Refresh");
+    one_refresh(cx);
+    assert!(assert_window_tree(cx).find(Role::Button, "Error details").is_none());
+    keypress(cx, "ctrl-l");
+    super::compact::visible(cx, Role::Tab, "About");
+}
+
+#[gpui::test]
+fn a_failed_display_draft_cannot_be_discarded_by_an_error_action(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let (paths, backends) = fake_backends(&dir);
+    cx.update(crate::bind_settings_keys);
+    let (view, cx) = cx.add_window_view(|w, cx| Settings::new(paths, backends, w, cx));
+    resize(cx, 980., 720.);
+    click_control(cx, Role::Tab, "Displays");
+    click_control(cx, Role::RadioButton, "Scale 150%");
+    let message = "The display did not accept the requested scale.";
+    view.update(cx, |this, cx| {
+        this.pages
+            .displays
+            .state
+            .async_state
+            .finish_mutation_err(message, "Display changes not applied.");
+        cx.notify();
+    });
+    cx.run_until_parked();
+    assert!(assert_window_tree(cx).find(Role::Button, "Refresh").is_none());
+    resize(cx, 213., 133.);
+    click_control(cx, Role::Button, "Error details");
+    let tree = assert_window_tree(cx);
+    assert!(tree.find(Role::Button, "Refresh").is_none());
+    keypress(cx, "f5");
+    keypress(cx, "escape");
+    assert!(cx.read(|cx| view.read(cx).pages.displays.state.dirty()));
+    click_control(cx, Role::Button, "Undo");
+    one_refresh(cx);
+}
