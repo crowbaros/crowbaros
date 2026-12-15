@@ -423,7 +423,9 @@ fn a_failed_connection_keeps_the_network_available_for_retry(cx: &mut TestAppCon
         }
     }
     assert!(assert_window_tree(cx).find(Role::Button, "Error details").is_none());
-    visible(cx, Role::Status, "Connected to CoffeeShop.");
+    resize(cx, 213., 133.);
+    visible(cx, Role::Status, "Connected");
+    super::device_pages::compact_status_fits(cx, "Connected to CoffeeShop.");
 }
 
 #[test]
