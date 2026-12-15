@@ -693,7 +693,7 @@ impl Render for Settings {
                     if compact && let Some(message) = &active_error {
                         self.error_action(message.clone(), p, window, cx)
                     } else if compact {
-                        self.compact_status(status, p)
+                        self.compact_status(status, p, window)
                     } else if self.page == PageId::Appearance {
                         pages::appearance::AppearancePage::status_line(status, p)
                     } else {

@@ -12,6 +12,8 @@ use crate::sound::{AudioBackend, AudioEndpoint, SoundError, SoundSnapshot};
 use crate::theme::Palette;
 use crowbar_ui::{FONT_MONO, TEXT_SECTION, TEXT_SUPPORTING, card, compact::signal, toggle_pill};
 use gpui::{Context, Div, FocusHandle, FontWeight, Role, Window, div, prelude::*, px, rgb};
+use std::cell::Cell;
+use std::rc::Rc;
 use std::sync::{Arc, mpsc};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -92,6 +94,7 @@ struct Controls {
     volume: FocusHandle,
     mute: FocusHandle,
     set_default: FocusHandle,
+    name_clipped: Rc<Cell<bool>>,
 }
 
 impl Controls {
@@ -101,6 +104,7 @@ impl Controls {
             volume: tab_focus(cx),
             mute: tab_focus(cx),
             set_default: tab_focus(cx),
+            name_clipped: Rc::default(),
         }
     }
 
@@ -282,6 +286,16 @@ impl SoundPage {
         }
     }
 
+    pub(crate) fn clipped_name(&self, window: &Window) -> Option<&str> {
+        if self.state.async_state.is_in_flight() {
+            return None;
+        }
+        self.controls
+            .iter()
+            .find(|row| row.focused(window) && row.name_clipped.get())
+            .map(|row| row.target.name.as_str())
+    }
+
     fn start_watcher(&mut self, cx: &mut Context<Settings>) {
         if self.state.watcher_started {
             return;
@@ -352,6 +366,7 @@ impl Controls {
         let enabled = !page.state.async_state.is_in_flight();
         let muted = endpoint.muted;
         let label = self.target.kind.label(endpoint.is_default);
+        let short_mic = stacked && !endpoint.is_default && self.target.kind == EndpointKind::Source;
         let level = page
             .drag
             .as_ref()
@@ -369,7 +384,7 @@ impl Controls {
             .text_size(px(TEXT_SUPPORTING))
             .text_color(rgb(p.muted))
             .line_height(px(if compact { 15. } else { 18. }))
-            .child(label);
+            .child(if short_mic { "Mic" } else { label });
         let percent = div()
             .flex_shrink_0()
             .font_family(FONT_MONO)
@@ -427,7 +442,7 @@ impl Controls {
             .min_w_0();
         let device = if stacked && set_default.is_some() {
             device
-                .child(row().child(title).child(kind.flex_shrink_0()))
+                .child(row().items_start().child(title).child(kind.flex_shrink_0()))
                 .child(row().child(slider).child(percent))
                 .child(row().child(mute).children(set_default))
         } else {
@@ -442,13 +457,20 @@ impl Controls {
                         .children(set_default),
                 )
         };
-        let settings = cx.weak_entity();
         div().child(device).when(self.focused(window), |container| {
+            let settings = cx.weak_entity();
+            let clipped = self.name_clipped.clone();
             container.on_children_prepainted(move |children, window, cx| {
                 let Some(settings) = settings.upgrade() else { return };
                 let navigation = &settings.read(cx).navigation;
-                if !navigation.browsing && children[0].size.height <= navigation.content.bounds().size.height {
-                    window.request_autoscroll(children[0]);
+                let viewport = navigation.content.bounds();
+                let bounds = children[0];
+                if !navigation.browsing && bounds.size.height <= viewport.size.height {
+                    window.request_autoscroll(bounds);
+                }
+                let hidden = compact && bounds.top() < viewport.top();
+                if clipped.replace(hidden) != hidden {
+                    window.defer(cx, |window, _| window.refresh());
                 }
             })
         })
