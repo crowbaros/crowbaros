@@ -81,7 +81,7 @@ class StudioSettingsNavigation(unittest.TestCase):
 
     def setUp(self):
         self.enterContext(patch.object(apps.time, 'sleep'))
-        self.session = Mock()
+        self.session = Mock(spec=desktop_session.DesktopSession)
         self.actions = []
         self.session.key.side_effect = lambda *keys: self.actions.append('+'.join(keys))
         self.session.capture.side_effect = self.actions.append
@@ -148,7 +148,7 @@ class StudioSettingsNavigation(unittest.TestCase):
         events = iter([
             'opened theme=Light studio=false', 'displays-loaded count=1',
             'network-loaded ethernet=1 wifi=unavailable', 'sound-loaded sinks=1 sources=0',
-            'sound-synced sinks=1 sources=0', 'sound-updated op=volume', 'sound-updated op=mute',
+            'sound-synced sinks=1 sources=0', 'sound-updated id=1 op=volume', 'sound-updated id=1 op=mute',
             'bluetooth-loaded state=unavailable devices=0', 'input-loaded live=true',
             'power-loaded live=true', 'defaults-loaded count=6', 'system-loaded hostname=example',
             'storage-loaded volumes=1',
