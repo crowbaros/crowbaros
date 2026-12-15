@@ -381,3 +381,116 @@ fn actions_recheck_the_adapter_and_device_before_writing(cx: &mut TestAppContext
     click_control(cx, Role::Button, "Connect to Desk Mouse");
     assert!(radio.requests().is_empty());
 }
+
+#[gpui::test]
+fn refreshing_a_moved_device_keeps_its_focused_action_and_updates_battery(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let (view, radio, cx) = open(cx, &dir, |_| {});
+    let scroll = cx.read(|cx| view.read(cx).navigation.content.clone());
+    resize(cx, 213., 133.);
+    for _ in 0..4 {
+        keypress(cx, "tab");
+    }
+    focused(cx, Role::Button, "Studio Headphones");
+    keypress(cx, "space");
+    keypress(cx, "tab");
+    focused(cx, Role::Button, "Connect to Studio Headphones");
+    let action = assert_window_tree(cx)
+        .find(Role::Button, "Connect to Studio Headphones")
+        .unwrap()
+        .id;
+    for (key, battery) in [(true, 85), (false, 80)] {
+        radio.change(|_, devices| {
+            let d = devices.iter_mut().find(|d| d.paired).unwrap();
+            d.battery_percentage = Some(battery);
+            d.rssi = Some(-64);
+            devices.reverse();
+        });
+        if key {
+            keypress(cx, "f5");
+        } else {
+            click_control(cx, Role::Button, "Refresh");
+        }
+        focused(cx, Role::Button, "Connect to Studio Headphones");
+        assert_eq!(
+            action,
+            assert_window_tree(cx)
+                .find(Role::Button, "Connect to Studio Headphones")
+                .unwrap()
+                .id
+        );
+        assert!(description(cx, Role::Button, "Studio Headphones").contains(&format!("{battery}%")));
+        fits(cx, &scroll, "Selected Bluetooth device");
+    }
+    keypress(cx, "tab");
+    focused(cx, Role::Button, "Forget Studio Headphones");
+    radio.change(|_, devices| devices[0].connected = true);
+    keypress(cx, "f5");
+    focused(cx, Role::Button, "Studio Headphones");
+    visible(cx, Role::Button, "Disconnect Studio Headphones");
+    radio.change(|_, devices| {
+        devices.remove(0);
+    });
+    keypress(cx, "f5");
+    focused(cx, Role::Button, "Refresh");
+    let tree = assert_window_tree(cx);
+    assert!(tree.find(Role::Button, "Forget Studio Headphones").is_none());
+    assert!(tree.find(Role::Button, "Pair with Desk Mouse").is_none());
+    assert!(radio.requests().is_empty());
+}
+
+#[gpui::test]
+fn pointer_refresh_follows_a_reordered_device_and_drops_a_reused_path(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let (view, radio, cx) = open(cx, &dir, |_| {});
+    let scroll = cx.read(|cx| view.read(cx).navigation.content.clone());
+    resize(cx, 213., 133.);
+    click_control(cx, Role::Button, "Refresh");
+    keypress(cx, "shift-tab");
+    focused(cx, Role::Button, "Desk Mouse");
+    radio.change(|_, devices| devices.reverse());
+    click_control(cx, Role::Button, "Refresh");
+    focused(cx, Role::Button, "Desk Mouse");
+    fits(cx, &scroll, "Desk Mouse");
+    keypress(cx, "enter");
+    keypress(cx, "tab");
+    focused(cx, Role::Button, "Pair with Desk Mouse");
+    radio.change(|_, devices| devices[0].address = "02:00:00:00:00:16".into());
+    click_control(cx, Role::Button, "Refresh");
+    focused(cx, Role::Button, "Refresh");
+    assert!(
+        assert_window_tree(cx)
+            .find(Role::Button, "Pair with Desk Mouse")
+            .is_none()
+    );
+    assert!(description(cx, Role::Button, "Desk Mouse").contains("02:00:00:00:00:16"));
+    assert!(radio.requests().is_empty());
+}
+
+#[gpui::test]
+fn a_pointer_press_cannot_forget_a_replacement_on_the_same_row(cx: &mut TestAppContext) {
+    use gpui::{Modifiers, MouseButton};
+    let dir = tempfile::tempdir().unwrap();
+    let (_, radio, cx) = open(cx, &dir, |_| {});
+    click_control(cx, Role::Button, "Studio Headphones");
+    let tree = assert_window_tree(cx);
+    let forget = tree.find(Role::Button, "Forget Studio Headphones").unwrap();
+    let position = forget.center_logical(cx.update(|w, _| w.scale_factor())).unwrap();
+    cx.simulate_mouse_move(position, None, Modifiers::none());
+    cx.simulate_mouse_down(position, MouseButton::Left, Modifiers::none());
+    radio.change(|_, devices| devices[0].path = "/org/bluez/hci0/dev_3".into());
+    keypress(cx, "f5");
+    cx.simulate_mouse_up(position, MouseButton::Left, Modifiers::none());
+    cx.run_until_parked();
+    focused(cx, Role::Button, "Refresh");
+    assert!(radio.requests().is_empty());
+    click_control(cx, Role::Button, "Studio Headphones");
+    click_control(cx, Role::Button, "Forget Studio Headphones");
+    assert_eq!(
+        radio.requests(),
+        [Request::Forget(
+            "/org/bluez/hci0".into(),
+            "/org/bluez/hci0/dev_3".into()
+        )]
+    );
+}
