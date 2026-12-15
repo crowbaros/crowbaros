@@ -6,9 +6,8 @@ use crate::{
     TITLEBAR_HEIGHT, UiPalette,
 };
 use gpui::{
-    AnyElement, App, Div, ElementId, FocusHandle, FontWeight, IntoElement, KeyDownEvent, MouseButton, MouseDownEvent,
-    PathBuilder, RenderOnce, Role, SharedString, Stateful, Window, canvas, div, point, prelude::*, px, rgb,
-    transparent_black,
+    AnyElement, App, Div, ElementId, FocusHandle, IntoElement, KeyDownEvent, MouseButton, MouseDownEvent, PathBuilder,
+    RenderOnce, Role, SharedString, Stateful, Window, canvas, div, point, prelude::*, px, rgb, transparent_black,
 };
 use std::rc::Rc;
 
@@ -94,8 +93,8 @@ pub fn button<'a>(
         .rounded(px(RADIUS_CONTROL))
         .border_2()
         .when(focused, gpui::Styled::border_dashed)
-        .text_size(px(TEXT_LABEL))
-        .font_weight(FontWeight::SEMIBOLD);
+        .text_size(palette.interface.px(TEXT_LABEL))
+        .font_weight(palette.interface.emphasis());
 
     let styled = match variant {
         ButtonVariant::Primary => base
@@ -178,8 +177,8 @@ pub fn action_chip(
         .flex()
         .items_center()
         .justify_center()
-        .text_size(px(TEXT_SUPPORTING))
-        .font_weight(FontWeight::SEMIBOLD)
+        .text_size(palette.interface.px(TEXT_SUPPORTING))
+        .font_weight(palette.interface.emphasis())
         .cursor_pointer()
         .hover(button_hover)
         .child(label)
@@ -542,8 +541,8 @@ impl RenderOnce for Titlebar {
             .flex()
             .items_center()
             .overflow_hidden()
-            .text_size(px(TEXT_LABEL))
-            .font_weight(FontWeight::SEMIBOLD)
+            .text_size(self.palette.interface.px(TEXT_LABEL))
+            .font_weight(self.palette.interface.emphasis())
             .text_color(rgb(self.palette.text))
             .when(!server, |d| {
                 d.on_mouse_down(MouseButton::Left, move |event: &MouseDownEvent, window, cx| {
@@ -636,15 +635,15 @@ pub fn card(palette: UiPalette) -> Div {
 pub fn section_header(title: impl Into<SharedString>, subtitle: Option<&str>, palette: UiPalette) -> Div {
     let mut header = div().flex().flex_col().gap_1().child(
         div()
-            .text_size(px(TEXT_SECTION))
-            .font_weight(FontWeight::SEMIBOLD)
+            .text_size(palette.interface.px(TEXT_SECTION))
+            .font_weight(palette.interface.emphasis())
             .text_color(rgb(palette.text))
             .child(title.into()),
     );
     if let Some(sub) = subtitle {
         header = header.child(
             div()
-                .text_size(px(TEXT_SUPPORTING))
+                .text_size(palette.interface.px(TEXT_SUPPORTING))
                 .text_color(rgb(palette.muted))
                 .child(sub.to_string()),
         );
@@ -661,8 +660,8 @@ pub fn badge(label: impl Into<SharedString>, palette: UiPalette, accent: bool) -
         .bg(rgb(if accent { palette.accent } else { palette.canvas }))
         .border_1()
         .border_color(rgb(if accent { palette.accent } else { palette.line }))
-        .text_size(px(TEXT_TECHNICAL))
-        .font_weight(FontWeight::SEMIBOLD)
+        .text_size(palette.interface.px(TEXT_TECHNICAL))
+        .font_weight(palette.interface.emphasis())
         .text_color(rgb(if accent { palette.on_accent } else { palette.muted }))
         .child(label.into())
 }
@@ -694,7 +693,7 @@ pub fn status_footer(status_text: impl Into<SharedString>, palette: UiPalette) -
             div()
                 .flex_1()
                 .min_w(px(0.))
-                .text_size(px(TEXT_SUPPORTING))
+                .text_size(palette.interface.px(TEXT_SUPPORTING))
                 .child(status_text.into()),
         )
 }
@@ -725,12 +724,12 @@ pub fn prompt_bar(label: impl Into<SharedString>, palette: UiPalette) -> Div {
         .bg(rgb(palette.surface_elevated))
         .border_b_1()
         .border_color(rgb(palette.line))
-        .text_size(px(TEXT_LABEL))
+        .text_size(palette.interface.px(TEXT_LABEL))
         .text_color(rgb(palette.text))
         .child(
             div()
                 .flex_shrink_0()
-                .font_weight(FontWeight::SEMIBOLD)
+                .font_weight(palette.interface.emphasis())
                 .child(label.into()),
         )
 }

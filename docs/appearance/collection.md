@@ -104,8 +104,9 @@ standalone 64 px mark once. The controls and Files icon use the
 does not grant general redistribution rights for the marks or wallpaper
 masters. Review those rights before publishing a pack.
 
-The interface uses Manrope Regular, SemiBold and Bold. The terminal uses
-IBM Plex Mono Regular. [GPUI registers each embedded face](../../libs/crowbar-ui/src/lib.rs)
+Base installs Manrope Regular, SemiBold and Bold and IBM Plex Mono
+Regular. Native apps also embed IBM Plex Mono SemiBold and Bold inside
+their executables. [GPUI registers all six faces](../../libs/crowbar-ui/src/lib.rs)
 independently and can use local fallback fonts such as DejaVu Sans.
 [Base](../../base/config.json) includes DejaVu and supplies the
 Vanilla-DMZ cursor. No extra pack is needed. Additional large artwork

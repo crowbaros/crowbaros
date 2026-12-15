@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MIT AND Apache-2.0
 
 use super::{TextInput, TextInputStyle};
-use crate::{FONT_MONO, TEXT_LABEL};
+use crate::TEXT_LABEL;
 use gpui::{
     App, Bounds, Context, CursorStyle, Element, ElementId, ElementInputHandler, Entity, GlobalElementId, Hsla,
     IntoElement, LayoutId, MouseButton, PaintQuad, Pixels, Render, Role, ShapedLine, SharedString, Style, TextRun,
@@ -211,6 +211,7 @@ impl Element for TextElement {
 impl Render for TextInput {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let p = self.palette;
+        let face = if self.monospace { p.mono } else { p.interface };
         let focused = self.focus_handle.is_focused(window);
         let key_ctx = if self.emit_submit_cancel {
             "CrowbarTextInput CrowbarTextInputSubmit"
@@ -258,13 +259,13 @@ impl Render for TextInput {
                     .border_2()
                     .border_color(rgb(if focused { p.focus } else { p.line }))
                     .when(focused, gpui::Styled::border_dashed)
-                    .text_size(px(self.text_size_px.unwrap_or(TEXT_LABEL)))
+                    .text_size(face.px(self.text_size_px.unwrap_or(TEXT_LABEL)))
                     .line_height(px(self.line_height_px.unwrap_or(20.)));
             }
             TextInputStyle::Bare => {
                 root = root
                     .items_center()
-                    .when_some(self.text_size_px, |d, s| d.text_size(px(s)))
+                    .when_some(self.text_size_px, |d, s| d.text_size(face.px(s)))
                     .when_some(self.line_height_px, |d, h| d.line_height(px(h)));
             }
         }
@@ -280,7 +281,7 @@ impl Render for TextInput {
             .key_context(key_ctx)
             .track_focus(&self.focus_handle)
             .cursor(CursorStyle::IBeam)
-            .when(self.monospace, |d| d.font_family(FONT_MONO))
+            .font(face.font())
             .text_color(rgb(p.text))
             .on_action(cx.listener(Self::backspace))
             .on_action(cx.listener(Self::delete))

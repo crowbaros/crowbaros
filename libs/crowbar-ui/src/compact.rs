@@ -65,9 +65,9 @@ pub fn keycap(key: &'static str, p: UiPalette) -> Div {
         .px(px(6.))
         .py(px(2.))
         .bg(ink(p, 19))
-        .text_size(px(12.))
+        .text_size(p.interface.px(12.))
         .text_color(rgb(p.text))
-        .font_weight(gpui::FontWeight::SEMIBOLD)
+        .font_weight(p.interface.emphasis())
         .child(key)
 }
 
@@ -77,7 +77,7 @@ pub fn shortcut(key: &'static str, action: &'static str, p: UiPalette) -> Div {
         .flex()
         .items_center()
         .gap(px(6.))
-        .text_size(px(12.))
+        .text_size(p.interface.px(12.))
         .text_color(rgb(p.muted))
         .child(keycap(key, p))
         .child(action)
@@ -89,7 +89,7 @@ pub fn quiet_action(button: Stateful<Div>, p: UiPalette) -> Stateful<Div> {
         .h(px(32.))
         .rounded(px(7.))
         .px_2()
-        .text_size(px(13.))
+        .text_size(p.interface.px(13.))
         .whitespace_nowrap()
         .border_color(transparent_black())
         .bg(ink(p, 17));

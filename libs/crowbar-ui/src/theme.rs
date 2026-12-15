@@ -32,9 +32,27 @@ pub struct UiPalette {
     pub warning: u32,
     pub success: u32,
     pub is_dark: bool,
+    pub interface: crate::Typeface,
+    pub mono: crate::Typeface,
 }
 
 impl UiPalette {
+    pub fn with_fonts(mut self, fonts: crowbar_theme::typography::ResolvedFonts) -> Self {
+        let interface = fonts.interface.value;
+        let mono = fonts.monospace.value;
+        self.interface = crate::Typeface {
+            family: interface.family.name(),
+            size: interface.size,
+            weight: interface.weight,
+        };
+        self.mono = crate::Typeface {
+            family: mono.family.name(),
+            size: mono.size,
+            weight: mono.weight,
+        };
+        self
+    }
+
     /// Resolve a translucent desktop against the lightest and darkest possible backdrops.
     pub fn surface_style(self, settings: StyleSettings) -> SurfaceStyle {
         let style = settings.resolve(true);
@@ -72,6 +90,8 @@ impl UiPalette {
             warning: colors.warning,
             success: colors.success,
             is_dark: dark,
+            interface: crate::Typeface::regular(crate::FONT_UI),
+            mono: crate::Typeface::regular(crate::FONT_MONO),
         }
     }
 
@@ -80,11 +100,16 @@ impl UiPalette {
     /// Respects `active.studio` by applying [`ThemeColors::studio_neutral()`] whenever
     /// Studio Mode is active.
     pub fn from_active(active: &ActiveTheme) -> Self {
-        if active.studio {
+        Self::from_book(active, &crate::FontBook::default())
+    }
+
+    fn from_book(active: &ActiveTheme, fonts: &crate::FontBook) -> Self {
+        let colors = if active.studio {
             Self::studio_neutral()
         } else {
             Self::from_colors(&active.colors, active.appearance.is_dark())
-        }
+        };
+        colors.with_fonts(fonts.resolve(active.typography))
     }
 
     /// Derive a [`UiPalette`] from a [`Theme`] bundle.
@@ -241,16 +266,33 @@ where
     cx.global::<UserTheme>().active.clone()
 }
 
+fn watch_palette<T, F>(cx: &mut gpui::Context<T>, on_change: F) -> (ActiveTheme, UiPalette)
+where
+    T: 'static,
+    F: FnMut(&mut T, ActiveTheme, UiPalette, &mut gpui::Context<T>) + 'static,
+{
+    ensure_theme(cx);
+    let deliver = std::rc::Rc::new(std::cell::RefCell::new(on_change));
+    let update = move |entity: &mut T, cx: &mut gpui::Context<T>| {
+        let active = cx.global::<UserTheme>().active.clone();
+        let palette = UiPalette::from_book(&active, &crate::FontBook::current(cx));
+        deliver.borrow_mut()(entity, active, palette, cx);
+    };
+    let saved = cx.observe_global::<UserTheme>(update.clone());
+    let fonts = cx.observe_global::<crate::FontBook>(update);
+    cx.on_release(move |_, _| drop((saved, fonts))).detach();
+    let active = cx.global::<UserTheme>().active.clone();
+    let palette = UiPalette::from_book(&active, &crate::FontBook::current(cx));
+    (active, palette)
+}
+
 /// Load the initial user [`UiPalette`] and spawn a live watcher that delivers updated palettes.
 pub fn watch_user_palette<T, F>(cx: &mut gpui::Context<T>, mut on_change: F) -> UiPalette
 where
     T: 'static,
     F: FnMut(&mut T, UiPalette, &mut gpui::Context<T>) + 'static,
 {
-    let active = watch_user_theme(cx, move |entity, active, cx| {
-        on_change(entity, UiPalette::from_active(&active), cx);
-    });
-    UiPalette::from_active(&active)
+    watch_palette(cx, move |entity, _, palette, cx| on_change(entity, palette, cx)).1
 }
 
 /// Synchronize `gpui_component::Theme` with a CrowbarOS [`UiPalette`].
@@ -270,8 +312,10 @@ pub fn sync_component_theme(palette: UiPalette, cx: &mut gpui::App) {
     );
     // Use Theme::update so gpui_component refreshes theme.tokens (used by Root and controls), not just colors.
     Theme::update(cx, |theme| {
-        theme.font_family = crate::FONT_UI.into();
-        theme.mono_font_family = crate::FONT_MONO.into();
+        theme.font_family = palette.interface.family.into();
+        theme.font_size = palette.interface.px(16.);
+        theme.mono_font_family = palette.mono.family.into();
+        theme.mono_font_size = palette.mono.px(13.);
         theme.colors.background = rgb(palette.canvas).into();
         theme.colors.foreground = rgb(palette.text).into();
         theme.colors.border = rgb(palette.line).into();
@@ -291,12 +335,10 @@ where
     T: 'static,
     F: FnMut(&mut T, ActiveTheme, UiPalette, &mut gpui::Context<T>) + 'static,
 {
-    let active = watch_user_theme(cx, move |entity, active, cx| {
-        let palette = UiPalette::from_active(&active);
+    let (active, palette) = watch_palette(cx, move |entity, active, palette, cx| {
         sync_component_theme(palette, cx);
         on_change(entity, active, palette, cx);
     });
-    let palette = UiPalette::from_active(&active);
     sync_component_theme(palette, cx);
     (active, palette)
 }
@@ -580,6 +622,24 @@ mod tests {
         tx.force_send(light).unwrap();
         cx.run_until_parked();
         cx.update(|cx| assert_eq!(b.read(cx), &[first, UiPalette::studio_neutral(), first]));
+        let mut changed = make_active(builtin::nullkeel_light(), true);
+        crowbar_theme::typography::FontEdits {
+            pairing: Some(crowbar_theme::typography::Pairing::Traditional),
+            interface_size: Some(crowbar_theme::typography::Size::Large),
+            monospace_weight: Some(crowbar_theme::typography::Weight::Bold),
+            ..Default::default()
+        }
+        .apply(&mut changed.typography);
+        tx.force_send(changed).unwrap();
+        cx.run_until_parked();
+        cx.update(|cx| {
+            let last = *b.read(cx).last().unwrap();
+            assert_eq!(last.canvas, UiPalette::studio_neutral().canvas);
+            assert_eq!(last.interface.family, crate::FONT_UI);
+            assert_eq!(last.interface.px(13.), gpui::px(15.));
+            assert_eq!(last.mono.family, crate::FONT_MONO);
+            assert_eq!(last.mono.font().weight, gpui::FontWeight::BOLD);
+        });
     }
 
     #[test]
@@ -655,6 +715,20 @@ mod tests {
             assert_eq!(theme.tokens.background, canvas.into());
             let surface: gpui::Hsla = rgb(light.surface).into();
             assert_eq!(theme.tokens.input, surface.into());
+            let mut fonts = crowbar_theme::typography::Typography::default();
+            crowbar_theme::typography::FontEdits {
+                pairing: Some(crowbar_theme::typography::Pairing::Modern),
+                interface_size: Some(crowbar_theme::typography::Size::Large),
+                monospace_size: Some(crowbar_theme::typography::Size::Small),
+                ..Default::default()
+            }
+            .apply(&mut fonts);
+            sync_component_theme(light.with_fonts(fonts.requested()), cx);
+            let theme = Theme::global(cx);
+            assert_eq!(theme.font_family.as_ref(), "Inter");
+            assert_eq!(theme.mono_font_family.as_ref(), "JetBrains Mono");
+            assert_eq!(theme.font_size, gpui::px(18.));
+            assert_eq!(theme.mono_font_size, gpui::px(12.));
         });
     }
 }

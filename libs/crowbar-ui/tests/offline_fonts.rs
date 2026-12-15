@@ -13,7 +13,18 @@ use std::{
     },
 };
 
+#[derive(Clone, Copy, Default)]
+enum Defect {
+    #[default]
+    None,
+    Incomplete,
+    Tall,
+    Proportional,
+    Unreadable,
+}
+
 struct OfflineFonts {
+    defect: Defect,
     available: &'static [u8],
     family: &'static str,
     loaded: AtomicBool,
@@ -41,13 +52,20 @@ impl PlatformTextSystem for OfflineFonts {
     fn font_id(&self, descriptor: &Font) -> Result<FontId> {
         self.all_font_names()
             .iter()
-            .position(|name| name == descriptor.family.as_str())
+            .position(|name| {
+                name == descriptor.family.as_str()
+                    && (name != self.family || !matches!(self.defect, Defect::Unreadable))
+            })
             .map(FontId)
             .ok_or_else(|| std::io::Error::other("unknown family").into())
     }
 
     fn font_metrics(&self, id: FontId) -> FontMetrics {
-        NoopTextSystem.font_metrics(id)
+        let mut metrics = NoopTextSystem.font_metrics(id);
+        if matches!(self.defect, Defect::Tall) {
+            metrics.ascent *= 2.;
+        }
+        metrics
     }
 
     fn typographic_bounds(&self, id: FontId, glyph: GlyphId) -> Result<Bounds<f32>> {
@@ -59,7 +77,11 @@ impl PlatformTextSystem for OfflineFonts {
     }
 
     fn glyph_for_char(&self, id: FontId, ch: char) -> Option<GlyphId> {
-        NoopTextSystem.glyph_for_char(id, ch)
+        match (self.defect, ch) {
+            (Defect::Incomplete, '…') => None,
+            (Defect::Proportional, 'W') => Some(GlyphId(2)),
+            _ => NoopTextSystem.glyph_for_char(id, ch),
+        }
     }
 
     fn glyph_raster_bounds(&self, params: &RenderGlyphParams) -> Result<Bounds<DevicePixels>> {
@@ -85,6 +107,7 @@ impl PlatformTextSystem for OfflineFonts {
 
 fn check_single_face(available: &'static [u8], family: &'static str, missing: &'static str) {
     let platform = OfflineFonts {
+        defect: Defect::None,
         available,
         family,
         loaded: AtomicBool::new(false),
@@ -100,8 +123,14 @@ fn check_single_face(available: &'static [u8], family: &'static str, missing: &'
 }
 
 #[test]
-fn rejected_ui_faces_fall_back_to_base_and_leave_bundled_mono_usable() {
-    check_single_face(include_bytes!("../fonts/IBMPlexMono-Regular.ttf"), FONT_MONO, FONT_UI);
+fn each_mono_weight_works_alone_when_other_faces_are_unavailable() {
+    for face in [
+        include_bytes!("../fonts/IBMPlexMono-Regular.ttf").as_slice(),
+        include_bytes!("../fonts/IBMPlexMono-SemiBold.ttf"),
+        include_bytes!("../fonts/IBMPlexMono-Bold.ttf"),
+    ] {
+        check_single_face(face, FONT_MONO, FONT_UI);
+    }
 }
 
 #[test]
@@ -112,5 +141,62 @@ fn each_ui_weight_works_alone_when_other_faces_are_unavailable() {
         include_bytes!("../fonts/Manrope-Bold.ttf"),
     ] {
         check_single_face(face, FONT_UI, FONT_MONO);
+    }
+}
+
+#[test]
+fn only_usable_local_families_replace_the_two_bundled_roles() {
+    use crowbar_ui::{
+        FontBook, UiPalette,
+        crowbar_theme::{
+            personalization::Source,
+            typography::{FontEdits, Pairing, Size, Typography, Weight},
+        },
+    };
+    let mut fonts = Typography::default();
+    FontEdits {
+        pairing: Some(Pairing::Modern),
+        interface_size: Some(Size::Large),
+        interface_weight: Some(Weight::Bold),
+        monospace_size: Some(Size::Small),
+        monospace_weight: Some(Weight::Semibold),
+        lock_monospace: Some(true),
+        ..FontEdits::default()
+    }
+    .apply(&mut fonts);
+    for (family, defect, usable) in [
+        ("Inter", Defect::None, true),
+        ("Inter Display", Defect::None, false),
+        ("Inter", Defect::Incomplete, false),
+        ("Inter", Defect::Tall, false),
+        ("Inter", Defect::Unreadable, false),
+        ("JetBrains Mono", Defect::Proportional, false),
+    ] {
+        let platform = OfflineFonts {
+            defect,
+            available: MANROPE_REGULAR_TTF,
+            family,
+            loaded: AtomicBool::new(false),
+        };
+        let app = TestAppContext::build_with_text_system(TestDispatcher::new(0), None, Arc::new(platform));
+        app.update(load_fonts);
+        app.run_until_parked();
+        app.update(|cx| {
+            let resolved = FontBook::current(cx).resolve(fonts);
+            assert_eq!(resolved.pairing(), Some(Pairing::Modern));
+            assert_eq!(
+                resolved.interface.source,
+                if usable { Source::Adjustment } else { Source::Fallback }
+            );
+            assert_eq!(resolved.monospace.source, Source::Fallback);
+            assert_eq!(resolved.monospace.choice_source, Source::Locked);
+            let p = UiPalette::default().with_fonts(resolved);
+            assert_eq!(p.interface.family, if usable { "Inter" } else { FONT_UI });
+            assert_eq!(p.mono.family, FONT_MONO);
+            assert_eq!(p.interface.px(13.), gpui::px(15.));
+            assert_eq!(p.interface.font().weight, gpui::FontWeight::BOLD);
+            assert_eq!(p.mono.px(11.), gpui::px(10.));
+            assert_eq!(p.mono.font().weight, gpui::FontWeight::SEMIBOLD);
+        });
     }
 }
