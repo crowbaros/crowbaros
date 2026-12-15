@@ -47,7 +47,7 @@ fn edits_match_a_full_scan_and_stop_when_the_context_converges() {
         (1..1, vec!["before", "```rust", "code"], 1..8),
         (4..4, vec!["```"], 4..9),
         (3..4, vec!["more", "code"], 3..5),
-        (2..6, vec![], 2..2),
+        (2..6, vec![], 2..3),
         (0..1, vec!["[one](two"], 0..6),
         (1..2, vec![") visible"], 1..6),
     ] {
@@ -89,4 +89,16 @@ fn one_ordinary_edit_revisits_one_line_in_a_large_document() {
     document.check(&text);
     assert_eq!(document.lines.replace(10_000..10_001, 0, |_, _| unreachable!()), None);
     document.check(&text);
+}
+
+#[test]
+fn a_new_list_opener_changes_the_meaning_of_the_old_closer() {
+    let mut doc = Document::default();
+    let mut text = ["- entry", "  code", "  ~~~", "After"];
+    doc.edit(0..0, text.len(), &text);
+    text[0] = "- ~~~rust";
+    assert_eq!(doc.edit(0..1, 1, &text), 0..4);
+    assert!(doc.words[1].is_empty());
+    assert_eq!(doc.words[3][0], 0..5);
+    doc.check(&text);
 }

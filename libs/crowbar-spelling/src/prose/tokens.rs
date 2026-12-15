@@ -4,15 +4,23 @@ use std::ops::Range;
 
 use unicode_properties::{GeneralCategoryGroup, UnicodeGeneralCategory};
 
-pub(super) fn file_reference(text: &str) -> usize {
+pub(super) fn path(text: &str) -> bool {
+    text.starts_with('/')
+        || text.starts_with("~/")
+        || text.starts_with("./")
+        || text.starts_with("../")
+        || text.as_bytes().get(1..3) == Some(b":\\")
+}
+
+pub(super) fn quoted(text: &str) -> usize {
     let mut escaped = false;
-    for (index, ch) in text[2..].char_indices() {
+    for (index, ch) in text[1..].char_indices() {
         if escaped {
             escaped = false;
         } else if ch == '\\' {
             escaped = true;
         } else if ch == '"' {
-            return index + 3;
+            return index + 2;
         }
     }
     text.len()
@@ -20,6 +28,26 @@ pub(super) fn file_reference(text: &str) -> usize {
 
 fn mark(ch: char) -> bool {
     !ch.is_ascii() && ch.general_category_group() == GeneralCategoryGroup::Mark
+}
+
+fn part(ch: char) -> bool {
+    ch.is_alphabetic() || mark(ch) || matches!(ch, '\'' | '’')
+}
+
+pub(super) fn word_start(text: &str, offset: usize) -> usize {
+    if text[offset..].starts_with(part) {
+        text[..offset].trim_end_matches(part).len()
+    } else {
+        offset
+    }
+}
+
+pub(super) fn word_end(text: &str, offset: usize) -> usize {
+    if text[..offset].ends_with(part) {
+        text.len() - text[offset..].trim_start_matches(part).len()
+    } else {
+        offset
+    }
 }
 
 fn in_token(ch: char) -> bool {
@@ -33,6 +61,7 @@ fn in_token(ch: char) -> bool {
 
 fn prose_word(token: &str) -> bool {
     let mut lower = false;
+    let mut capitals = 0;
     let mut letter = false;
     let mut apostrophe = false;
     for ch in token.chars() {
@@ -47,13 +76,20 @@ fn prose_word(token: &str) -> bool {
             return false;
         }
         letter = true;
+        capitals += usize::from(ch.is_uppercase());
         lower |= ch.is_lowercase();
+        if lower && capitals > 1 {
+            return false;
+        }
         apostrophe = false;
     }
     letter && !apostrophe
 }
 
 pub(super) fn next(rest: &str, markdown: bool, word: impl FnOnce(Range<usize>)) -> usize {
+    if rest.starts_with(mark) {
+        return rest.len() - rest.trim_start_matches(mark).len();
+    }
     if markdown && let Some(entity) = rest.strip_prefix('&') {
         let name = entity.trim_start_matches(|ch: char| ch.is_ascii_alphanumeric() || ch == '#');
         if name.starts_with(';') {

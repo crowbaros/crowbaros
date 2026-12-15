@@ -85,3 +85,77 @@ fn structured_spans_cannot_turn_the_rest_of_the_draft_into_code() {
         ["Before", "After", "And", "after"]
     );
 }
+
+#[test]
+fn exclusions_end_at_each_side_of_the_protected_span() {
+    let text = "Keep🦀going and élan.";
+    let crab = 4..8;
+    let ranges = Prose::Drawer.words(text, std::slice::from_ref(&crab));
+    assert_eq!(
+        ranges.into_iter().map(|r| &text[r]).collect::<Vec<_>>(),
+        ["Keep", "going", "and", "élan"]
+    );
+}
+
+#[test]
+fn link_titles_can_hold_parentheses_and_reference_definitions_can_span_lines() {
+    for text in [
+        r#"[label](url "a ) hidden") after"#,
+        "[label](url 'unmatched (') after",
+        "[label](<one)two> \"a ( title\") after",
+        "[label](url \"a\n) hidden\") after",
+        "[label][ref]\n[ref]:\n  destination\n  \"hidden title\"\nafter",
+        "[label][ref]\n[ref]: path\n   (a title)\nafter",
+        "[label][ref]\n[ref]: path \"title\"\nafter",
+    ] {
+        assert_eq!(words(Prose::Markdown, text), ["label", "after"], "{text}");
+    }
+}
+
+#[test]
+fn list_fences_and_indented_lookalikes_do_not_expose_code_or_hide_later_prose() {
+    for text in [
+        "- ~~~rust\n  hidden\n  ~~~\nVisible",
+        "1. ```rust\n   hidden\n   ```\nVisible",
+        "```\n    ```\nsecret\n```\nVisible",
+        "> 1. ~~~\n>    secret\n>    ~~~\nVisible",
+    ] {
+        assert_eq!(words(Prose::Markdown, text), ["Visible"], "{text}");
+    }
+}
+
+#[test]
+fn mixed_case_names_quoted_paths_and_code_elements_stay_out_of_prose() {
+    let text = "See HTTPServer and \"/some folder/a file\" beside <code>unseen</code> here.";
+    assert_eq!(words(Prose::Markdown, text), ["See", "and", "beside", "here"]);
+}
+
+#[test]
+fn emoji_variation_selectors_are_never_part_of_the_next_word() {
+    let text = "❤️thanks ✔️yes ☺️fine 👍🏽great";
+    assert_eq!(words(Prose::Plain, text), ["thanks", "yes", "fine", "great"]);
+}
+
+#[test]
+fn indentation_continues_a_paragraph_or_list_but_starts_code_after_a_blank() {
+    let text = "- item\n    - nested itme here\n\nparagraph\n    continued paragrph\n\n    skip this code\nEnd";
+    assert_eq!(
+        words(Prose::Markdown, text),
+        [
+            "item",
+            "nested",
+            "itme",
+            "here",
+            "paragraph",
+            "continued",
+            "paragrph",
+            "End"
+        ]
+    );
+}
+
+#[test]
+fn markdown_footnotes_preserve_their_prose_and_skip_the_reference_key() {
+    let text = "A note[^source].\n\n[^source]: The note wrods";
+    assert_eq!(words(Prose::Markdown, text), ["A", "note", "The", "note", "wrods"]);
+}

@@ -21,8 +21,8 @@ and combining marks belong to it. Quotes around it and emoji beside it
 stay in place.
 
 This is a conservative scanner for writing fields. It skips ambiguous
-technical tokens such as dotted names, paths, flags and mixed-case
-identifiers. Backticks and fenced code are recognized in every mode.
+technical tokens such as dotted names, paths, flags, hyphenated names
+and mixed-case identifiers. Backticks and fenced code are recognized in every mode.
 Drawer and Markdown recognize link labels, destinations, reference
 definitions, HTML markup and comments. Markdown also skips indented
 code. An unfinished inline code span or destination can hide text up to
@@ -32,7 +32,9 @@ the next blank line. An open fence continues until a matching closer.
 
 Keep one `Lines` value per document and format. The caller owns the
 document and any marks, stored relative to their lines. `Lines` records
-only changes of context, so a run of ordinary prose needs no entries.
+only changes of context, so a run of ordinary prose needs at most one
+entry. The line API takes eligible text. Structured exclusions belong to
+the short-field API above.
 
 1. Start with `Lines::default()`. Use `replace(0..0, line_count, scan)`
    for a complete scan. The callback receives a row and its incoming
