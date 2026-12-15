@@ -5,7 +5,7 @@ use crate::Settings;
 use crate::async_state::AsyncState;
 use crate::bluetooth::{BluetoothAdapter, BluetoothBackend, BluetoothDevice, BluetoothError, BluetoothState};
 use crate::pages::SettingsPage;
-use crate::pages::common::{PageHeader, message_card, page_button, page_header, tab_focus, toggled, unavailable_card};
+use crate::pages::common::{message_card, page_button, page_header, tab_focus, toggled, unavailable_card};
 use crate::theme::Palette;
 use crowbar_ui::{
     FONT_MONO, TEXT_BODY, TEXT_LABEL, TEXT_SECTION, TEXT_TECHNICAL, action_chip, badge, card, divider, section_header,
@@ -85,7 +85,6 @@ impl BluetoothPageState {
 pub(crate) struct BluetoothPage {
     pub(crate) state: BluetoothPageState,
     backend: Arc<dyn BluetoothBackend>,
-    refresh_focus: FocusHandle,
     scan_focus: FocusHandle,
     power_focus: FocusHandle,
 }
@@ -103,7 +102,6 @@ impl BluetoothPage {
         Self {
             state: BluetoothPageState::new(),
             backend,
-            refresh_focus: tab_focus(cx),
             scan_focus: tab_focus(cx),
             power_focus: tab_focus(cx),
         }
@@ -460,22 +458,12 @@ impl SettingsPage for BluetoothPage {
     }
 
     fn render(&self, p: Palette, window: &Window, cx: &Context<Settings>) -> Div {
-        let page = div().flex().flex_col().gap_5().child(page_header(
-            PageHeader {
-                title: "Bluetooth",
-                subtitle: "Pair and connect wireless headphones, keyboards, and accessories through BlueZ.",
-                refresh_id: "bluetooth-refresh",
-                refresh_focus: &self.refresh_focus,
-                loading: self.state.async_state.is_loading(),
-                disabled: self.state.async_state.busy,
-                status_badge: None,
-                p,
-            },
+        let page = div().flex().flex_col().gap_5().children(page_header(
+            "Bluetooth",
+            "Pair and connect wireless headphones, keyboards, and accessories through BlueZ.",
+            None,
+            p,
             window,
-            cx,
-            |this, _, cx| {
-                this.pages.bluetooth.refresh(cx);
-            },
         ));
 
         if self.state.async_state.is_initial_loading() {

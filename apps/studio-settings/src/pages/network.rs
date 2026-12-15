@@ -6,7 +6,7 @@ use crate::Settings;
 use crate::async_state::AsyncState;
 use crate::network::{LinkState, NetworkBackend, NetworkError, NetworkSnapshot, WifiNetwork, WifiState, WifiStation};
 use crate::pages::SettingsPage;
-use crate::pages::common::{PageHeader, message_card, page_button, page_header, tab_focus, toggled, unavailable_card};
+use crate::pages::common::{message_card, page_button, page_header, tab_focus, toggled, unavailable_card};
 use crate::theme::Palette;
 use crowbar_ui::{
     FONT_MONO, TEXT_BODY, TEXT_LABEL, TEXT_SECTION, TEXT_SUPPORTING, TEXT_TECHNICAL, TextInput, TextInputEvent,
@@ -127,7 +127,6 @@ struct NetworkMutation {
 pub(crate) struct NetworkPage {
     pub(crate) state: NetworkState,
     backend: Arc<dyn NetworkBackend>,
-    refresh_focus: FocusHandle,
     scan_focus: FocusHandle,
     passphrase_input: Entity<TextInput>,
     _passphrase_sub: Subscription,
@@ -156,7 +155,6 @@ impl NetworkPage {
         Self {
             state: NetworkState::new(),
             backend,
-            refresh_focus: tab_focus(cx),
             scan_focus: tab_focus(cx),
             passphrase_input,
             _passphrase_sub: passphrase_sub,
@@ -676,22 +674,12 @@ impl SettingsPage for NetworkPage {
     }
 
     fn render(&self, p: Palette, window: &Window, cx: &Context<Settings>) -> Div {
-        let mut page = div().flex().flex_col().gap_5().child(page_header(
-            PageHeader {
-                title: "Network",
-                subtitle: "Wired Ethernet and Wi-Fi connections through iwd.",
-                refresh_id: "network-refresh",
-                refresh_focus: &self.refresh_focus,
-                loading: self.state.async_state.is_loading(),
-                disabled: self.state.async_state.busy,
-                status_badge: None,
-                p,
-            },
+        let mut page = div().flex().flex_col().gap_5().children(page_header(
+            "Network",
+            "Wired Ethernet and Wi-Fi connections through iwd.",
+            None,
+            p,
             window,
-            cx,
-            |this, _, cx| {
-                this.pages.network.refresh(cx);
-            },
         ));
 
         if self.state.async_state.is_initial_loading() {

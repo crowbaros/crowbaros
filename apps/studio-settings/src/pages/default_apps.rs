@@ -5,12 +5,12 @@ use crate::Settings;
 use crate::async_state::AsyncState;
 use crate::default_apps::{self, AppCategory, CategoryState, DefaultAppsPaths};
 use crate::pages::SettingsPage;
-use crate::pages::common::{PageHeader, message_card, page_header, tab_focus, toggled};
+use crate::pages::common::{message_card, page_header, toggled};
 use crate::theme::Palette;
 use crowbar_ui::{
     FONT_MONO, TEXT_LABEL, TEXT_SUPPORTING, TEXT_TECHNICAL, action_chip, badge, card, divider, section_header,
 };
-use gpui::{Context, Div, FocusHandle, FontWeight, Role, Window, div, prelude::*, px, rgb};
+use gpui::{Context, Div, FontWeight, Role, Window, div, prelude::*, px, rgb};
 
 /// Pure, GPUI-independent state machine for the Default Apps page.
 pub(crate) struct DefaultAppsState {
@@ -75,15 +75,13 @@ impl DefaultAppsState {
 pub(crate) struct DefaultAppsPage {
     pub(crate) state: DefaultAppsState,
     paths: DefaultAppsPaths,
-    refresh_focus: FocusHandle,
 }
 
 impl DefaultAppsPage {
-    pub(crate) fn new(paths: DefaultAppsPaths, cx: &mut Context<Settings>) -> Self {
+    pub(crate) fn new(paths: DefaultAppsPaths) -> Self {
         Self {
             state: DefaultAppsState::new(),
             paths,
-            refresh_focus: tab_focus(cx),
         }
     }
 
@@ -168,22 +166,12 @@ impl SettingsPage for DefaultAppsPage {
     }
 
     fn render(&self, p: Palette, window: &Window, cx: &Context<Settings>) -> Div {
-        let page = div().flex().flex_col().gap_4().child(page_header(
-            PageHeader {
-                title: "Default Apps",
-                subtitle: "Choose which applications open links, files, and media.",
-                refresh_id: "defaults-refresh",
-                refresh_focus: &self.refresh_focus,
-                loading: self.state.async_state.is_loading(),
-                disabled: self.state.async_state.busy,
-                status_badge: None,
-                p,
-            },
+        let page = div().flex().flex_col().gap_4().children(page_header(
+            "Default Apps",
+            "Choose which applications open links, files, and media.",
+            None,
+            p,
             window,
-            cx,
-            |this, _, cx| {
-                this.pages.default_apps.refresh(cx);
-            },
         ));
 
         if self.state.async_state.is_initial_loading() {

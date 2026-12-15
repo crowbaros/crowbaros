@@ -7,7 +7,7 @@
 use crate::Settings;
 use crate::async_state::{AsyncData, AsyncState};
 use crate::pages::SettingsPage;
-use crate::pages::common::{PageHeader, message_card, page_header, tab_focus, toggled};
+use crate::pages::common::{message_card, page_header, tab_focus, toggled};
 use crate::theme::Palette;
 use crowbar_actions::fulcrum::FulcrumBridge;
 use crowbar_actions::input::{
@@ -169,7 +169,6 @@ pub(crate) struct InputPage {
     pub(crate) state: InputState,
     paths: InputPaths,
     bridge: Arc<dyn FulcrumBridge>,
-    refresh_focus: FocusHandle,
     natural_scroll_focus: FocusHandle,
 }
 
@@ -179,7 +178,6 @@ impl InputPage {
             state: InputState::new(),
             paths,
             bridge,
-            refresh_focus: tab_focus(cx),
             natural_scroll_focus: tab_focus(cx),
         }
     }
@@ -283,23 +281,12 @@ impl SettingsPage for InputPage {
     }
 
     fn render(&self, p: Palette, window: &Window, cx: &Context<Settings>) -> Div {
-        let live = self.state.is_live();
-        let page = div().flex().flex_col().gap_4().child(page_header(
-            PageHeader {
-                title: "Input",
-                subtitle: "Keyboard layout, key repeat, and pointer feel.",
-                refresh_id: "input-refresh",
-                refresh_focus: &self.refresh_focus,
-                loading: self.state.async_state.is_loading(),
-                disabled: self.state.async_state.busy,
-                status_badge: Some((if live { "Live via Fulcrum" } else { "Saved locally" }, live)),
-                p,
-            },
+        let page = div().flex().flex_col().gap_4().children(page_header(
+            "Input",
+            "Keyboard layout, key repeat, and pointer feel.",
+            Some(self.state.is_live()),
+            p,
             window,
-            cx,
-            |this, _, cx| {
-                this.pages.input.refresh(cx);
-            },
         ));
 
         if self.state.async_state.is_initial_loading() {

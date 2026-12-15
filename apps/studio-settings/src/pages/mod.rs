@@ -204,15 +204,15 @@ impl Pages {
         let power_paths = PowerPaths::in_dir(paths.config_dir().to_path_buf());
         Self {
             appearance: appearance::AppearancePage::new(paths, backends.start_app, window, cx),
-            displays: displays::DisplaysPage::new(backends.fulcrum, cx),
+            displays: displays::DisplaysPage::new(backends.fulcrum),
             network: network::NetworkPage::new(backends.network, window, cx),
-            sound: sound::SoundPage::new(backends.audio, cx),
+            sound: sound::SoundPage::new(backends.audio),
             bluetooth: bluetooth::BluetoothPage::new(backends.bluetooth, cx),
             input: input::InputPage::new(input_paths, Arc::clone(&backends.settings_bridge), cx),
-            power: power::PowerPage::new(power_paths, backends.settings_bridge, cx),
-            default_apps: default_apps::DefaultAppsPage::new(backends.default_apps_paths, cx),
+            power: power::PowerPage::new(power_paths, backends.settings_bridge),
+            default_apps: default_apps::DefaultAppsPage::new(backends.default_apps_paths),
             storage: storage::StoragePage::new(backends.collect_storage, cx),
-            about: about::AboutPage::new(backends.collect_system_info, cx),
+            about: about::AboutPage::new(backends.collect_system_info),
         }
     }
 

@@ -8,14 +8,14 @@ use crate::displays::{
     format_scale, logical_size, project_diagram,
 };
 use crate::fulcrum::FulcrumControl;
-use crate::pages::common::{PageHeader, message_card, page_header, tab_focus, toggled, unavailable_card};
+use crate::pages::common::{message_card, page_header, toggled, unavailable_card};
 use crate::pages::{FooterMode, SettingsPage};
 use crate::theme::Palette;
 use crowbar_actions::displays::{DisplayMode, OutputDraft, OutputInfo};
 use crowbar_ui::{
     FONT_MONO, TEXT_SECTION, TEXT_SELECTION_LABEL, TEXT_SUPPORTING, TEXT_TECHNICAL, action_chip, badge, card,
 };
-use gpui::{Context, Div, FocusHandle, FontWeight, Role, Window, div, prelude::*, px, rgb};
+use gpui::{Context, Div, FontWeight, Role, Window, div, prelude::*, px, rgb};
 use std::sync::Arc;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -361,15 +361,13 @@ impl DisplaysState {
 pub(crate) struct DisplaysPage {
     pub(crate) state: DisplaysState,
     fulcrum: Arc<dyn FulcrumControl>,
-    refresh_focus: FocusHandle,
 }
 
 impl DisplaysPage {
-    pub(crate) fn new(fulcrum: Arc<dyn FulcrumControl>, cx: &mut Context<Settings>) -> Self {
+    pub(crate) fn new(fulcrum: Arc<dyn FulcrumControl>) -> Self {
         Self {
             state: DisplaysState::new(),
             fulcrum,
-            refresh_focus: tab_focus(cx),
         }
     }
 }
@@ -472,7 +470,11 @@ impl SettingsPage for DisplaysPage {
     }
 
     fn footer_mode(&self) -> FooterMode {
-        FooterMode::SaveUndo
+        if self.dirty() || self.blocks_close() {
+            FooterMode::SaveUndo
+        } else {
+            FooterMode::Refresh
+        }
     }
 
     fn primary_label(&self) -> &'static str {
@@ -488,7 +490,7 @@ impl SettingsPage for DisplaysPage {
     }
 
     fn can_refresh(&self) -> bool {
-        self.state.async_state.can_refresh()
+        !self.dirty() && self.state.async_state.can_refresh()
     }
 
     fn blocks_close(&self) -> bool {
@@ -505,22 +507,12 @@ impl SettingsPage for DisplaysPage {
 
     fn render(&self, p: Palette, window: &Window, cx: &Context<Settings>) -> Div {
         let in_flight = self.state.async_state.is_in_flight();
-        let mut page = div().flex().flex_col().gap_4().child(page_header(
-            PageHeader {
-                title: "Displays",
-                subtitle: "Resolution, scale, and layout for connected monitors.",
-                refresh_id: "displays-refresh",
-                refresh_focus: &self.refresh_focus,
-                loading: self.state.async_state.is_loading(),
-                disabled: self.state.async_state.busy,
-                status_badge: None,
-                p,
-            },
+        let mut page = div().flex().flex_col().gap_4().children(page_header(
+            "Displays",
+            "Resolution, scale, and layout for connected monitors.",
+            None,
+            p,
             window,
-            cx,
-            |this, _, cx| {
-                this.pages.displays.refresh(cx);
-            },
         ));
 
         if self.state.async_state.is_initial_loading() {

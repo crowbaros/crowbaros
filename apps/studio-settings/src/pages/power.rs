@@ -7,7 +7,7 @@
 use crate::Settings;
 use crate::async_state::{AsyncData, AsyncState};
 use crate::pages::SettingsPage;
-use crate::pages::common::{PageHeader, message_card, page_header, tab_focus, toggled};
+use crate::pages::common::{message_card, page_header, toggled};
 use crate::theme::Palette;
 use crowbar_actions::fulcrum::FulcrumBridge;
 use crowbar_actions::power::{
@@ -15,7 +15,7 @@ use crowbar_actions::power::{
 };
 use crowbar_actions::watch::PowerSnapshot;
 use crowbar_ui::{action_chip, badge, card, divider, section_header};
-use gpui::{Context, Div, FocusHandle, Role, Window, div, prelude::*};
+use gpui::{Context, Div, Role, Window, div, prelude::*};
 use std::sync::Arc;
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -166,16 +166,14 @@ pub(crate) struct PowerPage {
     pub(crate) state: PowerState,
     paths: PowerPaths,
     bridge: Arc<dyn FulcrumBridge>,
-    refresh_focus: FocusHandle,
 }
 
 impl PowerPage {
-    pub(crate) fn new(paths: PowerPaths, bridge: Arc<dyn FulcrumBridge>, cx: &mut Context<Settings>) -> Self {
+    pub(crate) fn new(paths: PowerPaths, bridge: Arc<dyn FulcrumBridge>) -> Self {
         Self {
             state: PowerState::new(),
             paths,
             bridge,
-            refresh_focus: tab_focus(cx),
         }
     }
 
@@ -272,23 +270,12 @@ impl SettingsPage for PowerPage {
     }
 
     fn render(&self, p: Palette, window: &Window, cx: &Context<Settings>) -> Div {
-        let live = self.state.is_live();
-        let page = div().flex().flex_col().gap_4().child(page_header(
-            PageHeader {
-                title: "Power & Lock",
-                subtitle: "Automatic screen lock and sleep timers.",
-                refresh_id: "power-refresh",
-                refresh_focus: &self.refresh_focus,
-                loading: self.state.async_state.is_loading(),
-                disabled: self.state.async_state.busy,
-                status_badge: Some((if live { "Live via Fulcrum" } else { "Saved locally" }, live)),
-                p,
-            },
+        let page = div().flex().flex_col().gap_4().children(page_header(
+            "Power & Lock",
+            "Automatic screen lock and sleep timers.",
+            Some(self.state.is_live()),
+            p,
             window,
-            cx,
-            |this, _, cx| {
-                this.pages.power.refresh(cx);
-            },
         ));
 
         if self.state.async_state.is_initial_loading() {

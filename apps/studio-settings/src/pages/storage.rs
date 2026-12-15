@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: MIT
 
-use super::common::{PageAction, PageHeader, message_card, page_action_button, page_header, tab_focus};
+use super::common::{PageAction, message_card, page_action_button, page_header, tab_focus};
 use super::{SettingsPage, StorageCollector};
 use crate::Settings;
 use crate::async_state::AsyncState;
@@ -14,7 +14,6 @@ use std::sync::Arc;
 pub(crate) struct StoragePage {
     state: AsyncState<StorageReport>,
     collect: StorageCollector,
-    refresh_focus: FocusHandle,
     name: Entity<TextInput>,
     create_focus: FocusHandle,
     restore_focus: Vec<FocusHandle>,
@@ -25,7 +24,6 @@ impl StoragePage {
         Self {
             state: AsyncState::new(),
             collect,
-            refresh_focus: tab_focus(cx),
             name: cx.new(|cx| TextInput::new("Snapshot name", 48, cx).with_aria_label("Snapshot name")),
             create_focus: tab_focus(cx),
             restore_focus: Vec::new(),
@@ -159,22 +157,12 @@ impl SettingsPage for StoragePage {
     }
 
     fn render(&self, p: Palette, window: &Window, cx: &Context<Settings>) -> Div {
-        let page = div().flex().flex_col().gap_4().child(page_header(
-            PageHeader {
-                title: "Storage & Snapshots",
-                subtitle: "Disk space and the layout of your system volume.",
-                refresh_id: "storage-refresh",
-                refresh_focus: &self.refresh_focus,
-                loading: self.state.is_loading(),
-                disabled: self.state.busy,
-                status_badge: None,
-                p,
-            },
+        let page = div().flex().flex_col().gap_4().children(page_header(
+            "Storage & Snapshots",
+            "Disk space and the layout of your system volume.",
+            None,
+            p,
             window,
-            cx,
-            |this, _, cx| {
-                this.pages.storage.refresh(cx);
-            },
         ));
         let Some(report) = self.state.value() else {
             return if self.state.is_loading() {
