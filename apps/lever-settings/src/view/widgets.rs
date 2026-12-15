@@ -568,10 +568,19 @@ pub(super) fn named_action(
     ctx: WidgetCtx<'_>,
     on_click: impl Fn(&mut Window, &mut gpui::App) + 'static,
 ) -> Stateful<Div> {
+    let palette = ctx.palette;
+    let ink = if !enabled {
+        palette.muted
+    } else if danger {
+        palette.danger
+    } else {
+        crowbar_ui::crowbar_theme::ensure_contrast(palette.accent, palette.surface, 4.5)
+    };
     ghost_icon_action(id, text.into(), label, danger, enabled, ctx, on_click)
         .h(px(32.))
         .rounded(px(8.))
-        .text_color(rgb(if danger { ctx.palette.danger } else { ctx.palette.focus }))
+        .when(!enabled, |d| d.opacity(DISABLED_TEXT))
+        .text_color(rgb(ink))
         .font_weight(FontWeight::SEMIBOLD)
 }
 
@@ -669,12 +678,14 @@ pub(crate) fn dropdown_wrap(
         )
 }
 
+const DISABLED_TEXT: f32 = 0.72;
+
 fn disabled_button(button: Stateful<Div>, palette: UiPalette) -> Stateful<Div> {
     button
         .bg(rgb(palette.muted).opacity(0.08))
         .border_color(gpui::transparent_black())
         .text_color(rgb(palette.muted))
-        .opacity(0.45)
+        .opacity(DISABLED_TEXT)
 }
 
 pub(crate) fn subtle_button(
@@ -964,6 +975,22 @@ mod tests {
             "id": id, "kind": kind, "name": id, "program": id, "state": "ready", "enabled": true,
         }))
         .unwrap()
+    }
+
+    #[test]
+    fn disabled_actions_remain_legible_on_both_backgrounds() {
+        use crowbar_ui::crowbar_theme::{builtin::builtin_themes, contrast_ratio};
+
+        for theme in builtin_themes() {
+            let palette = UiPalette::from_theme(&theme);
+            for ground in [palette.canvas, palette.surface] {
+                let tint = |opacity| u32::from(rgb(ground).blend(rgb(palette.muted).opacity(opacity))) >> 8;
+                let text = tint(DISABLED_TEXT);
+                let ratio = contrast_ratio(text, tint(DISABLED_TEXT * 0.08));
+                assert!(ratio >= 3., "{} {ratio}", theme.id);
+                assert!(contrast_ratio(text, ground) < contrast_ratio(palette.muted, ground));
+            }
+        }
     }
 
     #[test]

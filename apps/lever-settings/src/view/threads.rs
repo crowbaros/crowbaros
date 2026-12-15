@@ -308,10 +308,11 @@ fn project_limits(
                         cx.notify();
                     }),
                 )
+                .ml(px(-9.))
                 .mt(px(6.)),
             );
         let mut list = div()
-            .w(gpui::relative(0.52))
+            .w(gpui::relative(0.50))
             .max_w(px(340.))
             .flex_none()
             .flex()

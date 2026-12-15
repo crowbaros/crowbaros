@@ -119,13 +119,11 @@ pub(crate) fn render_harnesses(
         let status = disconnected_notice(state.connection_error.as_deref(), palette);
         if state.snapshot().instances.is_empty() {
             return content.child(
-                div()
-                    .flex_1()
-                    .flex()
-                    .items_center()
-                    .justify_center()
-                    .pb(px(48.))
-                    .child(status.max_w(px(448.)).justify_center()),
+                div().flex_1().flex().items_center().justify_center().pb(px(48.)).child(
+                    status
+                        .max_w(px(if state.connection_error.is_some() { 448. } else { 240. }))
+                        .justify_center(),
+                ),
             );
         }
         content = content.child(status);
