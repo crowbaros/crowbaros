@@ -561,3 +561,44 @@ fn a_single_mode_can_be_chosen_when_the_current_resolution_is_missing(cx: &mut T
     visible(cx, Role::Group, mode);
     focused(cx, Role::Button, "Undo");
 }
+
+#[gpui::test]
+fn fractional_scale_keeps_adjacent_displays_checked_without_moving_them(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let (paths, mut backends) = fake_backends(&dir);
+    let mut outputs = backends.fulcrum.fetch_outputs().unwrap();
+    outputs[0].width = 2560;
+    outputs[0].height = 1440;
+    outputs[0].scale = 180;
+    outputs[1].x = 1707;
+    backends.fulcrum = Arc::new(Monitors(Mutex::new(outputs.clone())));
+    cx.update(crate::bind_settings_keys);
+    let (view, cx) = cx.add_window_view(|w, cx| Settings::new(paths, backends, w, cx));
+    resize(cx, 980., 720.);
+    click_control(cx, Role::Tab, "Displays");
+    click_control(cx, Role::RadioButton, "Display HDMI-A-1");
+    let right = "Position: Right of DP-1";
+    visible(cx, Role::Button, right);
+    click_control(cx, Role::Button, right);
+    focused(cx, Role::RadioButton, right);
+    assert_eq!(
+        assert_window_tree(cx).find(Role::RadioButton, right).unwrap().toggled,
+        Some(Toggled::True)
+    );
+    keypress(cx, "enter");
+    visible(cx, Role::Button, "Refresh");
+    click_control(cx, Role::Button, right);
+    click_control(cx, Role::RadioButton, "Position: Below DP-1");
+    visible(cx, Role::Button, "Apply changes");
+    click_control(cx, Role::Button, "Position: Below DP-1");
+    click_control(cx, Role::RadioButton, right);
+    visible(cx, Role::Button, "Refresh");
+    cx.read(|cx| {
+        let state = &view.read(cx).pages.displays.state;
+        assert!(!state.dirty());
+        assert_eq!(
+            state.async_state.value().unwrap().drafts[1],
+            OutputDraft::from_output(&outputs[1])
+        );
+    });
+}

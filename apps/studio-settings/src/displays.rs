@@ -240,6 +240,10 @@ mod tests {
         assert_eq!(logical_size(3840, 2160, 120), (3840, 2160));
         assert_eq!(logical_size(3840, 2160, 150), (3072, 1728));
         assert_eq!(logical_size(3840, 2160, 240), (1920, 1080));
+        assert_eq!(logical_size(2560, 1440, 180), (1707, 960));
+        assert_eq!(logical_size(1440, 2560, 180), (960, 1707));
+        assert_eq!(logical_size(1365, 767, 240), (683, 384));
+        assert_eq!(logical_size(640, 400, 330), (233, 145));
         assert_eq!(logical_size(1280, 720, 0), (1280, 720));
     }
 
