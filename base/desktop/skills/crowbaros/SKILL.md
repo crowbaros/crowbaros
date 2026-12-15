@@ -81,6 +81,8 @@ skill if present, otherwise the shipped `council` skill.
 4. To inspect one result, call `task_result` with `{"task":"task-id"}`.
    Do not poll. To stop that assignment alone, call `cancel_task` with
    the same argument. Both require the original parent and folder.
+   If the person makes the child independent, the parent can still read
+   the assigned result. It can no longer stop or reuse that child.
 
 ## Preinstalled CLI tools
 

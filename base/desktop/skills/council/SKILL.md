@@ -56,7 +56,8 @@ Do not poll or submit the group again.
   The person can open the review from the group in the drawer, answer a
   question, or ask a follow-up there.
 - To stop a named assignment, use `cancel_task` with that task ID. Leave
-  the others running. Stopping the parent can suppress the return.
+  the others running. If the person made the child independent, only
+  they can stop that branch. Stopping the parent can suppress the return.
   After a restart, inspect the recorded results before considering a retry.
 
 ## Give one answer

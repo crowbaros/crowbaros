@@ -1860,7 +1860,7 @@ By default, each request starts a fresh child. To continue the conversation
 in an idle child of this parent, give its thread ID in `reuse_child`.
 Match its folder, harness instance, Model, effort and read-only access.
 The child keeps its own history, including the person’s follow-ups.
-A busy, archived, stopped or incompatible child cannot take the work.
+A busy, archived, stopped, independent or incompatible child cannot take the work.
 Lever never falls back to a fresh child on a request to continue.
 
 ```json
