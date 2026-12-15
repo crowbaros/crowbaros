@@ -478,3 +478,38 @@ fn all_six_app_purposes_stay_with_their_values_and_only_choices_take_tab(cx: &mu
     focused(cx, Role::Button, "Terminal: Not set");
     assert!(!fs::read_to_string(mime).unwrap().contains("terminal.desktop"));
 }
+
+#[test]
+fn the_last_app_keeps_its_category_in_view_at_the_end_of_a_short_page() {
+    let platform = gpui_platform::current_platform(true);
+    let mut app = TestAppContext::build_with_text_system(gpui::TestDispatcher::new(0), None, platform.text_system());
+    app.update(crowbar_ui::load_fonts);
+    app.update(crate::bind_settings_keys);
+    let dir = tempfile::tempdir().unwrap();
+    let (paths, backends) = fake_backends(&dir);
+    let apps = &backends.default_apps_paths.desktop_dirs[0];
+    fs::write(
+        apps.join("player.desktop"),
+        "[Desktop Entry]\nName=mpv Media Player\nCategories=AudioVideo;\n",
+    )
+    .unwrap();
+    fs::write(
+        backends.default_apps_paths.user_mimeapps.as_ref().unwrap(),
+        "[Default Applications]\nvideo/mp4=player.desktop\n",
+    )
+    .unwrap();
+    let (view, cx) = app.add_window_view(|w, cx| Settings::new(paths, backends, w, cx));
+    resize(cx, 980., 720.);
+    click_control(cx, Role::Tab, "Default Apps");
+    let scroll = cx.read(|cx| view.read(cx).navigation.content.clone());
+    for width in [209., 213., 284., 356., 640.] {
+        resize(cx, width, 133.);
+        keypress(cx, "end");
+        let bounds = scroll.bounds();
+        let last = cx.debug_bounds("Media Player").unwrap();
+        assert!(
+            last.top() >= bounds.top() && last.bottom() <= bounds.bottom(),
+            "last app at {width}: {last:?} in {bounds:?}"
+        );
+    }
+}
