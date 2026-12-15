@@ -1,0 +1,180 @@
+use super::compact::{focused, resize, visible};
+use super::tests::{click_control, fake_backends, keypress};
+use crate::Settings;
+use crate::storage::{StorageReport, Volume};
+use crowbar_ui::{assert_window_tree, bind_text_input_keys, capture_window_tree};
+use gpui::{Entity, Role, TestAppContext, VisualTestContext, px};
+use std::sync::Arc;
+
+const LONG_MOUNT: &str = "/media/VolumeWithAVeryLongNameAndNoWordBreaksForTesting";
+const LONG_LABEL: &str = "before-the-upgrade-with-a-long-snapshot-name";
+const DATE: &str = "2026-12-04 12:00:00 +0000";
+
+fn volume(target: &str, available: Option<u64>, total: Option<u64>) -> Volume {
+    serde_json::from_value(serde_json::json!({
+        "target": target,
+        "fstype": "ext4",
+        "fsroot": "/",
+        "avail": available,
+        "size": total
+    }))
+    .unwrap()
+}
+
+fn open<'a>(
+    app: &'a mut TestAppContext,
+    dir: &tempfile::TempDir,
+    setup: impl Fn(&mut StorageReport) + Send + Sync + 'static,
+) -> (Entity<Settings>, &'a mut VisualTestContext) {
+    let (paths, mut backends) = fake_backends(dir);
+    let collect = backends.collect_storage;
+    backends.collect_storage = Arc::new(move || {
+        let mut report = collect()?;
+        setup(&mut report);
+        Ok(report)
+    });
+    app.update(crate::bind_settings_keys);
+    app.update(bind_text_input_keys);
+    let (view, cx) = app.add_window_view(|w, cx| Settings::new(paths, backends, w, cx));
+    resize(cx, 980., 720.);
+    click_control(cx, Role::Tab, "Storage");
+    (view, cx)
+}
+
+fn long_report(report: &mut StorageReport) {
+    report.volumes.insert(0, volume(LONG_MOUNT, Some(8192), None));
+    let snapshot = &mut report.inventory.as_mut().unwrap().snapshots[0];
+    snapshot.label = LONG_LABEL.into();
+    snapshot.created = DATE.into();
+}
+
+#[test]
+fn the_root_space_comes_first_and_the_mounts_and_snapshots_fit_the_page() {
+    let platform = gpui_platform::current_platform(true);
+    let mut app = TestAppContext::build_with_text_system(gpui::TestDispatcher::new(0), None, platform.text_system());
+    app.update(crowbar_ui::load_fonts);
+    let dir = tempfile::tempdir().unwrap();
+    let (view, cx) = open(&mut app, &dir, long_report);
+    let scroll = cx.read(|cx| view.read(cx).navigation.content.clone());
+    for (width, height) in [
+        (209., 129.),
+        (213., 133.),
+        (284., 160.),
+        (356., 230.),
+        (455., 312.),
+        (456., 330.),
+        (640., 400.),
+        (704., 480.),
+        (980., 720.),
+    ] {
+        resize(cx, width, height);
+        keypress(cx, "home");
+        let area = scroll.bounds();
+        let root = cx.debug_bounds("/").expect("root volume");
+        assert!(
+            root.top() >= area.top() && root.bottom() <= area.bottom(),
+            "{width}: {root:?} in {area:?}"
+        );
+        for label in [LONG_MOUNT, "Snapshot layout", "Snapshot form", LONG_LABEL, DATE] {
+            let bounds = cx.debug_bounds(label).unwrap_or_else(|| panic!("missing {label}"));
+            assert!(
+                bounds.left() >= area.left() && bounds.right() <= area.right() - px(16.),
+                "{label} at {width}: {bounds:?} in {area:?}"
+            );
+            assert!(bounds.top() >= root.bottom(), "{label} before root");
+            if width < 284. && (label == LONG_LABEL || label == LONG_MOUNT) {
+                assert!(bounds.size.height >= px(32.), "{label} should wrap at {width}");
+            }
+        }
+        let name = cx.debug_bounds("Snapshot input").unwrap();
+        let create = cx.debug_bounds("Create snapshot").unwrap();
+        assert!(name.size.width >= px(156.), "{width}: {name:?}");
+        if width < 356. {
+            assert!(name.bottom() <= create.top());
+        }
+        keypress(cx, "end");
+        visible(cx, Role::Button, &format!("Restore snapshot {LONG_LABEL}"));
+    }
+}
+
+#[gpui::test]
+fn space_and_snapshot_details_keep_the_units_labels_and_unknown_values(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let (_, cx) = open(cx, &dir, |report| {
+        long_report(report);
+        report.volumes.push(volume("/backup", None, Some(1 << 30)));
+        report.volumes.push(volume("/archive", None, None));
+        let list = &mut report.inventory.as_mut().unwrap().snapshots;
+        let mut second = list[0].clone();
+        second.label = "after".into();
+        second.exclusive_bytes = None;
+        list.push(second);
+    });
+    let names = [
+        ("Volume /", "btrfs · 18.6 GiB available · 29.8 GiB total"),
+        (
+            &*format!("Volume {LONG_MOUNT}"),
+            "ext4 · 8 KiB available · Total size unknown",
+        ),
+        ("Volume /backup", "ext4 · Available space unknown · 1.0 GiB total"),
+        ("Volume /archive", "ext4 · Available space unknown · Total size unknown"),
+        (
+            &*format!("Snapshot {LONG_LABEL}"),
+            &*format!("Created {DATE} · Exclusive size 4 KiB"),
+        ),
+        ("Snapshot after", &*format!("Created {DATE} · Exclusive size unknown")),
+    ];
+    for width in [980., 213.] {
+        resize(cx, width, 440.);
+        let tree = assert_window_tree(cx);
+        let raw = capture_window_tree(cx).unwrap();
+        for (name, description) in names {
+            let group = tree.find(Role::Group, name).unwrap_or_else(|| panic!("missing {name}"));
+            let node = raw.nodes.iter().find(|(id, _)| *id == group.id).unwrap();
+            assert_eq!(node.1.description(), Some(description), "{name}");
+        }
+    }
+}
+
+#[gpui::test]
+fn a_pending_restore_names_the_snapshot_and_disables_changes(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let (_, cx) = open(cx, &dir, |report| {
+        long_report(report);
+        report.inventory.as_mut().unwrap().pending = Some(LONG_LABEL.into());
+    });
+    for width in [980., 213.] {
+        resize(cx, width, 440.);
+        let tree = assert_window_tree(cx);
+        let pending = format!("Restore {LONG_LABEL} at next boot");
+        assert!(tree.find(Role::Status, &pending).is_some());
+        for (role, name) in [
+            (Role::TextInput, "Snapshot name"),
+            (Role::Button, "Create snapshot…"),
+            (Role::Button, &format!("Restore snapshot {LONG_LABEL}")),
+        ] {
+            assert!(tree.find(role, name).unwrap().disabled, "{name}");
+        }
+        if width < 704. {
+            visible(cx, Role::Status, "Restore pending");
+        }
+    }
+}
+
+#[gpui::test]
+fn empty_and_unavailable_storage_have_distinct_messages(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let (_, cx) = open(cx, &dir, |report| {
+        report.volumes.clear();
+        report.inventory = Err("Snapshot inventory is unavailable.".into());
+    });
+    resize(cx, 213., 133.);
+    visible(cx, Role::Status, "No mounted volumes found.");
+    keypress(cx, "end");
+    visible(cx, Role::Status, "Snapshot inventory is unavailable.");
+    let tree = assert_window_tree(cx);
+    assert!(tree.find(Role::TextInput, "Snapshot name").is_none());
+    assert!(tree.find(Role::Button, "Create snapshot…").is_none());
+    keypress(cx, "f5");
+    focused(cx, Role::Button, "Refresh");
+}

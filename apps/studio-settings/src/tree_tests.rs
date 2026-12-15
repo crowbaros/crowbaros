@@ -10,6 +10,7 @@ mod device_pages;
 mod displays;
 mod history;
 mod sound;
+mod storage;
 
 pub(crate) fn publish_accent(
     paths: &crowbar_actions::appearance::AppearancePaths,
