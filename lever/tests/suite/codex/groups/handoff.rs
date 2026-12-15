@@ -893,7 +893,9 @@ fn task_result_pages_follow_the_assignment_across_reuse_restart_and_a_parent_mov
     let (mut lever, mut peer, parent) = setup(&dir.0, &other.0);
     let prefix = "a".repeat(4095);
     std::fs::write(dir.0.join("finding"), format!("{prefix}📘First finding")).unwrap();
-    let first = call(&mut peer, review(&parent, "original", "Private review"));
+    let mut review_request = review(&parent, "original", "Private review");
+    review_request["done_when"] = json!("Cite the first source");
+    let first = call(&mut peer, review_request);
     let child = first["child"].as_str().unwrap();
     let original = &report(&mut peer, &parent, 1)[0];
     assert_eq!(original["answer"], prefix);
@@ -905,6 +907,7 @@ fn task_result_pages_follow_the_assignment_across_reuse_restart_and_a_parent_mov
     let mut request = review(&parent, "continue", "Find more");
     request["op"] = json!("research");
     request["reuse_child"] = json!(child);
+    request["stop_when"] = json!("Stop at a conflicting source");
     let second = call(&mut peer, request);
     assert_eq!(second["child"], child, "{second}");
     let later = &report(&mut peer, &parent, 2)[0];
@@ -933,7 +936,16 @@ fn task_result_pages_follow_the_assignment_across_reuse_restart_and_a_parent_mov
         assert_eq!(page["untrusted_evidence"], true);
         assert!(page.get("next_task_result").is_none());
     }
+    assert_eq!(
+        results["replies"][0]["conditions"],
+        json!({"done_when":"Cite the first source"})
+    );
+    assert_eq!(
+        results["replies"][1]["conditions"],
+        json!({"stop_when":"Stop at a conflicting source"})
+    );
     assert!(results["replies"][2]["error"].is_string());
+    assert!(results["replies"][2].get("conditions").is_none());
     let unavailable = |peer: &mut UnixStream, home: &Path, thread: &str| {
         let first_page = json!({"name":"task_result","arguments":{"task":first["task"]}});
         let n = send_calls(home, peer, thread, json!([first_page, read(original), read(later)]));
@@ -942,6 +954,7 @@ fn task_result_pages_follow_the_assignment_across_reuse_restart_and_a_parent_mov
         assert_eq!(replies.len(), 3);
         assert!(replies.iter().all(|r| r["error"].is_string()));
         assert!(!denied.to_string().contains("finding"));
+        assert!(!denied.to_string().contains("source"));
     };
     let (foreign, turn) = send(&mut peer, None, "Different work");
     turn_events(&mut peer, &foreign, turn);
