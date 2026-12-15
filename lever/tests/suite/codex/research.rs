@@ -708,7 +708,7 @@ fn the_bridge_reads_each_assigned_answer_by_task_and_deletion_clears_every_link(
 
 #[test]
 fn an_unavailable_session_keeps_the_earlier_result_without_sending_the_next_brief() {
-    for marker in ["busy", "different-effort", "workspace"] {
+    for marker in ["busy", "different-id", "different-effort", "workspace"] {
         let dir = TempDir::new();
         let (_lever, mut peer, parent) = review_parent(&dir.0);
         let first = call(&mut peer, research(&parent, "first"));

@@ -510,13 +510,14 @@ impl Service {
             && let Some(expected) = &active.existing_session_id
             && (afresh || expected != session_id)
         {
-            return self.on_session_failed(
+            effects.extend(self.on_session_failed(
                 thread_id,
                 active.turn,
                 "The harness could not resume the selected child’s session.".into(),
                 false,
                 log,
-            );
+            ));
+            return effects;
         }
 
         if afresh

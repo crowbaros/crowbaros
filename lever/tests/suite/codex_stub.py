@@ -278,6 +278,8 @@ for line in sys.stdin:
             result["reasoningEffort"] = "low"
         if review and (home / "different-session").exists():
             result["thread"]["parentThreadId"] = "another"
+        if review and (home / "different-id").exists():
+            result["thread"]["id"] = "replacement"
         if (home / "extra-root").exists():
             result["runtimeWorkspaceRoots"].append("/elsewhere")
         if (home / "extra-network").exists():
