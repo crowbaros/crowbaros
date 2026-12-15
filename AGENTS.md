@@ -24,6 +24,9 @@ sides hold.
   pull request that makes the change. Its reasoning goes in that pull request.
 - Dated validation records and evidence logs stay as written. New results get a
   new record.
+- When changing what Lever gives the Agent, follow the
+  [Lever defaults](docs/development/lever-plan.md#defaults-for-building-lever).
+  They apply to prompts, shipped skills, tools and delegated work.
 
 ## Branches and pull requests
 

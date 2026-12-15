@@ -14,11 +14,44 @@ check. Keeping the current approach or dropping a proposed feature counts.
 qualified. No Hone campaign has established a gain. The
 [Lever council trials](lever-council-2026-12-13.md) showed how installed
 harnesses delivered and stopped reviews with scripted providers. Whether
-three reviewers find more real defects is open.
+three reviewers find more real defects is open. The
+[live council](lever-council-isolation-2026-12-14.md#two-live-councils)
+also checked delivery and cancellation. Neither trial establishes a
+baseline for everyday use.
 
 [Vision](../VISION.md#hone) · [Terms](../../GLOSSARY.md#hone) ·
 [Architecture](../architecture.md#hone) · [Research](../research/hone.md) ·
 [Deliveries](hone-issues.md)
+
+## How to adjust Lever’s defaults
+
+Build with [Lever’s defaults](lever-plan.md#defaults-for-building-lever)
+from the start. [Anthropic](../research/hone.md#anthropic--recheck-the-reason-for-each-intervention)
+and [OpenAI](../research/hone.md#openai--help-the-agent-choose-and-finish)
+give us a starting point while we have no product history. Hone can
+change that guidance as evidence accumulates. No Lever delivery waits
+for an experiment.
+
+1. **Freeze what we actually built.** When a question matters, record
+   the revision and the guidance, tools, access, effort and limits that
+   reached each participant. Keep unknowns visible. H0 qualifies the
+   machinery. H1 preserves the conditions. H2 checks whether the cases
+   can distinguish better reviews from worse ones.
+2. **Establish a baseline for that question.** At H3a repeat the unchanged
+   Lever setup on paired defects and correct changes. Report variation
+   separately by harness, Model and version. Use a matched direct harness
+   run to investigate Lever’s contribution where possible. A first
+   measurement applies only to that workload.
+3. **Challenge one choice.** At H3b and H3c try omitting, simplifying or
+   adding guidance, or spending the same budget differently. Check both
+   whether it reached the Agent and whether the person got the intended
+   result. Keep required checks, authority and explicit choices fixed.
+4. **Decide within scope.** At H3d keep the default when the result is
+   inconclusive. Adopt a change through ordinary review after fresh
+   confirmation against the declared quality, cost and attention limits.
+   Link the evidence from the affected plan and delivery. Record what
+   would retire the change. Recheck after a relevant Model, harness or
+   workload change. A finding about reviews cannot settle desktop work.
 
 ## Principles
 

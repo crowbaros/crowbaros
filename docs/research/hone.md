@@ -4,6 +4,7 @@ A review skill might catch a defect one Model misses and distract the
 next Model from the same change. The [Hone plan](../development/hone-plan.md)
 therefore gives additions and removals the same burden of proof. The
 published results here motivate experiments. None measures CrowbarOS.
+The Anthropic and OpenAI guidance informs [Lever’s starting defaults](../development/lever-plan.md#defaults-for-building-lever).
 
 ## Google Research — Harness²
 
@@ -82,6 +83,28 @@ worthwhile effect and whether the mechanism engaged. If a Model builds a
 memory store, rebuild it repeatedly with unchanged instructions. Repeated
 reads of one build miss variation between builds. Keep a fresh final check
 apart from the scores used to choose a winner.
+
+## OpenAI — help the Agent choose and finish
+
+[Rethinking skills and prompts for GPT-6 Astra](https://developers.openai.com/blog/rethinking-skills-and-prompts-for-gpt-6-astra)
+describes two ways that extra direction can cost context. A crowded
+Codex catalog can shorten skill descriptions, making the right skill
+harder to pick. A broad trigger can then load an entire workflow for a
+task that needs one fact. Start with distinctive descriptions, a short
+entry point and references opened for the task at hand. Apply the same
+test of relevance to project instructions.
+
+OpenAI also describes Astra stopping after a first implementation or
+waiting for permission it already has. Say what completion looks like,
+which work can proceed and which decision belongs to the person. For
+example, a reviewer may finish reading a change and report a defect.
+Repairing it is a different assignment. A request to repair and test a
+defect in a disposable copy still has work left after the first edit.
+
+These are recommendations for a particular Model and product. Test
+discovery and completion separately for each harness and Model. Include
+nearby tasks where a skill should stay idle and cases where stopping is
+correct. Neither article establishes how often these failures occur here.
 
 ## Evaluation infrastructure
 
