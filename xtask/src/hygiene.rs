@@ -113,6 +113,7 @@ const SETTINGS_FILE_OWNERS: &[(&str, &str)] = &[
     ("/usr/share/crowbaros/themes", "libs/crowbar-theme"),
     ("/usr/share/crowbaros-shell", "libs/crowbar-theme"),
     ("/usr/share/crowbaros/recipes", "libs/crowbar-actions"),
+    ("/usr/share/crowbaros/spelling", "libs/crowbar-spelling"),
     ("/usr/local/bin/opencode", "libs/crowbar-protocol"),
 ];
 
