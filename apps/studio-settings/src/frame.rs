@@ -160,7 +160,8 @@ impl Settings {
             .px(px(5.))
             .flex_none()
             .bg(rgb(p.surface));
-        let label = self.page.label();
+        let history = self.page == PageId::Appearance && self.pages.appearance.browsing_history();
+        let label = if history { "History" } else { self.page.label() };
         if single {
             return row
                 .h_full()
@@ -205,6 +206,9 @@ impl Settings {
                     .child(disclosure(false))
             });
         row.h(px(Layout::PAGE_BAR))
+            .when(history && !open, |row| {
+                row.children(self.pages.appearance.history_back(p, w, cx))
+            })
             .child(select)
             .when(open, |row| {
                 row.child(div().text_size(px(12.)).text_color(rgb(p.muted)).child("Settings"))

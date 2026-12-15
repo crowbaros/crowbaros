@@ -220,6 +220,22 @@ fn card(
 }
 
 impl Browser {
+    pub(in crate::pages::appearance) fn back_button(&self, tools: &Tools<'_, '_>, busy: bool) -> Stateful<Div> {
+        tools
+            .link("history-back", &self.controls.back, "←", !busy, |this, w, cx| {
+                if !this.close_guard.confirming_close && !this.pages.any_save_busy() {
+                    this.pages.appearance.history_command(Command::Back, w, cx);
+                    if crate::layout::Layout::fit(w) == crate::layout::Layout::Compact && !w.last_input_was_keyboard() {
+                        w.focus(this.page_focus(w), cx);
+                    }
+                }
+            })
+            .aria_label("Back to Appearance")
+            .w(px(34.))
+            .px_0()
+            .text_size(px(20.))
+    }
+
     pub(in crate::pages::appearance) fn render(
         &self,
         busy: bool,
@@ -381,20 +397,16 @@ impl Browser {
         let accents = self.comparison.as_ref().map_or(0, Comparison::accent_count);
         let header = row()
             .flex_wrap()
-            .child(
-                button("history-back", "←", &controls.back, Command::Back, true, false)
-                    .aria_label("Back to Appearance")
-                    .w(px(34.))
-                    .px_0()
-                    .text_size(px(20.)),
-            )
-            .child(
-                div()
-                    .text_size(px(if stacked { 16. } else { 21. }))
-                    .font_weight(FontWeight::BOLD)
-                    .child(if stacked { "History" } else { "Appearance history" }),
-            )
-            .child(div().flex_1())
+            .when(!compact, |row| {
+                row.child(self.back_button(&tools, busy))
+                    .child(
+                        div()
+                            .text_size(px(if stacked { 16. } else { 21. }))
+                            .font_weight(FontWeight::BOLD)
+                            .child(if stacked { "History" } else { "Appearance history" }),
+                    )
+                    .child(div().flex_1())
+            })
             .when(accents > 1 && self.prompt.is_none(), |row| {
                 row.child(status(
                     "history-accent-position",
@@ -428,7 +440,7 @@ impl Browser {
             .gap_3()
             .flex_shrink_0();
         let focus = controls.compare.is_focused(window) && window.last_input_was_keyboard();
-        let mut panel = panel.child(header);
+        let mut panel = panel.when(!compact || accents > 1, |d| d.child(header));
         if let Some(page) = &self.comparison {
             let same = page.current.entry.revision == page.selected.entry.revision;
             let shared = !same

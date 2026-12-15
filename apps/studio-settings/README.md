@@ -194,8 +194,9 @@ entries from oldest to newest. Revision numbers stay the same after removal.
 
 **Older** and **Newer** keep focus while you browse, even at the end of
 the list. Press Tab to move to another control. In a narrow window, the
-selected design appears below the current one. Scroll to the bottom for
-the actions. **Review restore…** shows the design and picture you are
+selected design appears above the current one. The arrow next to
+**History** takes you back to Appearance while you compare. Scroll to
+the bottom for the actions. **Review restore…** shows the design and picture you are
 about to bring back. In a compact window the question takes the place of
 the comparison. Focus starts on **Cancel**. Press Tab and then Enter to
 **Confirm restore**. The current appearance stays in history.

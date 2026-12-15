@@ -654,8 +654,8 @@ fn history_keeps_a_way_back_when_the_last_action_is_in_view(cx: &mut TestAppCont
         keypress(cx, "escape");
         focused(cx, Role::Button, "Settings pages: History");
         click_control(cx, Role::Button, "Back to Appearance");
-        focused(cx, Role::Button, "History");
-        visible(cx, Role::Button, "Settings pages: Appearance");
+        focused(cx, Role::Button, "Settings pages: Appearance");
+        assert_eq!(cx.read(|cx| view.read(cx).pages.appearance.scroll.offset().y), px(0.));
         assert_eq!(store.display_appearance().unwrap(), before);
     }
 }

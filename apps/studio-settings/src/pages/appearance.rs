@@ -913,12 +913,15 @@ impl AppearancePage {
             return;
         }
         let Some(history) = &mut self.history else { return };
-        self.scroll.scroll_to_item(0);
         if matches!(command, history::Command::Back) {
             self.on_leave(cx);
+            self.scroll.set_offset(Default::default());
             window.focus(self.inspector.history_handle(), cx);
             cx.notify();
-        } else if let Some(request) = history.dispatch(command, self.state.paths.clone(), window, cx) {
+            return;
+        }
+        self.scroll.scroll_to_item(0);
+        if let Some(request) = history.dispatch(command, self.state.paths.clone(), window, cx) {
             self.write_history(request, cx);
         }
     }
@@ -1112,6 +1115,12 @@ impl AppearancePage {
 
     pub(crate) fn ready_comparison(&self) -> Option<&FocusHandle> {
         self.history.as_ref()?.ready_comparison()
+    }
+
+    pub(crate) fn history_back(&self, p: Palette, window: &Window, cx: &Context<Settings>) -> Option<Stateful<Div>> {
+        let history = self.history.as_ref().filter(|h| !h.confirming())?;
+        let tools = Tools { palette: p, window, cx };
+        Some(history.back_button(&tools, self.state.busy).h(px(24.)).w(px(28.)))
     }
 
     pub(crate) fn history_footer(&self, p: Palette, window: &Window) -> Option<Div> {
