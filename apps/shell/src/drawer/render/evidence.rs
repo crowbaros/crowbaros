@@ -224,7 +224,13 @@ impl AgentSurface {
         cx: &mut Context<Self>,
     ) -> Stateful<Div> {
         let id = controls::control_id(&action);
-        let in_thread = !matches!(action, ThreadAction::ClearRecheck(_));
+        let in_thread = !matches!(
+            action,
+            ThreadAction::ClearRecheck(_)
+                | ThreadAction::AskPromotion(_)
+                | ThreadAction::ConfirmPromotion(_)
+                | ThreadAction::CancelPromotion
+        );
         let click = action.clone();
         let hover = if matches!(action, ThreadAction::DraftRecheck(_)) {
             style::mix(style::block_fill(p), p.accent, 0.21)

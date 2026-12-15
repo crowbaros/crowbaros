@@ -462,7 +462,7 @@ impl AgentState {
             .earlier_tasks
             .iter()
             .chain(self.turns.iter().flat_map(|turn| &turn.tasks))
-            .any(|task| task.state.is_active())
+            .any(|task| !task.independent && task.state.is_active())
     }
 
     pub(crate) fn elapsed_time_running(&self) -> bool {
@@ -475,7 +475,7 @@ impl AgentState {
                 && child
                     .parent
                     .as_ref()
-                    .is_some_and(|parent| Some(parent.thread.as_str()) == owner)
+                    .is_some_and(|parent| !parent.independent && Some(parent.thread.as_str()) == owner)
         })
     }
 
@@ -488,7 +488,7 @@ impl AgentState {
             && !self.list_view()
             && !self.loading()
             && self
-                .visible_parent()
+                .attached_parent()
                 .is_some_and(|p| Some(p.thread.as_str()) == parent.thread())
             && (parent.working() || parent.waiting() || parent.active_task() || self.child_work(parent.thread()))
     }
@@ -1007,7 +1007,7 @@ impl AgentState {
         let visible = self.threads.iter().filter(|t| !t.archived);
         let parents: std::collections::HashMap<_, _> = visible
             .clone()
-            .filter(|t| !searching && t.parent.is_none())
+            .filter(|t| !searching && t.parent.as_ref().is_none_or(|link| link.independent))
             .map(|t| (t.thread.as_str(), t))
             .collect();
         let mut seen = std::collections::HashSet::new();
@@ -1015,6 +1015,7 @@ impl AgentState {
             let row = thread
                 .parent
                 .as_ref()
+                .filter(|link| !link.independent)
                 .and_then(|link| parents.get(link.thread.as_str()).copied())
                 .unwrap_or(thread);
             seen.insert(row.thread.as_str()).then_some(row)
@@ -1127,6 +1128,10 @@ impl AgentState {
         self.task_parent().filter(|parent| {
             !self.list_received || self.threads.iter().any(|t| t.thread == parent.thread && !t.archived)
         })
+    }
+
+    pub(crate) fn attached_parent(&self) -> Option<&TaskParent> {
+        self.visible_parent().filter(|link| !link.independent)
     }
 
     pub(crate) fn earlier_tasks(&self) -> &[TaskSummary] {

@@ -42,6 +42,7 @@ impl AgentController {
         self.asks.drawer_reset(&mut self.composer.drafts);
         self.composer.current_draft.clear();
         self.in_hand.cancel_delete();
+        self.in_hand.review.promotion = None;
         // Where home is does not change with the drawer going up and away.
         self.project = ProjectFormState {
             browse_home: self.project.browse_home.take(),

@@ -1,10 +1,11 @@
 // SPDX-License-Identifier: MIT
 use super::*;
-use crowbar_protocol::lever::{TaskKind, TaskState, TaskSummary, ThreadState, ThreadSummary};
+use crowbar_protocol::lever::{PROMOTION_EXPLANATION, TaskKind, TaskState, TaskSummary, ThreadState, ThreadSummary};
 use std::fmt::Write as _;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Activity {
+    Independent,
     Waiting,
     Working,
     Offline,
@@ -18,6 +19,10 @@ enum Activity {
 
 impl Activity {
     fn of(task: &TaskSummary, child: Option<&ThreadSummary>, online: bool) -> Self {
+        if task.independent && task.state.is_active() {
+            return Self::Independent;
+        }
+        let child = child.filter(|_| !task.independent);
         let active = task.state.is_active() || child.is_some_and(|c| c.working || c.waiting);
         if active && !online {
             return Self::Offline;
@@ -42,7 +47,10 @@ impl Activity {
     }
 
     fn attention(self) -> bool {
-        !matches!(self, Self::Done | Self::Working | Self::Offline | Self::Stopped)
+        !matches!(
+            self,
+            Self::Done | Self::Working | Self::Offline | Self::Stopped | Self::Independent
+        )
     }
 
     fn symbol(self, p: Palette) -> Div {
@@ -56,7 +64,7 @@ impl Activity {
             .justify_center();
         match self {
             Self::Waiting => area.child(icon("clock", color, 13.)),
-            Self::Working => area.child(style::state_dot(color)),
+            Self::Working | Self::Independent => area.child(style::state_dot(color)),
             Self::Done => area.child(icon("check", color, 14.)),
             Self::Stopped => area.child(div().size(px(7.)).rounded(px(1.5)).bg(rgb(color))),
             _ => area.child(icon("alert", color, 13.)),
@@ -68,7 +76,7 @@ impl Activity {
             Self::Waiting => p.warning(),
             Self::Working => style::accent_ink(p),
             Self::Done => p.success(),
-            Self::Offline | Self::Stopped | Self::Unavailable => p.muted,
+            Self::Offline | Self::Stopped | Self::Unavailable | Self::Independent => p.muted,
             _ => p.danger(),
         }
     }
@@ -151,6 +159,7 @@ impl ReviewGroup {
         for (state, word) in [
             (Activity::Waiting, "waiting for you"),
             (Activity::Working, "working"),
+            (Activity::Independent, "independent"),
             (Activity::Offline, "offline"),
             (Activity::Failed, "failed"),
             (Activity::Refused, "refused"),
@@ -173,6 +182,7 @@ impl ReviewGroup {
         }
         if online
             && first.kind == TaskKind::Research
+            && !first.independent
             && first.state.is_active()
             && let Some(parent) = linked(first, threads).and_then(|child| child.parent.as_deref())
             && parent.task == first.id
@@ -310,6 +320,94 @@ impl AgentSurface {
             })
     }
 
+    pub(super) fn review_ownership(
+        &self,
+        controller: &AgentRenderSnapshot,
+        column: f32,
+        p: Palette,
+        cx: &mut Context<Self>,
+    ) -> Option<Div> {
+        let state = &controller.state;
+        let thread = state.thread()?;
+        let source = state.task_parent()?;
+        let enabled = state.connected() && !state.is_busy();
+        let row = div()
+            .flex_none()
+            .w(px(column))
+            .mx_auto()
+            .px(px(style::GUTTER))
+            .flex()
+            .items_center()
+            .gap(px(8.))
+            .text_size(px(style::SMALL))
+            .line_height(px(18.))
+            .text_color(rgb(p.muted));
+        if source.independent {
+            let mut row = row.child("Independent");
+            if state.visible_parent().is_none() {
+                row = row.child("· Source unavailable");
+            } else if !controller.review_details {
+                row = row.child(self.evidence_action(
+                    ThreadAction::ReviewSource {
+                        child: thread.into(),
+                        target: agent::ReviewTarget::Parent,
+                    },
+                    format!("Open source · turn {}", source.turn),
+                    enabled,
+                    p,
+                    cx,
+                ));
+            }
+            return Some(row);
+        }
+        if !controller.confirm_promotion {
+            return Some(row.child(self.evidence_action(
+                ThreadAction::AskPromotion(thread.into()),
+                "Make independent…".into(),
+                enabled,
+                p,
+                cx,
+            )));
+        }
+        let panel = div()
+            .w_full()
+            .mt(px(6.))
+            .p(px(10.))
+            .rounded(px(style::RADIUS_M))
+            .bg(rgb(style::block_fill(p)))
+            .flex()
+            .flex_col()
+            .gap(px(6.))
+            .child(
+                div()
+                    .id("promotion-explanation")
+                    .role(Role::Label)
+                    .aria_label(PROMOTION_EXPLANATION)
+                    .text_color(rgb(p.text))
+                    .child(PROMOTION_EXPLANATION),
+            )
+            .child(
+                div()
+                    .flex()
+                    .flex_wrap()
+                    .items_center()
+                    .justify_end()
+                    .gap(px(12.))
+                    .child(self.evidence_action(ThreadAction::CancelPromotion, "Cancel".into(), enabled, p, cx))
+                    .child(
+                        self.evidence_action(
+                            ThreadAction::ConfirmPromotion(thread.into()),
+                            "Make independent".into(),
+                            enabled,
+                            p,
+                            cx,
+                        )
+                        .aria_description(PROMOTION_EXPLANATION),
+                    ),
+            );
+        Some(row.child(panel))
+    }
+
     pub(super) fn waiting_reviews(
         &self,
         state: &agent::AgentState,
@@ -324,7 +422,8 @@ impl AgentSurface {
         }
         for child in state.threads().iter().filter(|c| c.waiting && !c.archived) {
             let Some(link) = &child.parent else { continue };
-            if Some(link.thread.as_str()) != parent || Some(child.thread.as_str()) == state.thread() {
+            if link.independent || Some(link.thread.as_str()) != parent || Some(child.thread.as_str()) == state.thread()
+            {
                 continue;
             }
             let title = rows::row_title_or_untitled(&child.title);
@@ -466,7 +565,8 @@ impl AgentSurface {
         let mut links = Vec::new();
         for child in state.threads().iter().filter(|c| !c.archived) {
             let Some(parent) = &child.parent else { continue };
-            if Some(parent.thread.as_str()) != state.thread()
+            if parent.independent
+                || Some(parent.thread.as_str()) != state.thread()
                 || parent.turn >= before
                 || state.earlier_tasks().iter().any(|t| t.id == parent.task)
             {
@@ -518,7 +618,7 @@ impl AgentSurface {
         let choice = controller.review_groups.get(id).copied().or_else(|| {
             (state.task_parent().is_some_and(|link| link.group == *id)
                 || tasks.iter().any(|task| {
-                    linked(task, state.threads()).is_some_and(|c| controller.draft_threads.contains(&c.thread))
+                    !task.independent && linked(task, state.threads()).is_some_and(|c| controller.draft_threads.contains(&c.thread))
                 }))
             .then_some(true)
         });
@@ -706,10 +806,17 @@ impl AgentSurface {
             identity.push_str(access);
         }
         let activity = Activity::of(task, child, state.connected());
-        let status = task_status(task, child.is_some_and(|c| c.waiting), state.connected());
+        let status = task_status(
+            task,
+            !task.independent && child.is_some_and(|c| c.waiting),
+            state.connected(),
+        );
         let elapsed = agent::format_elapsed(task.ended.unwrap_or(now).saturating_sub(task.started));
         let mut info = vec![status.to_owned()];
-        let has_draft = child.is_some_and(|c| controller.draft_threads.contains(&c.thread));
+        if task.independent {
+            info.push("Independent".into());
+        }
+        let has_draft = !task.independent && child.is_some_and(|c| controller.draft_threads.contains(&c.thread));
         let stale = controller
             .review_evidence
             .as_ref()

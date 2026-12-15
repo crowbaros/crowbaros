@@ -8629,6 +8629,130 @@ fn review_parent_reply(child: &str, parent: &str) -> AgentEvent {
 }
 
 #[test]
+fn promotion_confirms_the_open_assignment_once_and_preserves_an_unfinished_answer() {
+    use super::wire::parse_agent_event;
+    use serde_json::json;
+    let mut ctrl = connected_controller();
+    ctrl.handle_intent(AgentIntent::DrawerOpened);
+    act(&mut ctrl, ThreadAction::Open("child".into()));
+    ctrl.handle_event(waiting_review("child"));
+    ctrl.handle_event(review_parent_reply("child", "parent"));
+    ctrl.handle_intent(AgentIntent::DraftChanged("Unfinished answer".into()));
+    let ask = ThreadAction::AskPromotion("child".into());
+    let confirm = ThreadAction::ConfirmPromotion("child".into());
+    let command = AgentEffect::SendLeverCommand(AgentCommand::Promote {
+        thread: "child".into(),
+        task: "child".into(),
+    });
+    assert!(act(&mut ctrl, confirm.clone()).is_empty());
+    assert!(act(&mut ctrl, ThreadAction::AskPromotion("other".into())).is_empty());
+    assert!(!act(&mut ctrl, ask.clone()).contains(&command));
+    assert!(ctrl.render_snapshot().confirm_promotion);
+    act(&mut ctrl, ThreadAction::CancelPromotion);
+    assert!(!ctrl.render_snapshot().confirm_promotion);
+    assert!(act(&mut ctrl, confirm.clone()).is_empty());
+    act(&mut ctrl, ask.clone());
+    assert!(act(&mut ctrl, ThreadAction::ConfirmPromotion("other".into())).is_empty());
+    assert!(act(&mut ctrl, confirm.clone()).contains(&command));
+    assert!(act(&mut ctrl, confirm).is_empty());
+    assert!(ctrl.state().attached_parent().is_some());
+    ctrl.handle_event(parse_agent_event(&json!({"event":"threads","threads":[
+        {"thread":"child","working":true,"waiting":true,"parent":{"thread":"parent","turn":1,"group":"check","task":"child","independent":true}},
+        {"thread":"parent","working":true}
+    ]})).unwrap());
+    assert!(ctrl.state().attached_parent().is_none());
+    assert_eq!(ctrl.state().visible_parent().unwrap().thread, "parent");
+    assert_eq!(
+        ctrl.state()
+            .listed(false)
+            .map(|t| t.thread.as_str())
+            .collect::<Vec<_>>(),
+        ["child", "parent"]
+    );
+    assert!(!ctrl.state().accepts_attachments("child"));
+    assert!(!ctrl.state().can_share());
+    assert!(ctrl.state().can_stop());
+    assert!(act(&mut ctrl, ask).is_empty());
+    let old = ctrl.handle_intent(AgentIntent::StopParent {
+        child: "child".into(),
+        parent: "parent".into(),
+    });
+    assert!(!has_command(&old, |cmd| matches!(cmd, AgentCommand::Stop { .. })));
+    assert_eq!(ctrl.pending_question().unwrap().custom_answer, "Unfinished answer");
+    let stop = ctrl.handle_intent(AgentIntent::StopTurn);
+    assert!(has_command(
+        &stop,
+        |cmd| matches!(cmd,AgentCommand::Stop {thread,..} if thread == "child")
+    ));
+}
+
+#[test]
+fn promotion_expires_when_the_drawer_closes_the_connection_changes_or_the_assignment_changes() {
+    use super::wire::parse_agent_event;
+    use serde_json::json;
+    let mut ctrl = connected_controller();
+    ctrl.handle_intent(AgentIntent::DrawerOpened);
+    act(&mut ctrl, ThreadAction::Open("child".into()));
+    ctrl.handle_event(waiting_review("child"));
+    let ask = ThreadAction::AskPromotion("child".into());
+    let confirm = ThreadAction::ConfirmPromotion("child".into());
+    act(&mut ctrl, ask.clone());
+    ctrl.handle_intent(AgentIntent::DrawerClosed);
+    ctrl.handle_intent(AgentIntent::DrawerOpened);
+    assert!(act(&mut ctrl, confirm.clone()).is_empty());
+    act(&mut ctrl, ask.clone());
+    ctrl.handle_event(AgentEvent::Disconnected);
+    assert!(act(&mut ctrl, confirm.clone()).is_empty());
+    let AgentEvent::Resumed(record) = waiting_review("child") else {
+        unreachable!()
+    };
+    ctrl.handle_event(AgentEvent::Connected {
+        status: status(true, true),
+        resumed: Some(Box::new(record)),
+        preserved_thread: None,
+        resume_error: None,
+    });
+    assert!(act(&mut ctrl, confirm.clone()).is_empty());
+    act(&mut ctrl, ask);
+    assert!(ctrl.render_snapshot().confirm_promotion);
+    ctrl.handle_event(
+        parse_agent_event(&json!({"event":"threads","threads":[
+            {"thread":"child","working":true,"parent":{"thread":"parent","turn":2,"group":"next","task":"another"}}
+        ]}))
+        .unwrap(),
+    );
+    assert!(!ctrl.render_snapshot().confirm_promotion);
+    assert!(act(&mut ctrl, confirm).is_empty());
+}
+
+#[test]
+fn promotion_leaves_the_activity_of_an_independent_thread_out_of_its_former_parents_stop() {
+    use super::wire::parse_agent_event;
+    use serde_json::json;
+    let mut ctrl = connected_controller();
+    act(&mut ctrl, ThreadAction::Open("parent".into()));
+    let mut task = json!({"id":"review","group":"group","position":0,"turn":1,"instance":"work","model":"example",
+        "state":"working","started":1,"child":{"thread":"child","turn":1}});
+    ctrl.handle_event(
+        parse_agent_event(&json!({"reply":"resumed","thread":"parent","turns":[
+            {"turn":1,"message":"Review","state":"done","tasks":[task]}
+        ]}))
+        .unwrap(),
+    );
+    assert!(ctrl.state().can_stop());
+    task["independent"] = json!(true);
+    ctrl.handle_event(parse_agent_event(&json!({"event":"task","thread":"parent","task":task})).unwrap());
+    ctrl.handle_event(parse_agent_event(&json!({"event":"threads","threads":[
+        {"thread":"child","working":true,"waiting":true,"parent":{"thread":"parent","turn":1,"group":"group","task":"review","independent":true}},
+        {"thread":"parent"}
+    ]})).unwrap());
+    assert!(!ctrl.state().can_stop());
+    assert!(!ctrl.state().attached_work());
+    assert!(ctrl.state().turns()[0].tasks[0].independent);
+    assert_eq!(ctrl.state().turns()[0].tasks[0].child.as_ref().unwrap().thread, "child");
+}
+
+#[test]
 fn stop_beside_a_review_only_targets_its_displayed_parent_and_keeps_the_answer() {
     let mut ctrl = connected_controller();
     ctrl.handle_intent(AgentIntent::DrawerOpened);

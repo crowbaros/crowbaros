@@ -180,7 +180,7 @@ impl Render for AgentSurface {
         let parent = controller
             .review_parent
             .as_deref()
-            .filter(|_| in_thread && viewport_width >= style::WIDE_FROM);
+            .filter(|_| in_thread && state.attached_parent().is_some() && viewport_width >= style::WIDE_FROM);
         if let Some(grab) = self.resize_grab {
             grab.preview(&mut widths);
         }
@@ -639,6 +639,7 @@ impl Render for AgentSurface {
             ))
             .when(in_thread && state.task_parent().is_some(), |main| {
                 main.child(self.review_identity(state, column, p, cx))
+                    .children(self.review_ownership(&controller, column, p, cx))
             })
             .when(in_thread, |main| {
                 main.children(self.waiting_reviews(state, state.thread(), main_width, p, cx))
@@ -1105,6 +1106,9 @@ impl Render for AgentSurface {
                     this.close_picker(false, w, cx);
                 } else if key == "escape" && confirm_delete {
                     this.action(ThreadAction::CancelDelete, w, cx);
+                } else if key == "escape" && this.model.read(cx).agent.confirm_promotion() {
+                    cx.stop_propagation();
+                    this.action(ThreadAction::CancelPromotion, w, cx);
                 }
             }))
             .font(style::face())

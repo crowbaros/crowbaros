@@ -7487,7 +7487,7 @@ fn review_children_stay_reachable_through_search_and_without_a_visible_parent() 
 }
 
 #[test]
-fn the_surface_remembers_the_selected_review_after_a_late_resume_and_a_parent_reply() {
+fn the_surface_remembers_the_selected_review_after_a_late_resume_parent_reply_and_promotion() {
     use serde_json::json;
     let dir = short_temp_dir("cs-review");
     let sock = dir.join("surface");
@@ -7516,7 +7516,7 @@ fn the_surface_remembers_the_selected_review_after_a_late_resume_and_a_parent_re
         }
         for child in ["second", "first"] {
             peer.write_all(&encode_frame(&json!({"reply":"resumed","thread":child,"turns":[],
-                "parent":{"thread":"parent","turn":1,"group":"group","task":child}})))
+                "parent":{"thread":"parent","turn":1,"group":"group","task":format!("task-{child}")}})))
                 .unwrap();
         }
         assert_eq!(
@@ -7525,6 +7525,14 @@ fn the_surface_remembers_the_selected_review_after_a_late_resume_and_a_parent_re
         );
         peer.write_all(&encode_frame(&json!({"reply":"review-parent","thread":"second",
             "parent":{"thread":"parent","turns":[]}})))
+            .unwrap();
+        assert_eq!(
+            read_frame(&mut peer).unwrap(),
+            json!({"op":"promote","thread":"second","task":"task-second"})
+        );
+        peer.write_all(&encode_frame(&json!({"reply":"ok"}))).unwrap();
+        peer.write_all(&encode_frame(&json!({"event":"threads","threads":[{"thread":"second",
+            "parent":{"thread":"parent","turn":1,"group":"group","task":"task-second","independent":true}}]})))
             .unwrap();
     });
     let (tx, mut rx) = events::channel();
@@ -7546,6 +7554,15 @@ fn the_surface_remembers_the_selected_review_after_a_late_resume_and_a_parent_re
             } => {
                 assert_eq!(thread, "second");
                 assert_eq!(parent.thread, "parent");
+                sender.dispatch(AgentCommand::Promote {
+                    thread,
+                    task: "task-second".into(),
+                });
+            }
+            AgentEvent::Threads { threads, .. } if threads.iter().any(|t| t.thread == "second") => {
+                let source = threads[0].parent.as_ref().unwrap();
+                assert!(source.independent);
+                assert_eq!(source.task, "task-second");
                 return true;
             }
             _ => {}
