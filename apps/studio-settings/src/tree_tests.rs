@@ -2,6 +2,7 @@
 //! Window-tree audit and tree-driven click tests for Studio Settings (#542).
 
 mod accents;
+mod compact;
 mod history;
 
 pub(crate) fn publish_accent(
@@ -1057,11 +1058,27 @@ pub(crate) mod tests {
                     .toggled,
                 Some(Toggled::True)
             );
+            cx.simulate_resize(size(px(213.), px(133.)));
+            cx.run_until_parked();
+            super::compact::visible(cx, Role::Status, "Desktop preview");
+            super::compact::visible(cx, Role::RadioButton, "Theme: Harbor");
+            super::compact::visible(cx, Role::Button, "Undo");
+            super::compact::visible(cx, Role::Button, "Save changes");
             if finish != "expire" {
                 keypress(cx, "ctrl-h");
+                super::compact::visible(cx, Role::Status, "Desktop preview");
             }
             focused_radio(cx, "Theme: Harbor");
-            assert!(assert_window_tree(cx).find(Role::Status, "Unsaved changes").is_some());
+            if matches!(finish, "ctrl-s" | "ctrl-z") {
+                cx.simulate_resize(size(px(209.), px(27.)));
+                cx.run_until_parked();
+                super::compact::visible(cx, Role::Status, "Desktop preview");
+                click_control(cx, Role::Button, "Full screen");
+                cx.simulate_resize(size(px(213.), px(133.)));
+                cx.run_until_parked();
+                super::compact::visible(cx, Role::Status, "Desktop preview");
+                super::compact::visible(cx, Role::Button, "Exit full screen");
+            }
             assert_eq!(store.display_appearance().unwrap(), baseline);
             let mut owner = peer.join().unwrap();
             owner.set_nonblocking(true).unwrap();
@@ -1078,7 +1095,9 @@ pub(crate) mod tests {
                 .await;
                 cx.run_until_parked();
                 assert_eq!(footer(cx), "Desktop preview ended. Your changes are still in Settings.");
-                assert!(assert_window_tree(cx).find(Role::Button, "Save changes").is_some());
+                super::compact::visible(cx, Role::Status, "Settings preview");
+                super::compact::visible(cx, Role::Status, "Preview ended");
+                super::compact::visible(cx, Role::Button, "Save changes");
                 focused_radio(cx, "Theme: Harbor");
                 assert_eq!(store.display_appearance().unwrap(), baseline);
                 keypress(cx, "ctrl-s");

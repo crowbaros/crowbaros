@@ -40,6 +40,7 @@ pub(super) struct Browser {
     accent_index: usize,
     loading: Option<Task<()>>,
     prompt: Option<Reviewed>,
+    question_scroll: gpui::ScrollHandle,
     note: Option<String>,
     invalidated: bool,
 }
@@ -65,6 +66,7 @@ impl Browser {
             accent_index: 0,
             loading: None,
             prompt: None,
+            question_scroll: gpui::ScrollHandle::new(),
             note: None,
             invalidated: false,
         };
@@ -147,6 +149,12 @@ impl Browser {
             self.refresh(state.paths.clone(), cx);
         }
         let controls = &self.controls;
+        if self.prompt.is_some()
+            && crate::layout::Layout::fit(window) == crate::layout::Layout::Compact
+            && (controls.compare.is_focused(window) || controls.back.is_focused(window))
+        {
+            window.focus(&controls.cancel, cx);
+        }
         let lost_prompt =
             self.prompt.is_none() && (controls.confirm.is_focused(window) || controls.cancel.is_focused(window));
         let lost_undo = controls.undo.is_focused(window)
@@ -178,6 +186,14 @@ impl Browser {
         if lost_prompt || lost_undo || lost_page || lost_accent || lost_action {
             window.focus(&controls.compare, cx);
         }
+    }
+
+    pub(super) fn question_fallback(&self, window: &Window) -> Option<&FocusHandle> {
+        let controls = &self.controls;
+        (self.confirming()
+            && crate::layout::Layout::fit(window) == crate::layout::Layout::Sidebar
+            && (controls.cancel.is_focused(window) || controls.confirm.is_focused(window)))
+        .then_some(&controls.compare)
     }
 
     pub(super) fn ready_comparison(&self) -> Option<&FocusHandle> {
@@ -317,6 +333,7 @@ impl Browser {
                     Some(request)
                 } else {
                     self.prompt = Some(request);
+                    self.question_scroll.set_offset(Default::default());
                     let focus = if request.permanent || change == Change::Restore {
                         &self.controls.cancel
                     } else {

@@ -9,6 +9,7 @@ use gpui::{Context, Div, FocusHandle, FontWeight, Role, Window, div, prelude::*,
 pub(super) struct Inspector {
     pub(super) accents: accents::Controls,
     details: FocusHandle,
+    reading: FocusHandle,
     reset: FocusHandle,
     studio: FocusHandle,
     history: FocusHandle,
@@ -28,7 +29,7 @@ impl Inspector {
         &self.history
     }
 
-    pub(super) fn focused(&self, window: &Window) -> bool {
+    pub(super) fn controls_focused(&self, window: &Window) -> bool {
         self.accents.focused(window)
             || [&self.details, &self.reset, &self.studio, &self.history]
                 .iter()
@@ -39,6 +40,7 @@ impl Inspector {
         Self {
             accents: accents::Controls::new(cx),
             details: tab_focus(cx),
+            reading: cx.focus_handle(),
             reset: tab_focus(cx),
             studio: tab_focus(cx),
             history: tab_focus(cx),
@@ -60,7 +62,6 @@ fn status(id: &'static str, text: impl Into<String>, color: u32) -> gpui::Statef
         .text_size(px(12.))
         .text_color(rgb(color))
         .min_w_0()
-        .truncate()
         .child(text)
 }
 
@@ -122,24 +123,9 @@ fn variant(state: &AppearanceState) -> String {
     )
 }
 
-fn disclosure(expanded: bool) -> impl IntoElement {
-    gpui::canvas(
-        |_, _, _| (),
-        move |bounds, (), window, _| {
-            let at = |x: f32, y: f32| bounds.origin + gpui::point(px(x), px(if expanded { 12. - y } else { y }));
-            let mut chevron = gpui::PathBuilder::stroke(px(1.5));
-            chevron.move_to(at(2., 4.));
-            chevron.line_to(at(6., 8.));
-            chevron.line_to(at(10., 4.));
-            if let Ok(path) = chevron.build() {
-                window.paint_path(path, window.text_style().color);
-            }
-        },
-    )
-    .size(px(12.))
-}
-
-fn details(state: &AppearanceState, accents: Div, tools: Div, p: Palette) -> Div {
+fn details(state: &AppearanceState, accents: Div, tools: Div, reading: &FocusHandle, p: Palette, width: f32) -> Div {
+    let stack = width < 568.;
+    let narrow = width < 336.;
     let (name, source) = picture_description(state);
     let wallpaper = format!("{name} · {source}");
     let item = |id, label: &'static str, (text, value): (String, String)| {
@@ -147,6 +133,7 @@ fn details(state: &AppearanceState, accents: Div, tools: Div, p: Palette) -> Div
             .flex()
             .gap_2()
             .items_center()
+            .when(narrow, |row| row.flex_col().items_start().gap_0())
             .child(
                 div()
                     .w(px(70.))
@@ -158,7 +145,8 @@ fn details(state: &AppearanceState, accents: Div, tools: Div, p: Palette) -> Div
             .child(
                 status(id, text, p.text)
                     .aria_label(format!("{label}: {value}"))
-                    .flex_1(),
+                    .when(!narrow, |item| item.flex_1().truncate())
+                    .when(narrow, |item| item.w_full().line_height(px(16.))),
             )
     };
     let reset = match (
@@ -171,7 +159,13 @@ fn details(state: &AppearanceState, accents: Div, tools: Div, p: Palette) -> Div
         (false, false) => "Reset restores the original accent and wallpaper.",
     };
     let sources = div()
+        .id("theme-details")
+        .role(Role::Group)
+        .aria_label("Theme details")
+        .aria_description("Shift with Page Down or Page Up scrolls the details. Tab moves to Reset theme.")
+        .track_focus(reading)
         .flex_1()
+        .when(stack, gpui::Styled::flex_none)
         .min_w_0()
         .flex()
         .flex_col()
@@ -205,7 +199,8 @@ fn details(state: &AppearanceState, accents: Div, tools: Div, p: Palette) -> Div
         .py(px(10.))
         .bg(rgb(p.surface))
         .rounded(px(10.))
-        .child(accents.min_w(px(278.)).flex_1())
+        .when(stack, |d| d.flex_col().gap_3().px_2())
+        .child(accents.when(!stack, |d| d.min_w(px(278.)).flex_1()))
         .child(sources)
 }
 
@@ -218,7 +213,7 @@ impl AppearancePage {
             self.scroll.set_offset(gpui::Point::default());
         } else if self.inspector.from_gallery && self.inspector.details.is_focused(window) {
             self.focus_choice(window, cx);
-        } else if self.inspector.focused(window) {
+        } else if self.inspector.controls_focused(window) || self.inspector.reading.is_focused(window) {
             window.focus(&self.inspector.details, cx);
         }
         cx.notify();
@@ -292,14 +287,17 @@ impl AppearancePage {
                         d.bg(gpui::rgba((crowbar_ui::compact::signal(p) << 8) | 0x24))
                     })
                     .gap_2()
-                    .child(disclosure(inspector.expanded))
+                    .child(crate::layout::disclosure(inspector.expanded))
                     .on_key_down(cx.listener(|this, event: &gpui::KeyDownEvent, window, cx| {
                         if !event.keystroke.modifiers.modified() && event.keystroke.key == "down" {
                             cx.stop_propagation();
                             this.pages.appearance.focus_wallpaper(window, cx);
                         }
                     }))
-                    .aria_description("Personal accent, theme sources, reset and Theme Studio. Ctrl I"),
+                    .aria_description(
+                        "Personal accent, theme sources, reset and Theme Studio. Ctrl I. \
+                        When open, hold Shift with Page Down or Page Up to scroll.",
+                    ),
             )
             .child(
                 tools
@@ -323,6 +321,7 @@ impl AppearancePage {
         let tools = Tools { palette: p, window, cx };
         div()
             .flex()
+            .flex_wrap()
             .items_center()
             .gap_1()
             .child(
@@ -417,12 +416,23 @@ impl AppearancePage {
             width,
             ..
         } = super::HeaderLayout::new(window);
+        let available = super::content_width(window);
+        let compact = available < 456.;
+        let sidebar = crate::layout::Layout::fit(window) == crate::layout::Layout::Sidebar;
+        let caption = if available < 336. && ready && !state.load_error && !changed {
+            label.clone()
+        } else {
+            detail.clone()
+        };
+        let tight = compact && super::compact_content_height(state, window) < 96.;
+        let width = if tight { width.min(56.) } else { width };
         let summary = div()
             .min_w_0()
             .flex_1()
             .flex()
             .flex_col()
             .gap_1()
+            .when(tight, |d| d.gap_0().line_height(px(16.)))
             .child(
                 div()
                     .flex()
@@ -434,7 +444,7 @@ impl AppearancePage {
                             .min_w_0()
                             .flex_1()
                             .truncate()
-                            .text_size(px(23.))
+                            .text_size(px(if compact { 15. } else { 23. }))
                             .font_weight(FontWeight::BOLD)
                             .child(title.clone()),
                     )
@@ -445,17 +455,14 @@ impl AppearancePage {
                     .flex()
                     .items_center()
                     .gap_2()
-                    .min_h(px(22.))
+                    .min_h(px(if tight { 16. } else { 22. }))
                     .when(stack, |d| d.flex_col().items_start().gap_1())
-                    .when(changed, |d| {
-                        let scope = if state.trial.is_some() {
-                            "Desktop preview"
-                        } else {
-                            "Settings preview"
-                        };
+                    .when_some(state.preview_scope().filter(|_| sidebar), |d, preview| {
+                        let scope = preview.label();
                         let signal = crowbar_ui::compact::signal(p);
                         d.child(
                             status("appearance-unsaved", scope, signal)
+                                .truncate()
                                 .bg(gpui::rgba((signal << 8) | 0x16))
                                 .rounded(px(6.))
                                 .px_2()
@@ -474,9 +481,10 @@ impl AppearancePage {
                             .min_w_0()
                             .when(stack, gpui::Styled::w_full)
                             .when(!stack, gpui::Styled::flex_1)
-                            .when(changed && ready && !state.load_error, |row| {
+                            .when(!compact && changed && ready && !state.load_error, |row| {
                                 row.child(
                                     status("preview-context", context.clone(), p.muted)
+                                        .truncate()
                                         .flex_1()
                                         .text_size(px(13.))
                                         .tooltip(move |_, cx| {
@@ -485,28 +493,33 @@ impl AppearancePage {
                                 )
                             })
                             .child(
-                                status("active-design", detail.clone(), p.muted)
-                                    .when(changed && ready && !state.load_error, |item| {
+                                status("active-design", caption.clone(), p.muted)
+                                    .truncate()
+                                    .when(!compact && changed && ready && !state.load_error, |item| {
                                         item.flex_shrink_0().max_w(gpui::relative(0.52))
                                     })
-                                    .text_size(px(13.))
+                                    .text_size(px(if tight { 12. } else { 13. }))
                                     .aria_label(saved)
-                                    .aria_description(detail.clone())
+                                    .aria_description(caption)
                                     .tooltip(move |_, cx| cx.new(|_| super::Hint(detail.clone().into(), p)).into()),
                             ),
                     ),
             )
-            .when(stack, |d| d.child(self.inspection_controls(p, window, cx).mt_1()))
+            .when(stack && !compact, |d| {
+                d.child(self.inspection_controls(p, window, cx).mt_1())
+            })
             .when(!stack, |d| d.child(self.wallpapers(p, window, cx)));
         div()
             .flex()
             .flex_col()
             .gap_2()
+            .when(tight, gpui::Styled::gap_1)
             .child(
                 div()
                     .flex()
                     .items_center()
                     .gap_4()
+                    .when(compact, gpui::Styled::gap_2)
                     .child(
                         div()
                             .flex()
@@ -518,17 +531,40 @@ impl AppearancePage {
                     )
                     .child(summary),
             )
+            .when(compact, |d| d.child(self.inspection_controls(p, window, cx)))
             .when(stack, |d| d.child(self.wallpapers(p, window, cx)))
             .when_some(self.inspector.notice, |d, message| {
-                d.child(status("studio-launch", message, p.text))
+                d.child(status("studio-launch", message, p.text).truncate())
             })
             .when(self.inspector.expanded, |d| {
-                d.child(details(
-                    state,
-                    self.inspector.accents.render(state, p, window, cx),
-                    self.theme_tools(p, window, cx),
-                    p,
-                ))
+                d.on_key_down(cx.listener(|this, event: &gpui::KeyDownEvent, w, cx| {
+                    let page = &this.pages.appearance;
+                    let offset = page.scroll.offset();
+                    if !this.close_guard.confirming_close
+                        && !this.pages.any_save_busy()
+                        && crate::scroll::page(&page.scroll, event)
+                        && page.scroll.offset() != offset
+                    {
+                        w.focus(&page.inspector.reading, cx);
+                        this.navigation.browsing = true;
+                        cx.stop_propagation();
+                        cx.notify();
+                    }
+                }))
+                .child(
+                    details(
+                        state,
+                        self.inspector.accents.render(state, p, window, cx),
+                        self.theme_tools(p, window, cx),
+                        &self.inspector.reading,
+                        p,
+                        available,
+                    )
+                    .when(
+                        self.inspector.reading.is_focused(window) && window.last_input_was_keyboard(),
+                        |d| crowbar_ui::compact::focus_ring(d, p),
+                    ),
+                )
             })
     }
 }

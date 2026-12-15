@@ -29,6 +29,30 @@ development Wayland session. It has also rendered on
 [Settings validation](../../docs/development/studio-settings-validation-2026-11-14.md)
 is retained as dated evidence.
 
+## Small windows
+
+If only one row fits, choose **Expand** or **Full screen** to use the
+whole display. **F11** switches in and out of full screen. Choose
+**Exit** or **Exit full screen** to return to the window.
+
+When the sidebar is hidden, click the page name or press **Ctrl+L** to
+open the page list. Use the arrow keys, Home or End to find a page,
+then press Enter. **Back** or Escape returns to the current page.
+
+![The page list with Appearance selected in One Dark](docs/assets/compact-pages.webp)
+
+In Appearance, the page scrolls between the page name and the draft
+actions. **Desktop preview** means you’re trying the draft on the
+desktop. **Settings preview** means only Settings shows the draft.
+When space is tight, look for **Live** or **Local** by the page name.
+
+**Error details** opens the full message. Go back to keep editing or
+choose **Reload saved** to discard the draft. If you close Settings
+with unsaved changes, Escape keeps the draft open. **Discard** closes
+the window without saving.
+
+![A live Porcelain preview with One Light still saved](docs/assets/compact-preview.webp)
+
 ## Appearance
 
 The desktop preview shows your wallpaper behind two sample windows, the
@@ -57,20 +81,22 @@ and designs you make in Theme Studio. A star marks favorites from Quick
 Themes. Settings reads them when the window opens and when you return
 to it. Search by name, catalog ID, variant,
 tone or source. For example, try `personal dark` or `mocha`. Enter tries
-the first match. **Clear search** reveals your choice again, even after
+the first match. With an empty search, Enter returns to the current
+choice. **Clear search** reveals your choice again, even after
 a search with no results. Filtering leaves your draft alone.
 
 Scroll by row, drag the theme scrollbar, or click above or below its
-thumb. The gallery fits one to three rows to the window and keeps the
-search field in place. **Accent & details** leaves a complete row in
-view and shows more rows when the window is tall enough.
-Use the arrows beside the wallpapers to see more pictures. Page Up
-and Page Down work on both sets of tiles. In a short window the wheel
-scrolls the page first. These gestures leave the draft alone. Choose a theme to try its colors
-in Settings. Choose a wallpaper to remember it for that
-design when you save. Studio Mode covers the colors and pictures with
-a neutral preview. The names and selection marks stay visible. Turn it
-off to see the underlying choice again.
+thumb. The gallery fits one to three rows to the window. In a narrow
+window, use the arrows beside search to browse themes. A small sample
+sits beside each name. Use the arrows beside the wallpapers to see more
+pictures. Page Up and Page Down work on both sets of tiles. In a short
+window the wheel scrolls the page first. These gestures leave the draft
+alone.
+
+Choose a theme to try its colors in Settings. Choose a wallpaper to
+remember it for that design when you save. Studio Mode covers the
+colors and pictures with a neutral preview. The names and selection
+marks stay visible. Turn it off to see the underlying choice again.
 
 The Wallpapers section shows the saved source and pin, just as in Files
 and Viewer. **Choose image…** opens the file chooser. Choosing a
@@ -80,13 +106,18 @@ Save or undo any draft before changing a pin. While pinned, you can
 browse wallpaper cards without changing the photo. Missing pictures,
 unreadable files and a newer selection leave the saved choice alone.
 
-**Accent & details** shows the variant, source and ID, the wallpaper choice
-and the personal accent. From a switch or a wallpaper,
-**Ctrl+I** moves focus to **Accent & details** so the next keypress reaches
-a visible control. **Reset theme** clears the selected design's local
-accent and tries its first wallpaper. It keeps a locked accent, a pinned
-picture, Studio Mode and reduced motion, including changes you have
-yet to save. Undo can still return you to the saved desktop.
+**Accent & details** shows the theme variant and source, the wallpaper
+choice and the personal accent. The accessible label for **Variant**
+includes the theme ID. Press **Ctrl+I** to open the details and move
+focus there. While focus is in the open panel, **Shift+Page Down** and
+**Shift+Page Up** scroll the text without changing the draft. When a
+page moves, the focus ring surrounds the panel. Tab continues to
+**Reset theme**.
+
+**Reset theme** clears the selected design's local accent and tries its
+first wallpaper. It keeps a locked accent, a pinned picture, Studio Mode
+and reduced motion, including changes you have yet to save. Undo can
+still return you to the saved desktop.
 
 **Theme Studio** opens the [editor](../theme-studio/README.md) in a
 separate window. The draft stays in Settings, even if the launch fails.
@@ -167,6 +198,7 @@ entries from oldest to newest. Revision numbers stay the same after removal.
 | Right / Down, Left / Up | Browse older or newer choices |
 | Home / End | First or last entry on this page |
 | Page Down / Page Up | Older or newer page |
+| Shift+Page Down / Shift+Page Up on the comparison | Scroll without changing the selected revision |
 | A | Cycle through changes to other themes' accents |
 | P | Pin the selection or ask to unpin it |
 | Delete | Ask to remove a prior unpinned entry |
@@ -175,10 +207,20 @@ entries from oldest to newest. Revision numbers stay the same after removal.
 | Escape | Cancel a question or return to Appearance |
 
 **Older** and **Newer** keep focus while you browse, even at the end of
-the list. Press Tab to move to another control. **Review restore…** shows the
-design and picture you are about to bring back. Focus starts on
-**Cancel**. Press Tab and then Enter to **Confirm restore**. The current
-appearance stays in history.
+the list. Press Tab to move to another control. In a narrow window, the
+selected design appears above the current one. The arrow next to
+**History** takes you back to Appearance while you compare. Scroll to
+the bottom for the actions. **Review restore…** shows the design and
+picture you are about to bring back. Focus starts on **Cancel**. Press
+Tab and then Enter to **Confirm restore**. The current appearance stays
+in history. If you scroll the focused action out of view, focus returns
+to the comparison. Tab brings **Cancel** back into view.
+
+In a compact window the question takes the place of the comparison.
+For a long question, scroll the text with the wheel, the scrollbar or
+Page Up and Page Down. Shift+Page Up and Shift+Page Down also work.
+Home and End take you to the first and last lines. Both actions stay in
+view.
 
 This account keeps a rolling history of 30 changes. A pin keeps an
 older entry until you unpin it. Removing an entry is permanent.
@@ -225,9 +267,12 @@ Older shared-home images can display storage usage but cannot stage a restore.
 | Input | Action |
 | --- | --- |
 | Tab / Shift+Tab | Move visible focus without choosing a card |
+| Ctrl+L | Focus the sidebar or open and close the compact page list |
+| F11 | Enter or leave full screen |
 | Ctrl+H | Open or close [Appearance history](#appearance-history) |
 | Ctrl+F | Search the theme gallery |
 | Ctrl+I | Show or hide the theme details |
+| Shift+Page Down / Shift+Page Up in theme details | Scroll without changing the draft |
 | Alt+R | Reset the selected theme within the draft |
 | Ctrl+Shift+E | Open Theme Studio and keep the current draft |
 | Ctrl+Shift+W | Choose a personal picture to pin across themes |
@@ -265,8 +310,10 @@ host, OS, kernel, CPU, memory, GPU, and root disk summaries for the About page,
 `src/async_state.rs` holds the shared async page lifecycle state, `src/theme.rs`
 maps brand tokens, `src/pages/` hosts the page-scoped GPUI modules behind
 `SettingsPage` (using `crowbar_ui::TextInput` for masked Wi-Fi passphrases), and
-`src/main.rs` handles window close requests, sidebar routing, live theme subscription,
-and close-guard orchestration.
+`src/main.rs` handles window close requests, page routing and live theme
+updates. `src/layout.rs` selects the layout. `src/frame.rs` draws compact
+navigation, preview status, error details and the close prompt.
+
 At desktop startup, the launcher reads the person's private Input and Power
 files for the shell, which validates and restores them through the bounded
 settings bridge before accepting live changes. They take effect after a reboot

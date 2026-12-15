@@ -4,7 +4,9 @@ mod bluetooth;
 mod dbus_props;
 mod default_apps;
 mod displays;
+mod frame;
 mod fulcrum;
+mod layout;
 mod network;
 mod pages;
 mod scroll;
@@ -23,11 +25,13 @@ use crowbar_ui::{
     DraftGuard, FONT_UI, SIDEBAR_WIDTH, WindowControlFocus, bind_text_input_keys, bootstrap_app, confirm_bar, sidebar,
     status_footer, titlebar, window_controls,
 };
+use frame::{Navigation, Panel};
 use gpui::{
     App, Bounds, Context, FocusHandle, KeyBinding, Role, TitlebarOptions, Window, WindowBounds, WindowOptions, actions,
     div, prelude::*, px, rgb, size,
 };
-use pages::common::{PageAction, page_action_button, page_button, tab_focus};
+use layout::Layout;
+use pages::common::{PageAction, page_action_button, tab_focus};
 use pages::{Backends, FooterMode, PageId, Pages, SettingsPage};
 
 actions!(
@@ -35,6 +39,8 @@ actions!(
     [
         Next,
         Previous,
+        SettingsPages,
+        FullScreen,
         Save,
         Undo,
         Reload,
@@ -52,6 +58,7 @@ actions!(
 
 pub(crate) struct Settings {
     root: FocusHandle,
+    navigation: Navigation,
     window_controls_focus: WindowControlFocus,
     sidebar_focus: [FocusHandle; PageId::ALL.len()],
     reload_focus: FocusHandle,
@@ -71,6 +78,13 @@ pub(crate) struct Settings {
 impl Settings {
     fn new(paths: AppearancePaths, backends: Backends, window: &mut Window, cx: &mut Context<Self>) -> Self {
         window.set_window_title("Studio Settings");
+        let handle = window.window_handle();
+        cx.observe_keystrokes(move |this, event, w, _| {
+            if event.action.is_some() && w.window_handle() == handle {
+                this.navigation.browsing = false;
+            }
+        })
+        .detach();
         let (tx, rx) = async_channel::bounded(1);
         let watch_settings = backends.watch_settings;
         let invitation = backends.trial_invitation.clone();
@@ -125,6 +139,7 @@ impl Settings {
 
         Self {
             root: cx.focus_handle(),
+            navigation: Navigation::new(cx),
             window_controls_focus: WindowControlFocus::new(cx),
             sidebar_focus: std::array::from_fn(|_| tab_focus(cx)),
             reload_focus: tab_focus(cx),
@@ -209,7 +224,8 @@ impl Settings {
             self.pages.active_mut(self.page).on_leave(cx);
         }
         self.page = next;
-        window.focus(&self.sidebar_focus[next.index()], cx);
+        self.navigation.panel = None;
+        window.focus(self.page_focus(window), cx);
         self.pages.active_mut(next).on_enter(cx);
         cx.notify();
     }
@@ -222,7 +238,7 @@ impl Settings {
         {
             &self.save_focus
         } else {
-            &self.sidebar_focus[self.page.index()]
+            self.page_focus(window)
         };
         window.focus(target, cx);
         cx.notify();
@@ -286,8 +302,147 @@ impl Settings {
     }
 }
 
+impl Settings {
+    fn window_frame(
+        &self,
+        layout: Layout,
+        p: theme::Palette,
+        framed: bool,
+        window: &Window,
+        cx: &Context<Self>,
+    ) -> gpui::Stateful<gpui::Div> {
+        let save_busy = self.pages.any_save_busy();
+        div()
+            .id("studio-settings")
+            .key_context("StudioSettings")
+            .track_focus(&self.root)
+            .capture_key_down(cx.listener(|this, _, _, _| this.navigation.browsing = false))
+            .capture_any_mouse_down(cx.listener(|this, _, _, _| this.navigation.browsing = true))
+            .on_scroll(cx.listener(|this, _, _, _| this.navigation.browsing = true))
+            .on_action(cx.listener(|this, _: &SettingsPages, w, cx| this.toggle_pages(w, cx)))
+            .on_action(cx.listener(|_, _: &FullScreen, w, cx| {
+                w.toggle_fullscreen();
+                cx.notify();
+            }))
+            .when(
+                self.navigation.panel.is_none()
+                    && layout != Layout::SingleRow
+                    && !(self.close_guard.confirming_close && layout == Layout::Compact),
+                |d| {
+                    d.on_action(cx.listener(Self::save))
+                        .on_action(cx.listener(Self::undo))
+                        .on_action(cx.listener(Self::reload))
+                        .on_action(cx.listener(|this, _: &AppearanceHistory, window, cx| {
+                            if this.page == PageId::Appearance
+                                && !this.close_guard.confirming_close
+                                && !this.pages.any_save_busy()
+                            {
+                                this.pages.appearance.toggle_history(window, cx);
+                            }
+                        }))
+                        .on_action(cx.listener(|this, _: &SearchThemes, window, cx| {
+                            if this.editing_appearance() {
+                                this.pages.appearance.focus_search(window, cx);
+                            }
+                        }))
+                        .on_action(cx.listener(|this, _: &InspectTheme, window, cx| {
+                            if this.editing_appearance() {
+                                this.pages.appearance.inspect(window, cx);
+                            }
+                        }))
+                        .on_action(cx.listener(|this, _: &ResetTheme, _, cx| {
+                            if this.editing_appearance() {
+                                this.pages.appearance.reset_theme(cx);
+                            }
+                        }))
+                        .on_action(cx.listener(|this, _: &PinWallpaper, window, cx| {
+                            if this.editing_appearance() {
+                                this.pages.appearance.change_picture(false, window, cx);
+                            }
+                        }))
+                        .on_action(cx.listener(|this, _: &FollowThemeWallpaper, window, cx| {
+                            if this.editing_appearance() {
+                                this.pages.appearance.change_picture(true, window, cx);
+                            }
+                        }))
+                        .on_action(cx.listener(|this, _: &OpenStudio, _, cx| {
+                            if this.editing_appearance() {
+                                this.pages.appearance.open_studio(cx);
+                            }
+                        }))
+                },
+            )
+            .on_action(cx.listener(Self::quit))
+            .on_action(cx.listener(|this, _: &Next, w, cx| {
+                w.focus_next(cx);
+                cx.notify();
+                log::info!("STUDIO event=focus-next");
+                this.pages.active_mut(this.page).clear_transient_status();
+            }))
+            .on_action(cx.listener(|_, _: &Previous, w, cx| {
+                w.focus_prev(cx);
+                cx.notify();
+            }))
+            .on_action(cx.listener(|this, _: &CancelClose, window, cx| {
+                if this.close_guard.confirming_close {
+                    this.dismiss_close_confirmation(window, cx);
+                } else if this.navigation.panel == Some(Panel::Error) {
+                    this.dismiss_error(window, cx);
+                } else if this.navigation.panel == Some(Panel::Pages) {
+                    this.toggle_pages(window, cx);
+                } else {
+                    this.pages.active_mut(this.page).cancel_escape(window, cx);
+                }
+            }))
+            .size_full()
+            .flex()
+            .flex_col()
+            .bg(rgb(if framed { p.surface } else { p.canvas }))
+            .text_color(rgb(p.text))
+            .font_family(FONT_UI)
+            .when(Layout::has_titlebar(window), |d| {
+                d.child(titlebar(
+                    "Studio Settings",
+                    window_controls(p, window, {
+                        let entity = cx.weak_entity();
+                        move |w, cx| {
+                            let _ = entity.update(cx, |this, cx| this.quit(&Quit, w, cx));
+                        }
+                    })
+                    .focus(&self.window_controls_focus)
+                    .close_enabled(!save_busy),
+                    p,
+                ))
+            })
+    }
+}
+
 impl Render for Settings {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let layout = Layout::fit(window);
+        self.prepare_frame(layout, window, cx);
+        let compact = layout != Layout::Sidebar;
+        let preview = self.pages.appearance.active_palette();
+        let p = self.pages.appearance.frame_palette(preview);
+        let content_palette = if self.page == PageId::Appearance { preview } else { p };
+        let framed = content_palette != p;
+        let frame = self.window_frame(layout, p, framed, window, cx);
+        if compact && self.close_guard.confirming_close {
+            return frame.child(self.confirm_compact(p, window, cx));
+        }
+        if layout == Layout::SingleRow {
+            return frame.child(self.frame_top(p, window, cx));
+        }
+        if self.navigation.panel == Some(Panel::Error)
+            && let Some(message) = self.pages.active(self.page).error()
+        {
+            return frame.child(self.error_details(message, p, window, cx));
+        }
+        if self.navigation.panel == Some(Panel::Pages) {
+            return frame
+                .child(self.frame_top(p, window, cx))
+                .child(self.page_list(p, window, cx));
+        }
         if self.page == PageId::Appearance {
             let page = &mut self.pages.appearance;
             if !page.browsing_history()
@@ -299,10 +454,6 @@ impl Render for Settings {
             }
             page.prepare_gallery(window, cx);
         }
-        let preview = self.pages.appearance.active_palette();
-        let p = self.pages.appearance.frame_palette(preview);
-        let content_palette = if self.page == PageId::Appearance { preview } else { p };
-        let framed = content_palette != p;
         self.pages.active_mut(self.page).prepare_render(content_palette, cx);
 
         let save_busy = self.pages.any_save_busy();
@@ -322,20 +473,31 @@ impl Render for Settings {
         let can_primary = active.can_primary();
         let primary_label = active.primary_label();
         let can_refresh = active.can_refresh();
-        let reload_label = active.reload_label();
         let active_error = active.error();
         let status = active.footer_status();
-        let show_footer = self.page != PageId::Appearance
+        let show_footer = (compact && active_error.is_some())
+            || self.page != PageId::Appearance
             || self.close_guard.confirming_close
-            || self.pages.appearance.needs_footer();
+            || if compact && self.pages.appearance.browsing_history() {
+                save_busy || (footer_mode == FooterMode::Refresh && live_comparison.is_none())
+            } else {
+                self.pages.appearance.needs_footer()
+            };
         let inset = if self.page == PageId::Appearance {
-            ((f32::from(window.viewport_size().width) - SIDEBAR_WIDTH - pages::appearance::content_width(window)) * 0.5)
-                .max(24.)
+            ((f32::from(window.viewport_size().width) - layout.sidebar() - pages::appearance::content_width(window))
+                * 0.5)
+                .max(layout.inset(window))
         } else {
-            24.
+            layout.inset(window)
         };
-        let frame_margin = if framed { (inset - 20.).clamp(8., 24.) } else { 0. };
-        let vertical_inset = if self.page != PageId::Appearance {
+        let frame_margin = if framed && !compact {
+            (inset - 20.).clamp(8., 24.)
+        } else {
+            0.
+        };
+        let vertical_inset = if compact {
+            6.
+        } else if self.page != PageId::Appearance {
             24.
         } else if pages::appearance::short_window(window) {
             12.
@@ -344,9 +506,16 @@ impl Render for Settings {
         };
         let content = active.render(content_palette, window, cx);
         let content = if self.page == PageId::Appearance {
-            content
-                .id("appearance-content")
-                .track_scroll(&self.pages.appearance.scroll)
+            scroll::follow(
+                content,
+                &self.pages.appearance.scroll,
+                !self.navigation.browsing
+                    && (window.last_input_was_keyboard()
+                        || compact && self.pages.appearance.state.preview_scope().is_some()),
+                self.pages.appearance.question_fallback(window),
+            )
+            .id("appearance-content")
+            .track_scroll(&self.pages.appearance.scroll)
         } else {
             div().id("settings-content").child(content)
         };
@@ -356,9 +525,9 @@ impl Render for Settings {
             .flex_col()
             .relative()
             .when(framed, |d| {
-                d.mt_1()
+                d.when(!compact, gpui::Styled::mt_1)
                     .mx(px(frame_margin))
-                    .rounded(px(12.))
+                    .when(!compact, |d| d.rounded(px(12.)))
                     .overflow_hidden()
                     .bg(rgb(content_palette.canvas))
                     .text_color(rgb(content_palette.text))
@@ -373,7 +542,7 @@ impl Render for Settings {
                     .py(px(vertical_inset))
                     .when(vertical_inset < 16., gpui::Styled::pb_2)
                     .px(px(inset - frame_margin))
-                    .when(framed, |d| d.pt(px(vertical_inset - 4.))),
+                    .when(framed && !compact, |d| d.pt(px(vertical_inset - 4.))),
             )
             .when(self.page == PageId::Appearance, |d| {
                 d.child(scroll::bar(&self.pages.appearance.scroll, content_palette))
@@ -415,9 +584,13 @@ impl Render for Settings {
                 }),
             );
         }
+        let wide_full = window.is_fullscreen();
         nav = nav
             .child(div().flex_1())
-            .child(div().text_size(px(12.)).text_color(rgb(p.muted)).child("CrowbarOS"));
+            .when(wide_full, |d| d.child(self.screen_button(p, window, cx)))
+            .when(!wide_full, |d| {
+                d.child(div().text_size(px(12.)).text_color(rgb(p.muted)).child("CrowbarOS"))
+            });
 
         let footer = if self.close_guard.confirming_close {
             confirm_bar(
@@ -455,12 +628,16 @@ impl Render for Settings {
                 ),
             )
         } else {
-            let hints = (self.page == PageId::Appearance)
+            let hints = (self.page == PageId::Appearance && !compact)
                 .then(|| self.pages.appearance.history_footer(p, window))
                 .flatten();
             hints
                 .unwrap_or_else(|| {
-                    if self.page == PageId::Appearance {
+                    if compact && let Some(message) = &active_error {
+                        self.error_action(message.clone(), p, window, cx)
+                    } else if compact {
+                        self.compact_status(status, p)
+                    } else if self.page == PageId::Appearance {
                         pages::appearance::AppearancePage::status_line(status, p)
                     } else {
                         status_footer(status, p)
@@ -481,7 +658,8 @@ impl Render for Settings {
                             cx,
                             |this, w, cx| this.reload(&Reload, w, cx),
                         )
-                        .when(self.page == PageId::Appearance, |button| {
+                        .when(compact, layout::small)
+                        .when(self.page == PageId::Appearance && !compact, |button| {
                             crowbar_ui::compact::quiet_action(button, p)
                                 .when(self.footer_refresh_focus.is_focused(window), |b| {
                                     crowbar_ui::compact::focus_ring(b, p)
@@ -510,6 +688,7 @@ impl Render for Settings {
                             .h(px(34.))
                             .px_3()
                             .map(|b| crowbar_ui::compact::quiet_action(b, p))
+                            .when(compact, layout::small)
                             .when(self.undo_focus.is_focused(window), |b| {
                                 crowbar_ui::compact::focus_ring(b, p)
                             }),
@@ -519,7 +698,12 @@ impl Render for Settings {
                                 PageAction {
                                     id: "footer-save".into(),
                                     focus: &self.save_focus,
-                                    label: primary_label.into(),
+                                    label: if compact && self.page == PageId::Appearance && !save_busy {
+                                        "Save"
+                                    } else {
+                                        primary_label
+                                    }
+                                    .into(),
                                     p,
                                     primary: true,
                                     enabled: can_primary && !save_busy,
@@ -531,6 +715,8 @@ impl Render for Settings {
                             .h(px(34.))
                             .px_3()
                             .rounded(px(8.))
+                            .aria_label(primary_label)
+                            .when(compact, layout::small)
                             .when(self.save_focus.is_focused(window), |b| {
                                 crowbar_ui::compact::focus_ring(b, p)
                             }),
@@ -539,94 +725,20 @@ impl Render for Settings {
                 )
         };
 
-        div()
-            .id("studio-settings")
-            .key_context("StudioSettings")
-            .track_focus(&self.root)
-            .on_action(cx.listener(Self::save))
-            .on_action(cx.listener(Self::undo))
-            .on_action(cx.listener(Self::reload))
-            .on_action(cx.listener(Self::quit))
-            .on_action(cx.listener(|this, _: &AppearanceHistory, window, cx| {
-                if this.page == PageId::Appearance && !this.close_guard.confirming_close && !this.pages.any_save_busy()
-                {
-                    this.pages.appearance.toggle_history(window, cx);
-                }
-            }))
-            .on_action(cx.listener(|this, _: &SearchThemes, window, cx| {
-                if this.editing_appearance() {
-                    this.pages.appearance.focus_search(window, cx);
-                }
-            }))
-            .on_action(cx.listener(|this, _: &InspectTheme, window, cx| {
-                if this.editing_appearance() {
-                    this.pages.appearance.inspect(window, cx);
-                }
-            }))
-            .on_action(cx.listener(|this, _: &ResetTheme, _, cx| {
-                if this.editing_appearance() {
-                    this.pages.appearance.reset_theme(cx);
-                }
-            }))
-            .on_action(cx.listener(|this, _: &PinWallpaper, window, cx| {
-                if this.editing_appearance() {
-                    this.pages.appearance.change_picture(false, window, cx);
-                }
-            }))
-            .on_action(cx.listener(|this, _: &FollowThemeWallpaper, window, cx| {
-                if this.editing_appearance() {
-                    this.pages.appearance.change_picture(true, window, cx);
-                }
-            }))
-            .on_action(cx.listener(|this, _: &OpenStudio, _, cx| {
-                if this.editing_appearance() {
-                    this.pages.appearance.open_studio(cx);
-                }
-            }))
-            .on_action(cx.listener(|this, _: &Next, w, cx| {
-                w.focus_next(cx);
-                cx.notify();
-                log::info!("STUDIO event=focus-next");
-                this.pages.active_mut(this.page).clear_transient_status();
-            }))
-            .on_action(cx.listener(|_, _: &Previous, w, cx| {
-                w.focus_prev(cx);
-                cx.notify();
-            }))
-            .on_action(cx.listener(|this, _: &CancelClose, window, cx| {
-                if this.close_guard.confirming_close {
-                    this.dismiss_close_confirmation(window, cx);
-                } else {
-                    this.pages.active_mut(this.page).cancel_escape(window, cx);
-                }
-            }))
-            .size_full()
-            .flex()
-            .flex_col()
-            .bg(rgb(if framed { p.surface } else { p.canvas }))
-            .text_color(rgb(p.text))
-            .font_family(FONT_UI)
-            .child(titlebar(
-                "Studio Settings",
-                window_controls(p, window, {
-                    let entity = cx.weak_entity();
-                    move |w, cx| {
-                        let _ = entity.update(cx, |this, cx| this.quit(&Quit, w, cx));
-                    }
-                })
-                .focus(&self.window_controls_focus)
-                .close_enabled(!save_busy),
-                p,
-            ))
-            .child(
-                div().flex().flex_1().min_h(px(0.)).child(nav).child(
+        frame.when(compact, |d| d.child(self.frame_top(p, window, cx))).child(
+            div()
+                .flex()
+                .flex_1()
+                .min_h(px(0.))
+                .when(!compact, |d| d.child(nav))
+                .child(
                     div()
                         .flex_1()
                         .min_w(px(0.))
                         .flex()
                         .flex_col()
                         .child(viewport)
-                        .when_some(active_error, |d, error_msg| {
+                        .when_some(active_error.filter(|_| !compact), |d, error_msg| {
                             d.child(
                                 div()
                                     .px(px(inset))
@@ -647,19 +759,7 @@ impl Render for Settings {
                                             .text_size(px(12.))
                                             .child(error_msg),
                                     )
-                                    .child(
-                                        page_button(
-                                            "error-reload",
-                                            &self.reload_focus,
-                                            reload_label,
-                                            p,
-                                            window,
-                                            false,
-                                            !save_busy && can_refresh,
-                                        )
-                                        .flex_shrink_0()
-                                        .on_click(cx.listener(|this, _, w, cx| this.reload(&Reload, w, cx))),
-                                    ),
+                                    .child(self.reload_button(p, window, cx).flex_shrink_0()),
                             )
                         })
                         .when(show_footer, |d| {
@@ -669,11 +769,12 @@ impl Render for Settings {
                                     .py_2()
                                     .border_t_0()
                                     .min_h(px(52.))
+                                    .when(compact, |d| d.px(px(6.)).py(px(4.)).min_h(px(Layout::ACTIONS)))
                                     .bg(rgb(p.surface)),
                             )
                         }),
                 ),
-            )
+        )
     }
 }
 
@@ -703,6 +804,8 @@ fn cli() -> Result<bool, String> {
 
 fn bind_settings_keys(cx: &mut App) {
     cx.bind_keys([
+        KeyBinding::new("ctrl-l", SettingsPages, Some("StudioSettings")),
+        KeyBinding::new("f11", FullScreen, Some("StudioSettings")),
         KeyBinding::new("tab", Next, Some("StudioSettings")),
         KeyBinding::new("shift-tab", Previous, Some("StudioSettings")),
         KeyBinding::new("ctrl-h", AppearanceHistory, Some("StudioSettings")),

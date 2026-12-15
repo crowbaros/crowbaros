@@ -10,7 +10,7 @@ use crowbar_ui::{assert_window_tree, capture_window_tree};
 use gpui::{Role, TestAppContext, VisualTestContext, px, size};
 use std::fs;
 
-fn setup(root: &tempfile::TempDir) -> (AppearancePaths, Backends) {
+pub(super) fn setup(root: &tempfile::TempDir) -> (AppearancePaths, Backends) {
     let (paths, backends) = fake_backends(root);
     add_harbor(&paths);
     appearance::apply_theme(&paths, "harbor", Some("harbor-west.png")).unwrap();

@@ -39,9 +39,6 @@ impl Controls {
         }
     }
 
-    pub(super) fn focused(&self, window: &Window) -> bool {
-        self.pin.is_focused(window) || self.follow.is_focused(window)
-    }
     pub(super) fn focus(&self, window: &mut Window, cx: &mut Context<Settings>) {
         window.focus(&self.pin, cx);
     }
@@ -94,7 +91,13 @@ impl Controls {
                         enabled,
                         |this, window, cx| this.pages.appearance.change_picture(false, window, cx),
                     )
-                    .w(px(if state.photo_lock() { 94. } else { 108. }))
+                    .w(px(if available < 248. {
+                        if state.photo_lock() { 68. } else { 96. }
+                    } else if state.photo_lock() {
+                        94.
+                    } else {
+                        108.
+                    }))
                     .px_0()
                     .aria_label(if state.photo_lock() {
                         "Replace pinned picture…"

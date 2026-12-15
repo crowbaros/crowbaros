@@ -85,11 +85,13 @@ impl Controls {
             .as_ref()
             .zip(state.selection.personalization.as_ref())
             .map_or_default(|(latest, draft)| draft.conflicts(latest.choice(), state.chosen_design()));
+        let wrap = super::content_width(window) < 324.;
         let mut choices = div()
             .id("theme-accents")
             .role(Role::RadioGroup)
             .aria_label("Accent for this theme")
             .flex()
+            .when(wrap, gpui::Styled::flex_wrap)
             .when(!super::narrow_window(window), gpui::Styled::gap_1);
         let choice = swatches().position(|(_, color)| color == accents.adjustment);
         let default = state
@@ -112,7 +114,9 @@ impl Controls {
                 .aria_position_in_set(index + 1)
                 .aria_size_of_set(OPTIONS)
                 .track_focus(&focus)
+                .map(|b| crate::scroll::target(b, focused))
                 .flex_1()
+                .when(wrap, |b| b.flex_none().w(gpui::relative(1. / 3.)))
                 .min_w_0()
                 .flex()
                 .items_center()
@@ -238,11 +242,14 @@ impl Controls {
                             .bg(gpui::transparent_black())
                             .px_0()
                             .gap_2()
-                            .child(div().text_size(px(12.)).text_color(rgb(p.muted)).child(if locked {
-                                "On"
-                            } else {
-                                "Off"
-                            }))
+                            .when(wrap, |d| d.gap_1().h(px(28.)))
+                            .when(!wrap, |d| {
+                                d.child(div().text_size(px(12.)).text_color(rgb(p.muted)).child(if locked {
+                                    "On"
+                                } else {
+                                    "Off"
+                                }))
+                            })
                             .child(toggle_pill(locked, p)),
                     )
                     .when(locked, |d| {

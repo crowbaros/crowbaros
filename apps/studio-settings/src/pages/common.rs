@@ -82,6 +82,14 @@ pub(crate) fn page_action_button(
     )
 }
 
+pub(crate) fn fresh_click(button: Stateful<Div>) -> Stateful<Div> {
+    button.capture_any_mouse_down(|event, _, cx| {
+        if event.button == gpui::MouseButton::Left && event.click_count > 1 {
+            cx.stop_propagation();
+        }
+    })
+}
+
 pub(crate) struct PageHeader<'a> {
     pub(crate) title: &'static str,
     pub(crate) subtitle: &'static str,

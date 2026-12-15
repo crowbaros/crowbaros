@@ -50,7 +50,18 @@ fn narrow_window(window: &Window) -> bool {
 pub(crate) fn content_width(window: &Window) -> f32 {
     let viewport = window.viewport_size();
     let limit = (756. + (f32::from(viewport.height) - 720.) * 1.35).clamp(756., 1056.);
-    (f32::from(viewport.width) - crowbar_ui::SIDEBAR_WIDTH - 48.).min(limit)
+    let layout = crate::layout::Layout::fit(window);
+    (f32::from(viewport.width) - layout.sidebar() - 2. * layout.inset(window)).clamp(1., limit)
+}
+
+fn compact_content_height(state: &AppearanceState, window: &Window) -> f32 {
+    use crate::layout::Layout;
+    let footer = if state.needs_footer() || state.error.is_some() {
+        Layout::ACTIONS
+    } else {
+        0.
+    };
+    Layout::height(window) - Layout::PAGE_BAR - footer
 }
 
 struct HeaderLayout {
@@ -67,7 +78,9 @@ impl HeaderLayout {
         let narrow = narrow_window(window);
         let short = narrow && short_window(window) && available >= 568.;
         let stack = narrow && !short;
-        let width = if short {
+        let width = if available < 456. {
+            ((available - 8.) * 0.4).clamp(1., 140.)
+        } else if short {
             212.
         } else {
             (available * 0.44).clamp(160., 464.)
@@ -203,7 +216,11 @@ impl Tools<'_, '_> {
                 let _ = view.update(cx, |this, cx| activate(this, window, cx));
             },
         );
-        quiet_action(button, self.palette).when(focus.is_focused(self.window), |b| focus_ring(b, self.palette))
+        let focused = focus.is_focused(self.window);
+        let button = quiet_action(button, self.palette)
+            .when(content_width(self.window) < 400., crate::layout::small)
+            .when(focused, |b| focus_ring(b, self.palette));
+        crate::scroll::target(button, focused)
     }
 }
 
@@ -582,12 +599,7 @@ impl AppearanceState {
                 }
                 self.status = saved.restart_notice.map_or_else(
                     || "Saved.".into(),
-                    |_| {
-                        format!(
-                            "{} saved. Reopen affected apps to see the new colors.",
-                            self.live_theme.name
-                        )
-                    },
+                    |_| format!("{} {SAVED_REOPEN}", self.live_theme.name),
                 );
                 if refresh {
                     self.refresh_warning = self.error.clone().map(|warning| (warning, self.status.clone()));
@@ -770,6 +782,32 @@ impl AppearanceState {
         }
     }
 
+    pub(crate) fn preview_scope(&self) -> Option<PreviewScope> {
+        self.has_unsaved_edits().then_some(if self.trial.is_some() {
+            PreviewScope::Desktop
+        } else {
+            PreviewScope::Settings
+        })
+    }
+
+    fn needs_footer(&self) -> bool {
+        self.read != ReadState::Ready || self.has_unsaved_edits() || self.busy || !self.status.is_empty()
+    }
+
+    pub(crate) fn compact_notice(&self) -> Option<&str> {
+        if self.read != ReadState::Ready || self.load_error {
+            return None;
+        }
+        match self.status.as_str() {
+            "" => None,
+            HISTORY_BLOCKED | PICTURE_BLOCKED | UNPIN_BLOCKED => Some("Save or undo first"),
+            PREVIEW_ENDED => Some("Preview ended"),
+            status if status.ends_with(SAVED_REOPEN) => Some("Saved. Reopen affected apps."),
+            status if self.has_unsaved_edits() => Some(status),
+            _ => None,
+        }
+    }
+
     pub(crate) fn footer_status(&self) -> String {
         if self.read != ReadState::Ready {
             "Loading appearance…".into()
@@ -781,6 +819,34 @@ impl AppearanceState {
             "Preview · not saved".into()
         } else {
             "All changes saved".into()
+        }
+    }
+}
+
+const SAVED_REOPEN: &str = "saved. Reopen affected apps to see the new colors.";
+const HISTORY_BLOCKED: &str = "Save or undo your draft before opening history.";
+const PICTURE_BLOCKED: &str = "Save or undo your draft before changing the pinned picture.";
+const UNPIN_BLOCKED: &str = "Save or undo your draft, then unpin the picture.";
+const PREVIEW_ENDED: &str = "Desktop preview ended. Your changes are still in Settings.";
+
+#[derive(Clone, Copy)]
+pub(crate) enum PreviewScope {
+    Desktop,
+    Settings,
+}
+
+impl PreviewScope {
+    pub(crate) fn label(self) -> &'static str {
+        match self {
+            Self::Desktop => "Desktop preview",
+            Self::Settings => "Settings preview",
+        }
+    }
+
+    pub(crate) fn short(self) -> &'static str {
+        match self {
+            Self::Desktop => "Live",
+            Self::Settings => "Local",
         }
     }
 }
@@ -844,7 +910,7 @@ impl AppearancePage {
         if self.history.is_some() {
             self.history_command(history::Command::Back, window, cx);
         } else if self.state.has_unsaved_edits() || self.state.trial.is_some() {
-            self.state.status = "Save or undo your draft before opening history.".into();
+            self.state.status = HISTORY_BLOCKED.into();
             cx.notify();
         } else {
             self.scroll.scroll_to_item(0);
@@ -857,12 +923,20 @@ impl AppearancePage {
             return;
         }
         let Some(history) = &mut self.history else { return };
-        self.scroll.scroll_to_item(0);
         if matches!(command, history::Command::Back) {
             self.on_leave(cx);
+            self.scroll.set_offset(Default::default());
             window.focus(self.inspector.history_handle(), cx);
             cx.notify();
-        } else if let Some(request) = history.dispatch(command, self.state.paths.clone(), window, cx) {
+            return;
+        }
+        let request = history.dispatch(command, self.state.paths.clone(), window, cx);
+        if history.confirming() {
+            self.scroll.scroll_to_bottom();
+        } else {
+            self.scroll.scroll_to_item(0);
+        }
+        if let Some(request) = request {
             self.write_history(request, cx);
         }
     }
@@ -909,7 +983,7 @@ impl AppearancePage {
     pub(crate) fn change_picture(&mut self, follow: bool, window: &mut Window, cx: &mut Context<Settings>) {
         if !self.state.can_change_picture() {
             if !self.state.in_flight() && self.state.has_unsaved_edits() {
-                self.state.status = "Save or undo your draft before changing the pinned picture.".into();
+                self.state.status = PICTURE_BLOCKED.into();
                 cx.notify();
             }
             return;
@@ -956,7 +1030,7 @@ impl AppearancePage {
                         let state = &mut this.pages.appearance.state;
                         if state.trial.take().is_some() {
                             if !state.in_flight() && state.status.is_empty() && !state.load_error {
-                                state.status = "Desktop preview ended. Your changes are still in Settings.".into();
+                                state.status = PREVIEW_ENDED.into();
                             }
                             cx.notify();
                         }
@@ -1054,8 +1128,18 @@ impl AppearancePage {
         }
     }
 
+    pub(crate) fn question_fallback(&self, window: &Window) -> Option<&FocusHandle> {
+        self.history.as_ref()?.question_fallback(window)
+    }
+
     pub(crate) fn ready_comparison(&self) -> Option<&FocusHandle> {
         self.history.as_ref()?.ready_comparison()
+    }
+
+    pub(crate) fn history_back(&self, p: Palette, window: &Window, cx: &Context<Settings>) -> Option<Stateful<Div>> {
+        let history = self.history.as_ref().filter(|h| !h.confirming())?;
+        let tools = Tools { palette: p, window, cx };
+        Some(history.back_button(&tools, self.state.busy).h(px(24.)).w(px(28.)))
     }
 
     pub(crate) fn history_footer(&self, p: Palette, window: &Window) -> Option<Div> {
@@ -1078,13 +1162,7 @@ impl AppearancePage {
     }
 
     pub(crate) fn needs_footer(&self) -> bool {
-        if self.history.is_some() {
-            return true;
-        }
-        self.state.read != ReadState::Ready
-            || self.state.has_unsaved_edits()
-            || self.state.busy
-            || !self.state.status.is_empty()
+        self.history.is_some() || self.state.needs_footer()
     }
 
     fn show_switch_descriptions(&self, window: &Window) -> bool {
@@ -1124,6 +1202,7 @@ impl AppearancePage {
             .aria_disabled(self.state.in_flight())
             .aria_toggled(toggled(spec.value))
             .track_focus(spec.handle)
+            .map(|d| crate::scroll::target(d, spec.handle.is_focused(window)))
             .flex()
             .items_center()
             .gap_2()
@@ -1131,6 +1210,7 @@ impl AppearancePage {
             .min_w_0()
             .py_2()
             .px_3()
+            .when(content_width(window) < 464., |d| d.flex_none().py_1().px_1().gap_1())
             .bg(rgb(p.surface))
             .rounded(px(8.))
             .border_2()
@@ -1148,7 +1228,12 @@ impl AppearancePage {
                     .flex()
                     .flex_col()
                     .gap_1()
-                    .child(div().text_size(px(14.)).font_weight(FontWeight::SEMIBOLD).child(name))
+                    .child(
+                        div()
+                            .text_size(px(if content_width(window) < 340. { 12. } else { 14. }))
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .child(name),
+                    )
                     .when(self.show_switch_descriptions(window), |d| {
                         d.child(
                             div()
@@ -1364,6 +1449,7 @@ impl SettingsPage for AppearancePage {
                     .flex_shrink_0()
                     .pt(px(if short_window(window) { 12. } else { 8. }))
                     .gap_4()
+                    .when(content_width(window) < 464., |d| d.flex_col().gap_2())
                     .child(self.toggle_row(
                         ToggleRowSpec {
                             id: "toggle-studio",
