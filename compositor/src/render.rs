@@ -540,7 +540,15 @@ mod tests {
         state.remove_output(second);
         renderer.draw_to_image(&state, &a).unwrap();
         assert_eq!(renderer.frames.len(), count);
+        let third = state.add_output("TEST-3", (400, 300), 60_000);
+        let mut shared = state.scene(third).unwrap();
+        decorate(&mut shared, 120);
+        renderer.draw_to_image(&state, &shared).unwrap();
         renderer.draw_to_image(&state, &state.scene(first).unwrap()).unwrap();
+        assert_eq!(renderer.frames.len(), count);
+        let again = renderer.draw_to_image(&state, &shared).unwrap();
+        assert_eq!(again.pixel(100, 50), Some(marker));
+        renderer.draw_to_image(&state, &state.scene(third).unwrap()).unwrap();
         assert!(renderer.frames.is_empty());
     }
 }

@@ -34,7 +34,7 @@ pub struct Tile {
     y: Edge,
     inside: (i32, i32),
     outside: (i32, i32),
-    radius: i32,
+    rounded: bool,
     shadow: i32,
     strength: u8,
     colour: u32,
@@ -90,7 +90,7 @@ impl FrameStyle {
                 y,
                 inside: offsets(0),
                 outside: offsets(self.border),
-                radius: self.radius,
+                rounded: self.radius > 0 && y == Start && x != Middle,
                 shadow: self.shadow,
                 strength: (6 * self.shadow) as u8,
                 colour,
@@ -125,9 +125,7 @@ impl Tile {
         };
         self.inside = offset(self.inside);
         self.outside = offset(self.outside);
-        let shape = scale(Rect::new(0, 0, self.radius, self.shadow));
-        self.radius = shape.width;
-        self.shadow = shape.height;
+        self.shadow = scale(Rect::new(0, 0, self.shadow, self.shadow)).height;
     }
 
     pub(crate) fn size(self, rect: Rect) -> (i32, i32) {
@@ -150,41 +148,31 @@ impl Tile {
 
     pub(crate) fn image(self, (width, height): (i32, i32)) -> Image {
         let mut image = Image::new(width, height);
-        let radius = self.radius as f32;
         let shadow = self.shadow as f32;
-        let border = self.inside.1.abs_diff(self.outside.1) as f32;
-        let outer_radius = if radius > 0. { radius + border } else { 0. };
+        let radius = |dx| match self.x {
+            Edge::Start if self.rounded => width - dx,
+            Edge::End if self.rounded => dx,
+            _ => 0,
+        } as f32;
         for (index, pixel) in image.pixels.iter_mut().enumerate() {
             let x = index as i32 % width;
             let y = index as i32 / width;
-            let distance = |(dx, dy), radius: f32| {
-                let side = self.x.distance(x, dx);
-                let edge = self.y.distance(y, dy);
-                if self.y == Edge::Start && radius > 0. {
-                    let (a, b) = (side + radius, edge + radius);
-                    a.max(0.).hypot(b.max(0.)) + a.max(b).min(0.) - radius
-                } else {
-                    side.max(edge)
-                }
+            let distance = |(dx, dy)| {
+                let radius = radius(dx);
+                let side = self.x.distance(x, dx) + radius;
+                let edge = self.y.distance(y, dy) + radius;
+                side.max(0.).hypot(edge.max(0.)) + side.max(edge).min(0.) - radius
             };
-            let outside = distance(self.outside, outer_radius);
+            let outside = distance(self.outside);
             if shadow > 0. {
-                let fade = if self.y == Edge::End {
-                    self.x
-                        .distance(x, self.outside.0)
-                        .max(0.)
-                        .hypot(self.y.distance(y, self.outside.1).max(0.))
-                } else {
-                    outside
-                };
-                let weight = (1. - fade / shadow).clamp(0., 1.);
+                let weight = (1. - outside / shadow).clamp(0., 1.);
                 *pixel = ((f32::from(self.strength) * weight * weight).round() as u32) << 24;
             }
             let coverage = |d: f32| (0.5 - d).clamp(0., 1.);
             if self.inside != self.outside {
                 *pixel = over(scaled(self.colour, coverage(outside)), *pixel);
             }
-            *pixel = over(scaled(self.surface, coverage(distance(self.inside, radius))), *pixel);
+            *pixel = over(scaled(self.surface, coverage(distance(self.inside))), *pixel);
         }
         image
     }
@@ -194,6 +182,63 @@ impl Tile {
 mod tests {
     use super::*;
     use crate::model::frame::HEIGHT;
+
+    fn frame(style: FrameStyle, x: i32, y: i32, scale: u32) -> Image {
+        let mut pieces = Vec::new();
+        style.decorate(Rect::new(x, y, 100, 72), HEIGHT, 0xffff_ffff, 0xff00_0000, &mut pieces);
+        let mut image = Image::new(480, 360);
+        for piece in pieces {
+            let Element::Frame { rect, mut tile } = piece else {
+                panic!()
+            };
+            let pixels = |r| crate::scene::scale_rect(r, scale);
+            tile.rescale(rect, pixels);
+            let rect = pixels(rect);
+            image.draw_scaled(&tile.image(tile.size(rect)), rect);
+        }
+        image
+    }
+
+    #[test]
+    fn square_corners_cast_the_same_shadow_in_each_direction() {
+        for border in 0..=2 {
+            let style = FrameStyle {
+                border,
+                radius: 0,
+                shadow: 12,
+            };
+            let image = frame(style, 40, 40, 120);
+            for y in 1..=12 {
+                for x in 1..=12 {
+                    let corner = image.pixel(40 - border - x, 40 - border - y);
+                    assert_eq!(corner, image.pixel(139 + border + x, 40 - border - y));
+                    assert_eq!(corner, image.pixel(40 - border - x, 111 + border + y));
+                    assert_eq!(corner, image.pixel(139 + border + x, 111 + border + y));
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn fractional_corners_meet_the_straight_border_even_when_the_axes_round_differently() {
+        let style = FrameStyle {
+            border: 1,
+            radius: 10,
+            shadow: 0,
+        };
+        for scale in (120..=360).step_by(30) {
+            for x in 40..44 {
+                for y in 40..44 {
+                    let image = frame(style, x, y, scale);
+                    let middle = crate::scene::scale_rect(Rect::new(x + 10, y - 1, 80, 1), scale);
+                    for edge in [middle.x - 1, middle.x + middle.width] {
+                        let pixel = image.pixel(edge, middle.y).unwrap();
+                        assert!(pixel >> 24 >= 252, "{x} {y} {edge} {scale} {pixel:#x}");
+                    }
+                }
+            }
+        }
+    }
 
     #[test]
     fn frame_materials_have_bounded_textures_and_an_opaque_fallback_at_each_scale() {
