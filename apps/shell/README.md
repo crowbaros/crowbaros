@@ -553,15 +553,17 @@ historical behavior evidence, not a current Fedora workflow.
   during a pending move shows which harness the thread will stay on.
   Picking a Model sends `set-model` with that instance. While a turn works, other
   harnesses on the rail are dimmed and locked until the turn ends. When a
-  thread moves between harnesses, a quiet centered horizontal divider flanked
-  by 1px rules appears in the timeline (`Moved` directly before the turn that
+  thread moves between harnesses, a centered heading appears in the
+  timeline (`Moved` directly before the turn that
   committed the move, `Move failed` in danger tone only on move/handoff
   failure, and `Move pending` at the foot of the thread before the next turn
-  runs). A single-colour mark takes the instance's accent. Antigravity
+  runs). The pending move and the composer show the same harness name
+  and mark for the next message. In the history, a single-colour mark
+  takes the instance's accent. Antigravity
   keeps its own colours with the accent in a dot. If an instance is
   gone, the divider uses the accent saved with the move. The heading
-  includes the mode when it tightened. The Model names stay together
-  below it, with `<InstanceName> · <ModelName>` tooltips. When a thread's target harness is off,
+  includes the mode when it tightened. The harness and Model names stay
+  together below it, with full names in tooltips. When a thread's target harness is off,
   removed, not installed, not signed in, locked, or unsupported, or when no
   harness is on, the composer stays lightweight with no stacked warning banner:
   Send is disabled (drawer slash commands stay usable), the input placeholder

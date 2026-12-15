@@ -1828,11 +1828,6 @@ pub(crate) fn move_divider_aria_label(
 }
 
 fn move_divider(spec: MoveDividerSpec<'_>, p: Palette) -> Stateful<Div> {
-    let rule_color = if spec.failed {
-        style::mix(p.canvas, p.danger(), 0.35)
-    } else {
-        style::hairline(p)
-    };
     let muted_color = if spec.failed { p.danger() } else { p.muted };
     let text_color = if spec.failed { p.danger() } else { p.text };
     let verb = if spec.failed {
@@ -1842,8 +1837,11 @@ fn move_divider(spec: MoveDividerSpec<'_>, p: Palette) -> Stateful<Div> {
     } else {
         "Moved"
     };
-    let from_label = spec.from_model.clone().unwrap_or_else(|| spec.from_mark.name.clone());
-    let to_label = spec.to_model.clone().unwrap_or_else(|| spec.to_mark.name.clone());
+    let endpoint_label = |mark: &rows::HarnessMark, model: Option<&str>| {
+        move_endpoint_tip(&mark.name, model.map(picker::short_model_name))
+    };
+    let from_label = endpoint_label(&spec.from_mark, spec.from_model.as_deref());
+    let to_label = endpoint_label(&spec.to_mark, spec.to_model.as_deref());
     let from_tip = move_endpoint_tip(&spec.from_mark.name, spec.from_model.as_deref());
     let to_tip = move_endpoint_tip(&spec.to_mark.name, spec.to_model.as_deref());
     let aria = move_divider_aria_label(
@@ -1875,24 +1873,26 @@ fn move_divider(spec: MoveDividerSpec<'_>, p: Palette) -> Stateful<Div> {
             .items_center()
             .gap(px(4.))
             .text_color(rgb(text_color))
-            .child(div().flex_none().child(thread_list::move_harness_icon(mark, 14., p)))
+            .child(div().flex_none().child(if spec.pending {
+                thread_list::harness_icon(mark, 14., p.canvas, p)
+            } else {
+                thread_list::move_harness_icon(mark, 14., p)
+            }))
             .child(div().min_w_0().truncate().text_ellipsis_middle().child(label))
             .tooltip(move |_, cx| cx.new(|_| style::Tip::new(tip.clone(), p)).into())
     };
-    let rule = || div().flex_1().min_w(px(16.)).h(px(1.)).bg(rgb(rule_color));
     let heading = div()
         .w_full()
         .flex()
         .items_center()
+        .justify_center()
         .gap(px(6.))
         .text_color(rgb(muted_color))
-        .child(rule())
         .child(icon("swap", muted_color, 13.))
         .child(verb_el)
         .when_some(spec.mode_label, |d, mode| {
-            d.child(div().min_w_0().truncate().child(format!("· Mode: {mode}")))
-        })
-        .child(rule());
+            d.child(div().min_w_0().truncate().child(format!("· {mode}")))
+        });
     div()
         .id(SharedString::from(format!("move-divider-{}", spec.key)))
         .role(Role::Splitter)

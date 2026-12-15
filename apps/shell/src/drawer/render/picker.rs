@@ -693,11 +693,14 @@ impl AgentSurface {
             Some(model) => state.model_label(model),
             None => state.harnesses().first().cloned().unwrap_or_else(|| "Model".into()),
         };
+        let mut description = runs_on.clone();
         if compact {
             runs_on = short_model_name(&runs_on).to_string();
         }
         if let Some(effort) = state.shown_effort().filter(|effort| effort != "default") {
             let label = state.effort_label(model.as_deref(), &effort);
+            description.push_str(" · ");
+            description.push_str(&label);
             let compact_label = if compact && runs_on.chars().count() > 9 {
                 match label.as_str() {
                     "Medium" => "Med",
@@ -716,9 +719,21 @@ impl AgentSurface {
             .active_instance()
             .and_then(|id| state.instances().iter().find(|inst| inst.config.id == id))
             .map(|inst| rows::instance_mark(inst, state.instances()));
+        if let Some(pending) = state
+            .pending_move()
+            .filter(|m| state.active_instance() == Some(&m.to_instance))
+        {
+            let name = harness.as_ref().map_or(&pending.to_harness_name, |mark| &mark.name);
+            description = format!("Next message to {name} · {description}");
+            runs_on = format!("Next · {name} · {runs_on}");
+        } else if let Some(mark) = &harness {
+            description = format!("{} · {description}", mark.name);
+        }
         let chip = |id: &'static str, control: &'static str| {
             div()
                 .id(id)
+                .role(Role::Button)
+                .aria_disabled(!live)
                 .relative()
                 .min_w_0()
                 .h(px(24.))
@@ -755,6 +770,8 @@ impl AgentSurface {
             .when(!live, |row| row.opacity(0.6))
             .child(
                 chip("agent-picker-model", "picker")
+                    .aria_label(description.clone())
+                    .tooltip(move |_, cx| cx.new(|_| style::Tip::new(description.clone(), p)).into())
                     .bg(rgb(fill))
                     .text_color(rgb(p.muted))
                     .hover(move |s| s.text_color(rgb(p.text)))
@@ -762,7 +779,7 @@ impl AgentSurface {
                     .when_some(harness, |c, mark| {
                         c.child(thread_list::harness_icon(&mark, 14., fill, p))
                     })
-                    .child(div().min_w_0().text_ellipsis().child(runs_on))
+                    .child(div().min_w_0().truncate().text_ellipsis_middle().child(runs_on))
                     .child(
                         div()
                             .flex_none()
@@ -773,6 +790,7 @@ impl AgentSurface {
                 let name = agent::mode_name(&mode, state.modes());
                 row.child(if full_access {
                     chip("agent-picker-mode", "mode")
+                        .aria_label(name.clone())
                         .flex_none()
                         .bg(rgb(style::mix(p.canvas, p.warning(), 0.16)))
                         .text_color(rgb(p.warning()))
@@ -782,6 +800,7 @@ impl AgentSurface {
                         .child(div().flex_none().child(icon("chevron-down", p.warning(), 12.)))
                 } else {
                     chip("agent-picker-mode", "mode")
+                        .aria_label(name.clone())
                         .flex_none()
                         .bg(rgb(fill))
                         .text_color(rgb(p.muted))

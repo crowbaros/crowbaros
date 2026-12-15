@@ -1432,7 +1432,8 @@ fn a_narrow_move_keeps_both_endpoints_together_and_announces_the_mode(cx: &mut g
     model.update(cx, |m, _| {
         m.agent.handle_event(
             agent::wire::parse_agent_event(&serde_json::json!({
-                "reply":"resumed", "thread":"parent", "instance":"next", "turns":[
+                "reply":"resumed", "thread":"parent", "instance":"next", "model":"Claude Opus 4.7",
+                "effort":"high", "turns":[
                     {"turn":1, "message":"Review the work", "state":"done", "answer":"Done"}
                 ],
                 "pending_move":{
@@ -1453,6 +1454,13 @@ fn a_narrow_move_keeps_both_endpoints_together_and_announces_the_mode(cx: &mut g
     let (_, divider) = tree.nodes.iter().find(|(_, n)| n.label() == Some(&label)).unwrap();
     let bounds = divider.bounds().unwrap();
     assert!(bounds.height() <= 44. * scale, "{bounds:?}");
+    let target = format!("Next message to {to} · Claude Opus 4.7 · High");
+    let picker = tree
+        .nodes
+        .iter()
+        .find(|(_, n)| n.role() == gpui::Role::Button && n.label() == Some(&target));
+    let bounds = picker.expect("Named move destination in composer").1.bounds().unwrap();
+    assert!(bounds.x0 >= 16. * scale && bounds.x1 <= 344. * scale, "{bounds:?}");
 }
 
 fn staged_quote(preview: &str, comment: &str, pictures: usize) -> agent::StagedQuote {
