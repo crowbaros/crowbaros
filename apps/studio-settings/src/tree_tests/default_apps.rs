@@ -291,7 +291,17 @@ fn default_app_status_fits_during_scans_and_updates() {
     resize(cx, 980., 720.);
     click_control(cx, Role::Tab, "Default Apps");
     resize(cx, 209., 133.);
-    super::device_pages::compact_status_fits(cx, "6 default app categories");
+    let message = "Your choices take effect immediately.";
+    super::device_pages::compact_status_fits(cx, message);
+    click_control(cx, Role::Button, "Web Browser: Not set");
+    focused(cx, Role::RadioButton, "Web Browser: Firefox");
+    assert!(
+        assert_window_tree(cx)
+            .find(Role::Status, "Saves on selection")
+            .is_some()
+    );
+    super::device_pages::compact_status_fits(cx, message);
+    keypress(cx, "escape");
     view.update(cx, |this, cx| {
         assert!(this.pages.default_apps.state.begin_refresh());
         cx.notify();

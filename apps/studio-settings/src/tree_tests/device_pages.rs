@@ -659,7 +659,7 @@ fn the_first_lines_of_system_pages_leave_room_for_the_scrollbar() {
     let dir = tempfile::tempdir().unwrap();
     let (paths, backends) = fake_backends(&dir);
     let (_, cx) = app.add_window_view(|w, cx| Settings::new(paths, backends, w, cx));
-    for (page, label) in [("Default Apps", "App choices"), ("Displays", "Display count")] {
+    for (page, label) in [("Default Apps", "Web Browser"), ("Displays", "Display count")] {
         resize(cx, 980., 720.);
         click_control(cx, Role::Tab, page);
         for width in [209., 213., 284., 316., 456., 640.] {

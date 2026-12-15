@@ -291,7 +291,7 @@ mod tests {
         assert!(!state.begin_update(AppCategory::Browser, "Firefox"));
         state.finish_refresh(default_apps::load_default_apps_from(&paths));
         assert_eq!(state.categories().len(), 6);
-        assert_eq!(state.footer_status(), "6 default app categories");
+        assert_eq!(state.footer_status(), "Your choices take effect immediately.");
 
         assert!(state.begin_update(AppCategory::Browser, "Firefox"));
         assert!(!state.begin_update(AppCategory::Browser, "Other"));
