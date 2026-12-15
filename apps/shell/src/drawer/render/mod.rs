@@ -603,7 +603,12 @@ impl Render for AgentSurface {
             );
         }
 
-        let show_newest = in_thread && !to_bottom && !state.turns().is_empty() && !self.near_bottom();
+        const NEWEST_HEIGHT: f32 = 68.;
+        let show_newest = in_thread
+            && !to_bottom
+            && !state.turns().is_empty()
+            && !self.near_bottom()
+            && self.scroll.active.handle.bounds().size.height >= px(NEWEST_HEIGHT);
         let error = if showing_project_form {
             None
         } else {
@@ -655,6 +660,7 @@ impl Render for AgentSurface {
                 div()
                     .when(!inline_question, gpui::Styled::flex_1)
                     .min_h_0()
+                    .overflow_hidden()
                     .relative()
                     .flex()
                     .flex_col()
@@ -685,19 +691,13 @@ impl Render for AgentSurface {
                         area.child(top_fade(p))
                     })
                     .when(show_newest, |area| {
-                        area.child(
-                            div()
-                                .absolute()
-                                .bottom_0()
-                                .left_0()
-                                .w_full()
-                                .h(px(68.))
-                                .bg(linear_gradient(
-                                    180.,
-                                    linear_color_stop(rgba(p.canvas << 8), 0.),
-                                    linear_color_stop(rgb(p.canvas), 0.35),
-                                )),
-                        )
+                        area.child(div().absolute().bottom_0().left_0().w_full().h(px(NEWEST_HEIGHT)).bg(
+                            linear_gradient(
+                                180.,
+                                linear_color_stop(rgba(p.canvas << 8), 0.),
+                                linear_color_stop(rgb(p.canvas), 0.35),
+                            ),
+                        ))
                         .child(
                             div()
                                 .absolute()

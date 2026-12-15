@@ -1744,6 +1744,22 @@ fn a_narrow_picker_names_the_destination_and_keeps_settings_in_reach(cx: &mut gp
         .unwrap();
     let bounds = second.1.bounds().expect("The second provider is visible");
     assert!(bounds.height() >= 26. * scale, "Second provider {bounds:?}");
+    win.update(|w, cx| {
+        view.update(cx, |v, cx| {
+            v.scroll.active.handle.set_offset(gpui::Point::default());
+            w.refresh();
+            cx.notify();
+        });
+    });
+    win.run_until_parked();
+    view.read_with(win, |v, _| {
+        let frame = v.frame.borrow();
+        let thread = frame.thread_area.unwrap();
+        assert!(!v.near_bottom());
+        for (_, bounds, _) in frame.controls.iter().filter(|(id, _, _)| id == "newest") {
+            assert!(bounds.is_contained_within(&thread), "{thread:?} {bounds:?}");
+        }
+    });
     win.simulate_keystrokes("escape");
     view.read_with(win, |v, _| assert!(!v.picker_open));
 }
