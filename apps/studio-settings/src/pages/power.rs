@@ -321,7 +321,7 @@ impl SettingsPage for PowerPage {
                 .child(choices.row(
                     &self.lock,
                     format_timeout(current.lock_after_secs),
-                    LOCK_TIMEOUTS.map(|(_, label)| label.to_owned()),
+                    LOCK_TIMEOUTS.map(|(secs, label)| (label.to_owned(), secs == current.lock_after_secs)),
                     |this, index, cx| {
                         this.pages.power.apply_change(
                             PowerSetArgs {
@@ -335,7 +335,7 @@ impl SettingsPage for PowerPage {
                 .child(choices.row(
                     &self.suspend,
                     format_timeout(current.suspend_after_secs),
-                    SUSPEND_TIMEOUTS.map(|(_, label)| label.to_owned()),
+                    SUSPEND_TIMEOUTS.map(|(secs, label)| (label.to_owned(), secs == current.suspend_after_secs)),
                     |this, index, cx| {
                         this.pages.power.apply_change(
                             PowerSetArgs {

@@ -98,6 +98,28 @@ pub(crate) struct CategoryState {
     pub(crate) candidates: Vec<AppCandidate>,
 }
 
+impl CategoryState {
+    pub(crate) fn selected(&self, app: &AppCandidate) -> bool {
+        self.current.as_ref() == Some(&app.desktop_id)
+    }
+
+    pub(crate) fn has_alternatives(&self) -> bool {
+        self.candidates.iter().any(|app| !self.selected(app))
+    }
+
+    pub(crate) fn current_label(&self) -> String {
+        if let Some(app) = self.candidates.iter().find(|app| self.selected(app)) {
+            app.name.clone()
+        } else if let Some(id) = &self.current {
+            format!("{} (unavailable)", id.trim_end_matches(".desktop"))
+        } else if self.candidates.is_empty() {
+            "No apps available".into()
+        } else {
+            "Not set".into()
+        }
+    }
+}
+
 /// Lossless INI representation of `mimeapps.list` preserving section order and
 /// unrelated sections/keys.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -348,6 +370,14 @@ fn build_category_states(
                 .collect();
 
             candidates.sort_by_key(|a| a.name.to_lowercase());
+            for group in candidates.chunk_by_mut(|a, b| a.name.eq_ignore_ascii_case(&b.name)) {
+                let ambiguous = group.len() > 1;
+                for app in group {
+                    if ambiguous || matches!(app.name.as_str(), "Not set" | "No apps available") {
+                        app.name = format!("{} ({})", app.name, app.desktop_id);
+                    }
+                }
+            }
             CategoryState {
                 category,
                 current,

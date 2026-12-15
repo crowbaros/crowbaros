@@ -2717,6 +2717,7 @@ pub(crate) mod tests {
         }
 
         click_control(cx, Role::Tab, "Default Apps");
+        click_control(cx, Role::Button, "Web Browser: Not set");
         let defaults = assert_window_tree(cx);
         assert!(defaults.find(Role::RadioButton, "Web Browser: Firefox").is_some());
 

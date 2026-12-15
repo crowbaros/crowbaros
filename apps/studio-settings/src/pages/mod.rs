@@ -221,7 +221,7 @@ impl Pages {
             bluetooth: bluetooth::BluetoothPage::new(backends.bluetooth, cx),
             input: input::InputPage::new(input_paths, Arc::clone(&backends.settings_bridge), cx),
             power: power::PowerPage::new(power_paths, backends.settings_bridge, cx),
-            default_apps: default_apps::DefaultAppsPage::new(backends.default_apps_paths),
+            default_apps: default_apps::DefaultAppsPage::new(backends.default_apps_paths, cx),
             storage: storage::StoragePage::new(backends.collect_storage, cx),
             about: about::AboutPage::new(backends.collect_system_info),
         }

@@ -45,6 +45,10 @@ impl Field {
         }
     }
 
+    pub(super) fn is_focused(&self, window: &Window) -> bool {
+        self.focus.is_focused(window)
+    }
+
     pub(super) fn described_by(mut self, description: &'static str) -> Self {
         self.description = Some(description);
         self
@@ -162,7 +166,7 @@ impl Rows<'_> {
         &self,
         field: &Field,
         value: String,
-        options: impl IntoIterator<Item = String>,
+        options: impl IntoIterator<Item = (String, bool)>,
         choose: impl Fn(&mut Settings, usize, &mut Context<Settings>) + 'static,
     ) -> Div {
         let Self {
@@ -178,28 +182,60 @@ impl Rows<'_> {
         let open = list.is_some();
         let options = options.into_iter().collect::<Vec<_>>();
         let count = options.len();
-        let selected = options.iter().position(|option| option == &value);
-        let focus = field.focus.clone();
+        let selected = options.iter().position(|(_, chosen)| *chosen);
         let stacked = stacked(w);
+        let label = format!("{name}: {value}");
+        let pair = div()
+            .flex()
+            .flex_1()
+            .min_w_0()
+            .justify_between()
+            .gap(px(8.))
+            .when(stacked, |d| d.flex_col().gap(px(1.)))
+            .child(div().font_weight(FontWeight::SEMIBOLD).child(name))
+            .when(!stacked || !open || selected.is_none(), |d| {
+                d.child(div().min_w_0().text_color(rgb(p.muted)).child(value))
+            });
+        let with_note = |group: Div| {
+            group.when_some(field.description, |d, description| {
+                d.child(
+                    div()
+                        .px(px(9.))
+                        .pb(px(4.))
+                        .text_size(px(TEXT_SUPPORTING))
+                        .text_color(rgb(p.muted))
+                        .child(description),
+                )
+            })
+        };
+        let group = div().flex().flex_col().min_w_0();
+        if options.iter().all(|(_, chosen)| *chosen) {
+            return with_note(
+                group.child(
+                    div()
+                        .id(name)
+                        .debug_selector(move || name.into())
+                        .role(gpui::Role::Group)
+                        .aria_label(label)
+                        .when_some(field.description, gpui::StatefulInteractiveElement::aria_description)
+                        .flex()
+                        .min_w_0()
+                        .min_h(px(32.))
+                        .px(px(9.))
+                        .py(px(6.))
+                        .text_size(px(TEXT_LABEL))
+                        .child(pair),
+                ),
+            );
+        }
+        let focus = field.focus.clone();
         let main = control(&focus, p, w, enabled)
             .debug_selector(move || name.into())
             .role(gpui::Role::Button)
-            .aria_label(format!("{name}: {value}"))
+            .aria_label(label)
             .aria_expanded(open)
             .when_some(field.description, gpui::StatefulInteractiveElement::aria_description)
-            .child(
-                div()
-                    .flex()
-                    .flex_1()
-                    .min_w_0()
-                    .justify_between()
-                    .gap(px(8.))
-                    .when(stacked, |d| d.flex_col().gap(px(1.)))
-                    .child(div().font_weight(FontWeight::SEMIBOLD).child(name))
-                    .when(!stacked || !open || selected.is_none(), |d| {
-                        d.child(div().min_w_0().text_color(rgb(p.muted)).child(value))
-                    }),
-            )
+            .child(pair)
             .child(layout::disclosure(open));
         let top: Rc<Cell<Pixels>> = list.map_or_default(|item| item.top.clone());
         let position = top.clone();
@@ -221,28 +257,12 @@ impl Rows<'_> {
             this.navigation.reveal = true;
             cx.notify();
         });
-        let group = div()
-            .flex()
-            .flex_col()
-            .min_w_0()
+        let group = group
             .child(trigger)
             .on_children_prepainted(move |children, _, _| position.set(children[0].top()));
-        let with_note = |group: Div| {
-            group.when_some(field.description, |d, description| {
-                d.child(
-                    div()
-                        .px(px(9.))
-                        .pb(px(4.))
-                        .text_size(px(TEXT_SUPPORTING))
-                        .text_color(rgb(p.muted))
-                        .child(description),
-                )
-            })
-        };
         let Some(list) = list else { return with_note(group) };
         let apply = Rc::new(choose);
-        let entries = options.into_iter().enumerate().map(|(index, label)| {
-            let chosen = selected == Some(index);
+        let entries = options.into_iter().enumerate().map(|(index, (label, chosen))| {
             let row = control(&list.items[index], p, w, enabled)
                 .role(gpui::Role::RadioButton)
                 .aria_label(format!("{name}: {label}"))
