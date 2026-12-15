@@ -47,6 +47,7 @@ pub(super) fn control_id(action: &ThreadAction) -> String {
         ThreadAction::New => "new-thread".to_string(),
         ThreadAction::List => "threads".into(),
         ThreadAction::Open(thread) => format!("thread:{thread}"),
+        ThreadAction::OpenAssignment { thread, turn } => format!("assignment:{thread}:{turn}"),
         ThreadAction::Archive => "archive".into(),
         ThreadAction::AskMakeProject => "make-project".into(),
         ThreadAction::CancelMakeProject => "cancel-make-project".into(),

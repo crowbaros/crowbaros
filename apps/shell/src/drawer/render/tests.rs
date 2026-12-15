@@ -118,6 +118,7 @@ fn an_answered_request_is_told_in_its_acts_row_and_a_waiting_one_is_not() {
         from_harness: false,
         from_wait: false,
         from_task: false,
+        assignment: None,
         cut_answer: None,
         steered: Vec::new(),
         queued: Vec::new(),
@@ -228,6 +229,7 @@ fn a_failed_newest_turn_offers_to_send_its_message_again() {
         from_harness: false,
         from_wait: false,
         from_task: false,
+        assignment: None,
         cut_answer: None,
         steered: Vec::new(),
         queued: Vec::new(),
@@ -586,6 +588,7 @@ fn turn_contexts_include_steer_deltas_in_delivery_order() {
         from_harness: false,
         from_wait: false,
         from_task: false,
+        assignment: None,
         cut_answer: None,
         steered: vec![crate::agent::types::Steer {
             text: "look at ws 2".into(),
@@ -840,6 +843,7 @@ fn visual_share_popover_prefers_requested_then_active_window_and_maps_scroll_ind
         from_harness: false,
         from_wait: false,
         from_task: false,
+        assignment: None,
         cut_answer: None,
         steered: Vec::new(),
         queued: Vec::new(),
@@ -2181,8 +2185,12 @@ fn send_again_belongs_to_a_persons_follow_up_and_never_to_a_review_brief(cx: &mu
     let (view, win) =
         cx.add_window_view(|_, cx| super::AgentSurface::new(surface, "Virtual-1".into(), 0., 440., false, cx));
     let mut turns = Vec::new();
-    for (turn, message) in [(1, "Review the tests"), (2, "Look at the failure case")] {
-        turns.push(json!({"turn":turn,"message":message,"state":"failed","error":"Session ended"}));
+    for (turn, message, origin) in [
+        (1, "Review the tests", None),
+        (2, "Look at the failure case", None),
+        (3, "Count the passing tests", Some("research")),
+    ] {
+        turns.push(json!({"turn":turn,"message":message,"origin":origin,"state":"failed","error":"Session ended"}));
         model.update(win, |m, _| {
             m.agent.handle_event(
                 parse_agent_event(&json!({
@@ -2199,6 +2207,78 @@ fn send_again_belongs_to_a_persons_follow_up_and_never_to_a_review_brief(cx: &mu
             let frame = v.frame.borrow();
             assert!(!frame.controls.iter().any(|(id, _, _)| id == "send-again:1"));
             assert_eq!(frame.controls.iter().any(|(id, _, _)| id == "send-again:2"), turn == 2);
+            assert!(!frame.controls.iter().any(|(id, _, _)| id == "send-again:3"));
+        });
+    }
+}
+
+#[gpui::test]
+fn a_reused_child_opens_at_each_assigned_turn_and_reports_activity_only_on_its_latest_task(
+    cx: &mut gpui::TestAppContext,
+) {
+    use super::reviews::ReviewGroup;
+    use crate::agent::wire::parse_agent_event;
+    use gpui::{px, size};
+    use serde_json::json;
+    for (chosen, expected) in [("original", 1), ("later", 3)] {
+        let model = review_drawer(cx);
+        model.update(cx, |m, _| {
+            let ctrl = &mut m.agent;
+            let task = |id: &str, number: u64| {
+                json!({
+                    "id":id, "group":id, "kind":"research", "turn":1, "position":0,
+                    "state":"done", "instance":"work", "model":"example", "started":1, "ended":3,
+                    "child":{"thread":"child","turn":number}
+                })
+            };
+            ctrl.handle_event(
+                parse_agent_event(&json!({"reply":"resumed","thread":"parent",
+                    "turns":[{"turn":1,"message":"Check","state":"done","tasks":[task("original",1),task("later",3)]}]
+                }))
+                .unwrap(),
+            );
+            let list = |working: bool| {
+                parse_agent_event(&json!({"event":"threads","threads":[
+                    {"thread":"parent"}, {"thread":"child","turns":4,"working":working,"waiting":working,
+                     "parent":{"thread":"parent","turn":1,"group":"later","task":"later","kind":"research"}}
+                ]}))
+                .unwrap()
+            };
+            ctrl.handle_event(list(true));
+            let state = ctrl.state();
+            let tasks = &state.turns()[0].tasks;
+            assert_eq!(
+                ReviewGroup::new(&tasks[..1], state.threads(), true, None, 4).progress,
+                "1 done"
+            );
+            assert_eq!(
+                ReviewGroup::new(&tasks[1..], state.threads(), true, None, 4).progress,
+                "1 waiting for you"
+            );
+            ctrl.handle_event(list(false));
+        });
+        let surface = model.clone();
+        let (view, win) =
+            cx.add_window_view(|_, cx| super::AgentSurface::new(surface, "Virtual-1".into(), 0., 440., false, cx));
+        win.simulate_resize(size(px(440.), px(950.)));
+        win.run_until_parked();
+        for id in [format!("reviews:{chosen}"), format!("task:{chosen}")] {
+            let center = view.read_with(win, |v, _| {
+                v.frame
+                    .borrow()
+                    .controls
+                    .iter()
+                    .find(|(name, _, _)| name == &id)
+                    .unwrap_or_else(|| panic!("missing {id}"))
+                    .1
+                    .center()
+            });
+            win.simulate_click(center, Default::default());
+            win.run_until_parked();
+        }
+        model.read_with(win, |m, _| {
+            assert_eq!(m.agent.state().thread(), Some("child"));
+            assert_eq!(m.agent.render_snapshot().place.unwrap().turn, expected);
         });
     }
 }

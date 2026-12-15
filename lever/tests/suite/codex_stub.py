@@ -250,6 +250,8 @@ for line in sys.stdin:
             assert params["config"]["mcp_servers"]["example"]["enabled"] is False
             assert "mcp_servers.crowbar" not in params["config"]
             assert params["sandbox"] == "read-only" and params["approvalPolicy"] == "never"
+            with (home / "review-sessions").open("a") as output:
+                print(method, file=output)
             if method == "thread/start":
                 assert params["allowProviderModelFallback"] is False
         elif owner:
@@ -276,6 +278,8 @@ for line in sys.stdin:
             result["reasoningEffort"] = "low"
         if review and (home / "different-session").exists():
             result["thread"]["parentThreadId"] = "another"
+        if review and (home / "different-id").exists():
+            result["thread"]["id"] = "replacement"
         if (home / "extra-root").exists():
             result["runtimeWorkspaceRoots"].append("/elsewhere")
         if (home / "extra-network").exists():

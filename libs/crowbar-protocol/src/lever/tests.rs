@@ -1372,7 +1372,10 @@ fn every_origin_keeps_its_word_and_an_unknown_one_is_carried_through() {
         ParentActivity::KNOWN,
         &["working", "waiting-for-research", "waiting-for-person"],
     );
-    words_keep_their_wire_form(TurnOrigin::KNOWN, &["harness", "wait", "task-result"]);
+    words_keep_their_wire_form(
+        TurnOrigin::KNOWN,
+        &["harness", "wait", "task-result", "review", "research"],
+    );
     assert_eq!(
         task_result_heading("Review results for turn 23.\nData"),
         "Review results for turn 23"
@@ -1390,7 +1393,14 @@ fn every_origin_keeps_its_word_and_an_unknown_one_is_carried_through() {
     ] {
         assert_eq!(task_result_heading(invalid), "Review results");
     }
-    for origin in ["harness", "wait", "task-result", "a-word-of-a-later-build"] {
+    for origin in [
+        "harness",
+        "wait",
+        "task-result",
+        "review",
+        "research",
+        "a-word-of-a-later-build",
+    ] {
         frame_is_written_as_it_was_read::<Event>(&format!(
             r#"{{"event":"message","thread":"t-1","turn":2,"text":"","origin":"{origin}"}}"#
         ));

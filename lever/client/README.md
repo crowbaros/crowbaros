@@ -150,6 +150,16 @@ crowbar-agent status                   # Lever's status, what works, and what wa
   `tasks` shows whether the parent is working, waiting for you or waiting for research.
   The result comes back automatically after any queued messages. The
   same retry rules and three active places apply to research and reviews.
+
+  To continue the same conversation, use `--reuse-child ID` with an idle
+  child of this parent and the same folder, harness, Model and effort.
+  The child remembers its own earlier messages. Each task keeps its own
+  answer and link to the assigned turn. Leave the option out for a fresh
+  child. Independent reviews always start fresh.
+
+  ```sh
+  crowbar-agent research t-example 2 --harness work --model work/one --effort high --reuse-child t-child 'How many were there?'
+  ```
 - **Effort.** `crowbar-agent efforts M` lists the effort levels of a Model,
   and says when it has none. `--resume ID --effort E` sets a thread's effort
   from its next turn. A new thread starts at its Model's own effort: the

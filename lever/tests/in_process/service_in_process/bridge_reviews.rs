@@ -176,3 +176,93 @@ fn review_confirmation_belongs_to_the_person_and_expires_with_the_bridge() {
     );
     svc.shutdown(&mut log).unwrap();
 }
+
+#[test]
+fn a_changed_research_session_keeps_the_catalog_update_but_never_gets_the_brief() {
+    let dir = TempDir::new();
+    let (mut svc, handle, mut log, path) = build_with_config(
+        &dir,
+        full_capabilities(),
+        None,
+        HarnessConfig {
+            kind: HarnessKind::Codex,
+            ..fake_config()
+        },
+    );
+    let db = rusqlite::Connection::open(path).unwrap();
+    let cwd = common::home_dir();
+    db.execute(
+        "INSERT INTO threads (id,title,cwd,harness_instance,session_instance,harness_session_id,
+             session_continuation_key,mode,model,effort,access_instance,access_cwd,access_config,created_at,updated_at)
+         VALUES ('parent','Question',?1,'fake','fake','main',NULL,'read-only+never','example','high','fake',?1,'read-only',1,2),
+                ('child','Research',?1,'fake','fake','original',?2,'read-only+never','example','high','fake',?1,'read-only',2,3)",
+        rusqlite::params![cwd, format!("codex:{}", "a".repeat(64))],
+    ).unwrap();
+    db.execute_batch(
+        "INSERT INTO turns (thread_id,turn_number,message,state,created_at,ended_at)
+          VALUES ('parent',1,'Question','done',1,2), ('child',1,'First','done',2,3);
+         INSERT INTO task_groups (id,parent_thread,parent_turn,caller_key,request_hash,created_at,kind)
+          VALUES ('group','parent',1,'original','hash',2,'research');
+         INSERT INTO tasks (id,group_id,position,instance,model,effort,cwd,access,state,created_at,ended_at,child_thread,child_turn)
+          SELECT 'first','group',0,'fake',model,effort,cwd,mode,'done',2,3,id,1 FROM threads WHERE id='child';"
+    ).unwrap();
+    svc.handle_request(1, true, false, &json!({"op":"models"}), &mut log);
+    handle.push_events([
+        HarnessEvent::Initialized,
+        HarnessEvent::ModelsProbed {
+            cwd,
+            result: Ok(one_model_catalog("example")),
+        },
+        HarnessEvent::EffortsProbed {
+            model: "example".into(),
+            result: Ok(vec![EffortOption {
+                id: "high".into(),
+                name: "High".into(),
+            }]),
+        },
+    ]);
+    svc.on_harness_readable(&mut log);
+    let ask = json!({"op":"research","thread":"parent","turn":1,"key":"next","brief":"Another question",
+                     "model":"example","effort":"high","instance":"fake","reuse_child":"child"});
+    let receipt = svc
+        .handle_request(2, true, false, &ask, &mut log)
+        .reply
+        .unwrap_or_else(|| project_reply(&mut svc, &mut log, 2));
+    assert_eq!(receipt["reply"], "research-accepted", "{receipt}");
+    drive_harness_start(&mut svc, &mut log, "child");
+    handle.push_event(HarnessEvent::Initialized);
+    svc.on_harness_readable(&mut log);
+    assert!(handle.take_calls().iter().any(
+        |c| matches!(c, RecordedCall::EnsureSession { existing_session_id: Some(id), turn: 2, .. } if id == "original")
+    ));
+    handle.push_event(HarnessEvent::SessionReady {
+        thread_id: "child".into(),
+        session_id: "other".into(),
+        afresh: false,
+        catalog: Some(one_model_catalog("updated")),
+        current_model: None,
+    });
+    let events: Vec<_> = svc
+        .on_harness_readable(&mut log)
+        .broadcasts
+        .into_iter()
+        .map(|b| b.message)
+        .collect();
+    assert!(
+        events
+            .iter()
+            .any(|b| b["event"] == "models" && b["models"][0]["id"] == "updated"),
+        "{events:?}"
+    );
+    assert!(
+        events.iter().any(|b| b["event"] == "failed" && b["turn"] == 2),
+        "{events:?}"
+    );
+    assert!(
+        !handle
+            .calls()
+            .iter()
+            .any(|c| matches!(c, RecordedCall::SendPrompt { .. }))
+    );
+    svc.shutdown(&mut log).unwrap();
+}

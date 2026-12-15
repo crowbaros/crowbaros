@@ -224,6 +224,7 @@ fn one_request_of_each_kind(folder: &Path) -> Vec<ClientRequest> {
             effort: "high".into(),
             brief: "Check.".into(),
             context: Some("Example context".into()),
+            reuse_child: None,
         }),
         ClientRequest::ReviewTargets {
             thread: thread(),

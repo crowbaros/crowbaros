@@ -504,6 +504,22 @@ impl Service {
             return effects;
         }
 
+        if self.review_slot(thread_id).is_some()
+            && let Some(active) = self.turns.working_turn(thread_id)
+            && !active.from_person
+            && let Some(expected) = &active.existing_session_id
+            && (afresh || expected != session_id)
+        {
+            effects.extend(self.on_session_failed(
+                thread_id,
+                active.turn,
+                "The harness could not resume the selected child’s session.".into(),
+                false,
+                log,
+            ));
+            return effects;
+        }
+
         if afresh
             && self
                 .thread_harness(thread_id)

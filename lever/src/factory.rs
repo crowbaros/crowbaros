@@ -114,6 +114,13 @@ pub(crate) fn background_compaction(instance: &HarnessInstanceConfig, version: O
     }
 }
 
+pub(crate) fn can_resume_review(kind: HarnessKind, configured: &str, saved: &str) -> bool {
+    match kind {
+        HarnessKind::Codex => codex::plausible_account_key(configured, saved),
+        _ => configured == saved,
+    }
+}
+
 pub(crate) fn private_review_store(key: &str) -> bool {
     key.starts_with("opencode:") || key.starts_with("antigravity:")
 }

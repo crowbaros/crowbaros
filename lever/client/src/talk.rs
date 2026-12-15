@@ -630,7 +630,11 @@ fn watch(
             ..
         } = &event
         {
-            if (only_requests || matches!(origin, Some(TurnOrigin::Harness | TurnOrigin::TaskResult)))
+            if (only_requests
+                || matches!(
+                    origin,
+                    Some(TurnOrigin::Harness | TurnOrigin::TaskResult | TurnOrigin::Review | TurnOrigin::Research)
+                ))
                 && (turn.is_none() || ended.is_some())
             {
                 answer.end()?;

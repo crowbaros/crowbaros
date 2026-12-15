@@ -334,6 +334,7 @@ impl AgentState {
                 let from_harness = origin == Some(TurnOrigin::Harness);
                 let from_wait = origin == Some(TurnOrigin::Wait);
                 let from_task = origin == Some(TurnOrigin::TaskResult);
+                let assignment = origin.as_ref().and_then(TurnOrigin::assignment);
                 if origin.is_none() {
                     self.sending = false;
                 }
@@ -343,6 +344,7 @@ impl AgentState {
                     existing.context = context;
                     existing.from_wait = from_wait;
                     existing.from_task = from_task;
+                    existing.assignment = assignment;
                     if !images.is_empty() {
                         existing.images = images;
                     }
@@ -377,6 +379,7 @@ impl AgentState {
                         from_wait,
                         cut_answer: None,
                         from_task,
+                        assignment,
                         steered: Vec::new(),
                         queued: Vec::new(),
                     });

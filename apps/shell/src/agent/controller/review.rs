@@ -174,6 +174,17 @@ impl Review {
             AgentEvent::Resumed(r) | AgentEvent::Recovered(r) if state.thread() == Some(&r.thread) => {
                 self.open(r, effects);
             }
+            AgentEvent::Threads { threads, .. }
+                if let Some(link) = state.task_parent()
+                    && let Some(selected) = threads.iter().find(|t| state.thread() == Some(&t.thread))
+                    && selected.parent.as_ref().is_none_or(|p| p.task != link.task) =>
+            {
+                self.evidence = None;
+                self.details = false;
+                self.checking = false;
+                self.again = false;
+                return true;
+            }
             AgentEvent::ReviewEvidence { thread, evidence } => {
                 if self.in_flight.as_deref() != Some(thread) {
                     return false;

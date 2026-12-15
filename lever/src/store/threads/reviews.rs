@@ -19,6 +19,11 @@ fn request_hash(request: &ReviewGroup) -> String {
         let context = research.context.as_deref().unwrap_or_default();
         hash.update((context.len() as u64).to_le_bytes());
         hash.update(context);
+        if let Some(child) = &research.reuse_child {
+            hash.update(b"reuse child");
+            hash.update((child.len() as u64).to_le_bytes());
+            hash.update(child);
+        }
     }
     let named = request.purpose.is_some() || request.assignments.iter().any(|a| a.purpose.is_some());
     if named {
@@ -101,7 +106,7 @@ impl Store {
         let failed = |e| format!("could not check the parent's tasks: {e}");
         self.conn
             .prepare(
-                "SELECT t.child_thread FROM task_groups g JOIN tasks t ON t.group_id=g.id
+                "SELECT DISTINCT t.child_thread FROM task_groups g JOIN tasks t ON t.group_id=g.id
              WHERE g.parent_thread=?1 AND (t.ended_at IS NULL
                  OR EXISTS (SELECT 1 FROM turns c WHERE c.thread_id=t.child_thread AND c.state='working')
                  OR EXISTS (SELECT 1 FROM queued q WHERE q.thread_id=t.child_thread
@@ -198,7 +203,7 @@ impl Store {
     pub(crate) fn review_session(&self, thread: &str, instance: &str) -> Result<Option<ReviewSession>, String> {
         self.conn
             .query_row(
-                "SELECT instance,model,effort,cwd,access FROM tasks WHERE child_thread=?1",
+                "SELECT instance,model,effort,cwd,access FROM tasks WHERE child_thread=?1 ORDER BY child_turn DESC LIMIT 1",
                 [thread],
                 |row| {
                     Ok((
@@ -223,6 +228,34 @@ impl Store {
             .transpose()
     }
 
+    pub(crate) fn research_session(
+        &self,
+        request: &ReviewGroup,
+        cwd: &str,
+        continuation_key: &str,
+    ) -> Result<Option<String>, String> {
+        let (Some(child), [choice]) = (request.reuse_child(), request.assignments.as_slice()) else {
+            return Ok(None);
+        };
+        self.conn.query_row(
+            "SELECT c.harness_session_id FROM threads c
+             JOIN tasks t ON t.child_thread=c.id AND t.child_turn=(SELECT max(child_turn) FROM tasks WHERE child_thread=c.id)
+             JOIN task_groups g ON g.id=t.group_id
+             WHERE c.id=?1 AND g.parent_thread=?2 AND t.ended_at IS NOT NULL
+               AND c.archived=0 AND c.waits_stopped=0 AND c.needs_history=0 AND c.needs_handoff=0
+               AND c.cwd=?3 AND t.cwd=c.cwd AND c.harness_instance=?4 AND t.instance=c.harness_instance
+               AND c.session_instance=c.harness_instance AND c.session_continuation_key=?5 AND c.harness_session_id<>''
+               AND c.model=?6 AND t.model=c.model AND c.effort=?7 AND t.effort=c.effort
+               AND c.mode=?8 AND t.access=c.mode
+               AND NOT EXISTS (SELECT 1 FROM turns WHERE thread_id=c.id AND state='working')
+               AND NOT EXISTS (SELECT 1 FROM queued WHERE thread_id=c.id AND state IN ('queued','steering','confirming'))
+               AND NOT EXISTS (SELECT 1 FROM requests WHERE thread_id=c.id AND state='waiting')
+               AND NOT EXISTS (SELECT 1 FROM subagents WHERE thread_id=c.id AND state='working')",
+            params![child,request.thread,cwd,choice.instance,continuation_key,choice.model,choice.effort,REVIEW_ACCESS.id()],
+            |row| row.get(0)
+        ).optional().map_err(|e| format!("could not check the child's session: {e}"))
+    }
+
     pub(crate) fn begin_review(
         &self,
         request: &ReviewGroup,
@@ -231,7 +264,7 @@ impl Store {
         now: i64,
     ) -> Result<(ReviewReceipt, Vec<TaskSummary>), String> {
         let group = format!("g-{}", sys::random_hex(12));
-        let count = plans.iter().filter(|p| matches!(p, ReviewPlan::Launch { .. })).count();
+        let count = plans.iter().filter(|p| !matches!(p, ReviewPlan::Refused(_))).count();
         self.all_or_none("record the review", || {
             if count == 0
                 || plans.len() != request.assignments.len()
@@ -268,6 +301,9 @@ impl Store {
                         name,
                         continuation_key,
                     } => {
+                        if request.reuse_child().is_some() {
+                            return Err("The selected child cannot be replaced by a new one.".into());
+                        }
                         let title = choice
                             .purpose
                             .clone()
@@ -285,7 +321,23 @@ impl Store {
                         }
                         self.set_thread_model(child, &choice.model, now)?;
                         self.set_thread_effort(child, Some(&choice.effort), now)?;
-                        let turn = self.create_turn(child, &request.prompt(choice), None, None, now)?;
+                        let turn =
+                            self.create_turn(child, &request.prompt(choice), None, Some(request.origin()), now)?;
+                        ("working", Some(child), Some(turn as i64), None, None)
+                    }
+                    ReviewPlan::Resume {
+                        child,
+                        session_id,
+                        continuation_key,
+                        ..
+                    } => {
+                        if request.reuse_child() != Some(child.as_str())
+                            || self.research_session(request, cwd, continuation_key)?.as_ref() != Some(session_id)
+                        {
+                            return Err("This child can no longer take the assignment.".into());
+                        }
+                        let turn =
+                            self.create_turn(child, &request.prompt(choice), None, Some(request.origin()), now)?;
                         ("working", Some(child), Some(turn as i64), None, None)
                     }
                     ReviewPlan::Refused(reason) => ("refused", None, None, Some(now), Some(*reason)),

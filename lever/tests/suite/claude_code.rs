@@ -1952,6 +1952,27 @@ fn review(peer: &mut UnixStream, parent: &str, key: &str) -> Value {
 }
 
 #[test]
+fn claude_reassignment_keeps_the_childs_conversation() {
+    let dir = TempDir::new();
+    let (_lever, mut peer, parent) = review_parent(&dir.0);
+    let first = review(&mut peer, &parent, "first");
+    let ended = |peer: &mut UnixStream| read_until(peer, |v| v["event"] == "task" && v["task"]["ended"].is_number());
+    assert_eq!(ended(&mut peer)["task"]["state"], "done");
+    turn_events(&mut peer, &parent, 2);
+    let receipt = call(
+        &mut peer,
+        json!({"op":"research","thread":parent,"turn":1,"key":"again","instance":"claude-code",
+        "model":"sonnet","effort":"high","brief":"Check the count","reuse_child":first["child"]}),
+    );
+    assert_eq!(receipt["child"], first["child"], "{receipt}");
+    let result = ended(&mut peer);
+    assert_eq!(result["task"]["state"], "done", "{result}");
+    assert_eq!(result["task"]["child"]["turn"], 2);
+    let child = resume(&mut peer, first["child"].as_str().unwrap());
+    assert_eq!(child["turns"][1]["answer"], "Stub reply (prior=1): Check the count");
+}
+
+#[test]
 fn claude_review_verifies_the_session_and_rechecks_before_a_followup() {
     let dir = TempDir::new();
     let (_lever, mut peer, parent) = review_parent(&dir.0);

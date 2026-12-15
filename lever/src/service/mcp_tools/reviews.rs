@@ -163,7 +163,7 @@ impl Service {
             mcp::TOOL_DELEGATE => {
                 if !args.is_object() || !args.get("research").is_none_or(super::super::decode::research_fields) {
                     return Err(bad_request(
-                        "Use a research object with optional context text or omit it for independent reviews.",
+                        "Use a research object with optional context and reuse_child, or omit it for independent reviews.",
                     ));
                 }
                 if !args

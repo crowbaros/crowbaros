@@ -10,6 +10,7 @@ use crowbar_protocol::lever::{
 #[serde(deny_unknown_fields)]
 pub(crate) struct Research {
     pub context: Option<String>,
+    pub reuse_child: Option<String>,
 }
 
 pub(crate) struct ReviewGroup {
@@ -24,7 +25,10 @@ pub(crate) struct ReviewGroup {
 impl From<ResearchRequest> for ReviewGroup {
     fn from(task: ResearchRequest) -> Self {
         Self {
-            research: Some(Research { context: task.context }),
+            research: Some(Research {
+                context: task.context,
+                reuse_child: task.reuse_child,
+            }),
             ..ReviewRequest {
                 thread: task.thread,
                 turn: task.turn,
@@ -40,6 +44,18 @@ impl From<ResearchRequest> for ReviewGroup {
 }
 
 impl ReviewGroup {
+    pub(crate) fn reuse_child(&self) -> Option<&str> {
+        self.research.as_ref()?.reuse_child.as_deref()
+    }
+
+    pub(crate) fn origin(&self) -> TurnOrigin {
+        if self.research.is_some() {
+            TurnOrigin::Research
+        } else {
+            TurnOrigin::Review
+        }
+    }
+
     pub(crate) fn kind(&self) -> TaskKind {
         if self.research.is_some() {
             TaskKind::Research
@@ -90,6 +106,12 @@ pub(crate) enum ReviewPlan {
         child: String,
         name: String,
         continuation_key: Option<String>,
+    },
+    Resume {
+        child: String,
+        name: String,
+        session_id: String,
+        continuation_key: String,
     },
     Refused(&'static str),
 }

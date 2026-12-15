@@ -151,6 +151,10 @@ pub(crate) enum ThreadAction {
     List,
     New,
     Open(String),
+    OpenAssignment {
+        thread: String,
+        turn: u64,
+    },
     Archive,
     AskMakeProject,
     CancelMakeProject,
