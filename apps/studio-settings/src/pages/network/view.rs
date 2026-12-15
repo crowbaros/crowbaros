@@ -67,7 +67,8 @@ pub(super) fn ethernet(links: &[EthernetInterface], p: Palette, window: &Window)
         if connected && link.addresses.is_empty() {
             details.push("Waiting for an IP address");
         }
-        details.extend(link.mac.as_deref());
+        let hardware = link.mac.as_ref().map(|mac| format!("MAC {mac}"));
+        details.extend(hardware.as_deref());
         let primary = div()
             .flex()
             .flex_col()
@@ -77,7 +78,7 @@ pub(super) fn ethernet(links: &[EthernetInterface], p: Palette, window: &Window)
             .child(detail(&link.name, p));
         let secondary = addresses(&link.addresses, connected, p)
             .when(!stacked, gpui::Styled::flex_1)
-            .when_some(link.mac.as_deref(), |d, mac| d.child(detail(mac, p)));
+            .when_some(hardware.as_deref(), |d, mac| d.child(detail(mac, p)));
         div()
             .id(format!("ethernet-{}", link.name))
             .role(Role::Group)
