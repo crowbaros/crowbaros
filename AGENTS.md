@@ -70,10 +70,13 @@ sides hold.
   only the jobs a change can affect: `Lab scripts`, `Rust` (Lever, Base's
   services, and non-GPUI libraries), `Interface` (the GPUI apps and
   `crowbar-ui`), and `Compositor` (Fulcrum, which keeps its own Cargo project
-  and lockfile). Every Rust job runs `cargo fmt
+  and lockfile). The `Rust` and `Interface` jobs run `cargo fmt
   --all --check`, `cargo clippy --locked --all-targets --all-features -- -D
-  warnings`, and `cargo test --locked --all-features` with Cargo dependencies
-  cached from `main`. A crate added to the workspace must pass all three.
+  warnings`, and `cargo test --locked --all-features`. `Compositor` runs the
+  format check, lint, and tests with default features and with
+  `--features nested` (`.github/workflows/compositor.yml`). Each job uses
+  Cargo dependencies cached from `main`. A crate added to the workspace must
+  pass the format check, lint, and tests.
 - Architecture and static guardrails: keep dependencies within the layers in
   [`docs/architecture.md`](docs/architecture.md), opt every workspace crate
   into `[workspace.lints]` via `[lints] workspace = true`, format with the
