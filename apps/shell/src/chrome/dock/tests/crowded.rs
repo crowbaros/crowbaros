@@ -332,3 +332,70 @@ fn moving_a_pin_on_a_later_page_reorders_its_actual_slot(cx: &mut TestAppContext
     });
     assert_eq!(button(win, "App 5"), end);
 }
+
+#[test]
+fn the_minimized_count_has_room_for_its_digits_in_the_desktop_font() {
+    use gpui::{FontWeight, TestDispatcher, TextRun, font};
+    let platform = gpui_platform::current_platform(true);
+    let mut cx = TestAppContext::build_with_text_system(TestDispatcher::new(0), None, platform.text_system());
+    cx.update(crowbar_ui::load_fonts);
+    for (apps, count, width) in [(4, 2, 213), (4, 88, 213), (4, 888, 213), (2, 88, 213), (4, 88, 1280)] {
+        let (dock, win) = with_display(&mut cx, apps, count + crate::dock::MAX_SHELF_ICONS, width);
+        let name = format!("{count} more minimized");
+        let report = crowbar_ui::assert_window_tree(win);
+        let bounds = report.find(Role::Button, &name).unwrap().bounds.unwrap();
+        let (needed, scale) = win.update(|w, _| {
+            let mut face = font(crowbar_ui::FONT_UI);
+            face.weight = FontWeight::SEMIBOLD;
+            let label = format!("+{count}");
+            let run = TextRun {
+                font: face,
+                len: label.len(),
+                ..Default::default()
+            };
+            let line = w.text_system().shape_line(label.into(), px(11.5), &[run], None);
+            (f64::from(f32::from(line.width())), f64::from(w.scale_factor()))
+        });
+        let available = (bounds.x1 - bounds.x0) / scale - 2.;
+        assert!(needed <= available, "+{count} needs {needed}, has {available}");
+        assert!(bounds.x1 / scale <= f64::from(width - 8));
+        let position = button(win, &name);
+        win.simulate_mouse_move(position, None, Default::default());
+        win.run_until_parked();
+        win.update(|w, cx| {
+            let hover = dock.read(cx).hovered.as_ref().unwrap();
+            assert_eq!(hover.target, crate::dock::Target::Overflow);
+            assert!((position.x - w.viewport_size().width / 2. - px(hover.offset)).abs() <= px(1.));
+        });
+    }
+}
+
+#[gpui::test]
+fn the_dock_uses_a_whole_row_when_the_fractional_scale_leaves_room(cx: &mut TestAppContext) {
+    let (_, win) = crowded(cx, 4, 7);
+    win.simulate_display_geometry_change(
+        DisplayId::new(1),
+        Bounds::new(point(px(0.), px(0.)), size(px(213.), px(133.))),
+        Some(size(DevicePixels(640), DevicePixels(400))),
+    );
+    for (scale, width, paged) in [
+        (3., 213., true),
+        (2.25, 284., false),
+        (2.75, 232., true),
+        (2.25, 284., false),
+    ] {
+        win.simulate_scale_factor_change(scale);
+        win.run_until_parked();
+        let frame = win.update(|w, _| w.bounds().size);
+        assert_eq!(frame.width, px(width), "{scale}");
+        win.simulate_resize(frame);
+        win.run_until_parked();
+        let tree = crowbar_ui::assert_window_tree(win);
+        assert_eq!(tree.find(Role::Button, "Next dock items").is_some(), paged);
+        assert!(tree.find(Role::Button, "Applications").is_some());
+        assert!(tree.find(Role::Button, "2 more minimized").is_some());
+        if !paged {
+            assert!(tree.find(Role::Button, "Restore Document 4 · Workspace 1").is_some());
+        }
+    }
+}
