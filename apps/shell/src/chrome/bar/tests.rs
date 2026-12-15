@@ -784,3 +784,58 @@ fn the_timer_stays_readable_on_glass_over_dark_and_light_wallpapers(cx: &mut Tes
     }
     assert!(dim.is_empty(), "{}", dim.join("\n"));
 }
+
+#[gpui::test]
+fn the_timer_paints_solid_fills_on_hover_stacked_pause_and_completion(cx: &mut TestAppContext) {
+    use super::Phase;
+    use crowbar_theme::style::Style;
+    use gpui::{point, rgb};
+
+    let (model, mut win) = bar(cx);
+    let (palette, running) = model.update(cx, |m, cx| {
+        let mut catalog = crate::theme_catalog::fallback(true, None).saved.catalog;
+        catalog.active.visuals.style = Style::Glass;
+        m.themes = Some(catalog);
+        assert_eq!(m.surface_style().opacity.value, 90);
+        let _ = m.agent.handle_event(AgentEvent::Activity {
+            working: vec!["notes".into()],
+            waiting: Vec::new(),
+        });
+        m.timer.toggle(cx.background_executor().now());
+        (m.palette(), m.timer.phase)
+    });
+    let scale = win.update(|w, _| w.scale_factor());
+    for (width, phase, name, fill) in [
+        (1280., running, "Timer running, 05:00", None),
+        (213., Phase::Paused, "Timer paused, 05:00", Some(palette.surface)),
+        (1280., Phase::Finished, "Timer complete", Some(palette.surface)),
+    ] {
+        model.update(cx, |m, cx| {
+            m.timer.phase = phase;
+            cx.refresh_windows();
+        });
+        win.simulate_mouse_move(point(px(0.), px(0.)), None, Default::default());
+        let report = resized(&mut win, width);
+        let timer = report.find(Role::Button, name).unwrap();
+        let center = timer.center_logical(scale).unwrap();
+        if phase == Phase::Paused {
+            let clock = report.find(Role::Button, CLOCK).unwrap().bounds.unwrap();
+            assert!(timer.bounds.unwrap().y0 >= clock.y1);
+        }
+        for hovered in [false, true] {
+            if hovered {
+                win.simulate_mouse_move(center, None, Default::default());
+                win.run_until_parked();
+            }
+            let expected = if hovered { Some(palette.surface_elevated) } else { fill };
+            win.update(|w, _| {
+                let painted = w
+                    .painted_quads()
+                    .into_iter()
+                    .find(|q| q.bounds.contains(&center.scale(scale)) && q.bounds.size.width < px(width).scale(scale))
+                    .and_then(|q| q.background.as_solid());
+                assert_eq!(painted, expected.map(|c| rgb(c).into()), "{name} hover={hovered}");
+            });
+        }
+    }
+}
