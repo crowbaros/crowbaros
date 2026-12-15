@@ -455,13 +455,14 @@ fn refresh_keeps_focus_off_a_replacement_for_the_selected_snapshot(cx: &mut Test
         match reads.fetch_add(1, Ordering::SeqCst) {
             0 => (),
             1 => snapshots[0].label = "after-update".into(),
+            2 => snapshots[0].label = "after-restart".into(),
             _ => snapshots.clear(),
         }
         Ok(report)
     });
     cx.update(crate::bind_settings_keys);
     cx.update(bind_text_input_keys);
-    let (_, cx) = cx.add_window_view(|w, cx| Settings::new(paths, backends, w, cx));
+    let (view, cx) = cx.add_window_view(|w, cx| Settings::new(paths, backends, w, cx));
     resize(cx, 980., 720.);
     click_control(cx, Role::Tab, "Storage");
     resize(cx, 640., 222.);
@@ -478,10 +479,27 @@ fn refresh_keeps_focus_off_a_replacement_for_the_selected_snapshot(cx: &mut Test
     focused(cx, Role::Button, "Refresh");
     keypress(cx, "shift-tab");
     focused(cx, Role::Button, "Restore snapshot after-update");
+    cx.update(|window, cx| {
+        view.update(cx, |this, cx| {
+            this.reload(&crate::Reload, window, cx);
+            window.focus_prev(cx);
+        });
+    });
+    cx.run_until_parked();
+    let tree = capture_window_tree(cx).unwrap();
+    let report = crowbar_ui::audit_tree(Some(&tree)).unwrap();
+    let replacement = report.find(Role::Button, "Restore snapshot after-restart").unwrap();
+    assert_ne!(
+        tree.focus, replacement.id,
+        "Shift+Tab during Refresh focused another snapshot"
+    );
+    focused(cx, Role::Button, "Refresh");
+    keypress(cx, "shift-tab");
+    focused(cx, Role::Button, "Restore snapshot after-restart");
     keypress(cx, "f5");
     assert!(
         assert_window_tree(cx)
-            .find(Role::Button, "Restore snapshot after-update")
+            .find(Role::Button, "Restore snapshot after-restart")
             .is_none()
     );
     focused(cx, Role::Button, "Refresh");
