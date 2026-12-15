@@ -281,8 +281,11 @@ Use **Refresh** after Undo to check the displays again.
 
 Open **Input** to choose a keyboard layout, repeat rate, repeat delay or
 pointer speed. Turn on **Natural scrolling** to move the contents in the
-same direction as your fingers. Use **Screen lock** and **Suspend** on
-**Power** to choose how long the computer can sit idle before each action.
+same direction as your fingers.
+
+On **Power**, **Screen lock** sets the idle time before the screen locks.
+Media playback can delay locking. **Suspend** saves your preferred idle
+time. Automatic suspend is unavailable.
 
 Rows with a chevron show the current value. Click one to see the choices,
 or Tab to it and press Enter or Space. The check mark stays on the current
@@ -293,12 +296,12 @@ the row shows the actual value and no option carries a check mark.
 Click a choice or press Enter or Space to use it. Escape returns to the
 row without changing anything. Tab and Shift+Tab close the list and move
 to the next or previous control. In a compact window, Ctrl+L closes the
-choices and opens the page list. Press Escape there to return to the
-same row without applying a change.
+choices and opens the page list. Escape returns focus to the page
+selector and brings the original row back into view.
 
-With **Live via Fulcrum**, changes take effect immediately. With
-**Saved locally**, the desktop reads them the next time it starts.
-In a small window, look for this status beside **Refresh**.
+With **Live via Fulcrum**, Input and screen lock changes take effect
+immediately. With **Saved locally**, the desktop reads them the next
+time it starts. In a small window, look for this status beside **Refresh**.
 
 ![Keyboard and pointer settings in One Dark](docs/assets/input-settings.webp)
 

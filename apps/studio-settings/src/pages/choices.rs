@@ -1,13 +1,17 @@
 use super::common::{fresh_click, tab_focus, toggled};
 use crate::{Settings, layout, scroll, theme::Palette};
-use crowbar_ui::{TEXT_LABEL, bind_activate, compact::signal};
+use crowbar_ui::{TEXT_LABEL, TEXT_SUPPORTING, bind_activate, compact::signal};
 use gpui::{
     Context, Div, FocusHandle, FontWeight, KeyDownEvent, Pixels, Point, ScrollHandle, Stateful, Window, div,
     prelude::*, px, rgb, transparent_black,
 };
 use std::rc::Rc;
 
-pub(super) fn notice<T>(state: &crate::async_state::AsyncState<T>, live: Option<bool>) -> Option<&'static str> {
+pub(super) fn notice<T>(
+    state: &crate::async_state::AsyncState<T>,
+    live: Option<bool>,
+    completed: &'static str,
+) -> Option<&'static str> {
     if state.is_loading() {
         Some("Reading…")
     } else if state.busy {
@@ -15,7 +19,7 @@ pub(super) fn notice<T>(state: &crate::async_state::AsyncState<T>, live: Option<
     } else if state.error().is_some() {
         None
     } else if live == Some(true) && !state.status.is_empty() {
-        Some("Applied live")
+        Some(completed)
     } else {
         live.map(super::common::scope_label)
     }
@@ -23,6 +27,7 @@ pub(super) fn notice<T>(state: &crate::async_state::AsyncState<T>, live: Option<
 
 pub(super) struct Field {
     name: &'static str,
+    description: Option<&'static str>,
     focus: FocusHandle,
 }
 
@@ -30,8 +35,14 @@ impl Field {
     pub(super) fn new(name: &'static str, cx: &mut Context<Settings>) -> Self {
         Self {
             name,
+            description: None,
             focus: tab_focus(cx),
         }
+    }
+
+    pub(super) fn described_by(mut self, description: &'static str) -> Self {
+        self.description = Some(description);
+        self
     }
 }
 
@@ -166,6 +177,7 @@ impl Rows<'_> {
             .role(gpui::Role::Button)
             .aria_label(format!("{name}: {value}"))
             .aria_expanded(open)
+            .when_some(field.description, |d, description| d.aria_description(description))
             .child(
                 div()
                     .flex()
@@ -198,7 +210,19 @@ impl Rows<'_> {
             cx.notify();
         });
         let group = div().flex().flex_col().min_w_0().child(trigger);
-        let Some(list) = list else { return group };
+        let with_note = |group: Div| {
+            group.when_some(field.description, |d, description| {
+                d.child(
+                    div()
+                        .px(px(9.))
+                        .pb(px(4.))
+                        .text_size(px(TEXT_SUPPORTING))
+                        .text_color(rgb(p.muted))
+                        .child(description),
+                )
+            })
+        };
+        let Some(list) = list else { return with_note(group) };
         let apply = Rc::new(choose);
         let entries = options.into_iter().enumerate().map(|(index, label)| {
             let chosen = selected == Some(index);
@@ -223,34 +247,36 @@ impl Rows<'_> {
                 }
             })
         });
-        group.child(
-            div()
-                .id("settings-choice-options")
-                .role(gpui::Role::RadioGroup)
-                .aria_label(name)
-                .flex()
-                .flex_col()
-                .pl(px(8.))
-                .on_key_down(cx.listener(move |this, event: &KeyDownEvent, w, cx| {
-                    if event.keystroke.modifiers.modified() {
-                        return;
-                    }
-                    let Some(list) = &owner(this).0 else { return };
-                    let Some(index) = list.items.iter().position(|f| f.is_focused(w)) else {
-                        return;
-                    };
-                    let next = match event.keystroke.key.as_str() {
-                        "up" => index.saturating_sub(1),
-                        "down" => (index + 1).min(count - 1),
-                        "home" | "pageup" => 0,
-                        "end" | "pagedown" => count - 1,
-                        _ => return,
-                    };
-                    w.focus(&list.items[next], cx);
-                    cx.stop_propagation();
-                    cx.notify();
-                }))
-                .children(entries),
+        with_note(
+            group.child(
+                div()
+                    .id("settings-choice-options")
+                    .role(gpui::Role::RadioGroup)
+                    .aria_label(name)
+                    .flex()
+                    .flex_col()
+                    .pl(px(8.))
+                    .on_key_down(cx.listener(move |this, event: &KeyDownEvent, w, cx| {
+                        if event.keystroke.modifiers.modified() {
+                            return;
+                        }
+                        let Some(list) = &owner(this).0 else { return };
+                        let Some(index) = list.items.iter().position(|f| f.is_focused(w)) else {
+                            return;
+                        };
+                        let next = match event.keystroke.key.as_str() {
+                            "up" => index.saturating_sub(1),
+                            "down" => (index + 1).min(count - 1),
+                            "home" | "pageup" => 0,
+                            "end" | "pagedown" => count - 1,
+                            _ => return,
+                        };
+                        w.focus(&list.items[next], cx);
+                        cx.stop_propagation();
+                        cx.notify();
+                    }))
+                    .children(entries),
+            ),
         )
     }
 }

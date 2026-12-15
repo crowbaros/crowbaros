@@ -79,13 +79,8 @@ impl PowerState {
     pub(crate) fn finish_apply(&mut self, result: Result<Power, String>) -> Result<Power, String> {
         match result {
             Ok(applied) => {
-                let status = if applied.live {
-                    "Power & lock timers updated live."
-                } else {
-                    "Power & lock timers saved."
-                };
                 self.async_state
-                    .finish_mutation_ok(PowerData::from(applied.clone()), status);
+                    .finish_mutation_ok(PowerData::from(applied.clone()), "Power settings saved.");
                 Ok(applied)
             }
             Err(err) => {
@@ -148,7 +143,7 @@ impl PowerState {
     }
 
     pub(crate) fn compact_notice(&self) -> Option<&'static str> {
-        choices::notice(&self.async_state, self.live())
+        choices::notice(&self.async_state, self.live(), "Saved")
     }
 
     pub(crate) fn footer_status(&self) -> String {
@@ -186,7 +181,8 @@ impl PowerPage {
             bridge,
             choices: Choices::default(),
             lock: Field::new("Screen lock", cx),
-            suspend: Field::new("Suspend", cx),
+            suspend: Field::new("Suspend", cx)
+                .described_by("CrowbarOS saves your choice. Automatic suspend is unavailable."),
         }
     }
 
@@ -297,7 +293,7 @@ impl SettingsPage for PowerPage {
     fn render(&self, p: Palette, window: &Window, cx: &Context<Settings>) -> Div {
         let page = div().flex().flex_col().gap_4().children(page_header(
             "Power & Lock",
-            "Automatic screen lock and sleep timers.",
+            "Screen lock and suspend preferences.",
             self.state.live(),
             p,
             window,
@@ -356,9 +352,9 @@ impl SettingsPage for PowerPage {
                 .text_size(px(TEXT_SUPPORTING))
                 .text_color(rgb(p.muted))
                 .child(if data.live {
-                    "Timer changes take effect immediately. Media playback can delay the screen lock."
+                    "Screen lock changes take effect immediately. Media playback can delay locking."
                 } else {
-                    "Timers are saved locally. Media playback can delay the screen lock."
+                    "Screen lock changes are saved for your next session. Media playback can delay locking."
                 }),
         )
     }
@@ -436,7 +432,7 @@ mod tests {
         .map_err(|e| e.message);
         let applied = state.finish_apply(res).unwrap();
         assert!(applied.live);
-        assert_eq!(state.footer_status(), "Power & lock timers updated live.");
+        assert_eq!(state.footer_status(), "Power settings saved.");
         assert_eq!(state.current().lock_after_secs, 900);
         assert_eq!(power::load_saved(&paths).unwrap().unwrap().lock_after_secs, 900);
 
