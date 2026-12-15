@@ -457,16 +457,20 @@ impl AgentState {
             || self.subagent_working()
     }
 
-    fn active_task(&self) -> bool {
+    fn active_tasks(&self) -> impl Iterator<Item = &TaskSummary> {
         self.thread_instance
             .earlier_tasks
             .iter()
             .chain(self.turns.iter().flat_map(|turn| &turn.tasks))
-            .any(|task| !task.independent && task.state.is_active())
+            .filter(|task| task.state.is_active())
+    }
+
+    fn has_active_attached_task(&self) -> bool {
+        self.active_tasks().any(|task| !task.independent)
     }
 
     pub(crate) fn elapsed_time_running(&self) -> bool {
-        self.working() || self.active_task()
+        self.working() || self.active_tasks().next().is_some()
     }
 
     fn child_work(&self, owner: Option<&str>) -> bool {
@@ -480,7 +484,7 @@ impl AgentState {
     }
 
     pub(crate) fn attached_work(&self) -> bool {
-        self.active_task() || self.child_work(self.thread())
+        self.has_active_attached_task() || self.child_work(self.thread())
     }
 
     pub(crate) fn can_stop_parent(&self, parent: &Self) -> bool {
@@ -490,7 +494,10 @@ impl AgentState {
             && self
                 .attached_parent()
                 .is_some_and(|p| Some(p.thread.as_str()) == parent.thread())
-            && (parent.working() || parent.waiting() || parent.active_task() || self.child_work(parent.thread()))
+            && (parent.working()
+                || parent.waiting()
+                || parent.has_active_attached_task()
+                || self.child_work(parent.thread()))
     }
 
     pub(crate) fn turn_to_stop(&self) -> Option<u64> {

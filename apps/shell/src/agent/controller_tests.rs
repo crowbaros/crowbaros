@@ -8750,6 +8750,12 @@ fn promotion_leaves_the_activity_of_an_independent_thread_out_of_its_former_pare
     assert!(!ctrl.state().attached_work());
     assert!(ctrl.state().turns()[0].tasks[0].independent);
     assert_eq!(ctrl.state().turns()[0].tasks[0].child.as_ref().unwrap().thread, "child");
+    assert!(ctrl.elapsed_time_running());
+    task["state"] = json!("done");
+    task["ended"] = json!(7);
+    ctrl.handle_event(parse_agent_event(&json!({"event":"task","thread":"parent","task":task})).unwrap());
+    assert!(!ctrl.elapsed_time_running());
+    assert!(!ctrl.state().can_stop());
 }
 
 #[test]
