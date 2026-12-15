@@ -1579,7 +1579,7 @@ fn setup_actions_keep_their_position_when_typing_and_discarding(cx: &mut TestApp
         let position = |w: &mut VisualTestContext| {
             let tree = assert_window_tree(w);
             let hint = tree
-                .find(Role::Status, "Switches save immediately.")
+                .find(Role::Status, "Switches save instantly. Use Save for text.")
                 .unwrap()
                 .bounds
                 .unwrap();
@@ -1679,7 +1679,10 @@ fn an_uninstalled_harness_keeps_its_delegation_preference_separate_from_availabi
         assert!(tracks.peek().is_some());
         assert!(tracks.all(|q| f64::from(q.bounds.size.height.0) < hit.height()));
     });
-    assert!(tree.find(Role::Status, "This switch saves immediately.").is_some());
+    assert!(
+        tree.find(Role::Status, "This switch saves instantly. Use Save for text.")
+            .is_some()
+    );
     assert!(tree.controls.iter().any(|item| item.role == Role::ListItem
         && item.name.starts_with("Claude Work,")
         && item.name.contains("Install needed")));
