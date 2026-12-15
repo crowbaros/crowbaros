@@ -128,6 +128,12 @@ historical behavior evidence, not a current Fedora workflow.
   to read.
   [Sharp and Compact at 300%](docs/assets/dock-sharp-compact.webp) ·
   [Soft and Spacious at 300%](docs/assets/dock-soft-spacious.webp)
+- [Icons](../studio-settings/README.md#icons) sets the treatment for
+  native apps, the dock, launcher, Quick Settings, media key feedback
+  and screenshot tools. Muted audio and disabled radios have separate
+  shapes. Fulcrum receives only the icon treatment when it supports
+  [window symbols](../../compositor/assets/README.md). The Agent mark,
+  lock screen and launcher artwork from other apps keep their own shapes.
 - [Typography](../studio-settings/README.md#typography) applies to ordinary
   shell text, including Quick Themes, notifications and the screenshot
   picker. Notifications measure the displayed fonts again when they

@@ -384,22 +384,13 @@ mod tests {
             )
             .unwrap()
         };
-        for (id, icon) in [
-            ("com.crowbaros.StudioSettings.desktop", Icon::Settings),
-            ("com.crowbaros.LeverSettings.desktop", Icon::Settings),
-            ("com.crowbaros.Files.desktop", Icon::Folder),
-            ("com.crowbaros.Calc.desktop", Icon::Calculator),
-            ("com.crowbaros.Editor.desktop", Icon::Pencil),
-            ("com.crowbaros.Monitor.desktop", Icon::Monitor),
-            ("com.crowbaros.Software.desktop", Icon::Package),
-            ("com.crowbaros.Viewer.desktop", Icon::Image),
-            ("com.crowbaros.ThemeStudio.desktop", Icon::Palette),
-            ("foot-server.desktop", Icon::Terminal),
-            ("chromium.desktop", Icon::Browser),
-            ("foot.desktop", Icon::Terminal),
-            ("footclient.desktop", Icon::Terminal),
-        ] {
-            assert_eq!(entry(id).builtin_icon(), Some(icon), "{id}");
+        let written: std::collections::BTreeMap<String, String> = serde_json::from_str(include_str!(
+            "../../../compositor/tests/fixtures/app-ids/window-icons.json"
+        ))
+        .unwrap();
+        for (app_id, name) in written {
+            let app = entry(&format!("{app_id}.desktop"));
+            assert_eq!(app.builtin_icon().map(Icon::name), Some(name.as_str()), "{app_id}");
         }
         for id in [
             "org.example.browser.desktop",

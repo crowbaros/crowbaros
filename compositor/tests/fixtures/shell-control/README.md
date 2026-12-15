@@ -35,11 +35,18 @@ blur. Both current renderers report `blur: false` and require 100. The
 example shows Glass on such a renderer.
 
 A `set_frame_style` request carries the version, three opaque colors and
-all four measurements together. Fulcrum rejects the whole request if
-any field is missing, unknown, out of range or unsupported. With an older
-peer, an unknown version or a refused request, the shell sends
-`set_theme`. This selects the original square, two-pixel frame with no
-shadow. Both operations leave input, placement and trusted surfaces alone.
+all four measurements together. When the reply advertises `icons: true`,
+the shell includes `icons` with the value `outline`, `solid` or `duotone`.
+Omitting it selects Outline. Folder color stays with the apps. The
+[window symbol list](../app-ids/window-icons.json) identifies the built-in
+symbols. The Agent mark and supplied RGBA pixels keep their own shape.
+
+Fulcrum rejects the whole request if a required field is missing or a
+field is unknown, out of range or unsupported. With a peer without frame
+styles, an unknown version or a refused request, the shell sends
+`set_theme`. This selects Outline and the original square, two-pixel frame
+with no shadow. Both operations leave input, placement and trusted surfaces
+alone.
 
 ## The desk
 
@@ -72,8 +79,8 @@ more. The last column says what such a reply is written for.
 | `show_agent_workspace` | [`show_agent_workspace.request.json`](show_agent_workspace.request.json) | [`show_agent_workspace.reply.json`](show_agent_workspace.reply.json) | The person goes to a thread's Agent's workspace |  |
 | `return_window` | [`return_window.request.json`](return_window.request.json) | [`return_window.reply.json`](return_window.reply.json) | Sends a thread's window back to its Agent's workspace |  |
 | `launching` | [`launching.request.json`](launching.request.json) | [`launching.reply.json`](launching.reply.json) | Says the person started an app |  |
-| `frame_capabilities` | [`frame_capabilities.request.json`](frame_capabilities.request.json) | [`frame_capabilities.reply.json`](frame_capabilities.reply.json) | Reports support for frame style version 1, blur and shadows | Both renderers |
-| `set_frame_style` | [`set_frame_style.request.json`](set_frame_style.request.json) | [`set_frame_style.reply.json`](set_frame_style.reply.json) | Sets colors, border, radius, shadow and opacity together | |
+| `frame_capabilities` | [`frame_capabilities.request.json`](frame_capabilities.request.json) | [`frame_capabilities.reply.json`](frame_capabilities.reply.json) | Reports support for frame style version 1, blur, shadows and icon treatments | Both renderers |
+| `set_frame_style` | [`set_frame_style.request.json`](set_frame_style.request.json) | [`set_frame_style.reply.json`](set_frame_style.reply.json) | Sets colors, border, radius, shadow, opacity and icon treatment together | |
 | `set_theme` | [`set_theme.request.json`](set_theme.request.json) | [`set_theme.reply.json`](set_theme.reply.json) | Sets the colours of the frames and the background |  |
 | `lock` | [`lock.request.json`](lock.request.json) | [`lock.reply.json`](lock.reply.json) | Locks the desktop. `locked` comes before the reply |  |
 | `unlock` | [`unlock.request.json`](unlock.request.json) | [`unlock.reply.json`](unlock.reply.json) | Unlocks the desktop, where no unlock authority listens. `unlocked` comes before the reply |  |

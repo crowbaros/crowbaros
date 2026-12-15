@@ -447,7 +447,7 @@ impl State {
             xdg_toplevel::Request::SetAppId { app_id } => {
                 if self.xdg[&surface].toplevel.app_id != app_id {
                     if self.xdg[&surface].mapped {
-                        let icon = crate::model::frame::icon(&app_id, self.frame_palette().ink);
+                        let icon = self.frame_icon(&app_id);
                         self.set_frame_icon(surface, icon);
                     }
                     self.xdg_mut(surface).toplevel.app_id = app_id;

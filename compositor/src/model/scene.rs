@@ -1,17 +1,29 @@
 mod material;
 
-use crate::{geometry::Rect, model::ids::SurfaceId};
+use crate::{
+    geometry::Rect,
+    model::{frame::IconTreatment, ids::SurfaceId},
+};
 pub(crate) use material::{FrameStyle, Tile};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct FrameTheme {
     colors: [u32; 3],
     style: FrameStyle,
+    icons: IconTreatment,
 }
 
 impl FrameTheme {
-    pub(crate) fn new(colors: [u32; 3], style: FrameStyle) -> Self {
-        Self { colors, style }
+    pub(crate) fn new(colors: [u32; 3], style: FrameStyle, icons: IconTreatment) -> Self {
+        Self { colors, style, icons }
+    }
+
+    pub(crate) fn plain(colors: [u32; 3]) -> Self {
+        Self::new(colors, FrameStyle::default(), IconTreatment::default())
+    }
+
+    pub(crate) fn icons(self) -> IconTreatment {
+        self.icons
     }
 
     pub(crate) fn focused(self) -> u32 {

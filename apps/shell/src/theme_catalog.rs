@@ -254,7 +254,11 @@ impl Delivery {
             .filter(|last| self.recovery.accepts_snapshot(&last.saved));
         let frame = previous.is_none_or(|last| {
             let active = &last.saved.catalog.active;
-            active.colors != saved.catalog.active.colors || active.visuals != saved.catalog.active.visuals
+            let next = &saved.catalog.active;
+            active.colors != next.colors
+                || active.visuals != next.visuals
+                || active.icons.resolve(active.studio).treatment.value
+                    != next.icons.resolve(next.studio).treatment.value
         });
         self.retry_picture = image.is_err();
         let image = image.unwrap_or_else(|error| {

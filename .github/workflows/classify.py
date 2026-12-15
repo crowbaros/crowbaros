@@ -71,7 +71,7 @@ SAFE_LOG_RE = re.compile(rb"[^A-Za-z0-9._/-]")
 
 CONTRACTS = b"compositor/tests/fixtures/"
 CONTRACT_READERS = {
-    b"compositor/tests/fixtures/app-ids/": ("crowbaros-lever-settings", "crowbaros-shell"),
+    b"compositor/tests/fixtures/app-ids/": ("crowbar-ui", "crowbaros-lever-settings", "crowbaros-shell"),
     b"compositor/tests/fixtures/ctrl-alt-del/": ("crowbar-helpers",),
     b"compositor/tests/fixtures/frames/": ("crowbar-ipc",),
     b"compositor/tests/fixtures/root-helper-ask/": ("crowbar-helpers", "crowbar-ipc"),
@@ -99,6 +99,7 @@ EMBEDDED_READERS = {
 TEST_READ_PREFIXES = {
     b"apps/shell/assets/": ("crowbar-theme",),
     b"base/desktop/themes/": ("crowbar-actions", "crowbar-theme"),
+    b"compositor/assets/icons/": ("crowbar-ui",),
 }
 
 # Documents a crate's tests read: a change to one is a change to what those tests check.

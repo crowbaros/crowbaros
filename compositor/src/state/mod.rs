@@ -230,7 +230,7 @@ impl State {
             workspace: 1,
             agent_workspaces: crate::model::agent_workspaces::AgentWorkspaces::default(),
             controls: crate::model::control::Controls::default(),
-            theme_colors: FrameTheme::new(Self::DEFAULT_THEME_COLORS, Default::default()),
+            theme_colors: FrameTheme::plain(Self::DEFAULT_THEME_COLORS),
             explicit_sync: crate::model::explicit_sync::ExplicitSync::default(),
             layout: crate::layout::Layout::default(),
             primary: crate::model::primary_selection::PrimarySelections::default(),

@@ -17,7 +17,7 @@ use crate::{
         cursor::Cursor,
         ids::SurfaceId,
         modes::Mode,
-        scene::{Element, FrameStyle, FrameTheme, OutputView, Scene},
+        scene::{Element, FrameTheme, OutputView, Scene},
         windows::Window,
     },
     surface::MAX_SUBSURFACE_DEPTH,
@@ -69,19 +69,22 @@ impl State {
     }
 
     pub(crate) fn set_theme_colors(&mut self, colors: [u32; 3]) {
-        self.set_frames(colors, FrameStyle::default());
+        self.set_frames(FrameTheme::plain(colors));
     }
 
-    pub(crate) fn set_frames(&mut self, colors: [u32; 3], style: FrameStyle) {
-        let theme = FrameTheme::new(colors, style);
+    pub(crate) fn frame_icon(&self, app_id: &str) -> crate::model::frame::Icon {
+        crate::model::frame::icon(app_id, self.frame_palette().ink, self.theme_colors.icons())
+    }
+
+    pub(crate) fn set_frames(&mut self, theme: FrameTheme) {
         if self.theme_colors != theme {
-            let old_ink = self.frame_palette().ink;
+            let previous = (self.frame_palette().ink, self.theme_colors.icons());
             self.theme_colors = theme;
             let ink = self.frame_palette().ink;
-            if old_ink != ink {
+            if previous != (ink, theme.icons()) {
                 let serial = self.next_icon_serial();
                 for window in &mut self.windows {
-                    if window.icon.recolour(ink) {
+                    if window.icon.refresh(ink, theme.icons()) {
                         window.icon_serial = serial;
                     }
                 }

@@ -29,5 +29,9 @@ gpui-component = { workspace = true, optional = true }
 crowbar-spelling = { path = "../crowbar-spelling", features = ["test-support"] }
 gpui = { workspace = true, features = ["test-support"] }
 
+[[example]]
+name = "frame_icons"
+test = true
+
 [lints]
 workspace = true

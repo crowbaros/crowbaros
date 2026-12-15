@@ -151,27 +151,77 @@ impl Palette {
     }
 }
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) enum IconTreatment {
+    #[default]
+    Outline,
+    Solid,
+    Duotone,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Symbol {
+    Agent,
+    Family(&'static [u8; 768]),
+}
+
+impl Symbol {
+    fn for_app(app_id: &str) -> Self {
+        Self::Family(match app_id {
+            "com.crowbaros.StudioSettings" | "com.crowbaros.LeverSettings" => {
+                include_bytes!("../../assets/icons/settings.alpha")
+            }
+            "com.crowbaros.Files" => include_bytes!("../../assets/icons/folder.alpha"),
+            "com.crowbaros.Editor" => include_bytes!("../../assets/icons/pencil.alpha"),
+            "com.crowbaros.Monitor" => include_bytes!("../../assets/icons/monitor.alpha"),
+            "com.crowbaros.Calc" => include_bytes!("../../assets/icons/calculator.alpha"),
+            "com.crowbaros.Software" => include_bytes!("../../assets/icons/package.alpha"),
+            "com.crowbaros.ThemeStudio" => include_bytes!("../../assets/icons/palette.alpha"),
+            "com.crowbaros.Viewer" | "mpv" => include_bytes!("../../assets/icons/image.alpha"),
+            "com.crowbaros.Agent" => return Self::Agent,
+            "foot" | "footclient" | "foot-server" => include_bytes!("../../assets/icons/terminal.alpha"),
+            "chromium" | "chromium-browser" => include_bytes!("../../assets/icons/browser.alpha"),
+            _ => include_bytes!("../../assets/icons/application.alpha"),
+        })
+    }
+
+    fn mask(self, treatment: IconTreatment) -> &'static [u8; 256] {
+        let Self::Family(views) = self else {
+            return include_bytes!("../../assets/robot.alpha");
+        };
+        let index = match treatment {
+            IconTreatment::Outline => 0,
+            IconTreatment::Solid => 1,
+            IconTreatment::Duotone => 2,
+        };
+        &views.as_chunks::<256>().0[index]
+    }
+}
+
 #[derive(PartialEq, Eq)]
 pub(crate) enum Icon {
-    Symbol(Image),
+    Symbol(Symbol, Image),
     Launcher(Image),
 }
 
 impl Icon {
     pub(crate) fn image(&self) -> &Image {
         match self {
-            Self::Symbol(image) | Self::Launcher(image) => image,
+            Self::Symbol(_, image) | Self::Launcher(image) => image,
         }
     }
 
-    pub(crate) fn recolour(&mut self, ink: u32) -> bool {
-        let Self::Symbol(image) = self else {
+    pub(crate) fn refresh(&mut self, ink: u32, treatment: IconTreatment) -> bool {
+        let Self::Symbol(symbol, image) = self else {
             return false;
         };
-        for pixel in &mut image.pixels {
-            *pixel = premultiply(ink, *pixel >> 24);
+        let mut changed = false;
+        for (pixel, alpha) in image.pixels.iter_mut().zip(symbol.mask(treatment)) {
+            let tinted = premultiply(ink, u32::from(*alpha));
+            changed |= *pixel != tinted;
+            *pixel = tinted;
         }
-        true
+        changed
     }
 }
 
@@ -180,25 +230,10 @@ fn premultiply(rgb: u32, alpha: u32) -> u32 {
     alpha << 24 | channel(16) << 16 | channel(8) << 8 | channel(0)
 }
 
-pub(crate) fn icon(app_id: &str, ink: u32) -> Icon {
-    let mask = match app_id {
-        "com.crowbaros.StudioSettings" | "com.crowbaros.LeverSettings" => include_bytes!("../../assets/settings.alpha"),
-        "com.crowbaros.Files" => include_bytes!("../../assets/files.alpha"),
-        "com.crowbaros.Editor" => include_bytes!("../../assets/pencil.alpha"),
-        "com.crowbaros.Monitor" => include_bytes!("../../assets/display.alpha"),
-        "com.crowbaros.Calc" | "com.crowbaros.Software" => include_bytes!("../../assets/apps.alpha"),
-        "com.crowbaros.ThemeStudio" => include_bytes!("../../assets/palette.alpha"),
-        "com.crowbaros.Viewer" | "mpv" => include_bytes!("../../assets/image.alpha"),
-        "com.crowbaros.Agent" => include_bytes!("../../assets/robot.alpha"),
-        "foot" | "footclient" | "foot-server" => include_bytes!("../../assets/terminal.alpha"),
-        "chromium" | "chromium-browser" => include_bytes!("../../assets/browser.alpha"),
-        _ => include_bytes!("../../assets/application.alpha"),
-    };
-    Icon::Symbol(Image {
-        width: 16,
-        height: 16,
-        pixels: mask.iter().map(|a| premultiply(ink, u32::from(*a))).collect(),
-    })
+pub(crate) fn icon(app_id: &str, ink: u32, treatment: IconTreatment) -> Icon {
+    let mut icon = Icon::Symbol(Symbol::for_app(app_id), Image::new(16, 16));
+    icon.refresh(ink, treatment);
+    icon
 }
 
 pub(crate) fn decode_icon(text: &str) -> Option<Icon> {
@@ -242,15 +277,48 @@ mod tests {
 
     #[test]
     fn only_built_in_icons_change_ink_even_when_the_launcher_sends_the_same_pixels() {
-        let mut symbol = icon("com.crowbaros.Files", 0xff22_2222);
+        let mut symbol = icon("com.crowbaros.Files", 0xff22_2222, IconTreatment::Outline);
         let mut supplied = Icon::Launcher(symbol.image().clone());
         assert!(symbol != supplied);
         let original = symbol.image().clone();
-        assert!(symbol.recolour(0xffe5_e5e5));
-        assert!(!supplied.recolour(0xffe5_e5e5));
+        assert!(symbol.refresh(0xffe5_e5e5, IconTreatment::Outline));
+        assert!(!supplied.refresh(0xffe5_e5e5, IconTreatment::Outline));
         assert_eq!(supplied.image(), &original);
         assert_ne!(symbol.image(), &original);
-        assert!(symbol.recolour(0xff22_2222));
+        assert!(symbol.refresh(0xff22_2222, IconTreatment::Outline));
         assert_eq!(symbol.image(), &original);
+    }
+
+    #[test]
+    fn the_window_symbols_match_the_shells_desktop_ids() {
+        use crate::json::{Value, parse_object};
+
+        let written = parse_object(include_str!("../../tests/fixtures/app-ids/window-icons.json")).unwrap();
+        for (app_id, name) in written {
+            let Value::String(name) = name else {
+                panic!("expected a symbol name")
+            };
+            let Symbol::Family(views) = Symbol::for_app(&app_id) else {
+                panic!("expected a native icon")
+            };
+            let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+                .join("assets/icons")
+                .join(format!("{name}.alpha"));
+            assert_eq!(views.as_slice(), std::fs::read(path).unwrap(), "{app_id}");
+        }
+    }
+
+    #[test]
+    fn the_agent_mark_ignores_treatments_and_unknown_apps_keep_a_window() {
+        let mut agent = icon("com.crowbaros.Agent", 0xffffffff, IconTreatment::Outline);
+        let mut fallback = icon("org.example.Files", 0xffffffff, IconTreatment::Outline);
+        assert!(
+            matches!(fallback, Icon::Symbol(Symbol::Family(views), _) if views == include_bytes!("../../assets/icons/application.alpha"))
+        );
+        for treatment in [IconTreatment::Solid, IconTreatment::Duotone, IconTreatment::Outline] {
+            assert!(!agent.refresh(0xffffffff, treatment));
+            assert!(fallback.refresh(0xffffffff, treatment));
+            assert!(!fallback.refresh(0xffffffff, treatment));
+        }
     }
 }

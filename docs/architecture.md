@@ -133,10 +133,19 @@ inside the frame. Fulcrum derives the bar, controls and built-in symbols
 from the desktop canvas. On its control channel the shell asks for
 [`frame_capabilities`](../compositor/tests/fixtures/shell-control/README.md#window-frames)
 and remembers the reply for that connection. It sends the three colors
-and bounded frame measurements together in `set_frame_style`. A missing
+and bounded frame measurements together in `set_frame_style`. If Fulcrum
+also advertises `icons`, the same message names the resolved symbol
+treatment. A peer without that field uses Outline. A missing frame
 capability or rejected update leaves the color-only `set_theme` path
 available. The border, top corners and shadow affect drawing only.
 Fulcrum keeps the titlebar height, resize targets and tile bounds fixed.
+
+The [window symbol list](../compositor/tests/fixtures/app-ids/window-icons.json)
+holds the shell and Fulcrum to the same names. The shell draws the
+[shared SVGs](../libs/crowbar-ui/assets/icons/README.md). Fulcrum embeds
+[16 px masks](../compositor/assets/README.md) made with that renderer.
+The Agent keeps its own mark. Neither workspace depends on the other's
+renderer. A treatment change updates built-in symbols in place.
 
 The shell can supply a 16px launcher icon over the same channel. Fulcrum preserves
 the supplied colors, decodes a fixed number of pixels and opens no path

@@ -314,8 +314,14 @@ class Changes(unittest.TestCase):
         self.assertIn('crowbar-theme', needs['rust_packages'].split())
         self.assertIn('crowbaros-shell', needs['interface_packages'].split())
 
+    def test_a_frame_mask_checks_both_the_renderer_and_the_icon_source(self):
+        head = self.commit({'compositor/assets/icons/folder.alpha': 'mask'})
+        needs = self.needs(base=self.first, head=head)
+        self.assertEqual(needs['compositor'], 'true')
+        self.assertIn('crowbar-ui', needs['interface_packages'].split())
+
     def test_a_directory_a_crates_tests_read_runs_that_crate(self):
-        dir_to_pkg, _, _ = classify.load_workspace_graph(REPO_ROOT)
+        dir_to_pkg, _, gpui_pkgs = classify.load_workspace_graph(REPO_ROOT)
         pkg_to_dir = {pkg: d for d, pkg in dir_to_pkg.items()}
         for prefix, readers in classify.TEST_READ_PREFIXES.items():
             directory = prefix.decode().rstrip('/')
@@ -330,7 +336,8 @@ class Changes(unittest.TestCase):
                     before = self.git('rev-parse', 'HEAD')
                     head = self.commit({f'{directory}/{reader}/theme.json': '{}\n'})
                     needs = self.needs(base=before, head=head)
-                    self.assertIn(reader, needs['rust_packages'].split())
+                    group = 'interface_packages' if reader in gpui_pkgs else 'rust_packages'
+                    self.assertIn(reader, needs[group].split())
 
     def test_a_document_a_crates_tests_read_runs_that_crate(self):
         dir_to_pkg, _, _ = classify.load_workspace_graph(REPO_ROOT)
