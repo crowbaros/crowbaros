@@ -320,7 +320,9 @@ fn styled_selectable(spec: StyledLineSpec<'_>, sel: &SelectionRenderCtx<'_>) -> 
             };
         };
         let face = if look.code {
-            font("IBM Plex Mono")
+            let mut face = font("IBM Plex Mono");
+            face.weight = FontWeight::MEDIUM;
+            face
         } else if look.strong {
             plain(FontWeight::BOLD)
         } else if look.emphasis {
@@ -333,7 +335,7 @@ fn styled_selectable(spec: StyledLineSpec<'_>, sel: &SelectionRenderCtx<'_>) -> 
             len,
             font: face,
             color,
-            background_color: look.code.then(|| rgb(style::block_fill(p)).into()),
+            background_color: None,
             underline: look.link.is_some().then_some(UnderlineStyle {
                 color: Some(color),
                 thickness: px(1.),
