@@ -499,6 +499,8 @@ impl AgentController {
                     effects.push(AgentEffect::NotifyDrawer);
                 } else if self.in_hand.confirm_delete() {
                     self.apply_action(ThreadAction::CancelDelete, &mut effects);
+                } else if self.confirm_promotion() {
+                    self.apply_action(ThreadAction::CancelPromotion, &mut effects);
                 } else if self.project_form_open() {
                     self.apply_action(ThreadAction::CancelMakeProject, &mut effects);
                 } else if self.menu().is_some() {

@@ -1925,6 +1925,8 @@ fn review_group_progress_keeps_the_work_first_and_only_folds_success() {
     let separate = ReviewGroup::new(&promoted, std::slice::from_ref(&waiting), true, None, 30);
     assert!(!separate.attention);
     assert_eq!(separate.progress, "1 working · 1 independent · 1 done");
+    let offline = ReviewGroup::new(&promoted, std::slice::from_ref(&waiting), false, None, 30);
+    assert_eq!(offline.progress, "2 offline · 1 done");
     promoted[2].state = TaskState::Done;
     promoted[2].ended = Some(31);
     let later = ReviewGroup::new(&promoted, std::slice::from_ref(&waiting), true, None, 35);

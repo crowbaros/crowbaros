@@ -19,13 +19,13 @@ enum Activity {
 
 impl Activity {
     fn of(task: &TaskSummary, child: Option<&ThreadSummary>, online: bool) -> Self {
-        if task.independent && task.state.is_active() {
-            return Self::Independent;
-        }
         let child = child.filter(|_| !task.independent);
         let active = task.state.is_active() || child.is_some_and(|c| c.working || c.waiting);
         if active && !online {
             return Self::Offline;
+        }
+        if active && task.independent {
+            return Self::Independent;
         }
         if child.is_some_and(|c| c.waiting) {
             return Self::Waiting;

@@ -8648,6 +8648,11 @@ fn promotion_confirms_the_open_assignment_once_and_preserves_an_unfinished_answe
     assert!(act(&mut ctrl, ThreadAction::AskPromotion("other".into())).is_empty());
     assert!(!act(&mut ctrl, ask.clone()).contains(&command));
     assert!(ctrl.render_snapshot().confirm_promotion);
+    assert!(!ctrl.handle_intent(AgentIntent::Dismiss).contains(&command));
+    assert!(!ctrl.render_snapshot().confirm_promotion);
+    assert_eq!(ctrl.pending_question().unwrap().custom_answer, "Unfinished answer");
+    assert!(act(&mut ctrl, confirm.clone()).is_empty());
+    act(&mut ctrl, ask.clone());
     act(&mut ctrl, ThreadAction::CancelPromotion);
     assert!(!ctrl.render_snapshot().confirm_promotion);
     assert!(act(&mut ctrl, confirm.clone()).is_empty());
