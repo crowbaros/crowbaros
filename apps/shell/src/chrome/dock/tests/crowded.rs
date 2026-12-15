@@ -255,7 +255,7 @@ fn a_dock_press_cannot_open_a_menu_after_scrolling_away_and_back(cx: &mut TestAp
         assert_eq!(
             dock.read(cx).model.read(cx).dock_menu_for,
             Some(crate::dock::Target::App("app-0.desktop".into()))
-        )
+        );
     });
 }
 

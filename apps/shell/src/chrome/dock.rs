@@ -571,7 +571,7 @@ impl Render for Dock {
                     .id(SharedString::from(format!("dock-{id}")))
                     .role(Role::Button)
                     .aria_label(app.name.clone())
-                    .when_some(state.description(), |d, status| d.aria_description(status))
+                    .when_some(state.description(), StatefulInteractiveElement::aria_description)
                     .w(px(fit.slot))
                     .h(px(32.))
                     .flex()
