@@ -211,16 +211,17 @@ impl NetworkPage {
         cx.notify();
     }
 
-    fn submit_passphrase(&mut self, window: Option<&mut Window>, cx: &mut Context<Settings>) {
+    fn submit_passphrase(&mut self, window: Option<&mut Window>, cx: &mut Context<Settings>) -> bool {
         let input = self.passphrase_input.read(cx);
         if !self.state.can_submit_passphrase(input.is_empty(), input.is_composing()) {
-            return;
+            return false;
         }
         let Some(prompt) = self.state.wifi_prompt.clone() else {
-            return;
+            return false;
         };
         let secret = self.passphrase_input.update(cx, crowbar_ui::TextInput::take_text);
         self.connect_wifi_network(prompt.network_path, prompt.ssid, Some(secret), window, cx);
+        true
     }
 
     fn mutate_network(
@@ -487,9 +488,8 @@ impl NetworkPage {
                                 action_chip("wifi-prompt-submit", "Connect", p, can_submit)
                                     .aria_label(format!("Submit passphrase for {}", prompt.ssid))
                                     .aria_disabled(!can_submit)
-                                    .on_click(cx.listener(move |this, _, w, cx| {
-                                        this.navigation.reveal = can_submit;
-                                        this.pages.network.submit_passphrase(Some(w), cx);
+                                    .on_click(cx.listener(|this, _, w, cx| {
+                                        this.navigation.reveal = this.pages.network.submit_passphrase(Some(w), cx);
                                     })),
                             ),
                     ),

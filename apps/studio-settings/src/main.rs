@@ -223,6 +223,7 @@ impl Settings {
         if self.page != next {
             self.pages.active_mut(self.page).on_leave(cx);
             self.navigation.content.set_offset(Default::default());
+            self.navigation.reveal = false;
         }
         self.page = next;
         self.navigation.panel = None;
