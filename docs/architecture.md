@@ -839,8 +839,12 @@ today from the deliveries that establish these guarantees.
 - **One operation serves each entry point.** Use the existing Lever ports
   and typed contracts in `crowbar-protocol` for the drawer, terminal,
   Lever Settings and bridge. Check caller authority separately from who
-  requested the work. Resolve available Models and modes for the chosen
-  directory. Commit the destination and first turn together before launch.
+  requested the work. A drawer start sends the chosen project ID and
+  primary folder together. A terminal start sends its exact working
+  directory for Lever to match. Keep Model, mode and effort lookups with
+  the draft or thread's working directory. Discard late answers after
+  the destination or harness changes. Commit the verified destination
+  and first turn together before launch.
   Reconcile retries by request identity. Publish changes to authorized clients.
   Opening a draft, project or saved record starts no harness session.
 - **The local record serves navigation.** Persist independent drafts and
