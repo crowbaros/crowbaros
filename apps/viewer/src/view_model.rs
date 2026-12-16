@@ -125,9 +125,10 @@ pub(crate) fn thumbnail_windows(top: usize, count: usize, viewport_height: f32) 
     if count == 0 {
         return (0..0, 0..0);
     }
-    let top = top.min(count - 1);
     let visible = (viewport_height.max(0.0) / 160.0).ceil() as usize;
-    let end = top.saturating_add(visible.saturating_add(1).clamp(3, 11)).min(count);
+    let span = visible.saturating_add(1).clamp(3, 11).min(count);
+    let top = top.min(count - span);
+    let end = top + span;
     (
         top.saturating_sub(1)..end,
         top.saturating_sub(2)..end.saturating_add(1).min(count),
@@ -236,6 +237,16 @@ mod tests {
             cache.insert(page, page);
         }
         assert_eq!(cache.request(2).unwrap().pages, vec![31, 32]);
+    }
+
+    #[test]
+    fn jumping_to_the_last_page_loads_the_visible_thumbnails_above_it() {
+        let (wanted, retained) = thumbnail_windows(11, 12, 750.0);
+        for page in 8..12 {
+            assert!(wanted.contains(&page), "missing thumbnail for page {}", page + 1);
+            assert!(retained.contains(&page));
+        }
+        assert_eq!(thumbnail_windows(2, 3, 750.0), (0..3, 0..3));
     }
 
     #[test]
