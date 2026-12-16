@@ -274,11 +274,15 @@ fn timer_ink(p: Palette, opacity: u8) -> u32 {
 
 fn timer_button(timer: QuickTimer, fit: Layout, p: Palette, opacity: u8) -> Option<Stateful<Div>> {
     let compact = fit.timer <= 48.;
-    let (label, value) = match timer.phase {
+    let (label, value, icon) = match timer.phase {
         Phase::Ready => return None,
-        Phase::Running(_) => ("Timer running", timer.formatted()),
-        Phase::Paused => ("Timer paused", timer.formatted()),
-        Phase::Finished => ("Timer complete", if compact { "Done" } else { "Timer done" }.to_owned()),
+        Phase::Running(_) => ("Timer running", timer.formatted(), Icon::Clock),
+        Phase::Paused => ("Timer paused", timer.formatted(), Icon::Pause),
+        Phase::Finished => (
+            "Timer complete",
+            if compact { "Done" } else { "Timer done" }.to_owned(),
+            Icon::Check,
+        ),
     };
     let finished = timer.phase == Phase::Finished;
     let paused = timer.phase == Phase::Paused;
@@ -317,19 +321,18 @@ fn timer_button(timer: QuickTimer, fit: Layout, p: Palette, opacity: u8) -> Opti
         .font_weight(face.emphasis())
         .when(finished || paused && fit.timer == 0., |d| d.bg(rgb(p.surface)))
         .hover(move |s| s.bg(rgb(p.surface_elevated)))
-        .when(paused && fit.timer > 0., |d| {
+        .when(!compact || paused && fit.timer > 0., |d| {
             d.child(
                 div()
                     .flex()
-                    .items_center()
                     .justify_center()
                     .w(px(if compact { 6. } else { 13. }))
-                    .gap(px(2.))
-                    .children((0..2).map(|_| div().w(px(2.)).h(px(9.)).rounded(px(1.)).bg(rgb(color)))),
+                    .child(
+                        p.icon(icon, color, 13.)
+                            .flex_none()
+                            .debug_selector(move || format!("Timer icon: {}", icon.name())),
+                    ),
             )
-        })
-        .when(!compact && !paused, |d| {
-            d.child(p.icon(if finished { Icon::Check } else { Icon::Clock }, color, 13.))
         })
         .child(div().whitespace_nowrap().child(value));
     Some(button)

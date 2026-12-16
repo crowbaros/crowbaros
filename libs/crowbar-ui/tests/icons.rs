@@ -52,6 +52,8 @@ fn status_changes_retain_a_readable_shape_without_any_color() -> gpui::Result<()
         (Icon::Wifi, Icon::WifiOff),
         (Icon::Bluetooth, Icon::BluetoothOff),
         (Icon::Clock, Icon::Check),
+        (Icon::Clock, Icon::Pause),
+        (Icon::Pause, Icon::Check),
         (Icon::Folder, Icon::FolderPlus),
         (Icon::Plus, Icon::Minus),
         (Icon::ArrowUp, Icon::ArrowDown),

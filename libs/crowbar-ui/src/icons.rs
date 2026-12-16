@@ -87,6 +87,7 @@ catalog! {
     Package => "package",
     Palette => "palette",
     PanelRight => "panel-right",
+    Pause => "pause",
     Pencil => "pencil",
     Pictures => "pictures",
     Pin => "pin",
