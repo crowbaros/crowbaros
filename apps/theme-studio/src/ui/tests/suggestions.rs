@@ -460,3 +460,19 @@ fn refreshing_a_removed_set_from_dismiss_returns_focus_to_the_library(cx: &mut T
     keys(cx, "ctrl-shift-b home ctrl-shift-d");
     assert_eq!(drafts::summaries(&paths).unwrap().len(), 3);
 }
+
+#[gpui::test]
+fn a_prepared_gallery_starts_with_keyboard_access_to_the_selected_draft(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let store = ThemeStore::new(dir.path().join("config"), dir.path().join("system"));
+    let paths = AppearancePaths::from(&store);
+    drafts::suggest(&paths, Some("nord")).unwrap();
+    cx.update(init);
+    let (studio, cx) = window(cx, store.clone(), None);
+    keys(cx, "down enter");
+    assert!(!cx.did_prompt_for_paths());
+    cx.update(|_, cx| {
+        assert_eq!(studio.read(cx).design.as_ref().unwrap().name, "Nord Clay");
+    });
+    assert!(store.saved_appearance().unwrap().is_none());
+}

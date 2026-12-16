@@ -439,6 +439,7 @@ impl Studio {
         let paths = self.paths.clone();
         let saving_draft = matches!(job, Job::Save(_));
         let initial = self.library.themes.is_empty();
+        let landing = initial && matches!(job, Job::Refresh);
         let refresh = initial
             || matches!(
                 job,
@@ -501,7 +502,9 @@ impl Studio {
                         s.controls.handle(StudioControl::DraftAction, cx).focus(w, cx);
                     }
                 }
-                if restore_row {
+                if landing && s.library.request().is_some() {
+                    s.browse(Section::Drafts, w, cx);
+                } else if restore_row {
                     s.controls.handle(s.library.current(), cx).focus(w, cx);
                 } else if !s.focus.contains_focused(w, cx) {
                     s.focus_editor(w, cx);
@@ -637,6 +640,7 @@ impl Studio {
             self.focus_editor(w, cx);
             self.name.update(cx, |field, cx| field.select_all(w, cx));
             self.message = "Name in use. Rename and save the draft.".into();
+            self.brief_notice = Some((self.message.clone(), "Rename first."));
             self.error = true;
         } else {
             self.library.open = false;
