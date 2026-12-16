@@ -240,3 +240,32 @@ fn a_contrast_notice_keeps_the_saved_name_readable_at_desktop_width(cx: &mut Tes
             .is_some()
     );
 }
+
+#[gpui::test]
+fn fullscreen_keeps_switch_and_save_rings_inside_the_desktop_focus_frame(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let (paths, backends) = fake_backends(&dir);
+    cx.update(crate::bind_settings_keys);
+    let (_, cx) = cx.add_window_view(|w, cx| Settings::new(paths, backends, w, cx));
+    resize(cx, 800., 640.);
+    keypress(cx, "f11");
+    assert!(cx.update(|w, _| w.is_fullscreen()));
+    cx.simulate_keystrokes("tab tab tab tab tab tab tab tab");
+    cx.run_until_parked();
+    resize(cx, 213., 133.);
+    let ring = |cx: &mut gpui::VisualTestContext, role, name: &str| {
+        focused(cx, role, name);
+        let bounds = assert_window_tree(cx).find(role, name).unwrap().bounds.unwrap();
+        let scale = cx.update(|w, _| f64::from(w.scale_factor()));
+        assert!(bounds.y1 <= (133. - 2. - 4.) * scale, "{name}: {bounds:?} at {scale}");
+    };
+    ring(cx, Role::Switch, "High contrast");
+    keypress(cx, "shift-tab");
+    ring(cx, Role::Switch, "Reduced motion preference");
+    keypress(cx, "tab");
+    keypress(cx, "space");
+    keypress(cx, "tab");
+    ring(cx, Role::Button, "Undo");
+    keypress(cx, "tab");
+    ring(cx, Role::Button, "Save changes");
+}
