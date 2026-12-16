@@ -50,6 +50,8 @@ pub struct DraftSummary {
 struct Original {
     variant: Appearance,
     colors: ThemeColors,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    credit: Option<String>,
 }
 
 fn copy_name(mut name: String) -> String {
@@ -122,6 +124,9 @@ impl Draft {
                 .ok_or_else(|| ActionError::unavailable("A picture is missing from this theme."))?;
             pictures.push(Picture::from_theme(&path, name.clone())?);
         }
+        let credit = theme
+            .palette_credit()
+            .map_err(|e| ActionError::internal(e.to_string()))?;
         let mut colors = theme.colors;
         let plan = ColorPlan::from_palette(theme.appearance, &mut colors);
         let mut samples = Vec::new();
@@ -154,6 +159,7 @@ impl Draft {
             original: Some(Original {
                 variant: theme.appearance,
                 colors,
+                credit,
             }),
             samples,
             pictures,

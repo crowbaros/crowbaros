@@ -187,6 +187,7 @@ fn load_family(collection: &Path, folder: &str) -> Option<Vec<Theme>> {
             id,
             name,
             author: family.author.clone(),
+            credits: None,
             appearance: variant.appearance,
             colors: variant.colors,
             backgrounds,

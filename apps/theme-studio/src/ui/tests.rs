@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MIT
 mod colors;
 mod compare;
+mod export;
 mod wallpapers;
 use super::{Root, Studio, init};
 use crowbar_theme::ThemeStore;

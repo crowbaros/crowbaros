@@ -31,6 +31,15 @@ fn installed_families_match_the_resolver_including_the_start_of_each_cycle() {
     for theme in &themes {
         assert!(ids.insert(&theme.id));
         assert!(names.insert(&theme.name));
+        let credit = theme.palette_credit().unwrap().unwrap();
+        assert!(
+            credit.contains(&theme.id) && credit.contains(&theme.author) && credit.contains("MIT"),
+            "{credit}"
+        );
+        assert!(credit.chars().count() <= 128);
+        let mut personal = theme.clone();
+        personal.builtin = false;
+        assert_eq!(personal.palette_credit().unwrap(), None);
     }
     let mut installed_variants = std::collections::BTreeSet::new();
     for id in ORIGINALS.lines().chain(community) {

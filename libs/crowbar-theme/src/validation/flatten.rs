@@ -74,13 +74,16 @@ impl ResolvedBundle {
             {
                 fields.remove("license");
             }
-            let details = [&source.author, &source.credits, &source.license]
+            let details = [&source.author, &source.license]
                 .into_iter()
                 .flatten()
                 .map(String::as_str)
                 .collect::<Vec<_>>();
             if !details.is_empty() {
                 credits.push(format!("{pin} — {}", details.join(", ")));
+                credits.extend(source.credits.iter().cloned());
+            } else if let Some(text) = &source.credits {
+                credits.push(format!("{pin} — {text}"));
             }
         }
         if !credits.is_empty() {
@@ -98,7 +101,7 @@ impl ResolvedBundle {
 }
 
 impl Attribution {
-    fn complete(&self) -> bool {
+    pub(super) fn complete(&self) -> bool {
         self.license.is_some() && (self.author.is_some() || self.credits.is_some())
     }
 }

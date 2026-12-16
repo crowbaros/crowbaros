@@ -139,6 +139,7 @@ pub fn nullkeel_dark() -> Theme {
         id: "nullkeel-dark".into(),
         name: "Nullkeel Dark".into(),
         author: "CrowbarOS".into(),
+        credits: None,
         appearance: Appearance::Dark,
         colors: ThemeColors {
             details: crate::details::Details::LINKED,
@@ -175,6 +176,7 @@ pub fn nullkeel_light() -> Theme {
         id: "nullkeel-light".into(),
         name: "Nullkeel Light".into(),
         author: "CrowbarOS".into(),
+        credits: None,
         appearance: Appearance::Light,
         colors: ThemeColors {
             details: crate::details::Details::LINKED,
@@ -212,6 +214,7 @@ pub fn nullkeel_black() -> Theme {
         id: "nullkeel-black".into(),
         name: "Nullkeel Black".into(),
         author: "CrowbarOS".into(),
+        credits: None,
         appearance: Appearance::Dark,
         colors: ThemeColors {
             details: crate::details::Details::LINKED,
@@ -244,6 +247,7 @@ pub fn nullkeel_paper() -> Theme {
         id: "nullkeel-paper".into(),
         name: "Nullkeel Paper".into(),
         author: "CrowbarOS".into(),
+        credits: None,
         appearance: Appearance::WarmPaper,
         colors: ThemeColors {
             details: crate::details::Details::LINKED,
@@ -276,6 +280,7 @@ pub fn nullkeel_mono() -> Theme {
         id: "nullkeel-mono".into(),
         name: "Nullkeel Mono".into(),
         author: "CrowbarOS".into(),
+        credits: None,
         appearance: Appearance::Dark,
         colors: ThemeColors {
             details: crate::details::Details::LINKED,
@@ -308,6 +313,7 @@ pub fn warm_paper() -> Theme {
         id: "warm-paper".into(),
         name: "Warm Paper".into(),
         author: "CrowbarOS".into(),
+        credits: None,
         appearance: Appearance::WarmPaper,
         colors: ThemeColors {
             details: crate::details::Details::LINKED,
@@ -344,6 +350,7 @@ pub fn catppuccin_mocha() -> Theme {
         id: "catppuccin-mocha".into(),
         name: "Catppuccin Mocha".into(),
         author: "Catppuccin Org".into(),
+        credits: None,
         appearance: Appearance::Dark,
         colors: ThemeColors {
             details: crate::details::Details::LINKED,
@@ -376,6 +383,7 @@ pub fn tokyo_night() -> Theme {
         id: "tokyo-night".into(),
         name: "Tokyo Night".into(),
         author: "Enkia and CrowbarOS".into(),
+        credits: None,
         appearance: Appearance::Dark,
         colors: ThemeColors {
             details: crate::details::Details::LINKED,
@@ -408,6 +416,7 @@ pub fn nord() -> Theme {
         id: "nord".into(),
         name: "Nord".into(),
         author: "Sven Greb".into(),
+        credits: None,
         appearance: Appearance::Dark,
         colors: ThemeColors {
             details: crate::details::Details::LINKED,
@@ -440,6 +449,7 @@ pub fn gruvbox_dark() -> Theme {
         id: "gruvbox-dark".into(),
         name: "Gruvbox Dark".into(),
         author: "Pavel Pertsev and CrowbarOS".into(),
+        credits: None,
         appearance: Appearance::Dark,
         colors: ThemeColors {
             details: crate::details::Details::LINKED,

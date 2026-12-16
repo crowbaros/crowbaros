@@ -306,7 +306,13 @@ fn scan_theme_dir(dir: &Path) -> Vec<Theme> {
         }
         theme.backgrounds.retain(|bg| validate_filename(bg).is_ok());
         theme.backgrounds.truncate(16);
-        if theme.name.len() > 128 || theme.author.len() > 128 {
+        if theme.name.len() > 128
+            || theme.author.len() > 128
+            || theme
+                .credits
+                .as_deref()
+                .is_some_and(|c| crate::validate_label(c).is_err())
+        {
             continue;
         }
         theme.root_dir = Some(path);

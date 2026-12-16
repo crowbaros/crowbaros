@@ -243,16 +243,32 @@ fn main() -> std::process::ExitCode {
             size(px(1160.), px(740.))
         };
         let bounds = Bounds::centered(None, dimensions, cx);
+        let saving = picker.as_ref().is_some_and(|spec| spec.save_name.is_some());
+        let display = cx.primary_display().or_else(|| match cx.displays().as_slice() {
+            [only] => Some(only.clone()),
+            _ => None,
+        });
+        let placement = match display.filter(|_| saving).map(|d| d.visible_bounds().size) {
+            Some(room) if room.height < px(300.) => WindowBounds::Fullscreen(bounds),
+            Some(room) if room.width < dimensions.width || room.height < dimensions.height + px(96.) => {
+                WindowBounds::Maximized(bounds)
+            }
+            _ => WindowBounds::Windowed(bounds),
+        };
         #[expect(clippy::expect_used, reason = "startup window creation cannot recover on failure")]
         cx.open_window(
             WindowOptions {
-                window_bounds: Some(WindowBounds::Windowed(bounds)),
+                window_bounds: Some(placement),
                 kind: if parent.is_some() {
                     WindowKind::Dialog
                 } else {
                     WindowKind::Normal
                 },
-                window_min_size: Some(size(px(780.), px(520.))),
+                window_min_size: Some(if saving {
+                    size(px(210.), px(128.))
+                } else {
+                    size(px(780.), px(520.))
+                }),
                 titlebar: Some(TitlebarOptions {
                     title: Some("Files".into()),
                     ..Default::default()

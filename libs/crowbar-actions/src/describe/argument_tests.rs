@@ -1,5 +1,6 @@
 use super::*;
 use crate::appearance::drafts::{ThemeCreateArgs, ThemeDraftsArgs, ThemeEditArgs, ThemeSaveArgs};
+use crate::appearance::export::ThemeExportArgs;
 use crate::appearance::{
     AppearanceGetArgs, AppearanceHistoryArgs, AppearancePinArgs, AppearanceResetArgs, AppearanceSetArgs,
     AppearanceSyncArgs, HistoryTargetArgs, ThemeApplyArgs, ThemeCancelArgs, ThemeFavoriteArgs, ThemeListArgs,
@@ -92,6 +93,7 @@ fn args_type_of(id: ActionId) -> ArgsType {
         ActionId::ThemeCreate => args_type::<ThemeCreateArgs>(),
         ActionId::ThemeEdit => args_type::<ThemeEditArgs>(),
         ActionId::ThemeSave => args_type::<ThemeSaveArgs>(),
+        ActionId::ThemeExport => args_type::<ThemeExportArgs>(),
         ActionId::ThemeFavorite => args_type::<ThemeFavoriteArgs>(),
         ActionId::ThemeApply => args_type::<ThemeApplyArgs>(),
         ActionId::ThemePreview => args_type::<ThemePreviewArgs>(),

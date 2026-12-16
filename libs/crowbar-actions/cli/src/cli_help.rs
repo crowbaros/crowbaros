@@ -86,6 +86,13 @@ pub(crate) fn action_help(id: ActionId) -> String {
                 desc.description
             )
         }
+        ActionId::ThemeExport => format!(
+            "Usage: crowbar theme export --draft <id> --expected-revision <number> --author <credit> --license <terms> [--include-generated] --to <folder> [--confirm <review>] [--json]\n\
+             \x20      crowbar theme export --bundle <path> [--parent <path>]... [--include <wallpaper-id>]... --to <folder> [--confirm <review>] [--json]\n\
+             \x20      crowbar theme export --bundle <v1-path> --author <credit> --license <terms> --to <folder> [--confirm <review>] [--json]\n\
+             \x20      crowbar theme export --input <json|-> [--json]\n\n{}\n\nChoose CC-BY-4.0 or CC0-1.0 for your work. Use absolute paths in JSON input.\n",
+            desc.description
+        ),
         ActionId::ThemeSave => format!(
             "Usage: crowbar theme save <draft-id> --expected-revision <number> [--name <name>] [--json]\n       crowbar theme save --input <json|-> [--json]\n\n{}\n",
             desc.description

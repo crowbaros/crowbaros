@@ -72,6 +72,7 @@ pub(crate) fn parse_action_flags(id: ActionId, flags: &[String]) -> Result<Value
         | ActionId::AppearanceRestore
         | ActionId::ThemeUndo => parse_history_flags(id, flags),
         ActionId::ThemeValidate => parse_theme_validate_flags(flags),
+        ActionId::ThemeExport => parse_theme_export_flags(flags),
         ActionId::ThemeFavorite => match flags {
             [id] if !id.starts_with('-') => Ok(json!({"id": id})),
             [id, remove] if !id.starts_with('-') && remove == "--remove" => Ok(json!({"id": id, "remove": true})),
@@ -716,6 +717,63 @@ fn parse_draft_flags(id: ActionId, flags: &[String]) -> Result<Value, ActionErro
         let draft = args.remove("id").ok_or_else(usage)?;
         return Ok(json!({"id":draft,"draft":args}));
     }
+    Ok(Value::Object(args))
+}
+
+fn parse_theme_export_flags(flags: &[String]) -> Result<Value, ActionError> {
+    let usage = || ActionError::invalid_input(super::action_help(ActionId::ThemeExport).trim_end());
+    let path = |value: &str| -> Result<Value, ActionError> {
+        let path = std::path::absolute(value).map_err(|_| usage())?;
+        Ok(Value::from(path.to_str().ok_or_else(usage)?))
+    };
+    let mut args = Map::new();
+    let mut source = Map::new();
+    let mut parents = Vec::new();
+    let mut include = Vec::new();
+    let mut words = flags.iter().map(String::as_str);
+    while let Some(word) = words.next() {
+        let (flag, inline) = split_flag(word);
+        let mut value = || {
+            inline
+                .or_else(|| words.next().filter(|s| !s.starts_with("--")))
+                .filter(|s| !s.is_empty())
+                .ok_or_else(usage)
+        };
+        let (object, key, item) = match flag {
+            "--to" => (&mut args, "destination", path(value()?)?),
+            "--confirm" => (&mut args, "confirm", Value::from(value()?)),
+            "--bundle" => (&mut source, "bundle", path(value()?)?),
+            "--draft" | "--author" | "--license" => (&mut source, &flag[2..], Value::from(value()?)),
+            "--expected-revision" => (
+                &mut source,
+                "expected_revision",
+                Value::from(value()?.parse::<u64>().map_err(|_| usage())?),
+            ),
+            "--include-generated" if inline.is_none() => (&mut source, "include_generated", Value::Bool(true)),
+            "--parent" => {
+                parents.push(path(value()?)?);
+                continue;
+            }
+            "--include" => {
+                include.push(Value::from(value()?));
+                continue;
+            }
+            _ => return Err(usage()),
+        };
+        if object.insert(key.into(), item).is_some() {
+            return Err(usage());
+        }
+    }
+    if !args.contains_key("destination") || source.contains_key("draft") == source.contains_key("bundle") {
+        return Err(usage());
+    }
+    if !parents.is_empty() {
+        source.insert("parents".into(), Value::Array(parents));
+    }
+    if !include.is_empty() {
+        source.insert("include".into(), Value::Array(include));
+    }
+    args.insert("source".into(), Value::Object(source));
     Ok(Value::Object(args))
 }
 

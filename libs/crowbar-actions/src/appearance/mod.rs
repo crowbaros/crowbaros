@@ -2,6 +2,7 @@
 //! Shared actions for theme, wallpaper, Studio Mode and reduced motion.
 
 pub mod drafts;
+pub mod export;
 mod favorites;
 mod ghostty;
 mod history;

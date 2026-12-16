@@ -379,3 +379,244 @@ fn aggregate_image_limit_counts_previews_and_ancestor_bytes_before_decode() {
     assert_eq!(error.path(), "wallpapers.scene.file");
     assert!(error.to_string().contains("128 MiB"), "{error}");
 }
+
+#[test]
+fn a_portable_copy_reopens_with_reviewed_pixels_credits_and_fallbacks() {
+    let root = tempfile::tempdir().unwrap();
+    let mut catalog = LocalCatalog::new();
+    let credit = |mut theme: Value, author: &str| {
+        theme["author"] = json!(author);
+        theme["license"] = json!("CC-BY-4.0");
+        theme
+    };
+    let mut base = credit(harbor(), "Bay");
+    base["wallpapers"] = json!({
+        "sea":{"file":"local-name.png","author":"Ink","credits":"Study","license":"CC0"},
+        "private":{"file":"portrait.png"},
+        "no":{"file":"no.png","author":"Studio","license":"All rights reserved"},
+        "spare":{"file":"extra.png","author":"Artist","license":"CC0"},
+        "unsafe":{"file":"unsafe.png","author":"/home/example/photo","license":"CC0"}
+    });
+    base["previews"] = json!({"tablet":{"file":"shot.png"}});
+    base["variants"]["dark"]["wallpapers"] = json!(["private", "sea", "no", "unsafe"]);
+    base["variants"]["dark"]["default_wallpaper"] = json!("private");
+    let parent = install(root.path(), &mut catalog, &base);
+    fs::create_dir(parent.join("previews")).unwrap();
+    png(&parent.join("previews/shot.png"));
+    fs::create_dir(parent.join("wallpapers")).unwrap();
+    for file in ["local-name.png", "portrait.png", "no.png", "extra.png", "unsafe.png"] {
+        png(&parent.join("wallpapers").join(file));
+    }
+    let sea = parent.join("wallpapers/local-name.png");
+    let mut original = fs::read(&sea).unwrap();
+    original.extend_from_slice(b"private image metadata");
+    fs::write(&sea, &original).unwrap();
+    let middle = install(root.path(), &mut catalog, &credit(derived("tide", "harbor"), "Tide"));
+    let mut child = credit(derived("sky", "tide"), "Cloud");
+    child["variants"]["paper"] = json!({"appearance":"warm-paper","wallpapers":["private"]});
+    child["defaults"] = json!({"colors":{"accent":"#fdb501","details":{"comment":"#00ccff"}}});
+    let leaf = install(root.path(), &mut catalog, &child);
+    let parents = [middle, parent];
+    for wrong in [
+        vec![],
+        vec![parents[1].clone()],
+        vec![parents[0].clone()],
+        vec![parents[0].clone(), parents[1].clone(), leaf.clone()],
+    ] {
+        assert!(resolve_chain(&leaf, &wrong).is_err());
+    }
+    let source = resolve_chain(&leaf, &parents).unwrap();
+    let expected = source.variants["dark"].colors.clone();
+    let copy = source.portable(&["sea", "private", "no", "unsafe", "spare"]).unwrap();
+    assert_eq!(copy.wallpapers.len(), 1);
+    assert_eq!(
+        copy.manifest["wallpapers"]["sea"],
+        json!({"file":"sea.png","author":"Ink","credits":"Study","license":"CC0"})
+    );
+    assert_eq!(copy.manifest["variants"]["dark"]["default_wallpaper"], "sea");
+    assert!(copy.manifest["variants"]["paper"].get("default_wallpaper").is_none());
+    assert!(copy.manifest["variants"]["paper"].get("wallpapers").is_none());
+    assert_eq!(copy.excluded.len(), 5);
+    let credits = copy.manifest["credits"].as_str().unwrap();
+    assert!(credits.contains("Bay") && credits.contains("Tide"));
+    assert!(credits.contains("harbor@1.0.0 (dark) — Bay"));
+    assert!(credits.contains("tide@1.0.0 (dark) — Tide"));
+    assert!(!copy.manifest.to_string().contains("local-name"));
+    assert!(!copy.manifest.to_string().contains("/home/"));
+    assert!(!copy.wallpapers["sea.png"].windows(7).any(|bytes| bytes == b"private"));
+    assert_eq!(fs::read(&sea).unwrap(), original);
+    assert_eq!(
+        image::load_from_memory(&original).unwrap(),
+        image::load_from_memory(&copy.wallpapers["sea.png"]).unwrap()
+    );
+    root.close().unwrap();
+    let fresh = tempfile::tempdir().unwrap();
+    write(fresh.path(), &copy.manifest);
+    fs::create_dir(fresh.path().join("wallpapers")).unwrap();
+    fs::write(fresh.path().join("wallpapers/sea.png"), &copy.wallpapers["sea.png"]).unwrap();
+    copy.verify(fresh.path()).unwrap();
+    let reread = resolve_bundle(fresh.path(), &LocalCatalog::new()).unwrap();
+    assert_eq!(reread.variants["dark"].colors, expected);
+    assert!(reread.report.export_restrictions.is_empty());
+    let again = reread.portable(&["sea"]).unwrap();
+    assert_eq!(again.manifest, copy.manifest);
+    assert_eq!(again.manifest.to_string(), copy.manifest.to_string());
+    assert_eq!(again.wallpapers, copy.wallpapers);
+    for name in [".hidden", "wallpapers/old.png"] {
+        let private = fresh.path().join(name);
+        fs::write(&private, "unreviewed file").unwrap();
+        assert!(copy.verify(fresh.path()).is_err(), "{name}");
+        fs::remove_file(private).unwrap();
+    }
+    let mut altered = copy.manifest.clone();
+    altered["variants"]["dark"]["colors"]["accent"] = json!("#012345");
+    write(fresh.path(), &altered);
+    assert!(copy.verify(fresh.path()).is_err());
+    write(fresh.path(), &copy.manifest);
+    RgbaImage::from_pixel(1, 1, Rgba([9, 10, 11, 255]))
+        .save(fresh.path().join("wallpapers/sea.png"))
+        .unwrap();
+    assert!(copy.verify(fresh.path()).is_err());
+}
+
+#[test]
+fn a_portable_parent_keeps_each_ancestor_credit_through_another_export() {
+    let originals = tempfile::tempdir().unwrap();
+    let mut catalog = LocalCatalog::new();
+    let mut base = harbor();
+    base["author"] = json!("Bay");
+    base["license"] = json!("MIT");
+    let parent = install(originals.path(), &mut catalog, &base);
+    let mut middle = derived("tide", "harbor");
+    middle["author"] = json!("Tide");
+    middle["license"] = json!("MIT");
+    let middle = install(originals.path(), &mut catalog, &middle);
+    let standalone = resolve_chain(&middle, &[parent]).unwrap().portable(&[]).unwrap();
+    let publish = |folder: &Path, copy: &PortableBundle| {
+        write(folder, &copy.manifest);
+        for (file, text) in &copy.notices {
+            fs::write(folder.join(file), text).unwrap();
+        }
+        copy.verify(folder).unwrap();
+    };
+    let first = tempfile::tempdir().unwrap();
+    publish(first.path(), &standalone);
+    let mut leaf = derived("sea", "tide");
+    leaf["author"] = json!("Sea");
+    leaf["license"] = json!("MIT");
+    let leaf = install(originals.path(), &mut catalog, &leaf);
+    let release = resolve_chain(&leaf, &[first.path().to_owned()])
+        .unwrap()
+        .portable(&[])
+        .unwrap();
+    first.close().unwrap();
+    originals.close().unwrap();
+    let final_copy = tempfile::tempdir().unwrap();
+    publish(final_copy.path(), &release);
+    let again = resolve_chain(final_copy.path(), &[]).unwrap().portable(&[]).unwrap();
+    assert_eq!(again.manifest.to_string(), release.manifest.to_string());
+    assert_eq!(again.notices, release.notices);
+    for pin in ["harbor@1.0.0 (dark) — Bay, MIT", "tide@1.0.0 (dark) — Tide, MIT"] {
+        assert!(again.manifest["credits"].as_str().unwrap().contains(pin));
+        assert!(again.notices["MIT.txt"].contains(pin));
+    }
+}
+
+#[test]
+fn a_portable_list_without_a_default_starts_with_its_first_permitted_wallpaper() {
+    let root = tempfile::tempdir().unwrap();
+    let mut design = harbor();
+    design["author"] = json!("Bay");
+    design["license"] = json!("MIT");
+    design["variants"]["dark"]["wallpapers"] = json!(["unsafe", "sea", "bay"]);
+    design["wallpapers"] = json!({
+        "sea":{"file":"sea.png","author":"Sea","license":"MIT"},
+        "bay":{"file":"bay.png","author":"Bay","license":"CC0"},
+        "unsafe":{"file":"portrait.png"}
+    });
+    fs::create_dir(root.path().join("wallpapers")).unwrap();
+    for file in ["sea.png", "bay.png", "portrait.png"] {
+        png(&root.path().join("wallpapers").join(file));
+    }
+    write(root.path(), &design);
+    let copy = resolve_chain(root.path(), &[])
+        .unwrap()
+        .portable(&["bay", "sea"])
+        .unwrap();
+    assert_eq!(copy.choices[0].original, None);
+    assert_eq!(copy.choices[0].default.as_deref(), Some("sea"));
+    assert_eq!(copy.manifest["variants"]["dark"]["default_wallpaper"], "sea");
+    assert_eq!(copy.manifest["variants"]["dark"]["wallpapers"], json!(["sea", "bay"]));
+    let terms = &copy.notices["MIT.txt"];
+    assert!(terms.contains("Bay") && terms.contains("Sea") && terms.contains("Permission is hereby granted"));
+    let root = tempfile::tempdir().unwrap();
+    fs::create_dir(root.path().join("wallpapers")).unwrap();
+    write(root.path(), &copy.manifest);
+    for (name, bytes) in &copy.wallpapers {
+        fs::write(root.path().join("wallpapers").join(name), bytes).unwrap();
+    }
+    let notice = root.path().join("MIT.txt");
+    fs::write(&notice, terms).unwrap();
+    copy.verify(root.path()).unwrap();
+    fs::write(notice, terms.replace("Sea", "Sun")).unwrap();
+    assert_eq!(copy.verify(root.path()).unwrap_err().path(), "MIT.txt");
+}
+
+#[test]
+fn a_portable_design_needs_public_credits_and_matching_terms_across_the_chain() {
+    let root = tempfile::tempdir().unwrap();
+    let mut base = harbor();
+    let mut child = derived("sky", "harbor");
+    child["author"] = json!("Artist");
+    child["license"] = json!("CC0");
+    let mut catalog = LocalCatalog::new();
+    let parent = install(root.path(), &mut catalog, &base);
+    let leaf = install(root.path(), &mut catalog, &child);
+    let prepare = || {
+        resolve_chain(&leaf, std::slice::from_ref(&parent))
+            .unwrap()
+            .portable(&[])
+    };
+    assert_eq!(prepare().unwrap_err().path(), "extends");
+    base["credits"] = json!("Bay");
+    base["license"] = json!("MIT");
+    write(&parent, &base);
+    assert_eq!(prepare().unwrap_err().path(), "extends");
+    base["license"] = json!("CC0");
+    write(&parent, &base);
+    assert!(prepare().is_ok());
+    for value in [
+        "file:///pictures/sky",
+        "~example",
+        "private\\photo",
+        "artist@example.org",
+        "127.0.0.1",
+        "Studio 127.0.0.1.",
+        "Studio\u{2066}L",
+        "Studio\u{2067}R",
+        "Studio\u{2068}F",
+        "Studio\u{2069}P",
+    ] {
+        child["author"] = json!(value);
+        write(&leaf, &child);
+        assert_eq!(prepare().unwrap_err().path(), "theme");
+    }
+    child["author"] = json!("Artist");
+    for credit in [
+        "artist@example.org (dark) — Bay",
+        "bay@1.0.0 (dark) — artist@example.org",
+        "bay@1.0.0 (dark) — /home/artist",
+    ] {
+        child["credits"] = json!(credit);
+        write(&leaf, &child);
+        assert_eq!(prepare().unwrap_err().path(), "theme");
+    }
+    child.as_object_mut().unwrap().remove("credits");
+    child["license"] = json!("Personal use only");
+    write(&leaf, &child);
+    assert_eq!(prepare().unwrap_err().path(), "theme");
+    child["license"] = json!("CC0");
+    child["name"] = json!("~/my theme");
+    write(&leaf, &child);
+    assert_eq!(prepare().unwrap_err().path(), "name");
+}

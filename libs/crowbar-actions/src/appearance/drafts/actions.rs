@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: MIT
 
 use super::{
-    ColorChange, ColorReport, Draft, DraftInfo, Picture, PictureUse, WallpaperStudy, open_draft, save_draft, storage,
+    ColorChange, ColorReport, Draft, DraftInfo, DraftSummary, Picture, PictureUse, WallpaperStudy, open_draft,
+    save_draft, storage,
 };
 use crate::{
     ActionError,
@@ -146,6 +147,28 @@ pub struct SavedTheme {
     pub name: String,
 }
 
+impl DraftSummary {
+    pub(in crate::appearance) fn palette_credit(&self) -> Option<&str> {
+        self.original.as_ref().and_then(|origin| origin.credit.as_deref())
+    }
+
+    pub(in crate::appearance) fn generated_here(&self, index: usize) -> bool {
+        self.assets.get(index).is_some_and(|asset| asset.generated_here)
+    }
+
+    pub(in crate::appearance) fn recipes(&self, paths: &AppearancePaths) -> Result<Vec<Option<Recipe>>, ActionError> {
+        let dir = storage::directory(paths)?.join(&self.info.id);
+        let recipes = self
+            .assets
+            .iter()
+            .enumerate()
+            .map(|(i, asset)| asset.recipe(&dir, i))
+            .collect();
+        storage::check_current(paths, self)?;
+        recipes
+    }
+}
+
 /// List summaries or inspect one saved draft. Only a wallpaper report reads recipe files.
 pub fn list(paths: &AppearancePaths, args: &ThemeDraftsArgs) -> Result<DraftPage, ActionError> {
     if let Some(id) = args.colors.as_ref().or(args.wallpapers.as_ref()) {
@@ -156,15 +179,7 @@ pub fn list(paths: &AppearancePaths, args: &ThemeDraftsArgs) -> Result<DraftPage
         }
         let row = storage::summary(paths, id)?;
         let wallpapers = if args.wallpapers.is_some() {
-            let dir = storage::directory(paths)?.join(id);
-            let recipes = row
-                .assets
-                .iter()
-                .enumerate()
-                .map(|(i, asset)| asset.recipe(&dir, i))
-                .collect::<Result<Vec<_>, _>>();
-            storage::check_current(paths, &row)?;
-            Some(recipes?)
+            Some(row.recipes(paths)?)
         } else {
             None
         };
@@ -312,17 +327,25 @@ fn add_to_catalog(paths: &AppearancePaths, draft: &Draft, name: &str) -> Result<
         .saved
         .as_ref()
         .ok_or_else(|| ActionError::internal("Missing draft identity."))?;
-    let theme = themes::save_reviewed_design(paths, name, draft.colors(), draft.variant, &sources, |copies| {
-        storage::check_current(paths, expected)?;
-        if copies
-            .iter()
-            .map(|(_, digest)| *digest)
-            .ne(pictures.iter().map(|p| p.preview().digest))
-        {
-            return Err(ActionError::conflict("A picture changed. Review the draft again."));
-        }
-        Ok(())
-    })
+    let theme = themes::save_reviewed_design(
+        paths,
+        name,
+        draft.colors(),
+        draft.variant,
+        &sources,
+        expected.palette_credit(),
+        |copies| {
+            storage::check_current(paths, expected)?;
+            if copies
+                .iter()
+                .map(|(_, digest)| *digest)
+                .ne(pictures.iter().map(|p| p.preview().digest))
+            {
+                return Err(ActionError::conflict("A picture changed. Review the draft again."));
+            }
+            Ok(())
+        },
+    )
     .map_err(|e| ActionError::new(e.kind(), e.to_string()))?;
     Ok(SavedTheme {
         id: theme.id,

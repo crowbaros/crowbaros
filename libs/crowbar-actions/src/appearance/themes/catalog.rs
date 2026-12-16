@@ -59,7 +59,7 @@ pub fn save_custom_theme(
     sources: &[PathBuf],
     apply: bool,
 ) -> Result<Theme, AppearanceError> {
-    PersonalDesign::prepare(paths, name, colors, mode, sources, apply)?.commit(paths, |_| Ok(()))
+    PersonalDesign::prepare(paths, name, colors, mode, sources, None, apply)?.commit(paths, |_| Ok(()))
 }
 
 pub(in crate::appearance) fn save_reviewed_design(
@@ -68,9 +68,10 @@ pub(in crate::appearance) fn save_reviewed_design(
     colors: ThemeColors,
     mode: Appearance,
     sources: &[PathBuf],
+    credits: Option<&str>,
     verify: impl FnOnce(&[(PathBuf, [u8; 32])]) -> Result<(), ActionError>,
 ) -> Result<Theme, AppearanceError> {
-    PersonalDesign::prepare(paths, name, colors, mode, sources, false)?.commit(paths, verify)
+    PersonalDesign::prepare(paths, name, colors, mode, sources, credits, false)?.commit(paths, verify)
 }
 
 struct PersonalDesign {
@@ -87,6 +88,7 @@ impl PersonalDesign {
         colors: ThemeColors,
         mode: Appearance,
         sources: &[PathBuf],
+        credits: Option<&str>,
         apply: bool,
     ) -> Result<Self, AppearanceError> {
         let store = paths.theme_store();
@@ -94,7 +96,7 @@ impl PersonalDesign {
         let staging = staging(&store)?;
         let scratch = ThemeStore::new(staging.path().to_owned(), store.system_dir().to_owned());
         let theme = scratch
-            .save_custom_theme(name, colors, mode, sources)
+            .save_custom_theme_with_credits(name, colors, mode, sources, credits)
             .map_err(ActionError::io)?;
         let source = scratch.user_themes_dir().join(&theme.id);
         let target = store.user_themes_dir().join(&theme.id);
@@ -316,6 +318,7 @@ mod tests {
                 crowbar_theme::builtin::nord().colors,
                 Appearance::Dark,
                 &[image.clone(), image.clone()],
+                None,
                 apply,
             )
             .unwrap();

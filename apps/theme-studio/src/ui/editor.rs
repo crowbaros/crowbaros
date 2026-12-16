@@ -3,32 +3,16 @@ mod footer;
 mod library;
 use super::{
     Action, AddImage, Appearance, ArtCommand, BackTab, BrowseColors, BrowseDrafts, BrowseThemes, CancelClose,
-    ChooseImage, ColorCommand, CompareCommand, ControlSpec, Draft, Duplicate, EditColors, Job, Monochrome, Muted,
-    Natural, Pick, Quit, RedoColor, RefreshThemes, SaveDraft, SaveTheme, Section, Start, StartBlank, Studio,
-    StudioControl as Control, Study, Tab, ToggleMode, UndoColor, Vivid, toggled,
+    ChooseImage, ColorCommand, CompareCommand, ControlSpec, Draft, Duplicate, EditColors, ExportCommand, Job,
+    Monochrome, Muted, Natural, Pick, Quit, RedoColor, RefreshThemes, SaveDraft, SaveTheme, Section, Start, StartBlank,
+    Studio, StudioControl as Control, Study, Tab, ToggleMode, UndoColor, Vivid, swatches, toggled,
 };
 use crowbar_actions::appearance::drafts::PICTURE_LIMIT;
-use crowbar_theme::{
-    ThemeColors,
-    editing::{ColorFormat, Link, Role as Ink},
-};
+use crowbar_theme::editing::{ColorFormat, Link, Role as Ink};
 use crowbar_ui::{ButtonLabel, Icon, UiPalette, bind_activate, compact, desktop_scene, scroll, window_controls};
 use gpui::{prelude::*, *};
 use gpui_component::tooltip::Tooltip;
 use library::WIDTH as LIBRARY_WIDTH;
-
-pub(super) fn swatches(p: UiPalette, c: &ThemeColors, width: f32, height: f32) -> Div {
-    div().flex().gap(px(4.)).children(
-        [c.canvas, c.surface, c.text, c.accent, c.danger, c.success]
-            .into_iter()
-            .map(|color| {
-                compact::color_sample(p, color)
-                    .w(px(width))
-                    .h(px(height))
-                    .rounded(px(3.))
-            }),
-    )
-}
 
 fn heading(p: UiPalette, text: impl Into<SharedString>) -> Div {
     div()
@@ -42,6 +26,7 @@ impl Studio {
         if !self.interactive()
             || self.review.is_some()
             || self.comparison.is_some()
+            || self.export.is_some()
             || self.colors.open()
             || self.art.open()
         {
@@ -66,6 +51,13 @@ impl Studio {
     }
 
     fn tab(&mut self, backwards: bool, w: &mut Window, cx: &mut Context<Self>) {
+        if !Self::single_row_only(w)
+            && let Some(export) = &self.export
+        {
+            self.browsing = false;
+            export.tab(backwards, &mut self.controls, w, cx);
+            return;
+        }
         if self.naming_theme {
             let fields = [
                 self.theme_name.read(cx).focus_handle(cx),
@@ -697,7 +689,7 @@ impl Studio {
         } else {
             ("Expand", "Full screen")
         };
-        let tiny = (self.colors.open() || self.comparison.is_some() || self.art.open())
+        let tiny = (self.colors.open() || self.comparison.is_some() || self.art.open() || self.export.is_some())
             && !single
             && w.viewport_size().width < px(340.);
         let label = if tiny {
@@ -839,7 +831,7 @@ impl Render for Studio {
         }
         let editing_colors = self.colors.open();
         let generating = self.art.open();
-        let workspace = editing_colors || generating || comparing;
+        let workspace = editing_colors || generating || comparing || self.export.is_some();
         let minimal = (short || workspace) && prompting;
         let icons = width < px(600.) || reviewing && width < px(760.);
         let button = |icon, name: &'static str| {
@@ -903,6 +895,8 @@ impl Render for Studio {
         }
         let page = if single || minimal {
             None
+        } else if self.export.is_some() {
+            Some(("Export theme", super::export::panel(self, w, cx)))
         } else if let Some(view) = &self.comparison {
             Some((
                 "Compare drafts",
@@ -1017,6 +1011,9 @@ impl Render for Studio {
             .on_action(cx.listener(|s, _: &AddImage, w, cx| s.execute(Action::Choose(Pick::Add), w, cx)))
             .on_action(cx.listener(|s, _: &SaveDraft, w, cx| s.execute(Action::Save, w, cx)))
             .on_action(cx.listener(|s, _: &SaveTheme, w, cx| s.execute(Action::NameTheme, w, cx)))
+            .on_action(
+                cx.listener(|s, _: &super::ExportTheme, w, cx| s.execute(Action::Export(ExportCommand::Open), w, cx)),
+            )
             .on_action(cx.listener(|s, _: &StartBlank, w, cx| s.execute(Action::Start(Start::Blank), w, cx)))
             .on_action(cx.listener(|s, _: &BrowseDrafts, w, cx| s.execute(Action::Browse(Section::Drafts), w, cx)))
             .on_action(cx.listener(|s, _: &BrowseThemes, w, cx| s.execute(Action::Browse(Section::Themes), w, cx)))
@@ -1044,6 +1041,8 @@ impl Render for Studio {
                     s.execute(Action::CancelTheme, w, cx);
                 } else if s.confirm_delete.is_some() {
                     s.execute(Action::CancelDelete, w, cx);
+                } else if s.export.is_some() {
+                    s.execute(Action::Export(ExportCommand::Back), w, cx);
                 } else if s.art.open() {
                     s.execute(Action::Artwork(ArtCommand::Back), w, cx);
                 } else if s.colors.open() {
@@ -1058,6 +1057,14 @@ impl Render for Studio {
             }))
             .capture_key_down(cx.listener(|s, event: &KeyDownEvent, w, cx| {
                 s.browsing = false;
+                if let Some(view) = &s.export {
+                    if !s.busy && !Self::single_row_only(w) && view.scroll(event, w, cx) {
+                        s.browsing = true;
+                        cx.stop_propagation();
+                        cx.notify();
+                    }
+                    return;
+                }
                 if s.interactive()
                     && let Some(view) = &mut s.comparison
                 {

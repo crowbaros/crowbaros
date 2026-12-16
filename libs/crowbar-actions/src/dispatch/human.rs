@@ -179,6 +179,8 @@ pub fn format_human(id: ActionId, output: &Value) -> String {
             |_| output.to_string(),
             |info| format!("Saved draft {}. Desktop unchanged.", draft(&info)),
         ),
+        ActionId::ThemeExport => serde_json::from_value::<crate::appearance::export::ExportReport>(output.clone())
+            .map_or_else(|_| output.to_string(), |report| export_summary(&report)),
         ActionId::ThemeSave => serde_json::from_value::<SavedTheme>(output.clone()).map_or_else(
             |_| output.to_string(),
             |theme| {
@@ -848,6 +850,59 @@ fn format_software_show(pkg: &SoftwarePackage) -> String {
         if let Some(val) = value {
             lines.push(format!("{label}: {}", printable(val)));
         }
+    }
+    lines.join("\n")
+}
+
+fn export_summary(report: &crate::appearance::export::ExportReport) -> String {
+    let credit = |a: &crowbar_theme::validation::Attribution| {
+        [&a.author, &a.credits, &a.license]
+            .into_iter()
+            .flatten()
+            .map(String::as_str)
+            .collect::<Vec<_>>()
+            .join(" · ")
+    };
+    let status = if report.written { "Exported" } else { "Review" };
+    let mut lines = vec![
+        format!(
+            "{status} “{}” · {} {} · default {}",
+            report.name, report.id, report.version, report.default_variant
+        ),
+        credit(&report.attribution),
+    ];
+    for art in &report.included {
+        lines.push(format!(
+            "Include {} · {} bytes · {}",
+            art.file,
+            art.bytes,
+            credit(&art.attribution)
+        ));
+    }
+    for omission in &report.excluded {
+        lines.push(format!("Exclude {} · {}", omission.item, omission.reason));
+    }
+    for file in &report.notices {
+        lines.push(format!("Include license notice · {file}"));
+    }
+    for choice in &report.variants {
+        let default = choice.default.as_deref().unwrap_or("canvas");
+        let label = match &choice.original {
+            Some(id) if choice.original != choice.default => format!("replace {id} with {default}"),
+            _ => format!("default {default}"),
+        };
+        let mut line = format!("{} · {label}", choice.variant);
+        if choice.wallpapers.len() > 1 {
+            line.push_str(" · order ");
+            line.push_str(&choice.wallpapers.join(", "));
+        }
+        lines.push(line);
+    }
+    if !report.written {
+        lines.push(format!(
+            "Nothing written. Check permission to share the design and artwork. Repeat with --confirm {}",
+            report.review
+        ));
     }
     lines.join("\n")
 }

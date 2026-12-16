@@ -47,6 +47,44 @@ fn click_control(cx: &mut gpui::VisualTestContext, role: Role, name: &str) {
 }
 
 #[gpui::test]
+fn the_save_picker_keeps_the_name_and_actions_in_view_on_small_displays(cx: &mut gpui::TestAppContext) {
+    use gpui::{px, size};
+    let dir = tempfile::tempdir().unwrap();
+    fs::create_dir(dir.path().join("Designs")).unwrap();
+    fs::write(dir.path().join("headland"), b"keep").unwrap();
+    let (_app, cx) = save_picker(cx, dir.path(), "headland");
+    let scale = cx.update(|w, _| f64::from(w.scale_factor()));
+    for (width, height) in [(213., 133.), (320., 200.), (540., 320.), (780., 520.)] {
+        cx.simulate_resize(size(px(width), px(height)));
+        cx.run_until_parked();
+        let visible = |cx: &mut gpui::VisualTestContext, role, name: &str| {
+            let tree = crowbar_ui::assert_window_tree(cx);
+            let b = tree
+                .find(role, name)
+                .and_then(|c| c.bounds)
+                .unwrap_or_else(|| panic!("{name} at {width}"));
+            assert!(
+                b.x0 >= 0. && b.y0 >= 0. && b.x1 <= f64::from(width) * scale && b.y1 <= f64::from(height) * scale,
+                "{name} at {width} × {height}: {b:?}"
+            );
+            b
+        };
+        let field = visible(cx, Role::TextInput, "File name");
+        assert!(field.x1 - field.x0 >= 76. * scale, "{field:?}");
+        visible(cx, Role::Button, "Cancel");
+        visible(cx, Role::Button, "Save");
+        visible(cx, Role::ListBox, "Folder contents");
+        cx.simulate_keystrokes("enter");
+        cx.run_until_parked();
+        visible(cx, Role::Button, "Replace");
+        visible(cx, Role::Button, "Go back");
+        cx.simulate_keystrokes("escape");
+        cx.run_until_parked();
+        assert_eq!(fs::read(dir.path().join("headland")).unwrap(), b"keep");
+    }
+}
+
+#[gpui::test]
 fn icon_controls_report_view_sort_and_inspector_state(cx: &mut gpui::TestAppContext) {
     let dir = tempfile::tempdir().unwrap();
     let (_app, cx) = save_picker(cx, dir.path(), "notes.txt");
