@@ -309,6 +309,16 @@ fn a_study_keeps_its_inks_until_recolored_and_leaves_color_undo_intact(cx: &mut 
     );
     click(cx, "Use draft colors");
     click(cx, "Add as new");
+    let tree = assert_window_tree(cx);
+    for (number, state) in [(1, Toggled::False), (2, Toggled::True)] {
+        let name = format!("Landscape · 37 · {number} of 2");
+        assert_eq!(
+            tree.find(Role::Button, &name)
+                .unwrap_or_else(|| panic!("missing {name}"))
+                .toggled,
+            Some(state)
+        );
+    }
     keys(cx, "ctrl-e ctrl-z escape");
     cx.update(|_, cx| {
         let d = studio.read(cx).design.as_ref().unwrap();

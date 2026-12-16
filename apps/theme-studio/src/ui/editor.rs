@@ -509,14 +509,21 @@ impl Studio {
             let tile = div()
                 .id(("wallpaper", i))
                 .role(Role::Button)
-                .aria_label(name.clone())
+                .aria_label(if count > 1 && item.recipe().is_some() {
+                    format!("{name} · {} of {count}", i + 1)
+                } else {
+                    name.clone()
+                })
                 .when_some(item.recipe(), |d, r| {
                     let s = r.settings;
+                    let [canvas, _, accent, ..] = r.swatches();
                     d.aria_description(format!(
-                        "{} composition, {} contrast, {} complexity. Edit with Ctrl+Shift+G.",
+                        "{} composition, {} contrast, {} complexity. Canvas {}, accent {}. Edit with Ctrl+Shift+G.",
                         s.composition.label(),
                         s.contrast.label(),
-                        s.complexity.label()
+                        s.complexity.label(),
+                        crowbar_theme::hex(canvas),
+                        crowbar_theme::hex(accent)
                     ))
                 })
                 .aria_toggled(toggled(selected))

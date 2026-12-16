@@ -119,18 +119,23 @@ fn a_private_recipe_reopens_and_becomes_the_same_static_picture_in_a_trial_and_a
     );
 }
 
-#[test]
-fn generation_respects_the_picture_limit_and_replaces_only_generated_art() {
-    let dir = tempfile::tempdir().unwrap();
-    let mut work = draft();
-    let image = dir.path().join("Original.bmp");
+#[cfg(test)]
+fn write_bitmap(image: &std::path::Path) {
     let mut bitmap = b"BM".to_vec();
     for word in [58_u32, 0, 54, 40, 1, 1] {
         bitmap.extend_from_slice(&word.to_le_bytes());
     }
     bitmap.extend_from_slice(&[1, 0, 24, 0]);
     bitmap.extend_from_slice(&[0; 28]);
-    fs::write(&image, bitmap).unwrap();
+    fs::write(image, bitmap).unwrap();
+}
+
+#[test]
+fn generation_respects_the_picture_limit_and_replaces_only_generated_art() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut work = draft();
+    let image = dir.path().join("Original.bmp");
+    write_bitmap(&image);
     work.picture(&image, PictureUse::Add).unwrap();
     let item = render(&work, 0);
     assert!(work.use_wallpaper(&item, Some(0)).is_err());
@@ -205,4 +210,61 @@ fn a_linked_recipe_directory_cannot_be_read_by_duplicating_a_personal_theme() {
     assert!(appearance::preview_background(&paths, &theme, &theme.backgrounds[0]).is_err());
     assert!(Draft::duplicate(&paths, "foam").is_err());
     assert!(store.saved_appearance().unwrap().is_none());
+}
+
+#[test]
+fn equal_seeds_survive_mixed_artwork_publication_and_follow_respects_a_personal_picture() {
+    let dir = tempfile::tempdir().unwrap();
+    let paths = AppearancePaths::in_dir(dir.path().join("config"), dir.path().join("system"));
+    let store = paths.theme_store();
+    let mut work = draft();
+    let image = dir.path().join("Photo.bmp");
+    write_bitmap(&image);
+    let right = render(&work, 27);
+    let mut moved = right.recipe();
+    moved.settings.composition = Composition::Left;
+    let left = WallpaperStudy::render(moved, &|| false).unwrap();
+    work.use_wallpaper(&right, None).unwrap();
+    work.picture(&image, PictureUse::Add).unwrap();
+    work.use_wallpaper(&left, None).unwrap();
+    let saved = save_draft(&paths, &work).unwrap();
+    let design = save_as_theme(&paths, &saved, "Shoreline").unwrap();
+    let theme = store.get_theme(&design.id).unwrap();
+    assert_eq!(theme.backgrounds, ["waves-27.cbart", "waves-27-2.cbart", "photo.bmp"]);
+    let copy = Draft::duplicate(&paths, &theme.id).unwrap();
+    assert_eq!(copy.pictures()[0].recipe(), Some(moved));
+    assert_eq!(copy.pictures()[1].recipe(), Some(right.recipe()));
+    assert_eq!(copy.pictures()[2].preview(), saved.pictures()[1].preview());
+    let (base, _) = appearance::load_for_edit(&paths).unwrap();
+    let pin = appearance::pin_wallpaper(&paths, &base, &image).unwrap();
+    fs::remove_file(&image).unwrap();
+    let review = saved.saved().unwrap().review(saved.variant).unwrap();
+    let trial = ThemeTrial::stage_draft(&paths, &review).unwrap();
+    assert!(trial.keeps_photo());
+    assert!(trial.pixels().is_none());
+    let selected = appearance::apply_theme_result(&paths, &theme.id, None).unwrap();
+    assert!(selected.revision.choice().wallpaper_pinned());
+    assert_eq!(
+        selected.active_theme.background_revision,
+        pin.active_theme.background_revision
+    );
+    let source = store.resolve_background_path(&theme, None).unwrap();
+    let bytes = fs::read(&source).unwrap();
+    fs::write(&source, b"{}").unwrap();
+    assert!(appearance::follow_theme_wallpaper(&paths, &selected.revision).is_err());
+    let (still, _) = appearance::load_for_edit(&paths).unwrap();
+    assert!(still.choice().wallpaper_pinned());
+    fs::write(&source, bytes).unwrap();
+    let follow = appearance::follow_theme_wallpaper(&paths, &selected.revision).unwrap();
+    assert!(!follow.revision.choice().wallpaper_pinned());
+    assert_eq!(follow.active_theme.background.as_ref(), theme.backgrounds.first());
+    let applied = store
+        .display_appearance()
+        .unwrap()
+        .wallpaper_bytes(&store)
+        .unwrap()
+        .unwrap();
+    let (info, pixels) = wallpaper::decode(&applied).unwrap();
+    assert_eq!(info.origin, WallpaperOrigin::Bundled);
+    assert_eq!(pixels, moved.render(info.width, info.height, &|| false).unwrap());
 }
