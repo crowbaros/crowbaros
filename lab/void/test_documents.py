@@ -1,3 +1,4 @@
+import base64
 from contextlib import nullcontext
 from pathlib import Path
 import unittest
@@ -70,10 +71,19 @@ class DocumentChecks(unittest.TestCase):
     def editor_window(self):
         return {'active': {'address': 'one', 'title': 'notes.md — Editor', 'class': 'com.crowbaros.Editor'}}
 
-    def editor(self, *, early=False, stale=False):
+    def editor(self, *, early=False, stale=False, crlf=False):
         saved = documents.NOTE.replace('draft', 'ready')
-        reads = iter([saved if early else documents.NOTE, saved, saved])
-        self.session.run.side_effect = lambda cmd: next(reads)
+        original = documents.NOTE.replace('\n', '\r\n') if crlf else documents.NOTE
+        reads = iter([saved if early else original, saved, saved])
+
+        def read(cmd):
+            note = next(reads)
+            if cmd.startswith('cat '):
+                return note.replace('\r\n', '\n')
+            self.assertEqual(cmd, "base64 '/tmp/with space/notes.md'")
+            return base64.encodebytes(note.encode()).decode()
+
+        self.session.run.side_effect = read
         self.session.clipboard.return_value = (documents.NOTE if stale else saved).encode()
         self.session.snapshot.side_effect = [self.editor_window(), {'clients': []}] * 2
         return self.run_check('editor')
@@ -100,6 +110,10 @@ class DocumentChecks(unittest.TestCase):
     def test_unsaved_edit_must_not_reach_disk(self):
         with self.assertRaisesRegex(AssertionError, 'untouched'):
             self.editor(early=True)
+
+    def test_a_line_ending_change_before_save_is_detected(self):
+        with self.assertRaisesRegex(AssertionError, 'untouched'):
+            self.editor(crlf=True)
 
     def test_reopening_must_show_the_saved_text(self):
         with self.assertRaisesRegex(AssertionError, 'reopened buffer'):

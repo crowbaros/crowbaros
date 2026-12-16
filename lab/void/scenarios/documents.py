@@ -1,4 +1,5 @@
 """Focused document checks on the default 1280 × 960 desktop."""
+import base64
 import shlex
 
 from desktop_session import canvas_fraction, frames_differ
@@ -64,6 +65,9 @@ def editor(session):
         def capture(stage, previous=None):
             return frame(session, 'Editor', 'notes.md', window, stage, note_visible, previous)
 
+        def read_note():
+            return base64.b64decode(session.run('base64 ' + shlex.quote(path)))
+
         opened = capture('01-open')
         session.key('ctrl', 'h')
         session.type('draft')
@@ -78,16 +82,15 @@ def editor(session):
         session.key('ctrl', 'shift', 'p')
         preview = capture('05-preview', discard)
         session.check('Preview differs from the edited source', frames_differ(edited, preview, channels=1500))
-        read = 'cat ' + shlex.quote(path)
-        session.check('Replace, cancel close and preview leave the file untouched', session.run(read) == NOTE)
+        session.check('Replace, cancel close and preview leave the file untouched', read_note() == NOTE.encode())
 
         session.key('ctrl', 'shift', 'p')
         session.key('ctrl', 's')
-        saved = NOTE.replace('draft', 'ready')
-        session.wait('Editor writes the replacement', lambda: session.run(read) == saved)
+        saved = NOTE.replace('draft', 'ready').encode()
+        session.wait('Editor writes the replacement', lambda: read_note() == saved)
         capture('06-saved', preview)
         close_document(session, 'Editor', 'w')
-        session.check('Save changes only the requested word', session.run(read) == saved)
+        session.check('Save changes only the requested word', read_note() == saved)
 
         window = open_document(session, 'Editor', path, '/tmp/editor-reopen.log')
         capture('07-reopened')
@@ -95,5 +98,5 @@ def editor(session):
         session.key('ctrl', 'c')
         copied = session.wait('Editor copies the reopened buffer',
                               lambda: session.clipboard('text/plain;charset=utf-8', 'com.crowbaros.Editor'))
-        session.check('The reopened buffer matches the entire saved note', copied == saved.encode())
+        session.check('The reopened buffer matches the entire saved note', copied == saved)
         close_document(session, 'Editor', 'w')
