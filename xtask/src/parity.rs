@@ -174,6 +174,20 @@ impl std::fmt::Display for Bypass {
 /// software) appends its entry here.
 const COVERED_SURFACES: &[ParityRule] = &[
     ParityRule {
+        surface: "Clone a Git repository",
+        actions: &["GitClone"],
+        required_calls: &[(
+            "apps/shell/src/drawer/effects.rs",
+            &["crowbar_actions::git::clone_repository"],
+        )],
+        forbidden_writes: &[(
+            Scan::EveryDesktopSurface,
+            &["Command::new(\"git\")", "/usr/bin/git", "git clone "],
+        )],
+        forbidden_files: &[],
+        only_options: &[],
+    },
+    ParityRule {
         surface: "Studio Settings — Appearance",
         actions: &[
             "AppearanceGet",

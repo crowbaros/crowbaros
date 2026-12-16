@@ -1,4 +1,6 @@
 // SPDX-License-Identifier: MIT
+mod clone;
+
 use super::{click_drawer_control, drawer_test_model, new_thread_before_inventory};
 use crate::{
     agent::{AgentEvent, AgentIntent, controller::ProjectPanel, types::StatusInfo, wire::parse_agent_event},
@@ -40,9 +42,7 @@ fn projects() -> Value {
     ]})
 }
 
-#[gpui::test]
-fn add_project_is_available_before_a_harness_and_can_open_a_repository_and_add_a_folder(cx: &mut TestAppContext) {
-    bind(cx);
+fn before_first_model(cx: &mut TestAppContext) -> Entity<crate::model::Model> {
     let model = drawer_test_model(cx);
     model.update(cx, |m, _| {
         m.agent.handle_event(AgentEvent::Connected {
@@ -64,6 +64,13 @@ fn add_project_is_available_before_a_harness_and_can_open_a_repository_and_add_a
         });
         m.agent.handle_intent(AgentIntent::DrawerOpened);
     });
+    model
+}
+
+#[gpui::test]
+fn add_project_is_available_before_a_harness_and_can_open_a_repository_and_add_a_folder(cx: &mut TestAppContext) {
+    bind(cx);
+    let model = before_first_model(cx);
     let (view, win) =
         cx.add_window_view(|_, cx| AgentSurface::new(model.clone(), "Virtual-1".into(), 0., 360., false, cx));
     win.simulate_resize(size(px(360.), px(720.)));

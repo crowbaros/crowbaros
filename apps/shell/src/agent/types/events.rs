@@ -2,6 +2,8 @@
 use crowbar_protocol::lever::{ProjectSummary, TaskParent, TaskSummary, TurnOrigin};
 use serde::Serialize;
 use std::collections::BTreeMap;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use super::requests::{Request, ShareRequest};
 use super::turn::{Act, Note, Queued, Steer, Subagent, Turn};
@@ -10,6 +12,37 @@ use super::{
     InstancesSnapshot, LastPick, NewThreadStart, Offer, PendingMoveWire, SendDocument, SendImage, SendShare,
     ShareAudit, ThreadMoveWire, ThreadSummary, WaitWire,
 };
+
+#[derive(Clone, Debug)]
+pub(crate) struct CloneJob {
+    pub(crate) args: crowbar_actions::git::GitCloneArgs,
+    cancelled: Arc<AtomicBool>,
+}
+
+impl CloneJob {
+    pub(crate) fn new(args: crowbar_actions::git::GitCloneArgs) -> Self {
+        Self {
+            args,
+            cancelled: Arc::default(),
+        }
+    }
+
+    pub(crate) fn cancel(&self) {
+        self.cancelled.store(true, Ordering::Release);
+    }
+
+    pub(crate) fn cancelled(&self) -> bool {
+        self.cancelled.load(Ordering::Acquire)
+    }
+}
+
+impl PartialEq for CloneJob {
+    fn eq(&self, other: &Self) -> bool {
+        Arc::ptr_eq(&self.cancelled, &other.cancelled)
+    }
+}
+
+impl Eq for CloneJob {}
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct StatusInfo {
@@ -208,6 +241,10 @@ pub(crate) enum AgentEvent {
         moved: ThreadMoveWire,
     },
     Projects(Vec<ProjectSummary>, Option<String>),
+    CloneFinished(
+        CloneJob,
+        Result<crowbar_actions::git::ClonedRepository, crowbar_actions::ActionError>,
+    ),
     ProjectSaved(Option<String>),
     ProjectMade {
         thread: String,

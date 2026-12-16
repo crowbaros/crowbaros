@@ -843,6 +843,13 @@ today from the deliveries that establish these guarantees.
   directory. Commit the destination and first turn together before launch.
   Reconcile retries by request identity. Publish changes to authorized clients.
   Opening a draft, project or saved record starts no harness session.
+- **Cloning and opening are separate operations.** The drawer confirms
+  the remote and destination together, then runs the cancellable
+  [Git action](../libs/crowbar-actions/README.md#clone-a-git-repository)
+  off the UI thread. Only the current attempt can ask Lever to open the
+  completed folder. Lever receives the path through `open-project` with
+  creation off. The remote stays out of the project definition. A retry
+  after registration fails reuses the checkout.
 - **The local record serves navigation.** Persist independent drafts and
   their staged material privately, distinct from sent turns, queues and
   live shares. Acknowledge a send before retiring its draft. After a

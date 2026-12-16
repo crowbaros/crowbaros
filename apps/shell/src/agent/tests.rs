@@ -6234,6 +6234,20 @@ fn an_action_card_shows_its_fields_and_never_a_secret_one() {
 }
 
 #[test]
+fn a_git_clone_card_omits_the_unvalidated_remote_even_if_the_arguments_are_incomplete() {
+    let card = action_request(
+        "crowbar_git_clone",
+        r#"{"remote":"https://name:private@example.org/book","destination":"/work/Book"}"#,
+        |_| None,
+    )
+    .unwrap();
+    assert_eq!(card.fields, vec![field("Destination", &["/work/Book"])]);
+    assert!(!card.shows_detail);
+    let card = action_request("crowbar_git_clone", "private", |_| None).unwrap();
+    assert!(card.fields.is_empty() && !card.shows_detail);
+}
+
+#[test]
 fn a_request_for_no_action_is_no_action_card() {
     assert_eq!(action_request("crowbar_desktop_context", "{}", |_| None), None);
     assert_eq!(action_request("grep -n PS1 /etc/bash/bashrc", "", |_| None), None);

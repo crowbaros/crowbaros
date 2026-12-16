@@ -1,0 +1,226 @@
+use super::*;
+use crate::agent::controller::CloneStep;
+use crate::events::{self, Event};
+use std::process::Command;
+use std::time::{Duration, Instant};
+
+fn bare_repository(source: &std::path::Path) {
+    assert!(
+        Command::new("git")
+            .args(["init", "--bare", "-q", "--template="])
+            .arg(source)
+            .env_clear()
+            .env("PATH", "/usr/bin:/bin")
+            .output()
+            .unwrap()
+            .status
+            .success()
+    );
+}
+
+fn finish_worker(view: &Entity<AgentSurface>, win: &mut VisualTestContext, rx: &events::Receiver) {
+    let deadline = Instant::now() + Duration::from_secs(8);
+    let event = loop {
+        if let Ok(Event::Agent(event)) = rx.try_recv() {
+            break *event;
+        }
+        assert!(Instant::now() < deadline, "Git did not finish");
+        std::thread::sleep(Duration::from_millis(5));
+    };
+    assert!(matches!(event, AgentEvent::CloneFinished(..)));
+    win.update(|w, cx| {
+        view.update(cx, |v, cx| {
+            let effects = v.model.update(cx, |m, _| m.agent.handle_event(event));
+            v.apply_effects(effects, Some(w), cx);
+        });
+    });
+    win.run_until_parked();
+}
+
+#[gpui::test]
+fn clone_validates_remote_privately_before_showing_the_exact_destination(cx: &mut TestAppContext) {
+    bind(cx);
+    let model = new_thread_before_inventory(cx);
+    let (view, win) =
+        cx.add_window_view(|_, cx| AgentSurface::new(model.clone(), "Virtual-1".into(), 0., 360., false, cx));
+    win.simulate_resize(size(px(360.), px(540.)));
+    win.update(|w, cx| w.focus(&view.read(cx).input.focus_handle(cx), cx));
+    deliver(
+        &view,
+        win,
+        json!({"reply":"projects","home":"/home/person","projects":[]}),
+    );
+    win.simulate_input("Keep this");
+    win.simulate_keystrokes("ctrl-p down down enter");
+    assert!(has(win, Role::Dialog, "Clone a Git repository"));
+    assert!(has(win, Role::PasswordInput, "Git remote"));
+    assert!(has(win, Role::TextInput, "Destination folder"));
+    win.update(|w, cx| assert!(view.read(cx).clone_fields().remote.focus_handle(cx).is_focused(w)));
+    win.simulate_input("https://name:private@example.org/Book");
+    win.simulate_keystrokes("enter");
+    win.update(|_, cx| {
+        assert!(view.read(cx).clone_fields().remote.read(cx).is_masked());
+        assert!(model.read(cx).agent.project().folder.is_empty());
+        assert!(!format!("{:?}", model.read(cx).agent.project()).contains("private"));
+    });
+    let tree = crowbar_ui::capture_window_tree(win).unwrap();
+    assert!(
+        !tree
+            .nodes
+            .iter()
+            .any(|(_, n)| n.value().is_some_and(|s| s.contains("private"))
+                || n.label().is_some_and(|s| s.contains("private")))
+    );
+    assert!(
+        tree.nodes
+            .iter()
+            .any(|(_, n)| n.label() == Some("Review clone") && n.is_disabled())
+    );
+    win.simulate_keystrokes("ctrl-a");
+    win.simulate_input("https://example.org/team/Book.git");
+    win.update(|_, cx| {
+        assert!(!view.read(cx).clone_fields().remote.read(cx).is_masked());
+        assert_eq!(view.read(cx).clone_fields().destination.read(cx).text(), "~/Book");
+    });
+    win.simulate_keystrokes("tab");
+    win.update(|w, cx| assert!(view.read(cx).clone_fields().destination.focus_handle(cx).is_focused(w)));
+    win.simulate_keystrokes("ctrl-a");
+    win.simulate_input("~/Writing/Reading copy");
+    win.simulate_keystrokes("enter enter");
+    assert!(has(win, Role::Button, "Clone and open"));
+    assert!(has(win, Role::Label, "Git remote: https://example.org/team/Book.git"));
+    assert!(has(
+        win,
+        Role::Label,
+        "Destination folder: /home/person/Writing/Reading copy"
+    ));
+    win.simulate_keystrokes("escape");
+    win.update(|w, cx| assert!(view.read(cx).clone_fields().remote.focus_handle(cx).is_focused(w)));
+    assert!(model.read_with(win, |m, _| m.agent.project().folder == "~/Writing/Reading copy"));
+    win.simulate_keystrokes("escape escape");
+    win.update(|w, cx| {
+        assert!(view.read(cx).input.focus_handle(cx).is_focused(w));
+        assert!(view.read(cx).clone_fields().remote.read(cx).is_empty());
+    });
+    win.simulate_input(" draft");
+    assert_eq!(
+        model.read_with(win, |m, _| m.agent.current_draft().to_owned()),
+        "Keep this draft"
+    );
+}
+
+#[gpui::test]
+fn clone_retries_real_git_from_the_drawer_and_opens_the_successful_folder(cx: &mut TestAppContext) {
+    bind(cx);
+    let dir = tempfile::tempdir().unwrap();
+    let source = dir.path().join("Book.git");
+    let target = dir.path().join("Book");
+    let model = new_thread_before_inventory(cx);
+    let (tx, rx) = events::channel();
+    model.update(cx, |m, _| m.tx = tx);
+    let (view, win) =
+        cx.add_window_view(|_, cx| AgentSurface::new(model.clone(), "Virtual-1".into(), 0., 1080., true, cx));
+    win.simulate_resize(size(px(1080.), px(720.)));
+    win.update(|w, cx| w.focus(&view.read(cx).input.focus_handle(cx), cx));
+    deliver(&view, win, json!({"reply":"projects","home":dir.path(),"projects":[]}));
+    win.simulate_input("Preserve this");
+    click_drawer_control(&view, win, "add-project");
+    click_drawer_control(&view, win, "project-source:clone");
+    win.simulate_input(source.to_str().unwrap());
+    click_drawer_control(&view, win, "project-clone-review");
+    assert!(has(
+        win,
+        Role::Label,
+        &format!("Destination folder: {}", target.display())
+    ));
+    assert!(!target.exists() && rx.is_empty());
+    click_drawer_control(&view, win, "project-clone-confirm");
+    assert!(has(win, Role::Button, "Cancel clone"));
+    finish_worker(&view, win, &rx);
+    assert!(!target.exists());
+    assert!(model.read_with(win, |m, _| m.agent.project().error.is_some()
+        && m.agent.project().folder == "~/Book"));
+    bare_repository(&source);
+    win.simulate_keystrokes("enter ctrl-enter");
+    finish_worker(&view, win, &rx);
+    assert!(target.join(".git/HEAD").is_file());
+    assert!(model.read_with(win, |m, _| matches!(
+        m.agent.project().panel,
+        ProjectPanel::Clone(CloneStep::Cloned(_))
+    ) && m.agent.project().saving));
+    deliver(&view, win, json!({"reply":"project-saved","project":"clone"}));
+    deliver(
+        &view,
+        win,
+        json!({"event":"projects","projects":[{"id":"clone","name":"Book","primary":target}]}),
+    );
+    assert!(has(win, Role::Label, &format!("Primary folder: {}", target.display())));
+    assert!(model.read_with(win, |m, _| {
+        m.agent.project().panel == ProjectPanel::Inspect("clone".into())
+            && m.agent.current_draft() == "Preserve this"
+            && m.agent.state().thread().is_none()
+            && !m.agent.state().sending()
+    }));
+    click_drawer_control(&view, win, "project-close");
+    win.update(|w, cx| assert!(view.read(cx).input.focus_handle(cx).is_focused(w)));
+    win.simulate_keystrokes("ctrl-n");
+    win.update(|w, cx| assert!(view.read(cx).input.focus_handle(cx).is_focused(w)));
+    assert!(model.read_with(win, |m, _| m.agent.current_draft().is_empty()
+        && !m.agent.state().sending()));
+}
+
+#[gpui::test]
+fn clone_before_model_setup_cancels_running_git_and_leaves_an_occupied_folder_alone(cx: &mut TestAppContext) {
+    use rustix::fs::{CWD, Mode, mkfifoat};
+    use std::fs;
+
+    bind(cx);
+    let dir = tempfile::tempdir().unwrap();
+    let source = dir.path().join("Wait.git");
+    bare_repository(&source);
+    fs::remove_file(source.join("config")).unwrap();
+    mkfifoat(CWD, source.join("config"), Mode::RUSR | Mode::WUSR).unwrap();
+    let occupied = dir.path().join("Occupied");
+    fs::create_dir(&occupied).unwrap();
+    fs::write(occupied.join("keep"), "Original").unwrap();
+    let model = before_first_model(cx);
+    let (tx, rx) = events::channel();
+    model.update(cx, |m, _| m.tx = tx);
+    let (view, win) =
+        cx.add_window_view(|_, cx| AgentSurface::new(model.clone(), "Virtual-1".into(), 0., 360., false, cx));
+    win.simulate_resize(size(px(360.), px(480.)));
+    win.update(|w, cx| w.focus(&view.read(cx).focus.clone(), cx));
+    deliver(&view, win, json!({"reply":"projects","home":dir.path(),"projects":[]}));
+    win.simulate_keystrokes("ctrl-p down down enter");
+    click_drawer_control(&view, win, "project-clone-remote");
+    win.simulate_input(source.to_str().unwrap());
+    win.simulate_keystrokes("enter ctrl-enter");
+    let deadline = Instant::now() + Duration::from_secs(8);
+    while fs::read_dir(dir.path()).unwrap().count() == 2 {
+        assert!(Instant::now() < deadline, "Git did not start");
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    assert!(!dir.path().join("Wait").exists());
+    click_drawer_control(&view, win, "project-clone-cancel");
+    finish_worker(&view, win, &rx);
+    assert!(has(win, Role::Alert, "Clone cancelled. You can try again."));
+    assert_eq!(fs::read_dir(dir.path()).unwrap().count(), 2);
+    win.update(|w, cx| assert!(view.read(cx).clone_fields().remote.focus_handle(cx).is_focused(w)));
+    win.simulate_keystrokes("tab ctrl-a");
+    win.simulate_input(occupied.to_str().unwrap());
+    win.simulate_keystrokes("enter");
+    click_drawer_control(&view, win, "project-clone-confirm");
+    finish_worker(&view, win, &rx);
+    win.update(|w, cx| assert!(view.read(cx).clone_fields().destination.focus_handle(cx).is_focused(w)));
+    assert!(model.read_with(win, |m, _| {
+        let agent = &m.agent;
+        agent.project().error.as_deref().unwrap().contains("already exists")
+            && agent.project().saved.is_empty()
+            && !agent.project().saving
+            && !agent.state().harness_started()
+            && agent.state().threads().is_empty()
+    }));
+    assert_eq!(fs::read_to_string(occupied.join("keep")).unwrap(), "Original");
+    assert_eq!(fs::read_dir(dir.path()).unwrap().count(), 2);
+    assert_eq!(fs::read_dir(&occupied).unwrap().count(), 1);
+}

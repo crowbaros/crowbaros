@@ -9,6 +9,7 @@ mod columns;
 mod effects;
 mod focus;
 mod mark;
+mod project_folder;
 mod reading;
 mod render;
 pub(crate) mod rows;
@@ -83,6 +84,7 @@ pub(crate) enum ProjectStep {
     Name,
     /// A folder already there, looked for.
     Folder,
+    Clone,
 }
 
 /// The ways a thread becomes a project, as the popup lists them: a key, an
@@ -244,7 +246,7 @@ pub(crate) struct AgentSurface {
     pub(crate) focus: FocusHandle,
     pub(crate) input: Entity<Composer>,
     pub(crate) project_name_input: Entity<crowbar_ui::TextInput>,
-    pub(crate) project_folder_input: Entity<crowbar_ui::TextInput>,
+    project_folder_input: project_folder::ProjectFolderInput,
     scroll: reading::Transcripts,
     /// The project popup's list of folders, so the row the keys are on can
     /// be brought into view.
@@ -321,7 +323,6 @@ pub(crate) struct AgentSurface {
     _input_sub: Subscription,
     _input_events_sub: Subscription,
     _project_name_sub: Subscription,
-    _project_folder_sub: Subscription,
     _release_sub: Subscription,
     _tick: Task<()>,
 }
@@ -360,18 +361,7 @@ impl AgentSurface {
             field.set_palette(ui_palette);
             field
         });
-        let project_folder_input = cx.new(|cx| {
-            let mut field = crowbar_ui::TextInput::new("~/Projects/<name>", 512, cx)
-                .with_style(crowbar_ui::TextInputStyle::Bare)
-                .with_text_size(14.)
-                .with_line_height(20.)
-                .with_inner_height(24.)
-                .with_inner_padding(4.)
-                .with_tab_stop(false)
-                .with_submit_cancel_keys(false);
-            field.set_palette(ui_palette);
-            field
-        });
+        let project_folder_input = project_folder::ProjectFolderInput::new(ui_palette, cx);
         let filter_input = cx.new(|cx| {
             let mut field = crowbar_ui::TextInput::new("Filter threads", 128, cx)
                 .with_style(crowbar_ui::TextInputStyle::Bare)
@@ -459,17 +449,7 @@ impl AgentSurface {
         );
         let project_name_sub = cx.observe(&project_name_input, |this, name_input, cx| {
             let name = name_input.read(cx).text().to_string();
-            let effects = this
-                .model
-                .update(cx, |m, _| m.agent.handle_intent(AgentIntent::ProjectNameChanged(name)));
-            this.apply_effects(effects, None, cx);
-        });
-        let project_folder_sub = cx.observe(&project_folder_input, |this, folder_input, cx| {
-            let folder = folder_input.read(cx).text().to_string();
-            let effects = this.model.update(cx, |m, _| {
-                m.agent.handle_intent(AgentIntent::ProjectFolderChanged(folder))
-            });
-            this.apply_effects(effects, None, cx);
+            this.update_project_field(AgentIntent::ProjectNameChanged(name), cx);
         });
         let release_sub = cx.on_release(|this, cx| {
             if this.model.read(cx).agent_window.is_some() {
@@ -541,7 +521,6 @@ impl AgentSurface {
             _input_sub: input_sub,
             _input_events_sub: input_events_sub,
             _project_name_sub: project_name_sub,
-            _project_folder_sub: project_folder_sub,
             _release_sub: release_sub,
             _tick: tick,
         }
@@ -555,7 +534,7 @@ impl AgentSurface {
         self.input.update(cx, |input, _| input.palette = p);
         self.quotes.comment_input.update(cx, |input, _| input.palette = p);
         self.project_name_input.update(cx, |input, _| input.set_palette(ui_p));
-        self.project_folder_input.update(cx, |input, _| input.set_palette(ui_p));
+        self.project_folder_input.set_palette(ui_p, cx);
         self.filter_input.update(cx, |input, _| input.set_palette(ui_p));
         self.rename_input.update(cx, |input, _| input.set_palette(ui_p));
         self.picker_search.update(cx, |input, _| input.set_palette(ui_p));
@@ -578,6 +557,16 @@ impl AgentSurface {
                 ProjectStep::Sources => window.focus(&self.focus, cx),
                 ProjectStep::Name => window.focus(&self.project_name_input.focus_handle(cx), cx),
                 ProjectStep::Folder => window.focus(&self.project_search.focus_handle(cx), cx),
+                ProjectStep::Clone => {
+                    if matches!(
+                        self.model.read(cx).agent.project().panel,
+                        agent::controller::ProjectPanel::Clone(agent::controller::CloneStep::Edit(_))
+                    ) {
+                        window.focus(&self.project_folder_input.remote.focus_handle(cx), cx);
+                    } else {
+                        window.focus(&self.focus, cx);
+                    }
+                }
             }
         } else if self.model.read(cx).agent.composer_visible() {
             window.focus(&self.input.focus_handle(cx), cx);
@@ -697,6 +686,15 @@ impl AgentSurface {
         }
     }
 
+    fn clone_fields(&self) -> &project_folder::ProjectFolderInput {
+        &self.project_folder_input
+    }
+
+    fn update_project_field(&mut self, change: AgentIntent, cx: &mut Context<Self>) {
+        let effects = self.model.update(cx, |m, _| m.agent.handle_intent(change));
+        self.apply_effects(effects, None, cx);
+    }
+
     fn apply_view_effect(&mut self, effect: ViewEffect, window: Option<&mut Window>, cx: &mut Context<Self>) {
         if matches!(
             effect,
@@ -726,8 +724,9 @@ impl AgentSurface {
                 }
             }
             ViewEffect::SetProjectFolderText(text) => {
-                if self.project_folder_input.read(cx).text() != text {
+                if self.project_folder_input.destination.read(cx).text() != text {
                     self.project_folder_input
+                        .destination
                         .update(cx, |input, cx| input.set_text(text, cx));
                 }
             }
@@ -742,6 +741,12 @@ impl AgentSurface {
                     match target {
                         FocusTarget::Surface => window.focus(&self.focus, cx),
                         FocusTarget::Composer => self.focus_composer(window, cx),
+                        FocusTarget::ProjectRemote => {
+                            window.focus(&self.project_folder_input.remote.focus_handle(cx), cx);
+                        }
+                        FocusTarget::ProjectFolder if self.project_step == ProjectStep::Clone => {
+                            window.focus(&self.project_folder_input.destination.focus_handle(cx), cx);
+                        }
                         // Only focus project_name_input on ProjectStep::Name; earlier steps focus the popup search.
                         FocusTarget::ProjectName if self.project_step == ProjectStep::Name => {
                             window.focus(&self.project_name_input.focus_handle(cx), cx);
@@ -761,7 +766,17 @@ impl AgentSurface {
                 }
             }
             ViewEffect::ProjectFormOpened => {
-                self.project_step = ProjectStep::Sources;
+                self.project_step = if matches!(
+                    self.model.read(cx).agent.project().panel,
+                    agent::controller::ProjectPanel::Clone(_)
+                ) {
+                    ProjectStep::Clone
+                } else {
+                    ProjectStep::Sources
+                };
+                self.project_folder_input
+                    .remote
+                    .update(cx, crowbar_ui::TextInput::clear);
                 self.project_row = 0;
                 self.picker_open = false;
                 self.project_search.update(cx, |input, cx| input.set_text("", cx));
@@ -782,6 +797,13 @@ impl AgentSurface {
                 self.scroll.active = reading::Reading::default();
             }
             ViewEffect::NotifyDrawer => {
+                if !self.model.read(cx).agent.project_form_open()
+                    && !self.project_folder_input.remote.read(cx).is_empty()
+                {
+                    self.project_folder_input
+                        .remote
+                        .update(cx, crowbar_ui::TextInput::clear);
+                }
                 cx.notify();
             }
         }
@@ -840,7 +862,18 @@ impl AgentSurface {
 
     /// Back a step in the project popup, and out of it from its first.
     pub(crate) fn project_back(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        use agent::controller::{CloneStep, ProjectPanel};
         match self.project_step {
+            ProjectStep::Clone => {
+                let agent = &self.model.read(cx).agent;
+                let action = match &agent.project().panel {
+                    ProjectPanel::Clone(CloneStep::Review(_)) => ThreadAction::EditClone,
+                    ProjectPanel::Clone(CloneStep::Running(_)) => ThreadAction::CancelClone,
+                    _ if agent.project().saving || !agent.state().connected() => ThreadAction::CancelMakeProject,
+                    _ => ThreadAction::AddProject,
+                };
+                self.action(action, window, cx);
+            }
             ProjectStep::Sources
                 if matches!(
                     self.model.read(cx).agent.project().panel,

@@ -58,6 +58,11 @@ impl AgentController {
         self.composer.keep_removed_quotes_in_front(&self.state);
         let mut effects = Vec::new();
         match event {
+            AgentEvent::CloneFinished(job, result) => {
+                self.project.finish_clone(job, result, &self.state, &mut effects);
+                effects.push(AgentEffect::NotifyDrawer);
+                return effects;
+            }
             AgentEvent::Projects(projects, home) => {
                 if home.is_some() {
                     self.project.browse_home = home;
@@ -455,6 +460,7 @@ impl AgentController {
                 effects.push(AgentEffect::NotifyDrawer);
             }
             AgentIntent::ProjectNameChanged(name) => self.project.name_changed(&mut self.state, name, &mut effects),
+            AgentIntent::ProjectRemoteChanged(remote) => self.project.remote_changed(remote, &mut effects),
             AgentIntent::ProjectFolderChanged(folder) => {
                 self.project.folder_changed(&mut self.state, folder, &mut effects);
             }

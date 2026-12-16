@@ -1,0 +1,156 @@
+use super::{
+    AgentCommand, AgentEffect, AgentState, CloneJob, CloneStep, ClonedRepository, FocusTarget, GitCloneArgs,
+    ProjectFormState, ProjectPanel,
+};
+use crowbar_actions::{ActionError, ErrorKind, git::repository_name};
+
+fn suggestion(remote: &str) -> String {
+    repository_name(remote).map_or_else(|_| String::new(), |name| format!("~/{name}"))
+}
+
+impl ProjectFormState {
+    pub(in crate::agent::controller) fn remote_changed(&mut self, remote: String, effects: &mut Vec<AgentEffect>) {
+        let ProjectPanel::Clone(CloneStep::Edit(previous)) = &mut self.panel else {
+            return;
+        };
+        let offered = suggestion(&remote);
+        if self.folder.is_empty() || self.folder == suggestion(previous) {
+            self.folder.clone_from(&offered);
+            effects.push(AgentEffect::SetProjectFolderText(self.folder.clone()));
+        }
+        *previous = if offered.is_empty() { String::new() } else { remote };
+        self.error = None;
+        effects.push(AgentEffect::NotifyDrawer);
+    }
+
+    fn check_destination(&self, args: &GitCloneArgs) -> Result<(), String> {
+        args.validate().map_err(|e| e.message)?;
+        if self
+            .saved
+            .iter()
+            .any(|p| p.primary == args.destination || p.folders.contains(&args.destination))
+        {
+            return Err("A project already uses this folder. Choose another destination.".into());
+        }
+        Ok(())
+    }
+
+    pub(crate) fn clone_request(&self) -> Result<GitCloneArgs, String> {
+        let ProjectPanel::Clone(CloneStep::Edit(remote)) = &self.panel else {
+            return Err("Enter a Git remote.".into());
+        };
+        let destination = if let Some(name) = self.folder.strip_prefix("~/") {
+            let home = self
+                .browse_home
+                .as_deref()
+                .ok_or("Use an absolute path until Lever reports your home folder.")?;
+            format!("{}/{name}", home.trim_end_matches('/'))
+        } else {
+            self.folder.clone()
+        };
+        let args = GitCloneArgs {
+            remote: remote.clone(),
+            destination,
+        };
+        self.check_destination(&args)?;
+        Ok(args)
+    }
+
+    pub(in crate::agent::controller) fn review_clone(&mut self, effects: &mut Vec<AgentEffect>) {
+        if !matches!(self.panel, ProjectPanel::Clone(CloneStep::Edit(_))) || self.saving || self.browse_loading {
+            return;
+        }
+        match self.clone_request() {
+            Ok(args) => {
+                self.panel = ProjectPanel::Clone(CloneStep::Review(args));
+                self.error = None;
+                effects.push(AgentEffect::Focus(FocusTarget::Surface));
+            }
+            Err(why) => self.error = Some(why),
+        }
+    }
+
+    pub(in crate::agent::controller) fn edit_clone(&mut self, effects: &mut Vec<AgentEffect>) {
+        if let ProjectPanel::Clone(CloneStep::Review(args)) = &self.panel {
+            self.panel = ProjectPanel::Clone(CloneStep::Edit(args.remote.clone()));
+            self.error = None;
+            effects.push(AgentEffect::Focus(FocusTarget::ProjectRemote));
+        }
+    }
+
+    pub(in crate::agent::controller) fn confirm_clone(&mut self, state: &AgentState, effects: &mut Vec<AgentEffect>) {
+        let ProjectPanel::Clone(CloneStep::Review(args)) = &self.panel else {
+            return;
+        };
+        if !state.connected() || !state.configured() || self.saving || self.browse_loading {
+            return;
+        }
+        if let Err(why) = self.check_destination(args) {
+            self.edit_clone(effects);
+            self.error = Some(why);
+            return;
+        }
+        let job = CloneJob::new(args.clone());
+        self.panel = ProjectPanel::Clone(CloneStep::Running(job.clone()));
+        self.error = None;
+        effects.push(AgentEffect::Focus(FocusTarget::Surface));
+        effects.push(AgentEffect::CloneRepository(job));
+    }
+
+    pub(in crate::agent::controller) fn cancel_clone(&self) {
+        if let ProjectPanel::Clone(CloneStep::Running(job)) = &self.panel {
+            job.cancel();
+        }
+    }
+
+    pub(in crate::agent::controller) fn finish_clone(
+        &mut self,
+        job: CloneJob,
+        result: Result<ClonedRepository, ActionError>,
+        state: &AgentState,
+        effects: &mut Vec<AgentEffect>,
+    ) {
+        if !matches!(&self.panel, ProjectPanel::Clone(CloneStep::Running(current)) if *current == job) {
+            return;
+        }
+        match result {
+            Ok(cloned) => {
+                self.panel = ProjectPanel::Clone(CloneStep::Cloned(cloned));
+                if job.cancelled() {
+                    self.error =
+                        Some("Git finished before cancellation. You can open the folder or leave it on disk.".into());
+                } else {
+                    self.open_clone(state, effects);
+                }
+            }
+            Err(error) => {
+                self.panel = ProjectPanel::Clone(CloneStep::Edit(job.args.remote));
+                self.error = Some(error.message);
+                effects.push(AgentEffect::Focus(if error.kind == ErrorKind::Conflict {
+                    FocusTarget::ProjectFolder
+                } else {
+                    FocusTarget::ProjectRemote
+                }));
+            }
+        }
+    }
+
+    pub(in crate::agent::controller) fn open_clone(&mut self, state: &AgentState, effects: &mut Vec<AgentEffect>) {
+        let ProjectPanel::Clone(CloneStep::Cloned(cloned)) = &self.panel else {
+            return;
+        };
+        if self.saving {
+            return;
+        }
+        if !state.connected() || !state.configured() {
+            self.error = Some("Lever disconnected. Open the cloned folder when it reconnects.".into());
+            return;
+        }
+        self.saving = true;
+        self.error = None;
+        effects.push(AgentEffect::SendLeverCommand(AgentCommand::OpenProject {
+            path: cloned.destination.clone(),
+            create: false,
+        }));
+    }
+}

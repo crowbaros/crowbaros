@@ -23,6 +23,8 @@ impl AgentController {
                 | ThreadAction::Unqueue(_)
                 | ThreadAction::EndWait(_)
                 | ThreadAction::CancelMakeProject
+                | ThreadAction::CancelClone
+                | ThreadAction::EditClone
                 | ThreadAction::CancelPromotion
                 | ThreadAction::ToggleShareMenu
                 | ThreadAction::PickClipboardShare(_)
@@ -171,6 +173,7 @@ impl AgentController {
                 }
             }
             ThreadAction::AddProject
+            | ThreadAction::CloneProject
             | ThreadAction::InspectProject(_)
             | ThreadAction::AskChooseProject
             | ThreadAction::AskMakeProject => {
@@ -184,6 +187,9 @@ impl AgentController {
                 }
                 let panel = match action {
                     ThreadAction::AddProject => ProjectPanel::Add,
+                    ThreadAction::CloneProject if self.project.panel == ProjectPanel::Add => {
+                        ProjectPanel::Clone(CloneStep::Edit(String::new()))
+                    }
                     ThreadAction::InspectProject(id) if self.project.get(&id).is_some() => ProjectPanel::Inspect(id),
                     ThreadAction::AskChooseProject => {
                         let Some(thread) = self.state.threads().iter().find(|t| {
@@ -214,6 +220,11 @@ impl AgentController {
                 self.project.open(panel, effects);
             }
             ThreadAction::ChooseProject(project) => self.project.choose(project, &self.state, effects),
+            ThreadAction::ReviewClone => self.project.review_clone(effects),
+            ThreadAction::ConfirmClone => self.project.confirm_clone(&self.state, effects),
+            ThreadAction::EditClone => self.project.edit_clone(effects),
+            ThreadAction::CancelClone => self.project.cancel_clone(),
+            ThreadAction::OpenClone => self.project.open_clone(&self.state, effects),
             ThreadAction::CancelMakeProject => {
                 self.project.close();
                 self.state.clear_error();

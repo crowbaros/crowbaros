@@ -46,6 +46,7 @@ pub(crate) fn yolo_off_from_mark(model: &Entity<Model>, cx: &mut App) {
 
 #[derive(Debug, PartialEq, Eq)]
 pub(super) enum ShellEffect {
+    CloneRepository(agent::types::CloneJob),
     SendLeverCommand(agent::types::AgentCommand),
     GrantShare(agent::ShareGrant),
     RevokeShare {
@@ -117,6 +118,7 @@ pub(super) enum RoutedEffect {
 /// `super::AgentSurface` view so adding a new effect is a compile error if unhandled.
 pub(super) fn classify_effect(effect: AgentEffect) -> RoutedEffect {
     match effect {
+        AgentEffect::CloneRepository(job) => RoutedEffect::Shell(Box::new(ShellEffect::CloneRepository(job))),
         AgentEffect::SendLeverCommand(cmd) => RoutedEffect::Shell(Box::new(ShellEffect::SendLeverCommand(cmd))),
         AgentEffect::GrantShare(grant) => RoutedEffect::Shell(Box::new(ShellEffect::GrantShare(grant))),
         AgentEffect::RevokeShare {
@@ -284,6 +286,22 @@ fn not_sent(tx: &crate::events::Sender, message: &str) {
 /// windows should be refreshed.
 pub(super) fn execute_shell_effect(model: &Entity<Model>, effect: ShellEffect, cx: &mut App) -> bool {
     match effect {
+        ShellEffect::CloneRepository(job) => {
+            let tx = model.read(cx).tx.clone();
+            let pending = job.clone();
+            let worker = std::thread::Builder::new().name("project-clone".into()).spawn(move || {
+                let result = crowbar_actions::git::clone_repository(&pending.args, &|| pending.cancelled());
+                let _ = tx.send(agent::AgentEvent::CloneFinished(pending, result).into());
+            });
+            if worker.is_err() {
+                let error = crowbar_actions::ActionError::unavailable("Could not start the clone. Try again.");
+                let _ = model
+                    .read(cx)
+                    .tx
+                    .send(agent::AgentEvent::CloneFinished(job, Err(error)).into());
+            }
+            false
+        }
         ShellEffect::SendLeverCommand(cmd) => {
             if let Some(tx) = model.read(cx).agent_tx.clone() {
                 tx.dispatch(cmd);

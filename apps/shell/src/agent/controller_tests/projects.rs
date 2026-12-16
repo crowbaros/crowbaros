@@ -1,4 +1,6 @@
 // SPDX-License-Identifier: MIT
+mod clone;
+
 use super::*;
 use crate::agent::controller::ProjectPanel;
 use crowbar_protocol::lever::ProjectSummary;

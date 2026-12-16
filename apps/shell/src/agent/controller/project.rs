@@ -1,15 +1,27 @@
 // SPDX-License-Identifier: MIT
 use super::types::{AgentEffect, FocusTarget};
 use crate::agent::state::AgentState;
-use crate::agent::types::{AgentCommand, DirEntry, DirListing};
+use crate::agent::types::{AgentCommand, CloneJob, DirEntry, DirListing};
+use crowbar_actions::git::{ClonedRepository, GitCloneArgs};
 use crowbar_protocol::lever::ProjectSummary;
 use std::sync::Arc;
+
+mod clone;
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) enum CloneStep {
+    Edit(String),
+    Review(GitCloneArgs),
+    Running(CloneJob),
+    Cloned(ClonedRepository),
+}
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub(crate) enum ProjectPanel {
     #[default]
     Closed,
     Add,
+    Clone(CloneStep),
     Inspect(String),
     Choose {
         thread: String,
@@ -58,14 +70,24 @@ impl ProjectFormState {
         self.close();
         self.panel = panel;
         self.place = self.making().then(|| "~/Projects".into());
-        self.folder = self.place.clone().unwrap_or_else(|| "~".into());
+        let cloning = matches!(self.panel, ProjectPanel::Clone(_));
+        self.folder = if cloning {
+            String::new()
+        } else {
+            self.place.clone().unwrap_or_else(|| "~".into())
+        };
         effects.push(AgentEffect::SetProjectNameText(String::new()));
         effects.push(AgentEffect::SetProjectFolderText(self.folder.clone()));
         effects.push(AgentEffect::ProjectFormOpened);
-        effects.push(AgentEffect::Focus(FocusTarget::ProjectName));
+        effects.push(AgentEffect::Focus(if cloning {
+            FocusTarget::ProjectRemote
+        } else {
+            FocusTarget::ProjectName
+        }));
     }
 
     pub(crate) fn close(&mut self) -> bool {
+        self.cancel_clone();
         let was_open = self.is_open();
         *self = Self {
             saved: std::mem::take(&mut self.saved),
@@ -187,6 +209,12 @@ impl ProjectFormState {
     }
 
     pub(super) fn folder_changed(&mut self, state: &mut AgentState, folder: String, effects: &mut Vec<AgentEffect>) {
+        if matches!(
+            self.panel,
+            ProjectPanel::Clone(CloneStep::Review(_) | CloneStep::Running(_) | CloneStep::Cloned(_))
+        ) {
+            return;
+        }
         let changed = folder != self.folder;
         self.folder.clone_from(&folder);
         if changed {

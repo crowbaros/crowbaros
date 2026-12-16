@@ -1,7 +1,9 @@
 // SPDX-License-Identifier: MIT
 use super::super::controls::{FolderRowSpec, control_id};
 use super::*;
-use crate::agent::controller::{ProjectFormState, ProjectPanel};
+use crate::agent::controller::{CloneStep, ProjectFormState, ProjectPanel};
+
+mod clone;
 
 enum Pick {
     Source(&'static str),
@@ -54,7 +56,7 @@ pub(in crate::drawer::render) fn project_items(proj: &ProjectFormState) -> Vec<P
         pick: Pick::Action(action),
     };
     match &proj.panel {
-        ProjectPanel::Closed => Vec::new(),
+        ProjectPanel::Closed | ProjectPanel::Clone(_) => Vec::new(),
         ProjectPanel::Make(_) => project_sources("")
             .into_iter()
             .map(|(key, glyph, name, detail)| source(key, glyph, name, detail))
@@ -73,6 +75,12 @@ pub(in crate::drawer::render) fn project_items(proj: &ProjectFormState) -> Vec<P
                     "Create folder",
                     "Start a new folder in ~/Projects",
                 ),
+                ProjectItem {
+                    glyph: "copy",
+                    name: "Clone a Git repository".into(),
+                    detail: "Open the clone as a project".into(),
+                    pick: Pick::Action(ThreadAction::CloneProject),
+                },
             ];
             items.extend(
                 proj.saved
@@ -110,7 +118,45 @@ pub(in crate::drawer::render) fn project_items(proj: &ProjectFormState) -> Vec<P
     }
 }
 
+fn project_label(text: &'static str, p: Palette) -> Div {
+    div()
+        .text_size(px(style::SMALL))
+        .font_weight(FontWeight::SEMIBOLD)
+        .text_color(rgb(p.muted))
+        .child(text)
+}
+
 impl AgentSurface {
+    fn project_field(
+        &self,
+        input: Entity<crowbar_ui::TextInput>,
+        control: &'static str,
+        glyph: Option<&'static str>,
+        p: Palette,
+        window: &Window,
+        cx: &App,
+    ) -> Div {
+        let focused = input.focus_handle(cx).is_focused(window);
+        div()
+            .relative()
+            .w_full()
+            .h(px(34.))
+            .pl(px(8.))
+            .pr(px(4.))
+            .rounded(px(style::RADIUS_M))
+            .bg(rgb(field_fill(p)))
+            .border_1()
+            .border_color(rgb(if focused { p.focus } else { p.line }))
+            .flex()
+            .items_center()
+            .gap(px(6.))
+            .when_some(glyph, |d, glyph| {
+                d.child(div().flex_none().child(icon(glyph, p.muted, 14.)))
+            })
+            .child(div().flex_1().min_w_0().child(input))
+            .child(tracked(&self.frame, control.into(), false))
+    }
+
     pub(in crate::drawer::render) fn project_bar(
         &self,
         controller: &AgentRenderSnapshot,
@@ -206,35 +252,9 @@ impl AgentSurface {
         let query = self.project_search.read(cx).text().to_string();
         let busy = state.loading() || proj.saving;
         let available = state.connected() && !busy && (!proj.making() || !state.mode_locked());
-        let label = |text: &'static str| {
-            div()
-                .text_size(px(style::SMALL))
-                .font_weight(FontWeight::SEMIBOLD)
-                .text_color(rgb(p.muted))
-                .child(text)
-        };
+        let label = |text| project_label(text, p);
         let stop = state.can_stop().then(|| self.stop_control(state, true, p, cx));
-        let field = |input: Entity<crowbar_ui::TextInput>, control: &'static str, glyph: Option<&'static str>| {
-            let focused = input.focus_handle(cx).is_focused(window);
-            div()
-                .relative()
-                .w_full()
-                .h(px(34.))
-                .pl(px(8.))
-                .pr(px(4.))
-                .rounded(px(style::RADIUS_M))
-                .bg(rgb(field_fill(p)))
-                .border_1()
-                .border_color(rgb(if focused { p.focus } else { p.line }))
-                .flex()
-                .items_center()
-                .gap(px(6.))
-                .when_some(glyph, |d, glyph| {
-                    d.child(div().flex_none().child(icon(glyph, p.muted, 14.)))
-                })
-                .child(div().flex_1().min_w_0().child(input))
-                .child(tracked(&self.frame, control.into(), false))
-        };
+        let field = |input, control, glyph| self.project_field(input, control, glyph, p, window, cx);
         let inspecting = matches!(proj.panel, ProjectPanel::Inspect(_));
         let title = match (step, &proj.panel) {
             (ProjectStep::Sources, ProjectPanel::Make(_)) => "Make this thread a project".to_string(),
@@ -244,6 +264,7 @@ impl AgentSurface {
             }
             (ProjectStep::Sources, _) => "Projects".into(),
             (ProjectStep::Name, _) => "New project".into(),
+            (ProjectStep::Clone, _) => "Clone a Git repository".into(),
             (ProjectStep::Folder, ProjectPanel::Inspect(id)) => proj
                 .get(id)
                 .map_or_else(|| "Add folder".into(), |p| format!("Add folder to {}", p.name)),
@@ -390,7 +411,7 @@ impl AgentSurface {
                             .relative()
                             .w_full()
                             .flex_none()
-                            .when(at == 2 && open_saved, |r| r.mt(px(10.)))
+                            .when(at == 3 && open_saved, |r| r.mt(px(10.)))
                             .px(px(10.))
                             .py(px(8.))
                             .rounded(px(style::RADIUS_M))
@@ -450,6 +471,12 @@ impl AgentSurface {
                     );
                 }
                 card = card.child(rows);
+            }
+            ProjectStep::Clone => {
+                if let ProjectPanel::Clone(stage) = &proj.panel {
+                    let (body, actions) = self.clone_panel(controller, stage, p, window, cx);
+                    card = card.child(body).child(actions);
+                }
             }
             ProjectStep::Name => {
                 let name = proj.name.trim();
@@ -707,12 +734,20 @@ impl AgentSurface {
                 }
             }
         }
-        if let Some(err) = proj.error.clone().or_else(|| state.error().map(str::to_string)) {
+        if step != ProjectStep::Clone
+            && let Some(err) = proj.error.clone().or_else(|| state.error().map(str::to_string))
+        {
             card = card.child(div().w_full().px(px(12.)).pb(px(12.)).child(failure_card(err, p)));
         }
         let shortcuts: &[&str] = match step {
             ProjectStep::Sources if inspecting => &["Enter add folder", "Esc back"],
             ProjectStep::Sources => &["↑↓ move", "Enter pick", "Esc close"],
+            ProjectStep::Clone => match &proj.panel {
+                ProjectPanel::Clone(CloneStep::Edit(_)) => &["Tab next", "Enter review", "Esc back"],
+                ProjectPanel::Clone(CloneStep::Review(_)) => &["Ctrl+Enter clone", "Esc edit"],
+                ProjectPanel::Clone(CloneStep::Running(_)) => &["Esc cancel"],
+                _ => &["Esc back"],
+            },
             ProjectStep::Name => &["Enter confirm", "Esc back"],
             ProjectStep::Folder => &["↑↓ move", "Enter open", "Ctrl+Enter use", "Esc back"],
         };
