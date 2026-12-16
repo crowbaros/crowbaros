@@ -61,13 +61,13 @@ impl Package {
     pub(super) fn with_artwork(path: &Path, prior: u64) -> Result<Self, ActionError> {
         if !path.is_absolute()
             || path.as_os_str().as_encoded_bytes().contains(&0)
-            || crowbar_fs::refuse_symlink_ancestors(path).is_err()
+            || crowbar_fs::refuse_symlink_ancestors(path.components().as_path()).is_err()
         {
             return Err(ActionError::invalid_input(
                 "Choose an absolute local path without symbolic links.",
             ));
         }
-        let root = if path.ends_with("theme.json") && !path.is_dir() {
+        let root = if path.ends_with("theme.json") && path.is_file() {
             path.parent().ok_or_else(invalid)?
         } else {
             path

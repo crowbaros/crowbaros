@@ -199,6 +199,29 @@ fn invalid_files_and_malformed_pins_cannot_change_an_installed_or_active_design(
     assert_eq!(success(&home, &["theme", "list", "--json"]), before);
 }
 
+#[test]
+fn a_directory_suffix_requires_a_folder_on_both_install_surfaces() {
+    let home = TempHome::new("theme-directory-suffix");
+    let dir = bundle(&home, "harbor", &harbor());
+    let manifest = dir.join("theme.json");
+    for suffix in ["/", "/."] {
+        let folder = format!("{}{suffix}", dir.display());
+        let file = format!("{}{suffix}", manifest.display());
+        assert_eq!(
+            success(&home, &["theme", "install", &folder, "--review", "--json"])["id"],
+            "harbor"
+        );
+        refuse(&home, &["theme", "install", &file, "--json"], "invalid-input");
+        let input = json!({"source": file}).to_string();
+        refuse(
+            &home,
+            &["theme", "install", "--input", &input, "--json"],
+            "invalid-input",
+        );
+        assert!(!home.xdg_config.exists());
+    }
+}
+
 fn tar(entries: &[(&str, &[u8])]) -> Vec<u8> {
     let mut builder = tar::Builder::new(Vec::new());
     for (name, bytes) in entries {

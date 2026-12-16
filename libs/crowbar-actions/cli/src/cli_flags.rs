@@ -836,6 +836,20 @@ fn parse_theme_export_flags(flags: &[String]) -> Result<Value, ActionError> {
     Ok(Value::Object(args))
 }
 
+fn theme_path(key: &str, value: &str) -> Result<Value, ActionError> {
+    let path = std::path::Path::new(value);
+    if path.is_absolute() {
+        return Ok(Value::from(value));
+    }
+    let joined = std::env::current_dir()
+        .map_err(|e| ActionError::io(format!("Cannot resolve {key}: {e}")))?
+        .join(path);
+    joined
+        .to_str()
+        .map(Value::from)
+        .ok_or_else(|| ActionError::invalid_input(format!("{key}: expected a UTF-8 path")))
+}
+
 fn parse_release_flags(id: ActionId, flags: &[String]) -> Result<Value, ActionError> {
     let usage = || ActionError::invalid_input(super::action_help(id).trim_end());
     let install = id == ActionId::ThemeInstall;
@@ -863,8 +877,7 @@ fn parse_release_flags(id: ActionId, flags: &[String]) -> Result<Value, ActionEr
             }
             _ if !word.starts_with('-') && !word.is_empty() => {
                 if install {
-                    let path = std::path::absolute(word).map_err(|_| usage())?;
-                    ("source", Value::from(path.to_str().ok_or_else(usage)?))
+                    ("source", theme_path("source", word)?)
                 } else {
                     ("repository", Value::from(word))
                 }
@@ -906,18 +919,7 @@ fn parse_theme_validate_flags(flags: &[String]) -> Result<Value, ActionError> {
         if value.is_empty() || args.contains_key(key) {
             return Err(usage());
         }
-        let path = std::path::Path::new(value);
-        let path = if path.is_absolute() {
-            path.to_owned()
-        } else {
-            std::env::current_dir()
-                .map_err(|e| ActionError::io(format!("Cannot resolve {key}: {e}")))?
-                .join(path)
-        };
-        let text = path
-            .to_str()
-            .ok_or_else(|| ActionError::invalid_input(format!("{key}: expected a UTF-8 path")))?;
-        args.insert(key.to_owned(), Value::from(text));
+        args.insert(key.to_owned(), theme_path(key, value)?);
     }
     if !args.contains_key("path") {
         return Err(usage());
