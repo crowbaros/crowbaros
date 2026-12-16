@@ -287,7 +287,7 @@ fn an_unreadable_palette_uses_same_tone_defaults_without_losing_the_author_or_lo
     for palette in [builtin::nullkeel_dark(), builtin::nullkeel_light()] {
         let tone = palette.appearance;
         let fill = if tone.is_dark() { 0 } else { 0xffffff };
-        let source = ThemeColors {
+        let solid = |fill| ThemeColors {
             canvas: fill,
             surface: fill,
             surface_elevated: fill,
@@ -302,6 +302,7 @@ fn an_unreadable_palette_uses_same_tone_defaults_without_losing_the_author_or_lo
             success: fill,
             ansi: [fill; 16],
         };
+        let source = solid(fill);
         let live = prefs.display_colors(tone, &source, Field::default());
         assert_eq!(live.contrast, ContrastMode::Adjusted);
         assert_eq!(live.colors, palette.colors);
@@ -325,5 +326,15 @@ fn an_unreadable_palette_uses_same_tone_defaults_without_losing_the_author_or_lo
         assert_eq!(custom.accent.choice_source, Source::Locked);
         assert_eq!(custom.colors.accent, locked.rgb());
         readable(&custom.colors);
+        assert_eq!(custom.accent.source, Source::Locked);
+        let opposite = prefs.display_colors(
+            tone,
+            &solid(0xffffff - fill),
+            Field {
+                locked: Some(locked),
+                ..Default::default()
+            },
+        );
+        assert_eq!(opposite, custom);
     }
 }

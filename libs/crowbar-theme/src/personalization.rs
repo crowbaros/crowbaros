@@ -69,6 +69,16 @@ pub struct Resolved<T> {
 }
 
 impl Resolved<Accent> {
+    pub(crate) fn readable_on(mut self, colors: &crate::ThemeColors) -> Self {
+        if self.source == self.choice_source && self.source != Source::Author {
+            self.value = self.choice.readable(colors);
+            if self.value != self.choice {
+                self.source = Source::Accessibility;
+            }
+        }
+        self
+    }
+
     pub fn explanation(self) -> String {
         let selected = format!("{} · {}", self.choice, self.choice_source.label());
         if self.source == self.choice_source {
@@ -200,26 +210,19 @@ impl From<Accents> for Field<Accent> {
 }
 
 impl Field<Accent> {
-    pub(crate) fn accent(mut self, colors: &crate::ThemeColors, studio: bool) -> Resolved<Accent> {
+    pub(crate) fn requested_accent(mut self, colors: &crate::ThemeColors, studio: bool) -> Resolved<Accent> {
         let default = Accent(colors.accent);
         self.author.get_or_insert(default);
         if studio {
             self.studio = Some(Accent(crate::ThemeColors::studio_neutral().accent));
         }
-        let mut result = self.resolve(default);
-        if result.source == result.choice_source && result.source != Source::Author {
-            result.value = result.choice.readable(colors);
-            if result.value != result.choice {
-                result.source = Source::Accessibility;
-            }
-        }
-        result
+        self.resolve(default)
     }
 }
 
 impl Accents {
     pub fn resolve(self, colors: &crate::ThemeColors, studio: bool) -> Resolved<Accent> {
-        Field::from(self).accent(colors, studio)
+        Field::from(self).requested_accent(colors, studio).readable_on(colors)
     }
 
     pub fn colors(self, colors: &crate::ThemeColors, studio: bool) -> crate::ThemeColors {

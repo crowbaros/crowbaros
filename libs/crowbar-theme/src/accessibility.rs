@@ -57,14 +57,14 @@ impl DisplayColors {
         studio: bool,
         high_contrast: bool,
     ) -> Self {
-        let mut accent = input.accent(colors, studio);
+        let mut accent = input.requested_accent(colors, studio);
         let (mut colors, contrast) = if high_contrast {
             (ThemeColors::high_contrast(appearance, studio), ContrastMode::High)
         } else if studio {
             (ThemeColors::studio_neutral(), ContrastMode::Standard)
         } else {
             let mut requested = colors.clone();
-            requested.accent = accent.value.rgb();
+            requested.accent = accent.readable_on(colors).value.rgb();
             if requested.accent != colors.accent {
                 requested.on_accent = ensure_contrast(colors.on_accent, requested.accent, 4.5);
             }
@@ -83,8 +83,8 @@ impl DisplayColors {
                         builtin::nullkeel_light()
                     }
                     .colors;
-                    let readable = accent.choice.readable(&safe);
-                    if accent.choice_source != Source::Author || readable == accent.choice {
+                    let readable = accent.value.readable(&safe);
+                    if accent.source != Source::Author || readable == accent.value {
                         safe.accent = readable.rgb();
                         safe.on_accent = ensure_contrast(safe.on_accent, safe.accent, 4.5);
                     }
