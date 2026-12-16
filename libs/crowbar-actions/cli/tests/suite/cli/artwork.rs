@@ -83,6 +83,12 @@ fn artwork_checks_the_only_enabled_harness_without_requesting_thread_history() {
     let offer = query(thread, &replies);
     assert_eq!(offer["status"], "offered");
     assert_eq!(offer["offer"].as_str().unwrap().len(), 64);
+    let message = |answers: &[Value]| {
+        let out = invoke(&home, thread, answers, &["theme", "artwork"]);
+        assert!(out.status.success());
+        String::from_utf8(out.stdout).unwrap()
+    };
+    assert!(message(&replies).contains("An image generator is listed. Check access in this turn."));
     assert_eq!(query(None, &replies[..1])["status"], "ask-agent");
     let mut inactive = replies.clone();
     inactive[0]["harnesses"][0]["state"] = json!("locked");
@@ -99,6 +105,7 @@ fn artwork_checks_the_only_enabled_harness_without_requesting_thread_history() {
     assert_eq!(query(thread, &lost)["status"], "unknown");
     replies[1]["commands"] = json!([{"name":"view-image","description":"imagegen"},{"name":"capture"}]);
     assert_eq!(query(thread, &replies)["status"], "unsupported");
+    assert!(message(&replies).contains("No image generator is listed. Use Generate"));
     replies[1]["known"] = json!(false);
     assert_eq!(query(thread, &replies)["status"], "unknown");
     replies[0]["models_chosen"] = json!(false);
@@ -326,7 +333,11 @@ fn an_offer_withdrawn_while_another_save_holds_the_writer_never_publishes_a_revi
     );
     assert!(writer.is_none() && !checked_early);
     rejected(&out, ErrorKind::Conflict);
-    assert!(String::from_utf8(out.stderr).unwrap().contains("no longer active"));
+    assert!(
+        String::from_utf8(out.stderr)
+            .unwrap()
+            .contains("could not be confirmed")
+    );
     let page = success(&home.run(&["theme", "drafts", "--json"], None));
     assert_eq!(page["drafts"], json!([]));
     assert!(image.exists());

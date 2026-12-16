@@ -91,7 +91,7 @@ impl Returned {
             Ok(())
         } else {
             Err(ActionError::conflict(
-                "This artwork offer is no longer active. Check the Agent thread again.",
+                "This artwork offer could not be confirmed. Check again in the Agent thread.",
             ))
         }
     }
@@ -171,9 +171,11 @@ impl ArtworkResult {
             Self::Unavailable => "The Agent is unavailable.",
             Self::NoModel => "No Model is available for this request.",
             Self::AskAgent => "Ask the Agent in a thread to check for image generation.",
-            Self::Unknown => "The Agent could not confirm image generation. Try again.",
-            Self::Unsupported => "This thread offers no image generator.",
-            Self::Offered { offer } => return format!("Check the image generator in this turn. Offer {offer}"),
+            Self::Unknown => "The Agent could not confirm image generation. Ask in a thread.",
+            Self::Unsupported => "No image generator is listed.",
+            Self::Offered { offer } => {
+                return format!("An image generator is listed. Check access in this turn. Offer {offer}");
+            }
             Self::Review { id, name, revision } => {
                 return format!(
                     "Review “{name}” in Theme Studio · {id} · revision {revision}. Desktop unchanged.\nKeep with crowbar theme artwork --keep {id} or discard with crowbar theme artwork --cancel {id}."
