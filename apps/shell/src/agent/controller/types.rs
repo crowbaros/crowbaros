@@ -302,7 +302,7 @@ pub(crate) struct QuoteSource {
 
 impl QuoteSource {
     pub(crate) fn is_native_document(&self) -> bool {
-        self.app_id.as_deref().is_some_and(Self::is_document_app)
+        !self.from_clipboard && self.app_id.as_deref().is_some_and(Self::is_document_app)
     }
 
     pub(crate) fn is_document_app(app: &str) -> bool {
@@ -398,7 +398,6 @@ impl QuoteSource {
 
     pub(crate) fn review_label(&self) -> String {
         if self.is_native_document()
-            && !self.from_clipboard
             && let Some(path) = self.clean_file_ref()
             && let Some(app) = self.app_label()
         {

@@ -1093,6 +1093,46 @@ fn an_older_thread_is_a_distinct_quote_target_and_removed_projects_cannot_receiv
 }
 
 #[test]
+fn a_clipboard_quote_does_not_return_to_the_document_that_had_focus() {
+    use crate::agent::QuoteTarget;
+    use crate::compositor::{Client, Snapshot, Workspace};
+
+    let mut ctrl = controller_with_two_threads();
+    let editor = Client {
+        address: "source".into(),
+        class: "com.crowbaros.Editor".into(),
+        title: "notes.txt".into(),
+        workspace: Workspace { id: 1 },
+        ..Default::default()
+    };
+    ctrl.handle_intent(AgentIntent::DesktopSnapshot {
+        snapshot: Snapshot {
+            connected: true,
+            active: editor.clone(),
+            clients: vec![editor],
+            workspace: 1,
+            ..Default::default()
+        },
+        displays: vec![],
+    });
+    let AgentIntent::AddGlobalQuote(mut quote) = quote_for(QuoteTarget::Thread("t-1".into())) else {
+        unreachable!()
+    };
+    quote.source.as_mut().unwrap().from_clipboard = true;
+    no_start(&ctrl.handle_intent(AgentIntent::AddGlobalQuote(quote)));
+    let sent = ctrl.handle_intent(AgentIntent::Enter);
+    assert!(has_command(
+        &sent,
+        |cmd| matches!(cmd, AgentCommand::Send { text, .. } if text.starts_with("From clipboard:") && !text.contains("notes.txt"))
+    ));
+    ctrl.handle_event(AgentEvent::Sent {
+        thread: "t-1".into(),
+        turn: 2,
+    });
+    assert!(ctrl.quote_window().is_none());
+}
+
+#[test]
 fn returning_to_a_sent_quote_uses_its_live_window_even_after_focus_and_workspace_changes() {
     use crate::agent::QuoteTarget;
     use crate::compositor::{Client, Snapshot, Workspace};

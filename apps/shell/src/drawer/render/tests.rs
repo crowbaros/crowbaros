@@ -2405,6 +2405,19 @@ fn a_staged_quotes_row_says_what_it_quotes_then_the_comment_and_names_a_picture_
 }
 
 #[test]
+fn a_clipboard_quote_with_files_focused_is_not_a_list_of_paths() {
+    let source = agent::QuoteSource {
+        app_id: Some("com.crowbaros.Files".into()),
+        from_clipboard: true,
+        ..Default::default()
+    };
+    assert_eq!(
+        super::quotes::quote_preview("  Two\n  lines  ", Some(&source), 220),
+        "Two lines"
+    );
+}
+
+#[test]
 fn the_tray_and_open_card_preserve_native_paths_and_selected_text() {
     use super::{QuoteLine, quote_lines, quotes::quote_preview};
 
