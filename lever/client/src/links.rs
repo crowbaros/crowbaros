@@ -143,6 +143,8 @@ impl AnswerLinks {
     }
 
     pub(crate) fn interrupt(&mut self) -> String {
+        self.code.literal('\n', false);
+        self.code.inline = 0;
         self.destination = None;
         self.escaped = false;
         self.label_closed = false;

@@ -1327,6 +1327,26 @@ mod tests {
     }
 
     #[test]
+    fn a_steer_starts_a_new_line_before_a_fence_and_after_its_closing_mark() {
+        let mut turn = stub_turn(3, TurnState::Done);
+        let lead = "Here is the example.";
+        let link = "[Title](crowbar-thread://t-abc)";
+        let fenced = format!("~~~md\n{link}\n~~~");
+        turn.answer = format!("{lead}{fenced}{link}");
+        for at in [lead.len(), lead.len() + fenced.len()] {
+            turn.steered
+                .push(serde_json::from_value(serde_json::json!({"text": "More", "at": at})).unwrap());
+        }
+        let mut answer = Answer::new();
+        write_answer(&mut answer, &turn).unwrap();
+        answer.end().unwrap();
+        assert_eq!(
+            String::from_utf8(answer.transcript).unwrap(),
+            format!("{lead}\n> More\n{fenced}\n> More\nTitle (t-abc)\n")
+        );
+    }
+
+    #[test]
     fn a_resumed_answer_keeps_steering_offsets_and_finishes_a_streaming_thread_link() {
         let mut turn = stub_turn(3, TurnState::Working);
         let first = "\x1b[First](crowbar-thread://t-1)";
