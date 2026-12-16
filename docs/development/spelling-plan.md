@@ -28,10 +28,12 @@ Keep the launcher, searches, file and folder names, paths, technical
 settings, Calculator, terminals, passwords and other secrets out. Masked
 fields never reach the checker. Other programs handle their own spelling.
 
-[Editor](../../apps/editor/src/document.rs) falls back to plain text for
-unrecognized extensions. Decide spelling eligibility separately and
-recheck it after Save as. In Markdown, check prose and link labels while
-skipping markup, link destinations, inline code and code blocks.
+[Editor](../../apps/editor/README.md#spelling) checks untitled documents
+and `.txt` as plain text. It treats `.md`, `.markdown`, `README`, `CHANGELOG`,
+`CONTRIBUTING`, `AUTHORS`, `NEWS` and `LICENSE` as Markdown for spelling.
+Names are case-insensitive. Save as reevaluates eligibility. Unknown
+formats use plain text for display and stay out of checking. In Markdown,
+the scanner includes link labels and skips destinations and code blocks.
 
 In mixed text skip paths, URLs, email addresses, commands, flags,
 `camelCase`, `snake_case` and other recognizable identifiers. In the
@@ -85,26 +87,28 @@ automatic language detection, per-app switch or dictionary management page.
 ## How the pieces fit
 
 **Dictionary and engine.** Base installs the [verified dictionary and
-notices](../../base/README.md#offline-spelling). Keep the Hunspell data
-independent of the engine. See [dictionary qualification](#dictionary-qualification)
-for the measurements and licensing constraints.
+notices](../../base/README.md#offline-spelling). The [English engine](#the-english-engine)
+reads the pinned Hunspell data locally. The [qualification trials](#dictionary-qualification)
+record the measurements and licensing constraints behind that choice.
 
 **Shared checks.** A headless Rust library finds eligible words, checks
 them and ranks guesses. Load dictionary data on demand once per process.
 Share field behavior through [crowbar-ui](../../libs/crowbar-ui/README.md).
 The [composer](../../apps/shell/src/composer.rs) uses the shared text buffer,
 single-line fields use TextInput and Editor uses gpui-component's EditorState.
-Reuse its spelling and menu hooks where they fit. Check in the app that
-owns the text. This needs no service, Fulcrum input access or call to Lever.
+All three share the editing menu. The app that owns the text checks it
+without a service, Fulcrum input access or a call to Lever.
 
-**Responsive editing.** Prioritize visible text, then check the rest in
-bounded background work. After an edit, revisit affected ranges, extending
-them until surrounding context agrees again, for example after a Markdown
-fence changes. GPUI Component 0.12's spelling path converts the whole buffer
-to a string on a changed revision. Keep that work out of each keystroke in
-Editor, which opens files up to 32 MiB. Request guesses only on opening the
-menu. Discard results for an old field, revision or dictionary. Revalidate
-the targeted range before replacing anything.
+**Responsive editing.** Editor opens files up to 32 MiB. A worker tracks
+the context at line boundaries, scanning earlier lines when necessary to
+tell whether the visible text is prose. It prioritizes visible words and
+works in batches of up to 256 lines or 64 KiB. For a longer physical line
+it checks only complete words within the first 64 KiB. Markup past that
+point can affect the interpretation of later lines. An edit invalidates
+the changed lines and the following text until the context agrees again.
+The worker can resume a settled tab when its text, format and dictionary
+are still current. Fields request guesses only on opening the menu and
+discard results for an old field, revision or dictionary.
 
 **Persistent choices.** Follow the [action layer](../architecture.md#the-action-layer)
 for the switch and explicit additions and removals. The UI, the
@@ -112,12 +116,16 @@ for the switch and explicit additions and removals. The UI, the
 drafts, Ignore and routine checks local. Use private, bounded storage and
 atomic updates under the person's account. The shell reaches that state
 through the [launcher service](../architecture.md#who-a-program-is).
-Use existing change notifications where possible and refresh after
-reconnection. Keep personal words and drafts out of logs.
+Editor and the launcher subscribe to changes with inotify. The shell
+receives a fresh snapshot on reconnect. A disabled snapshot carries no
+words. The approval card shows the requested word while waiting. Saved
+action and request details omit it. A word the person types in a message
+remains part of that message.
 
-If the dictionary fails to load, skip checking and explain why beside the
-switch. Preserve the saved preference. A failed personal update must leave
-the last saved words intact. Keep the field usable throughout.
+If the dictionary fails to load, fields skip checking and retry on a
+later edit. Only the Input switch reports unavailability. Refresh there
+retries the check without changing the preference. A failed personal
+update leaves the last saved words intact and the menu offers a retry.
 
 ## Dictionary qualification
 
@@ -222,25 +230,61 @@ person qualifying the files.
 | [S5a · #1226](https://github.com/crowbaros/crowbaros/issues/1226) | S3b | Correct editable screenshot labels without changing the image |
 | [S5b · #1227](https://github.com/crowbaros/crowbaros/issues/1227) | S4, S5a | Verify spelling across the desktop and its failure cases |
 
-Start S1a and S1c independently. The drawer is the first place to try
-corrections. After S3a, Editor and the remaining shell fields can proceed
-independently. GitHub tracks blockers and each issue carries its own checks.
+## Checking the desktop
 
-Use synthetic data for deterministic tests. Follow the
-[repository checks](../../AGENTS.md#checks) for affected crates and Base
-scripts. Graphical guest checks and captures remain on request.
+From the repository root, with the [Interface build dependencies](../../apps/editor/README.md#build-and-run-on-void)
+installed, run
 
-- Compare incremental checks with a fresh scan across edits, Unicode,
-  input method composition and multiline Markdown. Verify that typing a
-  letter in a large document does bounded work when the context is unchanged.
-- Correct the second of two identical words with the keyboard, undo once
-  and verify the first never changed. Check ordinary selection and menu
-  commands with a pointer. Checking alone must leave saved bytes and the
-  document's modified state untouched.
-- Ignore a word in one draft, switch threads and return. Teach a different
-  word in the drawer, use it in Editor and remove it there. Verify live
-  updates in both directions and persistence after restart.
-- Disable checking during a large paste. Deliver an old result after a tab
-  change. Neither may bring a stale mark back. Repeat with missing or
-  corrupt data and verify that sending, saving and copying a screenshot
-  still work. Check that exported pixels contain no spelling marks.
+```sh
+python3 third_party/gpui/packaging/prepare-gpui.py
+python3 libs/crowbar-spelling/tests/fixtures/desktop.py
+```
+
+The [driver](../../libs/crowbar-spelling/tests/fixtures/desktop.py) builds
+test binaries and runs them in separate processes with a temporary home,
+synthetic text and a small dictionary with its own checksums. Once built,
+the check runs offline without a display, guest or live harness. The apps
+use GPUI test windows. The launcher serves its usual requests on private
+sockets. The driver synchronizes the apps at each step so it can hold
+pending checks and replace files without timing guesses.
+
+1. Start with no preferences. Correct a word with the keyboard, undo and
+   ignore it in the drawer. Block a personal write, check that the draft
+   survives and retry. Use the learned name in Editor, then undo and redo
+   the correction. Check that the saved settings are private.
+2. Restart with the same profile. Remove the word in Editor and check
+   the drawer updates. With large Unicode pastes pending in both apps,
+   turn the Input switch off with Space, then back on with Enter. Check
+   the text survives, old results expire and fresh marks appear.
+3. Restart after removal. Start with the dictionary missing, supply a
+   damaged copy, then repair it. Check sending in the drawer, exact bytes
+   on disk in Editor and the message beside the switch. For both dictionary
+   failures and a failed personal write, compare the copied PNG and the
+   bytes sent for saving against pixels rendered from the finished label.
+   After repair, check that marks and corrections return and the next
+   screenshot still contains only the finished label.
+
+The driver runs the ignored peer tests explicitly. The regular suites
+cover thread and tab changes, stale lookups, input method composition,
+light and dark palette contrast, technical and masked inputs, large
+documents, incremental Markdown scans and ordinary editing shortcuts.
+To run both sets of checks locally, follow the desktop command with
+
+```sh
+cargo test --locked --all-features -p crowbar-spelling -p crowbar-actions \
+  -p crowbar-ui -p crowbar-launcher -p crowbaros-shell -p crowbaros-editor \
+  -p crowbaros-studio-settings
+```
+
+For the installed English files, use the separate
+[dictionary refresh check](#verifying-a-dictionary-refresh).
+
+### Visual checks on request
+
+Follow the [graphical guest rules](../../AGENTS.md#check-uiux-changes) with a fresh
+build and synthetic text. In a light and a dark theme, inspect wave
+contrast, baseline and wrapping in a narrow drawer and in Editor. Check
+that menus stay on screen at the edges, keyboard focus stays visible and
+a real input method keeps its composition underline until commit. Try a
+wrapped screenshot label and compare the finished picture to the preview.
+Capture only the synthetic work and record the revision and checks.

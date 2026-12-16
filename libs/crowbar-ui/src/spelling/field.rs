@@ -236,6 +236,11 @@ impl Writing {
         true
     }
 
+    #[cfg(feature = "test-support")]
+    pub fn scan_pending_for_tests(&self) -> bool {
+        self.scan.as_ref().is_some_and(|task| !task.is_ready())
+    }
+
     pub fn marks(&self) -> impl Iterator<Item = Range<usize>> + '_ {
         self.marks
             .iter()

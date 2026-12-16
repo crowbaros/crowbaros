@@ -1,6 +1,9 @@
 // SPDX-License-Identifier: MIT
 //! A process-local dictionary for writing fields. Apps supply snapshots and own persistence.
 
+#[cfg(feature = "test-support")]
+pub mod desktop;
+
 mod field;
 mod menu;
 

@@ -43,6 +43,7 @@ jobs:
       rust_packages: ${{ steps.classify.outputs.rust_packages }}
       interface_packages: ${{ steps.classify.outputs.interface_packages }}
       saved_appearance: ${{ steps.classify.outputs.saved_appearance }}
+      spelling_desktop: ${{ steps.classify.outputs.spelling_desktop }}
       compositor: ${{ steps.classify.outputs.compositor }}
       boot: ${{ steps.classify.outputs.boot }}
     steps:
@@ -310,7 +311,7 @@ jobs:
   shell:
     name: Interface
     needs: changes
-    if: needs.changes.outputs.interface_packages != '' || needs.changes.outputs.saved_appearance == 'true'
+    if: needs.changes.outputs.interface_packages != '' || needs.changes.outputs.saved_appearance == 'true' || needs.changes.outputs.spelling_desktop == 'true'
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     outputs:
@@ -477,6 +478,12 @@ jobs:
         run: |
           read -ra packages <<< "$INTERFACE_PACKAGES_ALL"
           python3 libs/crowbar-theme/tests/fixtures/saved-appearance/journey.py --interface-packages "${packages[@]}"
+
+      - name: Check desktop spelling
+        if: needs.changes.outputs.spelling_desktop == 'true'
+        run: |
+          read -ra packages <<< "$INTERFACE_PACKAGES_ALL"
+          python3 libs/crowbar-spelling/tests/fixtures/desktop.py --interface-packages "${packages[@]}"
 
       - name: Prepare the Interface cache
         if: github.event_name != 'pull_request' && steps.cache.outputs.cache-hit != 'true'

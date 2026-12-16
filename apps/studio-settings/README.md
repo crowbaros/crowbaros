@@ -593,10 +593,15 @@ same direction as your fingers.
 
 **Check spelling as I type** starts on. Click the switch or Tab to it
 and press Space or Enter. The switch applies immediately to writing
-fields, even when Fulcrum is offline. Turning it off keeps your learned
-words. If the offline US English dictionary is unavailable, the row
-explains why checking has stopped. **Refresh** tries again without
-changing your choice.
+fields, even when Fulcrum is offline. Turning it off clears marks and
+spelling choices in the shell and [Editor](../editor/README.md#spelling).
+Your learned words stay saved. Turning it back on checks open work again.
+
+If the offline US English dictionary is missing or damaged, this row
+reports it. You can still send, save and copy pictures. After repair,
+choose **Refresh** to check availability here. Writing fields retry on
+the next edit. If changing the switch fails, it shows the saved value
+and you can try again.
 
 On **Power**, **Screen lock** sets the idle time before the screen locks.
 Media playback can delay locking. **Suspend** saves your preferred idle

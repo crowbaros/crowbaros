@@ -10,7 +10,7 @@ description = "CrowbarOS shared GPUI UI components, bundled typography, text inp
 [features]
 default = []
 gpui-component = ["dep:gpui-component"]
-test-support = ["gpui/test-support"]
+test-support = ["gpui/test-support", "crowbar-spelling/test-support"]
 
 [dependencies]
 async-channel = { workspace = true }

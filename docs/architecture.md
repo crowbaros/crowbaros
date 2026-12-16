@@ -1349,8 +1349,9 @@ that way.
   install at, and the `crowbar` command's turns that on. No dev-dependency
   turns the command's on, so the tests that need it run with every feature
   on, as CI runs them. `crowbar-ui`'s turns on GPUI's and its window-tree
-  checks. The tests of writing fields enable `crowbar-spelling`'s
-  `test-support` for small in-memory dictionaries. `crowbar-theme` shares saved
+  checks. It also enables `crowbar-spelling`'s `test-support` for
+  in-memory dictionaries and the same verification path with synthetic
+  files and test pins. `crowbar-theme` shares saved
   appearance cases and a revision comparison helper with the readers' tests.
   No crate's default features
   turn on `test-support`, its own or a
@@ -1556,6 +1557,10 @@ another crate can therefore fail the run that introduces the reader.
   has just one testable binary of the same name, it runs those binaries.
   Any other target, including a separate integration test, keeps the whole
   suite. On `main` and weekly runs, Interface always runs the whole suite.
+  The [desktop spelling check](development/spelling-plan.md#checking-the-desktop)
+  also runs when a change affects the launcher, shell, Editor or Studio
+  Settings. The classifier test checks the participant list against the
+  programs the driver starts.
 - **Files a crate reads from outside its own directory** are named with the
   crate that reads them: a file a crate embeds, a directory a crate's tests
   read, and a README a crate's tests read.

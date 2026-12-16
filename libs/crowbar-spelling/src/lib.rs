@@ -129,6 +129,17 @@ impl Checker {
         })
     }
 
+    /// Share the desktop test process's verified fixture and retry a failed load.
+    #[cfg(feature = "test-support")]
+    pub fn desktop_for_tests() -> Result<Self, Unavailable> {
+        static CACHE: Mutex<Option<Arc<Words>>> = Mutex::new(None);
+        Self::shared(&CACHE, || {
+            let dir = std::path::Path::new("dictionary");
+            let pins = std::fs::read_to_string(dir.join("SHA256SUMS")).map_err(|_| Unavailable)?;
+            load::verified(dir, &pins)
+        })
+    }
+
     /// Load Base's verified vocabulary on demand. Only a successful load is cached.
     pub fn load() -> Result<Self, Unavailable> {
         static CACHE: Mutex<Option<Arc<Words>>> = Mutex::new(None);

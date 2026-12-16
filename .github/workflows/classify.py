@@ -32,6 +32,12 @@ APPEARANCE_PARTICIPANTS = {
     "crowbaros-theme-studio",
     "crowbaros-viewer",
 }
+SPELLING_PARTICIPANTS = {
+    "crowbar-launcher",
+    "crowbaros-editor",
+    "crowbaros-shell",
+    "crowbaros-studio-settings",
+}
 GLOBAL_FILES = {
     b"Cargo.toml",
     b"Cargo.lock",
@@ -321,6 +327,7 @@ def classify(repo_root, env):
             "rust_packages": " ".join(non_gpui_all),
             "interface_packages": " ".join(gpui_all),
             "saved_appearance": "true",
+            "spelling_desktop": "true",
         }, []
 
     code = False
@@ -443,6 +450,7 @@ def classify(repo_root, env):
         "rust_packages": " ".join(rust_pkgs),
         "interface_packages": " ".join(iface_pkgs),
         "saved_appearance": "true" if affected & APPEARANCE_PARTICIPANTS else "false",
+        "spelling_desktop": "true" if affected & SPELLING_PARTICIPANTS else "false",
     }, logs
 
 
