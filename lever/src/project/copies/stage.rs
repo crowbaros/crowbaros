@@ -1,0 +1,104 @@
+use super::{CopyFolder, File, Path, ProjectError, Result, failure, identity, open_folder, verify};
+use crate::sys;
+use rustix::fs::{Mode, OFlags, RenameFlags, mkdirat, openat, renameat_with};
+use rustix::io::Errno;
+use std::fs;
+use std::os::fd::AsRawFd;
+use std::os::unix::fs::MetadataExt;
+use std::path::PathBuf;
+
+pub(super) const PRIVATE: Mode = Mode::from_raw_mode(0o700);
+pub(super) const DIRECTORY: OFlags = OFlags::RDONLY
+    .union(OFlags::DIRECTORY)
+    .union(OFlags::NOFOLLOW)
+    .union(OFlags::CLOEXEC);
+
+pub(super) fn pinned(directory: &File) -> PathBuf {
+    PathBuf::from(format!("/proc/self/fd/{}", directory.as_raw_fd()))
+}
+
+pub(super) struct Stage {
+    parent: File,
+    name: String,
+    pub(super) directory: File,
+    pub(super) working: CopyFolder,
+    published: bool,
+}
+
+impl Stage {
+    pub(super) fn new(state: &Path, id: &str) -> Result<Self> {
+        let root = open_folder(state)?;
+        if let Err(err) = mkdirat(&root, "copies", PRIVATE)
+            && err != Errno::EXIST
+        {
+            return Err(err.into());
+        }
+        let parent = File::from(openat(&root, "copies", DIRECTORY, Mode::empty())?);
+        let meta = parent.metadata()?;
+        if meta.uid() != sys::current_uid() || meta.mode() & 0o077 != 0 {
+            return Err(failure("Lever needs a private copies folder."));
+        }
+        let path = state.join("copies").join(id);
+        let path = path
+            .to_str()
+            .filter(|p| super::text(p, super::MAX_PATH))
+            .ok_or_else(|| failure("The copy needs a displayable working path."))?
+            .to_owned();
+        let name = format!(".preparing-{id}");
+        mkdirat(&parent, name.as_str(), PRIVATE)?;
+        let directory = File::from(openat(&parent, name.as_str(), DIRECTORY, Mode::empty())?);
+        let working = CopyFolder {
+            path,
+            identity: identity(&directory.metadata()?),
+        };
+        Ok(Self {
+            parent,
+            name,
+            directory,
+            working,
+            published: false,
+        })
+    }
+
+    pub(super) fn publish(&mut self) -> Result<()> {
+        let path = Path::new(&self.working.path);
+        let target = path.file_name().ok_or_else(|| failure("Missing copy name."))?;
+        let staging = path.with_file_name(&self.name);
+        verify(&CopyFolder {
+            path: staging.to_string_lossy().into_owned(),
+            identity: self.working.identity.clone(),
+        })?;
+        self.directory.sync_all()?;
+        renameat_with(
+            &self.parent,
+            self.name.as_str(),
+            &self.parent,
+            target,
+            RenameFlags::NOREPLACE,
+        )
+        .map_err(|err| {
+            if err == Errno::EXIST {
+                failure("The copy destination is occupied. Nothing was replaced.")
+            } else {
+                ProjectError::from(err)
+            }
+        })?;
+        self.published = true;
+        let _ = self.parent.sync_all();
+        Ok(())
+    }
+}
+
+impl Drop for Stage {
+    fn drop(&mut self) {
+        if !self.published {
+            let path = pinned(&self.parent).join(&self.name);
+            if path
+                .symlink_metadata()
+                .is_ok_and(|m| m.is_dir() && identity(&m) == self.working.identity)
+            {
+                let _ = fs::remove_dir_all(path);
+            }
+        }
+    }
+}

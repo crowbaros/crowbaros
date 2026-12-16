@@ -1,5 +1,6 @@
+use super::copies::{self, CopyPage};
 use super::{DEFAULT_PROJECTS_DIR, ProjectError, expand_tilde_candidate, list_subdirectories};
-use crowbar_protocol::lever::{DirEntry, DirListing};
+use crowbar_protocol::lever::{DirEntry, DirListing, ProjectCopy, ProjectCopyStatus};
 use std::collections::BTreeMap;
 use std::fs;
 use std::os::unix::fs::MetadataExt;
@@ -314,6 +315,8 @@ impl MatchBatch {
 
 #[derive(Clone)]
 pub(crate) enum FolderJob {
+    InspectCopies(CopyPage),
+    ReopenCopy(Box<ProjectCopy>),
     Browse {
         path: Option<String>,
         exact: bool,
@@ -336,6 +339,11 @@ pub(crate) enum FolderJob {
 }
 
 pub(crate) enum CheckedFolders {
+    Copies {
+        copies: Vec<ProjectCopyStatus>,
+        before: Option<String>,
+    },
+    ReopenedCopy(Box<ProjectCopy>),
     Listing(DirListing),
     Opened(Folder, Option<String>),
     Choice {
@@ -350,6 +358,15 @@ pub(crate) enum CheckedFolders {
 impl FolderJob {
     pub(crate) fn run(self, home: &Path) -> Result<CheckedFolders, ProjectError> {
         Ok(match self {
+            Self::InspectCopies(page) => CheckedFolders::Copies {
+                copies: page.copies.into_iter().map(copies::inspect).collect(),
+                before: page.before,
+            },
+            Self::ReopenCopy(copy) => {
+                copies::verify(&copy.source)?;
+                copies::verify(&copy.working)?;
+                CheckedFolders::ReopenedCopy(copy)
+            }
             Self::Browse { path, exact } => CheckedFolders::Listing(browse(path.as_deref(), home, exact)?),
             Self::Create { path, reserved } => CheckedFolders::Opened(Folder::create(&path, home, &reserved)?, None),
             Self::Open {

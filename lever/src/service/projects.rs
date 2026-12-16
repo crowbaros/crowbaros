@@ -2,8 +2,9 @@ use super::Service;
 use super::instances::ProjectCheck;
 use super::wire::{Broadcast, PROJECTS_SUBSCRIPTION, RequestOutcome, error_outcome, store_failed};
 use crate::log::Log;
+use crate::project::copies::{self, CopyPlan};
 use crate::project::{CheckedFolders, FolderJob, ProjectError};
-use crowbar_protocol::lever::{ErrorCode, Event, Reply};
+use crowbar_protocol::lever::{CancelProjectCopy, CreateProjectCopy, ErrorCode, Event, ProjectCopies, Reply};
 
 fn answer(reply: Reply) -> RequestOutcome {
     RequestOutcome {
@@ -14,6 +15,44 @@ fn answer(reply: Reply) -> RequestOutcome {
 }
 
 impl Service {
+    pub(super) fn create_project_copy(&mut self, peer: u64, request: CreateProjectCopy) -> RequestOutcome {
+        if let Err(error) = copies::validate(&request) {
+            return error_outcome(error.code(), error.message());
+        }
+        if self.copying_project(&request.project) {
+            return error_outcome(ErrorCode::Working, "This project already has a copy in progress.");
+        }
+        match self.recorded().copy_plan(&request) {
+            Ok(CopyPlan::New { source, state }) => self.start_copy(peer, request, source, state),
+            Ok(CopyPlan::Existing(copy)) => self.check_folders(peer, FolderJob::ReopenCopy(copy)),
+            Err(error) => error_outcome(error.code(), error.message()),
+        }
+    }
+
+    pub(super) fn list_project_copies(&mut self, peer: u64, request: ProjectCopies) -> RequestOutcome {
+        if self.copying_project(&request.project) {
+            return error_outcome(
+                ErrorCode::Working,
+                "This project has a copy in progress. Check again shortly.",
+            );
+        }
+        match self.recorded().project_copies(&request) {
+            Ok(page) => self.check_folders(peer, FolderJob::InspectCopies(page)),
+            Err(error) => error_outcome(error.code(), error.message()),
+        }
+    }
+
+    pub(super) fn cancel_project_copy(&self, request: &CancelProjectCopy) -> RequestOutcome {
+        if self.cancel_copy(&request.project, &request.key) {
+            answer(Reply::Ok)
+        } else {
+            error_outcome(
+                ErrorCode::Refused,
+                "No matching copy can be cancelled. Check the project's copies.",
+            )
+        }
+    }
+
     pub(super) fn handle_projects(&self, watch: bool) -> RequestOutcome {
         match self.recorded().projects() {
             Ok(projects) => RequestOutcome {
@@ -111,6 +150,8 @@ impl Service {
 
     fn apply_folders(&mut self, checked: CheckedFolders) -> Result<RequestOutcome, ProjectError> {
         let project = match checked {
+            CheckedFolders::Copies { copies, before } => return Ok(answer(Reply::ProjectCopies { copies, before })),
+            CheckedFolders::ReopenedCopy(copy) => return Ok(answer(Reply::ProjectCopy { copy })),
             CheckedFolders::Listing(listing) => return Ok(answer(Reply::Dirs(listing))),
             CheckedFolders::Opened(folder, project) => {
                 let id = self.record().open_project(&folder, project.as_deref())?;

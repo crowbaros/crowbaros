@@ -2,6 +2,7 @@
 //! directly against `FakeHarness` and real SQLite (`Store`) in milliseconds.
 
 mod bridge_reviews;
+mod copies;
 mod review_returns;
 
 use crate::common;
@@ -14494,6 +14495,9 @@ fn a_thread_on_the_person_socket_cannot_browse_or_manage_the_project_list() {
     let path = dir.0.join("private");
     for request in [
         json!({"op":"projects","watch":true}),
+        json!({"op":"create-project-copy","project":"p-book","key":"draft"}),
+        json!({"op":"project-copies","project":"p-book"}),
+        json!({"op":"cancel-project-copy","project":"p-book","key":"draft"}),
         json!({"op":"open-project","path":path,"create":true}),
         json!({"op":"make-project","thread":"t-book","path":path}),
         json!({"op":"add-project-folder","project":"p-book","path":dir.0}),
