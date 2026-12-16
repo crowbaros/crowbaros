@@ -296,6 +296,11 @@ impl CursorTheme {
         Self::from_source(Source::Bundled(style))
     }
 
+    pub(crate) fn system_fallback() -> Self {
+        crate::log::info!("system cursor unavailable, using the bundled arrow");
+        Self::bundled(CursorStyle::default())
+    }
+
     pub(crate) fn style(&self) -> Option<CursorStyle> {
         match self.source {
             Source::System(_) => None,

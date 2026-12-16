@@ -604,6 +604,7 @@ fn cursor_style(request: &BTreeMap<String, Value>) -> Result<crate::xcursor::Cur
         (Some(name), Some(Value::Number(size))) => {
             CursorStyle::new(treatment(name)?, *size).ok_or_else(|| "cursor_size must be 20, 24, 32, 40 or 48".into())
         }
+        (Some(_), Some(_)) => Err("cursor_size must be a whole number".into()),
         _ => Err("cursor_family and cursor_size must be set together".into()),
     }
 }

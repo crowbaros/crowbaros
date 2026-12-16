@@ -1220,6 +1220,10 @@ fn the_recovery_chord_and_a_peer_without_cursor_fields_restore_the_same_bundled_
     assert_eq!(control.ask(&solid), ok);
     let large = cursor_pixels();
     assert_ne!(large, arrow);
+    let quoted_size = fixture.replace(r#""cursor_size": 24"#, r#""cursor_size": "24""#);
+    let error = control.ask(&quoted_size);
+    assert!(error.contains("cursor_size must be a whole number"), "{error}");
+    assert_eq!(cursor_pixels(), large);
     for malformed in [
         fixture.replace("\"shadow\": 8", "\"shadow\": 16"),
         fixture.replace("\"cursor_size\": 24", "\"cursor_size\": 25"),

@@ -59,7 +59,7 @@ impl Cursors {
         if !has_arrow || self.desktop.image_at_scale(DEFAULT_SHAPE, scale).is_some() {
             return false;
         }
-        self.replace(CursorTheme::bundled(CursorStyle::default()), scales, cursor);
+        self.replace(CursorTheme::system_fallback(), scales, cursor);
         self.desktop.load_scale(scale);
         true
     }
@@ -71,7 +71,7 @@ impl Cursors {
                 theme.image_at_scale(DEFAULT_SHAPE, scale).is_none()
             })
         {
-            theme = CursorTheme::bundled(CursorStyle::default());
+            theme = CursorTheme::system_fallback();
         }
         for &scale in scales {
             theme.load_scale(scale);
