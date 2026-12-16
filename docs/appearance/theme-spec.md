@@ -98,14 +98,16 @@ gives keywords a separate ink while selection still follows focus.
 | Detail | Default when omitted |
 | --- | --- |
 | `hover`, `pressed` | Mix the accent 12% or 26% toward the end of the grayscale with better contrast against `on_accent`. Keep the accent when the mix would fail a label or edge check. |
-| `selection` | Use `focus` for the row tint, composited with alpha 36/255. |
+| `selection` | Use `focus` for the solid edge under selected text and the selection tint at alpha 36/255. |
 | `keyword` | Use `focus`. |
 | `comment`, `punctuation` | Use `muted`. |
 | `string` | Use `success`. |
 | `number` | Use `warning`. |
 
 Check explicit control fills against their labels and three backgrounds,
-and syntax inks against canvas and surface. Keep the original colors
+and syntax inks against canvas and surface. Check the selection edge at
+3:1 against the composited selection on each background. An edge below
+target follows the display's focus color. Keep the original colors
 when applying the readable display mapping. The [private draft](architecture.md#editable-drafts)
 keeps locks, tone links and the study. Saving a personal theme writes
 the selected palette with its explicit details. A duplicate can relink

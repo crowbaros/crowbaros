@@ -149,6 +149,8 @@ focus separately. A selected button keeps its check or fill when focus
 moves. On a filled button, use `on_accent` for the label and inset
 focus ring. Primary buttons draw their hover and pressed fills from
 `UiPalette.inks`. The same resolved inks supply selection and Editor syntax.
+`TextInput` tints the selected range and draws a solid edge under it.
+The display uses focus ink if the author's edge would blend into the tint.
 Use `compact::color_sample` for a color choice. It leaves the
 sample intact and adds an edge if the fill blends into the panel or its
 selection tint.

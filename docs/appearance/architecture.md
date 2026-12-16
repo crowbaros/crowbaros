@@ -540,16 +540,19 @@ without dropping custom colors.
 
 [Color entry and history](../../apps/theme-studio/src/ui/colors/mod.rs)
 stay in the open editor. A valid unfinished value previews on a copy.
-One accepted color operation records the preceding plan, tone, study and
-source sample. Undo holds up to 128 steps. A new edit clears Redo.
+Each step records the preceding plan, tone, study and source sample.
+The history includes changes to the study, tone or sample made in the
+draft view. Undo holds up to 128 steps. A new edit clears Redo.
 Changing the study picture or opening another design starts a new history.
 The eyedropper samples the bounded preview in memory, compositing alpha
 over the window canvas. A design without artwork supplies its own palette.
 It needs no screen capture, clipboard read or external picker.
 
 [Measurements](../../libs/crowbar-theme/src/editing/contrast.rs) use
-the author's colors, including selection after compositing. The working
-example follows the display mapping. The three simulations use the
+the author's colors, including selection after compositing. Check the
+solid selection edge against the resulting tint on all three backgrounds.
+If any edge fails, the display links selection to the readable focus ink.
+The working example follows that mapping. The three simulations use the
 [Machado, Oliveira and Fernandes matrices](https://www.inf.ufrgs.br/~oliveira/pubs_files/CVD_Simulation/CVD_Simulation.html)
 at full severity in linear RGB and convert the result to sRGB. The preview
 and numbers are illustrations. They cannot predict an individual's vision.

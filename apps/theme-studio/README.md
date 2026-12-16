@@ -97,16 +97,23 @@ theme also supplies the [syntax colors in Editor](docs/assets/color-syntax.webp)
 when you apply it. The working example follows your display settings.
 The swatches and measurements use your design.
 
-**Contrast** checks 77 pairs. Each row shows the measured ratio first
+**Contrast** checks 80 pairs. Each row shows the measured ratio first
 and its target second. You see the selected role and every pair below
-target. Use **Vision** to cycle through protanopia, [deuteranopia](docs/assets/color-vision.webp),
+target. **Selection** sets the tint and the solid edge under selected
+text. If that edge blends into the tint, the display uses **Focus**.
+Editor also uses **Focus** for the active line number, so it needs text
+contrast on **Surface**.
+
+Use **Vision** to cycle through protanopia, [deuteranopia](docs/assets/color-vision.webp),
 tritanopia and Original. These simulations illustrate possible changes
 in contrast. They leave the design alone.
 
 Return to **Original** to [review a warning](docs/assets/color-warning.webp).
 When a correction is available, choose **Preview correction**. Compare
-the old and proposed colors and check how many pairs still need work.
-A correction keeps locks and preserves every passing pair in this tone.
+the old and proposed colors. The label beside each role shows whether
+the result stays linked or takes a custom value. Check how many pairs
+still need work. A correction keeps locks and preserves every passing
+pair in this tone.
 Choose **Use correction** ([**Use** in a small window](docs/assets/color-compact.webp))
 to accept it in one undoable step, or Escape to cancel.
 
