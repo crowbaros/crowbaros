@@ -2,11 +2,10 @@
 
 use super::{SaveError, listen};
 use crowbar_protocol::launcher::{SpellingEdit, SpellingSnapshot};
-use crowbar_spelling::{Checker, Unavailable};
+use crowbar_spelling::Checker;
 use std::{
     io::{self, Read, Write},
     os::unix::net::UnixStream,
-    path::Path,
     sync::{Arc, mpsc},
     time::Duration,
 };
@@ -27,12 +26,6 @@ pub struct Desktop {
 pub struct Updates {
     changes: mpsc::Receiver<Option<SpellingSnapshot>>,
     updates: async_channel::Sender<Option<SpellingSnapshot>>,
-}
-
-pub fn load() -> Result<Checker, Unavailable> {
-    let data = Path::new("dictionary");
-    let pins = std::fs::read_to_string(data.join("SHA256SUMS")).map_err(|_| Unavailable)?;
-    Checker::verified_for_tests(data, &pins)
 }
 
 impl Desktop {
@@ -86,7 +79,7 @@ impl Updates {
         cx: &mut gpui::App,
     ) -> Self {
         let (updates, stream) = async_channel::bounded(1);
-        listen((), stream, Arc::new(save), load, cx);
+        listen((), stream, Arc::new(save), Checker::desktop_for_tests, cx);
         Self { changes, updates }
     }
 

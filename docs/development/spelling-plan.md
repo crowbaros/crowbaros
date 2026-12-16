@@ -261,6 +261,8 @@ pending checks and replace files without timing guesses.
    on disk in Editor and the message beside the switch. For both dictionary
    failures and a failed personal write, compare the copied PNG and the
    bytes sent for saving against pixels rendered from the finished label.
+   After repair, check that marks and corrections return and the next
+   screenshot still contains only the finished label.
 
 The driver runs the ignored peer tests explicitly. The regular suites
 cover thread and tab changes, stale lookups, input method composition,

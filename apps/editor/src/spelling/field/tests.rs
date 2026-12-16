@@ -518,7 +518,10 @@ fn desktop(cx: &mut TestAppContext) {
             win.update(|w, cx| {
                 buffer.update(cx, |input, cx| input.replace_text_in_range(None, &paste, w, cx));
             });
-            win.update(|_, cx| assert!(editor.read(cx).writing.as_ref().unwrap().task.is_some()));
+            win.update(|_, cx| {
+                let writing = editor.read(cx).writing.as_ref().unwrap();
+                assert!(writing.task.as_ref().is_some_and(|task| !task.is_ready()));
+            });
             let previous = win.update(|_, cx| crowbar_ui::spelling::Dictionary::current(cx).unwrap());
             desktop.meet("paste").unwrap();
             updates.deliver(false, &[]).unwrap();

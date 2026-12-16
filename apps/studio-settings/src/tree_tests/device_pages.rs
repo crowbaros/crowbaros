@@ -1117,7 +1117,7 @@ fn spelling_desktop(cx: &mut TestAppContext) {
     let (stage, mut desktop) = Desktop::connect().unwrap();
     let dir = tempfile::tempdir().unwrap();
     let (_, mut backends) = fake_backends(&dir);
-    backends.spelling_available = || crowbar_ui::spelling::desktop::load().is_ok();
+    backends.spelling_available = || crowbar_spelling::Checker::desktop_for_tests().is_ok();
     let paths = AppearancePaths::for_user().unwrap();
     cx.update(crate::bind_settings_keys);
     let (_, cx) = cx.add_window_view(|w, cx| Settings::new(paths, backends, w, cx));

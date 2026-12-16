@@ -330,7 +330,12 @@ fn desktop(cx: &mut TestAppContext) {
             assert!(!offers(win, "Remove from Dictionary"));
             win.simulate_keystrokes("ctrl-a");
             let paste = "instalation 📚 ".repeat(512);
-            win.update(|_, cx| input.update(cx, |field, cx| field.paste_text(&paste, cx)));
+            win.update(|_, cx| {
+                input.update(cx, |field, cx| {
+                    field.paste_text(&paste, cx);
+                    assert!(field.writing().unwrap().0.scan_pending_for_tests());
+                });
+            });
             let previous = win.update(|_, cx| crowbar_ui::spelling::Dictionary::current(cx).unwrap());
             desktop.meet("paste").unwrap();
             updates.deliver(false, &[]).unwrap();

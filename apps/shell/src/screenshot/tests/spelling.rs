@@ -248,23 +248,35 @@ fn check_output(
 fn desktop(cx: &mut TestAppContext) {
     use crate::launcher_client::spelling;
     use crowbar_ui::spelling::{
-        desktop::{Desktop, Stage, load},
+        desktop::{Desktop, Stage},
         install_for_tests,
     };
 
     let (stage, mut desktop) = Desktop::connect().unwrap();
     let client = LauncherClient::with_socket(std::env::current_dir().unwrap().join("shell"));
-    let _updates = cx.update(|cx| install_for_tests(load, move |edit| spelling::change(&client, edit), cx));
-    let mut export = |text: &str| {
+    let _updates = cx.update(|cx| {
+        install_for_tests(
+            crowbar_spelling::Checker::desktop_for_tests,
+            move |edit| spelling::change(&client, edit),
+            cx,
+        )
+    });
+    let mut export = |text: &str, available: bool| {
         let (_dir, path) = TempSocketDir::new("label-output");
         let peer = saves_one_png(UnixListener::bind(&path).unwrap());
         let model = test_model(LauncherClient::with_socket(path), cx);
         let mut win = edit_region(&model, cx);
         start(&mut win, text);
+        win.simulate_keystrokes("home");
+        let tree = crowbar_ui::capture_window_tree(&mut win).unwrap();
+        let marked = tree.nodes.iter().any(|(_, node)| {
+            node.role() == Role::TextInput && node.description().is_some_and(|s| s.contains("instalation"))
+        });
+        assert_eq!(marked, available);
         win.simulate_keystrokes("menu");
         assert!(offers(&mut win, "Select All"));
+        assert_eq!(offers(&mut win, "installation"), available);
         if stage == Stage::Add {
-            assert!(offers(&mut win, "installation"));
             win.simulate_keystrokes("down down enter");
             win.run_until_parked();
             assert!(
@@ -273,20 +285,21 @@ fn desktop(cx: &mut TestAppContext) {
                     .is_some()
             );
         } else {
-            assert!(!offers(&mut win, "Ignore"));
+            assert_eq!(offers(&mut win, "Ignore"), available);
             Desktop::assert_quiet(&mut win);
         }
         win.simulate_keystrokes("escape");
         check_edit(&mut win, text, 0);
         check_output(cx, win, peer, text);
     };
-    export("instalation notes instalation");
+    export("instalation notes instalation", stage == Stage::Add);
     match stage {
         Stage::Add => desktop.meet("retry").unwrap(),
         Stage::Recover => {
             desktop.meet("corrupt").unwrap();
-            export("instalation notes mistkae");
+            export("instalation notes mistkae", false);
             desktop.meet("repair").unwrap();
+            export("instalation notes again", true);
         }
         Stage::Remove => unreachable!(),
     }
