@@ -262,6 +262,10 @@ fn local_archives_pin_the_original_bytes_and_preserve_legacy_background_order() 
         let path = path.to_str().unwrap();
         let digest = format!("{:x}", Sha256::digest(&bytes));
         let args = ["theme", "install", path, "--as", id, "--sha256", &digest, "--json"];
+        fs::write(path, b"truncated").unwrap();
+        assert!(refuse(&home, &args, "conflict").contains("SHA-256"));
+        assert!(store.get_theme(id).is_none());
+        fs::write(path, &bytes).unwrap();
         let report = success(&home, &args);
         assert_eq!(report["sha256"], digest);
         assert_eq!(report["variants"], json!({"warm-paper":id}));

@@ -70,7 +70,7 @@ impl ThemeArchive<'_> {
     }
 }
 
-pub(super) fn read_archive(path: &Path) -> Result<Vec<u8>, ActionError> {
+pub(super) fn read_archive(path: &Path, expected: Option<&str>) -> Result<(Vec<u8>, String), ActionError> {
     let invalid =
         || ActionError::invalid_input("Choose a regular tar or tar.gz file of at most 136 MiB without links.");
     crowbar_fs::refuse_symlink_ancestors(path).map_err(|_| invalid())?;
@@ -86,18 +86,17 @@ pub(super) fn read_archive(path: &Path) -> Result<Vec<u8>, ActionError> {
     if !matches!(file.read(&mut [0]), Ok(0)) {
         return Err(invalid());
     }
-    Ok(bytes)
+    let digest = format!("{:x}", Sha256::digest(&bytes));
+    super::verify_digest(expected, &digest)?;
+    Ok((bytes, digest))
 }
 
 pub(super) fn unpack(
     bytes: &[u8],
-    expected: Option<&str>,
     remote: Option<&super::Remote>,
     port: Option<&dyn ThemePackagesPort>,
     cancelled: &dyn Fn() -> bool,
-) -> Result<(Package, String), ActionError> {
-    let digest = format!("{:x}", Sha256::digest(bytes));
-    super::verify_digest(expected, &digest)?;
+) -> Result<Package, ActionError> {
     let mut archive = ThemeArchive {
         package: Package::default(),
         directories: BTreeSet::new(),
@@ -122,5 +121,5 @@ pub(super) fn unpack(
             ));
         }
     }
-    Ok((archive.package, digest))
+    Ok(archive.package)
 }

@@ -64,8 +64,7 @@ pub(super) fn cached(paths: &AppearancePaths, key: &str) -> Result<(ThemeDownloa
     if digest != key || bytes != expected {
         return Err(changed());
     }
-    let data = archive::read_archive(&root.join(DATA)).map_err(|_| changed())?;
-    verify_digest(Some(&args.sha256), &format!("{:x}", Sha256::digest(&data)))?;
+    let (data, _) = archive::read_archive(&root.join(DATA), Some(&args.sha256)).map_err(|_| changed())?;
     Ok((args, data))
 }
 

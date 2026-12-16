@@ -152,31 +152,31 @@ fn prepare(
     let store = paths.theme_store();
     let path = Path::new(&args.source);
     let mut remote = None;
-    let (package, sha256) = if super::hex(&args.source, 64) {
+    let (package, archive_digest) = if super::hex(&args.source, 64) {
         let (pin, archive) = download::cached(paths, &args.source)?;
         verify_digest(args.sha256.as_deref(), &pin.sha256)?;
         remote = Some(Remote {
             repository: pin.repository,
             revision: pin.revision,
         });
-        archive::unpack(&archive, Some(&pin.sha256), remote.as_ref(), port, cancelled)?
+        let package = archive::unpack(&archive, remote.as_ref(), port, cancelled)?;
+        (package, Some(pin.sha256))
     } else if !path.is_absolute() || args.source.contains('\0') {
         return Err(ActionError::invalid_input(
             "Choose an absolute local theme path or a download ID.",
         ));
     } else if path.is_file() && !path.ends_with("theme.json") {
-        archive::unpack(
-            &archive::read_archive(path)?,
-            args.sha256.as_deref(),
-            None,
-            port,
-            cancelled,
-        )?
+        let (bytes, digest) = archive::read_archive(path, args.sha256.as_deref())?;
+        (archive::unpack(&bytes, None, port, cancelled)?, Some(digest))
     } else {
-        let package = Package::folder(path)?;
-        let digest = package.digest();
-        verify_digest(args.sha256.as_deref(), &digest)?;
-        (package, digest)
+        (Package::folder(path)?, None)
+    };
+    let content_sha256 = package.digest();
+    let sha256 = if let Some(digest) = archive_digest {
+        digest
+    } else {
+        verify_digest(args.sha256.as_deref(), &content_sha256)?;
+        content_sha256.clone()
     };
     let (mut resolved, parents) = family::resolve(&store, &package)?;
     let mut staged = family::retain_art(&mut resolved)?;
@@ -228,7 +228,7 @@ fn prepare(
     let release = Release {
         family: report.id,
         remote,
-        content_sha256: package.digest(),
+        content_sha256,
         parents,
         version: report.version,
         sha256,
