@@ -1883,6 +1883,15 @@ fn repeating_the_launch_mode_in_a_send_cannot_override_tighter_folder_access() {
 
 #[test]
 fn tightening_an_idle_projects_mode_cannot_override_a_stricter_live_folder_after_reset() {
+    check_idle_project_mode(false);
+}
+
+#[test]
+fn an_idle_copy_keeps_the_project_choice_but_obeys_tighter_access_after_reset() {
+    check_idle_project_mode(true);
+}
+
+fn check_idle_project_mode(copy: bool) {
     let dir = TempDir::new();
     let fulcrum = manager_with_allowances(&dir.0);
     let book = dir.0.join("Book");
@@ -1905,7 +1914,13 @@ fn tightening_an_idle_projects_mode_cannot_override_a_stricter_live_folder_after
         json!({"op":"set-project-start","project":project,"expected":{},"start":choices}),
     );
     assert_eq!(saved["reply"], "project-saved", "{saved}");
-    let start = |key| launch(json!({"project":project,"request_id":key}));
+    let start = |key| {
+        let mut args = json!({"project":project,"request_id":key});
+        if copy {
+            args["workspace"] = json!({"type":"copy"});
+        }
+        launch(args)
+    };
     let n = send_calls(&dir.0, &mut peer, &parent, json!([start("write"), start("read")]));
     let receipts = tool_results(&mut peer, &parent, n);
     for receipt in receipts["replies"].as_array().unwrap() {

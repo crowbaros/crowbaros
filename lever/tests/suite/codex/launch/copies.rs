@@ -492,6 +492,95 @@ fn a_copy_is_a_project_member_with_its_own_session_and_retry_scope_even_after_re
 }
 
 #[test]
+fn sending_and_stopping_between_copies_require_the_original_folders_branch_and_allowances() {
+    let dir = TempDir::new();
+    let fulcrum = manager_with_allowances(&dir.0);
+    let book = dir.0.join("Book");
+    let shelf = dir.0.join("Shelf");
+    let notes = shelf.join("Notes");
+    fs::create_dir(&book).unwrap();
+    repo(&notes);
+    fs::write(dir.0.join("record-folders"), "").unwrap();
+    let lever = start_with_manager(&dir.0, &fulcrum.socket, Vec::new());
+    let mut peer = handshake(&lever.person);
+    let project = open(&mut peer, &book);
+    let saved = call(
+        &mut peer,
+        json!({"op":"add-project-folder","project":project,"path":notes}),
+    );
+    assert_eq!(saved["reply"], "project-saved", "{saved}");
+    let caller = call(
+        &mut peer,
+        request(json!({"project":project,"workspace":{"type":"copy"},"instance":"fixture","message":"Index"})),
+    );
+    assert_eq!(caller["mode"], "unrestricted", "{caller}");
+    let parent = caller["thread_id"].as_str().unwrap();
+    finished(&mut peer, parent);
+    let args = json!({"project":project,"request_id":"chapter",
+        "workspace":{"type":"copy","folder":notes,"branch":"edition"}});
+    let n = send_calls(&dir.0, &mut peer, parent, json!([launch(args.clone())]));
+    let receipt = tool_results(&mut peer, parent, n)["replies"][0].clone();
+    assert_eq!(receipt["state"], "idle", "{receipt}");
+    assert_eq!(receipt["copy_source"], json!(notes));
+    assert_ne!(receipt["cwd"], caller["cwd"]);
+    let target = receipt["thread_id"].as_str().unwrap();
+    let path = Path::new(receipt["cwd"].as_str().unwrap());
+    fs::write(path.join("draft"), "keep").unwrap();
+    let send = json!({"name":"send_thread","arguments":{"thread_id":target,"message":"wait"}});
+    let stop = json!({"name":"stop_thread","arguments":{"thread_id":target}});
+    let refused = |peer: &mut UnixStream, allowance| {
+        let n = send_calls(&dir.0, peer, parent, json!([send, stop]));
+        let replies = tool_results(peer, parent, n);
+        assert_eq!(replies["replies"].as_array().unwrap().len(), 2);
+        for reply in replies["replies"].as_array().unwrap() {
+            let reason = reply["error"].as_str().unwrap_or_else(|| panic!("{reply}"));
+            assert_eq!(reason.contains("Fulcrum"), allowance, "{reply}");
+            assert!(!reply.to_string().contains(target));
+        }
+    };
+    fulcrum.state.lock().unwrap().thread_allowances = Some(false);
+    refused(&mut peer, true);
+    fulcrum.state.lock().unwrap().thread_allowances = Some(true);
+    for folder in [&shelf, path] {
+        let limits = json!([{"folder":folder,"allowed":[]}]);
+        let saved = call(
+            &mut peer,
+            json!({"op":"set-project-delegation","expected":[],"projects":limits}),
+        );
+        assert_eq!(saved["reply"], "ok", "{saved}");
+        refused(&mut peer, false);
+        let reset = call(
+            &mut peer,
+            json!({"op":"set-project-delegation","expected":limits,"projects":[]}),
+        );
+        assert_eq!(reset["reply"], "ok", "{reset}");
+    }
+    assert_eq!(resume(&mut peer, target)["turns"], json!([]));
+    let n = send_calls(&dir.0, &mut peer, parent, json!([send]));
+    let result = tool_results(&mut peer, parent, n);
+    assert_eq!(result["replies"][0]["delivered"], "started", "{result}");
+    wait_until("the turn in the Git copy", || {
+        resume(&mut peer, target)["turns"][0]["answer"] == "waiting"
+    });
+    git(path, &["switch", "-c", "other"]);
+    refused(&mut peer, false);
+    assert_eq!(resume(&mut peer, target)["turns"][0]["state"], "working");
+    git(path, &["switch", "edition"]);
+    let n = send_calls(&dir.0, &mut peer, parent, json!([stop, launch(args)]));
+    let result = tool_results(&mut peer, parent, n);
+    assert_eq!(result["replies"][0]["stopped"], true, "{result}");
+    assert_eq!(result["replies"][1]["thread_id"], target, "{result}");
+    wait_until("the copy turn to stop", || {
+        resume(&mut peer, target)["turns"][0]["state"] == "stopped"
+    });
+    assert_eq!(resume(&mut peer, target)["turns"].as_array().unwrap().len(), 1);
+    assert!(observed(&dir.0).contains(&json!(["turn/start", target, path])));
+    assert_eq!(fs::read(path.join("draft")).unwrap(), b"keep");
+    assert!(!notes.join("draft").exists());
+    assert_eq!(copies(&mut peer, &project).len(), 2);
+}
+
+#[test]
 fn a_published_copy_survives_a_stop_disconnect_or_restart_before_the_receipt() {
     for action in ["stop", "disconnect", "restart"] {
         let dir = TempDir::new();

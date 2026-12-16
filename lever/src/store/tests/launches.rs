@@ -99,7 +99,9 @@ fn check_launch_upgrade(version: u32) {
             "DROP TABLE launch_requests;
          DROP TABLE thread_launches;
          DROP INDEX copy_owner;
+         DROP INDEX thread_working_folder;
          ALTER TABLE threads DROP COLUMN copy_id;
+         ALTER TABLE queued DROP COLUMN requires_caller;
          ALTER TABLE projects DROP COLUMN default_instance;
          ALTER TABLE projects DROP COLUMN default_model;
          ALTER TABLE projects DROP COLUMN default_effort;
@@ -408,11 +410,12 @@ fn upgrade_launch_schema(version: u32) {
         state: ThreadState::Idle,
         turn: None,
     };
+    let project_baseline = (version >= 32).then_some("workspace-write");
     store
         .begin_launch(
             LaunchRecord {
                 configured_access: true,
-                project_baseline: None,
+                project_baseline,
                 request: &request,
                 source: None,
                 folders: std::slice::from_ref(&folder),
@@ -427,10 +430,17 @@ fn upgrade_launch_schema(version: u32) {
             .execute_batch("ALTER TABLE thread_launches DROP COLUMN project_baseline;")
             .unwrap();
     }
+    if version < 33 {
+        store
+            .conn
+            .execute_batch("ALTER TABLE queued DROP COLUMN requires_caller;")
+            .unwrap();
+    }
     store
         .conn
         .execute_batch(
             "DROP INDEX copy_owner;
+             DROP INDEX thread_working_folder;
              ALTER TABLE threads DROP COLUMN copy_id;
              ALTER TABLE launch_requests DROP COLUMN preparing_copy;
              UPDATE projects SET default_instance='desk', default_model='writer', default_effort='high',
@@ -498,7 +508,7 @@ fn upgrade_launch_schema(version: u32) {
             .unwrap()
             .unwrap();
         assert!(launch.configured_access);
-        assert!(launch.project_baseline.is_none());
+        assert_eq!(launch.project_baseline.as_deref(), project_baseline);
         assert!(launch.fingerprint == crate::project::FolderFingerprint::checked(std::slice::from_ref(&folder)));
         assert_eq!(store.projects().unwrap()[0].start, start);
         assert_eq!(
