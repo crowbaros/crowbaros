@@ -572,7 +572,7 @@ impl Composer {
         if !key.starts_with(UNSENT_DRAFT_PREFIX) || self.pending_owner() == Some(key) {
             return;
         }
-        let has_text = self.drafts.get(key).is_some_and(|t| has_meaningful_draft_text(t));
+        let has_text = self.drafts.get(key).is_some_and(|t| !t.trim().is_empty());
         let has_quotes = self.quotes.get(key).is_some_and(|q| !q.is_empty());
         let has_images = self.attached_images.get(key).is_some_and(|i| !i.is_empty());
         let has_docs = self.attached_documents.get(key).is_some_and(|d| !d.is_empty());
@@ -670,11 +670,30 @@ impl Composer {
             .map(|(k, _)| k.clone())
     }
 
+    pub(super) fn save_unsent_text(&mut self, state: &AgentState, text: &str) {
+        let id = match &self.active_unsent {
+            Some(id) => id.clone(),
+            None => {
+                let id = self.allocate_unsent();
+                if let Some(scope) = self.ignored.remove("") {
+                    self.ignored.insert(id.clone(), scope);
+                }
+                self.active_unsent = Some(id.clone());
+                id
+            }
+        };
+        self.drafts.insert(id.clone(), text.to_string());
+        if let Some(existing) = self.unsent_threads.iter_mut().find(|d| d.id == id) {
+            text.clone_into(&mut existing.text);
+        } else {
+            self.ensure_unsent_row(state, &id, None);
+        }
+    }
+
     pub(super) fn sync_current_text(&mut self, state: &AgentState, text: &str) {
         if state.list_view() {
             return;
         }
-        let meaningful = has_meaningful_draft_text(text);
         if let Some(thread) = state.thread() {
             if text.trim().is_empty() {
                 self.rechecks.remove(thread);
@@ -685,24 +704,15 @@ impl Composer {
             }
             return;
         }
-        if meaningful {
-            let id = match &self.active_unsent {
-                Some(id) => id.clone(),
-                None => {
-                    let id = self.allocate_unsent();
-                    if let Some(scope) = self.ignored.remove("") {
-                        self.ignored.insert(id.clone(), scope);
-                    }
-                    self.active_unsent = Some(id.clone());
-                    id
-                }
-            };
-            self.drafts.insert(id.clone(), text.to_string());
-            if let Some(existing) = self.unsent_threads.iter_mut().find(|d| d.id == id) {
-                text.clone_into(&mut existing.text);
-            } else {
-                self.ensure_unsent_row(state, &id, None);
-            }
+        let trimmed = text.trim();
+        let editing_command = !trimmed.is_empty()
+            && !slash::is_drawer_command(trimmed)
+            && self
+                .active_unsent
+                .as_ref()
+                .is_some_and(|key| self.drafts.contains_key(key));
+        if has_meaningful_draft_text(text) || editing_command {
+            self.save_unsent_text(state, text);
         } else if let Some(id) = self.active_unsent.clone() {
             self.drafts.remove(&id);
             if text.trim().is_empty() {

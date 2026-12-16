@@ -246,6 +246,41 @@ fn the_first_send_waits_for_a_durable_record_and_stop_or_failure_cannot_release_
 }
 
 #[test]
+fn a_harness_command_gets_a_receipt_when_sent_from_an_empty_composer() {
+    let mut ctrl = restored();
+    act(&mut ctrl, ThreadAction::NewInProject("one".into()));
+    ctrl.handle_event(catalog(ctrl.state().catalog_scope(), AgentEvent::Offer(sample_offer())));
+    ctrl.handle_intent(AgentIntent::DraftChanged("/compact".into()));
+    assert!(ctrl.render_snapshot().unsent_threads.is_empty());
+    let effects = ctrl.handle_intent(AgentIntent::Enter);
+    assert!(ctrl.state().sending(), "{effects:?}");
+    no_replay(&effects);
+    let drafts = archive(&effects);
+    let owner = active(&ctrl);
+    let key = drafts.key().unwrap().to_owned();
+    assert_eq!(drafts.drafts[0].text, "/compact");
+    assert!(has_command(
+        &ctrl.handle_event(saved_event(&drafts, true)),
+        |cmd| matches!(
+            cmd, AgentCommand::Send { draft_key: Some(id), text, .. } if *id == key && text == "/compact"
+        )
+    ));
+    let mut ctrl = AgentController::restore(drafts, 100);
+    no_replay(&ctrl.handle_intent(AgentIntent::DrawerOpened));
+    no_replay(&ctrl.handle_event(connected(true)));
+    let recovery = ctrl.handle_event(AgentEvent::DraftResolved { key, thread: None });
+    no_replay(&recovery);
+    assert_eq!(archive(&recovery).drafts[0].text, "/compact");
+    act(&mut ctrl, ThreadAction::List);
+    act(&mut ctrl, ThreadAction::OpenDraft(owner));
+    assert_eq!(ctrl.current_draft(), "/compact");
+    ctrl.handle_intent(AgentIntent::DraftChanged("/compact with notes".into()));
+    assert_eq!(ctrl.render_snapshot().unsent_threads[0].text, "/compact with notes");
+    ctrl.handle_intent(AgentIntent::DraftChanged("/model ".into()));
+    assert!(ctrl.render_snapshot().unsent_threads.is_empty());
+}
+
+#[test]
 fn a_lost_acknowledgement_reconciles_exactly_once_without_replaying_or_restoring_grants() {
     let mut ctrl = restored();
     let drafts = start(&mut ctrl, true);

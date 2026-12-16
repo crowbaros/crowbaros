@@ -506,6 +506,9 @@ impl AgentController {
             );
             return;
         }
+        if thread.is_none() && is_slash_command {
+            self.composer.save_unsent_text(&self.state, &query);
+        }
         self.state.begin_sending();
         let (mode, model, effort) = if thread.is_none() {
             (
