@@ -20,7 +20,13 @@ impl Picker {
             .iter()
             .enumerate()
             .filter_map(|(index, choice)| {
-                let text = format!("{} {}", choice.title, choice.detail).to_lowercase();
+                let mut text = format!("{} {}", choice.title, choice.detail).to_lowercase();
+                if let super::QuoteTarget::NewInProject(project) = &choice.target {
+                    for folder in &project.folders {
+                        text.push(' ');
+                        text.push_str(&folder.to_lowercase());
+                    }
+                }
                 terms.iter().all(|term| text.contains(term)).then_some(index)
             })
             .collect();

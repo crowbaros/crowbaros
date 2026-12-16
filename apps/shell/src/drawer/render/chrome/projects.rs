@@ -252,7 +252,6 @@ impl AgentSurface {
                     (name.clone(), format!("{name}, {}", project.primary))
                 },
             );
-            let help = format!("Change destination · {label} (Ctrl+Shift+P)");
             bar = bar.child(
                 self.button(
                     "draft-destination",
@@ -271,7 +270,10 @@ impl AgentSurface {
                 .child(icon("folder", p.muted, 14.).flex_none())
                 .child(div().min_w_0().text_ellipsis().child(name))
                 .child(icon("chevron-down", p.muted, 12.).flex_none())
-                .tooltip(move |_, cx| cx.new(|_| style::Tip::new(help.clone(), p)).into()),
+                .tooltip(move |_, cx| {
+                    cx.new(|_| style::Tip::new("Change destination (Ctrl+Shift+P)", p))
+                        .into()
+                }),
             );
         } else if let Some(project) = thread.and_then(|t| t.project.as_deref()).and_then(|id| proj.get(id)) {
             let action = ThreadAction::InspectProject(project.id.clone());

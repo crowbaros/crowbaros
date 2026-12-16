@@ -178,7 +178,7 @@ impl Render for GlobalQuotePopover {
         let source_label = if self.source.from_clipboard {
             "Clipboard".into()
         } else {
-            self.source.card_label()
+            self.source.review_label()
         };
         let agent = &self.model.read(cx).agent;
         let preview = compact_preview(&self.text, 220);
@@ -270,9 +270,10 @@ impl Render for GlobalQuotePopover {
                     .child(icon("robot", p.accent, 14.))
                     .child(
                         div()
+                            .flex_1()
                             .min_w_0()
-                            .text_ellipsis()
                             .text_size(px(12.))
+                            .line_height(px(17.))
                             .text_color(rgb(p.text))
                             .child(format!("From {source_label}")),
                     ),
@@ -786,10 +787,18 @@ pub(crate) fn enrich_quote_source(
                 .find(|c| c.address.eq_ignore_ascii_case(wanted_id))
         }
     } else if let Some(ref app_name) = app {
-        if !snapshot.active.address.is_empty() && apps_match(&snapshot.active.class, app_name) {
-            Some(&snapshot.active)
-        } else if QuoteSource::is_document_app(app_name) {
-            None
+        let active = &snapshot.active;
+        if QuoteSource::is_document_app(app_name) {
+            (!active.address.is_empty()
+                && active.class == *app_name
+                && active.thread.is_none()
+                && !snapshot
+                    .clients
+                    .iter()
+                    .any(|c| c.class == *app_name && c.address != active.address))
+            .then_some(active)
+        } else if !active.address.is_empty() && apps_match(&active.class, app_name) {
+            Some(active)
         } else {
             snapshot
                 .clients

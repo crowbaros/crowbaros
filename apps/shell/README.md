@@ -1183,7 +1183,8 @@ not established yet.
 
 In [Files](../files/README.md), [Editor](../editor/README.md) or
 [Viewer](../viewer/README.md), choose **Ask Agent** or press Ctrl+Shift+A.
-**From** names the source. Files supplies the selected paths. Editor
+**From** names the source and shows its file path when available.
+Files supplies the selected paths. Editor
 and Viewer supply the selected words or a file path. A quote grants no
 window or clipboard access.
 
@@ -1204,7 +1205,9 @@ actions. Ask the Agent to open a folder or move a window. Sharing what
 is inside a personal window is a separate decision. Use the workspace
 button (Ctrl+Shift+W) to visit that thread's Agent windows. After sending
 a quote from a desktop app, use **Return to** (Ctrl+Shift+J) to focus
-its source while the window and shell session are still open.
+its source while the window and shell session are still open. If the
+app has several windows and the quote does not identify one of them,
+the drawer leaves out **Return to**.
 
 ## Following the saved appearance
 

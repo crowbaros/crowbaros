@@ -954,6 +954,7 @@ fn folder_actions_only_launch_the_inspected_location_and_leave_other_drafts_and_
         }
     );
     assert!(ctrl.project().opening_folder);
+    assert!(!ctrl.can_open_project_panel());
     assert!(launches(&act(&mut ctrl, files)).is_empty());
     act(&mut ctrl, ThreadAction::CancelMakeProject);
     act(&mut ctrl, ThreadAction::InspectProject("one".into()));

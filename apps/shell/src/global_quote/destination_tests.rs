@@ -13,7 +13,7 @@ fn with_draft(cx: &mut TestAppContext) -> Entity<Model> {
         m.agent.handle_event(
             parse_agent_event(&json!({"event":"projects","projects":[
                 {"id":"book","name":"Manuscript","primary":"/work/Manuscript"},
-                {"id":"notes","name":"Notes","primary":"/work/Notes"}
+                {"id":"notes","name":"Notes","primary":"/work/Notes","folders":["/work/Field Maps"]}
             ]}))
             .unwrap(),
         );
@@ -78,7 +78,7 @@ fn keyboard_search_opens_a_fresh_project_draft_for_review_and_leaves_the_source_
     let (model, mut win) = opened(cx);
     win.simulate_input("Please check this");
     win.simulate_keystrokes("ctrl-p");
-    win.simulate_input("new notes");
+    win.simulate_input("new field maps");
     win.simulate_keystrokes("down up enter");
     win.run_until_parked();
     let tree = crowbar_ui::assert_window_tree(&mut win);
@@ -114,6 +114,11 @@ fn a_click_stages_only_on_the_named_existing_thread_in_the_chosen_project(cx: &m
     assert!(
         crowbar_ui::assert_window_tree(&mut win)
             .find(Role::Button, "Change destination, Outline, Notes · /work/Notes")
+            .is_some()
+    );
+    assert!(
+        crowbar_ui::assert_window_tree(&mut win)
+            .find(Role::Label, "Source, Editor · /work/Manuscript/chapter.txt")
             .is_some()
     );
     click(&mut win, Role::Button, "Stage");
@@ -162,6 +167,36 @@ fn reviewing_a_quote_focuses_the_message_box_even_when_the_thread_was_left_readi
     drawer.run_until_parked();
     model.read_with(cx, |m, _| {
         assert_eq!(m.agent.current_draft(), "Check this");
+        assert!(!m.agent.state().sending());
+    });
+}
+
+#[gpui::test]
+fn reviewing_a_quote_in_the_current_thread_closes_its_project_panel(cx: &mut TestAppContext) {
+    let model = with_draft(cx);
+    cx.update(|cx| crate::drawer::open_to_target(&model, Some("b".into()), "Virtual-1".into(), 1280., cx));
+    model.update(cx, |m, _| {
+        m.agent.handle_event(
+            parse_agent_event(&json!({"reply":"resumed","thread":"b","cwd":"/work/Notes","turns":[]})).unwrap(),
+        );
+        m.agent
+            .handle_intent(AgentIntent::Action(ThreadAction::InspectProject("notes".into())));
+        assert!(m.agent.project_form_open());
+    });
+    let (model, mut win) = open_quote(model, cx);
+    win.simulate_keystrokes("ctrl-enter");
+    win.run_until_parked();
+    let handle = model.read_with(cx, |m, _| {
+        assert_eq!(m.agent.state().thread(), Some("b"));
+        assert_eq!(m.agent.staged_quotes_for_key("b"), 1);
+        assert!(!m.agent.project_form_open());
+        m.agent_window.unwrap()
+    });
+    let mut drawer = VisualTestContext::from_window(handle, cx);
+    drawer.simulate_input("First letter");
+    drawer.run_until_parked();
+    model.read_with(cx, |m, _| {
+        assert_eq!(m.agent.current_draft(), "First letter");
         assert!(!m.agent.state().sending());
     });
 }
@@ -237,6 +272,23 @@ fn a_native_selection_never_guesses_a_source_window_after_focus_leaves_the_app()
         address: "active".into(),
         ..Default::default()
     };
+    snapshot.clients.push(snapshot.active.clone());
+    let source = super::enrich_quote_source(&metadata, &snapshot, &[]).0;
+    assert_eq!(source.window_id, None);
+    assert_eq!(source.workspace, None);
+    assert_eq!(source.file_path, metadata.file_path);
+    let exact = crowbar_protocol::quote::QuoteMetadata {
+        window_id: Some("older".into()),
+        ..metadata.clone()
+    };
+    assert_eq!(
+        super::enrich_quote_source(&exact, &snapshot, &[])
+            .0
+            .window_id
+            .as_deref(),
+        Some("older")
+    );
+    snapshot.clients.remove(0);
     assert_eq!(
         super::enrich_quote_source(&metadata, &snapshot, &[])
             .0

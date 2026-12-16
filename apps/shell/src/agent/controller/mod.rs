@@ -184,6 +184,7 @@ impl AgentController {
         self.state.connected()
             && !self.state.is_busy()
             && !self.project.saving
+            && !self.project.opening_folder
             && !self.confirm_delete()
             && !self.confirm_promotion()
             && self.state.task_parent().is_none()

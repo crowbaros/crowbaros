@@ -408,6 +408,8 @@ pub(crate) fn open_to_target(
             let state = m.agent.state();
             if state.list_view() || state.thread() != Some(key.as_str()) {
                 Some(agent::ThreadAction::Open(key))
+            } else if m.agent.project_form_open() {
+                Some(agent::ThreadAction::CancelMakeProject)
             } else {
                 None
             }

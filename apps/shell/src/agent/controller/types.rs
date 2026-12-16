@@ -392,6 +392,20 @@ impl QuoteSource {
         Some(out)
     }
 
+    pub(crate) fn review_label(&self) -> String {
+        if self.is_native_document()
+            && !self.from_clipboard
+            && let Some(path) = self.clean_file_ref()
+            && let Some(app) = self.app_label()
+        {
+            return match self.page.filter(|&n| n > 0) {
+                Some(page) => format!("{app} · {path} p.{page}"),
+                None => format!("{app} · {path}"),
+            };
+        }
+        self.card_label()
+    }
+
     pub(crate) fn card_label(&self) -> String {
         if self.from_clipboard {
             return "From clipboard".to_string();
