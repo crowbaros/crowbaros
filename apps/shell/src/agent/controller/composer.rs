@@ -506,7 +506,6 @@ impl Composer {
         self.unsent_threads.insert(
             0,
             UnsentThreadDraft {
-                destination_chosen: project.is_some(),
                 project,
                 id: id.clone(),
                 ..Default::default()
