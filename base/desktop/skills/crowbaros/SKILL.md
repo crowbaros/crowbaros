@@ -1,6 +1,6 @@
 ---
 name: crowbaros
-description: Use for CrowbarOS actions, settings, software, GitHub sign-in, work delegated through Lever or waiting on an independent thread.
+description: Use for CrowbarOS actions, wallpaper requests, settings, software, GitHub sign-in, work delegated through Lever or waiting on an independent thread.
 ---
 
 # CrowbarOS
@@ -8,7 +8,7 @@ description: Use for CrowbarOS actions, settings, software, GitHub sign-in, work
 Open the guide that fits the request. Installing a Void package needs
 the software guide. Editing a project's dependency list needs no OS guide.
 
-- [System](system.md) — discover actions, find settings, logs and installed tools.
+- [System](system.md) — discover actions, request artwork, find settings, logs and installed tools.
 - [Software](software.md) — find, install or remove packages and vendor apps.
 - [GitHub](github.md) — check sign-in, keyring state and Git credentials.
 - [Delegation](delegation.md) — follow a thread or manage read-only research and reviews.

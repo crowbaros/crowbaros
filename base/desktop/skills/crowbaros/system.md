@@ -15,3 +15,25 @@ unless an allowance or YOLO mode applies.
 
 Base includes `git`, `gh`, `rg`, `fd`, `jq`, `curl`, `python3`, `unzip`, `zip`,
 `zstd`, `patch`, `rsync`, `tree`, `strace`, `gdb`, `lsof`, `lspci`, `lsusb` and `perf`.
+
+## Wallpaper requests
+
+For an existing picture, use the local theme tools. For original artwork,
+only when the person asks, check `crowbar theme artwork --json` in the
+asking thread. An `offered` result means the harness advertises a command.
+Check that this turn actually has a working native image generator.
+If either check fails, explain the limit and offer **Generate** in Theme
+Studio. Never switch providers, set up a key or use an outside API.
+
+Give the generator only the brief the person chose and any image they
+expressly shared for this purpose. Choosing a file in Studio is local.
+Do not attach a window, draft, wallpaper, conversation or other context.
+If the person cancels, stop the request and ignore any late result.
+
+Return one generated picture in the same turn with
+`crowbar theme artwork --offer "$offer" --image "$absolute_path" --json`.
+On `review`, give the name and ID and invite the person to open **Drafts**
+in Theme Studio. If they cancel after the return, discard just that trial
+with `crowbar theme artwork --cancel "$id"`. Use `--keep "$id"` only if
+they choose to keep it after review. Applying the saved draft to the
+desktop takes a separate choice.
