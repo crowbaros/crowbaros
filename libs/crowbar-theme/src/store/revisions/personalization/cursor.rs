@@ -1,32 +1,12 @@
 // SPDX-License-Identifier: MIT
 
 use super::{
-    AppearanceField, DesignKey, Personalization, PersonalizationDraft, SavedAppearance, Theme, invalid,
-    scoped::{self, Edits, LOCKED, PairChange, label},
+    AppearanceField, DesignKey, Personalization, invalid,
+    scoped::{self, Edits, PairChange, label},
 };
 use crate::cursor::{Choices, Cursor, CursorEdits, Family, Size};
 use serde::{Deserialize, Serialize};
 use std::{fmt, io};
-
-impl SavedAppearance {
-    pub fn cursor(&self) -> Cursor {
-        self.personalization().cursor(self)
-    }
-}
-
-impl Personalization {
-    pub fn cursor(&self, design: impl Into<DesignKey>) -> Cursor {
-        Cursor {
-            adjustment: self.cursors.get(&design.into().0),
-            locked: self.cursors.get(LOCKED),
-        }
-    }
-
-    pub fn set_cursor(&mut self, design: impl Into<DesignKey>, choices: Cursor) {
-        self.cursors.set(design.into().0, choices.adjustment);
-        self.cursors.set(LOCKED.to_owned(), choices.locked);
-    }
-}
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
@@ -36,6 +16,38 @@ pub(in super::super) struct CursorChanges {
 }
 
 impl CursorChanges {
+    pub(super) fn capture(&mut self, key: &DesignKey, edits: CursorEdits, locks: Choices, choices: Cursor) {
+        self.family.capture(
+            &key.0,
+            edits.edits_family(),
+            choices.adjustment.family,
+            edits.lock_family,
+            locks.family.is_some(),
+            choices.locked.family,
+        );
+        self.size.capture(
+            &key.0,
+            edits.edits_size(),
+            choices.adjustment.size,
+            edits.lock_size,
+            locks.size.is_some(),
+            choices.locked.size,
+        );
+    }
+
+    pub(super) fn extend(&mut self, choices: Self) {
+        self.family.extend(choices.family);
+        self.size.extend(choices.size);
+    }
+
+    pub(super) fn conflicts(&self, updates: &Self, selected: &str) -> Vec<String> {
+        let mut labels = Vec::new();
+        self.family
+            .conflicts(&updates.family, "Cursor family", selected, &mut labels);
+        self.size.conflicts(&updates.size, "Cursor size", selected, &mut labels);
+        labels
+    }
+
     pub(in super::super) fn describe(&self, from: &Personalization) -> Vec<CursorChange> {
         scoped::describe(
             &from.cursors,
@@ -95,65 +107,6 @@ impl CursorChanges {
         .into_iter()
         .flatten()
         .collect()
-    }
-}
-
-impl PersonalizationDraft {
-    pub fn apply_cursor(&mut self, saved: &SavedAppearance, theme: Option<&Theme>, edits: CursorEdits) {
-        if edits.is_empty() {
-            return;
-        }
-        let key = DesignKey::selected(saved, theme);
-        let mut choices = self.values.cursor(key.clone());
-        let locks = choices.locked;
-        edits.apply(&mut choices);
-        let retained = &mut self.retained_cursors;
-        retained.family.capture(
-            &key.0,
-            edits.edits_family(),
-            choices.adjustment.family,
-            edits.lock_family,
-            locks.family.is_some(),
-            choices.locked.family,
-        );
-        retained.size.capture(
-            &key.0,
-            edits.edits_size(),
-            choices.adjustment.size,
-            edits.lock_size,
-            locks.size.is_some(),
-            choices.locked.size,
-        );
-        self.values.set_cursor(key, choices);
-    }
-
-    pub(super) fn cursor_edits(&self) -> CursorChanges {
-        let mut edits = self.retained_cursors.clone();
-        let choices = CursorChanges::between(&self.reviewed, &self.values);
-        edits.family.extend(choices.family);
-        edits.size.extend(choices.size);
-        edits
-    }
-
-    pub(super) fn follow_cursors(&mut self, latest: &Personalization) {
-        let mut updates = CursorChanges::between(&self.reviewed, latest);
-        updates.exclude_overlaps(&self.cursor_edits());
-        updates.apply(&mut self.reviewed);
-        updates.apply(&mut self.values);
-        self.retained_cursors = CursorChanges::between(latest, &self.reviewed);
-    }
-
-    pub(super) fn cursor_conflicts(&self, latest: &Personalization, selected: &str) -> Vec<String> {
-        let edits = self.cursor_edits();
-        let updates = CursorChanges::between(&self.reviewed, latest);
-        let mut labels = Vec::new();
-        edits
-            .family
-            .conflicts(&updates.family, "Cursor family", selected, &mut labels);
-        edits
-            .size
-            .conflicts(&updates.size, "Cursor size", selected, &mut labels);
-        labels
     }
 }
 

@@ -7,6 +7,7 @@ pub use cursor::CursorChange;
 pub(super) use cursor::CursorChanges;
 use scoped::Scoped;
 mod icons;
+mod pairs;
 pub use icons::IconChange;
 pub(super) use icons::IconChanges;
 use icons::StoredIcons;
