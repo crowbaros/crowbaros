@@ -327,13 +327,28 @@ fn an_uncommitted_send_stays_editable_and_only_an_explicit_retry_gets_a_new_key(
         request: Some(old.to_owned()),
     });
     no_replay(&refused);
-    no_replay(&ctrl.handle_intent(AgentIntent::Enter));
+    assert!(!ctrl.render_snapshot().checking_receipt);
+    let retry = ctrl.handle_intent(AgentIntent::Enter);
+    assert!(ctrl.render_snapshot().checking_receipt);
+    no_replay(&retry);
+    assert!(has_command(
+        &retry,
+        |command| matches!(command, AgentCommand::ResolveDraft { key } if key == old)
+    ));
+    let repeated = ctrl.handle_intent(AgentIntent::Enter);
+    no_replay(&repeated);
+    assert!(!has_command(&repeated, |command| matches!(
+        command,
+        AgentCommand::ResolveDraft { .. }
+    )));
     let result = ctrl.handle_event(AgentEvent::DraftResolved {
         key: old.to_owned(),
         thread: None,
     });
     no_replay(&result);
     assert!(archive(&result).pending.is_none());
+    assert!(!ctrl.render_snapshot().checking_receipt);
+    assert!(ctrl.state().error().unwrap().contains("not sent"));
     assert_eq!(ctrl.current_draft(), "Original");
     assert_eq!(ctrl.render_snapshot().staged_quotes.len(), 1);
     ctrl.handle_event(catalog(ctrl.state().catalog_scope(), AgentEvent::Offer(sample_offer())));
@@ -516,10 +531,7 @@ fn a_followup_typed_during_acknowledgement_returns_if_the_drawer_opens_before_bo
     assert_eq!(done.followups["t-1"], "Keep typing");
     let mut ctrl = AgentController::restore(done, 4);
     ctrl.handle_intent(AgentIntent::DrawerOpened);
-    let AgentEvent::Resumed(record) = crate::agent::wire::parse_agent_event(&serde_json::json!({
-        "reply":"resumed","thread":"t-1","title":"Chapter","working":false,"turns":[]
-    }))
-    .unwrap() else {
+    let AgentEvent::Resumed(record) = resumed() else {
         unreachable!()
     };
     let opened = ctrl.handle_event(AgentEvent::Connected {
@@ -545,4 +557,50 @@ fn a_followup_typed_during_acknowledgement_returns_if_the_drawer_opens_before_bo
             .iter()
             .any(|e| matches!(e, AgentEffect::SaveDrafts(_)))
     );
+}
+
+fn resumed() -> AgentEvent {
+    crate::agent::wire::parse_agent_event(&serde_json::json!({
+        "reply":"resumed","thread":"t-1","title":"Chapter","working":false,"turns":[]
+    }))
+    .unwrap()
+}
+
+#[test]
+fn a_late_receipt_keeps_the_edited_quote_and_any_new_text_in_the_saved_thread() {
+    for (typed_ahead, retained) in [
+        ("Original", "In the thread"),
+        ("Original\nWhile offline", "While offline\nIn the thread"),
+    ] {
+        let mut ctrl = restored();
+        let draft = start(&mut ctrl, false);
+        ctrl.handle_event(saved_event(&draft, true));
+        ctrl.handle_event(AgentEvent::Disconnected);
+        ctrl.handle_intent(AgentIntent::DraftChanged(typed_ahead.into()));
+        let quote = ctrl.render_snapshot().staged_quotes[0].id;
+        let edited = archive(&ctrl.handle_intent(AgentIntent::UpdateQuote {
+            id: quote,
+            comment: "Keep this revision".into(),
+        }));
+        let mut ctrl = AgentController::restore(edited, 21);
+        ctrl.handle_intent(AgentIntent::DrawerOpened);
+        ctrl.handle_event(connected(true));
+        act(&mut ctrl, ThreadAction::Open("t-1".into()));
+        ctrl.handle_event(resumed());
+        ctrl.handle_intent(AgentIntent::DraftChanged("In the thread".into()));
+        let settled = ctrl.handle_event(AgentEvent::DraftResolved {
+            key: draft.key().unwrap().to_string(),
+            thread: Some("t-1".into()),
+        });
+        no_replay(&settled);
+        let record = archive(&settled);
+        assert_eq!(record.quotes["t-1"][0].comment, "Keep this revision");
+        assert_eq!(record.followups["t-1"], retained);
+        assert_eq!(ctrl.current_draft(), retained);
+        assert!(!settled.iter().any(|e| matches!(e, AgentEffect::Focus(_))));
+        assert_eq!(
+            settled.contains(&AgentEffect::SetComposerText(retained.into())),
+            typed_ahead != "Original"
+        );
+    }
 }

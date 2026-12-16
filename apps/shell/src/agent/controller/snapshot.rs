@@ -21,6 +21,7 @@ pub(crate) struct AgentRenderSnapshot {
     pub(crate) unedited_recheck: bool,
     pub(crate) draft: String,
     pub(crate) checking_start: bool,
+    pub(crate) checking_receipt: bool,
     pub(crate) staged_quotes: Vec<StagedQuote>,
     /// How many staged quotes the person just removed and can put back.
     pub(crate) removed_quotes: usize,
@@ -100,6 +101,7 @@ impl AgentController {
             checking_review: self.in_hand.review.checking,
             draft: self.composer.current_draft.clone(),
             checking_start: self.checking_start(),
+            checking_receipt: self.composer.checking_receipt,
             staged_quotes: self.composer.current_quotes(&self.state),
             removed_quotes: self.composer.removed_quotes(&self.state),
             staged_images: self.composer.current_images(&self.state),

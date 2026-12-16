@@ -31,6 +31,7 @@ pub(super) struct Composer {
     pub(super) current_draft: String,
     pub(super) submitted: Option<Submission>,
     pub(super) waiting_for_save: Option<AgentEffect>,
+    pub(super) checking_receipt: bool,
     pub(super) save_failed: bool,
     archive: Option<archive::Archive>,
     pub(super) said_of: Option<String>,
@@ -63,6 +64,7 @@ impl Composer {
             current_draft: String::new(),
             submitted: None,
             waiting_for_save: None,
+            checking_receipt: false,
             save_failed: false,
             archive: None,
             said_of: None,
@@ -749,6 +751,7 @@ impl Composer {
 
     pub(super) fn acknowledge(&mut self, thread: &str, open: bool) -> Option<String> {
         let sent = self.submitted.take()?;
+        self.checking_receipt = false;
         let owner = sent.owner;
         self.rechecks.remove(&owner);
         self.ignored.remove(&owner);
@@ -1070,15 +1073,14 @@ pub(crate) fn reconcile_draft_on_sent(
             }
         }
         None => {
-            let stored = drafts.get(submitted_key).cloned();
-            if let Some(stored) = stored {
-                if let Some(next) = draft_after_send(&stored, submitted_text) {
-                    drafts.remove(submitted_key);
-                    store(drafts, new_thread_key, &next);
-                } else if submitted_key != new_thread_key {
-                    drafts.remove(submitted_key);
-                    store(drafts, new_thread_key, &stored);
+            let stored = drafts.remove(submitted_key)?;
+            let mut next = draft_after_send(&stored, submitted_text).unwrap_or(stored);
+            if has_meaningful_draft_text(&next) {
+                if let Some(later) = drafts.get(new_thread_key) {
+                    next.push('\n');
+                    next.push_str(later);
                 }
+                drafts.insert(new_thread_key.to_owned(), next);
             }
             None
         }

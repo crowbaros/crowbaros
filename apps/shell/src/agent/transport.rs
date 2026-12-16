@@ -511,14 +511,14 @@ pub(super) fn start_with_stream_clone(
                 }
             };
             if !matches!(write_outcome, Some(Ok(()))) {
-                let share_request = match request {
+                let request_id = match request {
                     ClientRequest::AnswerShare { request, .. } => Some(request),
+                    ClientRequest::ResolveDraft { key } => Some(key),
                     _ => None,
                 };
                 match op {
-                    "send" | "resume" | "resolve-draft" | "lifecycle" | "make-project" | "list-dirs" | "rename"
-                    | "regenerate-title" | "transcript" | "read-attachment" | "open-project" | "add-project-folder"
-                    | "choose-project" => {
+                    "send" | "resume" | "lifecycle" | "make-project" | "list-dirs" | "rename" | "regenerate-title"
+                    | "transcript" | "read-attachment" | "open-project" | "add-project-folder" | "choose-project" => {
                         let _ = events_for_cmds.send(AgentEvent::Error {
                             code: DISCONNECTED.into(),
                             message: "The Agent is not reachable right now.".into(),
@@ -533,11 +533,11 @@ pub(super) fn start_with_stream_clone(
                         });
                     }
                     "answer" | "answer-share" | "set-mode" | "set-default-mode" | "set-free-models" | "models"
-                    | "set-model" | "set-effort" | "efforts" | "end-wait" => {
+                    | "set-model" | "set-effort" | "efforts" | "end-wait" | "resolve-draft" => {
                         let _ = events_for_cmds.send(AgentEvent::Error {
                             code: DISCONNECTED.into(),
                             message: "The Agent is not reachable right now.".into(),
-                            request: share_request,
+                            request: request_id,
                         });
                     }
                     _ => {}

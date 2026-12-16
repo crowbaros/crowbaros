@@ -343,15 +343,11 @@ impl AgentController {
     }
 
     pub(super) fn send(&mut self, effects: &mut Vec<AgentEffect>) {
-        if let Some(key) = self.composer.pending_key() {
-            if self.state.connected() && !self.state.sending() {
-                effects.push(AgentEffect::SendLeverCommand(AgentCommand::ResolveDraft {
-                    key: key.to_owned(),
-                }));
-                self.refuse(
-                    "Checking whether Lever saved the first message. Try again when the check finishes.".into(),
-                    effects,
-                );
+        if self.composer.pending_key().is_some() {
+            if self.state.connected() && !self.state.sending() && !self.composer.checking_receipt {
+                self.state.clear_error();
+                self.request_receipt(effects);
+                effects.extend([AgentEffect::SyncAgentView, AgentEffect::NotifyDrawer]);
             }
             return;
         }

@@ -52,6 +52,7 @@ impl AgentController {
             AgentEvent::DraftStorage { key, saved } => self.drafts_saved(key, saved),
             AgentEvent::DraftResolved { key, thread } => self.resolve_draft(&key, thread),
             AgentEvent::Error { request: Some(key), .. } if self.composer.pending_key() == Some(key.as_str()) => {
+                self.composer.checking_receipt = false;
                 self.state
                     .show_error("Could not check whether Lever saved the first message. Try again.");
                 vec![AgentEffect::SyncAgentView, AgentEffect::NotifyDrawer]
@@ -87,6 +88,7 @@ impl AgentController {
 
     fn cancel_before_send(&mut self, message: &str, effects: &mut Vec<AgentEffect>) {
         self.composer.submitted = None;
+        self.composer.checking_receipt = false;
         self.shares.restore_unsent_picks();
         self.shares.revoke_unsent_shares(&self.state, effects);
         self.state.share_grant_failed(None, message.to_owned());
@@ -97,6 +99,7 @@ impl AgentController {
         if self.composer.pending_key() != Some(key) || self.composer.waiting_for_save.is_some() {
             return Vec::new();
         }
+        self.composer.checking_receipt = false;
         let mut effects = Vec::new();
         let active = self.composer.active_unsent.as_deref() == self.composer.pending_owner()
             && self.state.thread().is_none()
@@ -105,6 +108,13 @@ impl AgentController {
             self.acknowledge_message(&thread, false);
             if active {
                 self.apply_action(ThreadAction::Open(thread), &mut effects);
+            } else if self.composer_visible()
+                && self.state.thread() == Some(&thread)
+                && self.asks.pending_question.is_none()
+                && let Some(text) = self.composer.drafts.get(&thread)
+                && text != &self.composer.current_draft
+            {
+                self.composer.set_composer_text_only(text.clone(), &mut effects);
             }
         } else if let Some(submitted) = self.composer.submitted.take() {
             self.composer.prune_unsent_if_empty(&submitted.owner);
@@ -117,14 +127,16 @@ impl AgentController {
         effects
     }
 
-    fn request_receipt(&self, effects: &mut Vec<AgentEffect>) {
+    pub(super) fn request_receipt(&mut self, effects: &mut Vec<AgentEffect>) {
         if let Some(key) = self.composer.pending_key()
             && self.composer.waiting_for_save.is_none()
+            && !self.composer.checking_receipt
             && self.state.connected()
         {
             effects.push(AgentEffect::SendLeverCommand(AgentCommand::ResolveDraft {
                 key: key.to_owned(),
             }));
+            self.composer.checking_receipt = true;
         }
     }
 
@@ -378,6 +390,7 @@ impl AgentController {
         self.shares.share_request_resolved(resolved_share_request, &mut effects);
 
         if is_disconnected {
+            self.composer.checking_receipt = false;
             if self.composer.pending_key().is_none() || self.composer.waiting_for_save.take().is_some() {
                 self.composer.submitted = None;
             }
