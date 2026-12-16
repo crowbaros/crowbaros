@@ -459,6 +459,12 @@ fn a_portable_copy_reopens_with_reviewed_pixels_credits_and_fallbacks() {
     let again = reread.portable(&["sea"]).unwrap();
     assert_eq!(again.manifest, copy.manifest);
     assert_eq!(again.wallpapers, copy.wallpapers);
+    for name in [".hidden", "wallpapers/old.png"] {
+        let private = fresh.path().join(name);
+        fs::write(&private, "unreviewed file").unwrap();
+        assert!(copy.verify(fresh.path()).is_err(), "{name}");
+        fs::remove_file(private).unwrap();
+    }
     let mut altered = copy.manifest.clone();
     altered["variants"]["dark"]["colors"]["accent"] = json!("#012345");
     write(fresh.path(), &altered);

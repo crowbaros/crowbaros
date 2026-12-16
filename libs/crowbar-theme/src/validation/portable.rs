@@ -73,6 +73,40 @@ impl PortableBundle {
                 "the staged theme differs from the review",
             ));
         }
+        self.verify_entries(path)
+    }
+
+    fn verify_entries(&self, root: &Path) -> Result<()> {
+        let mut folders = BTreeMap::from([("", BTreeSet::from(["theme.json"]))]);
+        for name in self.notices.keys() {
+            if let Some((dir, file)) = name.split_once('/') {
+                folders.entry("").or_default().insert(dir);
+                folders.entry(dir).or_default().insert(file);
+            } else {
+                folders.entry("").or_default().insert(name);
+            }
+        }
+        if !self.wallpapers.is_empty() {
+            folders.entry("").or_default().insert("wallpapers");
+            folders.insert("wallpapers", self.wallpapers.keys().map(String::as_str).collect());
+        }
+        for (dir, mut names) in folders {
+            let read = |error: io::Error| ValidationError::read(dir, error.into());
+            let different = || ValidationError::invalid(dir, "the staged files differ from the review");
+            for entry in root.join(dir).read_dir().map_err(read)? {
+                if !entry
+                    .map_err(read)?
+                    .file_name()
+                    .to_str()
+                    .is_some_and(|name| names.remove(name))
+                {
+                    return Err(different());
+                }
+            }
+            if !names.is_empty() {
+                return Err(different());
+            }
+        }
         Ok(())
     }
 }
