@@ -54,6 +54,9 @@ the Agent do its work. The first investigation is code review.
 
 ## Build and test
 
+For UI/UX work, the [desktop feature map](lab/void/README.md#check-a-desktop-change)
+pairs each interaction with a command and the captures to inspect.
+
 ```sh
 python3 -m unittest discover -s base -p "test_*.py"
 python3 -m unittest discover -s lab/void -p "test_*.py"

@@ -20,6 +20,11 @@ cargo test --release --locked
 ../../target/release/crowbaros-studio-settings --version
 ```
 
+To check Appearance from the repository root, run
+`lab/void/desktop_check.py --only appearance`. Compare the
+[six captures](../../lab/void/README.md#review-an-appearance-change)
+for preview, Save, Undo and relaunch.
+
 On Base, the person opens Settings from the shell's launcher, and Base's
 launcher service starts it as the person's account. The
 [desktop check](../../lab/void/README.md#the-desktop-check) does the same on a
