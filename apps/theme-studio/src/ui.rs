@@ -82,6 +82,7 @@ enum Action {
     Show(usize),
     CancelDelete,
     Save,
+    EditCopy,
     NameTheme,
     CreateTheme,
     CancelTheme,
@@ -101,6 +102,7 @@ enum StudioControl {
     Review,
     StepTheme(bool),
     Save,
+    EditCopy,
     NameTheme,
     CreateTheme,
     CancelTheme,
@@ -231,6 +233,24 @@ impl Studio {
         !self.busy && !self.draft.confirming_close && self.confirm_delete.is_none() && !self.naming_theme
     }
 
+    fn superseded(&self) -> bool {
+        self.design.as_ref().is_some_and(|draft| {
+            draft.id().is_some_and(|id| {
+                self.library
+                    .drafts
+                    .iter()
+                    .any(|other| other.id == id && other.revision != draft.revision())
+            })
+        })
+    }
+
+    fn offer_copy(&mut self, w: &mut Window, cx: &mut Context<Self>) {
+        self.naming_theme = false;
+        self.message = "Draft changed elsewhere.".into();
+        self.error = true;
+        self.controls.handle(StudioControl::EditCopy, cx).focus(w, cx);
+    }
+
     fn preview_palette(&self) -> UiPalette {
         let Some(draft) = &self.design else { return self.palette };
         let preferences = crowbar_theme::preferences::AppearancePreferences {
@@ -335,7 +355,9 @@ impl Studio {
                     Err(error) => {
                         s.message = error;
                         s.error = true;
-                        if s.naming_theme || saving_draft {
+                        if (s.naming_theme || saving_draft) && s.superseded() {
+                            s.offer_copy(w, cx);
+                        } else if s.naming_theme || saving_draft {
                             let name = if s.naming_theme { &s.theme_name } else { &s.name };
                             name.update(cx, |field, cx| {
                                 field.focus(w, cx);
@@ -500,6 +522,20 @@ impl Studio {
             Action::StepTheme(forward) => {
                 if let Some(sheet) = &mut self.review {
                     sheet.step(forward);
+                }
+            }
+            Action::Save | Action::NameTheme if self.superseded() => self.offer_copy(w, cx),
+            Action::EditCopy if self.superseded() => {
+                if let Some(draft) = &mut self.design {
+                    draft.edit_copy();
+                    let name = draft.name.clone();
+                    self.name.update(cx, |field, cx| {
+                        field.set_value(name, w, cx);
+                        field.focus(w, cx);
+                        field.select_all(w, cx);
+                    });
+                    self.edit_draft();
+                    self.update_title(w);
                 }
             }
             Action::Save if self.draft.is_dirty() => {

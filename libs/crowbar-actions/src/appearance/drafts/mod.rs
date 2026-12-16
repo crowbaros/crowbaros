@@ -36,6 +36,14 @@ struct Original {
     colors: ThemeColors,
 }
 
+fn copy_name(mut name: String) -> String {
+    while name.len() > 75 {
+        name.pop();
+    }
+    name.push_str(" copy");
+    name
+}
+
 fn sample(rgb: u32) -> Accent {
     let (r, g, b) = rgb_components(rgb);
     Accent::from_rgb(r, g, b)
@@ -113,11 +121,7 @@ impl Draft {
                 break;
             }
         }
-        let mut name = theme.name;
-        while name.len() > 75 {
-            name.pop();
-        }
-        name.push_str(" copy");
+        let name = copy_name(theme.name);
         Ok(Self {
             saved: None,
             name,
@@ -132,6 +136,12 @@ impl Draft {
             pictures,
             selected: 0,
         })
+    }
+
+    /// Keep the working choices and picture references, but save them under a new identity.
+    pub fn edit_copy(&mut self) {
+        self.saved = None;
+        self.name = copy_name(std::mem::take(&mut self.name));
     }
 
     pub fn id(&self) -> Option<&str> {

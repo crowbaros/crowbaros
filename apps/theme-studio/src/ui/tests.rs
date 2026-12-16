@@ -886,3 +886,63 @@ fn compact_name_errors_fit_in_full_above_the_field_and_reselect_the_name(cx: &mu
     assert!(store.get_theme("cove").is_some());
     assert!(store.saved_appearance().unwrap().is_none());
 }
+
+#[gpui::test]
+fn a_newer_saved_revision_can_be_kept_beside_unsaved_edits(cx: &mut TestAppContext) {
+    use crowbar_actions::appearance::{
+        AppearancePaths,
+        drafts::{open_draft, save_draft},
+    };
+    use crowbar_theme::extract::Study;
+    use crowbar_ui::assert_window_tree;
+    use gpui::Role;
+
+    let dir = tempfile::tempdir().unwrap();
+    let store = ThemeStore::new(dir.path().join("config"), dir.path().join("system"));
+    let paths = AppearancePaths::from(&store);
+    let picture = dir.path().join("Dune.png");
+    image::RgbImage::from_pixel(16, 9, image::Rgb([20, 176, 200]))
+        .save(&picture)
+        .unwrap();
+    cx.update(init);
+    let (studio, cx) = window(cx, store.clone(), Some(picture.clone()));
+    cx.simulate_keystrokes("s a i l ctrl-s");
+    cx.run_until_parked();
+    std::fs::remove_file(picture).unwrap();
+    cx.simulate_keystrokes("ctrl-3 ctrl-l");
+    let mut other = open_draft(&paths, "sail").unwrap();
+    other.study = Study::Muted;
+    let saved = save_draft(&paths, &other).unwrap();
+    cx.simulate_keystrokes("ctrl-s");
+    cx.run_until_parked();
+    let tree = assert_window_tree(cx);
+    let edit = tree.find(Role::Button, "Edit a copy").unwrap();
+    cx.update(|_, cx| {
+        let s = studio.read(cx);
+        assert!(s.draft.is_dirty() && s.error);
+        let draft = s.design.as_ref().unwrap();
+        assert_eq!(draft.study, Study::Vivid);
+        assert_eq!(draft.variant, super::Appearance::Light);
+        assert_eq!(draft.id(), Some("sail"));
+    });
+    let scale = cx.update(|w, _| w.scale_factor());
+    cx.simulate_click(edit.center_logical(scale).unwrap(), gpui::Modifiers::none());
+    cx.run_until_parked();
+    cx.update(|w, cx| {
+        let s = studio.read(cx);
+        assert!(s.name.read(cx).focus_handle(cx).is_focused(w));
+        assert_eq!(s.design.as_ref().unwrap().id(), None);
+        assert_eq!(s.name.read(cx).value().as_str(), "sail copy");
+    });
+    cx.simulate_keystrokes("g u s t ctrl-s");
+    cx.run_until_parked();
+    let original = open_draft(&paths, "sail").unwrap();
+    assert_eq!(original.revision(), 2);
+    assert_eq!(original.colors(), saved.colors());
+    let copy = open_draft(&paths, "gust").unwrap();
+    assert_eq!(copy.revision(), 1);
+    assert_eq!(copy.pictures().len(), 1);
+    assert_eq!(copy.variant, super::Appearance::Light);
+    assert_eq!(copy.study, Study::Vivid);
+    assert!(store.saved_appearance().unwrap().is_none());
+}

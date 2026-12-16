@@ -154,8 +154,12 @@ impl Studio {
                 return div();
             }
             let clean = !self.draft.is_dirty() && self.design.as_ref().and_then(Draft::id).is_some();
+            let stale = has_draft && self.superseded();
+            let warning = stale || self.error;
             let message = if !self.message.is_empty() {
                 self.message.clone()
+            } else if stale {
+                "Draft changed elsewhere.".into()
             } else if clean {
                 "Saved draft".into()
             } else if self.draft.is_dirty() {
@@ -169,28 +173,43 @@ impl Studio {
                 .flex_shrink_0()
                 .when(narrow, |d| d.px_2().gap_1())
                 .when(!narrow, |d| d.px_5().gap_3())
-                .when(small && self.error, Styled::flex_col)
+                .when(small && warning, Styled::flex_col)
                 .child(
                     div()
                         .id("draft-status")
                         .role(Role::Status)
                         .aria_label(message.clone())
-                        .when(!small || !has_draft || !clean && !self.error, Styled::flex_1)
-                        .when(small && has_draft && clean && !self.error, |d| d.w(px(0.)))
-                        .when(small && self.error, Styled::w_full)
+                        .when(!small || !has_draft || !clean && !warning, Styled::flex_1)
+                        .when(small && has_draft && clean && !warning, |d| d.w(px(0.)))
+                        .when(small && warning, Styled::w_full)
                         .line_height(px(18.))
                         .max_h(px(if short { 36. } else { 96. }))
                         .overflow_y_scroll()
                         .min_w_0()
                         .text_size(p.interface.px(12.))
-                        .text_color(rgb(if self.error { p.danger } else { p.muted }))
-                        .when(!small || !has_draft || self.error, |d| d.child(message))
-                        .when(small && has_draft && !clean && !self.error, |d| {
+                        .text_color(rgb(if warning { p.danger } else { p.muted }))
+                        .when(!small || !has_draft || warning, |d| d.child(message))
+                        .when(small && has_draft && !clean && !warning, |d| {
                             d.child(if self.draft.is_dirty() { "Unsaved" } else { "New" })
                         }),
                 )
                 .when(has_draft, |d| {
-                    if clean {
+                    if stale {
+                        d.child(
+                            self.control(
+                                ControlSpec::new("edit-copy", Control::EditCopy, "Edit a copy", Action::EditCopy)
+                                    .primary(true),
+                                w,
+                                cx,
+                            )
+                            .tooltip(|w, cx| {
+                                Tooltip::new(
+                                    "Keep your edits in a new draft or reopen the saved draft from the library.",
+                                )
+                                .build(w, cx)
+                            }),
+                        )
+                    } else if clean {
                         d.child(
                             self.control(
                                 ControlSpec::new(
