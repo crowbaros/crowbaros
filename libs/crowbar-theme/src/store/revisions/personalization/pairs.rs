@@ -54,7 +54,11 @@ impl PersonalizationDraft {
         let mut choices = self.values.typography(key.clone());
         let locks = choices.locked;
         edits.apply(&mut choices);
-        self.retained_fonts.capture(&key, edits, locks, choices);
+        self.interface_source
+            .track(&key, locks.interface, choices.locked.interface);
+        self.monospace_source
+            .track(&key, locks.monospace, choices.locked.monospace);
+        self.retained_fonts.capture(&key, edits, choices);
         self.values.set_typography(key, choices);
     }
 
@@ -65,16 +69,25 @@ impl PersonalizationDraft {
         edits
     }
 
+    pub(super) fn font_checks(&self) -> FontChanges {
+        let mut checks = self.font_edits();
+        checks.check_sources(self);
+        checks
+    }
+
     pub(super) fn follow_fonts(&mut self, latest: &Personalization) {
+        let mut edits = self.font_edits();
+        self.retained_fonts = FontChanges::between(latest, &self.reviewed);
+        self.retained_fonts.retain_shared(&edits);
+        edits.check_sources(self);
         let mut updates = FontChanges::between(&self.reviewed, latest);
-        updates.exclude_overlaps(&self.font_edits());
+        updates.exclude_overlaps(&edits);
         updates.apply(&mut self.reviewed);
         updates.apply(&mut self.values);
-        self.retained_fonts = FontChanges::between(latest, &self.reviewed);
     }
 
     pub(super) fn font_conflicts(&self, latest: &Personalization, selected: &str) -> Vec<String> {
-        let edits = self.font_edits();
+        let edits = self.font_checks();
         let updates = FontChanges::between(&self.reviewed, latest);
         edits.conflicts(&updates, selected)
     }
@@ -87,7 +100,9 @@ impl PersonalizationDraft {
         let mut choices = self.values.cursor(key.clone());
         let locks = choices.locked;
         edits.apply(&mut choices);
-        self.retained_cursors.capture(&key, edits, locks, choices);
+        self.family_source.track(&key, locks.family, choices.locked.family);
+        self.size_source.track(&key, locks.size, choices.locked.size);
+        self.retained_cursors.capture(&key, edits, choices);
         self.values.set_cursor(key, choices);
     }
 
@@ -98,16 +113,25 @@ impl PersonalizationDraft {
         edits
     }
 
+    pub(super) fn cursor_checks(&self) -> CursorChanges {
+        let mut checks = self.cursor_edits();
+        checks.check_sources(self);
+        checks
+    }
+
     pub(super) fn follow_cursors(&mut self, latest: &Personalization) {
+        let mut edits = self.cursor_edits();
+        self.retained_cursors = CursorChanges::between(latest, &self.reviewed);
+        self.retained_cursors.retain_shared(&edits);
+        edits.check_sources(self);
         let mut updates = CursorChanges::between(&self.reviewed, latest);
-        updates.exclude_overlaps(&self.cursor_edits());
+        updates.exclude_overlaps(&edits);
         updates.apply(&mut self.reviewed);
         updates.apply(&mut self.values);
-        self.retained_cursors = CursorChanges::between(latest, &self.reviewed);
     }
 
     pub(super) fn cursor_conflicts(&self, latest: &Personalization, selected: &str) -> Vec<String> {
-        let edits = self.cursor_edits();
+        let edits = self.cursor_checks();
         let updates = CursorChanges::between(&self.reviewed, latest);
         edits.conflicts(&updates, selected)
     }

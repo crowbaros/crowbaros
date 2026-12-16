@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: MIT
 
-use super::{LIMIT, valid};
+use super::{LIMIT, LockSource, valid};
 use serde::{Deserialize, Serialize};
 use std::{
     collections::{BTreeMap, BTreeSet},
@@ -83,14 +83,19 @@ impl<F: Copy> Edits<F> {
         edited: bool,
         value: Option<F>,
         lock: Option<bool>,
-        was_locked: bool,
         locked: Option<F>,
     ) {
-        if edited || (lock == Some(true) && !was_locked) {
+        if edited {
             self.0.insert(scope.to_owned(), value);
         }
         if lock.is_some() {
             self.0.insert(LOCKED.to_owned(), locked);
+        }
+    }
+
+    pub(super) fn check_source(&mut self, source: &LockSource, value: impl Fn(&str) -> Option<F>) {
+        if let Some(scope) = source.scope() {
+            self.0.insert(scope.to_owned(), value(scope));
         }
     }
 

@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MIT
 
 use super::{
-    AppearanceField, DesignKey, Personalization, invalid,
+    AppearanceField, DesignKey, Personalization, PersonalizationDraft, invalid,
     scoped::{self, Edits, PairChange, label},
 };
 use crate::typography::{Font, FontEdits, FontPair, Interface, Monospace, Typography};
@@ -16,13 +16,12 @@ pub(in super::super) struct FontChanges {
 }
 
 impl FontChanges {
-    pub(super) fn capture(&mut self, key: &DesignKey, edits: FontEdits, locks: FontPair, choices: Typography) {
+    pub(super) fn capture(&mut self, key: &DesignKey, edits: FontEdits, choices: Typography) {
         self.interface.capture(
             &key.0,
             edits.edits_interface(),
             choices.adjustment.interface,
             edits.lock_interface,
-            locks.interface.is_some(),
             choices.locked.interface,
         );
         self.monospace.capture(
@@ -30,9 +29,15 @@ impl FontChanges {
             edits.edits_monospace(),
             choices.adjustment.monospace,
             edits.lock_monospace,
-            locks.monospace.is_some(),
             choices.locked.monospace,
         );
+    }
+
+    pub(super) fn check_sources(&mut self, draft: &PersonalizationDraft) {
+        self.interface
+            .check_source(&draft.interface_source, |scope| draft.values.fonts.get(scope).interface);
+        self.monospace
+            .check_source(&draft.monospace_source, |scope| draft.values.fonts.get(scope).monospace);
     }
 
     pub(super) fn extend(&mut self, choices: Self) {

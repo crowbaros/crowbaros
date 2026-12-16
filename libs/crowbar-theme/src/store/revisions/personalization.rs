@@ -74,6 +74,21 @@ pub struct Personalization {
     accents: BTreeMap<String, Accent>,
 }
 
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+struct LockSource(Option<DesignKey>);
+
+impl LockSource {
+    fn track<T>(&mut self, key: &DesignKey, before: Option<T>, after: Option<T>) {
+        if before.is_some() != after.is_some() {
+            self.0 = after.map(|_| key.clone());
+        }
+    }
+
+    fn scope(&self) -> Option<&str> {
+        self.0.as_ref().map(|key| key.0.as_str())
+    }
+}
+
 /// A draft follows other writers on untouched fields and keeps the reviewed values of edited fields.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct PersonalizationDraft {
@@ -83,6 +98,11 @@ pub struct PersonalizationDraft {
     retained_fonts: FontChanges,
     retained_cursors: CursorChanges,
     retained_icons: IconChanges,
+    interface_source: LockSource,
+    monospace_source: LockSource,
+    family_source: LockSource,
+    size_source: LockSource,
+    icon_source: LockSource,
     pub values: Personalization,
 }
 
@@ -132,8 +152,8 @@ impl PersonalizationDraft {
         let reset = base.last_reset() != latest.last_reset();
         let mut fields = Vec::new();
         let mut edits = self.edits();
-        let mut fonts = self.font_edits();
-        let mut cursors = self.cursor_edits();
+        let mut fonts = self.font_checks();
+        let mut cursors = self.cursor_checks();
         if !reset {
             fonts.retain_shared(&FontChanges::between(&self.reviewed, latest.personalization()));
             cursors.retain_shared(&CursorChanges::between(&self.reviewed, latest.personalization()));
@@ -249,6 +269,11 @@ impl Personalization {
             retained_fonts: FontChanges::default(),
             retained_cursors: CursorChanges::default(),
             retained_icons: IconChanges::default(),
+            interface_source: LockSource::default(),
+            monospace_source: LockSource::default(),
+            family_source: LockSource::default(),
+            size_source: LockSource::default(),
+            icon_source: LockSource::default(),
             values: self.clone(),
         }
     }

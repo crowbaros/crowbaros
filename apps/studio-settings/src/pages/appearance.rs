@@ -31,7 +31,7 @@ use crowbar_theme::{
     cursor::{Cursor, CursorEdits},
     icons::{IconEdits, Icons},
     personalization::{Accent, Accents, Resolved},
-    store::{DesignKey, Personalization},
+    store::{self, DesignKey, Personalization, PersonalizationDraft},
     typography::{FontEdits, Typography},
 };
 use crowbar_ui::{
@@ -391,13 +391,7 @@ impl AppearanceState {
     }
 
     fn edit_cursor(&mut self, edit: CursorEdits) {
-        if let Some(key) = self.chosen_key() {
-            self.change_personalization(|prefs| {
-                let mut cursor = prefs.cursor(key.clone());
-                edit.apply(&mut cursor);
-                prefs.set_cursor(key, cursor);
-            });
-        }
+        self.edit_component(|draft, saved, design| draft.apply_cursor(saved, design, edit));
     }
 
     fn icons(&self) -> Icons {
@@ -407,13 +401,7 @@ impl AppearanceState {
     }
 
     fn edit_icons(&mut self, edit: IconEdits) {
-        if let Some(key) = self.chosen_key() {
-            self.change_personalization(|prefs| {
-                let mut icons = prefs.icons(key.clone());
-                edit.apply(&mut icons);
-                prefs.set_icons(key, icons);
-            });
-        }
+        self.edit_component(|draft, saved, design| draft.apply_icons(saved, design, edit));
     }
 
     fn typography(&self) -> Typography {
@@ -423,13 +411,7 @@ impl AppearanceState {
     }
 
     fn edit_fonts(&mut self, edit: FontEdits) {
-        if let Some(key) = self.chosen_key() {
-            self.change_personalization(|prefs| {
-                let mut fonts = prefs.typography(key.clone());
-                edit.apply(&mut fonts);
-                prefs.set_typography(key, fonts);
-            });
-        }
+        self.edit_component(|draft, saved, design| draft.apply_fonts(saved, design, edit));
     }
 
     fn accents(&self, theme: Option<&Design>) -> Accents {
@@ -448,6 +430,13 @@ impl AppearanceState {
     }
 
     fn change_personalization(&mut self, edit: impl FnOnce(&mut Personalization)) {
+        self.edit_component(|draft, _, _| edit(&mut draft.values));
+    }
+
+    fn edit_component(
+        &mut self,
+        edit: impl FnOnce(&mut PersonalizationDraft, &store::SavedAppearance, Option<&Design>),
+    ) {
         let Some(latest) = self.external.as_ref().or(self.revision.as_ref()) else {
             return;
         };
@@ -457,7 +446,7 @@ impl AppearanceState {
             .personalization
             .take()
             .unwrap_or_else(|| settings.draft());
-        edit(&mut draft.values);
+        edit(&mut draft, latest.choice(), self.chosen_design());
         draft.follow(settings);
         self.selection.personalization = draft.changed().then_some(draft);
     }
@@ -1151,8 +1140,8 @@ impl AppearancePage {
             state.live_theme.resolve(None, false)
         };
         let saved = state.latest_revision().map(AppearanceRevision::choice);
-        let fonts = saved.map_or_default(crowbar_theme::store::SavedAppearance::typography);
-        let icons = saved.map_or_default(crowbar_theme::store::SavedAppearance::icons);
+        let fonts = saved.map_or_default(store::SavedAppearance::typography);
+        let icons = saved.map_or_default(store::SavedAppearance::icons);
         (
             frame.with_fonts(book.resolve(fonts)).with_icons(icons.resolve(studio)),
             preview,

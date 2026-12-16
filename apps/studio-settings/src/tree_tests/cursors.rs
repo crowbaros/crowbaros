@@ -175,3 +175,77 @@ fn an_offline_cursor_preview_can_be_saved_without_promising_desktop_support(cx: 
     assert_eq!(appearance::get(&paths).unwrap().cursor.size.value.pixels(), 40);
     assert!(assert_window_tree(cx).find(Role::Status, note).is_some());
 }
+
+#[gpui::test]
+fn a_pending_size_lock_cannot_hide_another_writers_new_local_size(cx: &mut TestAppContext) {
+    let root = tempfile::tempdir().unwrap();
+    let (paths, backends) = fake_backends(&root);
+    cx.update(crate::bind_settings_keys);
+    let (view, cx) = cx.add_window_view(|w, cx| Settings::new(paths.clone(), backends, w, cx));
+    resize(cx, 1280., 940.);
+    keypress(cx, "ctrl-shift-p");
+    click_control(cx, Role::Switch, "Lock cursor size");
+    let other = appearance::set(
+        &paths,
+        &appearance::AppearanceSetArgs {
+            cursor: CursorEdits {
+                size: Some(Size::try_from(40).unwrap()),
+                family: Some(Family::Solid),
+                ..Default::default()
+            },
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    notify(cx, &view, &paths);
+    keypress(cx, "ctrl-s");
+    let saved = appearance::get(&paths).unwrap();
+    assert_eq!(saved.revision, other.revision);
+    assert_eq!(saved.cursor, other.cursor);
+    let report = assert_window_tree(cx);
+    assert!(report.find(Role::Group, "Cursor preview: Solid · 24 px").is_some());
+    assert!(report.controls.iter().any(|item| item.role == Role::Status
+        && item.name.contains("Cursor size")
+        && item.name.contains("Saved 40 px")
+        && item.name.contains("Draft inherited")));
+    keypress(cx, "ctrl-z");
+    assert!(
+        assert_window_tree(cx)
+            .find(Role::Group, "Cursor preview: Solid · 40 px")
+            .is_some()
+    );
+}
+
+#[gpui::test]
+fn locking_the_cursor_family_detects_a_change_even_before_the_notification(cx: &mut TestAppContext) {
+    let root = tempfile::tempdir().unwrap();
+    let (paths, backends) = fake_backends(&root);
+    cx.update(crate::bind_settings_keys);
+    let (_, cx) = cx.add_window_view(|w, cx| Settings::new(paths.clone(), backends, w, cx));
+    resize(cx, 1280., 940.);
+    keypress(cx, "ctrl-shift-p");
+    click_control(cx, Role::Switch, "Lock cursor family");
+    let other = appearance::set(
+        &paths,
+        &appearance::AppearanceSetArgs {
+            cursor: CursorEdits {
+                family: Some(Family::Duotone),
+                ..Default::default()
+            },
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    keypress(cx, "ctrl-s");
+    let saved = appearance::get(&paths).unwrap();
+    assert_eq!(saved.revision, other.revision);
+    assert_eq!(saved.cursor, other.cursor);
+    assert!(
+        assert_window_tree(cx)
+            .controls
+            .iter()
+            .any(|item| item.role == Role::Status
+                && item.name.contains("Cursor family")
+                && item.name.contains("Saved Duotone"))
+    );
+}

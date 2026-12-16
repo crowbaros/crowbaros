@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MIT
 
 use super::{
-    AppearanceField, DesignKey, Personalization, invalid,
+    AppearanceField, DesignKey, Personalization, PersonalizationDraft, invalid,
     scoped::{self, Edits, PairChange, label},
 };
 use crate::cursor::{Choices, Cursor, CursorEdits, Family, Size};
@@ -16,13 +16,12 @@ pub(in super::super) struct CursorChanges {
 }
 
 impl CursorChanges {
-    pub(super) fn capture(&mut self, key: &DesignKey, edits: CursorEdits, locks: Choices, choices: Cursor) {
+    pub(super) fn capture(&mut self, key: &DesignKey, edits: CursorEdits, choices: Cursor) {
         self.family.capture(
             &key.0,
             edits.edits_family(),
             choices.adjustment.family,
             edits.lock_family,
-            locks.family.is_some(),
             choices.locked.family,
         );
         self.size.capture(
@@ -30,9 +29,15 @@ impl CursorChanges {
             edits.edits_size(),
             choices.adjustment.size,
             edits.lock_size,
-            locks.size.is_some(),
             choices.locked.size,
         );
+    }
+
+    pub(super) fn check_sources(&mut self, draft: &PersonalizationDraft) {
+        self.family
+            .check_source(&draft.family_source, |scope| draft.values.cursors.get(scope).family);
+        self.size
+            .check_source(&draft.size_source, |scope| draft.values.cursors.get(scope).size);
     }
 
     pub(super) fn extend(&mut self, choices: Self) {

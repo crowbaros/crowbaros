@@ -233,3 +233,75 @@ fn undo_and_restore_preserve_unrelated_cursor_adjustments() {
         edit().family
     );
 }
+
+#[test]
+fn following_unrelated_changes_keeps_only_the_lock_source_until_unlock() {
+    let root = tempfile::tempdir().unwrap();
+    let store = ThemeStore::new(root.path().join("config"), root.path().join("themes"));
+    let dark = builtin::nullkeel_dark();
+    let nord = builtin::nord();
+    let mut writer = store.lock_appearance().unwrap();
+    let base = writer.current().clone();
+    let mut pending = base.personalization().draft();
+    pending.apply_cursor(
+        &base,
+        Some(&dark),
+        CursorEdits {
+            lock_size: Some(true),
+            ..Default::default()
+        },
+    );
+    pending.follow(base.personalization());
+    let mut canceled = pending.clone();
+    canceled.apply_cursor(
+        &base,
+        Some(&nord),
+        CursorEdits {
+            lock_size: Some(false),
+            ..Default::default()
+        },
+    );
+    canceled.follow(base.personalization());
+    assert!(!canceled.changed());
+    let size = CursorEdits {
+        size: Some(Size::try_from(40).unwrap()),
+        ..Default::default()
+    };
+    let mut other = base.personalization().draft();
+    other.apply_cursor(&base, Some(&nord), size);
+    writer.stage_personalization(&base, &other).unwrap();
+    writer.commit(&base.preferences(), None, WallpaperEdit::Keep).unwrap();
+    let first = writer.current().clone();
+    pending.follow(first.personalization());
+    assert!(pending.conflicting_fields(&base, &first).is_empty());
+    assert_eq!(pending.values.cursor(&nord).adjustment.size, size.size);
+    let mut change = first.personalization().draft();
+    change.apply_cursor(&first, Some(&dark), size);
+    writer.stage_personalization(&first, &change).unwrap();
+    writer.commit(&first.preferences(), None, WallpaperEdit::Keep).unwrap();
+    let latest = writer.current();
+    pending.follow(latest.personalization());
+    canceled.follow(latest.personalization());
+    assert!(!canceled.changed());
+    assert_eq!(canceled.values.cursor(&dark).adjustment.size, size.size);
+    assert_eq!(pending.conflicting_fields(&base, latest), [AppearanceField::CursorSize]);
+    assert_eq!(pending.values.cursor(&dark).locked.size, Some(Size::default()));
+    let mut released = pending.clone();
+    released.apply_cursor(
+        &base,
+        Some(&nord),
+        CursorEdits {
+            family: Some(Family::Duotone),
+            lock_size: Some(false),
+            ..Default::default()
+        },
+    );
+    released.follow(latest.personalization());
+    assert!(released.conflicting_fields(&base, latest).is_empty());
+    assert_eq!(released.values.cursor(&dark).adjustment.size, size.size);
+    assert_eq!(released.values.cursor(&nord).adjustment.family, Some(Family::Duotone));
+    assert_eq!(
+        writer.stage_personalization(&base, &pending).unwrap_err().kind(),
+        std::io::ErrorKind::WouldBlock
+    );
+}

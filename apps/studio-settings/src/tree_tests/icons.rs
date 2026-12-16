@@ -425,3 +425,36 @@ fn the_cursor_sample_and_both_locks_are_reachable_on_a_compact_desktop() {
         keypress(cx, "ctrl-z");
     }
 }
+
+#[gpui::test]
+fn a_pending_icon_lock_checks_the_folder_color_that_it_captured(cx: &mut TestAppContext) {
+    let root = tempfile::tempdir().unwrap();
+    let (paths, backends) = fake_backends(&root);
+    cx.update(crate::bind_settings_keys);
+    let (view, cx) = cx.add_window_view(|w, cx| Settings::new(paths.clone(), backends, w, cx));
+    resize(cx, 1280., 940.);
+    keypress(cx, "ctrl-shift-o");
+    click_control(cx, Role::Switch, "Lock icons");
+    let other = appearance::set(
+        &paths,
+        &appearance::AppearanceSetArgs {
+            icons: IconEdits {
+                folder: Some(FolderColor::Rose),
+                ..Default::default()
+            },
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    notify(cx, &view, &paths);
+    keypress(cx, "ctrl-s");
+    assert_eq!(appearance::get(&paths).unwrap().revision, other.revision);
+    assert!(
+        assert_window_tree(cx)
+            .controls
+            .iter()
+            .any(|item| item.role == Role::Status
+                && item.name.contains("Folder color")
+                && item.name.contains("Saved Rose"))
+    );
+}

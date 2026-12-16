@@ -483,3 +483,36 @@ fn clicking_save_keeps_the_current_font_control_in_view(cx: &mut TestAppContext)
     keypress(cx, "tab");
     focused(cx, Role::Button, "Interface family: Inter");
 }
+
+#[gpui::test]
+fn a_pending_font_lock_checks_the_role_that_it_captured(cx: &mut TestAppContext) {
+    let root = tempfile::tempdir().unwrap();
+    let (paths, backends) = fake_backends(&root);
+    cx.update(crate::bind_settings_keys);
+    let (view, cx) = cx.add_window_view(|w, cx| Settings::new(paths.clone(), backends, w, cx));
+    resize(cx, 1280., 940.);
+    keypress(cx, "ctrl-shift-t");
+    click_control(cx, Role::Switch, "Lock interface font");
+    let other = appearance::set(
+        &paths,
+        &appearance::AppearanceSetArgs {
+            typography: crowbar_theme::typography::FontEdits {
+                interface_family: Some(crowbar_theme::typography::Interface::Inter),
+                ..Default::default()
+            },
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    super::tests::notify(cx, &view, &paths);
+    keypress(cx, "ctrl-s");
+    assert_eq!(appearance::get(&paths).unwrap().revision, other.revision);
+    assert!(
+        assert_window_tree(cx)
+            .controls
+            .iter()
+            .any(|item| item.role == Role::Status
+                && item.name.contains("Interface")
+                && item.name.contains("Saved Inter"))
+    );
+}
