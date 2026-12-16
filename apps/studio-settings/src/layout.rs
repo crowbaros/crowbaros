@@ -35,6 +35,10 @@ impl Layout {
         }
     }
 
+    pub(crate) fn tight(window: &Window) -> bool {
+        window.viewport_size().width < px(252.)
+    }
+
     pub(crate) fn short(window: &Window) -> bool {
         Self::height(window) < Self::PAGE_BAR + Self::ACTIONS + 90.
     }

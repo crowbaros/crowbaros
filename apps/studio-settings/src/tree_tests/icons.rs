@@ -158,14 +158,78 @@ fn a_competing_treatment_preserves_the_draft_and_follows_the_saved_folder(cx: &m
     );
 }
 
-#[test]
-fn the_keyboard_reaches_the_preview_and_every_choice_at_large_type_and_small_window_sizes() {
-    use crowbar_theme::typography::{FontEdits, Size};
-    use gpui::px;
+fn text_app() -> TestAppContext {
     let platform = gpui_platform::current_platform(true);
-    let mut app = TestAppContext::build_with_text_system(gpui::TestDispatcher::new(0), None, platform.text_system());
+    let app = TestAppContext::build_with_text_system(gpui::TestDispatcher::new(0), None, platform.text_system());
     app.update(crowbar_ui::load_fonts);
     app.update(crate::bind_settings_keys);
+    app
+}
+
+fn large_text(paths: &appearance::AppearancePaths, treatment: Option<Treatment>) {
+    use crowbar_theme::typography::{FontEdits, Size};
+    appearance::set(
+        paths,
+        &appearance::AppearanceSetArgs {
+            typography: FontEdits {
+                interface_size: Some(Size::Large),
+                ..Default::default()
+            },
+            icons: IconEdits {
+                treatment,
+                ..Default::default()
+            },
+            ..Default::default()
+        },
+    )
+    .unwrap();
+}
+
+#[test]
+fn the_icon_caption_and_preview_scope_fit_above_and_beside_save_with_large_text() {
+    let mut app = text_app();
+    let root = tempfile::tempdir().unwrap();
+    let (paths, backends) = fake_backends(&root);
+    large_text(&paths, None);
+    let (view, cx) = app.add_window_view(|w, cx| Settings::new(paths, backends, w, cx));
+    for (width, height) in [(209., 129.), (213., 133.), (284., 205.)] {
+        resize(cx, width, height);
+        for key in [
+            "ctrl-shift-o",
+            "enter",
+            "end",
+            "enter",
+            "tab",
+            "enter",
+            "end",
+            "enter",
+            "shift-tab",
+            "shift-tab",
+        ] {
+            keypress(cx, key);
+        }
+        focused(cx, Role::Group, "Icon preview: Duotone · Neutral folders");
+        let viewport = cx.read(|cx| view.read(cx).pages.appearance.scroll.bounds());
+        let sample = cx.debug_bounds("Icon sample").unwrap();
+        let caption = cx.debug_bounds("Icon caption").unwrap();
+        let scope = if width < 252. { "Local" } else { "Settings preview" };
+        let footer = cx.debug_bounds(scope);
+        assert!(
+            sample.top() >= viewport.top() + gpui::px(4.)
+                && sample.bottom() <= viewport.bottom() - gpui::px(4.)
+                && caption.bottom() <= viewport.bottom()
+                && footer.is_some(),
+            "{width}×{height} viewport {viewport:?}, sample {sample:?}, caption {caption:?}, {scope} {footer:?}"
+        );
+        assert!(assert_window_tree(cx).find(Role::Status, "Settings preview").is_some());
+        keypress(cx, "ctrl-z");
+    }
+}
+
+#[test]
+fn the_keyboard_reaches_the_preview_and_every_choice_at_large_type_and_small_window_sizes() {
+    use gpui::px;
+    let mut app = text_app();
     let root = tempfile::tempdir().unwrap();
     let (paths, backends) = fake_backends(&root);
     let nord = crowbar_theme::builtin::nord();
@@ -174,17 +238,7 @@ fn the_keyboard_reaches_the_preview_and_every_choice_at_large_type_and_small_win
         .save_custom_theme(&"W".repeat(128), nord.colors, nord.appearance, &[])
         .unwrap();
     appearance::apply_theme(&paths, &theme.id, None).unwrap();
-    appearance::set(
-        &paths,
-        &appearance::AppearanceSetArgs {
-            typography: FontEdits {
-                interface_size: Some(Size::Large),
-                ..Default::default()
-            },
-            ..Default::default()
-        },
-    )
-    .unwrap();
+    large_text(&paths, None);
     let (view, cx) = app.add_window_view(|w, cx| Settings::new(paths, backends, w, cx));
     let in_view = |cx: &mut VisualTestContext, id: &'static str| {
         let vp = cx.read(|cx| view.read(cx).pages.appearance.scroll.bounds());
@@ -247,29 +301,11 @@ fn the_keyboard_reaches_the_preview_and_every_choice_at_large_type_and_small_win
 
 #[test]
 fn both_page_lists_pair_every_label_with_its_symbol_at_large_type() {
-    use crowbar_theme::typography::{FontEdits, Size};
     use gpui::px;
-    let platform = gpui_platform::current_platform(true);
-    let mut app = TestAppContext::build_with_text_system(gpui::TestDispatcher::new(0), None, platform.text_system());
-    app.update(crowbar_ui::load_fonts);
-    app.update(crate::bind_settings_keys);
+    let mut app = text_app();
     let root = tempfile::tempdir().unwrap();
     let (paths, backends) = fake_backends(&root);
-    appearance::set(
-        &paths,
-        &appearance::AppearanceSetArgs {
-            typography: FontEdits {
-                interface_size: Some(Size::Large),
-                ..Default::default()
-            },
-            icons: IconEdits {
-                treatment: Some(Treatment::Duotone),
-                ..Default::default()
-            },
-            ..Default::default()
-        },
-    )
-    .unwrap();
+    large_text(&paths, Some(Treatment::Duotone));
     let (_, cx) = app.add_window_view(|w, cx| Settings::new(paths, backends, w, cx));
     for width in [704., 209.] {
         resize(cx, width, 640.);

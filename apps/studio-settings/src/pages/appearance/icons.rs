@@ -160,8 +160,9 @@ impl Controls {
             .clone()
             .tab_stop(stack || crate::layout::Layout::short(window));
         let small = width < 280. || crate::layout::Layout::short(window);
-        let size = if small { 20. } else { 30. };
-        let caption = format!("{:?} · {:?} folders", icons.treatment.value, icons.folder.value);
+        let size = if small { 18. } else { 30. };
+        let pair = format!("{:?} · {:?}", icons.treatment.value, icons.folder.value);
+        let caption = format!("{pair} folders");
         let detail = if icons.treatment.source == icons.folder.source {
             icons.treatment.source.label().to_owned()
         } else {
@@ -190,7 +191,7 @@ impl Controls {
             .justify_center()
             .gap_3()
             .py_4()
-            .when(small, |d| d.py_1().gap_1())
+            .when(small, |d| d.py(px(2.)).gap(px(2.)))
             .child(div().flex().items_center().gap(px(size * 0.55)).children(
                 [Icon::Folder, Icon::Downloads, Icon::Settings, Icon::Terminal].map(|icon| {
                     let ink = if matches!(icon, Icon::Folder | Icon::Downloads) {
@@ -228,10 +229,17 @@ impl Controls {
             .child(sample)
             .child(
                 div()
+                    .debug_selector(|| "Icon caption".into())
                     .text_size(p.interface.px(13.))
                     .font_weight(p.interface.emphasis())
                     .px_2()
-                    .child(caption),
+                    .when(small, |d| {
+                        d.text_size(p.interface.px(12.))
+                            .line_height(px(18.))
+                            .text_center()
+                            .px_0()
+                    })
+                    .child(if small { pair } else { caption }),
             )
             .child(note(p, "icon-source", detail))
     }

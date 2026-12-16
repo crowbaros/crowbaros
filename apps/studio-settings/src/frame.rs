@@ -151,7 +151,7 @@ impl Settings {
     pub(crate) fn screen_button(&self, p: Palette, w: &Window, cx: &Context<Self>) -> Stateful<Div> {
         let full = w.is_fullscreen();
         let name = if full { "Exit full screen" } else { "Full screen" };
-        let short = w.viewport_size().width < px(252.);
+        let short = Layout::tight(w);
         let label = match (short, full) {
             (true, true) => "Exit",
             (true, false) => "Expand",
@@ -321,21 +321,23 @@ impl Settings {
 }
 
 fn scope_label(scope: PreviewScope, short: bool, p: Palette) -> Stateful<Div> {
+    let caption = if short { scope.short() } else { scope.label() };
     div()
         .id("settings-preview")
+        .debug_selector(move || caption.into())
         .role(Role::Status)
         .aria_label(scope.label())
         .min_w_0()
         .truncate()
         .text_size(p.interface.px(12.))
         .text_color(rgb(crowbar_ui::compact::signal(p)))
-        .child(if short { scope.short() } else { scope.label() })
+        .child(caption)
 }
 
 impl Settings {
     pub(crate) fn confirm_compact(&self, p: Palette, w: &Window, cx: &Context<Self>) -> Stateful<Div> {
         let single = Layout::fit(w) == Layout::SingleRow;
-        let tight = w.viewport_size().width < px(252.);
+        let tight = Layout::tight(w);
         let keep = small(
             p,
             page_action_button(
@@ -418,7 +420,7 @@ impl Settings {
             }
         };
         let label = match (scope, notice) {
-            (Some(scope), None) => scope_label(scope, false, p).aria_description(status),
+            (Some(scope), None) => scope_label(scope, Layout::tight(window), p).aria_description(status),
             _ => {
                 let caption = notice.map_or_else(|| status.clone(), str::to_owned);
                 div()
