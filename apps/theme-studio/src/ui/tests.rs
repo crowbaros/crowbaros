@@ -18,7 +18,7 @@ fn choosing_artwork_is_cancellable_and_preserves_the_palette_on_failure(cx: &mut
     cx.update(init);
     let mut studio = None;
     let (_, cx) = cx.add_window_view(|w, cx| {
-        let view = cx.new(|cx| Studio::new(store.clone(), w, cx));
+        let view = cx.new(|cx| Studio::new(store.clone(), None, w, cx));
         studio = Some(view.clone());
         Root::new(view, w, cx)
     });
@@ -37,16 +37,25 @@ fn choosing_artwork_is_cancellable_and_preserves_the_palette_on_failure(cx: &mut
     cx.update(|_, cx| {
         let s = studio.read(cx);
         assert!(!s.busy && !s.error && !s.draft.is_dirty());
-        assert!(s.backgrounds.is_empty());
+        assert!(s.design.is_none());
     });
     cx.simulate_keystrokes("ctrl-o");
     cx.simulate_path_prompt_response(|_| Some(vec![first.clone()]));
     cx.run_until_parked();
     let revision = cx.update(|w, cx| {
         let s = studio.read(cx);
-        assert_eq!(s.backgrounds.len(), 1);
+        assert_eq!(s.previews.len(), 1);
         assert!(s.name.read(cx).focus_handle(cx).is_focused(w));
-        assert_eq!(s.candidates, [0x14b0c8]);
+        assert_eq!(
+            s.design
+                .as_ref()
+                .unwrap()
+                .samples()
+                .iter()
+                .map(|c| c.rgb())
+                .collect::<Vec<_>>(),
+            [0x14b0c8]
+        );
         s.draft.revision()
     });
     for (keys, answer) in [
@@ -61,8 +70,17 @@ fn choosing_artwork_is_cancellable_and_preserves_the_palette_on_failure(cx: &mut
         cx.update(|_, cx| {
             let s = studio.read(cx);
             assert!(!s.busy && s.draft.is_dirty());
-            assert_eq!(s.backgrounds.len(), 1);
-            assert_eq!(s.candidates, [0x14b0c8]);
+            assert_eq!(s.previews.len(), 1);
+            assert_eq!(
+                s.design
+                    .as_ref()
+                    .unwrap()
+                    .samples()
+                    .iter()
+                    .map(|c| c.rgb())
+                    .collect::<Vec<_>>(),
+                [0x14b0c8]
+            );
             assert_eq!(s.draft.revision(), revision);
         });
     }
@@ -71,8 +89,17 @@ fn choosing_artwork_is_cancellable_and_preserves_the_palette_on_failure(cx: &mut
     cx.run_until_parked();
     cx.update(|_, cx| {
         let s = studio.read(cx);
-        assert_eq!(s.backgrounds.len(), 2);
-        assert_eq!(s.candidates, [0x14b0c8]);
+        assert_eq!(s.previews.len(), 2);
+        assert_eq!(
+            s.design
+                .as_ref()
+                .unwrap()
+                .samples()
+                .iter()
+                .map(|c| c.rgb())
+                .collect::<Vec<_>>(),
+            [0x14b0c8]
+        );
         assert!(!s.error && !s.busy);
     });
     cx.simulate_keystrokes("ctrl-q ctrl-o");
@@ -99,6 +126,9 @@ fn choosing_artwork_is_cancellable_and_preserves_the_palette_on_failure(cx: &mut
     cx.update(|w, cx| {
         studio.update(cx, |s, cx| s.execute(super::Action::Show(0), w, cx));
     });
+    image::RgbImage::from_pixel(10, 5, image::Rgb([19, 27, 112]))
+        .save(&first)
+        .unwrap();
     cx.simulate_keystrokes("ctrl-o");
     cx.simulate_path_prompt_response(|_| Some(vec![first]));
     cx.run_until_parked();
@@ -111,6 +141,36 @@ fn choosing_artwork_is_cancellable_and_preserves_the_palette_on_failure(cx: &mut
         let s = studio.read(cx);
         assert!(!s.draft.is_dirty() && !s.error, "{}", s.message);
     });
+    assert!(store.get_theme("foam").is_none());
+    cx.simulate_keystrokes("ctrl-shift-s");
+    cx.run_until_parked();
+    cx.update(|w, cx| {
+        let s = studio.read(cx);
+        assert!(
+            s.naming_theme && s.theme_name.read(cx).focus_handle(cx).is_focused(w),
+            "prompt {} · {}",
+            s.naming_theme,
+            s.message
+        );
+        assert_eq!(s.theme_name.read(cx).value().as_str(), "foam");
+    });
+    cx.simulate_keystrokes("enter");
+    cx.run_until_parked();
+    cx.update(|w, cx| {
+        let s = studio.read(cx);
+        assert!(!s.naming_theme && !s.error, "{}", s.message);
+        let row = super::StudioControl::Row(super::Section::Themes, "foam".into());
+        assert!(s.controls.get(&row).unwrap().is_focused(w), "{}", s.message);
+    });
+    cx.simulate_keystrokes("enter tab tab");
+    cx.run_until_parked();
+    assert!(!store.active_path().exists());
+    cx.update(|w, cx| {
+        let s = studio.read(cx);
+        assert!(s.controls.get(&super::StudioControl::Apply).unwrap().is_focused(w));
+    });
+    cx.simulate_keystrokes("enter");
+    cx.run_until_parked();
     let active = store.load_active();
     assert_eq!(active.theme_id, "foam");
     assert_eq!(active.background.as_deref(), Some("warm-sand.png"));
@@ -136,29 +196,29 @@ fn the_current_library_row_survives_a_smaller_window(cx: &mut TestAppContext) {
     cx.update(init);
     let mut studio = None;
     let (_, cx) = cx.add_window_view(|w, cx| {
-        let view = cx.new(|cx| Studio::new(store, w, cx));
+        let view = cx.new(|cx| Studio::new(store, None, w, cx));
         studio = Some(view.clone());
         Root::new(view, w, cx)
     });
     let studio = studio.unwrap();
     cx.simulate_resize(size(px(1000.), px(710.)));
     cx.run_until_parked();
-    cx.simulate_keystrokes("shift-tab end");
+    cx.simulate_keystrokes("ctrl-shift-b end");
     cx.run_until_parked();
     cx.simulate_resize(size(px(780.), px(520.)));
     cx.run_until_parked();
     cx.update(|_, cx| {
         let s = studio.read(cx);
-        assert_eq!(s.library_index, s.themes.len() - 1);
-        let list = &s.library_scroll;
-        let child = list.bounds_for_item(s.library_index).unwrap();
+        assert_eq!(s.library.index, s.library.themes.len() - 1);
+        let list = &s.library.scroll;
+        let child = list.bounds_for_item(s.library.index).unwrap();
         assert!(child.bottom() + list.offset().y <= list.bounds().bottom());
     });
     cx.simulate_keystrokes("home");
     cx.run_until_parked();
     cx.update(|_, cx| {
         let s = studio.read(cx);
-        assert_eq!(s.library_index, 0);
+        assert_eq!(s.library.index, 0);
         assert!(!s.draft.is_dirty() && !s.busy);
     });
 }
@@ -172,7 +232,7 @@ fn keyboard_focus_reaches_every_wallpaper_and_stays_in_the_close_prompt(cx: &mut
     cx.update(init);
     let mut studio = None;
     let (_, cx) = cx.add_window_view(|w, cx| {
-        let view = cx.new(|cx| Studio::new(store, w, cx));
+        let view = cx.new(|cx| Studio::new(store, None, w, cx));
         studio = Some(view.clone());
         Root::new(view, w, cx)
     });
@@ -193,7 +253,7 @@ fn keyboard_focus_reaches_every_wallpaper_and_stays_in_the_close_prompt(cx: &mut
         cx.run_until_parked();
         cx.update(|w, cx| {
             let s = studio.read(cx);
-            assert_eq!(s.selected, 5);
+            assert_eq!(s.design.as_ref().unwrap().selected(), Some(5));
             assert!(s.controls.get(&StudioControl::Wallpaper(i)).unwrap().is_focused(w));
             let strip = &s.artwork_scroll;
             let tile = strip.bounds_for_item(i).unwrap();
@@ -207,7 +267,7 @@ fn keyboard_focus_reaches_every_wallpaper_and_stays_in_the_close_prompt(cx: &mut
         cx.run_until_parked();
         cx.update(|w, cx| {
             let s = studio.read(cx);
-            assert_eq!(s.selected, 4);
+            assert_eq!(s.design.as_ref().unwrap().selected(), Some(4));
             assert!(s.draft.confirming_close);
             assert!(
                 [StudioControl::KeepEditing, StudioControl::DiscardClose]
@@ -228,7 +288,7 @@ fn keyboard_focus_reaches_every_wallpaper_and_stays_in_the_close_prompt(cx: &mut
 fn the_editor_names_selected_controls_and_warns_when_a_private_preview_needs_help(cx: &mut TestAppContext) {
     use crowbar_theme::accessibility::ContrastMode;
     use crowbar_ui::{UiPalette, assert_window_tree};
-    use gpui::{Role, Toggled, px, size};
+    use gpui::{Role, Toggled};
 
     let dir = tempfile::tempdir().unwrap();
     let store = ThemeStore::new(dir.path().join("config"), dir.path().join("system"));
@@ -236,28 +296,29 @@ fn the_editor_names_selected_controls_and_warns_when_a_private_preview_needs_hel
     image::RgbImage::from_pixel(16, 9, image::Rgb([20, 176, 200]))
         .save(&path)
         .unwrap();
-    cx.update(init);
-    let mut studio = None;
-    let (_, cx) = cx.add_window_view(|w, cx| {
-        let view = cx.new(|cx| Studio::new(store, w, cx));
-        studio = Some(view.clone());
-        Root::new(view, w, cx)
-    });
-    let studio = studio.unwrap();
-    cx.simulate_resize(size(px(960.), px(640.)));
-    cx.run_until_parked();
-    cx.simulate_keystrokes("ctrl-o");
-    cx.simulate_path_prompt_response(|_| Some(vec![path]));
-    cx.run_until_parked();
     let mut private = crowbar_theme::builtin::nullkeel_dark().colors;
     private.text = private.canvas;
+    private.accent = 0x14b0c8;
+    let paths = crowbar_actions::appearance::AppearancePaths::from(&store);
+    crowbar_actions::appearance::save_custom_theme(
+        &paths,
+        "Fixture",
+        private.clone(),
+        crowbar_theme::Appearance::Dark,
+        &[path],
+        false,
+    )
+    .unwrap();
+    cx.update(init);
+    let (studio, cx) = window(cx, store, None);
+    cx.simulate_keystrokes("ctrl-shift-b end ctrl-d");
+    cx.run_until_parked();
     for (mode, notice) in [
         (ContrastMode::Standard, "Contrast adjusted"),
         (ContrastMode::High, "High contrast"),
     ] {
         cx.update(|_, cx| {
             studio.update(cx, |s, cx| {
-                s.colors = private.clone();
                 s.palette = UiPalette {
                     contrast: mode,
                     ..UiPalette::default()
@@ -272,7 +333,7 @@ fn the_editor_names_selected_controls_and_warns_when_a_private_preview_needs_hel
             ("Dark", true),
             ("Light", false),
             ("Accent #14b0c8", true),
-            ("Dune.png", true),
+            ("dune.png", true),
         ] {
             let control = report.find(Role::Button, name).unwrap_or_else(|| panic!("{name}"));
             assert_eq!(
@@ -283,7 +344,7 @@ fn the_editor_names_selected_controls_and_warns_when_a_private_preview_needs_hel
         }
         cx.update(|w, cx| {
             studio.update(cx, |s, cx| {
-                assert_eq!(s.colors, private);
+                assert_eq!(s.design.as_ref().unwrap().colors(), private);
                 let sample = s.preview_palette();
                 assert!(crowbar_theme::contrast_ratio(sample.text, sample.canvas) >= 4.5);
                 s.execute(super::Action::Review, w, cx);
@@ -320,4 +381,271 @@ fn the_editor_names_selected_controls_and_warns_when_a_private_preview_needs_hel
         cx.run_until_parked();
         assert!(assert_window_tree(cx).find(Role::Status, notice).is_some());
     }
+}
+
+#[gpui::test]
+fn a_blank_draft_can_be_saved_reopened_and_added_to_the_catalog_without_applying_it(cx: &mut TestAppContext) {
+    use crowbar_actions::appearance::{AppearancePaths, drafts::open_draft};
+    use crowbar_theme::{Appearance, extract::Study};
+    use crowbar_ui::assert_window_tree;
+    use gpui::{Role, Toggled, px, size};
+
+    let dir = tempfile::tempdir().unwrap();
+    let store = ThemeStore::new(dir.path().join("config"), dir.path().join("system"));
+    let paths = AppearancePaths::from(&store);
+    cx.update(init);
+    let (_, cx) = cx.add_window_view(|w, cx| {
+        let view = cx.new(|cx| Studio::new(store.clone(), None, w, cx));
+        Root::new(view, w, cx)
+    });
+    cx.simulate_resize(size(px(780.), px(520.)));
+    cx.run_until_parked();
+    assert!(assert_window_tree(cx).find(Role::Button, "Start blank").is_some());
+    cx.simulate_keystrokes("ctrl-n s a i l ctrl-2 ctrl-l");
+    cx.run_until_parked();
+    let report = assert_window_tree(cx);
+    assert_eq!(report.find(Role::Button, "Muted").unwrap().toggled, Some(Toggled::True));
+    assert_eq!(report.find(Role::Button, "Light").unwrap().toggled, Some(Toggled::True));
+    assert!(report.find(Role::Button, "Save draft").is_some());
+    cx.simulate_keystrokes("ctrl-s");
+    cx.run_until_parked();
+    let saved = open_draft(&paths, "sail").unwrap();
+    assert_eq!(saved.study, Study::Muted);
+    assert_eq!(saved.variant, Appearance::Light);
+    assert!(saved.pictures().is_empty());
+    assert!(store.get_theme("sail").is_none());
+    cx.simulate_keystrokes("ctrl-n ctrl-b home enter");
+    cx.run_until_parked();
+    let report = assert_window_tree(cx);
+    assert_eq!(report.find(Role::Button, "Muted").unwrap().toggled, Some(Toggled::True));
+    assert!(report.find(Role::Button, "Save as new theme…").is_some());
+    cx.simulate_keystrokes("ctrl-shift-s");
+    cx.run_until_parked();
+    assert!(assert_window_tree(cx).find(Role::Button, "Save theme").is_some());
+    cx.simulate_keystrokes("enter");
+    cx.run_until_parked();
+    assert_eq!(store.get_theme("sail").unwrap().colors, saved.colors());
+    assert!(store.saved_appearance().unwrap().is_none());
+    assert_eq!(open_draft(&paths, "sail").unwrap().revision(), 1);
+}
+
+fn window(
+    cx: &mut TestAppContext,
+    store: ThemeStore,
+    picture: Option<std::path::PathBuf>,
+) -> (gpui::Entity<Studio>, &mut gpui::VisualTestContext) {
+    let mut studio = None;
+    let (_, cx) = cx.add_window_view(|w, cx| {
+        let view = cx.new(|cx| Studio::new(store, picture, w, cx));
+        studio = Some(view.clone());
+        Root::new(view, w, cx)
+    });
+    cx.simulate_resize(gpui::size(gpui::px(960.), gpui::px(640.)));
+    cx.run_until_parked();
+    (studio.unwrap(), cx)
+}
+
+fn drop_at_editor(cx: &mut gpui::VisualTestContext, files: Vec<std::path::PathBuf>) {
+    use gpui::{ExternalPaths, FileDropEvent, point, px};
+
+    let position = point(px(454.), px(215.));
+    cx.simulate_event(FileDropEvent::Entered {
+        position,
+        paths: ExternalPaths(files.into_iter().collect()),
+    });
+    cx.run_until_parked();
+    cx.simulate_event(FileDropEvent::Submit { position });
+    cx.run_until_parked();
+}
+
+#[gpui::test]
+fn launch_drop_and_picker_produce_the_same_studies_and_errors_keep_the_design(cx: &mut TestAppContext) {
+    use crowbar_theme::extract::Study;
+    let dir = tempfile::tempdir().unwrap();
+    let store = ThemeStore::new(dir.path().join("config"), dir.path().join("system"));
+    let picture = dir.path().join("Cloud bank.png");
+    let bad = dir.path().join("Unreadable.png");
+    std::fs::write(&bad, "text").unwrap();
+    image::RgbImage::from_fn(12, 4, |x, _| {
+        image::Rgb(if x < 8 { [41, 152, 209] } else { [244, 105, 78] })
+    })
+    .save(&picture)
+    .unwrap();
+    cx.update(init);
+    let expected = Study::ALL.map(|study| study.palette(0x2998d1, crowbar_theme::Appearance::Dark));
+    for source in ["launch", "drop", "picker"] {
+        let (studio, w) = window(cx, store.clone(), (source == "launch").then(|| picture.clone()));
+        match source {
+            "drop" => drop_at_editor(w, vec![picture.clone()]),
+            "picker" => {
+                w.simulate_keystrokes("ctrl-o");
+                w.simulate_path_prompt_response(|_| Some(vec![picture.clone()]));
+                w.run_until_parked();
+            }
+            _ => (),
+        }
+        for (keys, colors) in ["ctrl-1", "ctrl-2", "ctrl-3", "ctrl-4"].into_iter().zip(&expected) {
+            w.simulate_keystrokes(keys);
+            w.run_until_parked();
+            w.update(|_, cx| {
+                let s = studio.read(cx);
+                assert!(s.draft.is_dirty() && !s.error, "{source} {}", s.message);
+                let design = s.design.as_ref().unwrap();
+                assert_eq!(design.samples()[1].rgb(), 0xf4694e);
+                assert_eq!(design.colors(), *colors);
+            });
+        }
+        w.simulate_keystrokes("c l o u d");
+        let before = w.update(|_, cx| studio.read(cx).draft.revision());
+        for invalid in [vec![bad.clone()], vec![picture.clone(), bad.clone()]] {
+            drop_at_editor(w, invalid);
+            w.update(|_, cx| {
+                let s = studio.read(cx);
+                assert!(s.error && !s.busy, "{}", s.message);
+                assert_eq!(s.draft.revision(), before);
+                assert_eq!(s.design.as_ref().unwrap().name, "cloud");
+                assert_eq!(s.design.as_ref().unwrap().colors(), expected[3]);
+            });
+        }
+        w.simulate_keystrokes("ctrl-q");
+        drop_at_editor(w, vec![picture.clone()]);
+        w.update(|_, cx| {
+            let s = studio.read(cx);
+            assert!(s.draft.confirming_close);
+            assert_eq!(s.draft.revision(), before);
+        });
+    }
+    assert!(!store.active_path().exists());
+}
+
+#[gpui::test]
+fn collision_retry_and_cancel_never_change_the_saved_design_or_desktop(cx: &mut TestAppContext) {
+    use crowbar_actions::appearance::{AppearancePaths, drafts::open_draft};
+    use crowbar_theme::extract::Study;
+    let dir = tempfile::tempdir().unwrap();
+    let store = ThemeStore::new(dir.path().join("config"), dir.path().join("system"));
+    let paths = AppearancePaths::from(&store);
+    let nord = store.get_theme("nord").unwrap();
+    cx.update(init);
+    let (studio, w) = window(cx, store.clone(), None);
+    w.simulate_keystrokes("ctrl-n n o r d ctrl-3 ctrl-s");
+    w.run_until_parked();
+    w.update(|_, cx| {
+        let s = studio.read(cx);
+        assert!(
+            s.error && s.draft.is_dirty() && s.message.contains("already used"),
+            "{}",
+            s.message
+        );
+        assert_eq!(s.design.as_ref().unwrap().name, "nord");
+    });
+    w.simulate_keystrokes("ctrl-a b a y ctrl-s");
+    w.run_until_parked();
+    let saved = open_draft(&paths, "bay").unwrap();
+    assert_eq!(saved.study, Study::Vivid);
+    w.simulate_keystrokes("ctrl-shift-s escape");
+    w.run_until_parked();
+    w.update(|_, cx| assert!(!studio.read(cx).naming_theme));
+    assert!(store.get_theme("bay").is_none());
+    w.simulate_keystrokes("ctrl-shift-s n o r d enter");
+    w.run_until_parked();
+    w.update(|window, cx| {
+        let s = studio.read(cx);
+        assert!(
+            s.naming_theme && s.error && s.message.contains("already used"),
+            "{}",
+            s.message
+        );
+        assert!(s.theme_name.read(cx).focus_handle(cx).is_focused(window));
+    });
+    w.simulate_keystrokes("c o v e enter");
+    w.run_until_parked();
+    assert_eq!(store.get_theme("cove").unwrap().colors, saved.colors());
+    assert_eq!(store.get_theme("nord").unwrap(), nord);
+    assert_eq!(open_draft(&paths, "bay").unwrap().revision(), 1);
+    let (again, w) = window(cx, store.clone(), None);
+    w.simulate_keystrokes("ctrl-b enter");
+    w.run_until_parked();
+    w.update(|_, cx| {
+        let s = again.read(cx);
+        assert!(!s.draft.is_dirty());
+        assert_eq!(s.design.as_ref().unwrap().id(), Some("bay"));
+        assert_eq!(s.design.as_ref().unwrap().colors(), saved.colors());
+    });
+    assert!(!store.active_path().exists());
+}
+
+#[gpui::test]
+fn cancel_or_failed_replacement_keeps_unsaved_edits_and_discard_requires_a_choice(cx: &mut TestAppContext) {
+    use crowbar_theme::extract::Study;
+    let dir = tempfile::tempdir().unwrap();
+    let store = ThemeStore::new(dir.path().join("config"), dir.path().join("system"));
+    cx.update(init);
+    let (studio, w) = window(cx, store.clone(), None);
+    w.simulate_keystrokes("ctrl-n b a y ctrl-s");
+    w.run_until_parked();
+    w.simulate_keystrokes("ctrl-n c o v e ctrl-2 ctrl-b enter");
+    w.run_until_parked();
+    w.update(|_, cx| assert!(studio.read(cx).draft.confirming_close));
+    w.simulate_keystrokes("escape");
+    let edited = |s: &Studio| {
+        assert!(s.draft.is_dirty() && !s.draft.confirming_close);
+        let draft = s.design.as_ref().unwrap();
+        assert_eq!(draft.name, "cove");
+        assert_eq!(draft.study, Study::Muted);
+    };
+    w.update(|_, cx| edited(studio.read(cx)));
+    let path = dir.path().join("config/theme-drafts/bay");
+    let moved = dir.path().join("moved");
+    std::fs::rename(&path, &moved).unwrap();
+    w.simulate_keystrokes("ctrl-b enter tab enter");
+    w.run_until_parked();
+    w.update(|_, cx| {
+        let s = studio.read(cx);
+        assert!(s.error && !s.busy, "{}", s.message);
+        edited(s);
+    });
+    std::fs::rename(&moved, &path).unwrap();
+    w.simulate_keystrokes("ctrl-b enter tab enter");
+    w.run_until_parked();
+    w.update(|_, cx| {
+        let s = studio.read(cx);
+        assert!(!s.error && !s.draft.is_dirty());
+        assert_eq!(s.design.as_ref().unwrap().name, "bay");
+    });
+    assert!(!store.active_path().exists());
+}
+
+#[gpui::test]
+fn refresh_preserves_the_selected_theme_by_id_and_duplicate_copies_it(cx: &mut TestAppContext) {
+    use crowbar_actions::appearance::{AppearancePaths, save_custom_theme};
+    let dir = tempfile::tempdir().unwrap();
+    let store = ThemeStore::new(dir.path().join("config"), dir.path().join("system"));
+    let paths = AppearancePaths::from(&store);
+    let add = |name: &str, source: &str| {
+        let t = store.get_theme(source).unwrap();
+        save_custom_theme(&paths, name, t.colors, t.appearance, &[], false).unwrap()
+    };
+    let source = add("Seashell", "nord");
+    cx.update(init);
+    let (studio, w) = window(cx, store.clone(), None);
+    w.simulate_keystrokes("ctrl-shift-b end");
+    w.run_until_parked();
+    add("Ash", "nullkeel-dark");
+    w.simulate_keystrokes("ctrl-r");
+    w.run_until_parked();
+    w.simulate_keystrokes("ctrl-d");
+    w.run_until_parked();
+    w.update(|_, cx| {
+        let s = studio.read(cx);
+        let draft = s.design.as_ref().unwrap();
+        assert_eq!(draft.name, "Seashell copy");
+        assert_eq!(draft.colors(), source.colors);
+        assert!(s.draft.is_dirty());
+    });
+    w.simulate_keystrokes("s h o a l ctrl-4 ctrl-s");
+    w.run_until_parked();
+    assert_eq!(store.get_theme("seashell").unwrap(), source);
+    assert!(store.get_theme("shoal").is_none());
+    assert!(!store.active_path().exists());
 }

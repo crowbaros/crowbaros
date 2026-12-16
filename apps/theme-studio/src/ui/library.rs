@@ -1,0 +1,89 @@
+// SPDX-License-Identifier: MIT
+use super::{Section, StudioControl as Control};
+use crowbar_actions::appearance::drafts::DraftInfo;
+use crowbar_theme::Theme;
+use gpui::{Pixels, ScrollHandle};
+
+pub(super) struct Library {
+    pub(super) themes: Vec<Theme>,
+    pub(super) drafts: Vec<DraftInfo>,
+    pub(super) section: Section,
+    pub(super) scroll: ScrollHandle,
+    pub(super) view: Option<(Pixels, bool)>,
+    pub(super) index: usize,
+}
+
+impl Default for Library {
+    fn default() -> Self {
+        Self {
+            themes: Vec::new(),
+            drafts: Vec::new(),
+            section: Section::Themes,
+            scroll: ScrollHandle::new(),
+            view: None,
+            index: 0,
+        }
+    }
+}
+
+impl Library {
+    pub(super) fn row_count(&self) -> usize {
+        match self.section {
+            Section::Themes => self.themes.len(),
+            Section::Drafts => self.drafts.len(),
+        }
+    }
+
+    fn row_id(&self, i: usize) -> Option<&str> {
+        match self.section {
+            Section::Themes => self.themes.get(i).map(|t| t.id.as_str()),
+            Section::Drafts => self.drafts.get(i).map(|d| d.id.as_str()),
+        }
+    }
+
+    pub(super) fn current(&self) -> Control {
+        self.row_id(self.index)
+            .map(|id| Control::Row(self.section, id.to_owned()))
+            .unwrap_or(Control::Section(self.section))
+    }
+
+    pub(super) fn contains(&self, key: &Control) -> bool {
+        match key {
+            Control::Row(Section::Themes, id) => self.themes.iter().any(|t| t.id == *id),
+            Control::Row(Section::Drafts, id) => self.drafts.iter().any(|d| d.id == *id),
+            _ => true,
+        }
+    }
+
+    pub(super) fn reveal(&mut self, section: Section, id: Option<&str>) {
+        self.section = section;
+        self.index = (0..self.row_count()).find(|&i| self.row_id(i) == id).unwrap_or(0);
+        self.scroll.scroll_to_top_of_item(self.index.saturating_sub(2));
+    }
+
+    pub(super) fn refresh(
+        &mut self,
+        themes: Vec<Theme>,
+        drafts: Result<Vec<DraftInfo>, String>,
+        active: &str,
+    ) -> Option<String> {
+        let previous = self.row_id(self.index).map(str::to_owned);
+        let first = self.themes.is_empty();
+        self.themes = themes;
+        let warning = match drafts {
+            Ok(list) => {
+                self.drafts = list;
+                None
+            }
+            Err(reason) => Some(reason),
+        };
+        if first && !self.drafts.is_empty() {
+            self.section = Section::Drafts;
+        }
+        let selected = previous
+            .as_deref()
+            .or((self.section == Section::Themes).then_some(active));
+        self.reveal(self.section, selected);
+        warning
+    }
+}

@@ -1,8 +1,8 @@
 [Desktop Entry]
 Type=Application
 Name=Theme Studio
-Comment=Create color themes from images and change desktop backgrounds
-Exec=/usr/local/bin/crowbaros-theme-studio
+Comment=Design themes from a picture, a copy or a blank canvas
+Exec=/usr/local/bin/crowbaros-theme-studio --open %f
 Icon=com.crowbaros.ThemeStudio
 Terminal=false
 Categories=Settings;DesktopSettings;

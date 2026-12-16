@@ -90,6 +90,14 @@ impl Entry {
         )
     }
 
+    pub(crate) fn is_theme_picture(&self) -> bool {
+        !self.is_dir
+            && !self.is_special
+            && !self.is_symlink
+            && self.category == FileCategory::Image
+            && (self.is_previewable_image() || matches!(extension_lower(&self.path).as_deref(), Some("tif" | "tiff")))
+    }
+
     pub(crate) fn is_previewable_text(&self) -> bool {
         !self.is_dir && matches!(self.category, FileCategory::Text | FileCategory::Code)
     }

@@ -9,7 +9,7 @@ mod tests;
 
 pub use actions::{DraftPage, SavedTheme, ThemeCreateArgs, ThemeEditArgs, ThemeSaveArgs, create, edit, list, save};
 pub use pictures::{PICTURE_LIMIT, Picture, PictureUse};
-pub use storage::{open_draft, save_draft};
+pub use storage::{open_draft, save_draft, summaries};
 
 use crate::{ActionError, appearance::AppearancePaths};
 use crowbar_theme::{Appearance, ThemeColors, extract::Study, personalization::Accent, rgb_components};

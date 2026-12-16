@@ -252,3 +252,32 @@ fn cut_items_stay_identifiable_when_selection_moves_in_each_view(cx: &mut gpui::
         }
     }
 }
+
+#[gpui::test]
+fn create_theme_is_in_the_menu_for_a_single_picture(cx: &mut gpui::TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    for name in ["A.png", "B.tiff", "C.txt"] {
+        fs::write(dir.path().join(name), []).unwrap();
+    }
+    cx.update(|cx| {
+        bootstrap_app(cx);
+        cx.bind_keys(key_bindings(false));
+    });
+    let (_, cx) =
+        cx.add_window_view(|w, cx| FilesApp::new(dir.path().to_owned(), false, None, SavedState::default(), w, cx));
+    cx.simulate_resize(gpui::size(gpui::px(1080.), gpui::px(700.)));
+    cx.run_until_parked();
+    for (keys, expected) in [
+        ("home", true),
+        ("down", true),
+        ("end", false),
+        ("home shift-down", false),
+    ] {
+        cx.simulate_keystrokes(keys);
+        cx.simulate_keystrokes("alt-enter");
+        cx.run_until_parked();
+        let tree = crowbar_ui::assert_window_tree(cx);
+        assert_eq!(tree.find(Role::Button, "Create theme…").is_some(), expected, "{keys}");
+        cx.simulate_keystrokes("escape");
+    }
+}

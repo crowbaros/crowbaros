@@ -381,6 +381,14 @@ const COVERED_SURFACES: &[ParityRule] = &[
         only_options: &[],
     },
     ParityRule {
+        surface: "Create a theme from Files",
+        actions: &["AppsStart"],
+        required_calls: &[("apps/files/src/launcher.rs", &["crowbar_actions::apps::start"])],
+        forbidden_writes: &[(Scan::Only(&["apps/files/src"]), &["crowbaros-theme-studio"])],
+        forbidden_files: &[],
+        only_options: &[],
+    },
+    ParityRule {
         surface: "Launcher entries",
         actions: &[],
         required_calls: &[],
@@ -638,11 +646,8 @@ const COVERED_SURFACES: &[ParityRule] = &[
                 ],
             ),
             (
-                "apps/theme-studio/src/ui.rs",
-                &[
-                    "crowbar_actions::appearance::save_custom_theme",
-                    "crowbar_actions::appearance::delete_custom_theme",
-                ],
+                "apps/theme-studio/src/ui/work.rs",
+                &["crowbar_actions::appearance::delete_custom_theme"],
             ),
         ],
         forbidden_writes: &[(
@@ -654,6 +659,27 @@ const COVERED_SURFACES: &[ParityRule] = &[
                 ".apply_with_wallpaper(",
             ],
         )],
+        forbidden_files: &[],
+        only_options: &[],
+    },
+    ParityRule {
+        surface: "Theme Studio drafts",
+        actions: &["ThemeDrafts", "ThemeCreate", "ThemeEdit", "ThemeSave"],
+        required_calls: &[
+            (
+                "apps/theme-studio/src/ui.rs",
+                &["crowbar_actions::appearance::drafts::summaries"],
+            ),
+            (
+                "apps/theme-studio/src/ui/work.rs",
+                &[
+                    "crowbar_actions::appearance::drafts::open_draft",
+                    "crowbar_actions::appearance::drafts::save_draft",
+                    "crowbar_actions::appearance::drafts::save",
+                ],
+            ),
+        ],
+        forbidden_writes: &[(Scan::EveryDesktopSurface, &["theme-drafts", "draft.json"])],
         forbidden_files: &[],
         only_options: &[],
     },

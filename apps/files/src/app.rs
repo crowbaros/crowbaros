@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MIT
 
 use crate::{
-    CancelArchive, CancelOverlay, ChooseTar, ChooseZip, CompressItem, CopyItem, CutItem, DeletePermanent,
+    CancelArchive, CancelOverlay, ChooseTar, ChooseZip, CompressItem, CopyItem, CreateTheme, CutItem, DeletePermanent,
     DuplicateItem, ExtendDown, ExtendUp, ExtractItem, FocusPath, FocusSearch, FollowThemeWallpaper, GoBack, GoForward,
     GoUp, MoveDown, MoveLeft, MoveRight, MoveUp, NewFolder, OpenContextMenu, OpenSelected, OpenTerminal, PasteItem,
     PinWallpaper, QuickPreview, Quit, Refresh, RenameItem, SelectFirst, SelectLast, SwitchPane, ToggleHelp,
@@ -818,6 +818,20 @@ impl FilesApp {
         cx.notify();
     }
 
+    pub(crate) fn create_theme(&mut self, cx: &mut Context<Self>) {
+        if let Some(picture) = self.controller.theme_picture(self.picker.is_some()) {
+            let job = self.controller.create_theme(picture);
+            self.spawn_launch(job, cx);
+            cx.notify();
+        } else if self.picker.is_none()
+            && self.controller.overlay.is_none()
+            && self.controller.active_operation.is_none()
+        {
+            self.controller.error = Some("Select one local picture outside Trash to create a theme.".into());
+            cx.notify();
+        }
+    }
+
     pub(crate) fn change_wallpaper(&mut self, follow: bool, cx: &mut Context<Self>) {
         let Some(job) = self
             .controller
@@ -1414,6 +1428,7 @@ impl FilesApp {
             }))
             .on_action(cx.listener(Self::on_new_folder))
             .on_action(cx.listener(|this, _: &TogglePin, _, cx| this.toggle_pin_current(None, cx)))
+            .on_action(cx.listener(|this, _: &CreateTheme, _, cx| this.create_theme(cx)))
             .on_action(cx.listener(|this, _: &PinWallpaper, _, cx| this.change_wallpaper(false, cx)))
             .on_action(cx.listener(|this, _: &FollowThemeWallpaper, _, cx| this.change_wallpaper(true, cx)))
             .on_action(cx.listener(|this, _: &ToggleHidden, _, cx| this.toggle_hidden(cx)))

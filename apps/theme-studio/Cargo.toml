@@ -8,11 +8,10 @@ publish = false
 
 [features]
 default = ["ui"]
-ui = ["dep:crowbar-fs", "dep:gpui", "dep:gpui_platform", "dep:gpui-component", "dep:gpui-kit-assets", "dep:crowbar-ui"]
+ui = ["dep:gpui", "dep:gpui_platform", "dep:gpui-component", "dep:gpui-kit-assets", "dep:crowbar-ui"]
 test-support = ["gpui?/test-support", "crowbar-ui?/test-support"]
 
 [dependencies]
-crowbar-fs = { path = "../../libs/crowbar-fs", optional = true }
 crowbar-actions = { path = "../../libs/crowbar-actions" }
 crowbar-theme = { path = "../../libs/crowbar-theme", features = ["images"] }
 serde_json = { workspace = true }

@@ -347,7 +347,56 @@ impl QuickPreviewJob {
     }
 }
 
+#[derive(Clone, PartialEq, Eq)]
+pub(crate) struct ThemePicture {
+    path: PathBuf,
+    identity: (u64, u64),
+    size: u64,
+    modified: Option<std::time::SystemTime>,
+    preview: Option<fs_model::ImageFingerprint>,
+}
+
+impl ThemePicture {
+    pub(super) fn selected(entry: &Entry, preview: Option<fs_model::ImageFingerprint>) -> Option<Self> {
+        if !entry.is_theme_picture() {
+            return None;
+        }
+        Some(Self {
+            path: entry.path.clone(),
+            identity: entry.identity?,
+            size: entry.size,
+            modified: entry.modified,
+            preview,
+        })
+    }
+
+    pub(super) fn launch_args(&self) -> Result<crowbar_actions::apps::AppsStartArgs, String> {
+        let changed = "The picture changed. Refresh Files and select it again.";
+        let metadata = std::fs::symlink_metadata(&self.path).map_err(|_| changed)?;
+        let current = fs_model::image_fingerprint(&metadata);
+        if !metadata.is_file()
+            || self.identity != (current.0, current.1)
+            || self.size != current.2
+            || self.modified != current.3
+            || self.preview.is_some_and(|shown| shown != current)
+        {
+            return Err(changed.into());
+        }
+        let file = self
+            .path
+            .to_str()
+            .ok_or("Open this picture with the picker in Theme Studio.")?;
+        Ok(crowbar_actions::apps::AppsStartArgs {
+            id: "com.crowbaros.ThemeStudio.desktop".into(),
+            files: vec![file.to_owned()],
+            link: None,
+            start_for: None,
+        })
+    }
+}
+
 pub(super) enum LaunchKind {
+    CreateTheme(ThemePicture),
     OpenFile(PathBuf),
     OpenTerminal(PathBuf),
 }
@@ -364,29 +413,25 @@ pub(crate) struct LaunchResult {
 
 impl LaunchJob {
     pub(crate) fn run(self) -> LaunchResult {
-        match self.kind {
-            LaunchKind::OpenFile(path) => match self.launcher.open_file(&path) {
-                Ok(()) => LaunchResult {
-                    status: Some(format!(
-                        "Opened {}",
-                        path.file_name().and_then(|n| n.to_str()).unwrap_or("file")
-                    )),
-                    error: None,
-                },
-                Err(e) => LaunchResult {
-                    status: None,
-                    error: Some(e),
-                },
+        let result = match self.kind {
+            LaunchKind::OpenFile(path) => self
+                .launcher
+                .open_file(&path)
+                .map(|()| format!("Opened {}", path.file_name().and_then(|n| n.to_str()).unwrap_or("file"))),
+            LaunchKind::OpenTerminal(dir) => self.launcher.open_terminal(&dir).map(|()| "Opened terminal".into()),
+            LaunchKind::CreateTheme(picture) => picture
+                .launch_args()
+                .and_then(|args| self.launcher.open_theme_studio(&args))
+                .map(|()| "Opened picture in Theme Studio.".into()),
+        };
+        match result {
+            Ok(message) => LaunchResult {
+                status: Some(message),
+                error: None,
             },
-            LaunchKind::OpenTerminal(dir) => match self.launcher.open_terminal(&dir) {
-                Ok(()) => LaunchResult {
-                    status: Some("Opened terminal".into()),
-                    error: None,
-                },
-                Err(e) => LaunchResult {
-                    status: None,
-                    error: Some(e),
-                },
+            Err(error) => LaunchResult {
+                status: None,
+                error: Some(error),
             },
         }
     }

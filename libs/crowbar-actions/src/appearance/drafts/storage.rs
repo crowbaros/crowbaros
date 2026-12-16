@@ -90,7 +90,8 @@ fn entries(root: &Path) -> Result<impl Iterator<Item = DraftInfo> + '_, ActionEr
     }))
 }
 
-pub(super) fn summaries(paths: &AppearancePaths) -> Result<Vec<DraftInfo>, ActionError> {
+/// Read private draft names and choices in display order, excluding unreadable records.
+pub fn summaries(paths: &AppearancePaths) -> Result<Vec<DraftInfo>, ActionError> {
     let mut designs: Vec<_> = entries(&directory(paths)?)?.collect();
     designs.sort_by(|a, b| a.name.to_lowercase().cmp(&b.name.to_lowercase()).then(a.id.cmp(&b.id)));
     Ok(designs)

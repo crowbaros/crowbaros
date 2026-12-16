@@ -11,6 +11,7 @@ use std::{
 pub(crate) trait ExternalLauncher: Send + Sync {
     fn open_file(&self, path: &Path) -> Result<(), String>;
     fn open_terminal(&self, dir: &Path) -> Result<(), String>;
+    fn open_theme_studio(&self, args: &crowbar_actions::apps::AppsStartArgs) -> Result<(), String>;
 }
 
 /// Production launcher invoking `xdg-open`, `foot`, and `xdg-terminal-exec`.
@@ -18,6 +19,12 @@ pub(crate) trait ExternalLauncher: Send + Sync {
 pub(crate) struct SystemLauncher;
 
 impl ExternalLauncher for SystemLauncher {
+    fn open_theme_studio(&self, args: &crowbar_actions::apps::AppsStartArgs) -> Result<(), String> {
+        crowbar_actions::apps::start(args)
+            .map(|_| ())
+            .map_err(|error| error.message)
+    }
+
     fn open_file(&self, path: &Path) -> Result<(), String> {
         let child = Command::new("xdg-open")
             .arg(path)
