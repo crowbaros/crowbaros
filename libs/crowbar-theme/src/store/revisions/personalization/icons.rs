@@ -349,6 +349,9 @@ impl fmt::Display for IconChange {
             } => {
                 let kind = if *personal_theme { "personal" } else { "installed" };
                 write!(f, "Icons for {kind} {theme_id}")?;
+                if before == after {
+                    return f.write_str(" · already restored");
+                }
                 if before.treatment != after.treatment {
                     write!(
                         f,

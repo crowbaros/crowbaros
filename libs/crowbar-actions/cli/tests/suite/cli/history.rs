@@ -1,5 +1,7 @@
 // SPDX-License-Identifier: MIT
 
+mod lookup;
+
 use super::*;
 use serde_json::json;
 
@@ -1050,15 +1052,26 @@ fn cursor_icon_and_font_history_and_undo_fit_the_action_limit_even_when_all_desi
         };
         save_checked(&paths, previous.preferences(), &previous, edits, &NoAnimations).unwrap();
     }
-    for command in [["appearance", "history", "--json"], ["theme", "undo", "--json"]] {
-        let reply = run(&home, &command, None);
+    for command in [
+        &["appearance", "history", "--json"][..],
+        &["theme", "undo", "2", "--review", "--json"],
+        &["theme", "undo", "--json"],
+    ] {
+        let reply = run(&home, command, None);
         assert!(reply.len() <= 256 * 1024, "{command:?} uses {} bytes", reply.len());
         let result: Value = serde_json::from_str(&reply).unwrap();
         let change = if command[1] == "history" {
             assert_eq!(result["next_before"], 2);
             &result["entries"][0]
         } else {
-            assert_eq!(result["status"], "applied");
+            assert_eq!(
+                result["status"],
+                if command.contains(&"--review") {
+                    "review"
+                } else {
+                    "applied"
+                }
+            );
             &result
         };
         for (field, count) in [

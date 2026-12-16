@@ -389,7 +389,10 @@ fn full_state() -> AgentState {
         missing_model: text("m-gone"),
         thread: text("t-1"),
         title: text("Tidy"),
-        cwd: text("/tmp/project"),
+        cwd: super::WorkingFolder {
+            path: text("/tmp/project"),
+            ..Default::default()
+        },
         active_turn: Some(1),
         turns: vec![
             full_turn(),

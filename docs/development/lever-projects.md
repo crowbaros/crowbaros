@@ -24,16 +24,18 @@ covers the whole trip from opening a folder to returning after a restart.
 
 [Lever can start a thread in a directory](../../lever/README.md#send).
 The [terminal](../../lever/client/README.md) uses its working directory.
-The [drawer](../../apps/shell/README.md#how-it-behaves-on-the-desktop)
-starts in the person's home. **Add project** opens a folder, creates one
+In the [drawer](../../apps/shell/README.md#how-it-behaves-on-the-desktop),
+**New thread** starts at home with **No project**. The **+** on a saved
+project opens a draft in its primary folder. Change the destination in
+the draft header before sending. The first message starts an independent
+thread there, even while another thread works in that folder.
+**Add project** opens a folder, creates one
 or [clones a Git repository](../../libs/crowbar-actions/README.md#clone-a-git-repository)
 before the first message. Review the remote and destination before cloning.
 The drawer opens the completed checkout as an ordinary project.
 [Lever remembers the project](../../lever/README.md#projects-open-project-add-project-folder-choose-project)
 and recognizes work in its folders. **Make a project** can move an
 existing thread and prepare a [session handoff](../../lever/README.md#make-project).
-Choosing an existing project for a new draft must work before the first
-message. It must leave every other thread alone.
 
 The person and surface sockets can [prepare, list and cancel a project copy](../../lever/README.md#create-project-copy-project-copies-cancel-project-copy)
 without a Model. The [copy checks](lever-project-copies-recheck-2026-12-16.md)

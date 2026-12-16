@@ -1544,7 +1544,7 @@ a change to either switch. Recovery keeps both preferences.
 
 Read the [local history](../crowbar-theme/README.md#local-history) with
 `crowbar appearance history`. Changes appear newest first, up to 30 per
-page. The terminal shows UTC time, the kind of edit, its changed fields
+page. The unfiltered list shows UTC time, the kind of edit, its changed fields
 and a label for edits made in an Agent thread. The action records only
 a yes or no for the thread hint. It never saves a thread ID or relies
 on the hint for authorization. History labels both `wallpaper set` and
@@ -1561,6 +1561,37 @@ crowbar appearance pin 28
 crowbar appearance pin 28 --remove --expected-revision 36
 ```
 
+For “Go back to Friday”, look up the day first. The most recent Friday
+includes today if it is Friday. You can also give a calendar date,
+`today` or `yesterday`. Add a local minute to narrow the search.
+
+```sh
+crowbar appearance history --on Friday
+crowbar appearance history --on 2026-12-11 --at 14:05 --json
+crowbar appearance history --agent --json
+```
+
+Filtered results use the current local time zone. Each entry includes
+`local_time` with its UTC offset. A minute that occurred twice when the
+clocks went back can return both sets of changes. An entry with no usable
+time still appears in undated lists.
+
+`lookup.total` counts all retained matches, including older pins.
+Use the resolved date in `lookup.on` with the same filters and
+`next_before` when paging. Check `lookup.status` before choosing.
+
+| Status | What to do |
+| --- | --- |
+| `choose` | Show local times, offsets and changes. Ask which revision the person means, even if only one match fits on this page. |
+| `single` | Show the matching revision and what it would bring back. Confirm before restoring. |
+| `missing` | Explain that history keeps the last 30 changes and pins unless removed. Never substitute a nearby choice. |
+| `end` | There are matches, but none older than this cursor. |
+
+Looking up a date leaves the desktop alone. To bring back the selected
+appearance, pass its revision and `lookup.current_revision` to
+`appearance restore` as `revision` and `expected_revision`. To reverse that
+restore, pass the new revision to `theme undo`.
+
 Pin a revision to keep it beyond the latest 30 changes. Removing an
 older pin can release the choice and its images immediately. Neither
 operation changes the active revision. For either operation, pass the
@@ -1568,8 +1599,10 @@ current revision as `--expected-revision` (or `expected_revision` in JSON)
 to refuse a change after another save. If history reports an unreadable
 older pin, restore its record from a backup or remove the pin by the
 reported revision number. Removing that pin works even if the record
-is gone. Only the page containing that older pin fails. You can still
-undo or restore other changes by revision number.
+is gone. An unfiltered list can still show other pages. A filtered search
+reads every retained record on each page to count matches, so an unreadable
+pin prevents that search. You can still undo or restore other changes by
+revision number.
 
 Use `crowbar appearance remove 28 --expected-revision 36` to permanently
 remove entry 28 while 36 is current. The action refuses a pinned entry
@@ -1580,6 +1613,19 @@ including any pictures they still need. In
 the same action follows Delete and confirmation. History comparisons
 use `history_scene` for saved colors and asset availability. Its result
 contains no image data or paths.
+
+To reverse just one Agent edit, find it with `--agent` and review it
+against the desktop revision returned by the lookup. For example, if
+the Agent made edit 34 and the desktop is at 36, run
+`crowbar theme undo 34 --agent --review --expected-revision 36`.
+The Agent filter refuses a personal edit. Review writes nothing. It
+shows current and proposed values, including separate changes for locks
+and theme adjustments. If the same theme ID has two palettes, the review
+names the first differing color and counts the others. A `review`
+result can be applied by omitting `--review`.
+For `needs-decision`, ask whether to keep or replace the later choices.
+Keep `--agent` and both revision numbers when sending the decision.
+Cancel by leaving the review without sending a command.
 
 Use `crowbar theme undo` for the last change or name a revision, as in
 `crowbar theme undo 34`. Suppose revision 34 changed the theme and Studio

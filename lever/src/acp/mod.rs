@@ -43,8 +43,8 @@ pub(crate) mod testing {
 
 use crate::discovery::{SessionDiscoverer, watch_specs_from_paths};
 use crate::harness::{
-    Departing, EffortSelector, ExternalSession, FirstTitleTiming, Harness, HarnessCapabilities, HarnessConfig,
-    HarnessEvent, HarnessKindSpec, HarnessLaunchOptions, HarnessSpawnError,
+    Departing, EffortSelector, EffortTarget, ExternalSession, FirstTitleTiming, Harness, HarnessCapabilities,
+    HarnessConfig, HarnessEvent, HarnessKindSpec, HarnessLaunchOptions, HarnessSpawnError,
 };
 use crate::harness_process::HarnessProcess;
 use crate::keyring::Keyring;
@@ -232,11 +232,11 @@ pub(super) enum PendingRpc {
     },
     /// A session opened to read a Model's effort levels.
     ProbeEffortSession {
-        model: String,
+        target: EffortTarget,
     },
     /// That session, set to the Model.
     ProbeEffortModel {
-        model: String,
+        target: EffortTarget,
         session_id: String,
     },
     Prompt {
@@ -382,7 +382,7 @@ pub(crate) struct AcpHarness {
     probe_sessions: VecDeque<String>,
     new_probe_sessions: Vec<String>,
     /// Models whose effort levels are being read.
-    probing_efforts: HashSet<String>,
+    probing_efforts: HashSet<EffortTarget>,
     loading_sessions: HashSet<String>,
     /// Externally-started sessions whose history is currently being replayed
     /// during `session/load`, keyed by harness session ID.
@@ -1326,17 +1326,13 @@ impl Harness for AcpHarness {
     }
 
     fn probe_efforts(&mut self, cwd: &str, model: &str) {
-        if self.session_modes.review.is_some() || !self.probing_efforts.insert(model.to_string()) {
+        let target = EffortTarget::new(cwd, model);
+        if self.session_modes.review.is_some() || !self.probing_efforts.insert(target.clone()) {
             return;
         }
         let req = NewSessionRequest::new(PathBuf::from(cwd));
         let id = self.transport.send_request(AGENT_METHOD_NAMES.session_new, &req);
-        self.pending.insert(
-            id,
-            PendingRpc::ProbeEffortSession {
-                model: model.to_string(),
-            },
-        );
+        self.pending.insert(id, PendingRpc::ProbeEffortSession { target });
         let _ = self.transport.process.on_writable();
     }
 

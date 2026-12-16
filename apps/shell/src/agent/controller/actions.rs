@@ -61,15 +61,68 @@ impl AgentController {
                 effects.push(AgentEffect::ResetScroll);
                 effects.push(AgentEffect::Focus(FocusTarget::Surface));
             }
-            ThreadAction::New => {
-                if !self.state.connected() || self.state.is_busy() {
+            ThreadAction::FindDestination { new_thread } => {
+                if self.project.saving || !new_thread && (self.state.thread().is_some() || self.state.list_view()) {
                     return false;
                 }
+                self.shares.close_share_menu();
+                self.fetches.picker_put_away();
+                self.project.open(ProjectPanel::Destination { new_thread }, effects);
+            }
+            ThreadAction::SetDestination(id) => {
+                let ProjectPanel::Destination { new_thread } = self.project.panel else {
+                    return false;
+                };
+                if new_thread {
+                    return self.apply_action(id.map_or(ThreadAction::New, ThreadAction::NewInProject), effects);
+                }
+                if self.state.thread().is_some() || self.state.list_view() {
+                    return false;
+                }
+                let project = match id {
+                    Some(id) => {
+                        let Some(project) = self.project.get(&id) else {
+                            return false;
+                        };
+                        Some(project.clone())
+                    }
+                    None => None,
+                };
+                self.project.close();
+                let recheck =
+                    self.state.offer_known() || self.state.modes_loading() || self.state.new_thread_model().is_some();
+                self.state.choose_destination(project);
+                if recheck {
+                    self.fetches.recheck_destination(&mut self.state, effects);
+                }
+                self.composer.refresh_active_unsent_meta(&self.state);
+                effects.push(AgentEffect::Focus(FocusTarget::Composer));
+            }
+            ThreadAction::New | ThreadAction::NewInProject(_) => {
+                if self.project.saving {
+                    return false;
+                }
+                let project = if let ThreadAction::NewInProject(id) = action {
+                    let Some(project) = self.project.get(&id) else {
+                        return false;
+                    };
+                    Some(project.clone())
+                } else {
+                    None
+                };
+                let recheck_at_home =
+                    self.state.last_model().is_some() && (self.state.cwd().is_some() || !self.project.saved.is_empty());
+                let same = self.state.draft_project().map(|p| (&p.id, &p.primary))
+                    == project.as_ref().map(|p| (&p.id, &p.primary));
                 if self.state.thread().is_none()
                     && !self.state.list_view()
                     && !self.composer.has_current_content(&self.state)
+                    && same
+                    && !self.state.needs_first_run_card()
                 {
+                    self.project.close();
                     effects.push(AgentEffect::Focus(FocusTarget::Composer));
+                    effects.push(AgentEffect::NotifyDrawer);
                     return true;
                 }
                 self.asks.put_away(&mut self.composer.drafts);
@@ -86,6 +139,10 @@ impl AgentController {
                     if self.state.configured() {
                         effects.push(AgentEffect::SendLeverCommand(AgentCommand::Select { thread: None }));
                     }
+                }
+                if project.is_some() || recheck_at_home || !self.state.connected() || self.state.needs_first_run_card()
+                {
+                    self.state.choose_destination(project);
                 }
                 self.set_composer_text("", effects);
                 self.sync_pending_question(effects);
@@ -133,7 +190,7 @@ impl AgentController {
                 effects.push(AgentEffect::Focus(self.in_hand.focus(&self.state)));
             }
             ThreadAction::OpenDraft(draft_id) => {
-                if !self.state.connected() || self.state.is_busy() {
+                if self.project.saving {
                     return false;
                 }
                 let Some(saved) = self.composer.unsent_threads.iter().find(|d| d.id == draft_id).cloned() else {
@@ -153,8 +210,18 @@ impl AgentController {
                         effects.push(AgentEffect::SendLeverCommand(AgentCommand::Select { thread: None }));
                     }
                 }
-                self.state
-                    .restore_new_thread_pick(saved.instance.as_deref(), saved.model.as_deref());
+                if saved.destination_chosen
+                    || saved.project.is_some()
+                    || (!self.project.saved.is_empty() && self.state.last_model().is_some())
+                {
+                    self.state.choose_destination(saved.project);
+                }
+                self.state.restore_new_thread_pick(
+                    saved.instance.as_deref(),
+                    saved.model.as_deref(),
+                    saved.mode,
+                    saved.effort,
+                );
                 let draft = self.composer.drafts.get(&draft_id).cloned().unwrap_or(saved.text);
                 self.set_composer_text(draft, effects);
                 self.sync_pending_question(effects);

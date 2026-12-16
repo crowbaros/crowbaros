@@ -124,12 +124,17 @@ fn surface_socket_can_toggle_free_models_and_model_switch_preserves_default() {
     let m2 = read_frame(&mut person).unwrap();
     assert_eq!(m2["default"], "stub/stub-1");
 
-    write_frame(
-        &mut person,
-        &json!({ "op": "send", "thread": null, "text": "bad model", "model": "stub/nonexistent" }),
-    )
-    .unwrap();
-    let sent = read_frame(&mut person).unwrap();
+    let bad = json!({ "op": "send", "thread": null, "text": "bad model", "model": "stub/nonexistent" });
+    let refused = ask_lever(&mut person, bad.clone());
+    assert_eq!(refused["code"], "invalid-model", "{refused}");
+    let list = ask_lever(&mut person, json!({"op":"list"}));
+    assert_eq!(list["threads"].as_array().unwrap().len(), 1, "{list}");
+    assert_eq!(list["threads"][0]["thread"], tid);
+
+    let mut uncached = bad;
+    uncached["cwd"] = json!(dir.0);
+    let sent = ask_lever(&mut person, uncached);
+    assert_eq!(sent["reply"], "sent", "{sent}");
     let bad_tid = sent["thread"].as_str().unwrap().to_string();
     let bad_evs = turn_events(&mut person, &bad_tid, 1);
     assert_eq!(bad_evs.last().unwrap()["event"], "failed");
@@ -2203,9 +2208,15 @@ fn an_effort_is_one_models_and_a_thread_given_another_model_takes_what_the_harne
             .count()
     };
     let before = news(&stub_log);
-    let none = ask_lever(&mut peer, json!({ "op": "efforts", "model": "stub/stub-2" }));
+    let none = ask_lever(
+        &mut peer,
+        json!({ "op": "efforts", "model": "stub/stub-2", "cwd": "/tmp" }),
+    );
     assert_eq!(none["efforts"], json!([]));
     assert_eq!(news(&stub_log), before);
+    let home = ask_lever(&mut peer, json!({ "op": "efforts", "model": "stub/stub-2" }));
+    assert_eq!(home["efforts"], json!([]));
+    assert_eq!(news(&stub_log), before + 1);
     let (_, turn) = send(&mut peer, Some(&thread), "on two");
     assert_eq!(text_of(&turn_events(&mut peer, &thread, turn)), "stub/stub-2 at none");
 

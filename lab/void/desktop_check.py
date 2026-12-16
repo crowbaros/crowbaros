@@ -87,8 +87,8 @@ def run_appearance(session, built):
 
 def run_drawer(session, built, scenario=drawer):
     unlock_desktop(session)
-    check_programs(session, built, ('crowbaros-shell', 'crowbar-compositor', 'crowbar-lever', 'crowbar-launcher'),
-                   'Shell, Fulcrum, Lever and the launcher service match the build')
+    check_programs(session, built, ('crowbaros-shell', 'crowbar-compositor', 'crowbar-lever', 'crowbar-agent', 'crowbar-launcher'),
+                   'Shell, Fulcrum, Lever, the terminal client and the launcher service match the build')
     scenario.run(session)
 
 

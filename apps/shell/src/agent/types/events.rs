@@ -53,6 +53,12 @@ pub(crate) struct ResumedThread {
     pub(crate) turns: Vec<Turn>,
 }
 
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub(crate) struct CatalogScope {
+    pub(crate) cwd: Option<String>,
+    pub(crate) epoch: u64,
+}
+
 /// Events sent from the surface-socket client to the shell's UI loop
 /// (carried inside `Event::Agent(Box<AgentEvent>)`).
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -234,6 +240,12 @@ pub(crate) enum AgentEvent {
         thread: String,
         turn: u64,
     },
+    Catalog {
+        scope: CatalogScope,
+        instance: Option<String>,
+        reply: Box<AgentEvent>,
+    },
+    HomeOffer(Offer),
     Offer(Offer),
     FreeModels {
         instance: Option<String>,
@@ -386,6 +398,7 @@ pub(crate) enum AgentCommand {
         exact: bool,
     },
     Send {
+        project: Option<Box<ProjectSummary>>,
         thread: Option<String>,
         instance: Option<String>,
         text: String,
@@ -410,6 +423,7 @@ pub(crate) enum AgentCommand {
         effort: Option<String>,
     },
     FetchEfforts {
+        scope: CatalogScope,
         instance: Option<String>,
         model: String,
     },
@@ -459,6 +473,7 @@ pub(crate) enum AgentCommand {
     },
     FetchInstances,
     FetchModes {
+        scope: CatalogScope,
         instance: Option<String>,
         refresh: bool,
     },

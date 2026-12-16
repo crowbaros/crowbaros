@@ -672,8 +672,15 @@ pub struct SubagentActPatch<'a> {
     pub replace_detail: bool,
 }
 
+#[derive(Clone)]
+pub enum ThreadProject {
+    Chosen(String),
+    Matched(Vec<String>),
+}
+
 /// A thread's first turn: what Lever keeps of the thread as it begins.
 pub struct NewThread<'a> {
+    pub project: Option<&'a ThreadProject>,
     pub title: &'a str,
     pub cwd: &'a str,
     pub harness_instance: Option<&'a str>,

@@ -11,6 +11,7 @@ name = "crowbar_actions"
 path = "src/lib.rs"
 
 [dependencies]
+chrono = { workspace = true }
 crowbar-fs = { path = "../crowbar-fs" }
 crowbar-ipc = { path = "../crowbar-ipc" }
 crowbar-protocol = { path = "../crowbar-protocol" }

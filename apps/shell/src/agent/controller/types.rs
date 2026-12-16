@@ -150,6 +150,11 @@ pub(crate) enum ReviewTarget {
 pub(crate) enum ThreadAction {
     List,
     New,
+    NewInProject(String),
+    FindDestination {
+        new_thread: bool,
+    },
+    SetDestination(Option<String>),
     Open(String),
     OpenAssignment {
         thread: String,
@@ -536,6 +541,10 @@ pub(crate) struct StagedQuote {
 /// An unsent new thread with typed text or staged quotes, shown as a `Draft` row at the top of the thread list.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct UnsentThreadDraft {
+    pub(crate) destination_chosen: bool,
+    pub(crate) project: Option<crowbar_protocol::lever::ProjectSummary>,
+    pub(crate) effort: Option<String>,
+    pub(crate) mode: Option<String>,
     pub(crate) id: String,
     pub(crate) text: String,
     pub(crate) fallback_title: Option<String>,

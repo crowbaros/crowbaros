@@ -142,7 +142,7 @@ pub(crate) fn action_help(id: ActionId) -> String {
             desc.description
         ),
         ActionId::AppearanceHistory => format!(
-            "Usage: crowbar appearance history [--before REV] [--json]\n\
+            "Usage: crowbar appearance history [--on DAY [--at HH:MM]] [--agent] [--before REV] [--json]\n\
              \x20      crowbar appearance history --input <json|-> [--json]\n\n{}\n",
             desc.description
         ),
@@ -162,7 +162,8 @@ pub(crate) fn action_help(id: ActionId) -> String {
         ),
         ActionId::ThemeUndo => format!(
             "Usage: crowbar theme undo [REV] [--expected-revision N] [--json]\n\
-             \x20      crowbar theme undo REV --overlap keep|replace --expected-revision N [--json]\n\
+             \x20      crowbar theme undo REV [--agent] [--review] --expected-revision N [--json]\n\
+             \x20      crowbar theme undo REV [--agent] --overlap keep|replace --expected-revision N [--json]\n\
              \x20      crowbar theme undo --input <json|-> [--json]\n\n{}\n",
             desc.description
         ),

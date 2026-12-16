@@ -235,6 +235,19 @@ struct PickerHarness {
     show_current_settings: bool,
 }
 
+#[derive(Default)]
+struct ProjectCursor {
+    index: usize,
+    scroll: ScrollHandle,
+}
+
+impl ProjectCursor {
+    fn reset(&mut self) {
+        self.index = 0;
+        self.scroll.set_offset(Point::default());
+    }
+}
+
 /// GPUI view for the Agent's drawer surface.
 /// Holds only GPUI handles, inputs, scroll/layout tracking, and subscriptions;
 /// all domain and UI state lives in `Model::agent` (`AgentController`).
@@ -247,10 +260,7 @@ pub(crate) struct AgentSurface {
     pub(crate) input: Entity<Composer>,
     pub(crate) project_name_input: Entity<crowbar_ui::TextInput>,
     project_folder_input: project_folder::ProjectFolderInput,
-    scroll: reading::Transcripts,
-    /// The project popup's list of folders, so the row the keys are on can
-    /// be brought into view.
-    pub(crate) project_scroll: ScrollHandle,
+    scroll: reading::ScrollState,
     /// The window/display Share popover's target list, so arrow navigation
     /// and initial selection keep the highlighted row in view.
     pub(crate) share_menu_scroll: ScrollHandle,
@@ -285,7 +295,7 @@ pub(crate) struct AgentSurface {
     pub(crate) code_thread: Option<String>,
     /// Where the person is in the project popup, and the row the keys are on.
     pub(crate) project_step: ProjectStep,
-    pub(crate) project_row: usize,
+    project_row: ProjectCursor,
     /// Highlighted row in the open Share popover (Clipboard or Window/Display),
     /// reset whenever the open popover kind changes.
     pub(crate) share_menu_row: usize,
@@ -328,6 +338,22 @@ pub(crate) struct AgentSurface {
 }
 
 impl AgentSurface {
+    fn navigation(&self) -> &thread_list::Navigation {
+        &self.scroll.list
+    }
+
+    fn navigation_mut(&mut self) -> &mut thread_list::Navigation {
+        &mut self.scroll.list
+    }
+
+    fn list_scroll(&self) -> &ScrollHandle {
+        if self.scroll.list.in_thread_area {
+            &self.scroll.active.handle
+        } else {
+            &self.scroll.list.sidebar
+        }
+    }
+
     pub(crate) fn new(
         model: Entity<Model>,
         output: String,
@@ -414,8 +440,7 @@ impl AgentSurface {
         });
         let project_search_sub = cx.subscribe(&project_search, |this, _, event, cx| {
             if *event == crowbar_ui::TextInputEvent::Changed {
-                this.project_row = 0;
-                this.project_scroll.set_offset(Point::default());
+                this.project_row.reset();
                 cx.notify();
             }
         });
@@ -479,8 +504,7 @@ impl AgentSurface {
             input,
             project_name_input,
             project_folder_input,
-            scroll: reading::Transcripts::default(),
-            project_scroll: ScrollHandle::new(),
+            scroll: reading::ScrollState::default(),
             share_menu_scroll: ScrollHandle::new(),
             scroll_to_bottom: false,
             output,
@@ -497,7 +521,7 @@ impl AgentSurface {
             copied_code: None,
             code_thread: None,
             project_step: ProjectStep::Sources,
-            project_row: 0,
+            project_row: ProjectCursor::default(),
             share_menu_row: 0,
             share_menu_seen: None,
             project_search,
@@ -554,6 +578,9 @@ impl AgentSurface {
     fn focus_composer(&self, window: &mut Window, cx: &mut Context<Self>) {
         if self.model.read(cx).agent.project_form_open() {
             match self.project_step {
+                ProjectStep::Sources if self.model.read(cx).agent.project().picking_destination() => {
+                    window.focus(&self.project_search.focus_handle(cx), cx);
+                }
                 ProjectStep::Sources => window.focus(&self.focus, cx),
                 ProjectStep::Name => window.focus(&self.project_name_input.focus_handle(cx), cx),
                 ProjectStep::Folder => window.focus(&self.project_search.focus_handle(cx), cx),
@@ -635,6 +662,7 @@ impl AgentSurface {
                 }
                 | ThreadAction::OpenDraft(_)
                 | ThreadAction::New
+                | ThreadAction::NewInProject(_)
                 | ThreadAction::List
                 | ThreadAction::AskDelete
                 | ThreadAction::AskDeleteThread(_),
@@ -769,9 +797,9 @@ impl AgentSurface {
                         FocusTarget::ProjectName if self.project_step == ProjectStep::Name => {
                             window.focus(&self.project_name_input.focus_handle(cx), cx);
                         }
-                        // ProjectStep::Sources has no text field, so focus the popup itself.
                         FocusTarget::ProjectName | FocusTarget::ProjectFolder
-                            if self.project_step == ProjectStep::Sources =>
+                            if self.project_step == ProjectStep::Sources
+                                && !self.model.read(cx).agent.project().picking_destination() =>
                         {
                             window.focus(&self.focus, cx);
                         }
@@ -795,7 +823,7 @@ impl AgentSurface {
                 self.project_folder_input
                     .remote
                     .update(cx, crowbar_ui::TextInput::clear);
-                self.project_row = 0;
+                self.project_row.reset();
                 self.picker_open = false;
                 self.project_search.update(cx, |input, cx| input.set_text("", cx));
                 cx.notify();
@@ -830,7 +858,7 @@ impl AgentSurface {
     pub(crate) fn action(&mut self, action: ThreadAction, window: &mut Window, cx: &mut Context<Self>) {
         self.question_advance_task = None;
         if matches!(action, ThreadAction::BrowseProjectDir(_)) {
-            self.project_row = 0;
+            self.project_row.reset();
             self.project_search.update(cx, |input, cx| input.set_text("", cx));
             window.focus(&self.project_search.focus_handle(cx), cx);
         }
@@ -854,7 +882,7 @@ impl AgentSurface {
     /// a folder already there.
     pub(crate) fn project_pick(&mut self, source: &str, window: &mut Window, cx: &mut Context<Self>) {
         self.project_search.update(cx, |input, cx| input.set_text("", cx));
-        self.project_row = 0;
+        self.project_row.reset();
         match source {
             "new" => {
                 self.project_step = ProjectStep::Name;
@@ -908,7 +936,7 @@ impl AgentSurface {
                 } else {
                     self.action(ThreadAction::PickProjectPlace("~/Projects".into()), window, cx);
                 }
-                self.project_row = 0;
+                self.project_row.reset();
                 self.project_search.update(cx, |input, cx| input.set_text("", cx));
                 window.focus(&self.focus, cx);
                 cx.notify();

@@ -261,6 +261,7 @@ ask for a new choice.
 | “Show me three warmer versions.” | Prepare three editable suggestions from the current theme without changing the desktop |
 | “Design a theme from this picture.” | Open an editable draft using the supplied image |
 | “Go back to Friday.” | Look up retained local history, distinguish multiple matches and say if none remain |
+| “Undo the Agent's style change.” | Review the named edit and ask before replacing settings you changed later |
 
 Use named actions and the same conflict handling as the controls. A request
 to design or compare grants no additional access to windows or files.
@@ -283,6 +284,18 @@ asks before permanently removing a prior unpinned choice. **Enter**
 on the comparison offers to restore it. Check the confirmation for
 changes to high contrast or reduced motion. **Escape** cancels.
 **Undo restore** reverses the latest restore.
+
+For “Go back to Friday”, the Agent can use the
+[history command](../../libs/crowbar-actions/README.md#history-and-undo)
+to find the most recent Friday, including today. If several choices
+remain, compare local times and changes. A repeated hour shows two
+different UTC offsets. Choose a revision before restoring. If no
+match remains, the Agent explains which entries history keeps.
+
+To [undo one Agent edit](../../apps/studio-settings/README.md#undo-one-agent-edit),
+select it and press **E**. Review the settings it changed. Keep or
+replace any later edits to those settings. Changes to other settings
+stay in place. **Escape** leaves the desktop as it was.
 
 ![Reviewing an Ember restore beside One Dark, with Cancel focused](assets/restore.webp)
 

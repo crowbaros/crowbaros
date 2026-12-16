@@ -1701,6 +1701,69 @@ fn a_message_after_the_thread_was_deleted_starts_a_new_thread() {
 }
 
 #[test]
+fn terminal_starts_use_home_or_the_exact_folder_inside_a_project() {
+    let mut lab = Lab::empty();
+    let home = lab.directory.join("home");
+    let book = home.join("Book");
+    let chapter = book.join("Chapter");
+    fs::create_dir_all(&chapter).unwrap();
+    lab.start_lever(
+        uid(),
+        Some(&json!({
+            "models":[{"id":"writer","name":"Writer","efforts":["high"]}],
+            "default_model":"writer",
+            "turns":[{"steps":[{"kind":"text","text":"{cwd} {prompt}"}]}]
+        })),
+    );
+    let mut person = UnixStream::connect(lab.directory.join("runtime/crowbar-lever/person")).unwrap();
+    write_framed(&mut person, &json!({"version":1}));
+    assert_eq!(read_framed(&mut person)["version"], 1);
+    write_framed(&mut person, &json!({"op":"open-project","path":book}));
+    let saved = read_framed(&mut person);
+    assert_eq!(saved["reply"], "project-saved");
+    for (cwd, message) in [(&home, "Independent"), (&book, "Whole"), (&chapter, "Section")] {
+        let mut command = lab.agent(&[message]);
+        command.current_dir(cwd);
+        let result = Ran::of(run(command, ""));
+        assert_eq!(result.status, 0, "{result:?}");
+        assert_eq!(result.out, format!("{} {message}\n", cwd.display()));
+        write_framed(&mut person, &json!({"op":"list"}));
+        let listed = read_framed(&mut person);
+        let thread = listed["threads"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|t| t["cwd"] == json!(cwd))
+            .unwrap();
+        if cwd == &home {
+            assert!(thread["project"].is_null());
+        } else {
+            assert_eq!(thread["project"], saved["project"]);
+        }
+        assert_eq!(thread["turns"], 1);
+    }
+    let mut command = lab.agent(&["efforts", "writer"]);
+    command.current_dir(&chapter);
+    let result = Ran::of(run(command, ""));
+    assert_eq!(result.status, 0, "{result:?}");
+    assert!(result.out.contains("high"));
+}
+
+#[test]
+fn a_terminal_that_cannot_name_its_folder_never_sends_at_home() {
+    use std::os::unix::ffi::OsStrExt;
+    let lab = Lab::with_script(json!({"turns":[{"steps":[{"kind":"text","text":"unexpected"}]}]}));
+    let folder = lab.directory.join(std::ffi::OsStr::from_bytes(b"draft-\xff"));
+    fs::create_dir(&folder).unwrap();
+    let mut command = lab.agent(&["hello"]);
+    command.current_dir(&folder);
+    let result = Ran::of(run(command, ""));
+    assert_ne!(result.status, 0);
+    assert!(result.err.contains("current folder"), "{result:?}");
+    assert!(!lab.rpc_messages().contains("session/prompt"));
+}
+
+#[test]
 fn a_directory_with_its_own_models_is_not_sent_through_the_choice_of_models() {
     let mut lab = Lab::empty();
     let here = lab.directory.to_str().unwrap().to_string();

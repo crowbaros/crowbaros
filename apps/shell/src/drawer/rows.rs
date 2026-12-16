@@ -127,14 +127,19 @@ pub(crate) fn row_title_or_untitled(title: &str) -> String {
 }
 
 pub(crate) fn project_name(project: &ProjectSummary, saved: &[ProjectSummary]) -> String {
-    if saved
-        .iter()
-        .any(|other| other.id != project.id && other.name == project.name)
-    {
-        format!("{} · {}", project.name, project.primary)
-    } else {
-        project.name.clone()
+    let others = saved.iter().filter(|p| p.id != project.id && p.name == project.name);
+    if others.clone().next().is_none() {
+        return project.name.clone();
     }
+    if let Some((parent, leaf)) = project.primary.rsplit_once('/')
+        && leaf == project.name
+        && let Some((start, _)) = parent
+            .rmatch_indices('/')
+            .find(|(i, _)| !others.clone().any(|p| p.primary.ends_with(&project.primary[*i..])))
+    {
+        return project.primary[start + 1..].to_owned();
+    }
+    format!("{} · {}", project.name, project.primary)
 }
 
 pub(crate) fn instance_name(inst: &HarnessInstanceStatus, instances: &[HarnessInstanceStatus]) -> String {
@@ -355,8 +360,11 @@ pub(crate) fn draft_row(
         })
         .unwrap_or_else(|| harness.name.clone());
     ThreadRow {
-        project: "No project".to_string(),
-        has_project: false,
+        project: draft
+            .project
+            .as_ref()
+            .map_or_else(|| "No project".to_string(), |p| p.name.clone()),
+        has_project: draft.project.is_some(),
         title: draft.title(),
         stand: Stand::Draft,
         model,
@@ -794,6 +802,39 @@ mod tests {
     }
 
     #[test]
+    fn matching_project_names_show_the_distinct_folders_before_the_path_can_be_clipped() {
+        let saved = [
+            "/work/notes/Folders/Manuscript",
+            "/work/notes/Folders/other/Manuscript",
+            "/work/archive/Folders/Manuscript",
+        ]
+        .map(|path| ProjectSummary {
+            id: path.into(),
+            name: "Manuscript".into(),
+            primary: path.into(),
+            folders: Vec::new(),
+        });
+        assert_eq!(project_name(&saved[0], &saved), "notes/Folders/Manuscript");
+        assert_eq!(project_name(&saved[1], &saved), "other/Manuscript");
+        assert_eq!(project_name(&saved[2], &saved), "archive/Folders/Manuscript");
+        assert_eq!(project_name(&saved[0], &saved[..1]), "Manuscript");
+    }
+
+    #[test]
+    fn long_duplicate_project_names_still_differ_at_the_start_of_a_folded_row() {
+        let name = "Manuscript with a long name and several chapters";
+        let saved = ["early", "late"].map(|folder| ProjectSummary {
+            id: folder.into(),
+            name: name.into(),
+            primary: format!("/work/{folder}/{name}"),
+            folders: Vec::new(),
+        });
+        for project in &saved {
+            assert_eq!(project_name(project, &saved), format!("{}/{name}", project.id));
+        }
+    }
+
+    #[test]
     fn membership_comes_from_lever_even_when_the_folder_looks_like_a_project() {
         for cwd in ["/home/crowbar", "/srv/work/site", "/", ""] {
             let row = row(&thread("Tidy my notes", cwd));
@@ -1104,6 +1145,10 @@ mod tests {
         assert!(row.name().contains("Draft"));
 
         let unsent = UnsentThreadDraft {
+            project: None,
+            mode: None,
+            effort: None,
+            destination_chosen: false,
             id: "draft:1".into(),
             text: "  First line of draft\nsecond line".into(),
             fallback_title: None,

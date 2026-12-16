@@ -169,6 +169,8 @@ pub enum ClientRequest {
     },
     Send {
         thread: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        project: Option<String>,
         text: String,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         cwd: Option<String>,
@@ -312,6 +314,8 @@ pub enum ClientRequest {
         instance: Option<String>,
     },
     Efforts {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        cwd: Option<String>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         instance: Option<String>,
         model: String,

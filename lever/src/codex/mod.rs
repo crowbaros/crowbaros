@@ -7,8 +7,9 @@ mod review;
 mod setup;
 
 use crate::harness::{
-    Departing, EffortOption, EffortSelector, Harness, HarnessCapabilities, HarnessConfig, HarnessEvent as Event,
-    HarnessLaunchOptions, HarnessSpawnError, ModelCatalog, ModelOption, PromptAttachments, SessionHistory, TurnOutcome,
+    Departing, EffortOption, EffortSelector, EffortTarget, Harness, HarnessCapabilities, HarnessConfig,
+    HarnessEvent as Event, HarnessLaunchOptions, HarnessSpawnError, ModelCatalog, ModelOption, PromptAttachments,
+    SessionHistory, TurnOutcome,
 };
 use crate::harness_process::HarnessProcess;
 use crate::mcp::{self, McpServerSpec};
@@ -199,7 +200,7 @@ enum Pending {
 
 enum Work {
     Probe(String),
-    Effort(String),
+    Effort(EffortTarget),
     Open {
         turn: u64,
         servers: Vec<McpServerSpec>,
@@ -263,8 +264,8 @@ impl Protocol {
                 cwd,
                 result: Err(message),
             },
-            Some(Work::Effort(model)) => Event::EffortsProbed {
-                model,
+            Some(Work::Effort(target)) => Event::EffortsProbed {
+                target,
                 result: Err(message),
             },
             Some(Work::Open { turn, .. } | Work::CheckTask(turn)) => Event::SessionFailed {
@@ -632,8 +633,10 @@ impl Harness for Codex {
         self.protocol.probes.push_back(Work::Probe(cwd.into()));
         self.next_probe();
     }
-    fn probe_efforts(&mut self, _: &str, model: &str) {
-        self.protocol.probes.push_back(Work::Effort(model.into()));
+    fn probe_efforts(&mut self, cwd: &str, model: &str) {
+        self.protocol
+            .probes
+            .push_back(Work::Effort(EffortTarget::new(cwd, model)));
         self.next_probe();
     }
     fn take_new_probe_sessions(&mut self) -> Vec<String> {
@@ -704,19 +707,19 @@ impl Protocol {
     fn report_model_efforts(&mut self) {
         self.events
             .extend(self.models.iter().filter(|m| !m.hidden).map(|m| Event::EffortsProbed {
-                model: m.id.clone(),
+                target: EffortTarget::new(&self.cwd, &m.id),
                 result: Ok(m.efforts()),
             }));
     }
 
-    fn report_efforts(&mut self, model: &str) {
+    fn report_efforts(&mut self, target: EffortTarget) {
         let efforts = self
             .models
             .iter()
-            .find(|m| m.id == model)
+            .find(|m| m.id == target.model)
             .map_or_else(Vec::new, Model::efforts);
         self.events.push(Event::EffortsProbed {
-            model: model.into(),
+            target,
             result: Ok(efforts),
         });
     }

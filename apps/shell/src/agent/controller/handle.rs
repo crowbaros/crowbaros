@@ -55,6 +55,29 @@ impl AgentController {
         {
             return Vec::new();
         }
+        if matches!(&event, AgentEvent::HomeOffer(_))
+            && self.state.cwd().is_some()
+            && self.state.cwd() != self.project.browse_home.as_deref()
+        {
+            return Vec::new();
+        }
+        let mut resume_start = false;
+        match &event {
+            AgentEvent::Catalog { scope, .. } if *scope != self.state.catalog_scope() || !self.state.connected() => {
+                return Vec::new();
+            }
+            AgentEvent::Catalog { scope, instance, reply }
+                if instance.is_none() || instance.as_deref() == self.state.active_instance() =>
+            {
+                if matches!(reply.as_ref(), AgentEvent::Error { .. }) {
+                    self.fetches.cancel_start();
+                } else {
+                    resume_start = self.fetches.resume_start(scope);
+                }
+            }
+            AgentEvent::Disconnected | AgentEvent::Error { .. } => self.fetches.cancel_start(),
+            _ => {}
+        }
         self.composer.keep_removed_quotes_in_front(&self.state);
         let mut effects = Vec::new();
         match event {
@@ -176,6 +199,14 @@ impl AgentController {
                 | AgentEvent::EarlierTurns { .. }
         );
         let changed = self.state.apply(event, self.drawer_up);
+        if self.fetches.cancel_stale_start(&self.state) {
+            self.refuse(
+                "The available choices changed. Check them and send again.".into(),
+                &mut effects,
+            );
+        } else if resume_start && self.drawer_up && self.state.destination_chosen() && !self.state.list_view() {
+            self.send(&mut effects);
+        }
         if history && self.state.connected() {
             if changed {
                 self.in_hand.restore_history(&self.state, &mut effects);
@@ -339,6 +370,19 @@ impl AgentController {
 
     /// Handles an intent from the person or shell.
     pub(crate) fn handle_intent(&mut self, intent: AgentIntent) -> Vec<AgentEffect> {
+        if !matches!(
+            intent,
+            AgentIntent::RememberPlace { .. }
+                | AgentIntent::TakeKeyboard
+                | AgentIntent::DesktopSnapshot { .. }
+                | AgentIntent::DisplaysChanged(_)
+                | AgentIntent::AsksWaiting(_)
+                | AgentIntent::RootState { .. }
+                | AgentIntent::SharesState { stopped: false, .. }
+                | AgentIntent::ShareTakeHighlight(_)
+        ) {
+            self.fetches.cancel_start();
+        }
         self.composer.keep_removed_quotes_in_front(&self.state);
         let mut effects = Vec::new();
         match intent {
@@ -589,6 +633,9 @@ impl AgentController {
             }
             AgentIntent::AnswerWaiting(place) => {
                 self.answer_waiting(place, &mut effects);
+            }
+            AgentIntent::Action(ThreadAction::New) if !self.drawer_up && self.state.needs_first_run_card() => {
+                self.state.select_thread(None);
             }
             AgentIntent::Action(action) => {
                 self.apply_action(action, &mut effects);
