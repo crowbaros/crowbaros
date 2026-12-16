@@ -3,6 +3,7 @@ workspace: `.github/workflows/classify.py` (which decides which jobs and
 packages a change needs), `ci.yml` / `compositor.yml` structure, and the boot
 job's step that gives the files its cached build was made from an old time."""
 from contextlib import chdir, redirect_stdout
+import hashlib
 import io
 import json
 import os
@@ -132,6 +133,7 @@ class Changes(unittest.TestCase):
         self.assertEqual(self.needs(cli=True, base=self.first, head=head), {
             'code': 'false', 'lab_scripts': 'false', 'compositor': 'false',
             'boot': 'false', 'rust_packages': '', 'interface_packages': '', 'saved_appearance': 'false',
+            'spelling_desktop': 'false',
         })
 
     def test_the_saved_appearance_journey_runs_for_its_participants_and_inputs(self):
@@ -159,6 +161,28 @@ class Changes(unittest.TestCase):
         self.assertIn("if: needs.changes.outputs.saved_appearance == 'true'", workflow)
         self.assertIn(f'python3 {driver} --interface-packages', step_script('Check saved appearance'))
 
+    def test_desktop_spelling_runs_for_its_participants_and_inputs(self):
+        driver = 'libs/crowbar-spelling/tests/fixtures/desktop.py'
+        peers = {package for package, _ in runpy.run_path(str(REPO_ROOT / driver))['PEERS'].values()}
+        self.assertEqual(classify.SPELLING_PARTICIPANTS, peers)
+        dirs = {name: path for path, name in classify.load_workspace_graph(REPO_ROOT)[0].items()}
+        sources = [f'{dirs[name]}/src/main.rs' for name in sorted(peers)]
+        inputs = [driver, 'libs/crowbar-actions/src/spelling.rs', 'libs/crowbar-ui/src/spelling/field.rs',
+                  'base/desktop/spelling/SHA256SUMS']
+        before = self.first
+        for path in [*sources, *inputs, 'apps/calc/src/main.rs', 'lever/src/main.rs', 'README.md']:
+            with self.subTest(path=path):
+                head = self.commit({path: 'a change'})
+                needs = self.needs(base=before, head=head)
+                expected = 'true' if path in sources or path in inputs else 'false'
+                self.assertEqual(needs['spelling_desktop'], expected)
+                before = head
+        workflow = WORKFLOW.read_text()
+        self.assertIn("spelling_desktop: ${{ steps.classify.outputs.spelling_desktop }}", workflow)
+        self.assertIn("|| needs.changes.outputs.spelling_desktop == 'true'", workflow)
+        self.assertIn("if: needs.changes.outputs.spelling_desktop == 'true'", workflow)
+        self.assertIn(f'python3 {driver} --interface-packages', step_script('Check desktop spelling'))
+
     def test_the_root_license_runs_the_theme_notice_checks_and_their_dependents(self):
         _, rev_deps, gpui = classify.load_workspace_graph(REPO_ROOT)
         affected = classify.transitive_dependents({'crowbar-theme'}, rev_deps)
@@ -167,6 +191,7 @@ class Changes(unittest.TestCase):
             'code': 'true', 'lab_scripts': 'false', 'compositor': 'false', 'boot': 'false',
             'rust_packages': ' '.join(sorted(affected - gpui)),
             'interface_packages': ' '.join(sorted(affected & gpui)), 'saved_appearance': 'true',
+            'spelling_desktop': 'true',
         })
 
     def test_shipped_skill_markdown_runs_lab_scripts_and_boot(self):
@@ -176,6 +201,7 @@ class Changes(unittest.TestCase):
         self.assertEqual(self.needs(base=self.first, head=head), {
             'code': 'true', 'lab_scripts': 'true', 'compositor': 'false',
             'boot': 'true', 'rust_packages': '', 'interface_packages': '', 'saved_appearance': 'false',
+            'spelling_desktop': 'false',
         })
 
     def test_a_lab_script_runs_lab_scripts_alone(self):
@@ -183,6 +209,7 @@ class Changes(unittest.TestCase):
         self.assertEqual(self.needs(base=self.first, head=head), {
             'code': 'true', 'lab_scripts': 'true', 'compositor': 'false',
             'boot': 'false', 'rust_packages': '', 'interface_packages': '', 'saved_appearance': 'false',
+            'spelling_desktop': 'false',
         })
 
     def test_a_python_fixture_in_a_crate_runs_its_suite_and_the_python_checks(self):
@@ -202,6 +229,7 @@ class Changes(unittest.TestCase):
         self.assertEqual(self.needs(base=self.first, head=head), {
             'code': 'true', 'lab_scripts': 'false', 'compositor': 'true',
             'boot': 'true', 'rust_packages': '', 'interface_packages': '', 'saved_appearance': 'false',
+            'spelling_desktop': 'false',
         })
 
     def test_compositor_wire_and_protocols_run_dependent_rust_and_interface_crates(self):
@@ -684,15 +712,17 @@ class Changes(unittest.TestCase):
         self.assertEqual(needs['rust_packages'].split(), ['crowbar-calc'])
         self.assertEqual(needs['interface_packages'].split(), ['crowbaros-calc', 'crowbaros-shell'])
 
-    def test_gpui_patches_run_every_interface_crate(self):
-        head = self.commit({'third_party/gpui/patches/new.patch': 'patch\n'})
-        needs = self.needs(base=self.first, head=head)
-        self.assertEqual(needs['boot'], 'true')
-        self.assertEqual(needs['lab_scripts'], 'true')
-        self.assertEqual(needs['rust_packages'], '')
-        self.assertIn('crowbaros-shell', needs['interface_packages'].split())
-        self.assertIn('crowbaros-editor', needs['interface_packages'].split())
-        self.assertIn('crowbar-ui', needs['interface_packages'].split())
+    def test_gpui_patches_and_fontconfig_run_every_interface_crate(self):
+        _, _, gpui = classify.load_workspace_graph(REPO_ROOT)
+        for path in ('third_party/gpui/patches/new.patch', 'base/host/fontconfig.sh'):
+            with self.subTest(path=path):
+                before = self.git('rev-parse', 'HEAD')
+                head = self.commit({path: 'changed\n'})
+                needs = self.needs(base=before, head=head)
+                self.assertEqual(needs['boot'], 'true')
+                self.assertEqual(needs['lab_scripts'], 'true')
+                self.assertEqual(needs['rust_packages'], '')
+                self.assertEqual(needs['interface_packages'].split(), sorted(gpui))
 
     def test_base_scripts_run_lab_scripts_and_boot_only(self):
         head = self.commit({'base/host/image.sh': 'set -eu\n'})
@@ -700,6 +730,7 @@ class Changes(unittest.TestCase):
         self.assertEqual(needs, {
             'code': 'true', 'lab_scripts': 'true', 'compositor': 'false',
             'boot': 'true', 'rust_packages': '', 'interface_packages': '', 'saved_appearance': 'false',
+            'spelling_desktop': 'false',
         })
 
     def test_the_installer_the_crowbar_command_and_a_recipe_each_run_what_builds_on_them(self):
@@ -721,19 +752,24 @@ class Changes(unittest.TestCase):
         self.assertEqual(self.needs(base=recipe, head=readme)['code'], 'false')
 
     def test_a_change_to_ci_runs_lab_scripts_workspace_and_boot(self):
-        head = self.commit({'.github/workflows/ci.yml': 'name: CI\n'})
-        needs = self.needs(base=self.first, head=head)
-        self.assertEqual(needs['code'], 'true')
-        self.assertEqual(needs['lab_scripts'], 'true')
-        self.assertEqual(needs['boot'], 'true')
-        self.assertIn('crowbar-lever', needs['rust_packages'].split())
-        self.assertIn('crowbaros-shell', needs['interface_packages'].split())
+        for path in ('.github/workflows/ci.yml', '.github/workflows/cache/zstdmt'):
+            with self.subTest(path=path):
+                before = self.git('rev-parse', 'HEAD')
+                head = self.commit({path: 'changed'})
+                needs = self.needs(base=before, head=head)
+                self.assertEqual(needs['code'], 'true')
+                self.assertEqual(needs['lab_scripts'], 'true')
+                self.assertEqual(needs['boot'], 'true')
+                self.assertIn('crowbar-lever', needs['rust_packages'].split())
+                self.assertIn('crowbaros-shell', needs['interface_packages'].split())
 
-    def test_the_desktop_key_selects_the_boot_that_uses_it(self):
-        head = self.commit({'.github/workflows/desktop_key.py': 'print("build")\n'})
-        needs = self.needs(before=self.first, after=head)
-        self.assertEqual(needs['lab_scripts'], 'true')
-        self.assertEqual(needs['boot'], 'true')
+    def test_the_base_cache_scripts_select_the_boot_that_uses_them(self):
+        for name in ('desktop_key.py', 'void_cache.py'):
+            before = self.git('rev-parse', 'HEAD')
+            head = self.commit({f'.github/workflows/{name}': 'print("build")\n'})
+            needs = self.needs(before=before, after=head)
+            self.assertEqual(needs['lab_scripts'], 'true')
+            self.assertEqual(needs['boot'], 'true')
 
     def test_guardrail_config_and_manifest_changes_trigger_expected_jobs(self):
         for path in ('rustfmt.toml', 'clippy.toml'):
@@ -795,7 +831,23 @@ class Changes(unittest.TestCase):
         self.assertIn('cargo test --locked --all-features "${args[@]}"', text)
         key = next(line for line in text.splitlines() if 'key: ci-interface-' in line)
         self.assertIn("hashFiles('Cargo.lock'", key)
-        self.assertIn("hashFiles('Cargo.toml', 'libs/crowbar-ui/Cargo.toml', 'libs/crowbar-ui/src/**/*.rs')", key)
+        self.assertIn("hashFiles('Cargo.toml', 'libs/crowbar-ui/Cargo.toml', 'libs/crowbar-ui/src/**/*.rs', "
+                      "'.github/workflows/cache/zstdmt')", key)
+
+    def test_build_caches_compress_distant_repeats_and_restore_with_stock_unzstd(self):
+        path = self.repo / 'path'
+        (self.repo / 'target').mkdir()
+        env = dict(self.env, GITHUB_WORKSPACE=str(REPO_ROOT), GITHUB_PATH=str(path))
+        for job in ('Rust', 'Interface', 'desktop build'):
+            path.write_text('')
+            script = 'cargo() { :; }\n' + step_script(f'Prepare the {job} cache')
+            subprocess.run(['bash', '-e', '-c', script], cwd=self.repo, env=env, check=True)
+            self.assertEqual(path.read_text().splitlines(), [str(WORKFLOW_DIR / 'cache')])
+        block = hashlib.shake_256(b'build').digest(4 * 1024 * 1024)
+        tools = dict(env, PATH=f"{WORKFLOW_DIR / 'cache'}:{env['PATH']}")
+        packed = subprocess.check_output(['zstdmt', '-q', '-c'], input=block * 2, env=tools)
+        self.assertLess(len(packed), len(block) * 1.1)
+        self.assertEqual(subprocess.check_output(['unzstd', '-q', '-c'], input=packed, env=env), block * 2)
 
     def test_only_main_clears_incompatible_workspace_builds_before_rebuilding_interface(self):
         job = WORKFLOW.read_text().split('  shell:\n', 1)[1].split('  compositor:\n', 1)[0]
@@ -821,7 +873,7 @@ class Changes(unittest.TestCase):
             pc.write_text(f'Name: Fontconfig\nDescription: Fonts\nVersion: {version}\nLibs: -L{directory} -lfontconfig\n')
             env_file.write_text('')
             self.output.write_text('')
-            subprocess.run(['bash', '-e', '-c', script], cwd=self.repo, env=env, check=True)
+            subprocess.run(['bash', '-e', '-c', script], cwd=REPO_ROOT, env=env, check=True)
             tool = dict(line.split('=', 1) for line in env_file.read_text().splitlines())['PKG_CONFIG']
             key = dict(line.split('=', 1) for line in self.output.read_text().splitlines())['key']
             flags = subprocess.check_output([tool, '--libs', 'fontconfig'], text=True,
@@ -844,6 +896,36 @@ class Changes(unittest.TestCase):
         self.assertLess(job.index(step), job.index('Restore Cargo cache'))
         self.assertIn('id: fontconfig', job)
         self.assertIn('-${{ steps.fontconfig.outputs.key }}', job)
+
+    def test_the_void_build_tracks_the_contents_of_the_font_libraries(self):
+        script = (REPO_ROOT / 'base/host/build.sh').read_text()
+        self.assertIn('PKG_CONFIG=$(sh /src/base/host/fontconfig.sh /tmp /usr/lib/libfontconfig.so /usr/lib/libfreetype.so)', script)
+        self.assertIn('export PKG_CONFIG', script)
+        font, freetype = self.repo / 'libfontconfig.so', self.repo / 'libfreetype.so'
+        command = ['sh', REPO_ROOT / 'base/host/fontconfig.sh', self.repo, font, freetype]
+        env = dict(self.env, PKG_CONFIG_LIBDIR=str(self.repo), PKG_CONFIG_SYSTEM_LIBRARY_PATH='/usr/lib64')
+        (self.repo / 'fontconfig.pc').write_text(
+            'Name: Fontconfig\nDescription: Fonts\nVersion: 1\nLibs: -L/usr/lib64 -lfontconfig -lfreetype\n')
+
+        def tool():
+            return subprocess.check_output(command, env=env, text=True).strip()
+
+        font.write_bytes(b'fonts')
+        freetype.write_bytes(b'letters')
+        initial = tool()
+        flags = subprocess.check_output([initial, '--libs', 'fontconfig'], text=True,
+                                        env=dict(env, PKG_CONFIG_ALLOW_SYSTEM_LIBS='1'))
+        self.assertEqual(flags.split(), ['-lfontconfig', '-lfreetype'])
+        (self.repo / 'unrelated.so').touch()
+        font.touch()
+        self.assertEqual(tool(), initial)
+        font.write_bytes(b'other fonts')
+        changed = tool()
+        self.assertNotEqual(changed, initial)
+        freetype.write_bytes(b'other letters')
+        self.assertNotEqual(tool(), changed)
+        font.unlink()
+        self.assertNotEqual(subprocess.run(command, env=env, capture_output=True).returncode, 0)
 
     def test_guardrails_reuse_only_the_same_checker_and_scan_current_sources(self):
         job = WORKFLOW.read_text().split('  guardrails:\n', 1)[1].split('  rust:\n', 1)[0]
@@ -896,7 +978,7 @@ class Changes(unittest.TestCase):
         self.assertIn(f'LOCK: {lock}', job)
         self.assertIn("MANIFESTS: ${{ hashFiles('Cargo.toml', 'lever/Cargo.toml') }}", job)
         prefix = '${{ steps.rustc.outputs.prefix }}'
-        sources = "${{ hashFiles('lever/src/**/*.rs', 'libs/crowbar-theme/src/**/*.rs') }}"
+        sources = "${{ hashFiles('lever/src/**/*.rs', 'libs/crowbar-theme/src/**/*.rs', '.github/workflows/cache/zstdmt') }}"
         self.assertIn(f'key: {prefix}{sources}\n', job)
         self.assertIn(f'restore-keys: |\n            {prefix}\n            ci-rust-{lock}-\n            ci-rust-\n', job)
         self.assertIn(f'PREFIX: {prefix}\n', job)
@@ -914,6 +996,7 @@ class Changes(unittest.TestCase):
 
         cargo = 'cargo() { printf "%s\\n" "$*"; }\n'
         result = subprocess.run(['bash', '-e', '-c', cargo + script], cwd=self.repo,
+                                env=dict(self.env, GITHUB_WORKSPACE=str(self.repo), GITHUB_PATH=os.devnull),
                                 check=True, text=True, capture_output=True)
         self.assertEqual(result.stdout.splitlines(), [
             'clippy --locked --all-targets --all-features -p crowbar-lever -- -D warnings',
@@ -939,10 +1022,61 @@ class Changes(unittest.TestCase):
         self.assertTrue(named['root'].endswith(f'-{named["week"]}'))
         with chdir(REPO_ROOT):
             self.assertEqual(named['desktop'], desktop_key('HEAD'))
-        self.assertIn("key: base-packages-${{ steps.name.outputs.week }}-${{ hashFiles('base/config.json') }}\n",
-                      text)
+        self.assertIn("key: base-packages-${{ steps.name.outputs.week }}-"
+                      "${{ hashFiles('base/config.json', '.github/workflows/void_cache.py') }}\n", text)
         self.assertIn('restore-keys: base-packages-${{ steps.name.outputs.week }}-\n', text)
         self.assertEqual(text.count('base-packages-'), 3)
+
+    def test_the_void_cache_keeps_build_and_lab_packages_and_standalone_downloads(self):
+        job = WORKFLOW.read_text().split('  boot:\n', 1)[1].split('  prune:\n', 1)[0]
+        step = 'Prepare the Void package cache'
+        self.assertLess(job.index('Build, boot, and check Base'), job.index(step))
+        self.assertLess(job.index(step), job.index('Save the Void packages'))
+        self.assertIn(f"- name: {step}\n        if: steps.packages.outputs.cache-hit != 'true'\n", job)
+        self.assertEqual(job.count('path: ~/.cache/crowbaros/void\n'), 2)
+        cache = Path(self.env['HOME']) / '.cache/crowbaros/void'
+        cache.mkdir(parents=True)
+        staging = self.repo / 'temp'
+        staging.mkdir()
+        config = json.loads((REPO_ROOT / 'base/config.json').read_text())
+
+        def download(tool):
+            return config[tool + '_sha256'] + '-' + config[tool + '_url'].rsplit('/', 1)[1]
+
+        query = f'xbps-static-{config["xbps_static_sha256"]}/usr/bin/xbps-query.static'
+        archives = {download(tool) for tool in ('rust', 'opencode', 'xbps_static')}
+        archives.update({'packages/kernel-1_1.x86_64.xbps', 'packages/kernel-1_1.x86_64.xbps.sig2',
+                         'packages/icons-3_1.noarch.xbps'})
+        kept = {download('appimage_runtime'), download('opencode_license'), 'pin-en_US.dic', 'unrelated.tar.xz',
+                'packages/kernel-1_2.x86_64.xbps', 'packages/shared-1_1.x86_64.xbps', 'packages/shared-1_1.x86_64.xbps.sig2',
+                'packages/lab-9_1.noarch.xbps', 'packages/gcc-2_1.x86_64.xbps', 'rust-pin-toolchain/bin/rustc',
+                'opencode-pin/opencode', query}
+        for name in archives | kept:
+            (cache / name).parent.mkdir(parents=True, exist_ok=True)
+            (cache / name).touch()
+        tool = cache / query
+        tool.chmod(0o755)
+
+        def prepare(builder, *, check=True):
+            tool.write_text('#!/bin/sh\n'
+                            'case "$*" in\n'
+                            '  "-r "*/rootfs" -l") printf "ii kernel-1_1 K\\nii shared-1_1 S\\nii icons-3_1 I\\n" ;;\n'
+                            f'  "-r "*/buildroot" -l") {builder} ;;\n'
+                            '  *) exit 1 ;;\n'
+                            'esac\n')
+            return subprocess.run(['bash', '-e', '-c', step_script(step)], cwd=REPO_ROOT, check=check,
+                                  env=dict(self.env, RUNNER_TEMP=str(staging)), text=True, capture_output=True)
+
+        for failure in ('exit 0', 'exit 1'):
+            self.assertNotEqual(prepare(failure, check=False).returncode, 0)
+            self.assertFalse(list(staging.iterdir()))
+            self.assertEqual({str(p.relative_to(cache)) for p in cache.rglob('*') if p.is_file()}, archives | kept)
+        (cache / 'packages/kernel-1_1.x86_64.xbps').write_bytes(b'kernel')
+        for size in (6, 0):
+            result = prepare('printf "ii gcc-2_1 G\\nii shared-1_1 S\\n"')
+            self.assertIn(f'({size} bytes)', result.stdout)
+            self.assertEqual({p.name for p in staging.iterdir()}, {Path(p).name for p in archives})
+            self.assertEqual({str(p.relative_to(cache)) for p in cache.rglob('*') if p.is_file()}, kept)
 
     def run_prune(self, caches, env):
         env = dict(env)
@@ -970,6 +1104,7 @@ class Changes(unittest.TestCase):
                 'if args[:2] == ["cache", "delete"]:\n'
                 '    open(here + "/deleted", "a").write(args[2] + "\\n")\n'
                 '    sys.exit(0)\n'
+                'assert args[args.index("--ref") + 1] == "refs/heads/main", args\n'
                 'key = args[args.index("--key") + 1]\n'
                 'fields = args[args.index("--json") + 1].split(",")\n'
                 'rows = [c for c in json.load(open(here + "/caches.json")) if c["key"].startswith(key)]\n'
@@ -1017,6 +1152,34 @@ class Changes(unittest.TestCase):
         self.assertIn('          PACKAGES_KEY: ${{ needs.boot.outputs.packages-key }}\n', text)
         self.assertIn('      actions: write\n      contents: read\n', text)
 
+    def test_prune_only_replaces_confirmed_rust_and_interface_builds_on_main(self):
+        caches = [{'id': n, 'key': key} for n, key in enumerate((
+            'ci-rust-current', 'ci-rust-old', 'ci-interface-current', 'ci-interface-old',
+            'ci-guardrails-old', 'ci-compositor-old', 'base-build-old', 'ci-rustic-other'))]
+        keys = {'RUST_KEY': 'ci-rust-current', 'INTERFACE_KEY': 'ci-interface-current'}
+        for available, expected in [
+            (keys, [1, 3]),
+            ({'RUST_KEY': 'ci-rust-current'}, [1]),
+            ({**keys, 'RUST_KEY': 'ci-rust-missing'}, [3]),
+            ({**keys, 'INTERFACE_KEY': 'ci-rust-current'}, [1]),
+            ({**keys, 'TIP': 'newer'}, []),
+            ({**keys, 'TIP': ''}, []),
+            ({}, []),
+        ]:
+            with self.subTest(available=available):
+                ran, deleted = self.run_prune(caches, available)
+                self.assertEqual(ran.returncode, 0, ran.stdout + ran.stderr)
+                self.assertEqual(deleted, expected)
+
+        text = WORKFLOW.read_text()
+        job = text.split('  prune:\n', 1)[1].split('  gate:\n', 1)[0]
+        self.assertIn('needs: [boot, rust, shell]', job)
+        self.assertIn("if: github.event_name != 'pull_request' && !cancelled() && needs.boot.result == 'success'", job)
+        self.assertNotIn('uses:', job)
+        for name, kind in [('rust', 'RUST'), ('shell', 'INTERFACE')]:
+            self.assertIn(f"{kind}_KEY: ${{{{ needs.{name}.result == 'success' && needs.{name}.outputs.cache-key || '' }}}}", job)
+        self.assertEqual(text.count('cache-key: ${{ steps.cache.outputs.cache-primary-key }}'), 2)
+
     def test_prune_keeps_the_verified_build_even_when_a_newer_one_exists(self):
         builds = [{'id': 10 + n, 'key': f'base-build-x-{n}', 'created_at': str(n)} for n in range(3)]
         keys = {'BUILD_KEY': 'base-build-x-1', 'ROOT_KEY': '', 'PACKAGES_KEY': ''}
@@ -1030,7 +1193,7 @@ class Changes(unittest.TestCase):
             self.assertEqual(deleted, [], unusable)
         text = WORKFLOW.read_text()
         self.assertIn('BUILD_KEY: ${{ needs.boot.outputs.build-key }}', text)
-        self.assertIn('build-key: ${{ steps.align.outputs.reuse || steps.build.outputs.cache-primary-key }}', text)
+        self.assertIn('build-key: ${{ steps.build.outputs.cache-primary-key }}', text)
 
     def test_a_failed_prune_still_reports_too_many_builds(self):
         builds = [{'id': n, 'key': f'base-build-x-{n}', 'created_at': str(n)} for n in range(5)]
@@ -1167,6 +1330,7 @@ class Changes(unittest.TestCase):
         self.assertEqual(needs['compositor'], 'true')
         self.assertEqual(needs['boot'], 'true')
         self.assertEqual(needs['saved_appearance'], 'true')
+        self.assertEqual(needs['spelling_desktop'], 'true')
         self.assertIn('crowbar-lever', needs['rust_packages'].split())
         self.assertIn('crowbaros-shell', needs['interface_packages'].split())
 
@@ -1178,6 +1342,7 @@ class Changes(unittest.TestCase):
         self.assertEqual(needs['compositor'], 'true')
         self.assertEqual(needs['boot'], 'true')
         self.assertEqual(needs['saved_appearance'], 'true')
+        self.assertEqual(needs['spelling_desktop'], 'true')
         self.assertIn('crowbar-lever', needs['rust_packages'].split())
         self.assertIn('crowbaros-shell', needs['interface_packages'].split())
 
@@ -1283,7 +1448,7 @@ class CachedBuildTimes(unittest.TestCase):
             path.write_text(stamp + '\n')
         return subprocess.run(
             ['bash', '-e', '-c', step_script('Give the files the cached build was made from an old time')],
-            cwd=self.repo, env=dict(self.env, RESTORED=restored, PRIMARY=self.key(), GITHUB_OUTPUT=str(self.output)),
+            cwd=self.repo, env=dict(self.env, RESTORED=restored, GITHUB_OUTPUT=str(self.output)),
             check=True,
             capture_output=True, text=True).stdout
 
@@ -1331,7 +1496,6 @@ class CachedBuildTimes(unittest.TestCase):
         self.assertEqual(restored, self.key())
         out = self.run_step(restored, self.built)
         self.assertIn('Files changed since', out)
-        self.assertEqual(self.output.read_text().strip(), f'reuse={restored}')
         self.assertEqual(self.mtime('compositor/src/wire.rs'), OLD)
         self.assertEqual(self.mtime('third_party/gpui/gpui-source/lib.rs'), OLD)
         self.assertGreater(self.mtime('compositor/src/main.rs'), OLD)
@@ -1342,7 +1506,7 @@ class CachedBuildTimes(unittest.TestCase):
         self.assertEqual(self.key(self.built), self.key())
         restored = 'base-build-' + 'a' * 64 + '-' + self.built
         self.run_step(restored)
-        self.assertEqual(self.output.read_text().strip(), f'reuse={restored}')
+        self.assertEqual(self.mtime('compositor/src/wire.rs'), OLD)
         self.assertGreater(self.mtime('base/config.json'), OLD)
 
     def test_a_different_build_environment_or_recipe_names_a_different_archive(self):
@@ -1353,7 +1517,8 @@ class CachedBuildTimes(unittest.TestCase):
                 self.commit({'base/config.json': json.dumps({**self.config, key: change})})
                 self.assertNotEqual(self.key(), original)
         self.commit({'base/config.json': json.dumps(self.config)})
-        for path in ['base/host/build.sh', 'Cargo.lock', 'compositor/Cargo.lock',
+        for path in ['base/host/build.sh', 'base/host/fontconfig.sh', '.github/workflows/cache/zstdmt',
+                     'Cargo.lock', 'compositor/Cargo.lock',
                      'third_party/gpui/packaging/prepare-gpui.py', 'third_party/gpui/patches/still.patch']:
             with self.subTest(path=path):
                 before = self.key()
@@ -1363,9 +1528,13 @@ class CachedBuildTimes(unittest.TestCase):
     def test_only_a_successful_boot_can_stamp_and_save_an_archive(self):
         job = WORKFLOW.read_text().split('  boot:\n', 1)[1].split('  prune:\n', 1)[0]
         boot = 'Build, boot, and check Base'
-        guard = "if: steps.build.outputs.cache-hit != 'true' && steps.align.outputs.reuse == ''"
+        guard = "if: steps.build.outputs.cache-hit != 'true'"
+        prepare = 'Prepare the desktop build cache'
+        self.assertIn(f"- name: {prepare}\n        {guard}\n", job)
         self.assertIn(f"- name: Save the desktop's build\n        {guard}\n", job)
-        self.assertLess(job.index(boot), job.index("Save the desktop's build"))
+        self.assertLess(job.index(boot), job.index(prepare))
+        self.assertLess(job.index(prepare), job.index("Save the desktop's build"))
+        self.assertIn('key: ${{ steps.build.outputs.cache-primary-key }}', job.split("Save the desktop's build")[1])
         stamp = self.origin / '.lab/base/target/.ci-built-sha'
         stamp.parent.mkdir(parents=True)
         script = step_script(boot)
@@ -1377,11 +1546,16 @@ class CachedBuildTimes(unittest.TestCase):
             self.assertEqual(stamp.exists(), status == 0)
         self.assertEqual(stamp.read_text().strip(), self.built)
 
-    def test_other_build_inputs_can_seed_the_build_but_need_a_new_archive(self):
+    def test_a_fallback_can_seed_the_build_without_replacing_the_primary_key(self):
+        older = 'base-build-' + 'b' * 64
+        self.assertNotEqual(older, self.key())
+        self.run_step(older, self.built)
+        self.assertEqual(self.mtime('compositor/src/wire.rs'), OLD)
+        self.assertEqual(self.output.read_text(), '')
         self.commit({'Cargo.lock': 'a different lockfile'})
         self.run_step(self.key(self.built), self.built)
         self.assertEqual(self.mtime('compositor/src/wire.rs'), OLD)
-        self.assertEqual(self.output.read_text(), '')
+        self.assertGreater(self.mtime('Cargo.lock'), OLD)
 
     def test_a_changed_patch_leaves_gpui_looking_new(self):
         self.commit({'third_party/gpui/patches/still.patch': 'another patch\n'})

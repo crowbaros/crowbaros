@@ -11,7 +11,8 @@ def desktop_key(revision):
     digest = hashlib.sha256(json.dumps(inputs, sort_keys=True).encode())
     digest.update(subprocess.check_output([
         'git', 'ls-tree', '-z', revision, '--', 'Cargo.lock', 'compositor/Cargo.lock',
-        'base/host/build.sh', 'third_party/gpui/packaging', 'third_party/gpui/patches',
+        'base/host/build.sh', 'base/host/fontconfig.sh', '.github/workflows/cache/zstdmt',
+        'third_party/gpui/packaging', 'third_party/gpui/patches',
     ]))
     return digest.hexdigest()
 

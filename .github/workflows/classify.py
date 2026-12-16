@@ -32,6 +32,12 @@ APPEARANCE_PARTICIPANTS = {
     "crowbaros-theme-studio",
     "crowbaros-viewer",
 }
+SPELLING_PARTICIPANTS = {
+    "crowbar-launcher",
+    "crowbaros-editor",
+    "crowbaros-shell",
+    "crowbaros-studio-settings",
+}
 GLOBAL_FILES = {
     b"Cargo.toml",
     b"Cargo.lock",
@@ -39,6 +45,7 @@ GLOBAL_FILES = {
     b"clippy.toml",
     b".github/workflows/ci.yml",
     b".github/workflows/classify.py",
+    b".github/workflows/cache/zstdmt",
 }
 GPUI_PATCH_PREFIXES = (b"third_party/gpui/patches/", b"third_party/gpui/packaging/")
 LAB_SCRIPT_PREFIXES = (
@@ -64,6 +71,7 @@ BOOT_ROOT_EXACT = {
     b".github/workflows/ci.yml",
     b".github/workflows/classify.py",
     b".github/workflows/desktop_key.py",
+    b".github/workflows/void_cache.py",
     b"base/config.json",
 }
 SAFE_LOG_RE = re.compile(rb"[^A-Za-z0-9._/-]")
@@ -320,6 +328,7 @@ def classify(repo_root, env):
             "rust_packages": " ".join(non_gpui_all),
             "interface_packages": " ".join(gpui_all),
             "saved_appearance": "true",
+            "spelling_desktop": "true",
         }, []
 
     code = False
@@ -388,7 +397,7 @@ def classify(repo_root, env):
                 lab_scripts = True
             matched = True
 
-        if any(f.startswith(prefix) for prefix in GPUI_PATCH_PREFIXES):
+        if f == b"base/host/fontconfig.sh" or f.startswith(GPUI_PATCH_PREFIXES):
             seed_pkgs |= gpui_pkgs
             boot = True
             matched = True
@@ -442,6 +451,7 @@ def classify(repo_root, env):
         "rust_packages": " ".join(rust_pkgs),
         "interface_packages": " ".join(iface_pkgs),
         "saved_appearance": "true" if affected & APPEARANCE_PARTICIPANTS else "false",
+        "spelling_desktop": "true" if affected & SPELLING_PARTICIPANTS else "false",
     }, logs
 
 

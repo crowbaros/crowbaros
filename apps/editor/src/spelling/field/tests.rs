@@ -455,3 +455,106 @@ fn idle_tabs_reuse_the_worker_until_the_buffer_or_dictionary_changes(cx: &mut Te
     win.simulate_keystrokes("ctrl-tab");
     assert!(!second.same(&worker(win)));
 }
+
+#[gpui::test]
+#[ignore = "peer for the spelling desktop check"]
+fn desktop(cx: &mut TestAppContext) {
+    use crate::spelling::{change, subscribe};
+    use crowbar_actions::spelling::SpellingPaths;
+    use crowbar_ui::spelling::desktop::{Desktop, Stage, Updates};
+
+    let (stage, mut desktop) = Desktop::connect().unwrap();
+    let paths = SpellingPaths::for_user().unwrap();
+    let (seen, changes) = std::sync::mpsc::channel();
+    let _watch = subscribe(paths.clone(), move |snapshot| seen.send(snapshot).is_ok()).unwrap();
+    let updates = cx.update(|cx| Updates::install(changes, move |edit| change(&paths, edit), cx));
+    updates
+        .deliver(true, if stage == Stage::Remove { &["Omarchy"] } else { &[] })
+        .unwrap();
+    cx.run_until_parked();
+    let (editor, win) = open(cx, vec![]);
+    match stage {
+        Stage::Add => {
+            win.simulate_input("instalation Omachry");
+            assert_first_word_marked(&editor, win);
+            let file = std::env::current_dir().unwrap().join("draft.md");
+            win.simulate_keystrokes("ctrl-s");
+            win.simulate_new_path_selection(|_| Some(file.clone()));
+            win.run_until_parked();
+            assert_eq!(std::fs::read_to_string(&file).unwrap(), "instalation Omachry");
+            win.simulate_keystrokes("menu");
+            assert!(offers(win, "Ignore"));
+            assert!(!offers(win, "Omarchy"));
+            desktop.meet("retry").unwrap();
+            updates.deliver(true, &["Omarchy"]).unwrap();
+            assert!(!offers(win, "Ignore"));
+            assert_eq!(marks(&editor, win), [0..11, 12..19]);
+            win.simulate_keystrokes("shift-f10");
+            assert!(offers(win, "Omarchy"));
+            win.simulate_keystrokes("enter");
+            assert_eq!(text(&editor, win), "instalation Omarchy");
+            win.simulate_keystrokes("ctrl-z");
+            assert_eq!(text(&editor, win), "instalation Omachry");
+            win.simulate_keystrokes("ctrl-shift-z");
+            assert_eq!(text(&editor, win), "instalation Omarchy");
+        }
+        Stage::Remove => {
+            win.simulate_input("Omarchy");
+            win.simulate_keystrokes("menu");
+            assert!(offers(win, "Remove from Dictionary"));
+            desktop.meet("remove").unwrap();
+            win.simulate_keystrokes("enter");
+            win.run_until_parked();
+            updates.deliver(true, &[]).unwrap();
+            assert!(!marks(&editor, win).is_empty());
+            win.simulate_keystrokes("ctrl-a");
+            win.simulate_input("Omachry");
+            win.simulate_keystrokes("menu");
+            assert!(offers(win, "Ignore"));
+            assert!(!offers(win, "Omarchy"));
+            win.simulate_keystrokes("escape ctrl-a");
+            let paste = "instalation 📚\n".repeat(5100);
+            let buffer = win.update(|_, cx| editor.read(cx).tab().buffer.clone());
+            win.update(|w, cx| {
+                buffer.update(cx, |input, cx| input.replace_text_in_range(None, &paste, w, cx));
+            });
+            win.update(|_, cx| {
+                let writing = editor.read(cx).writing.as_ref().unwrap();
+                assert!(writing.task.as_ref().is_some_and(|task| !task.is_ready()));
+            });
+            let previous = win.update(|_, cx| crowbar_ui::spelling::Dictionary::current(cx).unwrap());
+            desktop.meet("paste").unwrap();
+            updates.deliver(false, &[]).unwrap();
+            assert!(marks(&editor, win).is_empty());
+            assert_eq!(text(&editor, win), paste);
+            assert!(!previous.is_current());
+            desktop.meet("disabled").unwrap();
+            updates.deliver(true, &[]).unwrap();
+            assert!(!marks(&editor, win).is_empty());
+            assert_eq!(text(&editor, win), paste);
+        }
+        Stage::Recover => {
+            let file = std::env::current_dir().unwrap().join("article.txt");
+            win.simulate_input("instalation ");
+            assert!(marks(&editor, win).is_empty());
+            Desktop::assert_quiet(win);
+            win.simulate_keystrokes("ctrl-s");
+            win.simulate_new_path_selection(|_| Some(file.clone()));
+            win.run_until_parked();
+            assert_eq!(std::fs::read_to_string(&file).unwrap(), "instalation ");
+            desktop.meet("corrupt").unwrap();
+            win.simulate_input("Omarchy ");
+            assert!(marks(&editor, win).is_empty());
+            Desktop::assert_quiet(win);
+            win.simulate_keystrokes("ctrl-s");
+            win.run_until_parked();
+            let saved = "instalation Omarchy ";
+            assert_eq!(std::fs::read_to_string(&file).unwrap(), saved);
+            desktop.meet("repair").unwrap();
+            win.simulate_input("the ");
+            assert_eq!(marks(&editor, win), [0..11, 12..19]);
+            assert_eq!(text(&editor, win), format!("{saved}the "));
+            assert_eq!(std::fs::read_to_string(&file).unwrap(), saved);
+        }
+    }
+}

@@ -43,6 +43,7 @@ jobs:
       rust_packages: ${{ steps.classify.outputs.rust_packages }}
       interface_packages: ${{ steps.classify.outputs.interface_packages }}
       saved_appearance: ${{ steps.classify.outputs.saved_appearance }}
+      spelling_desktop: ${{ steps.classify.outputs.spelling_desktop }}
       compositor: ${{ steps.classify.outputs.compositor }}
       boot: ${{ steps.classify.outputs.boot }}
     steps:
@@ -179,6 +180,8 @@ jobs:
     if: needs.changes.outputs.rust_packages != ''
     runs-on: ubuntu-24.04
     timeout-minutes: 20
+    outputs:
+      cache-key: ${{ steps.cache.outputs.cache-primary-key }}
     env:
       CROWBAR_HOST_BUS_TESTS: "1"
       RUST_PACKAGES_ALL: "crowbar-actions crowbar-agent crowbar-calc crowbar-cli crowbar-fs crowbar-helpers crowbar-ipc crowbar-launcher crowbar-lever crowbar-notify crowbar-person crowbar-portal crowbar-protocol crowbar-spelling crowbar-theme crowbar-vendor-apps xtask"
@@ -210,7 +213,7 @@ jobs:
             ~/.cargo/git
             ~/.cache/crowbaros/gpui
             target
-          key: ${{ steps.rustc.outputs.prefix }}${{ hashFiles('lever/src/**/*.rs', 'libs/crowbar-theme/src/**/*.rs') }}
+          key: ${{ steps.rustc.outputs.prefix }}${{ hashFiles('lever/src/**/*.rs', 'libs/crowbar-theme/src/**/*.rs', '.github/workflows/cache/zstdmt') }}
           restore-keys: |
             ${{ steps.rustc.outputs.prefix }}
             ci-rust-${{ hashFiles('Cargo.lock') }}-
@@ -291,6 +294,7 @@ jobs:
           cargo clippy --locked -p crowbar-lever -- -D warnings
           cargo test --locked --all-features -p crowbar-lever --no-run
           git rev-parse HEAD > target/.ci-built-sha
+          echo "$GITHUB_WORKSPACE/.github/workflows/cache" >> "$GITHUB_PATH"
 
       - name: Save Cargo cache
         if: github.event_name != 'pull_request' && steps.selection.outputs.save == 'true'
@@ -307,9 +311,11 @@ jobs:
   shell:
     name: Interface
     needs: changes
-    if: needs.changes.outputs.interface_packages != '' || needs.changes.outputs.saved_appearance == 'true'
+    if: needs.changes.outputs.interface_packages != '' || needs.changes.outputs.saved_appearance == 'true' || needs.changes.outputs.spelling_desktop == 'true'
     runs-on: ubuntu-24.04
     timeout-minutes: 30
+    outputs:
+      cache-key: ${{ steps.cache.outputs.cache-primary-key }}
     env:
       INTERFACE_PACKAGES_ALL: "crowbar-ui crowbaros-calc crowbaros-editor crowbaros-files crowbaros-lever-settings crowbaros-monitor crowbaros-shell crowbaros-software crowbaros-studio-settings crowbaros-theme-studio crowbaros-viewer"
     steps:
@@ -338,19 +344,9 @@ jobs:
       - name: Use the linker defaults for Fontconfig
         id: fontconfig
         run: |
-          set -o pipefail
-          version=$(pkg-config --modversion fontconfig)
-          flags=$(pkg-config --libs --cflags fontconfig)
-          key=$(printf '%s\n' "$version" "$flags" | sha256sum | cut -c1-16)
-          tool="$RUNNER_TEMP/pkg-config-$key"
-          cat > "$tool" <<'SH'
-          #!/bin/sh
-          case " $* " in *" fontconfig "*) unset PKG_CONFIG_ALLOW_SYSTEM_LIBS ;; esac
-          exec pkg-config "$@"
-          SH
-          chmod +x "$tool"
+          tool=$(sh base/host/fontconfig.sh "$RUNNER_TEMP")
           echo "PKG_CONFIG=$tool" >> "$GITHUB_ENV"
-          echo "key=$key" >> "$GITHUB_OUTPUT"
+          echo "key=${tool##*-}" >> "$GITHUB_OUTPUT"
 
       - name: Restore Cargo cache
         id: cache
@@ -361,7 +357,7 @@ jobs:
             ~/.cargo/git
             ~/.cache/crowbaros/gpui
             target
-          key: ci-interface-${{ hashFiles('Cargo.lock', 'third_party/gpui/patches/*', 'third_party/gpui/packaging/prepare-gpui.py') }}-${{ steps.rustc.outputs.key }}-${{ steps.fontconfig.outputs.key }}-${{ hashFiles('Cargo.toml', 'libs/crowbar-ui/Cargo.toml', 'libs/crowbar-ui/src/**/*.rs') }}
+          key: ci-interface-${{ hashFiles('Cargo.lock', 'third_party/gpui/patches/*', 'third_party/gpui/packaging/prepare-gpui.py') }}-${{ steps.rustc.outputs.key }}-${{ steps.fontconfig.outputs.key }}-${{ hashFiles('Cargo.toml', 'libs/crowbar-ui/Cargo.toml', 'libs/crowbar-ui/src/**/*.rs', '.github/workflows/cache/zstdmt') }}
           restore-keys: |
             ci-interface-${{ hashFiles('Cargo.lock', 'third_party/gpui/patches/*', 'third_party/gpui/packaging/prepare-gpui.py') }}-
             ci-interface-
@@ -473,9 +469,17 @@ jobs:
           read -ra packages <<< "$INTERFACE_PACKAGES_ALL"
           python3 libs/crowbar-theme/tests/fixtures/saved-appearance/journey.py --interface-packages "${packages[@]}"
 
-      - name: Record cache revision
+      - name: Check desktop spelling
+        if: needs.changes.outputs.spelling_desktop == 'true'
+        run: |
+          read -ra packages <<< "$INTERFACE_PACKAGES_ALL"
+          python3 libs/crowbar-spelling/tests/fixtures/desktop.py --interface-packages "${packages[@]}"
+
+      - name: Prepare the Interface cache
         if: github.event_name != 'pull_request' && steps.cache.outputs.cache-hit != 'true'
-        run: git rev-parse HEAD > target/.ci-built-sha
+        run: |
+          git rev-parse HEAD > target/.ci-built-sha
+          echo "$GITHUB_WORKSPACE/.github/workflows/cache" >> "$GITHUB_PATH"
 
       - name: Save Cargo cache
         if: github.event_name != 'pull_request' && steps.cache.outputs.cache-hit != 'true'
@@ -504,7 +508,7 @@ jobs:
     outputs:
       root-key: ${{ steps.root.outputs.cache-primary-key }}
       packages-key: ${{ steps.packages.outputs.cache-primary-key }}
-      build-key: ${{ steps.align.outputs.reuse || steps.build.outputs.cache-primary-key }}
+      build-key: ${{ steps.build.outputs.cache-primary-key }}
     steps:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -581,7 +585,7 @@ jobs:
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ~/.cache/crowbaros/void
-          key: base-packages-${{ steps.name.outputs.week }}-${{ hashFiles('base/config.json') }}
+          key: base-packages-${{ steps.name.outputs.week }}-${{ hashFiles('base/config.json', '.github/workflows/void_cache.py') }}
           restore-keys: base-packages-${{ steps.name.outputs.week }}-
 
       - name: Restore the desktop's build
@@ -598,9 +602,7 @@ jobs:
 
       # Reset unchanged file mtimes to @946684800 so Cargo reuses restored target artifacts (tested in test_ci.py).
       - name: Give the files the cached build was made from an old time
-        id: align
         env:
-          PRIMARY: ${{ steps.build.outputs.cache-primary-key }}
           RESTORED: ${{ steps.build.outputs.cache-matched-key }}
         run: |
           built=
@@ -621,9 +623,6 @@ jobs:
           git ls-files -z | xargs -0 -r touch -h -c -d "$old" --
           if ! grep -qzE '^third_party/gpui/(packaging|patches)/' "$changed"; then
             find third_party/gpui/gpui-source -exec touch -h -d "$old" {} +
-            if digest=$(python3 .github/workflows/desktop_key.py "$built") && [ "base-build-$digest" = "$PRIMARY" ]; then
-              echo "reuse=$RESTORED" >> "$GITHUB_OUTPUT"
-            fi
           fi
           xargs -0 -r touch -h -c -- < "$changed"
           echo "Files changed since $built: $(tr -cd '\0' < "$changed" | wc -c)"
@@ -646,6 +645,11 @@ jobs:
           include-hidden-files: true
           if-no-files-found: ignore
 
+      - name: Prepare the Void package cache
+        if: steps.packages.outputs.cache-hit != 'true'
+        run: |
+          python3 .github/workflows/void_cache.py .lab/base ~/.cache/crowbaros/void "$RUNNER_TEMP"
+
       - name: Save the Void packages
         if: steps.packages.outputs.cache-hit != 'true'
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
@@ -665,8 +669,13 @@ jobs:
           path: ~/.cache/crowbaros/root.tar.zst
           key: ${{ steps.root.outputs.cache-primary-key }}
 
+      - name: Prepare the desktop build cache
+        if: steps.build.outputs.cache-hit != 'true'
+        run: |
+          echo "$GITHUB_WORKSPACE/.github/workflows/cache" >> "$GITHUB_PATH"
+
       - name: Save the desktop's build
-        if: steps.build.outputs.cache-hit != 'true' && steps.align.outputs.reuse == ''
+        if: steps.build.outputs.cache-hit != 'true'
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: |
@@ -678,8 +687,8 @@ jobs:
 
   prune:
     name: Old builds
-    needs: boot
-    if: github.event_name != 'pull_request'
+    needs: [boot, rust, shell]
+    if: github.event_name != 'pull_request' && !cancelled() && needs.boot.result == 'success'
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     permissions:
@@ -693,9 +702,12 @@ jobs:
           ROOT_KEY: ${{ needs.boot.outputs.root-key }}
           PACKAGES_KEY: ${{ needs.boot.outputs.packages-key }}
           BUILD_KEY: ${{ needs.boot.outputs.build-key }}
+          RUST_KEY: ${{ needs.rust.result == 'success' && needs.rust.outputs.cache-key || '' }}
+          INTERFACE_KEY: ${{ needs.shell.result == 'success' && needs.shell.outputs.cache-key || '' }}
         run: |
           old=
-          for kept in "base-root- $ROOT_KEY" "base-packages- $PACKAGES_KEY" "base-build- $BUILD_KEY"; do
+          for kept in "base-root- $ROOT_KEY" "base-packages- $PACKAGES_KEY" "base-build- $BUILD_KEY" \
+                      "ci-rust- $RUST_KEY" "ci-interface- $INTERFACE_KEY"; do
             kind=${kept%% *}
             key=${kept#* }
             case $key in "$kind"?*) ;; *) echo "No $kind key to keep, so none is deleted."; continue ;; esac
@@ -704,11 +716,11 @@ jobs:
           done
           tip=$(gh api "repos/$GH_REPO/git/ref/heads/main" --jq .object.sha) || tip=
           if [ "$tip" != "$GITHUB_SHA" ]; then
-            echo "A later boot of main will prune the Base caches."
+            echo "A later boot of main will prune the caches."
             exit 0
           fi
           for id in $old; do
-            gh cache delete "$id" || echo "Base cache $id was not deleted."
+            gh cache delete "$id" || echo "Cache $id was not deleted."
           done
           left=$(gh cache list --ref refs/heads/main --key base-build- --limit 100 --json id --jq length)
           echo "Builds main keeps: $left"

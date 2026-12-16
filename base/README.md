@@ -102,12 +102,14 @@ running system stays until the next boot.
 - Downloads: `~/.cache/crowbaros/void`. The static xbps is pinned by SHA-256
   and refused if it does not match. Each pin's archive and unpacked copy are
   kept under the pin's name, so a new pin is never served the last one's, and
-  checkouts with different pins share the cache. CI keeps the downloaded
-  packages for a week (`base-packages-<ISO week>-<config.json digest>`), and
-  the first boot job of a new week downloads them again, so the cache holds
-  only what Void's `current` offered that week. Each passing boot of main's
-  newest commit keeps only the packages and the root it used, and deletes
-  main's others.
+  checkouts with different pins share the cache. CI keeps the installed tools,
+  standalone downloads and packages for the build root and lab under a weekly
+  key derived from [the pins and package lists](config.json) and
+  [the cache script](../.github/workflows/void_cache.py). Packages used only
+  to install the Void root travel in the finished root. If that root is
+  missing, the build downloads those packages again. The first boot each
+  week starts fresh against Void's `current`. After a successful boot of
+  main's newest commit, CI deletes the package and root caches it supersedes.
 - The root, build root, Cargo target, build image, clean disk, SSH key and boot
   logs live in `.lab/base/`, outside git. The build root and the target are
   kept, so the next build starts from them. A persistent boot makes this

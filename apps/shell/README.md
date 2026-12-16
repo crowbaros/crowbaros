@@ -608,7 +608,11 @@ historical behavior evidence, not a current Fedora workflow.
   or answer, including across thread switches and hiding the drawer.
   In a title or comment it lasts until you finish or cancel that edit.
   **Add to Dictionary** saves the word across apps. On a learned word,
-  **Remove from Dictionary** reverses that choice.
+  **Remove from Dictionary** reverses that choice. Both choices update
+  open [Editor documents](../editor/README.md#spelling). If saving a word
+  fails, Enter retries and Escape closes the menu. Your draft stays intact.
+  If the dictionary cannot load, you can still type and send. Check
+  [Input](../studio-settings/README.md#input-and-power) for the status.
 - The message box holds many lines: Enter sends, Shift+Enter begins a new
   line, and pasted text keeps its lines. It grows with what it holds, to
   eight lines, and then scrolls. What the person typed in a thread and did
@@ -1384,6 +1388,8 @@ the text and check spelling. Use the arrow keys and Enter to choose a
 correction. Escape closes the menu. **Ctrl+Z** undoes a correction while
 you type. Ignore lasts until you finish or cancel the edit. Only the
 finished text appears in the picture, with no spelling marks or menus.
+You can still finish the label, copy the picture and save it if checking
+or saving a dictionary word fails.
 
 On a short or narrow desktop, the controls share one row below the
 picture. **Finish** (`O`) offers **Copy**, **Save**, **Copy and save**
