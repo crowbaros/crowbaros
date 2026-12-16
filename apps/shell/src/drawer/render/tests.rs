@@ -8,6 +8,8 @@ use crate::agent;
 use crate::agent::types::{Act, ActState, DesktopContext, Request, RequestAnswer, RequestState, Turn, TurnState};
 use crate::drawer::style::Layout;
 
+mod thread_links;
+
 #[test]
 fn the_list_and_a_thread_offer_a_new_one_from_the_header_unless_the_list_is_beside_it() {
     assert!(bar_offers_new_thread(View::Thread, Layout::Single));

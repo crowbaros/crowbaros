@@ -7,6 +7,7 @@
 //! arrives, so a mark that has not been closed yet, as a fence still being
 //! written, reads as what it will be.
 
+use crowbar_protocol::lever::LinkTarget;
 use std::ops::Range;
 
 /// A part of an answer that stands apart from the parts beside it.
@@ -60,6 +61,7 @@ pub(crate) struct Look {
     pub(crate) code: bool,
     /// Where a link goes.
     pub(crate) link: Option<String>,
+    pub(crate) thread_label: Option<String>,
 }
 
 impl Look {
@@ -94,6 +96,33 @@ pub(crate) fn line(source: &str) -> Line {
     let mut out = Line::default();
     inline(source, &Look::default(), &mut out);
     out
+}
+
+fn label_end(source: &str) -> Option<usize> {
+    let mut code = 0;
+    let mut bytes = source.bytes().enumerate().skip(1).peekable();
+    while let Some((index, ch)) = bytes.next() {
+        match ch {
+            b'\\' if code == 0 => {
+                bytes.next();
+            }
+            b'`' => {
+                let mut run = 1;
+                while bytes.next_if(|&(_, ch)| ch == b'`').is_some() {
+                    run += 1;
+                }
+                if code == 0 {
+                    code = run;
+                } else if code == run {
+                    code = 0;
+                }
+            }
+            b'\n' | b'[' => return None,
+            b']' => return (code == 0 && source[index..].starts_with("](")).then_some(index),
+            _ => {}
+        }
+    }
+    None
 }
 
 fn inline(source: &str, look: &Look, out: &mut Line) {
@@ -172,24 +201,34 @@ fn inline(source: &str, look: &Look, out: &mut Line) {
                 }
             }
             b'[' => {
-                let link = rest.find("](").and_then(|mid| {
+                let link = label_end(rest).and_then(|mid| {
                     let label = &rest[1..mid];
                     let end = rest[mid + 2..].find(')')?;
-                    let target = rest[mid + 2..mid + 2 + end].trim();
+                    let destination = &rest[mid + 2..mid + 2 + end];
+                    let thread = LinkTarget::parse(destination) != LinkTarget::Other;
+                    let target = if thread { destination } else { destination.trim() };
                     (!label.is_empty()
-                        && !label.contains('\n')
-                        && !label.contains('[')
-                        && !label.contains(']')
+                        && (!thread || (before != Some('!') && !label.trim().is_empty()))
                         && !target.is_empty()
-                        && !target.contains(' '))
-                    .then_some((label, target, mid + 2 + end + 1))
+                        && !target.trim().contains(' '))
+                    .then_some((label, target, thread, mid + 2 + end + 1))
                 });
                 match link {
-                    Some((label, target, len)) => {
+                    Some((label, target, thread, len)) => {
                         flush!(at);
                         let mut inner = look.clone();
                         inner.link = Some(target.to_string());
-                        inline(label, &inner, out);
+                        if thread {
+                            inner.thread_label = Some(label.to_owned());
+                            let start = out.text.len();
+                            out.text.push_str(&line(label).text);
+                            out.spans.push(Span {
+                                range: start..out.text.len(),
+                                look: inner,
+                            });
+                        } else {
+                            inline(label, &inner, out);
+                        }
                         at += len;
                         plain_from = at;
                     }
@@ -253,6 +292,22 @@ fn fence(line: &str) -> Option<(&str, &str)> {
     (indent < 4 && run >= 3).then(|| (&trimmed[..run], trimmed[run..].trim()))
 }
 
+fn closes_fence(line: &str, mark: &str) -> bool {
+    fence(line).is_some_and(|(close, rest)| close.starts_with(mark) && rest.is_empty())
+}
+
+pub(crate) fn skip_part(source: &str, continuation: &mut Option<String>) {
+    for line in source.lines() {
+        if let Some((mark, _)) = continuation.as_deref().and_then(fence) {
+            if closes_fence(line, mark) {
+                *continuation = None;
+            }
+        } else if fence(line).is_some() {
+            *continuation = Some(line.to_owned());
+        }
+    }
+}
+
 /// A list item's line: how far in it is, its marker, and what it says.
 fn list_item(line: &str) -> Option<(usize, String, &str)> {
     let indent = line.len() - line.trim_start().len();
@@ -283,10 +338,11 @@ fn heading(line: &str) -> Option<(u8, &str)> {
 }
 
 /// Reads an answer into its blocks.
-pub(crate) fn blocks(source: &str) -> Vec<Block> {
+pub(crate) fn answer_part(source: &str, continuation: &mut Option<String>) -> Vec<Block> {
     let mut out: Vec<Block> = Vec::new();
     let mut paragraph: Vec<&str> = Vec::new();
-    let mut lines = source.lines().peekable();
+    let opening = continuation.take();
+    let mut lines = opening.as_deref().into_iter().chain(source.lines()).peekable();
 
     fn end_paragraph(paragraph: &mut Vec<&str>, out: &mut Vec<Block>) {
         if !paragraph.is_empty() {
@@ -300,8 +356,10 @@ pub(crate) fn blocks(source: &str) -> Vec<Block> {
         if let Some((mark, info)) = fence(raw) {
             end_paragraph(&mut paragraph, &mut out);
             let mut text = String::new();
+            let mut closed = false;
             for inner in lines.by_ref() {
-                if fence(inner).is_some_and(|(close, rest)| close.starts_with(mark) && rest.is_empty()) {
+                if closes_fence(inner, mark) {
+                    closed = true;
                     break;
                 }
                 if !text.is_empty() {
@@ -309,8 +367,13 @@ pub(crate) fn blocks(source: &str) -> Vec<Block> {
                 }
                 text.push_str(inner);
             }
-            let language = info.split_whitespace().next().map(str::to_string);
-            out.push(Block::Code { language, text });
+            if !closed {
+                *continuation = Some(raw.to_owned());
+            }
+            if !text.is_empty() || (closed && opening.is_none()) {
+                let language = info.split_whitespace().next().map(str::to_string);
+                out.push(Block::Code { language, text });
+            }
         } else if trimmed.is_empty() {
             end_paragraph(&mut paragraph, &mut out);
         } else if let Some((level, text)) = heading(trimmed) {
@@ -373,6 +436,10 @@ pub(crate) fn blocks(source: &str) -> Vec<Block> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn blocks(source: &str) -> Vec<Block> {
+        answer_part(source, &mut None)
+    }
 
     /// A line as its text and, for each part that is not plain, the part and
     /// its looks: `s`trong, `e`mphasis, struc`k`, `c`ode, and `l`ink.
@@ -551,6 +618,19 @@ mod tests {
                 },
             ]
         );
+    }
+
+    #[test]
+    fn an_inline_code_or_escaped_bracket_cannot_finish_a_thread_link() {
+        for raw in [
+            "See [note: `foo](crowbar-thread://t-abc)`",
+            r"[Title\](crowbar-thread://t-abc)",
+        ] {
+            assert!(line(raw).spans.iter().all(|span| span.look.link.is_none()), "{raw}");
+        }
+        let parsed = line("[`Code`](crowbar-thread://t-abc)");
+        assert_eq!(parsed.text, "Code");
+        assert_eq!(parsed.spans[0].look.link.as_deref(), Some("crowbar-thread://t-abc"));
     }
 
     #[test]

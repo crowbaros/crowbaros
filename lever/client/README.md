@@ -259,6 +259,12 @@ crowbar-agent status                   # Lever's status, what works, and what wa
   or moving between Codex and another harness. Lever asks for a new choice
   if it cannot keep the previous restrictions. A custom permissions
   profile or additional writable folders can require continuing in Codex.
+- **Thread links.** In an answer, a link to another thread reads
+  `Check the figures (t-51c79fa368ab)`. To open it, run
+  `crowbar-agent --resume t-51c79fa368ab` with the ID from the answer.
+  The label comes from the answer. Use `crowbar-agent --list` to check
+  the current title. Code examples and the saved transcript keep the
+  original Markdown.
 - **The answer is plain text on standard output**, a piece at a time, so it
   reads the same in a terminal and down a pipe. Acts (`[act] ...`), subagents
   (`[subagent] ...`), requests (`[request] ...`), harness moves (`[moved] ...`,

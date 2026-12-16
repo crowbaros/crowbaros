@@ -8,6 +8,7 @@ mod cli;
 mod commands;
 mod connection;
 mod ended;
+mod links;
 mod onboarding;
 mod render;
 #[expect(

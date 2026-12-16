@@ -23,6 +23,7 @@ if (here := str(Path(__file__).resolve().parent)) not in sys.path:
 import desktop_session
 import guest
 from scenarios import agent_surface, agent_threads, apps, compact_notifications, default_apps, documents, drawer, fulcrum, launcher_entries, lever_settings, notifications, portal, screenshot, shell, snapshots
+from scenarios import thread_links
 
 void_base = guest.void_base
 
@@ -84,11 +85,15 @@ def run_appearance(session, built):
     apps.appearance_drafts(session, settings, review=True)
 
 
-def run_drawer(session, built):
+def run_drawer(session, built, scenario=drawer):
     unlock_desktop(session)
     check_programs(session, built, ('crowbaros-shell', 'crowbar-compositor', 'crowbar-lever', 'crowbar-launcher'),
                    'Shell, Fulcrum, Lever and the launcher service match the build')
-    drawer.run(session)
+    scenario.run(session)
+
+
+def run_thread_links(session, built):
+    run_drawer(session, built, thread_links)
 
 
 def run_editor(session, built):
@@ -150,7 +155,7 @@ def run_snapshots(session, built):
 ONLY = {'appearance': run_appearance, 'default-apps': run_default_apps, 'drawer': run_drawer, 'editor': run_editor,
         'portal': run_portal, 'launcher': run_launcher_entries,
         'lever-settings-install': run_lever_settings_install, 'snapshots': run_snapshots,
-        'notifications': run_notifications, 'viewer': run_viewer}
+        'notifications': run_notifications, 'thread-links': run_thread_links, 'viewer': run_viewer}
 
 
 def terminate(signum, _frame):

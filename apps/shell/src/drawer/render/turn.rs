@@ -809,13 +809,14 @@ impl AgentSurface {
                 }
             }
             let parts = sub.parts();
+            let mut fence = None;
             if !parts.work.is_empty() {
                 let mut acts_col = div().w_full().flex().flex_col().gap(px(3.));
                 for (part_ix, part) in parts.work.iter().enumerate() {
                     acts_col = acts_col.child(match part {
                         agent::WorkPart::Said(text) => said_blocks(
                             &format!("sub-said-{}-{part_ix}", sub.id),
-                            text,
+                            markdown::answer_part(text, &mut fence),
                             p,
                             &self.code_view(cx),
                             sel,
@@ -836,7 +837,7 @@ impl AgentSurface {
                 if let agent::AnswerPart::Text(text) = part {
                     inner = inner.child(answer_blocks_at(
                         &format!("sub-{}-{idx}", sub.id),
-                        text,
+                        markdown::answer_part(text, &mut fence),
                         p,
                         style::UI,
                         20.,
@@ -1178,6 +1179,7 @@ impl AgentSurface {
             }
             turn_col = turn_col.child(lines);
         }
+        let mut fence = None;
         if !turn.acts.is_empty() && acts_open {
             let mut list = div()
                 .w_full()
@@ -1202,14 +1204,25 @@ impl AgentSurface {
                     cx,
                 ));
             }
-            for (part_ix, part) in work_shown(&parts.work, folded) {
+            let visible = work_shown(&parts.work, folded);
+            let first = visible
+                .iter()
+                .find(|(_, part)| !matches!(part, agent::WorkPart::Steered(_)))
+                .map_or(parts.work.len(), |(ix, _)| *ix);
+            for part in &parts.work[..first] {
+                if let agent::WorkPart::Said(text) = part {
+                    markdown::skip_part(text, &mut fence);
+                }
+            }
+            for (part_ix, part) in visible {
                 list = list.child(match part {
                     agent::WorkPart::Said(text) => {
                         let id = format!("said-{}-{part_ix}", turn.turn);
+                        let blocks = markdown::answer_part(text, &mut fence);
                         if controller.state.task_parent().is_some() {
-                            answer_blocks(&id, text, p, &self.code_view(cx), sel).py(px(4.))
+                            answer_blocks(&id, blocks, p, &self.code_view(cx), sel).py(px(4.))
                         } else {
-                            said_blocks(&id, text, p, &self.code_view(cx), sel)
+                            said_blocks(&id, blocks, p, &self.code_view(cx), sel)
                         }
                     }
                     agent::WorkPart::Act(act) => self.act_row(controller, &turn.state, act, p, sel, cx),
@@ -1227,7 +1240,9 @@ impl AgentSurface {
         } else {
             // Keep user-steered messages visible even when acts are folded.
             for (part_ix, part) in parts.work.iter().enumerate() {
-                if let agent::WorkPart::Steered(steer) = part {
+                if let agent::WorkPart::Said(text) = part {
+                    markdown::skip_part(text, &mut fence);
+                } else if let agent::WorkPart::Steered(steer) = part {
                     turn_col = turn_col.child(self.steered_message_block(
                         controller.state.thread(),
                         &format!("turn-steer-{}-{part_ix}", turn.turn),
@@ -1294,16 +1309,20 @@ impl AgentSurface {
         }
         for (part_ix, part) in parts.answer.into_iter().enumerate() {
             turn_col = turn_col.child(match part {
-                agent::AnswerPart::Text(text) if part_ix == 0 => {
-                    answer_blocks(&format!("md-{}", turn.turn), text, p, &self.code_view(cx), sel)
+                agent::AnswerPart::Text(text) => {
+                    let prefix = if part_ix == 0 {
+                        format!("md-{}", turn.turn)
+                    } else {
+                        format!("md-{}-{part_ix}", turn.turn)
+                    };
+                    answer_blocks(
+                        &prefix,
+                        markdown::answer_part(text, &mut fence),
+                        p,
+                        &self.code_view(cx),
+                        sel,
+                    )
                 }
-                agent::AnswerPart::Text(text) => answer_blocks(
-                    &format!("md-{}-{part_ix}", turn.turn),
-                    text,
-                    p,
-                    &self.code_view(cx),
-                    sel,
-                ),
                 agent::AnswerPart::Steered(steer) => self.steered_message_block(
                     controller.state.thread(),
                     &format!("turn-ans-steer-{}-{part_ix}", turn.turn),
