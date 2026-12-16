@@ -1280,10 +1280,12 @@ feature on, as CI does.
 - **One way to call**, and where each part's state is kept:
   [how a part keeps its state](#how-a-part-keeps-its-state).
 - **A part's state stays in its part.** `PART_STATE` in
-  [`xtask/src/parts.rs`](../xtask/src/parts.rs) names 37 types that hold a
-  part's state, each with why what it keeps is its own: 18 in
-  `compositor/src/model`, 18 in `lever/src/service`, and `AgentState` in
-  `apps/shell/src/agent`. A part is a file or a folder directly inside its
+  [`xtask/src/parts.rs`](../xtask/src/parts.rs) names the state types in
+  `compositor/src/model` and `lever/src/service` and the shell's `AgentState`.
+  Each entry explains why that part alone manages its fields. For example,
+  Fulcrum's `Cursors` keeps desktop and protected images separate and
+  advances the redraw serial when it replaces the desktop theme.
+  A part is a file or a folder directly inside its
   directory, and the test fails when a field of one of these types has a
   visibility that reaches outside its part, so a field made private cannot be
   opened again (`PART_STATE_STILL_OPEN` is empty).

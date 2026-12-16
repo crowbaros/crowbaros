@@ -43,19 +43,11 @@ impl State {
     }
 
     fn active_cursor_theme(&self) -> &crate::xcursor::CursorTheme {
-        if self.cursor_protected() {
-            &self.cursor_theme.trusted
-        } else {
-            &self.cursor_theme.desktop
-        }
+        self.cursor_theme.active(self.cursor_protected())
     }
 
     pub(crate) fn cursor_serial(&self) -> u64 {
-        if self.cursor_protected() {
-            0
-        } else {
-            self.cursor_theme.serial
-        }
+        self.cursor_theme.serial(self.cursor_protected())
     }
 
     /// The theme's image of a shape as loaded at scale 1, or else the arrow's.

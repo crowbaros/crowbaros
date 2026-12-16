@@ -266,29 +266,6 @@ fn names_of(shape: u32) -> &'static [&'static str] {
 /// The shape a cursor not found falls back to: the arrow.
 pub(crate) const DEFAULT_SHAPE: u32 = 1;
 
-pub(crate) struct Cursors {
-    pub(crate) desktop: CursorTheme,
-    pub(crate) trusted: CursorTheme,
-    pub(crate) serial: u64,
-}
-
-impl Cursors {
-    pub(crate) fn new() -> Self {
-        let mut trusted = CursorTheme::bundled(CursorStyle::default());
-        trusted.load_at_scale(DEFAULT_SHAPE, SCALE_ONE);
-        Self {
-            desktop: CursorTheme::none(),
-            trusted,
-            serial: 1,
-        }
-    }
-
-    pub(crate) fn replace(&mut self, theme: CursorTheme) {
-        self.desktop = theme;
-        self.serial = self.serial.wrapping_add(1).max(1);
-    }
-}
-
 struct Files {
     path: Vec<PathBuf>,
     name: String,

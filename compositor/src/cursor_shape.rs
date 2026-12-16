@@ -103,7 +103,7 @@ impl State {
     }
 
     pub(crate) fn set_cursor_style(&mut self, style: crate::xcursor::CursorStyle) {
-        if self.cursor_theme.desktop.style() != Some(style) {
+        if !self.cursor_theme.uses(style) {
             self.set_cursor_theme(crate::xcursor::CursorTheme::bundled(style));
         }
     }
@@ -118,50 +118,23 @@ impl State {
 
     /// Loads cached cursor shapes and the fallback square for `scale_120`.
     pub(crate) fn load_cursors_for_scale(&mut self, scale_120: u32) {
-        let desktop = &mut self.cursor_theme.desktop;
-        let has_arrow = desktop.image(crate::xcursor::DEFAULT_SHAPE).is_some();
-        desktop.load_scale(scale_120);
-        if has_arrow
-            && desktop
-                .image_at_scale(crate::xcursor::DEFAULT_SHAPE, scale_120)
-                .is_none()
+        if self
+            .cursor_theme
+            .load_scale(scale_120, &self.output_scales(), self.client_cursor())
+            && !self.cursor_protected()
         {
-            self.set_cursor_style(crate::xcursor::CursorStyle::default());
-            self.cursor_theme.desktop.load_scale(scale_120);
+            self.queue_redraw_all();
         }
-        self.cursor_theme.trusted.load_scale(scale_120);
     }
 
     fn load_cursor_shape(&mut self, shape: u32) {
-        for scale in self.output_scales() {
-            self.cursor_theme.desktop.load_at_scale(shape, scale);
-            if self.cursor_protected() {
-                self.cursor_theme.trusted.load_at_scale(shape, scale);
-            }
-        }
+        self.cursor_theme
+            .load_shape(shape, &self.output_scales(), self.cursor_protected());
     }
 
-    fn set_cursor_theme(&mut self, mut theme: crate::xcursor::CursorTheme) {
-        let active_shape = match self.client_cursor() {
-            Some(Cursor::Shape(shape)) => Some(shape),
-            _ => None,
-        };
-        let scales = self.output_scales();
-        if theme.style().is_none()
-            && scales.iter().any(|&scale| {
-                theme.load_at_scale(crate::xcursor::DEFAULT_SHAPE, scale);
-                theme.image_at_scale(crate::xcursor::DEFAULT_SHAPE, scale).is_none()
-            })
-        {
-            theme = crate::xcursor::CursorTheme::bundled(crate::xcursor::CursorStyle::default());
-        }
-        for scale in scales {
-            theme.load_scale(scale);
-            if let Some(shape) = active_shape {
-                theme.load_at_scale(shape, scale);
-            }
-        }
-        self.cursor_theme.replace(theme);
+    fn set_cursor_theme(&mut self, theme: crate::xcursor::CursorTheme) {
+        self.cursor_theme
+            .replace(theme, &self.output_scales(), self.client_cursor());
         if !self.cursor_protected() {
             self.queue_redraw_all();
         }
