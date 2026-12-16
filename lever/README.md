@@ -2435,7 +2435,10 @@ on each launch.
 This MCP tool finds enabled harnesses and the choices they offer in the
 calling thread's folder. The caller must belong to a live turn. It cannot
 supply another thread or folder. A Stop, move, archive, deletion or loss
-of the session ends the lookup. For delegated work check `review_targets`
+of the session ends the lookup. Lever checks the project folder before
+probing, before checking unknown efforts and before returning choices.
+A moved or replaced project folder stops the search.
+For delegated work check `review_targets`
 in the parent thread. A catalog match grants no access.
 
 All arguments are optional. For example, to find a Model and effort by
@@ -2454,8 +2457,9 @@ the words the person used, pass
   order, across the instance ID, name and kind, Model and provider IDs
   and names, and one effort's ID and name. Use up to 16 words in 256
   characters. Search covers each selected instance's full visible catalog.
-  An exact Model ID comes first in that instance. If its efforts are
-  unknown, Lever checks that Model alone for the instance.
+  A complete, case-sensitive Model ID comes first in that instance.
+  Lever checks its unknown efforts ahead of partial matches, in settings
+  order when more than four instances offer the same ID.
 - `include_hidden` includes Models hidden in Settings. It defaults to
   `false`. Added Models, stars and the person's order apply to the results.
 - `refresh` asks for a fresh catalog. It defaults to `false`. Lever

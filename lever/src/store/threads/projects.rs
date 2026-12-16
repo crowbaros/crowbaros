@@ -232,6 +232,14 @@ impl Store {
         ))
     }
 
+    pub(crate) fn catalog_folder_matches(&self, thread: &str, folders: &[Folder]) -> Result<bool, ProjectError> {
+        let current = Membership::read(&self.conn, thread)?;
+        match current.owner {
+            Some(project) => Ok(candidates(&self.conn, folders)?.contains(&project)),
+            None => Ok(true),
+        }
+    }
+
     pub(crate) fn reserved_project_folders(&self) -> Result<Vec<Folder>, ProjectError> {
         let mut query = self
             .conn

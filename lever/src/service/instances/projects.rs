@@ -65,6 +65,10 @@ pub(in super::super) enum ProjectCheck {
         cwd: String,
         reserved: Vec<Folder>,
     },
+    Catalog {
+        cwd: String,
+        reserved: Vec<Folder>,
+    },
     Make(Box<ProjectMove>),
     Folders(FolderJob),
     Evidence {
@@ -117,7 +121,7 @@ pub(in super::super) enum ProjectCheck {
 impl ProjectCheck {
     fn folders(&self) -> (Option<PathBuf>, Vec<PathBuf>) {
         match self {
-            Self::Destination { .. } | Self::Folders(_) | Self::Make(_) => (None, Vec::new()),
+            Self::Destination { .. } | Self::Catalog { .. } | Self::Folders(_) | Self::Make(_) => (None, Vec::new()),
             Self::Evidence { cwd, .. } | Self::Parent { cwd, .. } | Self::Result { cwd, .. } => {
                 (Some(PathBuf::from(cwd)), Vec::new())
             }
@@ -454,7 +458,9 @@ impl Service {
         let (tx, result) = mpsc::channel();
         let (cwd, folders) = check.folders();
         let destination = match &mut check {
-            ProjectCheck::Destination { cwd, reserved, .. } => Some((cwd.clone(), std::mem::take(reserved))),
+            ProjectCheck::Destination { cwd, reserved, .. } | ProjectCheck::Catalog { cwd, reserved } => {
+                Some((cwd.clone(), std::mem::take(reserved)))
+            }
             _ => None,
         };
         let job = match &check {

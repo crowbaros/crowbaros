@@ -137,7 +137,6 @@ impl Service {
         effects.extend(root_effects);
         effects.replies.extend(self.pending_actions.drain_replies());
         effects.replies.extend(self.advance_copies(log));
-        self.advance_catalog_searches(log, &mut effects.replies);
         for (peer_id, check, result) in self.checked_projects() {
             let resolved = result.matches();
             use super::instances::ProjectCheck;
@@ -145,6 +144,12 @@ impl Service {
             let outcome = match check {
                 ProjectCheck::Destination { client, request, .. } => {
                     self.checked_destination(client, *request, result.destination, log)
+                }
+                ProjectCheck::Catalog { .. } => {
+                    if let Some(peer) = peer_id {
+                        self.checked_catalog_folder(peer, result.destination.and_then(Result::ok));
+                    }
+                    continue;
                 }
                 ProjectCheck::Folders(_) => self.checked_folders(result.folders, log),
                 ProjectCheck::Make(pending) => self.checked_make_project(&pending, result.prepared, log),
@@ -215,6 +220,7 @@ impl Service {
             };
             effects.push_outcome(peer_id, outcome);
         }
+        self.advance_catalog_searches(log, &mut effects.replies);
         self.match_known_projects(log);
         effects.broadcasts.extend(self.peers.take_broadcasts());
         effects.replies.extend(self.drain_peer_replies());

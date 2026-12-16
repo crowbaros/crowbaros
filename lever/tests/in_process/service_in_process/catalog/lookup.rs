@@ -19,7 +19,7 @@ impl Caller {
                 log,
             )
             .reply
-            .unwrap();
+            .unwrap_or_else(|| project_reply(svc, log, 1));
         assert_eq!(sent["reply"], "sent", "{sent}");
         let thread = sent["thread"].as_str().unwrap().to_owned();
         drive_init_and_session(svc, handle, log, &thread, "main", "plan");
@@ -601,6 +601,80 @@ fn keyring_reads_wake_discovery_and_stop_cancels_delivery_while_the_keyring_is_b
     }
 }
 
+fn in_project(dir: &TempDir, book: &TempDir) -> (Service, FakeHarnessHandle, Log, Caller) {
+    let (mut svc, handle, mut log, _) = build_service(dir, full_capabilities(), None);
+    let open = json!({"op":"open-project", "path":book.0});
+    assert!(svc.handle_request(1, true, false, &open, &mut log).reply.is_none());
+    assert!(project_reply(&mut svc, &mut log, 1)["project"].is_string());
+    let caller = Caller::start(&mut svc, &handle, &mut log, book);
+    (svc, handle, log, caller)
+}
+
+fn replace_project(dir: &TempDir, book: &TempDir) {
+    std::fs::rename(&book.0, dir.0.join("Original")).unwrap();
+    std::fs::create_dir(&book.0).unwrap();
+}
+
+#[test]
+fn a_harness_search_checks_the_registered_folder_before_starting_a_refresh() {
+    let dir = TempDir::new();
+    let book = TempDir::new();
+    let (mut svc, handle, mut log, caller) = in_project(&dir, &book);
+    replace_project(&dir, &book);
+    caller.begin(&mut svc, &mut log, 5, json!({"refresh":true}));
+    assert_eq!(handle.spawns(), 1);
+    let refused = received(&mut svc, &mut log, 5);
+    assert_eq!(refused["ok"], false, "{refused}");
+    assert!(refused["text"].as_str().unwrap().contains("folder"));
+    assert_eq!(handle.spawns(), 1);
+    assert!(handle.take_calls().is_empty());
+}
+
+#[test]
+fn a_harness_search_cannot_follow_a_project_alias_to_another_folder() {
+    let dir = TempDir::new();
+    let book = TempDir::new();
+    let alias = TempDir(dir.0.join("Reading"));
+    std::os::unix::fs::symlink(&book.0, &alias.0).unwrap();
+    let (mut svc, handle, mut log, caller) = in_project(&dir, &alias);
+    std::fs::remove_file(&alias.0).unwrap();
+    std::os::unix::fs::symlink(&dir.0, &alias.0).unwrap();
+    caller.begin(&mut svc, &mut log, 5, json!({"refresh":true}));
+    let refused = received(&mut svc, &mut log, 5);
+    assert_eq!(refused["ok"], false, "{refused}");
+    assert!(refused["text"].as_str().unwrap().contains("folder"));
+    assert_eq!(handle.spawns(), 1);
+    assert!(handle.take_calls().is_empty());
+}
+
+#[test]
+fn a_harness_search_rechecks_the_folder_before_returning_choices_or_probing_efforts() {
+    for search in ["", "org/neon-8"] {
+        let dir = TempDir::new();
+        let book = TempDir::new();
+        let (mut svc, handle, mut log, caller) = in_project(&dir, &book);
+        caller.begin(&mut svc, &mut log, 5, json!({"search":search}));
+        let deadline = Instant::now() + Duration::from_secs(3);
+        while handle.spawns() == 1 {
+            assert!(svc.on_wake(&mut log).replies.is_empty());
+            assert!(Instant::now() < deadline);
+            std::thread::yield_now();
+        }
+        replace_project(&dir, &book);
+        finish_models(&mut svc, &handle, &mut log, &book, neon());
+        let refused = received(&mut svc, &mut log, 5);
+        assert_eq!(refused["ok"], false, "{refused}");
+        assert!(refused["text"].as_str().unwrap().contains("folder"));
+        assert!(!refused.to_string().contains("neon"));
+        assert!(handle.take_calls().is_empty());
+        std::fs::remove_dir(&book.0).unwrap();
+        std::fs::rename(dir.0.join("Original"), &book.0).unwrap();
+        caller.begin(&mut svc, &mut log, 6, json!({}));
+        let result = payload(&received(&mut svc, &mut log, 6));
+        assert_eq!(result["instances"][0]["default_model"], "org/neon-8");
+    }
+}
+
 #[test]
 fn a_result_in_flight_cannot_return_replaced_offers_or_start_late_effort_probes() {
     let dir = TempDir::new();
@@ -681,6 +755,38 @@ fn cached_instances(dir: &TempDir, catalogs: Vec<ModelCatalog>) -> (Service, Fak
     let (mut svc, handle, mut log) = with_version(dir, "2.4.1", settings);
     settle_instances(&mut svc, &mut log);
     (svc, handle, log)
+}
+
+#[test]
+fn an_exact_model_in_many_instances_uses_the_four_effort_probes_first() {
+    let dir = TempDir::new();
+    let mut catalogs = vec![one_model_catalog("org/neon-8-variant")];
+    catalogs.extend((0..5).map(|_| neon()));
+    let (mut svc, handle, mut log) = cached_instances(&dir, catalogs);
+    let caller = Caller::start(&mut svc, &handle, &mut log, &dir);
+    caller.begin(&mut svc, &mut log, 5, json!({"search":"org/neon-8"}));
+    let deadline = Instant::now() + Duration::from_secs(3);
+    while handle.spawns() == 1 {
+        let wake = svc.on_wake(&mut log);
+        assert!(wake.replies.is_empty(), "{:?}", wake.replies[0].message);
+        assert!(Instant::now() < deadline);
+        std::thread::yield_now();
+    }
+    assert_eq!(handle.spawns(), 5);
+    handle.push_event(HarnessEvent::Initialized);
+    svc.on_harness_readable(&mut log);
+    assert!(
+        handle
+            .calls()
+            .iter()
+            .any(|call| matches!(call, RecordedCall::ProbeEfforts { model, .. } if model == "org/neon-8"))
+    );
+    assert!(
+        !handle
+            .calls()
+            .iter()
+            .any(|call| matches!(call, RecordedCall::ProbeEfforts { model, .. } if model != "org/neon-8"))
+    );
 }
 
 #[test]

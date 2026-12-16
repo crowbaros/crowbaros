@@ -1,6 +1,8 @@
 mod matches;
 
+use super::super::instances::ProjectCheck;
 use super::{CatalogChoice, DirectoryOffers, HarnessKey, Log, Service};
+use crate::project::Folder;
 use crowbar_protocol::lever::{HarnessKind, InstanceModelsConfig, InstanceState, is_valid_instance_id};
 use serde::Deserialize;
 use serde_json::Value;
@@ -99,11 +101,20 @@ enum Phase {
     Start,
     Probing { checks: Vec<CatalogChoice>, lazy: bool },
     Matching(Job),
+    Matched(Arc<Snapshot>, Found),
+}
+
+enum FolderCheck {
+    Needed,
+    Waiting,
+    Checked(Option<Vec<Folder>>),
 }
 
 pub(in super::super) struct Search {
     query: Query,
     phase: Phase,
+    folder: Option<Vec<Folder>>,
+    check: FolderCheck,
     deadline: Instant,
 }
 
@@ -139,6 +150,8 @@ impl Search {
         Ok(Self {
             query,
             phase: Phase::Start,
+            folder: None,
+            check: FolderCheck::Needed,
             deadline: Instant::now() + TIMEOUT,
         })
     }
@@ -154,10 +167,56 @@ impl Search {
         self.deadline.saturating_duration_since(Instant::now())
     }
 
+    pub(in super::super) fn checked_folder(&mut self, folders: Option<Vec<Folder>>) {
+        if matches!(self.check, FolderCheck::Waiting) {
+            self.check = FolderCheck::Checked(folders);
+        }
+    }
+
+    fn check_folder(
+        &mut self,
+        service: &mut Service,
+        peer: u64,
+        thread: &str,
+        cwd: &str,
+    ) -> Poll<Result<(), &'static str>> {
+        let changed = "The working folder is missing or changed. Check its location and try again.";
+        match &mut self.check {
+            FolderCheck::Waiting => Poll::Pending,
+            FolderCheck::Checked(result) => {
+                let folders = result.take().ok_or(changed)?;
+                if self.folder.as_ref().is_some_and(|expected| *expected != folders)
+                    || !service.recorded().catalog_folder_matches(thread, &folders)
+                {
+                    return Poll::Ready(Err(changed));
+                }
+                self.folder = Some(folders);
+                self.check = FolderCheck::Needed;
+                Poll::Ready(Ok(()))
+            }
+            FolderCheck::Needed => {
+                let reserved = service.recorded().reserved_project_folders().map_err(|_| FAILED)?;
+                if reserved.is_empty() && self.folder.is_none() {
+                    return Poll::Ready(Ok(()));
+                }
+                let check = ProjectCheck::Catalog {
+                    cwd: cwd.to_owned(),
+                    reserved,
+                };
+                if service.check_project_folders(peer, check).reply.is_some() {
+                    return Poll::Ready(Err("Lever could not check the working folder. Try again shortly."));
+                }
+                self.check = FolderCheck::Waiting;
+                Poll::Pending
+            }
+        }
+    }
+
     pub(in super::super) fn advance(
         &mut self,
         service: &mut Service,
         peer: u64,
+        thread: &str,
         cwd: &str,
         log: &mut Log,
     ) -> Poll<Result<String, &'static str>> {
@@ -168,9 +227,23 @@ impl Search {
             return Poll::Ready(Err("Check Lever Settings before searching harnesses."));
         }
         if service.checking_instances() {
+            if matches!(self.check, FolderCheck::Checked(_)) {
+                self.check = FolderCheck::Needed;
+            }
             return Poll::Pending;
         }
-        match &self.phase {
+        if let Phase::Matching(job) = &self.phase {
+            let found = match job.result.try_recv() {
+                Ok(result) => result?,
+                Err(mpsc::TryRecvError::Empty) => return Poll::Pending,
+                Err(mpsc::TryRecvError::Disconnected) => return Poll::Ready(Err(FAILED)),
+            };
+            self.phase = Phase::Matched(Arc::clone(&job.snapshot), found);
+        }
+        if matches!(self.phase, Phase::Start | Phase::Matched(..)) {
+            std::task::ready!(self.check_folder(service, peer, thread, cwd))?;
+        }
+        match &mut self.phase {
             Phase::Start => {
                 let snapshot = service.catalog_snapshot(cwd, &self.query)?;
                 let checks = snapshot
@@ -181,27 +254,22 @@ impl Search {
                     .collect();
                 self.phase = Phase::Probing { checks, lazy: true };
             }
-            Phase::Matching(job) => {
-                let found = match job.result.try_recv() {
-                    Ok(result) => result?,
-                    Err(mpsc::TryRecvError::Empty) => return Poll::Pending,
-                    Err(mpsc::TryRecvError::Disconnected) => return Poll::Ready(Err(FAILED)),
-                };
-                if !job.snapshot.same(&service.catalog_snapshot(cwd, &self.query)?) {
+            Phase::Matched(snapshot, found) => {
+                if !snapshot.same(&service.catalog_snapshot(cwd, &self.query)?) {
                     return Poll::Ready(Err("The harness choices changed. Run list_harnesses again."));
                 }
                 match found {
-                    Found::Reply(text) => return Poll::Ready(Ok(text)),
+                    Found::Reply(text) => return Poll::Ready(Ok(std::mem::take(text))),
                     Found::Efforts(models) => {
                         let checks = models
-                            .into_iter()
-                            .map(|(id, model)| CatalogChoice::new(&id, cwd, Some(&model), None, None).probe_efforts())
+                            .iter()
+                            .map(|(id, model)| CatalogChoice::new(id, cwd, Some(model), None, None).probe_efforts())
                             .collect();
                         self.phase = Phase::Probing { checks, lazy: false };
                     }
                 }
             }
-            Phase::Probing { .. } => {}
+            Phase::Probing { .. } | Phase::Matching(_) => {}
         }
         if let Phase::Probing { checks, lazy } = &mut self.phase {
             checks.retain_mut(|choice| choice.validate(service, peer, log).is_pending());

@@ -24,22 +24,15 @@ impl Lookup {
     fn current(&self, service: &Service) -> bool {
         let thread = &self.thread;
         let key = HarnessKey::Thread(thread.clone());
-        if service.mcp.authenticate(&self.auth).as_ref() != Some(&key) || service.slot_is_stale(&key) {
+        let Some((turn, child)) =
+            service.history_caller(thread, &self.auth, &self.token, &self.session, self.subagent.is_some())
+        else {
             return false;
-        }
+        };
         let Some(harness) = service.thread_harness(thread) else {
             return false;
         };
-        if (harness.bridge_requires_confirmation().is_some() || !self.token.is_empty())
-            && service.mcp.thread_for_session_token(&self.token) != Some(thread)
-        {
-            return false;
-        }
         let record = service.recorded();
-        let sub = self.subagent.is_some();
-        let Ok((turn, child)) = record.tool_caller(thread, sub, Some(&self.session), STALE) else {
-            return false;
-        };
         let Ok(Some(meta)) = record.meta(thread) else {
             return false;
         };
@@ -54,19 +47,13 @@ impl Lookup {
             && meta.cwd == self.cwd
             && meta.harness_instance == service.slot_instance_id(&key)
             && meta.harness_session_id.as_deref() == harness.session_for_thread(thread)
-            && if sub {
-                harness.is_subagent_session(&self.session)
-            } else {
-                harness.session_for_thread(thread) == Some(&self.session)
-                    && harness.thread_for_session(&self.session) == Some(thread)
-            }
     }
 
     fn advance(&mut self, service: &mut Service, peer: u64, log: &mut Log) -> Option<ReplyFrame> {
         if !self.current(service) {
             return Some(mcp_result(false, STALE.into(), None));
         }
-        match self.search.advance(service, peer, &self.cwd, log) {
+        match self.search.advance(service, peer, &self.thread, &self.cwd, log) {
             Poll::Pending => None,
             Poll::Ready(Ok(text)) => Some(mcp_result(true, text, None)),
             Poll::Ready(Err(err)) => Some(mcp_result(false, err.into(), None)),
@@ -122,6 +109,12 @@ impl Service {
         }
         self.mcp.lookups.insert(peer, lookup);
         RequestOutcome::default()
+    }
+
+    pub(in super::super) fn checked_catalog_folder(&mut self, peer: u64, folders: Option<Vec<crate::project::Folder>>) {
+        if let Some(lookup) = self.mcp.lookups.get_mut(&peer) {
+            lookup.search.checked_folder(folders);
+        }
     }
 
     pub(in super::super) fn catalog_search_fds(&self) -> impl Iterator<Item = RawFd> {

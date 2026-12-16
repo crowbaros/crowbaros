@@ -225,7 +225,11 @@ pub(super) fn find(snapshot: &Snapshot, search: &str, hidden: bool, lazy: bool) 
             reply.instances.push(row);
         }
     }
-    if !probes.is_empty() && probes.len() <= MAX_EFFORT_PROBES {
+    if probes.len() > MAX_EFFORT_PROBES {
+        probes.retain(|(_, model)| model == search.trim());
+        probes.truncate(MAX_EFFORT_PROBES);
+    }
+    if !probes.is_empty() {
         Ok(Found::Efforts(probes))
     } else {
         reply.bounded().map(Found::Reply)
