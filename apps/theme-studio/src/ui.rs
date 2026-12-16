@@ -264,7 +264,7 @@ impl Studio {
             }
             Action::Review => {
                 if self.review.take().is_none() {
-                    let draft = (!self.candidates.is_empty()).then(|| self.colors.clone());
+                    let draft = (!self.candidates.is_empty()).then(|| (self.appearance, self.colors.clone()));
                     self.review = Some(review::Sheet::new(draft));
                 }
                 self.controls.handle(StudioControl::Review, cx).focus(w, cx);

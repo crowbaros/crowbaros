@@ -298,6 +298,24 @@ fn the_editor_names_selected_controls_and_warns_when_a_private_preview_needs_hel
                 .iter()
                 .any(|c| c.role == Role::Status && c.name.contains("below target"))
         );
+        if mode == ContrastMode::High {
+            for theme in crowbar_theme::builtin_themes() {
+                cx.simulate_keystrokes("right");
+                cx.run_until_parked();
+                cx.update(|w, cx| {
+                    let sheet = studio.read(cx).review.as_ref().unwrap();
+                    assert!(sheet.title().contains(&theme.name));
+                    let surface = crowbar_theme::ThemeColors::high_contrast(theme.appearance, false).surface;
+                    assert!(
+                        w.painted_quads().iter().any(|q| {
+                            q.background.as_solid() == Some(gpui::rgb(surface).into()) && q.bounds.size.width.0 > 200.
+                        }),
+                        "{}",
+                        theme.name
+                    );
+                });
+            }
+        }
         cx.simulate_keystrokes("escape");
         cx.run_until_parked();
         assert!(assert_window_tree(cx).find(Role::Status, notice).is_some());

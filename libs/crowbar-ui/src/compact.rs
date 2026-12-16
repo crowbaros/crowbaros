@@ -180,8 +180,9 @@ mod tests {
 
     #[test]
     fn samples_that_blend_into_the_panel_keep_the_original_fill_and_a_visible_edge() {
-        for (name, colors) in crowbar_theme::review::variants() {
-            let p = UiPalette::from_colors(&colors, true);
+        for sample in crowbar_theme::review::variants() {
+            let name = sample.name;
+            let p = UiPalette::from_colors(&sample.colors, sample.appearance.is_dark());
             for surface in [p.canvas, p.surface, p.surface_elevated] {
                 for bg in [surface, crowbar_theme::color::selection_background(surface, p.focus)] {
                     let mut sample = color_sample(p, bg);

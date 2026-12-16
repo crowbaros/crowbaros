@@ -103,7 +103,7 @@ fn accent_edits_keep_the_requested_color_beneath_studio_and_readable_fills() {
     assert_eq!(masked.source, Source::Studio);
     assert_eq!(masked.value.rgb(), ThemeColors::studio_neutral().accent);
     assert_eq!(locked.colors(&dark, true), ThemeColors::studio_neutral());
-    for (id, colors) in crowbar_theme::review::variants() {
+    for crowbar_theme::review::Variant { name: id, colors, .. } in crowbar_theme::review::variants() {
         let inherited = Accents::default();
         assert_eq!(inherited.colors(&colors, false), colors);
         assert_eq!(inherited.resolve(&colors, false).source, Source::Author);

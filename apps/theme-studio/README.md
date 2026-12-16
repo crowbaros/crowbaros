@@ -74,10 +74,14 @@ conversion, review it before trying again.
 
 Choose **Review scenes** in the toolbar. **Previous theme** and **Next theme**
 or Left and Right cycle through the embedded palettes and Studio Mode. After
-extracting colors the review opens on **Current draft**, which supplies only
-its palette. The name, image and paths stay out of the review. Page Up,
-Page Down, Home and End move through the samples. Escape or **Back to editor**
-returns to the draft. Browsing never saves or applies a theme.
+extracting colors the review opens on **Current draft**, which supplies its
+palette and tone. The name, image and paths stay out of the review. Page
+Up, Page Down, Home and End move through the samples. Escape or **Back to
+editor** returns to the draft. Browsing never saves or applies a theme.
+
+High contrast uses each sample’s light or dark tone. With Studio Mode
+also on, all samples stay dark with neutral accents. The contrast report
+always measures the original colors.
 
 The [fixed scenes](../../libs/crowbar-theme/src/review/scenes.rs) use the same
 harbor survey for documents, code, terminal output, notifications and an

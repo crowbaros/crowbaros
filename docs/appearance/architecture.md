@@ -144,7 +144,9 @@ the requested accent before computing the selected-row tint. Check ink
 on the canvas, both surfaces and their tinted rows. Repair individual
 roles where possible. If the design has no readable ink or its backgrounds
 cannot support a common foreground, use the embedded Nullkeel palette for
-its tone. Keep the author's colors in the catalog and revision.
+its tone. Report the accent's source against the displayed palette.
+A lock keeps its label when its color is readable on that palette.
+Keep the author's colors in the catalog and revision.
 
 High contrast supplies a light or dark palette, opaque materials, a
 two-pixel frame edge and no shadow. In Studio Mode it uses the dark
@@ -288,8 +290,8 @@ waits without an idle timer and groups changes over 60 ms. The
 [native UI](../../libs/crowbar-ui/src/theme.rs) keeps the latest pending
 choice for the app's views. A separate channel on the same subscription
 reports saved picture changes even while a preview supplies the colors.
-The portal announces a change only when
-the effective color scheme changes.
+The portal announces changes to the effective color scheme and high
+contrast independently.
 
 Studio Settings subscribes to the saved choice and catalog before loading
 the gallery. A single pending snapshot carries the latest update. A
@@ -440,8 +442,9 @@ reverse a named change as a new revision. If any field no longer matches,
 show the overlaps before writing. Identify each accent edit by design
 ID and origin, even for an inactive design. Report the cross-theme
 lock separately. Bind the decision to the reviewed
-revision. A later unrelated edit survives either decision. Restoring or
-undoing a theme or Studio Mode change updates the same managed files.
+revision. A later unrelated edit survives either decision. Restore and
+Undo update the same managed files when the theme, Studio Mode or high
+contrast changes.
 `applications` reports the result for each app and `warnings` lists
 failures and restart needs. History stays local and includes no
 screenshots. [Studio Settings](../../apps/studio-settings/README.md#appearance-history)

@@ -1,9 +1,9 @@
 # crowbar-portal
 
 Base's backend for the portal's Settings and FileChooser.
-It tells apps whether the desktop is dark or light. Base's
-[README](../README.md#the-portal) says how it fits with the portal and GTK's
-backend.
+It tells apps whether the desktop is dark or light and whether the person
+has chosen high contrast. Base's [README](../README.md#the-portal) explains
+how it fits with the portal and GTK's backend.
 
 For ordinary `OpenFile` and `SaveFile` requests on
 `org.freedesktop.impl.portal.FileChooser`, the backend starts
