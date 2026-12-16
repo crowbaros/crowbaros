@@ -107,6 +107,11 @@ impl Store {
     pub(crate) fn open_project(&self, folder: &Folder, project: Option<&str>) -> Result<String, ProjectError> {
         let tx = self.conn.unchecked_transaction()?;
         let id = register(&tx, folder, project)?;
+        tx.execute(
+            "UPDATE threads SET project_state='pending'
+             WHERE project_state='matched' AND project_id IS NULL AND project_choices IS NULL",
+            [],
+        )?;
         tx.commit()?;
         Ok(id)
     }
@@ -120,15 +125,20 @@ impl Store {
         now: i64,
     ) -> Result<Vec<ProjectSummary>, ProjectError> {
         let tx = self.conn.unchecked_transaction()?;
-        let id = register(&tx, &destination.folder, None)?;
+        let owners = candidates(&tx, std::slice::from_ref(&destination.folder))?;
+        let (project, choices, state) = if owners.len() > 1 {
+            (None, Some(owners.join(",")), "matched")
+        } else {
+            (Some(register(&tx, &destination.folder, None)?), None, "chosen")
+        };
         let cwd: String = tx.query_row("SELECT cwd FROM threads WHERE id=?1", [thread], |row| row.get(0))?;
         if cwd != destination.cwd {
             self.change_project_session(thread, &destination.cwd, needs_handoff, old_session, now)
                 .map_err(ProjectError::Storage)?;
         }
         tx.execute(
-            "UPDATE threads SET project_state='chosen',project_id=?2,project_choices=NULL WHERE id=?1",
-            params![thread, id],
+            "UPDATE threads SET project_state=?2,project_id=?3,project_choices=?4 WHERE id=?1",
+            params![thread, state, project, choices],
         )?;
         let saved = projects(&tx)?;
         tx.commit()?;

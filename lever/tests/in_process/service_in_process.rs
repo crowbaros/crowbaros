@@ -813,8 +813,9 @@ fn a_missing_or_replaced_project_cannot_move_a_thread_or_retire_its_session() {
     let dir = TempDir::new();
     let (mut svc, handle, mut log, path) = build_service(&dir, full_capabilities(), None);
     let db = rusqlite::Connection::open(path).unwrap();
-    let saved = dir.0.join("Book");
-    std::fs::create_dir(&saved).unwrap();
+    let parent = dir.0.join("Projects");
+    let saved = parent.join("Book");
+    std::fs::create_dir_all(&saved).unwrap();
     let opened = svc.handle_request(1, true, false, &json!({"op":"open-project","path":saved}), &mut log);
     assert!(opened.reply.is_none());
     let project = project_reply(&mut svc, &mut log, 1);
@@ -831,10 +832,16 @@ fn a_missing_or_replaced_project_cannot_move_a_thread_or_retire_its_session() {
     finish_turn(&mut svc, &handle, &mut log, &tid, 1);
     handle.take_calls();
     std::fs::rename(&saved, dir.0.join("original")).unwrap();
-    for replaced in [true, false] {
+    let elsewhere = dir.0.join("elsewhere");
+    std::fs::create_dir(&elsewhere).unwrap();
+    for (redirect, replaced) in [(false, true), (false, false), (true, false), (true, true)] {
+        if redirect && !replaced {
+            std::fs::remove_dir(&parent).unwrap();
+            std::os::unix::fs::symlink(&elsewhere, &parent).unwrap();
+        }
         if replaced {
             std::fs::create_dir(&saved).unwrap();
-        } else {
+        } else if !redirect {
             std::fs::remove_dir(&saved).unwrap();
         }
         let request = json!({"op":"make-project","thread":tid,"path":saved});
@@ -843,7 +850,25 @@ fn a_missing_or_replaced_project_cannot_move_a_thread_or_retire_its_session() {
             .reply
             .unwrap_or_else(|| project_reply(&mut svc, &mut log, 1));
         assert_eq!(reply["code"], "project-error", "{reply}");
+        for request in [
+            json!({"op":"make-project","thread":tid,"name":"Book","place":parent}),
+            json!({"op":"open-project","path":saved,"create":true}),
+            json!({"op":"open-project","path":saved}),
+            json!({"op":"add-project-folder","project":project["project"],"path":saved}),
+        ] {
+            let reply = svc
+                .handle_request(1, true, false, &request, &mut log)
+                .reply
+                .unwrap_or_else(|| project_reply(&mut svc, &mut log, 1));
+            assert_eq!(reply["code"], "project-error", "{request}: {reply}");
+        }
         assert_eq!(saved.exists(), replaced);
+        for table in ["projects", "project_folders"] {
+            let count: i64 = db
+                .query_row(&format!("SELECT count(*) FROM {table}"), [], |r| r.get(0))
+                .unwrap();
+            assert_eq!(count, 1);
+        }
         let row: (String, String, bool) = db
             .query_row(
                 "SELECT cwd,harness_session_id,needs_handoff FROM threads WHERE id=?1",

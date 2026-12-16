@@ -195,6 +195,98 @@ fn overlapping_folders_recheck_identity_and_never_overwrite_a_deliberate_choice(
 }
 
 #[test]
+fn a_parent_alias_cannot_hide_a_redirected_saved_folder() {
+    let store = store_in_temp("project-parent-alias");
+    let home = store.path().parent().unwrap().to_owned();
+    let parent = home.join("Code");
+    let alias = home.join("Link");
+    let saved = parent.join("Book");
+    let other = home.join("Elsewhere");
+    fs::create_dir_all(&saved).unwrap();
+    fs::create_dir(&other).unwrap();
+    std::os::unix::fs::symlink(&parent, &alias).unwrap();
+    let target = crate::project::ProjectTarget::Exact("~/Link/Book".into());
+    let reserved = [saved.to_str().unwrap().to_owned()];
+    let original = target.clone().prepare(&home, &reserved).unwrap();
+    assert_eq!(original.folder, folder(&saved));
+    fs::rename(&saved, home.join("Original")).unwrap();
+    std::os::unix::fs::symlink(&other, &saved).unwrap();
+    assert!(target.prepare(&home, &reserved).is_err());
+    let nested = crate::project::ProjectTarget::Exact("~/Link/Book/Notes".into());
+    assert!(nested.prepare(&home, &reserved).is_err());
+    assert!(!other.join("Notes").exists());
+    store.close().unwrap();
+    fs::remove_dir_all(home).unwrap();
+}
+
+#[test]
+fn reopening_a_project_retries_a_temporarily_missing_working_folder() {
+    let store = store_in_temp("project-retry");
+    let home = store.path().parent().unwrap().to_owned();
+    let book = home.join("Book");
+    let pages = book.join("Pages");
+    fs::create_dir(&book).unwrap();
+    let id = store.open_project(&folder(&book), None).unwrap();
+    store
+        .create_discovered_thread(
+            "work",
+            "Work",
+            pages.to_str().unwrap(),
+            None,
+            None,
+            "work",
+            STARTING_MODE,
+            1,
+            1,
+        )
+        .unwrap();
+    index(&store, &home);
+    assert!(summary_of(&store, "work").project.is_none());
+    fs::create_dir(&pages).unwrap();
+    assert_eq!(store.open_project(&folder(&book), None).unwrap(), id);
+    index(&store, &home);
+    assert_eq!(summary_of(&store, "work").project, Some(id));
+    store.close().unwrap();
+    fs::remove_dir_all(home).unwrap();
+}
+
+#[test]
+fn a_move_to_a_shared_root_leaves_the_choice_to_the_person() {
+    let store = store_in_temp("project-shared-move");
+    let home = store.path().parent().unwrap().to_owned();
+    let book = home.join("Book");
+    let web = home.join("Web");
+    fs::create_dir(&book).unwrap();
+    fs::create_dir(&web).unwrap();
+    let one = store.open_project(&folder(&book), None).unwrap();
+    let two = store.open_project(&folder(&web), None).unwrap();
+    store.open_project(&folder(&book), Some(&two)).unwrap();
+    let turn = begin_thread(&store, "work", "hello");
+    store.finish_turn("work", turn, &TurnState::Done, None, 31).unwrap();
+    let destination = crate::project::PreparedProject {
+        cwd: book.to_str().unwrap().into(),
+        folder: folder(&book),
+        created: false,
+    };
+    store
+        .move_thread_to_project("work", &destination, true, None, 32)
+        .unwrap();
+    let moved = summary_of(&store, "work");
+    assert_eq!(moved.cwd, destination.cwd);
+    assert!(moved.project.is_none());
+    let mut expected = vec![one, two.clone()];
+    expected.sort();
+    assert_eq!(moved.project_choices, expected);
+    store
+        .choose_project("work", &moved.cwd, &Folder::ancestors(&moved.cwd), Some(&two))
+        .unwrap();
+    assert_eq!(summary_of(&store, "work").project, Some(two));
+    assert_eq!(store.projects().unwrap().len(), 2);
+    store.close().unwrap();
+    fs::remove_dir_all(home).unwrap();
+}
+
+#[test]
 fn a_failed_session_handoff_rolls_back_the_folder_and_the_thread() {
     let store = store_in_temp("project-rollback");
     let home = store.path().parent().unwrap().to_owned();
@@ -279,6 +371,7 @@ fn the_home_folder_and_its_alias_stay_outside_projects_and_invalid_names_create_
     for path in ["~", "~/link"] {
         let job = FolderJob::Open {
             path: path.into(),
+            reserved: Vec::new(),
             project: None,
         };
         assert!(job.run(&home).is_err());

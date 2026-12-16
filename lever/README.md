@@ -2751,7 +2751,9 @@ home stays outside projects.
   it can continue with other paths while a slow check finishes. At most
   three of eight folder workers can be matching threads at a time. If all
   three stall, matching resumes when one returns. Other folder actions
-  can still use the remaining workers.
+  can still use the remaining workers. Opening a project retries
+  unplaced threads whose folders were unavailable. An explicit
+  **No project** choice stays in effect.
   The actual working directory stays with the thread.
   `{"op":"choose-project","thread":"t-book","project":"p-book"}` chooses
   an offered project after checking its folder again. A new overlapping
@@ -2785,7 +2787,10 @@ started, the thread stays in place. A folder created by the first
 request can be used again without changing its contents. Lever refuses
 a missing or replaced project folder. It saves the verified project,
 thread location and session handoff together. A refusal leaves the
-original session in place.
+original session in place. When several projects share the destination,
+the thread moves to the folder and the person chooses its project.
+A move blocked on a folder prevents another move of that thread until
+the worker finishes or Lever restarts.
 
 Request:
 

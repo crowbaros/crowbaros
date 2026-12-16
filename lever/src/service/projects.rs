@@ -27,15 +27,27 @@ impl Service {
         }
     }
 
-    pub(super) fn handle_open_project(&mut self, peer: u64, path: String, create: bool) -> RequestOutcome {
-        if !create {
-            return self.check_folders(peer, FolderJob::Open { path, project: None });
-        }
+    pub(super) fn handle_open_project(
+        &mut self,
+        peer: u64,
+        path: String,
+        create: bool,
+        project: Option<String>,
+    ) -> RequestOutcome {
         let reserved = match self.recorded().reserved_project_paths() {
             Ok(paths) => paths,
             Err(error) => return error_outcome(ErrorCode::ProjectError, error.message()),
         };
-        self.check_folders(peer, FolderJob::Create { path, reserved })
+        let job = if create {
+            FolderJob::Create { path, reserved }
+        } else {
+            FolderJob::Open {
+                path,
+                project,
+                reserved,
+            }
+        };
+        self.check_folders(peer, job)
     }
 
     pub(super) fn handle_project_choice(

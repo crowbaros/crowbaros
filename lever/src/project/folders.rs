@@ -36,6 +36,38 @@ fn check_root(real: &Path, home: &Path) -> Result<(), ProjectError> {
     Ok(())
 }
 
+fn check_location(path: &Path, reserved: &[String]) -> Result<(), ProjectError> {
+    if reserved.is_empty() {
+        return Ok(());
+    }
+    let check = |candidate: &Path| {
+        for saved in reserved
+            .iter()
+            .map(Path::new)
+            .filter(|saved| candidate.starts_with(saved))
+        {
+            if !saved.canonicalize().is_ok_and(|real| real == saved) {
+                return Err(ProjectError::Filesystem(
+                    "This project folder is missing or moved. Check its location.".into(),
+                ));
+            }
+        }
+        Ok(())
+    };
+    check(path)?;
+    for parent in path.ancestors().skip(1) {
+        if let Ok(real) = parent.canonicalize() {
+            if real == parent {
+                break;
+            }
+            if let Ok(rest) = path.strip_prefix(parent) {
+                check(&real.join(rest))?;
+            }
+        }
+    }
+    Ok(())
+}
+
 impl Folder {
     fn inspect(path: &Path) -> Result<Self, ProjectError> {
         let name = checked_text(path)?;
@@ -53,6 +85,7 @@ impl Folder {
 
     fn create(raw: &str, home: &Path, reserved: &[String]) -> Result<Self, ProjectError> {
         let path = expand_tilde_candidate(raw, home, "Project folder")?;
+        check_location(&path, reserved)?;
         let (Some(parent), Some(name)) = (path.parent(), path.file_name()) else {
             return Err(ProjectError::Invalid("Choose a name for the new folder.".into()));
         };
@@ -97,8 +130,9 @@ impl Folder {
         Self::inspect(&target)
     }
 
-    fn open(raw: &str, home: &Path) -> Result<Self, ProjectError> {
+    fn open(raw: &str, home: &Path, reserved: &[String]) -> Result<Self, ProjectError> {
         let path = expand_tilde_candidate(raw, home, "Project folder")?;
+        check_location(&path, reserved)?;
         let real = path.canonicalize().map_err(|err| {
             ProjectError::Filesystem(format!(
                 "Could not open {}. Check the folder and try again. {err}",
@@ -186,32 +220,6 @@ pub(crate) struct PreparedProject {
     pub(crate) created: bool,
 }
 
-fn check_missing(path: &Path, reserved: &[String]) -> Result<(), ProjectError> {
-    if reserved.is_empty() {
-        return Ok(());
-    }
-    for ancestor in path.ancestors() {
-        if let Ok(real) = ancestor.canonicalize() {
-            let mut destination = real;
-            if let Ok(relative) = path.strip_prefix(ancestor) {
-                for part in relative {
-                    destination.push(part);
-                    let target = checked_text(&destination)?;
-                    if reserved.iter().any(|saved| saved == target) {
-                        return Err(ProjectError::Filesystem(
-                            "This project folder is missing. Check its location before creating a new folder.".into(),
-                        ));
-                    }
-                }
-            }
-            return Ok(());
-        }
-    }
-    Err(ProjectError::Filesystem(
-        "Check the project folder and its permissions.".into(),
-    ))
-}
-
 impl ProjectTarget {
     pub(crate) fn prepare(self, home: &Path, reserved: &[String]) -> Result<PreparedProject, ProjectError> {
         let path = match self {
@@ -219,19 +227,14 @@ impl ProjectTarget {
             Self::Named { name, place } => super::resolve_project_path(&name, place.as_deref(), home)?,
         };
         let text = checked_text(&path)?;
-        match path.canonicalize() {
-            Ok(real) => {
-                check_root(&real, home)?;
-                if path != real && reserved.iter().any(|saved| saved == text) {
-                    return Err(ProjectError::Filesystem(
-                        "This project folder moved or was replaced. Check its location.".into(),
-                    ));
-                }
+        let created = match path.canonicalize() {
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+                check_location(&path, reserved)?;
+                super::ensure_project_dir(&path)?
             }
-            Err(_) => check_missing(&path, reserved)?,
-        }
-        let created = super::ensure_project_dir(&path)?;
-        let folder = Folder::open(text, home)?;
+            _ => false,
+        };
+        let folder = Folder::open(text, home, reserved)?;
         Ok(PreparedProject {
             cwd: text.to_owned(),
             folder,
@@ -303,6 +306,7 @@ pub(crate) enum FolderJob {
     Open {
         path: String,
         project: Option<String>,
+        reserved: Vec<String>,
     },
     Choose {
         thread: String,
@@ -329,7 +333,11 @@ impl FolderJob {
         Ok(match self {
             Self::Browse { path, exact } => CheckedFolders::Listing(browse(path.as_deref(), home, exact)?),
             Self::Create { path, reserved } => CheckedFolders::Opened(Folder::create(&path, home, &reserved)?, None),
-            Self::Open { path, project } => CheckedFolders::Opened(Folder::open(&path, home)?, project),
+            Self::Open {
+                path,
+                project,
+                reserved,
+            } => CheckedFolders::Opened(Folder::open(&path, home, &reserved)?, project),
             Self::Choose { thread, cwd, project } => CheckedFolders::Choice {
                 thread,
                 folders: Folder::ancestors(&cwd),
