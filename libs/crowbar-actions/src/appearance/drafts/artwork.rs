@@ -17,6 +17,12 @@ use std::time::{Duration, Instant};
 
 const CHECK_TIMEOUT: Duration = Duration::from_secs(2);
 const PUBLISH_TIMEOUT: Duration = Duration::from_millis(250);
+const GENERATORS: [(CommandKind, &str); 4] = [
+    (CommandKind::Skill, "imagegen"),
+    (CommandKind::Slash, "imagegen"),
+    (CommandKind::Skill, "generate-image"),
+    (CommandKind::Slash, "generate-image"),
+];
 
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -64,7 +70,7 @@ fn returned<'de, D: serde::Deserializer<'de>>(decoder: D) -> Result<Option<Retur
 impl ThemeArtworkArgs {
     pub fn run(self, paths: &AppearancePaths) -> Result<ArtworkResult, ActionError> {
         match (self.harness, self.returned, self.keep, self.cancel) {
-            (kind, None, None, None) => Ok(offer_within(paths, kind, CHECK_TIMEOUT)),
+            (kind, None, None, None) => Ok(offer_within(paths, kind, None, CHECK_TIMEOUT)),
             (None, Some(result), None, None) => result.stage(paths),
             (None, None, Some(id), None) if super::artwork_id(&id) => {
                 let draft = super::open_draft(paths, &id)?;
@@ -87,7 +93,8 @@ impl ThemeArtworkArgs {
 
 impl Returned {
     fn check(&self, paths: &AppearancePaths, timeout: Duration) -> Result<(), ActionError> {
-        if matches!(offer_within(paths, self.harness, timeout), ArtworkResult::Offered{offer} if offer == self.offer) {
+        let current = offer_within(paths, self.harness, Some(&self.offer), timeout);
+        if matches!(current, ArtworkResult::Offered { offer } if offer == self.offer) {
             Ok(())
         } else {
             Err(ActionError::conflict(
@@ -192,20 +199,41 @@ impl ArtworkResult {
 
 /// Check the enabled harness's commands without sending a prompt or opening a picture.
 pub fn artwork_offer(paths: &AppearancePaths) -> ArtworkResult {
-    offer_within(paths, None, CHECK_TIMEOUT)
+    offer_within(paths, None, None, CHECK_TIMEOUT)
 }
 
-fn offer_within(paths: &AppearancePaths, kind: Option<HarnessKind>, timeout: Duration) -> ArtworkResult {
+fn offer_id(thread: &str, instance: &HarnessInfo, kind: CommandKind, name: &str) -> Result<String, FrameError> {
+    let identity = serde_json::to_vec(&(thread, &instance.id, instance.kind, kind, name))?;
+    Ok(format!("{:x}", Sha256::digest(identity)))
+}
+
+fn matches_instance(offer: &str, thread: &str, instance: &HarnessInfo) -> Result<bool, FrameError> {
+    for (kind, name) in GENERATORS {
+        if offer_id(thread, instance, kind, name)? == offer {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
+fn offer_within(
+    paths: &AppearancePaths,
+    kind: Option<HarnessKind>,
+    expected: Option<&str>,
+    timeout: Duration,
+) -> ArtworkResult {
     let Some(socket) = &paths.agent_socket else {
         return ArtworkResult::Unavailable;
     };
-    check(socket, thread_id_from_env().as_deref(), kind, Instant::now() + timeout).unwrap_or(ArtworkResult::Unavailable)
+    let thread = thread_id_from_env();
+    check(socket, thread.as_deref(), kind, expected, Instant::now() + timeout).unwrap_or(ArtworkResult::Unavailable)
 }
 
 fn check(
     socket: &std::path::Path,
     thread: Option<&str>,
     kind: Option<HarnessKind>,
+    expected: Option<&str>,
     until: Instant,
 ) -> Result<ArtworkResult, FrameError> {
     use ArtworkResult as Status;
@@ -246,6 +274,11 @@ fn check(
     if !ready(active) {
         return Ok(Status::Unavailable);
     }
+    if let Some(offer) = expected
+        && !matches_instance(offer, thread, active)?
+    {
+        return Ok(Status::Unknown);
+    }
     let Reply::Commands {
         thread: None,
         instance: Some(source),
@@ -261,14 +294,13 @@ fn check(
     if source != active.id {
         return Ok(Status::Unknown);
     }
-    let Some(generator) = commands.iter().find(|cmd| {
-        matches!(cmd.kind, CommandKind::Skill | CommandKind::Slash)
-            && matches!(cmd.name.as_str(), "imagegen" | "generate-image")
-    }) else {
+    let Some(generator) = commands
+        .iter()
+        .find(|cmd| GENERATORS.contains(&(cmd.kind, cmd.name.as_str())))
+    else {
         return Ok(Status::Unsupported);
     };
-    let identity = serde_json::to_vec(&(thread, &active.id, active.kind, generator.kind, &generator.name))?;
     Ok(Status::Offered {
-        offer: format!("{:x}", Sha256::digest(identity)),
+        offer: offer_id(thread, active, generator.kind, &generator.name)?,
     })
 }

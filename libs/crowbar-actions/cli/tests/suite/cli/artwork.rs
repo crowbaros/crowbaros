@@ -288,11 +288,11 @@ fn an_offer_matches_only_its_calling_thread_and_generator_and_accepts_no_other_c
     rejected(&send(&lost_mid_import, &offer), ErrorKind::Conflict);
     stale[1]["commands"][0]["name"] = json!("imagegen");
     stale[0]["harnesses"][0]["kind"] = json!("opencode");
-    rejected(&send(&stale, &offer), ErrorKind::Conflict);
+    rejected(&send(&stale[..1], &offer), ErrorKind::Conflict);
     let other = invoke(
         &home,
         Some("other"),
-        &available(),
+        &available()[..1],
         &[
             "theme",
             "artwork",
@@ -302,9 +302,40 @@ fn an_offer_matches_only_its_calling_thread_and_generator_and_accepts_no_other_c
         ],
     );
     rejected(&other, ErrorKind::Conflict);
-    rejected(&send(&available(), &"0".repeat(64)), ErrorKind::Conflict);
+    rejected(&send(&available()[..1], &"0".repeat(64)), ErrorKind::Conflict);
     assert!(!home.xdg_config.exists());
     assert_eq!(success(&send(&available(), &offer))["status"], "review");
+}
+
+#[test]
+fn a_return_never_asks_a_replacement_harness_for_commands() {
+    let home = TempHome::new("art-replaced");
+    let store = home.appearance_paths().theme_store();
+    let image = result_image(&home);
+    let call = |replies: &[Value], args: &Value| {
+        invoke(
+            &home,
+            Some("current"),
+            replies,
+            &["theme", "artwork", "--input", &args.to_string(), "--json"],
+        )
+    };
+    for mut returned in [json!({}), json!({"harness":"codex"})] {
+        let offer = success(&call(&available(), &returned));
+        assert_eq!(offer["status"], "offered");
+        returned["offer"] = offer["offer"].clone();
+        returned["image"] = json!(image);
+        for check in 0..3 {
+            let mut replies = [available(), available(), available()].concat();
+            replies[2 * check]["harnesses"][0]["id"] = json!("replacement");
+            rejected(&call(&replies, &json!({"returned":returned})), ErrorKind::Conflict);
+        }
+    }
+    let page = success(&home.run(&["theme", "drafts", "--json"], None));
+    assert_eq!(page["drafts"], json!([]));
+    assert!(image.exists());
+    assert!(store.saved_appearance().unwrap().is_none());
+    assert!(store.appearance_history().unwrap().is_empty());
 }
 
 #[test]

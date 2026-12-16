@@ -266,7 +266,7 @@ ask for a new choice.
 | “Make this warmer.” | Apply a reversible adjustment and identify what changed |
 | “Show me three warmer versions.” | Prepare three editable suggestions from the current theme without changing the desktop |
 | “Design a theme from this picture.” | Open an editable draft using the supplied image |
-| “Draw a sunset over a bay for my desktop.” | Check the asking thread's image generator and return one picture for review, or offer local generation |
+| “Draw a sunset over a bay for my desktop.” | Check the harness for a listed generator, confirm access in this turn and return one picture for review, or offer local generation |
 | “Go back to Friday.” | Look up retained local history, distinguish multiple matches and say if none remain |
 | “Undo the Agent's style change.” | Review the named edit and ask before replacing settings you changed later |
 

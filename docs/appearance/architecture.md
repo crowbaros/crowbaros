@@ -658,14 +658,20 @@ owns generation, stopping it and ignoring late results. The action
 sends no prompt or picture.
 
 The offer is a digest of the calling thread hint, instance ID, harness
-kind and advertised generator. It detects changes to those values.
-It grants no access and cannot identify a turn or a Model change.
+kind and advertised generator. It grants no access and cannot identify
+a turn or a Model change. Before each command lookup on return, the
+action computes the possible digests locally for the thread hint and
+the instance reported by Lever. Two generator names and two command
+types give four possibilities. If none matches, the action stops, since
+a lookup could start discovery on a different harness. If one matches,
+the action checks the actual listing against the offer.
+
 A return checks the offer before and after the same bounded picture
-import as a local study. The draft store copies the bytes under a generic name,
-checks the digest and prepares revision 1 under a random ID. After
-acquiring the writer lock and staging the manifest, it checks the
-offer again immediately before publication. This last check has a
-250 ms deadline. A lost offer or timeout discards the staged copy.
+import as a local study. The draft store copies the bytes under a generic
+name, checks the digest and prepares revision 1 under a random ID. After
+acquiring the writer lock and staging the manifest, it checks the offer
+again immediately before publication. This last check has a 250 ms
+deadline. A lost offer or timeout discards the staged copy.
 The `artwork` marker distinguishes this trial from a saved draft. Like
 other imported pictures it stays out of [portable export](#portable-export).
 
@@ -825,7 +831,7 @@ Update the command, generated catalog and readers together.
 | `appearance sync` | No arguments | Current revision and status for each app |
 | `theme list`, `theme validate` | Catalog filters or local bundle | IDs, variants, favorites and coverage, or validation findings |
 | `theme preview`, `theme cancel` | Catalog choice, saved draft revision and optional tone, or trial ID | Trial ID, sequence, base revision and any draft choice, or restored current revision |
-| [`theme artwork`](../../libs/crowbar-actions/README.md#agent-artwork) | No input, an offer and returned picture, or a trial ID to keep or cancel | Availability, a private draft for review, or the result of the decision |
+| [`theme artwork`](../../libs/crowbar-actions/README.md#agent-artwork) | Optional harness kind for the check and return, offer and picture on return, or trial ID to keep or cancel | Availability, a private draft for review, or the result of the decision |
 | [`theme suggest`](../../libs/crowbar-actions/README.md#warmer-suggestions) | Optional catalog ID, or a request ID to dismiss | Three private draft choices with changed colors, fonts, locks and desktop revision, or a dismissal count |
 | `theme apply`, `theme random` | Catalog selection, trial ID, chosen draft with both revisions, or favorites filter | Actual chosen ID, revision and integration results |
 | `wallpaper set`, `wallpaper next` | Named theme background or no arguments | Source, pin state and effective background |

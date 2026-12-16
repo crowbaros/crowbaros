@@ -1209,8 +1209,10 @@ crowbar theme drafts --json
 ```
 
 The offer compares the calling thread, harness instance and listed
-generator without reading thread history. A change or a timeout gives
-a conflict. Only the Agent can confirm access in the current turn.
+generator without reading thread history. A return that no longer
+matches the thread or instance stops before looking up commands.
+A change or a timeout gives a conflict. Only the Agent can confirm
+access in the current turn.
 The [picture limits](../crowbar-theme/src/images.rs)
 are those for a local draft, including 64 MiB of source data, 16,384
 pixels per side and 40 megapixels. A successful return reports `review`,
