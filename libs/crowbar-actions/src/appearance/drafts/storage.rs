@@ -247,19 +247,28 @@ pub(super) fn save_kept(paths: &AppearancePaths, draft: &Draft) -> Result<Draft,
         .checked_add(1)
         .ok_or_else(|| ActionError::conflict("Draft revision limit reached."))?;
     let info = DraftInfo::new(draft, draft.id().unwrap_or(&slug).to_owned(), next, None);
-    write(paths, draft, info)
+    write(paths, draft, info, || Ok(()))
 }
 
-pub(super) fn stage_artwork(paths: &AppearancePaths, draft: &Draft) -> Result<DraftInfo, ActionError> {
+pub(super) fn stage_artwork(
+    paths: &AppearancePaths,
+    draft: &Draft,
+    confirm_offer: impl FnOnce() -> Result<(), ActionError>,
+) -> Result<DraftInfo, ActionError> {
     let mut info = DraftInfo::new(draft, String::new(), 1, None);
     info.artwork = true;
-    write(paths, draft, info)?
+    write(paths, draft, info, confirm_offer)?
         .saved
         .map(|row| row.info)
         .ok_or_else(|| ActionError::internal("Missing draft identity."))
 }
 
-fn write(paths: &AppearancePaths, draft: &Draft, mut info: DraftInfo) -> Result<Draft, ActionError> {
+fn write(
+    paths: &AppearancePaths,
+    draft: &Draft,
+    mut info: DraftInfo,
+    before_publish: impl FnOnce() -> Result<(), ActionError>,
+) -> Result<Draft, ActionError> {
     let root = directory(paths)?;
     crowbar_fs::ensure_dir(&root, 0o700).map_err(revision::store_error)?;
     let staging = tempfile::Builder::new()
@@ -304,6 +313,7 @@ fn write(paths: &AppearancePaths, draft: &Draft, mut info: DraftInfo) -> Result<
     } else {
         RenameFlags::NOREPLACE
     };
+    before_publish()?;
     renameat_with(CWD, staging.path(), CWD, &target, flags).map_err(|e| {
         if e == rustix::io::Errno::EXIST {
             ActionError::conflict("Name already used.")

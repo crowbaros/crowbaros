@@ -24,11 +24,8 @@ fn invoke(home: &TempHome, thread: Option<&str>, replies: &[Value], args: &[&str
                 };
                 assert_eq!(version, json!({"version":1}));
                 peer.write_version_before(VERSION_1, until).unwrap();
-                let replies = if i == 1 && replies.len() > 3 {
-                    &replies[3..]
-                } else {
-                    replies
-                };
+                let start = (3 * i).min(replies.len().saturating_sub(3));
+                let replies = &replies[start..];
                 while let Ok(request) = peer.read_frame_before::<Value>(until) {
                     let answer = match request {
                         q if q == json!({"op":"status"}) => &replies[0],
@@ -218,6 +215,31 @@ fn only_the_same_live_offer_accepts_a_returned_picture_and_no_other_context() {
     rejected(&send(&available(), &"0".repeat(64)), ErrorKind::Conflict);
     assert!(!home.xdg_config.exists());
     assert_eq!(success(&send(&available(), &offer))["status"], "review");
+}
+
+#[test]
+fn an_offer_withdrawn_after_import_never_publishes_a_review_draft() {
+    let home = TempHome::new("art-withdrawn");
+    let offer = offered(&home);
+    let image = result_image(&home);
+    let returned = json!({"returned": {"offer": offer, "image": image}});
+    let mut stopped = available();
+    stopped[1]["threads"][1]["working"] = json!(false);
+    let replies = [available(), available(), stopped].concat();
+    let out = invoke(
+        &home,
+        Some("current"),
+        &replies,
+        &["theme", "artwork", "--input", &returned.to_string(), "--json"],
+    );
+    rejected(&out, ErrorKind::Conflict);
+    assert!(String::from_utf8(out.stderr).unwrap().contains("no longer active"));
+    let page = success(&home.run(&["theme", "drafts", "--json"], None));
+    assert_eq!(page["drafts"], json!([]));
+    assert!(image.exists());
+    let store = home.appearance_paths().theme_store();
+    assert!(store.saved_appearance().unwrap().is_none());
+    assert!(store.appearance_history().unwrap().is_empty());
 }
 
 #[test]

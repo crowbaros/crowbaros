@@ -15,6 +15,9 @@ use sha2::{Digest, Sha256};
 use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
+const CHECK_TIMEOUT: Duration = Duration::from_secs(2);
+const PUBLISH_TIMEOUT: Duration = Duration::from_millis(250);
+
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct ThemeArtworkArgs {
@@ -73,8 +76,8 @@ impl ThemeArtworkArgs {
 }
 
 impl Returned {
-    fn check(&self, paths: &AppearancePaths) -> Result<(), ActionError> {
-        if matches!(artwork_offer(paths), ArtworkResult::Offered{offer} if offer == self.offer) {
+    fn check(&self, paths: &AppearancePaths, timeout: Duration) -> Result<(), ActionError> {
+        if matches!(offer_within(paths, timeout), ArtworkResult::Offered{offer} if offer == self.offer) {
             Ok(())
         } else {
             Err(ActionError::conflict(
@@ -89,10 +92,10 @@ impl Returned {
                 "Use the current offer and the absolute path of the returned picture.",
             ));
         }
-        self.check(paths)?;
+        self.check(paths, CHECK_TIMEOUT)?;
         let draft = Draft::returned_artwork(&self.image)?;
-        self.check(paths)?;
-        let info = storage::stage_artwork(paths, &draft)?;
+        self.check(paths, CHECK_TIMEOUT)?;
+        let info = storage::stage_artwork(paths, &draft, || self.check(paths, PUBLISH_TIMEOUT))?;
         Ok(ArtworkResult::Review {
             id: info.id,
             name: info.name,
@@ -175,15 +178,18 @@ impl ArtworkResult {
 
 /// Check this thread's advertised commands without sending a prompt or opening a picture.
 pub fn artwork_offer(paths: &AppearancePaths) -> ArtworkResult {
+    offer_within(paths, CHECK_TIMEOUT)
+}
+
+fn offer_within(paths: &AppearancePaths, timeout: Duration) -> ArtworkResult {
     let Some(socket) = &paths.agent_socket else {
         return ArtworkResult::Unavailable;
     };
-    check(socket, thread_id_from_env().as_deref()).unwrap_or(ArtworkResult::Unavailable)
+    check(socket, thread_id_from_env().as_deref(), Instant::now() + timeout).unwrap_or(ArtworkResult::Unavailable)
 }
 
-fn check(socket: &std::path::Path, thread: Option<&str>) -> Result<ArtworkResult, FrameError> {
+fn check(socket: &std::path::Path, thread: Option<&str>, until: Instant) -> Result<ArtworkResult, FrameError> {
     use ArtworkResult as Status;
-    let until = Instant::now() + Duration::from_secs(2);
     let mut stream = FramedStream::connect_before(socket, DEFAULT_MAX_FRAME, until)?;
     if crowbar_ipc::peer_uid(&stream)? != crowbar_ipc::current_euid() {
         return Ok(Status::Unavailable);

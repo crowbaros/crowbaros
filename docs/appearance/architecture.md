@@ -656,8 +656,11 @@ The offer is a digest of the thread, turn count, instance, Model and
 command. It detects a changed request. It grants no access. A return
 checks the offer before and after the same bounded picture import as
 a local study. The draft store copies the bytes under a generic name,
-checks the digest and publishes revision 1 under a random ID. The
-`artwork` marker distinguishes this trial from a saved draft. Like
+checks the digest and prepares revision 1 under a random ID. After
+acquiring the writer lock and staging the manifest, it checks the
+offer again immediately before publication. This last check has a
+250 ms deadline. A lost offer or timeout discards the staged copy.
+The `artwork` marker distinguishes this trial from a saved draft. Like
 other imported pictures it stays out of [portable export](#portable-export).
 
 Keep and Discard work without a harness. Both check the saved record,

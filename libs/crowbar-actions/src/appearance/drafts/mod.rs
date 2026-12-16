@@ -288,5 +288,5 @@ impl Original {
 /// Prepare a returned picture for editor tests without contacting a harness.
 #[cfg(feature = "test-support")]
 pub fn artwork_for_test(paths: &AppearancePaths, path: &std::path::Path) -> Result<DraftInfo, ActionError> {
-    storage::stage_artwork(paths, &Draft::returned_artwork(path)?)
+    storage::stage_artwork(paths, &Draft::returned_artwork(path)?, || Ok(()))
 }
