@@ -318,30 +318,6 @@ impl ThemeUndoArgs {
     }
 }
 
-impl HistoryResult {
-    fn planned(paths: &AppearancePaths, current: &SavedAppearance, source_revision: u64, plan: &HistoryPlan) -> Self {
-        Self {
-            status: HistoryStatus::Unchanged,
-            source_revision,
-            source_from_agent: plan.source_from_agent(),
-            values: Vec::new(),
-            appearance: Appearance::from_saved(current, &paths.theme_store()),
-            applications: None,
-            fields: plan.fields().to_vec(),
-            conflicts: plan.conflicts().to_vec(),
-            accent_changes: plan.accent_changes(current),
-            accent_conflicts: plan.accent_conflicts().to_vec(),
-            icon_changes: plan.icon_changes(current),
-            icon_conflicts: plan.icon_conflicts().to_vec(),
-            cursor_changes: plan.cursor_changes(current),
-            cursor_conflicts: plan.cursor_conflicts().to_vec(),
-            font_changes: plan.font_changes(current),
-            font_conflicts: plan.font_conflicts().to_vec(),
-            warnings: Vec::new(),
-        }
-    }
-}
-
 fn apply(
     paths: &AppearancePaths,
     mut lock: AppearanceLock,
