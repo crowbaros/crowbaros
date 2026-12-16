@@ -68,7 +68,7 @@ impl Controls {
                         family,
                         reset: Some(Reset::Family),
                         ..Default::default()
-                    })
+                    });
                 },
             ))
             .child(editor.rows.row(
@@ -158,7 +158,8 @@ impl Controls {
         let span = if stack { width - 24. } else { (width * 0.44).min(390.) };
         let side = f32::from(size.pixels());
         let gap = if span < 250. { 6. } else { 12. };
-        let count = ((span - 8.) / (side + gap)).floor().clamp(1., 4.) as usize;
+        let available = span - if short { 88. } else { 8. };
+        let count = (available / (side + gap)).floor().clamp(1., 4.) as usize;
         let shapes = [
             CursorShape::Arrow,
             CursorShape::Pointer,
@@ -189,7 +190,19 @@ impl Controls {
                     .into_iter()
                     .take(count)
                     .map(|shape| img(shape.image(family)).size(px(side)).flex_none()),
-            );
+            )
+            .when(short, |d| {
+                d.child(
+                    div()
+                        .debug_selector(|| "Cursor caption".into())
+                        .flex()
+                        .flex_col()
+                        .line_height(px(18.))
+                        .text_size(p.interface.px(12.))
+                        .child(div().font_weight(p.interface.emphasis()).child(family.to_string()))
+                        .child(div().text_color(rgb(p.muted)).child(size.to_string())),
+                )
+            });
         div()
             .flex()
             .flex_col()
@@ -198,15 +211,16 @@ impl Controls {
             .when(stack, Styled::w_full)
             .when(!stack, |d| d.w(px(span)))
             .child(sample)
-            .child(
-                div()
-                    .debug_selector(|| "Cursor caption".into())
-                    .px_2()
-                    .text_size(p.interface.px(13.))
-                    .font_weight(p.interface.emphasis())
-                    .when(short, |d| d.px_0().text_center().line_height(px(18.)))
-                    .child(caption),
-            )
+            .when(!short, |d| {
+                d.child(
+                    div()
+                        .debug_selector(|| "Cursor caption".into())
+                        .px_2()
+                        .text_size(p.interface.px(13.))
+                        .font_weight(p.interface.emphasis())
+                        .child(caption),
+                )
+            })
             .child(note(p, "cursor-source", format!("Bundled · {sources}")))
     }
 }

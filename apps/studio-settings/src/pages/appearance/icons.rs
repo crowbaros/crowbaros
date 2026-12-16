@@ -80,7 +80,7 @@ impl Controls {
                         treatment,
                         reset: Some(Reset::Treatment),
                         ..Default::default()
-                    })
+                    });
                 },
             ))
             .child(choice(
@@ -94,7 +94,7 @@ impl Controls {
                         folder,
                         reset: Some(Reset::Folder),
                         ..Default::default()
-                    })
+                    });
                 },
             ))
             .child(

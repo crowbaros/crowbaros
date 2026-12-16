@@ -412,6 +412,7 @@ fn the_cursor_sample_and_both_locks_are_reachable_on_a_compact_desktop() {
             }
             focused(cx, Role::Group, "Cursor preview: Duotone · 48 px");
             check(cx, "Cursor sample");
+            check(cx, "Cursor caption");
             let vp = cx.read(|cx| view.read(cx).pages.appearance.scroll.bounds());
             let b = cx.debug_bounds("Cursor sample").unwrap();
             assert!(
