@@ -105,13 +105,7 @@ pub(crate) fn parse_action_flags(id: ActionId, flags: &[String]) -> Result<Value
             parse_draft_flags(id, flags)
         }
         ActionId::ThemePreview | ActionId::ThemeApply => {
-            let usage = || {
-                ActionError::invalid_input(if id == ActionId::ThemePreview {
-                    "Usage: crowbar theme preview <id> [<background>]"
-                } else {
-                    "Usage: crowbar theme apply <id> [<background>] [--trial <trial-id>]"
-                })
-            };
+            let usage = || ActionError::invalid_input(super::action_help(id).trim_end());
             let (selection, trial) = match flags {
                 [rest @ .., flag, value] if id == ActionId::ThemeApply && flag == "--trial" => {
                     (rest, Some(value.as_str()))

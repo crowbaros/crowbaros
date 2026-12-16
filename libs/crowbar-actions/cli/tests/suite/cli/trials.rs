@@ -282,6 +282,19 @@ fn saved_appearance_survives_a_busy_or_restarting_preview_service() {
 }
 
 #[test]
+fn missing_preview_arguments_show_catalog_and_draft_choices() {
+    let home = TempHome::new("preview-usage");
+    let out = home.run(&["theme", "preview"], None);
+    assert_eq!(out.status.code(), Some(2));
+    let usage = String::from_utf8(out.stderr).unwrap();
+    assert!(usage.contains("theme preview <id> [<background>]"), "{usage}");
+    assert!(
+        usage.contains("theme preview --draft <id> --expected-revision"),
+        "{usage}"
+    );
+}
+
+#[test]
 fn private_preview_requires_a_reviewed_draft_and_never_offers_to_apply() {
     use appearance::drafts::{Draft, save_draft};
 

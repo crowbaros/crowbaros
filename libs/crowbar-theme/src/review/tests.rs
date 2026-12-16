@@ -78,6 +78,25 @@ fn the_same_fixed_workspace_covers_the_apps_shell_and_interaction_states() {
     );
 }
 
+#[test]
+fn marked_keywords_and_punctuation_exclude_surrounding_spaces() {
+    let tokens = SCENES
+        .iter()
+        .flat_map(|scene| scene.rows)
+        .filter_map(|row| match row {
+            Sample::Code(tokens) | Sample::ActiveCode(tokens) => Some(*tokens),
+            _ => None,
+        })
+        .flatten();
+    for kind in [Syntax::Keyword, Syntax::Punctuation] {
+        let mut words = tokens.clone().filter(|(syntax, _)| *syntax == kind).peekable();
+        assert!(words.peek().is_some(), "{kind:?}");
+        for (_, text) in words {
+            assert_eq!(*text, text.trim(), "{kind:?}");
+        }
+    }
+}
+
 fn pair<'a>(checks: &'a [Contrast], role: &str, ground: &str) -> &'a Contrast {
     let mut matches = checks.iter().filter(|p| p.role == role && p.ground == ground);
     let result = matches.next().unwrap_or_else(|| panic!("Missing {role} on {ground}"));

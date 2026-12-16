@@ -130,10 +130,10 @@ draft. Finish sampling or reviewing a correction before saving.
 ## Compare drafts
 
 Choose **Compare** beside the picture (Ctrl+Shift+C). **A** starts with
-your work. If you have unsaved edits, **B** shows the [revision you
-opened or last saved](docs/assets/compare-edits.webp) when one exists.
-You can choose a newer revision from the draft list. Otherwise B shows
-another draft when one is available, or a second tone of the same design.
+your work. For a saved draft with unsaved edits, **B** shows the
+[revision you opened or last saved](docs/assets/compare-edits.webp).
+Otherwise B shows another draft when one is available, or a second tone
+of the same design. You can choose a newer revision from the draft list.
 
 ![The same code in Breakwater and River. The underlined keyword changes from cyan to orange.](docs/assets/compare-code.webp)
 
