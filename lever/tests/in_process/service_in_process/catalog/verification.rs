@@ -536,3 +536,31 @@ fn stopping_or_disconnecting_during_saved_catalog_verification_withdraws_only_th
         assert!(svc.take_peer_replies().is_empty());
     }
 }
+
+#[test]
+fn a_changed_harness_version_invalidates_the_offer_without_erasing_the_project_choice() {
+    let dir = TempDir::new();
+    let book = dir.0.join("Book");
+    let project = saved_project(&dir, book.to_str().unwrap());
+    let start = json!({"instance":"fake","model":"shared","effort":"high"});
+    {
+        let (mut svc, handle, mut log) = with_version(&dir, "2.4.1", vec![instance()]);
+        let change = json!({"op":"set-project-start","project":project,"expected":{},"start":start});
+        assert!(svc.handle_request(1, true, false, &change, &mut log).reply.is_none());
+        settle_instances(&mut svc, &mut log);
+        let saved = project_reply(&mut svc, &mut log, 1);
+        assert_eq!(saved["reply"], "project-saved", "{saved}");
+        assert_eq!(handle.spawns(), 0);
+    }
+    let (mut svc, handle, mut log) = with_version(&dir, "2.4.2", vec![instance()]);
+    let send = json!({"op":"send","project":project,"cwd":book,"text":"write","expected_start":start});
+    assert!(svc.handle_request(1, false, false, &send, &mut log).reply.is_none());
+    settle_instances(&mut svc, &mut log);
+    let refused = project_reply(&mut svc, &mut log, 1);
+    assert_eq!(refused["code"], "invalid-model", "{refused}");
+    let projects = svc.handle_request(2, true, false, &json!({"op":"projects"}), &mut log);
+    assert_eq!(projects.reply.unwrap()["projects"][0]["start"], start);
+    let listed = svc.handle_request(3, true, false, &json!({"op":"list"}), &mut log);
+    assert_eq!(listed.reply.unwrap()["threads"], json!([]));
+    assert_eq!(handle.spawns(), 0);
+}

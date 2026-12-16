@@ -12,6 +12,7 @@ pub(in super::super) struct FirstChoices {
     pub(in super::super) model: Option<String>,
     pub(in super::super) effort: Option<String>,
     pub(in super::super) mode: String,
+    pub(in super::super) project_baseline: Option<String>,
     pub(in super::super) model_gave_way: bool,
 }
 
@@ -40,14 +41,14 @@ impl Service {
         let (model, model_gave_way) = match (requested_model, inherited) {
             (Some(id), _) => (Some(id.to_string()), false),
             (None, Some((id, StartSource::Project))) => {
-                if !probing && catalog.is_none() {
-                    return Err(error_outcome(
-                        ErrorCode::InvalidModel,
-                        "Check Models in the project folder before using the project’s Model.",
-                    ));
-                }
                 if !probing {
-                    self.check_cached_model(instance, cwd, id)?;
+                    let offered = catalog.ok_or_else(|| {
+                        error_outcome(
+                            ErrorCode::InvalidModel,
+                            "Check Models in the project folder before using the project’s Model.",
+                        )
+                    })?;
+                    self.check_model_offer(instance, offered, id)?;
                 }
                 (Some(id.to_string()), false)
             }
@@ -64,49 +65,47 @@ impl Service {
         let effort = match (requested_effort, defaults.effort(instance, selected)) {
             (Some(id), _) => Some(id.to_string()),
             (None, Some((id, StartSource::Project))) => {
-                if !probing && selected.and_then(|m| self.effort_levels(instance, &dir, m)).is_none() {
-                    return Err(error_outcome(
-                        ErrorCode::InvalidEffort,
-                        "Check Effort for this Model in the project folder before sending.",
-                    ));
-                }
                 if !probing {
+                    if selected.and_then(|m| self.effort_levels(instance, &dir, m)).is_none() {
+                        return Err(error_outcome(
+                            ErrorCode::InvalidEffort,
+                            "Check Effort for this Model in the project folder before sending.",
+                        ));
+                    }
                     self.check_effort(Some(instance), cwd, selected, id)?;
                 }
                 Some(id.to_string())
             }
-            (None, Some((id, _))) if self.check_effort(Some(instance), cwd, model.as_deref(), id).is_ok() => {
+            (None, Some((id, _))) if self.check_effort(Some(instance), cwd, selected, id).is_ok() => {
                 Some(id.to_string())
             }
             _ => None,
         };
-        let mode = if let Some(id) = requested_mode {
-            if !probing {
-                self.check_mode(Some(instance), Some(cwd), id)?;
-            }
-            id.to_string()
-        } else if let Some(id) = project.mode_for(instance) {
-            if !probing {
-                self.check_mode(Some(instance), Some(cwd), id)?;
-            }
-            let baseline = catalog.and_then(|c| c.modes.first()).map(String::as_str);
-            if !defaults
-                .settings
-                .permits_project_mode(self.instance_config(instance), baseline, id)
-            {
-                return Err(error_outcome(
-                    ErrorCode::InvalidMode,
-                    "This project’s mode would widen access. Choose a more restricted mode or reset it in Projects.",
-                ));
-            }
-            id.to_string()
-        } else {
-            self.start_access(instance)
-        };
+        let project_mode = project.mode_for(instance).filter(|_| requested_mode.is_none());
+        let selected_mode = requested_mode.or(project_mode);
+        if !probing && let Some(id) = selected_mode {
+            self.check_mode(Some(instance), Some(cwd), id)?;
+        }
+        let baseline = catalog.and_then(|c| c.modes.first());
+        if let Some(mode) = project_mode
+            && !defaults.settings.permits_project_mode(
+                self.instance_config(instance),
+                baseline.map(String::as_str),
+                mode,
+            )
+        {
+            return Err(error_outcome(
+                ErrorCode::InvalidMode,
+                "This project’s mode would widen access. Choose a more restricted mode or reset it in Projects.",
+            ));
+        }
         Ok(FirstChoices {
             model,
             effort,
-            mode,
+            mode: selected_mode.map_or_else(|| self.start_access(instance), str::to_string),
+            project_baseline: baseline
+                .filter(|_| project_mode.is_some() && self.configured_access(instance))
+                .cloned(),
             model_gave_way,
         })
     }

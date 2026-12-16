@@ -162,13 +162,7 @@ impl LaunchSelection {
             effort_required: args.effort.is_some() || defaults.effort.is_some() && defaults.applies_to(instance),
             mode,
             configured_access,
-            project_baseline: offered
-                .modes
-                .first()
-                .filter(|_| {
-                    args.mode.is_none() && defaults.mode_for(instance).is_some() && inst.kind.configured_access()
-                })
-                .cloned(),
+            project_baseline: choices.project_baseline,
         })
     }
 

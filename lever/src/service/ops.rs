@@ -224,6 +224,7 @@ struct SendTarget {
     desired_model: Option<String>,
     desired_effort: Option<String>,
     mode: String,
+    project_baseline: Option<String>,
     new_thread: bool,
     mode_changed: bool,
     effort_changed: bool,
@@ -1945,6 +1946,7 @@ impl Service {
                 model: desired_model,
                 effort: desired_effort,
                 mode,
+                project_baseline,
                 model_gave_way,
             } = self.first_choices(&instance_id, &cwd, &project, StartRequest::Send(request))?;
             let tid = pre_thread_id.unwrap_or_else(|| format!("t-{}", sys::random_hex(6)));
@@ -1962,6 +1964,7 @@ impl Service {
                 desired_model,
                 desired_effort,
                 mode,
+                project_baseline,
                 new_thread: true,
                 mode_changed: false,
                 effort_changed,
@@ -2515,6 +2518,7 @@ impl Service {
             desired_model: model,
             desired_effort: effort,
             mode,
+            project_baseline: None,
             new_thread: false,
             mode_changed,
             effort_changed,
@@ -2652,32 +2656,17 @@ impl Service {
         let mut target = self.apply_send_target(plan, &parsed, log)?;
         let launch = self.first_launch_prompt(origin, &target, request)?;
         let access = if self.configured_access(&target.instance_id) {
-            let requested = if let Some(baseline) = launch.as_ref().and_then(|start| start.project_baseline.as_deref())
-            {
+            let project_baseline = launch
+                .as_ref()
+                .and_then(|start| start.project_baseline.as_deref())
+                .or(target.project_baseline.as_deref());
+            let requested = if let Some(baseline) = project_baseline {
                 format!("{baseline}/{}", target.mode)
             } else if target.new_thread && target.mode == CONFIGURED_ACCESS {
                 self.model_catalog(&target.instance_id, &target.cwd)
                     .and_then(|c| c.modes.first())
                     .cloned()
                     .unwrap_or_else(|| CONFIGURED_ACCESS.to_string())
-            } else if target.new_thread
-                && parsed.requested_mode.is_none()
-                && request
-                    .expected_start
-                    .as_ref()
-                    .is_some_and(|start| start.mode_for(&target.instance_id).is_some())
-            {
-                let dir = self.models_dir(&target.instance_id, Some(&target.cwd));
-                let baseline = self
-                    .model_catalog(&target.instance_id, &dir)
-                    .and_then(|c| c.modes.first())
-                    .ok_or_else(|| {
-                        error_outcome(
-                            ErrorCode::InvalidMode,
-                            "Check access in the project folder before sending.",
-                        )
-                    })?;
-                format!("{baseline}/{}", target.mode)
             } else if parsed.requested_mode.is_some() || target.new_thread {
                 format!("choose:{}", target.mode)
             } else {
@@ -3082,6 +3071,7 @@ impl Service {
                 desired_model: Some(choice.model.clone()),
                 desired_effort: Some(choice.effort.clone()),
                 mode: mode.clone(),
+                project_baseline: None,
                 mode_changed: false,
                 effort_changed: false,
                 needs_handoff: false,

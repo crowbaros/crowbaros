@@ -710,6 +710,13 @@ fn all_enclosing_folder_limits_apply_to_launch_and_model_only_resolution() {
         json!({"op":"set-project-delegation","expected":[],"projects":limits}),
     );
     assert_eq!(saved["reply"], "ok", "{saved}");
+    let saved = call(
+        &mut peer,
+        json!({"op":"set-project-start","project":project,"expected":{},"start":{"instance":"fixture"}}),
+    );
+    assert_eq!(saved["reply"], "project-saved", "{saved}");
+    let inherited = call(&mut peer, request(json!({"project":project})));
+    assert_eq!(inherited["code"], "refused", "{inherited}");
     let denied = call(&mut peer, request(json!({"project":project,"instance":"fixture"})));
     assert_eq!(denied["reply"], "error", "{denied}");
     let selected = call(&mut peer, request(json!({"project":project,"model":"fixture"})));
@@ -1197,6 +1204,51 @@ fn an_agent_can_recover_the_original_receipt_across_turns_and_service_restart() 
     assert!(!retry.to_string().contains("New private title"));
     assert_eq!(list(&mut peer).len(), 2);
     assert_eq!(resume(&mut peer, id)["turns"].as_array().unwrap().len(), 1);
+}
+
+#[test]
+fn an_idle_launch_keeps_the_narrower_project_mode_and_effort_after_reset_and_restart() {
+    let dir = TempDir::new();
+    let book = dir.0.join("Book");
+    fs::create_dir(&book).unwrap();
+    fs::write(dir.0.join("full"), "").unwrap();
+    let mut lever = start(&dir.0);
+    let mut peer = handshake(&lever.person);
+    let project = open(&mut peer, &book);
+    let catalog = call(&mut peer, json!({"op":"models","instance":"fixture","cwd":book}));
+    assert_eq!(catalog["modes"][0]["id"], "unrestricted", "{catalog}");
+    let choices = json!({"instance":"fixture","model":"fixture","effort":"high","mode":"read-only"});
+    let saved = call(
+        &mut peer,
+        json!({"op":"set-project-start","project":project,"expected":{},"start":choices}),
+    );
+    assert_eq!(saved["reply"], "project-saved", "{saved}");
+    let work = request(json!({"cwd":book,"request_id":"draft"}));
+    let receipt = call(&mut peer, work.clone());
+    assert_eq!(receipt["state"], "idle", "{receipt}");
+    assert_eq!(receipt["mode"], "read-only");
+    assert_eq!(receipt["effort"], "high");
+    let id = receipt["thread_id"].as_str().unwrap();
+    let reset = call(
+        &mut peer,
+        json!({"op":"set-project-start","project":project,"expected":choices,"start":{}}),
+    );
+    assert_eq!(reset["reply"], "project-saved", "{reset}");
+    lever.kill_and_wait();
+    let restarted = start(&dir.0);
+    let mut peer = handshake(&restarted.person);
+    assert_eq!(call(&mut peer, work), receipt);
+    let sent = call(&mut peer, json!({"op":"send","thread":id,"text":"Read this"}));
+    assert_eq!(sent["reply"], "sent", "{sent}");
+    let events = turn_events(&mut peer, id, 1);
+    assert_eq!(events.last().unwrap()["event"], "done", "{events:?}");
+    assert_eq!(fs::read_to_string(dir.0.join("access")).unwrap(), "readOnly/on-request");
+    let record = resume(&mut peer, id);
+    assert_eq!(record["mode"], "read-only", "{record}");
+    assert_eq!(record["effort"], "high");
+    let fresh = call(&mut peer, request(json!({"project":project})));
+    assert_eq!(fresh["mode"], "unrestricted", "{fresh}");
+    assert!(fresh.get("effort").is_none(), "{fresh}");
 }
 
 #[test]
