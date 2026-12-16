@@ -805,3 +805,177 @@ fn current_work_never_silently_loses_ignore_rules_from_a_hard_link() {
     assert!(!working(&copy).join("draft").exists());
     assert_eq!(excluded(&copy, "ignored"), 1);
 }
+
+#[test]
+fn replacing_a_submodule_with_ordinary_work_preserves_both_staged_and_later_edits() {
+    let dir = TempDir::new();
+    let source = dir.0.join("Book");
+    let original = repo(&source);
+    git(
+        &source,
+        &[
+            "update-index",
+            "--add",
+            "--cacheinfo",
+            &format!("160000,{original},vendor"),
+        ],
+    );
+    git(&source, &["commit", "-m", "submodule"]);
+    git(&source, &["rm", "--cached", "vendor"]);
+    fs::create_dir_all(source.join("vendor")).unwrap();
+    fs::write(source.join("vendor/note"), "staged").unwrap();
+    git(&source, &["add", "vendor"]);
+    fs::write(source.join("vendor/note"), "revised").unwrap();
+    let lever = RunningLever::start(&dir.0, my_uid(), my_uid());
+    let mut peer = handshake(&lever.person);
+    let project = open(&mut peer, &source);
+    let copy = create(
+        &mut peer,
+        &json!({"op":"create-project-copy","project":project,"key":"book"}),
+    );
+    assert_eq!(fs::read(working(&copy).join("vendor/note")).unwrap(), b"revised");
+    assert_eq!(git(working(&copy), &["show", ":vendor/note"]), "staged");
+}
+
+#[test]
+fn both_local_ignore_files_honor_the_first_rule_after_a_byte_order_mark() {
+    let dir = TempDir::new();
+    let source = dir.0.join("Book");
+    repo(&source);
+    fs::write(source.join(".gitignore"), "\u{feff}private.txt\n").unwrap();
+    fs::write(source.join(".git/info/exclude"), "\u{feff}local.json\n").unwrap();
+    fs::write(source.join("private.txt"), "private").unwrap();
+    fs::write(source.join("local.json"), "local").unwrap();
+    let lever = RunningLever::start(&dir.0, my_uid(), my_uid());
+    let mut peer = handshake(&lever.person);
+    let project = open(&mut peer, &source);
+    let copy = create(
+        &mut peer,
+        &json!({"op":"create-project-copy","project":project,"key":"book"}),
+    );
+    assert!(!working(&copy).join("private.txt").exists());
+    assert!(!working(&copy).join("local.json").exists());
+    assert_eq!(excluded(&copy, "ignored"), 2);
+}
+
+#[test]
+fn an_ignored_file_replacing_a_tracked_directory_stays_out() {
+    let dir = TempDir::new();
+    let source = dir.0.join("Book");
+    repo(&source);
+    fs::create_dir(source.join("cache")).unwrap();
+    fs::write(source.join("cache/note"), "tracked").unwrap();
+    git(&source, &["add", "cache"]);
+    git(&source, &["commit", "-m", "note"]);
+    fs::remove_dir_all(source.join("cache")).unwrap();
+    fs::write(source.join("cache"), "local only").unwrap();
+    fs::write(source.join(".gitignore"), "cache\n").unwrap();
+    let lever = RunningLever::start(&dir.0, my_uid(), my_uid());
+    let mut peer = handshake(&lever.person);
+    let project = open(&mut peer, &source);
+    let copy = create(
+        &mut peer,
+        &json!({"op":"create-project-copy","project":project,"key":"book"}),
+    );
+    assert!(!working(&copy).join("cache").exists());
+    assert_eq!(git(working(&copy), &["show", ":cache/note"]), "tracked");
+    assert_eq!(excluded(&copy, "ignored"), 1);
+}
+
+#[test]
+fn a_symlink_in_place_of_ignore_rules_stops_current_work_without_following_it() {
+    let dir = TempDir::new();
+    let source = dir.0.join("Book");
+    repo(&source);
+    fs::write(source.join("draft"), "local").unwrap();
+    fs::write(dir.0.join("rules"), "draft\n").unwrap();
+    symlink("../rules", source.join(".gitignore")).unwrap();
+    let lever = RunningLever::start(&dir.0, my_uid(), my_uid());
+    let mut peer = handshake(&lever.person);
+    let project = open(&mut peer, &source);
+    let reply = ask_lever(
+        &mut peer,
+        json!({"op":"create-project-copy","project":project,"key":"book"}),
+    );
+    assert_eq!(reply["code"], "project-error", "{reply}");
+    assert!(listed(&mut peer, &project).is_empty());
+    assert_eq!(fs::read_dir(lever.state.join("copies")).unwrap().count(), 0);
+}
+
+#[test]
+fn local_clones_with_shared_loose_or_packed_objects_get_an_independent_store() {
+    for packed in [false, true] {
+        let dir = TempDir::new();
+        let upstream = dir.0.join("Book");
+        let source = dir.0.join("Draft");
+        let head = repo(&upstream);
+        if packed {
+            git(&upstream, &["gc", "--quiet"]);
+        }
+        git(&dir.0, &["clone", "--local", "Book", "Draft"]);
+        let objects = source.join(".git/objects");
+        let linked = if packed {
+            fs::read_dir(objects.join("pack"))
+                .unwrap()
+                .find_map(|entry| {
+                    let path = entry.unwrap().path();
+                    (path.extension().is_some_and(|ext| ext == "pack")).then_some(path)
+                })
+                .unwrap()
+        } else {
+            objects.join(&head[..2]).join(&head[2..])
+        };
+        assert!(linked.metadata().unwrap().nlink() > 1);
+        let lever = RunningLever::start(&dir.0, my_uid(), my_uid());
+        let mut peer = handshake(&lever.person);
+        let project = open(&mut peer, &source);
+        for start in [json!("current"), json!({"revision":"HEAD"})] {
+            let copy = create(
+                &mut peer,
+                &json!({"op":"create-project-copy","project":project,"key":start.to_string(),"start":start}),
+            );
+            let path = working(&copy);
+            assert_eq!(git(path, &["rev-parse", "HEAD"]), head);
+            assert_eq!(git(path, &["status", "--porcelain"]), "");
+            assert_eq!(
+                path.join(".git/objects")
+                    .join(&head[..2])
+                    .join(&head[2..])
+                    .metadata()
+                    .unwrap()
+                    .nlink(),
+                1
+            );
+        }
+    }
+}
+
+#[test]
+fn branch_prefixes_are_not_conflicts_for_a_separate_repository() {
+    for packed in [false, true] {
+        let dir = TempDir::new();
+        let source = dir.0.join("Book");
+        repo(&source);
+        git(&source, &["branch", "lever"]);
+        git(&source, &["branch", "feature/one"]);
+        if packed {
+            git(&source, &["pack-refs", "--all"]);
+        }
+        let lever = RunningLever::start(&dir.0, my_uid(), my_uid());
+        let mut peer = handshake(&lever.person);
+        let project = open(&mut peer, &source);
+        let base = json!({"op":"create-project-copy","project":project,"key":"default"});
+        let default = create(&mut peer, &base);
+        assert!(default["git"]["branch"].as_str().unwrap().starts_with("lever/"));
+        for branch in ["main/try", "feature"] {
+            let mut request = base.clone();
+            request["key"] = json!(branch);
+            request["start"] = json!({"branch":branch});
+            assert_eq!(ask_lever(&mut peer, request.clone())["code"], "invalid-request");
+            request["start"] = json!("current");
+            request["branch"] = json!(branch);
+            let copy = create(&mut peer, &request);
+            assert_eq!(git(working(&copy), &["branch", "--show-current"]), branch);
+        }
+    }
+}

@@ -1,5 +1,5 @@
 use super::super::{MAX_BYTES, open_folder};
-use super::source::{GitSource, file_at};
+use super::source::{GitSource, object_at};
 use super::{File, MAX_BLOB, Progress, Result, failure, pinned};
 use git2::{Odb, Oid, Repository};
 use std::fs;
@@ -46,7 +46,7 @@ fn packs(source: &Path, view: &Path, progress: &Progress<'_>) -> Result<Vec<File
             Some("pack") => MAX_BYTES,
             _ => continue,
         };
-        let file = file_at(&source.join(&name), limit)?
+        let file = object_at(&source.join(&name), limit)?
             .ok_or_else(|| failure("The Git pack files changed during the copy. Try again."))?;
         symlink(pinned(&file), view.join(name))?;
         files.push(file);
@@ -73,7 +73,7 @@ impl Objects {
     pub(super) fn pin(&self, id: Oid) -> Result<Option<LooseObject>> {
         let name = id.to_string();
         let (prefix, leaf) = name.split_at(2);
-        let Some(file) = file_at(&self.source.join(prefix).join(leaf), 2 * MAX_BLOB as u64)? else {
+        let Some(file) = object_at(&self.source.join(prefix).join(leaf), 2 * MAX_BLOB as u64)? else {
             return Ok(None);
         };
         let dir = self.view.join(prefix);

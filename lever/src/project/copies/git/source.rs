@@ -1,7 +1,9 @@
-use super::super::stage::pinned;
+use super::super::stage::{DIRECTORY, pinned};
 use super::super::{CopyStart, File, Path, PathBuf, Progress, Result, failure, files, invalid, open_folder, text};
 use crowbar_fs::{ReadError, open_regular_beneath_nofollow};
 use git2::{Branch, Index, Oid, Reference};
+use rustix::fs::{AtFlags, FileType, Mode, openat, statat};
+use rustix::io::Errno;
 use std::fs::Metadata;
 use std::io::{self, Read};
 use std::os::unix::fs::MetadataExt;
@@ -22,13 +24,23 @@ fn bad_git() -> super::ProjectError {
     failure("Could not verify the Git metadata for this folder. Check the repository and its worktree.")
 }
 
-pub(super) fn file_at(path: &Path, limit: u64) -> Result<Option<File>> {
+pub(super) fn object_at(path: &Path, limit: u64) -> Result<Option<File>> {
     let relative = path.strip_prefix("/").map_err(|_| bad_git())?;
     match open_regular_beneath_nofollow(Path::new("/"), relative, Some(limit)) {
-        Ok((file, meta)) if meta.nlink() == 1 => Ok(Some(file)),
+        Ok((file, _)) => Ok(Some(file)),
         Err(ReadError::NotFound(_)) => Ok(None),
         _ => Err(bad_git()),
     }
+}
+
+fn file_at(path: &Path, limit: u64) -> Result<Option<File>> {
+    let file = object_at(path, limit)?;
+    if let Some(file) = &file
+        && file.metadata()?.nlink() != 1
+    {
+        return Err(bad_git());
+    }
+    Ok(file)
 }
 
 fn read(path: &Path, limit: u64) -> Result<Option<String>> {
@@ -97,12 +109,34 @@ fn oid(value: &str) -> Result<Oid> {
     Oid::from_str(value).map_err(|_| bad_git())
 }
 
+fn loose_reference(common: &Path, name: &str) -> Result<Option<Oid>> {
+    let mut dir = open_folder(common)?;
+    let mut parts = name.split('/').peekable();
+    while let Some(part) = parts.next() {
+        let stat = match statat(&dir, part, AtFlags::SYMLINK_NOFOLLOW) {
+            Ok(stat) => stat,
+            Err(Errno::NOENT) => return Ok(None),
+            Err(_) => return Err(bad_git()),
+        };
+        match (FileType::from_raw_mode(stat.st_mode), parts.peek().is_none()) {
+            (FileType::Directory, false) => dir = openat(&dir, part, DIRECTORY, Mode::empty())?.into(),
+            (FileType::RegularFile, true) => {
+                let raw = read(&common.join(name), 128)?.ok_or_else(bad_git)?;
+                return oid(raw.trim_end()).map(Some);
+            }
+            (FileType::RegularFile, false) | (FileType::Directory, true) => return Ok(None),
+            _ => return Err(bad_git()),
+        }
+    }
+    Err(bad_git())
+}
+
 fn reference(common: &Path, name: &str) -> Result<Option<Oid>> {
     if !text(name, 1024) || !Reference::is_valid_name(name) {
         return Err(invalid("Choose a valid Git branch name."));
     }
-    if let Some(raw) = read(&common.join(name), 128)? {
-        return oid(raw.trim_end()).map(Some);
+    if let Some(id) = loose_reference(common, name)? {
+        return Ok(Some(id));
     }
     if let Some(packed) = read(&common.join("packed-refs"), MAX_REFS)? {
         for entry in packed.lines() {

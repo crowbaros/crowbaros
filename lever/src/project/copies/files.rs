@@ -22,7 +22,7 @@ pub(super) fn add_ignores(progress: &mut Progress<'_>, root: &Path, rules: &str)
     if rules.len() > IGNORE_BYTES as usize || progress.ignore_bytes > 1024 * 1024 || rules.lines().count() > 2048 {
         return Err(bad());
     }
-    for line in rules.lines() {
+    for line in rules.strip_prefix('\u{feff}').unwrap_or(rules).lines() {
         if line.len() > super::MAX_PATH {
             return Err(bad());
         }
@@ -38,12 +38,13 @@ fn read_ignores(progress: &mut Progress<'_>, dir: &File, root: &Path) -> Result<
         Err(Errno::NOENT) => return Ok(()),
         Err(error) => return Err(error.into()),
     };
-    if FileType::from_raw_mode(stat.st_mode) != FileType::RegularFile {
+    let kind = FileType::from_raw_mode(stat.st_mode);
+    if kind == FileType::Directory {
         return Ok(());
     }
-    if stat.st_nlink != 1 || stat.st_dev != dir.metadata()?.dev() {
+    if kind != FileType::RegularFile || stat.st_nlink != 1 || stat.st_dev != dir.metadata()?.dev() {
         return Err(failure(
-            "Lever cannot read a hard-linked or separately mounted .gitignore safely. Use a local file or exclude the folder.",
+            "Lever needs a local, regular .gitignore file without links. Check the file or exclude the folder.",
         ));
     }
     let (file, meta) = open_entry(dir, OsStr::new(".gitignore"), READ_FILE, &stat)?;
@@ -195,7 +196,7 @@ fn visit(source: &File, dest: &File, relative: &Path, parent_ignored: bool, prog
                 .tracked
                 .range(path.clone()..)
                 .next()
-                .is_some_and(|p| p.starts_with(&path))
+                .is_some_and(|p| *p == path || (kind == FileType::Directory && p.starts_with(&path)))
         {
             progress.skip(&path, CopyExclusion::Ignored);
             continue;

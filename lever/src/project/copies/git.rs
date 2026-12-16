@@ -171,6 +171,7 @@ impl Snapshot<'_> {
 
     fn staged(&mut self, progress: &mut Progress<'_>, index: &Index) -> Result<()> {
         self.index.clear()?;
+        progress.submodules.clear();
         for item in index.iter() {
             let flags = IndexEntryExtendedFlag::from_bits_retain(item.flags_extended);
             if flags.is_skip_worktree() || flags.is_intent_to_add() {
