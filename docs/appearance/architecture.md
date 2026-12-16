@@ -529,6 +529,10 @@ lives in `$XDG_CONFIG_HOME/crowbaros/theme-drafts/<id>/`. Its private
 index, original palette when present and a digest for each image.
 Numbered directories hold the copies. The first save verifies every
 source against its preview. Later opens and saves use the private copies.
+While a draft is open the editor keeps read-only handles to those copies.
+If another writer removes or replaces one, **Edit a copy** can still
+save the reviewed bytes. Each read enforces the size limit and each save
+checks the digest.
 A write stages the full design in a sibling directory, takes the
 appearance lock, checks the name and expected revision, then renames
 the new directory into place. Creating a draft refuses an existing
@@ -539,8 +543,9 @@ can keep its work as a separately named draft.
 before adding a separate personal bundle. Neither store edit changes
 desktop history or managed applications. **Apply** follows the normal
 catalog path. When deleting a personal design, the action prepares the
-replacement for review and rechecks the selected design under the lock
-before removing anything. Canceling keeps the library and desktop intact.
+replacement for review. Under the lock it verifies the design, each
+personal wallpaper's digest or absence, and which theme is active before
+removing anything. Canceling keeps the library and desktop intact.
 
 ## Action contracts
 

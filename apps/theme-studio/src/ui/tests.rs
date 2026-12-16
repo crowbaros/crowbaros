@@ -912,6 +912,8 @@ fn a_newer_saved_revision_can_be_kept_beside_unsaved_edits(cx: &mut TestAppConte
     cx.simulate_keystrokes("ctrl-3 ctrl-l");
     let mut other = open_draft(&paths, "sail").unwrap();
     other.study = Study::Muted;
+    let picture = other.pictures()[0].preview().clone();
+    other.remove(0).unwrap();
     let saved = save_draft(&paths, &other).unwrap();
     cx.simulate_keystrokes("ctrl-s");
     cx.run_until_parked();
@@ -939,7 +941,9 @@ fn a_newer_saved_revision_can_be_kept_beside_unsaved_edits(cx: &mut TestAppConte
     let original = open_draft(&paths, "sail").unwrap();
     assert_eq!(original.revision(), 2);
     assert_eq!(original.colors(), saved.colors());
+    assert!(original.pictures().is_empty());
     let copy = open_draft(&paths, "gust").unwrap();
+    assert_eq!(copy.pictures()[0].preview(), &picture);
     assert_eq!(copy.revision(), 1);
     assert_eq!(copy.pictures().len(), 1);
     assert_eq!(copy.variant, super::Appearance::Light);
@@ -997,4 +1001,44 @@ fn deletion_identifies_the_replacement_and_stops_when_the_desktop_changes(cx: &m
     cx.run_until_parked();
     assert!(store.get_theme("harbor").is_none());
     assert_eq!(store.load_active().theme_id, "nullkeel-light");
+}
+
+#[gpui::test]
+fn opening_a_newer_revision_refreshes_its_row_and_keeps_save_available(cx: &mut TestAppContext) {
+    use crowbar_actions::appearance::{
+        AppearancePaths,
+        drafts::{Draft, open_draft, save_draft},
+    };
+    use crowbar_theme::extract::Study;
+    use crowbar_ui::assert_window_tree;
+    use gpui::Role;
+
+    let dir = tempfile::tempdir().unwrap();
+    let store = ThemeStore::new(dir.path().join("config"), dir.path().join("system"));
+    let paths = AppearancePaths::from(&store);
+    let mut draft = Draft::blank();
+    draft.name = "Sail".into();
+    let mut other = save_draft(&paths, &draft).unwrap();
+    cx.update(init);
+    let (studio, cx) = window(cx, store, None);
+    other.name = "Gust".into();
+    other.study = Study::Monochrome;
+    save_draft(&paths, &other).unwrap();
+    cx.simulate_keystrokes("ctrl-b home enter");
+    cx.run_until_parked();
+    let tree = assert_window_tree(cx);
+    assert!(tree.find(Role::Button, "Edit a copy").is_none());
+    assert!(tree.find(Role::Button, "Open draft Gust").is_some());
+    assert!(tree.find(Role::Button, "Save as new theme…").is_some());
+    cx.update(|_, cx| {
+        let s = studio.read(cx);
+        assert_eq!(s.design.as_ref().unwrap().revision(), 2);
+        assert_eq!(s.library.drafts[0].revision, 2);
+    });
+    cx.simulate_keystrokes("ctrl-3 ctrl-s");
+    cx.run_until_parked();
+    let saved = open_draft(&paths, "sail").unwrap();
+    assert_eq!(saved.revision(), 3);
+    assert_eq!(saved.name, "Gust");
+    assert_eq!(saved.study, Study::Vivid);
 }

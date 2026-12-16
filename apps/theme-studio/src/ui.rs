@@ -240,7 +240,7 @@ impl Studio {
                 self.library
                     .drafts
                     .iter()
-                    .any(|other| other.id == id && other.revision != draft.revision())
+                    .any(|other| other.id == id && other.revision > draft.revision())
             })
         })
     }
@@ -325,7 +325,7 @@ impl Studio {
         cx.notify();
         let task = cx.background_executor().spawn(async move {
             let result = job.perform(&store, current);
-            let library = refresh.then(|| {
+            let library = (refresh || matches!(result, Ok(Outcome::Opened(_)))).then(|| {
                 (
                     store.list_themes(),
                     drafts::summaries(&AppearancePaths::from(&store)).map_err(|e| e.message),

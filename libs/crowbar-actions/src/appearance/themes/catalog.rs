@@ -4,7 +4,7 @@ use super::{
     AppearanceError, AppearanceField, AppearancePaths, Background, PreparedTheme, applied, finish, load_for_edit,
     revision,
 };
-use crate::ActionError;
+use crate::{ActionError, appearance::pictures::PictureFile};
 use crowbar_theme::{Appearance, Theme, ThemeColors, ThemeStore, images};
 use rustix::fs::{CWD, RenameFlags, renameat_with};
 use sha2::{Digest, Sha256};
@@ -178,6 +178,7 @@ pub fn delete_custom_theme(paths: &AppearancePaths, id: &str) -> Result<(), Appe
 /// A personal design and the exact desktop replacement prepared before confirmation.
 pub struct ThemeRemoval {
     target: Theme,
+    artwork: Vec<Option<[u8; 32]>>,
     replacement: Option<PreparedTheme>,
 }
 
@@ -191,6 +192,22 @@ impl ThemeRemoval {
             .as_ref()
             .map(|replacement| replacement.theme.name.as_str())
     }
+}
+
+fn personal_artwork(folder: &Path, theme: &Theme) -> Result<Vec<Option<[u8; 32]>>, ActionError> {
+    crowbar_fs::refuse_symlink_ancestors(folder).map_err(revision::store_error)?;
+    theme
+        .backgrounds
+        .iter()
+        .map(|name| {
+            let path = Path::new("backgrounds").join(name);
+            match PictureFile::open(folder, &path).and_then(|file| file.read()) {
+                Ok(bytes) => Ok(Some(Sha256::digest(bytes).into())),
+                Err(crowbar_fs::ReadError::NotFound(_)) => Ok(None),
+                Err(_) => Err(ActionError::io("Could not verify this theme’s wallpapers.")),
+            }
+        })
+        .collect()
 }
 
 fn selected(choice: &super::AppearanceRevision, id: &str) -> bool {
@@ -221,25 +238,36 @@ pub fn review_theme_removal(paths: &AppearancePaths, id: &str) -> Result<ThemeRe
     } else {
         None
     };
-    Ok(ThemeRemoval { target, replacement })
+    let artwork = personal_artwork(&folder, &target)?;
+    Ok(ThemeRemoval {
+        target,
+        artwork,
+        replacement,
+    })
 }
 
 /// Delete the reviewed design only if its identity and effect on the desktop still match.
 pub fn delete_reviewed_theme(paths: &AppearancePaths, removal: ThemeRemoval) -> Result<(), AppearanceError> {
-    let ThemeRemoval { target, replacement } = removal;
+    let ThemeRemoval {
+        target,
+        artwork,
+        replacement,
+    } = removal;
     let id = target.id.as_str();
     let store = paths.theme_store();
     let folder = store.user_themes_dir().join(id);
     let mut lock = revision::lock(paths)?;
     let (current, before) = revision::read_locked(paths, &lock);
-    if store.get_theme(id).as_ref() != Some(&target) || selected(&current, id) != replacement.is_some() {
+    if store.get_theme(id).as_ref() != Some(&target)
+        || selected(&current, id) != replacement.is_some()
+        || personal_artwork(&folder, &target).as_ref().ok() != Some(&artwork)
+    {
         return Err(AppearanceError::Conflict {
             fields: vec![AppearanceField::Theme],
             latest: Box::new(current),
         });
     }
     if let Some(replacement) = replacement {
-        crowbar_fs::refuse_symlink_ancestors(&folder).map_err(|e| ActionError::io(e.to_string()))?;
         let staging = staging(&store)?;
         let pending = staging.path().join(id);
         let ((), removed) = move_folder(staging, &folder, &pending, || {

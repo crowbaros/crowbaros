@@ -45,7 +45,8 @@ If a [name is in use](docs/assets/draft-collision.webp), type a different
 one and retry. You can [review the new theme](docs/assets/draft-created.webp)
 before applying it. If another window has saved the draft,
 [**Edit a copy**](docs/assets/draft-conflict.webp) keeps your work under a
-new name. You can [reopen either version](docs/assets/draft-copy.webp).
+new name, including wallpapers removed in the other window. You can
+[reopen either version](docs/assets/draft-copy.webp).
 If a picture has changed, choose it again before saving. Canceling the
 picker or choosing an unreadable image leaves your work in place.
 
@@ -102,8 +103,8 @@ metadata. Drafts are separate from the installed themes and desktop history.
 
 Saving a personal theme and deleting one use the same
 [appearance lock](../../libs/crowbar-actions/README.md#concurrent-edits)
-as other catalog writers. If the design or the effect of deleting it
-changes during confirmation, review it again. The saved theme uses the
+as other catalog writers. If the design, a wallpaper or the effect of
+deleting the theme changes during confirmation, review it again. The saved theme uses the
 selected picture first, followed by the others in their existing order.
 
 ## Open a picture

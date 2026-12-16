@@ -3,7 +3,9 @@
 use crate::wallpaper;
 use image::{ImageDecoder, ImageReader, RgbaImage};
 use std::{io::Cursor, path::Path};
-pub(super) const MAX_FILE: u64 = 64 * 1024 * 1024;
+
+/// Maximum number of bytes in a source image before decoding.
+pub const MAX_FILE: u64 = 64 * 1024 * 1024;
 
 /// PNG, JPEG, WebP, GIF (first frame), BMP, and TIFF, with EXIF orientation.
 /// Reject special files and bound compressed bytes, dimensions, and decoded memory.

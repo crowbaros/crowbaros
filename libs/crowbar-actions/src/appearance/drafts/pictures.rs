@@ -3,7 +3,7 @@
 use super::Draft;
 use crate::{
     ActionError,
-    appearance::{BackgroundPreview, revision},
+    appearance::{BackgroundPreview, pictures::PictureFile, revision},
 };
 use crowbar_fs::FileTarget;
 use crowbar_theme::{extract, images, personalization::Accent, validate_filename};
@@ -25,6 +25,7 @@ pub enum PictureUse {
 #[derive(Clone, Debug)]
 pub struct Picture {
     pub(super) source: PathBuf,
+    saved: Option<PictureFile>,
     name: String,
     preview: Arc<BackgroundPreview>,
 }
@@ -37,20 +38,21 @@ pub(super) struct Asset {
 }
 
 impl Asset {
-    fn path(&self, dir: &Path, index: usize) -> PathBuf {
-        dir.join(index.to_string()).join(&self.name)
+    fn relative(&self, index: usize) -> PathBuf {
+        PathBuf::from(index.to_string()).join(&self.name)
     }
 
     pub(super) fn open(self, dir: &Path, index: usize) -> Result<Picture, ActionError> {
         validate_filename(&self.name).map_err(|_| ActionError::corrupt_state("Invalid draft picture name."))?;
-        let source = self.path(dir, index);
-        crowbar_fs::refuse_symlink_ancestors(&source).map_err(revision::store_error)?;
-        let preview = BackgroundPreview::file(&source)?;
+        let relative = self.relative(index);
+        let file = PictureFile::open(dir, &relative).map_err(|_| changed())?;
+        let preview = BackgroundPreview::image(file.read().map_err(|_| changed())?)?;
         if preview.digest != self.digest {
             return Err(ActionError::corrupt_state("A saved draft picture changed."));
         }
         Ok(Picture {
-            source,
+            source: dir.join(relative),
+            saved: Some(file),
             name: self.name,
             preview: Arc::new(preview),
         })
@@ -70,6 +72,7 @@ impl Picture {
         let preview = BackgroundPreview::file(path)?;
         Ok(Self {
             source: path.into(),
+            saved: None,
             name,
             preview: Arc::new(preview),
         })
@@ -98,6 +101,7 @@ impl Picture {
         Ok((
             Self {
                 source: file.path().to_owned(),
+                saved: None,
                 name,
                 preview,
             },
@@ -106,7 +110,10 @@ impl Picture {
     }
 
     pub(super) fn stage(&mut self, staging: &Path, target: &Path, index: usize) -> Result<Asset, ActionError> {
-        let bytes = images::read(&self.source).map_err(|_| changed())?;
+        let bytes = match &self.saved {
+            Some(file) => file.read().map_err(|_| changed())?,
+            None => images::read(&self.source).map_err(|_| changed())?,
+        };
         let digest = self.preview.digest;
         if <[u8; 32]>::from(Sha256::digest(&bytes)) != digest {
             return Err(changed());
@@ -115,8 +122,10 @@ impl Picture {
             name: self.name.clone(),
             digest,
         };
-        crowbar_fs::write_private_atomic(&asset.path(staging, index), &bytes).map_err(revision::store_error)?;
-        self.source = asset.path(target, index);
+        let relative = asset.relative(index);
+        crowbar_fs::write_private_atomic(&staging.join(&relative), &bytes).map_err(revision::store_error)?;
+        self.saved = Some(PictureFile::open(staging, &relative).map_err(|_| changed())?);
+        self.source = target.join(relative);
         Ok(asset)
     }
 }

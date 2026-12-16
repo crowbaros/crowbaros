@@ -220,3 +220,75 @@ fn unsupported_linked_and_changed_sources_leave_the_last_save_and_the_working_co
     fs::write(folder.join("0/blue.bmp"), fs::read(&path).unwrap()).unwrap();
     assert!(open_draft(&paths, "noon").is_err());
 }
+
+#[test]
+fn a_reopened_draft_keeps_its_reviewed_picture_for_a_copy_after_replacement() {
+    use crowbar_actions::appearance::drafts::PictureUse;
+
+    let home = tempfile::tempdir().unwrap();
+    let paths = AppearancePaths::in_dir(home.path().join("config"), home.path().join("system"));
+    let file = home.path().join("Dune.bmp");
+    image(&file, [230, 150, 48], [99, 40, 0]);
+    let mut draft = Draft::blank();
+    draft.name = "Gale".into();
+    draft.picture(&file, PictureUse::Study).unwrap();
+    let mut other = save_draft(&paths, &draft).unwrap();
+    let mut working = open_draft(&paths, "gale").unwrap();
+    image(&file, [48, 150, 230], [0, 40, 99]);
+    other.picture(&file, PictureUse::Study).unwrap();
+    save_draft(&paths, &other).unwrap();
+    std::fs::remove_file(file).unwrap();
+    working.study = Study::Muted;
+    assert_eq!(
+        save_draft(&paths, &working).unwrap_err().kind,
+        crowbar_actions::ErrorKind::Conflict
+    );
+    working.edit_copy();
+    save_draft(&paths, &working).unwrap();
+    let copy = open_draft(&paths, "gale-copy").unwrap();
+    let newer = open_draft(&paths, "gale").unwrap();
+    assert_eq!(copy.pictures()[0].preview(), draft.pictures()[0].preview());
+    assert_eq!(copy.study, Study::Muted);
+    assert_eq!(newer.pictures()[0].preview(), other.pictures()[0].preview());
+    assert_ne!(copy.pictures()[0].preview(), newer.pictures()[0].preview());
+    assert_eq!(newer.revision(), 2);
+}
+
+#[test]
+fn deletion_requires_another_review_when_any_personal_wallpaper_changes() {
+    use crowbar_actions::appearance::{delete_reviewed_theme, review_theme_removal, save_custom_theme};
+
+    let home = tempfile::tempdir().unwrap();
+    let paths = AppearancePaths::in_dir(home.path().join("config"), home.path().join("system"));
+    let store = paths.theme_store();
+    let first = home.path().join("First.bmp");
+    let second = home.path().join("Second.bmp");
+    image(&first, [1, 2, 3], [4, 5, 6]);
+    image(&second, [3, 2, 1], [6, 5, 4]);
+    for active in [false, true] {
+        let theme = save_custom_theme(
+            &paths,
+            "Jetty",
+            crowbar_theme::builtin::nord().colors,
+            Appearance::Dark,
+            &[first.clone(), second.clone()],
+            active,
+        )
+        .unwrap();
+        let before = store.load_active();
+        let path = store
+            .resolve_background_path(&theme, Some(&theme.backgrounds[1]))
+            .unwrap();
+        let review = review_theme_removal(&paths, "jetty").unwrap();
+        image(&path, [9, 8, 7], [7, 8, 9]);
+        let changed = std::fs::read(&path).unwrap();
+        let error = delete_reviewed_theme(&paths, review).unwrap_err();
+        assert_eq!(error.kind(), crowbar_actions::ErrorKind::Conflict);
+        assert_eq!(store.load_active(), before);
+        assert_eq!(std::fs::read(&path).unwrap(), changed);
+        assert_eq!(store.get_theme("jetty").unwrap(), theme);
+        let review = review_theme_removal(&paths, "jetty").unwrap();
+        delete_reviewed_theme(&paths, review).unwrap();
+        assert!(store.get_theme("jetty").is_none());
+    }
+}
