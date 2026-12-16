@@ -39,8 +39,32 @@ pub struct Remote {
     pub revision: String,
 }
 
-fn digest(value: &str) -> bool {
-    value.len() == 64 && value.bytes().all(|b| b.is_ascii_hexdigit() && !b.is_ascii_uppercase())
+fn hex(value: &str, length: usize) -> bool {
+    value.len() == length && value.bytes().all(|b| b.is_ascii_hexdigit() && !b.is_ascii_uppercase())
+}
+
+impl Remote {
+    /// Recognize the public GitHub project and full commit stored with a release.
+    pub fn project<'a>(repository: &'a str, revision: &str) -> Option<&'a str> {
+        let path = repository.strip_prefix("https://github.com/")?;
+        let (owner, repo) = path.split_once('/')?;
+        if owner.is_empty()
+            || owner.len() > 39
+            || owner.starts_with('-')
+            || owner.ends_with('-')
+            || !owner.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-')
+            || repo.is_empty()
+            || repo.len() > 100
+            || repo.starts_with('.')
+            || repo.contains("..")
+            || repo.ends_with(".git")
+            || !repo.bytes().all(|b| b.is_ascii_alphanumeric() || b"-_.".contains(&b))
+            || !hex(revision, 40)
+        {
+            return None;
+        }
+        Some(path)
+    }
 }
 
 /// The default variant takes the chosen catalog ID.
@@ -53,21 +77,25 @@ pub fn choice_id(id: &str, variant: &str, default: &str) -> String {
 }
 
 impl Release {
-    pub fn valid_for(&self, id: &str) -> bool {
+    fn valid_for(&self, id: &str) -> bool {
         validate_slug(id).is_ok()
             && validate_slug(&self.family).is_ok()
             && self
                 .version
                 .as_deref()
                 .is_none_or(|v| v.len() <= 128 && validate_label(v).is_ok())
-            && digest(&self.sha256)
-            && digest(&self.content_sha256)
+            && hex(&self.sha256, 64)
+            && hex(&self.content_sha256, 64)
+            && self
+                .remote
+                .as_ref()
+                .is_none_or(|r| Remote::project(&r.repository, &r.revision).is_some())
             && self.parents.len() <= 7
             && self.parents.iter().all(|pin| {
                 validate_slug(&pin.id).is_ok()
                     && validate_slug(&pin.variant).is_ok()
                     && validate_label(&pin.version).is_ok()
-                    && digest(&pin.content_sha256)
+                    && hex(&pin.content_sha256, 64)
             })
             && self.variants.contains_key(&self.default_variant)
             && self.variants.len() <= 16
@@ -86,6 +114,15 @@ impl Release {
                         .iter()
                         .all(|file| validate_filename(file).is_ok() && !file.contains(char::is_control))
             })
+    }
+
+    /// Encode only an index that fits the catalog reader's budget.
+    pub fn index(&self, id: &str) -> Option<Vec<u8>> {
+        if !self.valid_for(id) {
+            return None;
+        }
+        let bytes = serde_json::to_vec(self).ok()?;
+        (bytes.len() as u64 <= MAX_JSON_BYTES).then_some(bytes)
     }
 
     fn read(root: &Path) -> Option<Self> {

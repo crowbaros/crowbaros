@@ -27,25 +27,8 @@ impl ThemeDownloadArgs {
     pub fn archive_url(&self) -> Result<String, ActionError> {
         let invalid =
             || ActionError::invalid_input("Use https://github.com/OWNER/REPO, a full commit ID and a SHA-256 digest.");
-        let path = self
-            .repository
-            .strip_prefix("https://github.com/")
-            .ok_or_else(invalid)?;
-        let (owner, repo) = path.split_once('/').ok_or_else(invalid)?;
-        if owner.is_empty()
-            || owner.len() > 39
-            || owner.starts_with('-')
-            || owner.ends_with('-')
-            || !owner.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-')
-            || repo.is_empty()
-            || repo.len() > 100
-            || repo.starts_with('.')
-            || repo.contains("..")
-            || repo.ends_with(".git")
-            || !repo.bytes().all(|b| b.is_ascii_alphanumeric() || b"-_.".contains(&b))
-            || !hex(&self.revision, 40)
-            || !hex(&self.sha256, 64)
-        {
+        let path = super::Remote::project(&self.repository, &self.revision).ok_or_else(invalid)?;
+        if !hex(&self.sha256, 64) {
             return Err(invalid());
         }
         Ok(format!("https://codeload.github.com/{path}/tar.gz/{}", self.revision))

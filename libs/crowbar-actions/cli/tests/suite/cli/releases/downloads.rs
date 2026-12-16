@@ -159,3 +159,29 @@ fn the_download_id_binds_both_the_repository_root_and_the_git_commit() {
     assert_eq!(success(&home, &["theme", "list", "--json"]), before);
     assert!(!paths.theme_store().releases_dir().exists());
 }
+
+#[test]
+fn a_release_with_an_invalid_source_record_does_not_claim_a_catalog_id() {
+    let home = TempHome::new("invalid-source");
+    let paths = home.appearance_paths();
+    let revision = "a".repeat(40);
+    let data = release_tar(&revision, &format!("52 comment={revision}\n"));
+    let pin = pinned(&revision, &data);
+    let key = download(&paths, &pin, Some(&Repository(data)), &|| false)
+        .unwrap()
+        .download;
+    success(&home, &["theme", "install", "--download", &key, "--json"]);
+    let store = paths.theme_store();
+    let index = store.releases_dir().join("harbor/release.json");
+    let mut entry: Value = serde_json::from_slice(&fs::read(&index).unwrap()).unwrap();
+    assert!(store.get_theme("harbor").is_some());
+    for (url, commit) in [
+        ("https://example.org/bay", &revision[..]),
+        (&pin.repository[..], "main"),
+        ("https://github.com/example/repo/other", &revision[..]),
+    ] {
+        entry["remote"] = json!({"repository":url,"revision":commit});
+        fs::write(&index, serde_json::to_vec(&entry).unwrap()).unwrap();
+        assert!(store.get_theme("harbor").is_none());
+    }
+}

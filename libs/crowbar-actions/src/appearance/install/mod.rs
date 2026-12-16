@@ -191,11 +191,9 @@ pub fn install(
         default_variant: report.default_variant,
         variants,
     };
-    if !release.valid_for(&id) {
-        return Err(ActionError::invalid_input(
-            "Allow 64 characters for each catalog ID and 128 bytes for each variant name.",
-        ));
-    }
+    let index = release.index(&id).ok_or_else(|| {
+        ActionError::invalid_input("Allow 64 characters for each catalog ID and 128 bytes for each variant name.")
+    })?;
     check_ids(&store, &release)?;
     if !args.review {
         staged.extend(
@@ -205,7 +203,6 @@ pub fn install(
                 .chain(package.notices)
                 .map(|(name, bytes)| (Path::new("source").join(name), bytes)),
         );
-        let index = serde_json::to_vec(&release).map_err(|_| ActionError::internal("Cannot encode the release."))?;
         staged.insert(INDEX.into(), index);
         let staging = Staging::prepare(&store.releases_dir(), staged)?;
         let _writer = revision::lock(paths)?;
