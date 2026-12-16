@@ -69,10 +69,12 @@ pub(in crate::drawer::render) fn project_items(proj: &ProjectFormState, query: &
                 .iter()
                 .filter(|p| {
                     p.name.to_lowercase().contains(&query)
-                        || p.primary.to_lowercase().contains(&query)
-                        || display_folder_path(&p.primary, proj.browse_home.as_deref())
-                            .to_lowercase()
-                            .contains(&query)
+                        || std::iter::once(&p.primary).chain(&p.folders).any(|path| {
+                            path.to_lowercase().contains(&query)
+                                || display_folder_path(path, proj.browse_home.as_deref())
+                                    .to_lowercase()
+                                    .contains(&query)
+                        })
                 })
                 .map(|p| entry(p, ThreadAction::SetDestination(Some(p.id.clone()))))
                 .collect::<Vec<_>>();

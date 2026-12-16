@@ -605,6 +605,10 @@ fn the_destination_search_preserves_the_draft_and_distinguishes_matching_names(c
     win.simulate_input("books");
     assert!(has(win, Role::Button, "Books, /other/Books"));
     assert!(has(win, Role::Button, "Books, /work/Books"));
+    win.simulate_keystrokes("ctrl-a");
+    win.simulate_input("/DOCS");
+    assert!(has(win, Role::Button, "Books, /work/Books"));
+    assert!(!has(win, Role::Button, "Books, /other/Books"));
     click_drawer_control(&view, win, "destination:one");
     model.read_with(win, |m, _| assert_eq!(m.agent.state().cwd(), Some("/work/Books")));
     win.simulate_keystrokes("ctrl-shift-p");
