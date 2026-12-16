@@ -1485,6 +1485,54 @@ fn an_act_kept_before_its_place_was_recorded_has_none_and_breaks_nothing() {
 }
 
 #[test]
+fn reading_one_subagents_messages_skips_other_subagents_and_needs_no_sort() {
+    let store = store_in_temp("subagent-messages");
+    begin_thread(&store, "t-1", "Review");
+    store
+        .conn
+        .execute_batch(
+            "INSERT INTO subagents (id, thread_id, turn_number, harness_session_id, title, state, created_at, seq) VALUES
+             ('s-1', 't-1', 1, 'session-a', 'Review', 'done', 10, 1),
+             ('s-2', 't-1', 1, 'session-b', 'Check', 'done', 10, 2);
+             INSERT INTO subagent_messages (subagent_id, role, text, seq) VALUES
+             ('s-1', 'answer', 'Found', 2),
+             ('s-2', 'answer', 'Done', 1),
+             ('s-1', 'prompt', 'Review', 1);",
+        )
+        .unwrap();
+
+    let check = |store: &Store| {
+        for (sql, expected) in [
+            (subagents::MESSAGES, vec!["Review", "Found"]),
+            (subagents::LAST_MESSAGE, vec!["Found"]),
+        ] {
+            let mut stmt = store.conn.prepare(sql).unwrap();
+            let messages = stmt
+                .query_map(["s-1"], |row| row.get::<_, String>("text"))
+                .unwrap()
+                .collect::<rusqlite::Result<Vec<_>>>()
+                .unwrap();
+            assert_eq!(messages, expected);
+            assert_eq!(stmt.get_status(rusqlite::StatementStatus::FullscanStep), 0, "{sql}");
+            assert_eq!(stmt.get_status(rusqlite::StatementStatus::Sort), 0, "{sql}");
+        }
+    };
+    check(&store);
+    let path = store.path().to_owned();
+    store.conn.execute_batch("DROP INDEX subagent_message_order").unwrap();
+    store.close().unwrap();
+    let reopened = Store::open(&path, 11).unwrap();
+    check(&reopened);
+    reopened
+        .append_subagent_message("t-1", "s-1", "answer", " it.", 12)
+        .unwrap();
+    let thread = reopened.get_thread("t-1").unwrap().unwrap();
+    let children = &thread.turns[0].subagents;
+    assert_eq!(children[0].messages[1].text, "Found it.");
+    assert_eq!(children[1].messages[0].text, "Done");
+}
+
+#[test]
 fn a_subagents_act_is_kept_where_its_answer_stood_and_its_words_after_begin_a_paragraph() {
     let store = store_in_temp("subagent-act-place");
     let turn = begin_thread(&store, "t-s", "look around");

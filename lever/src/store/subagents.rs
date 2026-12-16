@@ -7,6 +7,10 @@ use crate::sys;
 use crowbar_protocol::lever::{ActState, SubagentState};
 use rusqlite::{OptionalExtension, params};
 
+pub(super) const MESSAGES: &str = "SELECT role, text FROM subagent_messages WHERE subagent_id = ?1 ORDER BY seq ASC";
+pub(super) const LAST_MESSAGE: &str =
+    "SELECT id, role, text FROM subagent_messages WHERE subagent_id = ?1 ORDER BY seq DESC LIMIT 1";
+
 /// A subagent's act as the record has it: its ID, its kind, title, state,
 /// and detail, and where in what the subagent answered it falls.
 type ExistingSubagentAct = (String, String, String, ActState, Option<String>, Option<u64>);
@@ -15,7 +19,7 @@ impl Store {
     pub(super) fn subagent_messages(&self, subagent_id: &str) -> Result<Vec<SubagentMessageRecord>, String> {
         let mut stmt = self
             .conn
-            .prepare("SELECT role, text FROM subagent_messages WHERE subagent_id = ?1 ORDER BY seq ASC")
+            .prepare(MESSAGES)
             .map_err(|e| format!("could not prepare subagent messages query: {e}"))?;
         let rows = stmt
             .query_map(params![subagent_id], |r| {
@@ -282,11 +286,9 @@ impl Store {
         }
         let last: Option<(i64, String, String)> = self
             .conn
-            .query_row(
-                "SELECT id, role, text FROM subagent_messages WHERE subagent_id = ?1 ORDER BY seq DESC LIMIT 1",
-                params![subagent_id],
-                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
-            )
+            .query_row(LAST_MESSAGE, params![subagent_id], |r| {
+                Ok((r.get(0)?, r.get(1)?, r.get(2)?))
+            })
             .optional()
             .map_err(|e| format!("could not query last subagent message: {e}"))?;
 
