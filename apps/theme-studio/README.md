@@ -6,6 +6,9 @@ library. [**Export…**](#export-a-theme) prepares a folder you can share.
 **Compare** lets you try a saved draft temporarily. Only **Apply**
 changes the saved desktop.
 
+To explore an existing design, [compare three warmer versions](#compare-warmer-versions).
+You can open the same suggestions here after asking the Agent for them.
+
 ## Start a draft
 
 - Choose **Start blank** (Ctrl+N) to work without a picture.
@@ -31,6 +34,39 @@ of gray. Ctrl+1 through Ctrl+4 choose the studies in order. **Dark**,
 **Add image…** (Ctrl+Shift+O) keeps the colors and adds a wallpaper, up to
 16. Select a thumbnail to make it the first wallpaper. Scroll the row or
 use Tab to reach more pictures. Removing a picture keeps the palette.
+
+## Compare warmer versions
+
+In **Themes** (Ctrl+Shift+B), select Nord and choose **Warmer**
+(Ctrl+Shift+D). You can also ask the Agent for “three warmer versions of
+Nord, keeping my font” or use [`crowbar theme suggest`](../../libs/crowbar-actions/README.md#warmer-suggestions).
+Open **Drafts** (Ctrl+B) and refresh with Ctrl+R if Studio was already open.
+
+![Nord Honey, Clay and Rosewood shown together with Honey selected.](docs/assets/warmer-gallery.webp)
+
+Honey warms the neutrals toward gold, Clay toward terracotta and
+Rosewood toward pink. Each keeps the starting tone. The suggestions
+use the palette alone. A pinned picture stays on the desktop.
+
+- Click a preview or choose a draft with Up, Down and Enter. With the
+  editor empty, a wide window shows the set together. A small window
+  shows [your position in the set](docs/assets/warmer-drafts.webp).
+- Open [**Compare**](#compare-drafts) (Ctrl+Shift+C) to see another
+  suggestion beside yours. Press N to step through the differences.
+  Select B and press Ctrl+B to choose the third draft. A narrow window
+  shows [one side at a time](docs/assets/warmer-compact.webp).
+- **Keep draft** (Ctrl+S) saves a favorite independently. If you
+  [edit the colors](#edit-colors) or name first, **Save draft** does
+  the same. You can also [apply a draft](#apply-a-draft) directly.
+
+![Honey and Clay show the same Files and Editor examples with different canvas colors.](docs/assets/warmer-compare.webp)
+
+Suggestions stay private across restarts. Select one in **Drafts** and
+choose [**Dismiss set…**](docs/assets/warmer-dismiss.webp) to remove the
+remaining temporary choices. Saved drafts and personal themes stay in
+the library. Escape cancels. If another client dismisses a draft you
+have open, refresh and choose [**Edit a copy**](docs/assets/warmer-copy.webp)
+to keep your work.
 
 ## Generate a wallpaper
 
@@ -186,8 +222,9 @@ draft. Finish sampling or reviewing a correction before saving.
 Choose **Compare** beside the picture (Ctrl+Shift+C). **A** starts with
 your work. For a saved draft with unsaved edits, **B** shows the
 [revision you opened or last saved](docs/assets/compare-edits.webp).
-Otherwise B shows another draft when one is available, or a second tone
-of the same design. You can choose a newer revision from the draft list.
+Otherwise B prefers another suggestion from the same set, then another
+draft, then a second tone of the same design. You can choose a newer
+revision from the draft list.
 
 ![The same code in Breakwater and River. The underlined keyword changes from cyan to orange.](docs/assets/compare-code.webp)
 
@@ -213,8 +250,9 @@ The comparison checks all 36 roles, including colors that follow another
 role. **Same colors** refers to the palette. Pictures can still differ.
 
 The values beside the arrows come from the designs. The examples use
-readable colors and follow [high contrast](docs/assets/compare-compact.webp)
-and Studio Mode. In a small window, hover over the role for the scene
+your fonts and [locked accent](docs/assets/warmer-locked.webp). They follow
+[high contrast](docs/assets/compare-compact.webp) and Studio Mode.
+In a small window, hover over the role for the scene
 name and both hex values. The status label includes those details for
 screen readers.
 
@@ -239,8 +277,29 @@ history intact.
 If [the draft changed](docs/assets/compare-stale.webp), return to the
 editor, refresh with Ctrl+R and review it again. You can compare drafts
 without a running desktop. A live preview needs the CrowbarOS desktop.
-To keep a design, choose its tone in the editor and follow the
-[save steps](#save-and-reopen).
+To keep a design, choose its tone in the editor and [save](#save-and-reopen)
+or [apply](#apply-a-draft) the draft.
+
+## Apply a draft
+
+Open a saved draft or suggestion and choose **Apply…** (Ctrl+Shift+A).
+If you've edited it, save first. Review the name, fonts and wallpaper.
+In a small window, scroll or press End to [read the last lines](docs/assets/warmer-review.webp).
+Cancel has focus first. Escape returns to your draft.
+
+![The confirmation for Rosewood keeps Inter, Space Mono, the locked accent and the pinned picture.](docs/assets/warmer-apply.webp)
+
+**Apply draft** adds a personal theme and selects it in one desktop
+change. Your fonts, icons, cursor and locks stay in place. A pinned
+picture takes priority over the draft wallpaper. Studio Mode and high
+contrast stay on if enabled. The display can adjust a locked accent for
+readability while keeping the color you chose.
+
+If the [desktop changed](docs/assets/warmer-stale.webp), choose **Apply…**
+again to review the current settings. If the theme name is taken,
+rename and save the draft first. To return to your earlier desktop,
+use [Appearance history](../studio-settings/README.md#appearance-history).
+The [new theme](docs/assets/warmer-applied.webp) stays in your library.
 
 ## Save and reopen
 

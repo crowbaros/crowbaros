@@ -183,7 +183,9 @@ theme, choose an image with the picker, drop one from Files or use
 emphasizes accents and **Monochrome** explores tone. Pick a study, change
 the accent and choose Dark, Light or Paper. Name the result and choose
 **Save draft**. Reopen it from **Drafts**. **Save as new theme…** copies
-the design to **Themes**, where **Apply** is a separate action.
+the design to **Themes**, where **Apply** is a separate action. To do
+both together, choose [**Apply…**](../../apps/theme-studio/README.md#apply-a-draft)
+on the saved draft, review the settings and confirm **Apply draft**.
 
 Choose [**Generate**](../../apps/theme-studio/README.md#generate-a-wallpaper)
 to draw a wallpaper from the draft colors. Pick a style and change the
@@ -217,7 +219,7 @@ the changed colors. An underline points to the affected control.
 of that saved draft in the tone shown. Escape ends the preview and
 leaves the comparison open. Escape again returns to the editor with
 the work and Undo history intact. To keep the design, save the desired
-tone as a new theme and apply it from **Themes**.
+tone in the editor and apply the draft.
 
 To share a saved draft, choose [**Export…**](../../apps/theme-studio/README.md#export-a-theme).
 Check the name and all three palettes. Supply a public credit and choose
@@ -227,7 +229,7 @@ the credits, pictures that stay private and the first wallpaper or canvas
 color. Choose **Export** to create a verified copy. Escape returns to
 the options without writing. The library and desktop stay as they were.
 
-The rest of the creation plan includes Agent drafts and these tools.
+Further creation work includes these tools.
 
 - Warn before deleting a custom theme and identify the replacement if it is active.
   Preserve designs referenced by pinned history.
@@ -237,11 +239,26 @@ The rest of the creation plan includes Agent drafts and these tools.
 
 ## Work with the Agent
 
+For “Give me three warmer versions of Nord and keep my font”, the
+[suggestion action](../../libs/crowbar-actions/README.md#warmer-suggestions)
+returns Honey, Clay and Rosewood with the original and proposed colors
+for each changed role. The same three choices appear in
+[Theme Studio](../../apps/theme-studio/README.md#compare-warmer-versions).
+Use **Warmer** on an installed theme to start there without a Model.
+The examples use sample content and your fonts. The action takes no
+picture or window input.
+
+Compare the designs, keep a draft or dismiss the set. Apply only the
+design the person chooses, after checking the draft and desktop revisions.
+The new theme stays available after Undo. A pinned picture stays put.
+If the desktop changed during review, show the current settings and
+ask for a new choice.
+
 | Request | Result |
 | --- | --- |
 | “Switch to Nord.” | Apply the installed theme immediately and offer Undo |
 | “Make this warmer.” | Apply a reversible adjustment and identify what changed |
-| “Show me three warmer versions.” | Present three temporary comparisons with no saved change |
+| “Show me three warmer versions.” | Prepare three editable suggestions from the current theme without changing the desktop |
 | “Design a theme from this picture.” | Open an editable draft using the supplied image |
 | “Go back to Friday.” | Look up retained local history, distinguish multiple matches and say if none remain |
 
