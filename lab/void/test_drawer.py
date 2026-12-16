@@ -158,21 +158,34 @@ class FocusedDrawer(unittest.TestCase):
         stub = agent_threads.StubModelSession(self.session)
         self.session.python.side_effect = lambda code, user: subprocess.check_output([sys.executable, '-c', code], text=True)
         with tempfile.TemporaryDirectory() as tmp:
+            stub.tmp = tmp
             root = Path(tmp) / 'Folders'
             drawer.project_fixture(stub, str(root))
             self.assertTrue((root / 'CrowbarOS/.git/HEAD').is_file())
             self.assertEqual((root / 'Alias').resolve(), root / 'Manuscript')
             self.assertTrue((root / 'Wait.git/config').is_fifo())
             before = drawer.project_files(stub, str(root))
-            target = Path(tmp) / 'Reading'
+            target = Path(tmp) / 'home/Projects/Reading'
+            target.parent.mkdir(parents=True)
             self.assertEqual(drawer.clone_files(stub, str(target)), 'absent')
+            target.mkdir(mode=0o700)
             subprocess.run(['git', '-c', 'core.hooksPath=/dev/null', 'clone', '-q', '--no-local', '--template=',
                             str(root / 'CrowbarOS'), str(target)], check=True, env=dict(
                                 PATH='/usr/bin:/bin', GIT_CONFIG_NOSYSTEM='1', GIT_CONFIG_GLOBAL='/dev/null'))
             self.assertEqual(drawer.clone_files(stub, str(target)), 'cloned')
+            self.assertEqual(self.session.python.call_args.args[1], stub.person)
+            target.chmod(0o755)
+            self.assertEqual(drawer.clone_files(stub, str(target)), 'not private')
+            target.chmod(0o700)
+            with patch.object(self.session, 'python', side_effect=lambda code, user: subprocess.check_output(
+                    [sys.executable, '-c', 'import os\nos.geteuid = lambda: -1\n' + code], text=True)):
+                self.assertEqual(drawer.clone_files(stub, str(target)), 'not private')
             (target / 'ran-setup').touch()
             self.assertEqual(drawer.clone_files(stub, str(target)), 'unexpected')
-            (target.parent / '.crowbar-clone-leftover').mkdir()
+            target.rename(target.parent / '.crowbar-clone-leftover')
+            (target.parent / '.crowbar-clone-leftover').chmod(0o755)
+            self.assertEqual(drawer.clone_files(stub, str(target)), 'unexpected staging')
+            (target.parent / '.crowbar-clone-leftover').chmod(0o700)
             self.assertEqual(drawer.clone_files(stub, str(target)), 'staging')
             with subprocess.Popen(['git-upload-pack', str(root / 'Wait.git')], stdin=subprocess.PIPE,
                                   stdout=subprocess.PIPE, stderr=subprocess.PIPE) as upload:
@@ -180,7 +193,6 @@ class FocusedDrawer(unittest.TestCase):
                     self.assertEqual(drawer.clone_files(stub, str(target)), 'cloning')
                 finally:
                     upload.kill()
-            (target.parent / '.crowbar-clone-leftover/.git').mkdir()
             self.assertEqual(drawer.clone_files(stub, str(target)), 'staging')
             self.assertEqual(drawer.project_files(stub, str(root)), before)
             (root / 'CrowbarOS/src/ui/drawer.txt').write_text('changed')
@@ -209,7 +221,7 @@ class FocusedDrawer(unittest.TestCase):
         alias = [*two, dict(plain, id='alias', primary=root + '/Alias')] if duplicate else two
         three = [*two, dict(plain, id='second', primary=other)]
         four = [*three, dict(id='new', name='drawer-proj', primary=created)]
-        target = stub.tmp + '/Reading'
+        target = stub.home + '/Projects/Reading'
         clone = dict(id='clone', name='Reading', primary=target)
         five = [*four, clone]
         if duplicate_clone:
@@ -289,6 +301,8 @@ class FocusedDrawer(unittest.TestCase):
             self.drive_projects(duplicate_clone=True)
         with self.assertRaisesRegex(AssertionError, 'ran no supplied action'):
             self.drive_projects(checkout='unexpected')
+        with self.assertRaisesRegex(AssertionError, 'person owns the 0700 checkout'):
+            self.drive_projects(checkout='not private')
         with self.assertRaisesRegex(AssertionError, 'including the occupied folder'):
             self.drive_projects(occupied_changed=True)
 

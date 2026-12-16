@@ -94,9 +94,19 @@ for path in sorted(root.rglob('*')):
 def clone_files(stub, target):
     return stub.session.python(f"""
 from pathlib import Path
+import os
+import stat
+
+def private(folder):
+    info = folder.lstat()
+    return stat.S_ISDIR(info.st_mode) and info.st_uid == os.geteuid() and stat.S_IMODE(info.st_mode) == 0o700
+
 target = Path({target!r})
-if any(target.parent.glob('.crowbar-clone-*')):
-    source = bytes(target.parent / 'Folders/Wait.git')
+staging = list(target.parent.glob('.crowbar-clone-*'))
+if staging and (len(staging) != 1 or not private(staging[0]) or target.exists()):
+    print('unexpected staging')
+elif staging:
+    source = bytes(Path({stub.tmp!r}) / 'Folders/Wait.git')
     for command in Path('/proc').glob('[0-9]*/cmdline'):
         try:
             args = command.read_bytes().split(b'\\0')
@@ -111,6 +121,8 @@ elif target.is_symlink():
     print('link')
 elif not target.exists():
     print('absent')
+elif not private(target):
+    print('not private')
 elif ((target / '.git/HEAD').is_file() and (target / 'setup').is_file()
       and not (target / 'ran-setup').exists()
       and (target / 'src/ui/drawer.txt').read_text() == 'CrowbarOS drawer'):
@@ -217,7 +229,7 @@ def exercise_projects(stub, first):
     wait_control('project:' + catalog[book][0])
     wait_control('project:' + catalog[other][0])
     listing = frame(session, '01f-projects', previous=destination, min_canvas=0.32)
-    target = stub.tmp + '/Reading'
+    target = stub.home + '/Projects/Reading'
 
     def review(remote, destination=None):
         click('project-clone-remote')
@@ -244,7 +256,8 @@ def exercise_projects(stub, first):
     session.key('ret')
     wait_control('project-clone-confirm')
     session.key('ctrl', 'ret')
-    session.wait('Git is reading the test repository', lambda: clone_files(stub, target) == 'cloning')
+    session.wait('Git is reading the test repository in the person’s private staging folder',
+                 lambda: clone_files(stub, target) == 'cloning')
     click('project-clone-cancel')
     unchanged('cancelling the running clone leaves no folder or project')
     cancelled = frame(session, '01f1-cancelled', previous=listing, min_canvas=0.32)
@@ -266,7 +279,7 @@ def exercise_projects(stub, first):
                   len(saved) == len(cloned) == len(catalog) + 1 and target in cloned
                   and cloned[target][1:] == ('Reading', []) and cloned[target][0] not in {p[0] for p in catalog.values()}
                   and all(cloned.get(path) == entry for path, entry in catalog.items()))
-    session.check('the clone contains the committed files and ran no supplied action',
+    session.check('the person owns the 0700 checkout, can read the committed files and ran no supplied action',
                   clone_files(stub, target) == 'cloned')
     session.check('cloning preserves the source and all existing files, including the occupied folder',
                   project_files(stub, root) == before)
