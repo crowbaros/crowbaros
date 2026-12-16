@@ -186,9 +186,8 @@ impl ClaudeHarness {
                 if std::mem::take(&mut self.wanted_probe_models) {
                     self.enqueue_probe_models_result();
                 }
-                let pending_models: Vec<String> = self.probing_efforts.iter().cloned().collect();
-                for m in pending_models {
-                    self.enqueue_probe_efforts_result(&m);
+                for target in std::mem::take(&mut self.probing_efforts) {
+                    self.enqueue_probe_efforts_result(target);
                 }
             }
             PendingControl::InitializeThread {

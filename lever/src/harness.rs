@@ -229,6 +229,21 @@ pub struct ModelOption {
     pub provider: Option<(String, String)>,
 }
 
+#[derive(Clone, Debug, Eq, Hash, PartialEq)]
+pub struct EffortTarget {
+    pub cwd: String,
+    pub model: String,
+}
+
+impl EffortTarget {
+    pub fn new(cwd: impl Into<String>, model: impl Into<String>) -> Self {
+        Self {
+            cwd: cwd.into(),
+            model: model.into(),
+        }
+    }
+}
+
 /// One effort level a harness offers for a session's Model.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct EffortOption {
@@ -480,7 +495,7 @@ pub enum HarnessEvent {
     /// The effort levels of a Model, read from a session Lever opened for
     /// that alone. A Model with none has an empty list.
     EffortsProbed {
-        model: String,
+        target: EffortTarget,
         result: Result<Vec<EffortOption>, String>,
     },
     /// The commands the harness offers: a thread's session's, or with no

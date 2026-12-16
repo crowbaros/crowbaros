@@ -13,7 +13,7 @@ use super::wire::{
 use super::{HarnessKey, Service};
 use crate::handoff;
 use crate::harness::{
-    CompactionStatus, ContextUsage, EffortOption, HarnessCommand, HarnessEvent, ModelCatalog, TurnOutcome,
+    CompactionStatus, ContextUsage, EffortOption, EffortTarget, HarnessCommand, HarnessEvent, ModelCatalog, TurnOutcome,
 };
 use crate::log::{Event, Log};
 use crate::store::{ActPatch, HandoffKind, SubagentActPatch};
@@ -166,7 +166,7 @@ impl Service {
                 turn,
                 message,
             } => self.on_effort_set_failed(&thread_id, turn, &message, log),
-            HarnessEvent::EffortsProbed { model, result } => self.on_efforts_probed(key, model, result, log),
+            HarnessEvent::EffortsProbed { target, result } => self.on_efforts_probed(key, target, result, log),
             HarnessEvent::Commands { thread_id, commands } => self.on_commands(key, thread_id, commands),
             HarnessEvent::PermissionRequested {
                 thread_id,
@@ -328,8 +328,8 @@ impl Service {
                     for dir in dirs {
                         harness.probe_models(&dir);
                     }
-                    for model in effort_models {
-                        harness.probe_efforts(&default_cwd(), &model);
+                    for target in effort_models {
+                        harness.probe_efforts(&target.cwd, &target.model);
                     }
                 }
                 effects.extend(self.dispatch_deletes_for(key, log));
@@ -398,11 +398,12 @@ impl Service {
         effects
     }
 
-    fn note_catalog_efforts(&mut self, key: &HarnessKey, instance: &str, catalog: &ModelCatalog) {
+    fn note_catalog_efforts(&mut self, key: &HarnessKey, instance: &str, dir: &str, catalog: &ModelCatalog) {
         if let Some(harness) = self.harnesses.harness(key) {
             for model in &catalog.models {
                 if let Some(levels) = harness.catalog_efforts(&model.id) {
-                    self.catalog.note_efforts(instance, model.id.clone(), levels.to_vec());
+                    self.catalog
+                        .note_efforts(instance, EffortTarget::new(dir, &model.id), levels.to_vec());
                 }
             }
         }
@@ -463,7 +464,7 @@ impl Service {
                 if home {
                     self.catalog.note_offer_read(&instance_id);
                 }
-                self.note_catalog_efforts(key, &instance_id, &catalog);
+                self.note_catalog_efforts(key, &instance_id, dir, &catalog);
                 self.apply_model_catalog(&instance_id, dir, catalog, true, log, &mut effects);
             }
             Err(msg) => {
@@ -517,7 +518,7 @@ impl Service {
             && let Some(ref inst_id) = instance_id
         {
             let dir = self.thread_models_dir(thread_id, inst_id);
-            self.note_catalog_efforts(&thread_key, inst_id, &cat);
+            self.note_catalog_efforts(&thread_key, inst_id, &dir, &cat);
             self.apply_model_catalog(inst_id, &dir, cat, false, log, &mut effects);
         }
         let session_key = self.session_store_key(&thread_key).map(str::to_string);
@@ -1072,7 +1073,9 @@ impl Service {
             && let Some(model) = harness.session_current_model(session_id).map(str::to_string)
             && let Some(selector) = harness.session_effort(session_id).cloned()
         {
-            self.catalog.note_efforts(inst_id, model, selector.options);
+            let dir = self.thread_models_dir(thread_id, inst_id);
+            self.catalog
+                .note_efforts(inst_id, EffortTarget::new(dir, model), selector.options);
         }
         let has_pending_move = self
             .recorded()
@@ -1187,7 +1190,7 @@ impl Service {
     fn on_efforts_probed(
         &mut self,
         key: &HarnessKey,
-        model: String,
+        target: EffortTarget,
         result: Result<Vec<EffortOption>, String>,
         log: &mut Log,
     ) -> Effects {
@@ -1195,8 +1198,8 @@ impl Service {
         let Some(instance_id) = self.slot_instance_id(key) else {
             return effects;
         };
-        self.catalog.finish_background_effort_probe(&instance_id, &model);
-        let waiting = self.catalog.take_efforts_waiters(&instance_id, &model);
+        self.catalog.finish_background_effort_probe(&instance_id, &target);
+        let waiting = self.catalog.take_efforts_waiters(&instance_id, &target);
         if self.harnesses.is_env_stale(key) || self.any_free_models_stale_for(&instance_id) {
             let msg = "Lever is restarting the harness after its settings changed; try again when active turns finish.";
             for peer_id in waiting {
@@ -1210,11 +1213,11 @@ impl Service {
         }
         let message = match result {
             Ok(levels) => {
-                let reply = efforts_reply(Some(&instance_id), &model, &levels);
-                self.catalog.note_efforts(&instance_id, model.clone(), levels.clone());
+                let reply = efforts_reply(Some(&instance_id), &target.model, &levels);
+                self.catalog.note_efforts(&instance_id, target.clone(), levels.clone());
                 effects
                     .broadcasts
-                    .extend(self.reconcile_tentative_efforts(&instance_id, &model, &levels, log));
+                    .extend(self.reconcile_tentative_efforts(&instance_id, &target, &levels, log));
                 reply
             }
             Err(message) => error_reply(ErrorCode::HarnessError, &message),

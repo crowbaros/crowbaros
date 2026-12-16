@@ -2392,7 +2392,9 @@ offered in that working directory: OpenCode and ACP harnesses read their
 Models and default per directory, so a project with its own provider offers
 Models the person's home may not. Without `cwd`, or for Claude Code, the Models
 are those of the person's home. A thread's Model and its checks follow the
-Models of the thread's own `cwd`.
+Models of the thread's own `cwd`. The drawer also supplies the working
+folder of an unsent project draft. Lever checks saved project folders
+before using their catalogs, including on a cache hit.
 
 Request:
 
@@ -2420,7 +2422,8 @@ Reply:
 - `steering`: `true` when the harness last started said it can take a message
   into a turn under way (see `send`).
 
-Errors: `no-harness`, `working`, `harness-error`, `invalid-request`.
+Errors include `no-harness`, `working`, `harness-error`, `project-error`
+and `invalid-request`.
 
 #### `set-free-models`
 
@@ -2487,6 +2490,11 @@ Errors: `no-harness`, `no-thread`, `working`, `needs-history`, `instance-off`,
 Says the effort levels of one Model the harness offers, starting the harness
 on demand if needed. A Model with none has an empty list. A level's `id` is
 what `send` and `set-effort` take, and its `name` is the harness's.
+Pass the same optional `instance` and `cwd` as for [`models`](#models).
+Omitting `cwd` asks for the levels at home. For a harness whose Models
+depend on the working folder, even the same Model ID can have different
+levels in two folders. Lever keeps both the probe and its answer with the
+instance, folder and Model they belong to.
 
 Request:
 
@@ -2500,8 +2508,8 @@ Reply:
 {"reply":"efforts","instance":"opencode","model":"stub/stub-1","efforts":[{"id":"low","name":"Low"},{"id":"high","name":"High"},{"id":"default","name":"Default"}]}
 ```
 
-Errors: `no-harness`, `working`, `invalid-model` (a Model the harness is known
-not to offer), `harness-error`, `invalid-request`.
+Errors include `no-harness`, `working`, `invalid-model` (a Model the harness
+is known not to offer), `harness-error`, `project-error` and `invalid-request`.
 
 #### `set-effort`
 
@@ -2778,6 +2786,10 @@ home stays outside projects.
   folder needs attention before it can be used.
 - `{"op":"add-project-folder","project":"p-book","path":"~/Artwork"}`
   adds an existing folder. A folder can belong to several projects.
+- To start a thread in a project, pass its ID and primary path together
+  in [`send`](#send). This chooses the project even if another project
+  also includes that folder. A terminal sends its actual working directory
+  and lets Lever find matching projects, including for a subfolder.
 - The thread list has `project` for a known owner or `project_choices`
   for several possible owners. Lever checks existing and incoming
   working directories, including terminal sessions in subfolders, in
@@ -2982,6 +2994,13 @@ Request:
 ```
 
 - `thread`: existing thread ID, or `null`/omitted to start a new thread.
+- `project` is an optional saved project ID for a new thread only.
+  Include its absolute primary path in `cwd`. Lever checks the folder's
+  identity and saves the project, working directory and first turn
+  together. An unknown ID, mismatched path or missing or replaced folder
+  gives `project-error` before a thread starts. Omit both fields for an
+  ordinary start at home outside projects. Resuming a thread keeps its
+  destination.
 - `text`: message text (may be empty when `images` is non-empty).
 - `images`: optional array of up to 6 attached PNG images (`{"mime_type":"image/png","data_base64":"...","label":"..."}`, each ≤ 2 MiB raw PNG). Lever validates, downscales to ≤ 1920 px, persists full PNGs under `<store_dir>/attachments/<thread>/<id>.png` (`0700`/`0600`, removed on unqueue or thread deletion), stores compact ≤ 240 px PNG thumbnails in SQLite and broadcasts them on `message`/`steered`/`queued` and `resume`, and forwards images to vision harnesses (or file paths to non-vision harnesses).
 - `{"op":"read-attachment","thread":"...","id":"..."}` reads a persisted attachment back as `{"reply":"attachment","id":"...","mime_type":"image/png","width":...,"height":...,"data_base64":"..."}`.
@@ -2997,7 +3016,10 @@ Request:
   [move a parent](#moving-a-parent) while its children work.
 - `model`: optional Model ID to select for the thread before sending the turn.
 - `effort`: optional effort for the thread from this turn on, one of the
-  levels `efforts` gives for its Model.
+  levels `efforts` gives for its Model. Lever refuses a first turn when
+  it knows an explicit Model or effort is unavailable in the working
+  folder. An inherited effort that the Model does not offer there
+  gives way to the harness default.
 - `mode`: optional mode for the thread from this turn on (`ask-first`,
   `full-access`, or `plan`). A new thread without one starts in the starting
   mode. One that changes an existing thread's mode comes with a
@@ -3084,7 +3106,8 @@ says to send it again, and what the harness says is a turn of its own. If the
 harness had already begun answering in that turn, the message took that
 answer over: the turn keeps it, and its prompt goes once the request ends.
 
-Errors: `no-harness`, `no-model`, `no-thread`, `working`, `refused`, `subagent-asks`, `invalid-mode`, `invalid-effort`,
+Errors include `no-harness`, `no-model`, `no-thread`, `working`, `refused`, `subagent-asks`,
+`project-error`, `invalid-model`, `invalid-mode`, `invalid-effort`,
 `invalid-request`, and `storage-error` when Lever's database does not take the turn, or has yet to
 take how the thread's last turn ended.
 

@@ -127,6 +127,9 @@ impl Service {
             use super::instances::ProjectCheck;
             use super::mcp_tools::{review_reply, stale_review_caller};
             let outcome = match check {
+                ProjectCheck::Destination { client, request, .. } => {
+                    self.checked_destination(client, *request, result.destination, log)
+                }
                 ProjectCheck::Folders(_) => self.checked_folders(result.folders, log),
                 ProjectCheck::Make(pending) => self.checked_make_project(&pending, result.prepared, log),
                 ProjectCheck::Assign {

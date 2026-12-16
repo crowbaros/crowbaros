@@ -65,6 +65,14 @@ crowbar-agent login [--harness ID]       # sign in to a harness instance in the 
 crowbar-agent status                   # Lever's status, what works, and what waits
 ```
 
+- **Starting in a folder.** Run `crowbar-agent "List the files"` from
+  the folder where the Agent should work. At home the thread has **No
+  project**. Inside a saved project, Lever recognizes the project and
+  keeps the exact working folder, including a subfolder. If several
+  projects match, choose one in the drawer. If the client cannot read
+  the current path, choose an available folder and try again.
+  `--resume ID` continues in the thread's saved folder. The `--project`
+  and `--path` options with `--resume` move an existing thread.
 - **Harness instances.** `crowbar-agent harnesses` lists every configured
   harness instance with its kind, state (`off`, `not-installed`, `not-signed-in`,
   `signed-in`, `ready`, `locked`, or `unsupported-version`), and version.
@@ -90,7 +98,8 @@ crowbar-agent status                   # Lever's status, what works, and what wa
   to re-check instances and refresh Models. Lever holds no credential and relays
   none.
 - **Listing and selecting Models.** `crowbar-agent models` lists the Models the
-  harness offers, marking the default. `--model M` sets a thread's Model (alone
+  harness offers in the current folder, marking the default.
+  `--model M` sets a thread's Model (alone
   with `--resume ID`, or alongside a message).
 - **[Tasks](../README.md#tasks).** `crowbar-agent tasks THREAD` lists the
   assignments given by a thread and shows who gave it work. When the
@@ -194,9 +203,9 @@ crowbar-agent status                   # Lever's status, what works, and what wa
   crowbar-agent research t-example 2 --harness work --model work/one --effort high --reuse-child t-child 'How many were there?'
   ```
 - **Effort.** `crowbar-agent efforts M` lists the effort levels of a Model,
-  and says when it has none. `--resume ID --effort E` sets a thread's effort
-  from its next turn. A new thread starts at its Model's own effort: the
-  client sets one only on a thread that exists.
+  checked in the current folder, and says when it has none. `--resume ID
+  --effort E` sets a thread's effort from its next turn. For a new thread,
+  Lever uses a compatible starting choice or the Model's own default.
 - **Commands and skills.** `crowbar-agent commands --resume ID` lists the
   commands a thread offers. The list shows tokens used and remaining
   beside `/context` or `/compact` when the harness reports them.

@@ -40,7 +40,7 @@ matter when splitting the proposal into issues.
 | Issue | Needs | Acceptance check |
 | --- | --- | --- |
 | [#1319](https://github.com/crowbaros/crowbaros/issues/1319) **1a. Open a folder and return to its project** | Existing thread records and folder picker | Create a folder or open an existing one. Add a second root. Reopen through an alias without duplicates. Preserve two projects with identical names. Restart with an empty project and one with only archived history. Associate known subfolders, suggest repository roots and offer a choice for ambiguous terminal work. Repeat the migration without changes to files or thread IDs. [Walkthrough and timings](lever-projects-2026-12-16.md) · [Folder recovery and contrast](lever-project-recovery-2026-12-16.md). |
-| [#1320](https://github.com/crowbaros/crowbaros/issues/1320) **1b. Start in this project from the first message** | 1a | Choose **+** on a folded project. Verify focus, destination, available Models and first harness directory. Retarget a draft before sending. Confirm that the original thread, including a running turn, stays untouched. Try an unavailable folder and an incompatible Model. Preserve the draft without sending elsewhere. Repeat from the terminal. |
+| [#1320](https://github.com/crowbaros/crowbaros/issues/1320) **1b. Start in this project from the first message** | 1a | Choose **+** on a folded project. Verify focus, destination, available Models and first harness directory. Retarget a draft before sending. Confirm that the original thread, including a running turn, stays untouched. Try an unavailable folder and an incompatible Model. Preserve the draft without sending elsewhere. Repeat from the terminal. [Walkthrough and timing](lever-project-starts-2026-12-16.md). |
 | [#1321](https://github.com/crowbaros/crowbaros/issues/1321) **1c. Keep several drafts through a restart** | 1b | Type in two drafts in the same project and one outside it. Include a quote, attachment and distinct choices. Restart the shell and Lever. Restore each draft exactly once. Disconnect just before and just after send acknowledgement. Reconcile the first turn without duplicating work or reviving a share. |
 | [#1322](https://github.com/crowbaros/crowbaros/issues/1322) **1d. Reach a request in folded work** | 1b | Group threads by project with compact rows, keyboard navigation and a global waiting count. Open the right request even when two threads use the same request ID. Withdraw it during navigation. Preserve the previous draft, reading position and focus. Share request identity and navigation with [L23](lever-issues.md#l23-go-from-the-agents-mark-to-a-waiting-child). |
 | [#1323](https://github.com/crowbaros/crowbaros/issues/1323) **1e. Enforce project history boundaries** | 1a | Exercise the person's list and the Agent's list and direct reads with two projects, overlapping folders and two unrelated threads without projects. Prevent disclosure through a guessed ID or stale link. Verify deliberate cross-project references and existing authorized task returns. Include these checks when enabling membership for Agent reads. |
@@ -51,15 +51,29 @@ matter when splitting the proposal into issues.
 folder and a repository with recognizable, different files. Give the
 harnesses different choices by directory. Record what each actually
 received, including whether a first message arrived at all.
+The [drawer check](../../lab/void/README.md#review-a-drawer-change)
+exercises the folder and first-turn paths with a local scripted Model.
 
 1. Summon the Agent on a fresh desktop. Ask an ordinary question without
    choosing a project. Check where it ran.
 2. Open the existing repository as **CrowbarOS**. Inspect the folder
    before and after. Opening it should start no Model or write any files.
-3. Start three independent threads from its heading. Check separate
-   histories and the folder of each first turn.
-4. Keep one working. Start a fourth and leave another message in draft.
-   Confirm the working thread received neither the new question nor a Stop.
+3. Fold CrowbarOS. Press **+** beside its name and type immediately.
+   Check the accessible name **New thread in CrowbarOS**, keyboard focus,
+   primary folder and offered Models. Pick a Model specific to that folder
+   and an effort. Type a message. Use Ctrl+Shift+P to find Manuscript by
+   path. Try to send with the incompatible Model, then try a missing
+   folder. Each refusal should explain the problem and keep the text.
+   Return to CrowbarOS and send. Verify the first harness turn's working
+   directory, Model, effort and message.
+4. Keep that turn working. Start three more from the folded heading,
+   including Ctrl+L, Down to **+**, Enter and the Ctrl+Shift+N shortcut.
+   Check each first turn's directory and separate history. The original
+   receives none of the other questions and no Stop. Leave another
+   message in draft. From all projects, use **New thread** or Ctrl+N
+   and check **No project** and the home Models. Start a terminal thread
+   at home and another in a CrowbarOS subfolder. Check that only the
+   second belongs to CrowbarOS and keeps the exact subfolder.
 5. Switch to **Manuscript**, an ordinary folder. Ask a question there
    and return to CrowbarOS. Verify both projects' selection and history.
 6. Continue typing in the draft. Check the first keystroke, text, staged

@@ -189,6 +189,7 @@ impl Service {
             && matches!(
                 request,
                 ClientRequest::Projects { .. }
+                    | ClientRequest::Send { project: Some(_), .. }
                     | ClientRequest::MakeProject { .. }
                     | ClientRequest::OpenProject { .. }
                     | ClientRequest::AddProjectFolder { .. }
@@ -298,33 +299,7 @@ impl Service {
             }
             ClientRequest::ChooseProject { thread, project } => self.handle_project_choice(peer_id, thread, project),
             ClientRequest::ListDirs { path, exact } => self.check_folders(peer_id, FolderJob::Browse { path, exact }),
-            ClientRequest::Send {
-                thread,
-                text,
-                cwd,
-                instance,
-                mode,
-                model,
-                effort,
-                shares,
-                images,
-                documents,
-            } => {
-                let request = SendRequest {
-                    recheck: None,
-                    thread,
-                    text,
-                    cwd,
-                    instance,
-                    mode,
-                    model,
-                    effort,
-                    shares,
-                    images,
-                    documents,
-                    pre_saved_images: Vec::new(),
-                    pre_saved_documents: Vec::new(),
-                };
+            ClientRequest::Send { .. } | ClientRequest::Models { .. } | ClientRequest::Efforts { .. } => {
                 let client = SendClient {
                     peer_id,
                     caller: if from_thread {
@@ -334,7 +309,7 @@ impl Service {
                     },
                     from_surface: !is_person,
                 };
-                self.send_from_client(client, &request, None, None, log)
+                self.route_in_directory(client, request, log)
             }
             ClientRequest::ReadAttachment { thread, id } => self.handle_read_attachment(&thread, &id),
             ClientRequest::Waits { thread, watch } => self.handle_waits(thread.as_deref(), watch, log),
@@ -403,19 +378,6 @@ impl Service {
             ClientRequest::ReviewTargets { thread, instance } => {
                 self.handle_review_targets(peer_id, thread, instance, None)
             }
-            ClientRequest::Models {
-                instance,
-                cwd,
-                refresh,
-                include_hidden,
-            } => self.handle_models(
-                peer_id,
-                instance.as_deref(),
-                cwd.as_deref(),
-                refresh,
-                include_hidden,
-                log,
-            ),
             ClientRequest::SetFreeModels { instance, enabled } => {
                 self.handle_set_free_models(instance.as_deref(), enabled, log)
             }
@@ -426,9 +388,6 @@ impl Service {
             } => self.handle_set_model_request(peer_id, &thread, instance.as_deref(), &model, log),
             ClientRequest::Commands { thread, instance } => {
                 self.handle_commands(thread.as_deref(), instance.as_deref(), log)
-            }
-            ClientRequest::Efforts { instance, model } => {
-                self.handle_efforts(peer_id, instance.as_deref(), &model, log)
             }
             ClientRequest::SetEffort { thread, effort } => self.handle_set_effort(&thread, effort.as_deref(), log),
             ClientRequest::Instances => self.handle_instances(peer_id, is_person),

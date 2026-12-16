@@ -102,6 +102,28 @@ fn candidates(conn: &Connection, folders: &[Folder]) -> Result<Vec<String>, Proj
 }
 
 impl Store {
+    pub(crate) fn starting_project(
+        &self,
+        requested: Option<&str>,
+        folders: &[Folder],
+    ) -> Result<crate::store::ThreadProject, ProjectError> {
+        let Some(id) = requested else {
+            return candidates(&self.conn, folders).map(crate::store::ThreadProject::Matched);
+        };
+        if let Some(root) = folders.first()
+            && self.conn.query_row(
+                "SELECT EXISTS(SELECT 1 FROM project_folders WHERE project=?1 AND main AND path=?2 AND identity=?3)",
+                params![id, root.path, root.identity],
+                |row| row.get::<_, bool>(0),
+            )?
+        {
+            return Ok(crate::store::ThreadProject::Chosen(id.to_string()));
+        }
+        Err(ProjectError::Filesystem(
+            "The selected project no longer matches this folder. Choose the destination again.".into(),
+        ))
+    }
+
     pub(crate) fn reserved_project_folders(&self) -> Result<Vec<Folder>, ProjectError> {
         let mut query = self
             .conn
