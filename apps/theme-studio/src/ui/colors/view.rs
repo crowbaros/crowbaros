@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: MIT
 use super::{Action, Command, Control, Draft, Group, Link, Page, Studio, Workspace};
-use crate::ui::{ControlSpec, editor::toggled};
+use crate::ui::toggled;
 use crowbar_theme::{
     editing::{ColorFormat, ramp},
     hex,
@@ -9,39 +9,8 @@ use crowbar_ui::{ButtonLabel, Icon, bind_activate, compact, scroll};
 use gpui::{prelude::*, *};
 use gpui_component::tooltip::Tooltip;
 
-impl Studio {
-    pub(in crate::ui) fn color_button(
-        &mut self,
-        command: Command,
-        label: impl Into<ButtonLabel>,
-        w: &Window,
-        cx: &mut Context<Self>,
-    ) -> Stateful<Div> {
-        let history = &self.colors.session;
-        let enabled = match command {
-            Command::Undo => !history.undo.is_empty() || self.colors.pending(cx),
-            Command::Redo => !history.redo.is_empty() && !self.colors.pending(cx),
-            Command::Set => self.colors.pending(cx),
-            Command::Correct => !self.colors.pending(cx),
-            _ => true,
-        };
-        self.control(
-            ControlSpec::new(
-                format!("color-{command:?}"),
-                Control::Color(command),
-                label,
-                Action::Color(command),
-            )
-            .enabled(enabled)
-            .primary(matches!(command, Command::Set | Command::Accept) && enabled),
-            w,
-            cx,
-        )
-        .h(px(30.))
-        .px_2()
-    }
-
-    pub(in crate::ui) fn color_toolbar(&mut self, w: &Window, cx: &mut Context<Self>) -> Div {
+impl super::Editor<'_> {
+    pub(in crate::ui) fn color_toolbar(&mut self, w: &Window, cx: &mut Context<Studio>) -> Div {
         let compact = w.viewport_size().width < px(560.);
         let cancel =
             self.colors.pending(cx) || self.colors.role_list(w) || self.colors.sampling() || self.colors.correcting();
@@ -70,10 +39,9 @@ impl Studio {
                     .aria_label("Use correction"),
             );
         }
-        if let Some(draft) = &self.design
-            && !self.colors.role_list(w)
-        {
-            let contrast = self.draft_display(&self.colors.preview(draft, cx)).contrast;
+        if !self.colors.role_list(w) {
+            let contrast =
+                crate::ui::draft_display(&self.colors.preview(self.draft, cx), self.palette, self.studio_mode).contrast;
             if let Some(label) = contrast.notice().or(self.studio_mode.then_some("Studio Mode")) {
                 let tiny = w.viewport_size().width < px(340.);
                 let short = if tiny {
@@ -115,7 +83,7 @@ impl Studio {
         bar
     }
 
-    fn color_roles(&mut self, draft: &Draft, w: &Window, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+    fn color_roles(&mut self, draft: &Draft, w: &Window, cx: &mut Context<Studio>) -> impl IntoElement + use<> {
         let p = self.palette;
         let colors = draft.colors();
         let mut rows = div().flex().flex_col().px_2().pb_3();
@@ -179,7 +147,7 @@ impl Studio {
                     .when(active, |d| {
                         d.child(p.icon(Icon::Check, compact::signal(p), 14.).flex_none())
                     })
-                    .map(|d| scroll::target(d, focused || active && !self.browsing));
+                    .map(|d| scroll::target(d, focused || active && !self.colors.session.browsing));
                 let target = cx.weak_entity();
                 rows = rows.child(bind_activate(tile, true, move |w, cx| {
                     let _ = target.update(cx, |s, cx| s.execute(Action::Color(command), w, cx));
@@ -187,18 +155,23 @@ impl Studio {
             }
         }
         let scroll = &self.colors.session.roles;
-        scroll::follow(div().child(rows), scroll, !self.browsing, Some(&self.focus))
-            .id("color-roles")
-            .h_full()
-            .overflow_y_scroll()
-            .track_scroll(scroll)
-            .bg(rgb(p.surface))
-            .when(Workspace::wide(w), |d| d.w(px(222.)).flex_none())
-            .when(!Workspace::wide(w), Styled::flex_1)
-            .on_scroll(cx.listener(|s, _, _, _| s.browsing = true))
+        scroll::follow(
+            div().child(rows),
+            scroll,
+            !self.colors.session.browsing,
+            Some(self.focus),
+        )
+        .id("color-roles")
+        .h_full()
+        .overflow_y_scroll()
+        .track_scroll(scroll)
+        .bg(rgb(p.surface))
+        .when(Workspace::wide(w), |d| d.w(px(222.)).flex_none())
+        .when(!Workspace::wide(w), Styled::flex_1)
+        .on_scroll(cx.listener(|s, _, _, _| s.colors.session.browsing = true))
     }
 
-    fn color_ramp(&mut self, color: u32, w: &Window, cx: &mut Context<Self>) -> Div {
+    fn color_ramp(&mut self, color: u32, w: &Window, cx: &mut Context<Studio>) -> Div {
         let p = self.palette;
         let mut row = div().flex().w_full().items_center();
         for (i, rgb_value) in ramp(color).into_iter().enumerate() {
@@ -236,7 +209,7 @@ impl Studio {
         row
     }
 
-    fn color_entry(&mut self, rgb_value: u32, width: f32, w: &Window, cx: &mut Context<Self>) -> Div {
+    fn color_entry(&mut self, rgb_value: u32, width: f32, w: &Window, cx: &mut Context<Studio>) -> Div {
         let p = self.palette;
         let narrow = width < if p.interface.px(12.) > px(12.) { 266. } else { 232. };
         let mut formats = div().w_full().grid().grid_cols(if narrow { 2 } else { 4 }).gap_1();
@@ -314,7 +287,7 @@ impl Studio {
             .child(self.color_ramp(rgb_value, w, cx))
     }
 
-    fn color_detail(&mut self, draft: &Draft, width: f32, w: &Window, cx: &mut Context<Self>) -> Div {
+    fn color_detail(&mut self, draft: &Draft, width: f32, w: &Window, cx: &mut Context<Studio>) -> Div {
         let p = self.palette;
         let role = self.colors.role;
         let color = role.rgb(&draft.colors());
@@ -432,11 +405,10 @@ impl Studio {
             )
     }
 
-    pub(in crate::ui) fn color_workspace(&mut self, w: &Window, cx: &mut Context<Self>) -> Div {
-        let Some(design) = &self.design else { return div() };
-        let draft = self.colors.preview(design, cx);
+    pub(in crate::ui) fn color_workspace(&mut self, w: &Window, cx: &mut Context<Studio>) -> Div {
+        let draft = self.colors.preview(self.draft, cx);
         if let Page::Sample(picker) = self.colors.session.page {
-            return self.eyedropper(&draft, picker, w, cx);
+            return picker.view(self, &draft, w, cx);
         }
         let correcting = self.colors.correcting();
         let wide = Workspace::wide(w) && !correcting;
@@ -479,14 +451,19 @@ impl Studio {
                 .child(checks);
             let scroll = &self.colors.session.body;
             body = body.child(
-                scroll::follow(div().child(content), scroll, !self.browsing, Some(&self.focus))
-                    .id("color-inspector")
-                    .flex_1()
-                    .min_w_0()
-                    .h_full()
-                    .overflow_y_scroll()
-                    .track_scroll(scroll)
-                    .on_scroll(cx.listener(|s, _, _, _| s.browsing = true)),
+                scroll::follow(
+                    div().child(content),
+                    scroll,
+                    !self.colors.session.browsing,
+                    Some(self.focus),
+                )
+                .id("color-inspector")
+                .flex_1()
+                .min_w_0()
+                .h_full()
+                .overflow_y_scroll()
+                .track_scroll(scroll)
+                .on_scroll(cx.listener(|s, _, _, _| s.colors.session.browsing = true)),
             );
         }
         body

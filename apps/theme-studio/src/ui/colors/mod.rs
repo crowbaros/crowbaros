@@ -4,15 +4,17 @@ mod preview;
 mod view;
 use dropper::Picker;
 
-use super::{Action, Appearance, Draft, Studio, StudioControl as Control, Study};
+use super::{Action, Appearance, ControlSpec, Draft, Studio, StudioControl as Control, Study};
 use crowbar_actions::appearance::drafts::ColorChange;
 use crowbar_theme::{
     color::Rgb,
     editing::{ColorFormat, ColorPlan, Group, Link, Role as Ink, Swatch, Vision},
 };
-use crowbar_ui::scroll;
+use crowbar_ui::{ButtonLabel, FocusPool, UiPalette, scroll};
 use gpui::{App, AppContext, Context, Entity, KeyDownEvent, ScrollHandle, Subscription, Window, px};
+use gpui::{Div, FocusHandle, RenderImage, Stateful, Styled};
 use gpui_component::input::{InputEvent, InputState};
+use std::sync::Arc;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub(super) enum Command {
@@ -81,6 +83,7 @@ struct Session {
     roles: ScrollHandle,
     body: ScrollHandle,
     mapped: bool,
+    browsing: bool,
     vision: Vision,
 }
 
@@ -209,43 +212,86 @@ impl Workspace {
     }
 }
 
-impl Studio {
-    fn color_focus(&mut self, command: Command, w: &mut Window, cx: &mut Context<Self>) {
+pub(super) struct Editor<'a> {
+    pub(super) draft: &'a mut Draft,
+    pub(super) colors: &'a mut Workspace,
+    pub(super) palette: UiPalette,
+    pub(super) studio_mode: bool,
+    pub(super) previews: &'a [Arc<RenderImage>],
+    pub(super) controls: &'a mut FocusPool<Control>,
+    pub(super) focus: &'a FocusHandle,
+    pub(super) changed: bool,
+}
+
+impl Editor<'_> {
+    fn color_button(
+        &mut self,
+        command: Command,
+        label: impl Into<ButtonLabel>,
+        w: &Window,
+        cx: &mut Context<Studio>,
+    ) -> Stateful<Div> {
+        let history = &self.colors.session;
+        let enabled = match command {
+            Command::Undo => !history.undo.is_empty() || self.colors.pending(cx),
+            Command::Redo => !history.redo.is_empty() && !self.colors.pending(cx),
+            Command::Set => self.colors.pending(cx),
+            Command::Correct => !self.colors.pending(cx),
+            _ => true,
+        };
+        ControlSpec::new(
+            format!("color-{command:?}"),
+            Control::Color(command),
+            label,
+            Action::Color(command),
+        )
+        .enabled(enabled)
+        .primary(matches!(command, Command::Set | Command::Accept) && enabled)
+        .draw(
+            self.controls,
+            self.palette,
+            !matches!(command, Command::Back | Command::Accept | Command::Undo | Command::Redo),
+            w,
+            cx,
+        )
+        .h(px(30.))
+        .px_2()
+    }
+
+    fn color_focus(&mut self, command: Command, w: &mut Window, cx: &mut Context<Studio>) {
         self.controls.handle(Control::Color(command), cx).focus(w, cx);
     }
 
-    pub(super) fn focus_color(&mut self, w: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn focus_color(&mut self, w: &mut Window, cx: &mut Context<Studio>) {
         if self.colors.correcting() {
             self.color_focus(Command::Back, w, cx);
         } else if self.colors.sampling() {
             self.color_focus(Command::UseSample, w, cx);
         } else if self.colors.role_list(w) {
             self.color_focus(Command::Select(self.colors.role), w, cx);
-        } else if self.design.as_ref().is_some_and(|d| self.colors.locked(d)) {
+        } else if self.colors.locked(self.draft) {
             self.color_focus(Command::Lock, w, cx);
         } else {
             self.colors.focus(w, cx);
         }
     }
 
-    fn sync_color(&mut self, w: &mut Window, cx: &mut Context<Self>) {
-        if let Some(draft) = &self.design {
-            self.colors.sync(draft, w, cx);
-            self.focus_color(w, cx);
-        }
+    fn sync_color(&mut self, w: &mut Window, cx: &mut Context<Studio>) {
+        self.colors.sync(self.draft, w, cx);
+        self.focus_color(w, cx);
         cx.notify();
     }
 
     fn change_color(&mut self, change: ColorChange) {
-        let Some(draft) = &mut self.design else { return };
+        let draft = &mut *self.draft;
         let before = Snapshot::from(&*draft);
         if draft.change_color(change).is_ok() && before != Snapshot::from(&*draft) {
             self.colors.record(before);
-            self.edit_draft();
+            self.changed = true;
         }
     }
 
-    fn accept_input(&mut self, w: &mut Window, cx: &mut Context<Self>) -> bool {
+    fn accept_input(&mut self, w: &mut Window, cx: &mut Context<Studio>) -> bool {
         if !self.colors.pending(cx) {
             return true;
         }
@@ -263,7 +309,7 @@ impl Studio {
         true
     }
 
-    pub(super) fn finish_colors(&mut self, w: &mut Window, cx: &mut Context<Self>) -> bool {
+    pub(super) fn finish_colors(&mut self, w: &mut Window, cx: &mut Context<Studio>) -> bool {
         if self.colors.sampling() || self.colors.correcting() || !self.accept_input(w, cx) {
             return false;
         }
@@ -274,25 +320,17 @@ impl Studio {
         true
     }
 
-    pub(super) fn color_history_key(&mut self, command: Command, w: &mut Window, cx: &mut Context<Self>) {
-        if self.colors.open() && !self.colors.pending(cx) {
-            cx.stop_propagation();
-            self.execute(Action::Color(command), w, cx);
-        }
-    }
-
-    pub(super) fn color_command(&mut self, command: Command, w: &mut Window, cx: &mut Context<Self>) {
-        let Some(draft) = &self.design else { return };
+    pub(super) fn color_command(&mut self, command: Command, w: &mut Window, cx: &mut Context<Studio>) {
+        let draft = &*self.draft;
         if !self.colors.open() {
             if command == Command::Open {
-                self.library.open = false;
-                self.browsing = false;
+                self.colors.session.browsing = false;
                 self.colors.session.page = Page::Edit;
                 self.sync_color(w, cx);
             }
             return;
         }
-        self.browsing = false;
+        self.colors.session.browsing = false;
         self.colors.session.mapped = false;
         let role = self.colors.role;
         let locked = self.colors.locked(draft);
@@ -351,11 +389,8 @@ impl Studio {
                 return;
             }
             Command::Undo | Command::Redo => {
-                if !self.colors.pending(cx)
-                    && let Some(draft) = &mut self.design
-                    && self.colors.history(command, draft)
-                {
-                    self.edit_draft();
+                if !self.colors.pending(cx) && self.colors.history(command, self.draft) {
+                    self.changed = true;
                 }
                 self.colors.session.page = Page::Edit;
                 self.sync_color(w, cx);
@@ -381,11 +416,9 @@ impl Studio {
                 return;
             }
             Command::Pick if !locked => {
-                if let Some(draft) = &self.design {
-                    self.colors.session.page = Page::Sample(Picker::new(draft));
-                    self.focus_color(w, cx);
-                    cx.notify();
-                }
+                self.colors.session.page = Page::Sample(Picker::new(self.draft));
+                self.focus_color(w, cx);
+                cx.notify();
                 return;
             }
             Command::Select(next) => {
@@ -401,9 +434,7 @@ impl Studio {
             Command::Relink => self.change_color(ColorChange::Relink { role }),
             Command::Companion => self.change_color(ColorChange::Companion {}),
             Command::Tone(index) if !locked => {
-                if let Some(draft) = &self.design
-                    && let Some(&rgb) = crowbar_theme::editing::ramp(role.rgb(&draft.colors())).get(index)
-                {
+                if let Some(&rgb) = crowbar_theme::editing::ramp(role.rgb(&self.draft.colors())).get(index) {
                     self.change_color(ColorChange::Set {
                         role,
                         value: Rgb::from_color(rgb),
@@ -427,7 +458,8 @@ impl Studio {
         }
     }
 
-    pub(super) fn color_key(&mut self, event: &KeyDownEvent, w: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn color_key(&mut self, event: &KeyDownEvent, w: &mut Window, cx: &mut Context<Studio>) {
+        self.colors.session.browsing = false;
         if self.colors.sampling() {
             return;
         }
@@ -471,9 +503,7 @@ impl Studio {
             self.colors.session.page = Page::Roles;
             self.colors.role = next;
             self.colors.session.body.set_offset(Default::default());
-            if let Some(draft) = &self.design {
-                self.colors.sync(draft, w, cx);
-            }
+            self.colors.sync(self.draft, w, cx);
             self.color_focus(Command::Select(next), w, cx);
             cx.notify();
         } else if scroll::page(
@@ -484,7 +514,7 @@ impl Studio {
             },
             event,
         ) {
-            self.browsing = true;
+            self.colors.session.browsing = true;
             cx.stop_propagation();
             cx.notify();
         }

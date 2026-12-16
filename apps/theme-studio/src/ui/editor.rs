@@ -5,7 +5,7 @@ use super::{
     Action, AddImage, Appearance, BackTab, BrowseColors, BrowseDrafts, BrowseThemes, CancelClose, ChooseImage,
     ColorCommand, ControlSpec, Draft, Duplicate, EditColors, Job, Monochrome, Muted, Natural, Pick, Quit, RedoColor,
     RefreshThemes, SaveDraft, SaveTheme, Section, Start, StartBlank, Studio, StudioControl as Control, Study, Tab,
-    ToggleMode, UndoColor, Vivid,
+    ToggleMode, UndoColor, Vivid, toggled,
 };
 use crowbar_actions::appearance::drafts::PICTURE_LIMIT;
 use crowbar_theme::{
@@ -16,10 +16,6 @@ use crowbar_ui::{ButtonLabel, Icon, UiPalette, bind_activate, compact, desktop_s
 use gpui::{prelude::*, *};
 use gpui_component::tooltip::Tooltip;
 use library::WIDTH as LIBRARY_WIDTH;
-
-pub(super) fn toggled(on: bool) -> Toggled {
-    if on { Toggled::True } else { Toggled::False }
-}
 
 pub(super) fn swatches(p: UiPalette, c: &ThemeColors, width: f32, height: f32) -> Div {
     div().flex().gap(px(4.)).children(
@@ -337,13 +333,17 @@ impl Studio {
         let result = draft.colors().accent;
         let linked = draft.plan.link(draft.variant, Ink::Accent) == Link::Linked;
         let edit = self
-            .color_button(
-                ColorCommand::Open,
-                if narrow {
-                    ButtonLabel::from("Edit colors")
-                } else {
-                    ButtonLabel::leading(Icon::Palette, "Edit colors")
-                },
+            .control(
+                ControlSpec::new(
+                    "edit-colors",
+                    Control::Color(ColorCommand::Open),
+                    if narrow {
+                        ButtonLabel::from("Edit colors")
+                    } else {
+                        ButtonLabel::leading(Icon::Palette, "Edit colors")
+                    },
+                    Action::Color(ColorCommand::Open),
+                ),
                 w,
                 cx,
             )
@@ -709,7 +709,9 @@ impl Render for Studio {
         }
         let reviewing = self.review.is_some();
         let prompting = self.draft.confirming_close || self.confirm_delete.is_some() || self.naming_theme;
-        self.color_layout(w);
+        if self.colors.open() {
+            self.with_colors(|e| e.color_layout(w));
+        }
         let editing_colors = self.colors.open();
         let minimal = (short || editing_colors) && prompting;
         let icons = width < px(600.) || reviewing && width < px(760.);
@@ -773,7 +775,7 @@ impl Render for Studio {
             );
         }
         if editing_colors && !minimal && !single {
-            toolbar = self.color_toolbar(w, cx);
+            toolbar = self.with_colors(|e| e.color_toolbar(w, cx)).unwrap_or_else(div);
         } else if !back && !editing_colors {
             toolbar = toolbar.child(
                 self.control(toggle, w, cx)
@@ -814,7 +816,9 @@ impl Render for Studio {
         } else if editing_colors {
             (
                 "Theme Studio · Colors".into(),
-                self.color_workspace(w, cx).into_any_element(),
+                self.with_colors(|e| e.color_workspace(w, cx))
+                    .unwrap_or_else(div)
+                    .into_any_element(),
             )
         } else if let Some(sheet) = &self.review {
             (sheet.title(), sheet.content(w, p, self.studio_mode).into_any_element())
@@ -892,7 +896,7 @@ impl Render for Studio {
             .capture_key_down(cx.listener(|s, event: &KeyDownEvent, w, cx| {
                 s.browsing = false;
                 if s.colors.open() && s.interactive() {
-                    s.color_key(event, w, cx);
+                    s.with_colors(|e| e.color_key(event, w, cx));
                 } else if s.interactive()
                     && s.review.is_none()
                     && !s.library.standalone()

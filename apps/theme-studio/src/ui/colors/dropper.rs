@@ -127,9 +127,9 @@ fn palette(draft: &Draft) -> Div {
         )
 }
 
-impl Studio {
-    fn aim(&mut self, bounds: Bounds<Pixels>, at: Point<Pixels>, cx: &mut Context<Self>) -> bool {
-        let Page::Sample(picker) = &mut self.colors.session.page else {
+impl super::Workspace {
+    fn aim(&mut self, bounds: Bounds<Pixels>, at: Point<Pixels>, cx: &mut Context<Studio>) -> bool {
+        let Page::Sample(picker) = &mut self.session.page else {
             return false;
         };
         let old = *picker;
@@ -141,14 +141,22 @@ impl Studio {
         }
         true
     }
-
-    pub(super) fn eyedropper(&mut self, draft: &Draft, picker: Picker, w: &Window, cx: &mut Context<Self>) -> Div {
-        let p = self.palette;
+}
+impl Picker {
+    pub(super) fn view(
+        self,
+        editor: &mut super::Editor<'_>,
+        draft: &Draft,
+        w: &Window,
+        cx: &mut Context<Studio>,
+    ) -> Div {
+        let picker = self;
+        let p = editor.palette;
         let short = w.viewport_size().height < px(280.) || w.viewport_size().width < px(440.);
         let area = picker.fitted(w, short);
         let color = picker.value(draft, p.canvas);
         let value = hex(color);
-        let preview = draft.selected().and_then(|i| self.previews.get(i)).cloned();
+        let preview = draft.selected().and_then(|i| editor.previews.get(i)).cloned();
         let (label, position) = if preview.is_some() {
             ("Sample wallpaper", format!("({}, {})", picker.x + 1, picker.y + 1))
         } else {
@@ -157,7 +165,7 @@ impl Studio {
         let bounds = Rc::new(Cell::new(Bounds::default()));
         let motion = bounds.clone();
         let click = bounds.clone();
-        let h = self.controls.handle(Control::Color(Command::UseSample), cx);
+        let h = editor.controls.handle(Control::Color(Command::UseSample), cx);
         let image = div()
             .id("sample-content")
             .role(Role::Button)
@@ -182,10 +190,10 @@ impl Studio {
                     .inset_0(),
             )
             .on_mouse_move(cx.listener(move |s, e: &MouseMoveEvent, _, cx| {
-                s.aim(motion.get(), e.position, cx);
+                s.colors.aim(motion.get(), e.position, cx);
             }))
             .on_click(cx.listener(move |s, e: &ClickEvent, w, cx| {
-                if !e.is_keyboard() && s.aim(click.get(), e.position(), cx) {
+                if !e.is_keyboard() && s.colors.aim(click.get(), e.position(), cx) {
                     s.execute(Action::Color(Command::UseSample), w, cx);
                 }
             }))
@@ -207,7 +215,7 @@ impl Studio {
             .flex()
             .items_center()
             .gap_2()
-            .when(!short, |d| d.child(self.colors.role.label()))
+            .when(!short, |d| d.child(editor.colors.role.label()))
             .child(compact::color_sample(p, color).size(px(18.)).rounded(px(4.)))
             .child(div().font(p.mono.font()).text_size(p.mono.px(13.)).child(value))
             .when(!short, |d| d.child(div().text_color(rgb(p.muted)).child(position)));

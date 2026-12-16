@@ -159,8 +159,8 @@ impl Example {
     }
 }
 
-impl Studio {
-    pub(super) fn color_example(&mut self, draft: &Draft, width: f32, w: &Window, cx: &mut Context<Self>) -> Div {
+impl super::Editor<'_> {
+    pub(super) fn color_example(&mut self, draft: &Draft, width: f32, w: &Window, cx: &mut Context<Studio>) -> Div {
         let p = self.palette;
         let vision = if self.colors.correcting() {
             Vision::Standard
@@ -169,7 +169,7 @@ impl Studio {
         };
         let role = self.colors.role;
         let example = Example {
-            colors: self.draft_display(draft).colors,
+            colors: crate::ui::draft_display(draft, self.palette, self.studio_mode).colors,
             role,
             vision,
             p,
@@ -262,8 +262,8 @@ fn measurement(p: UiPalette, contrast: Contrast, index: usize, small: bool) -> S
         )
 }
 
-impl Studio {
-    pub(super) fn color_checks(&mut self, draft: &Draft, width: f32, w: &Window, cx: &mut Context<Self>) -> Div {
+impl super::Editor<'_> {
+    pub(super) fn color_checks(&mut self, draft: &Draft, width: f32, w: &Window, cx: &mut Context<Studio>) -> Div {
         let p = self.palette;
         let role = self.colors.role;
         let correcting = self.colors.correcting();
@@ -352,7 +352,7 @@ impl Studio {
     }
 
     pub(super) fn color_changes(&self, proposal: &Draft, width: f32) -> Div {
-        let Some(draft) = &self.design else { return div() };
+        let draft = &*self.draft;
         let p = self.palette;
         let old = draft.colors();
         let new = proposal.colors();

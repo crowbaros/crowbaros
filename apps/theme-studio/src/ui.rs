@@ -129,6 +129,15 @@ enum StudioControl {
     ConfirmDelete,
 }
 
+fn draft_display(draft: &Draft, palette: UiPalette, studio_mode: bool) -> crowbar_theme::accessibility::DisplayColors {
+    let preferences = crowbar_theme::preferences::AppearancePreferences {
+        studio: studio_mode,
+        high_contrast: palette.contrast == crowbar_theme::accessibility::ContrastMode::High,
+        ..Default::default()
+    };
+    preferences.display_colors(draft.variant, &draft.colors(), Default::default())
+}
+
 struct Studio {
     store: ThemeStore,
     library: Library,
@@ -259,16 +268,7 @@ impl Studio {
 
     fn preview_palette(&self) -> UiPalette {
         let Some(draft) = &self.design else { return self.palette };
-        UiPalette::from_display(&self.draft_display(draft))
-    }
-
-    fn draft_display(&self, draft: &Draft) -> crowbar_theme::accessibility::DisplayColors {
-        let preferences = crowbar_theme::preferences::AppearancePreferences {
-            studio: self.studio_mode,
-            high_contrast: self.palette.contrast == crowbar_theme::accessibility::ContrastMode::High,
-            ..Default::default()
-        };
-        preferences.display_colors(draft.variant, &draft.colors(), Default::default())
+        UiPalette::from_display(&draft_display(draft, self.palette, self.studio_mode))
     }
 
     pub(super) fn browse(&mut self, section: Section, w: &mut Window, cx: &mut Context<Self>) {
@@ -466,6 +466,31 @@ impl Studio {
         }
     }
 
+    pub(super) fn color_history_key(&mut self, command: ColorCommand, w: &mut Window, cx: &mut Context<Self>) {
+        if self.colors.open() && !self.colors.pending(cx) {
+            cx.stop_propagation();
+            self.execute(Action::Color(command), w, cx);
+        }
+    }
+
+    fn with_colors<R>(&mut self, update: impl FnOnce(&mut colors::Editor<'_>) -> R) -> Option<R> {
+        let mut editor = colors::Editor {
+            draft: self.design.as_mut()?,
+            colors: &mut self.colors,
+            palette: self.palette,
+            studio_mode: self.studio_mode,
+            previews: &self.previews,
+            controls: &mut self.controls,
+            focus: &self.focus,
+            changed: false,
+        };
+        let result = update(&mut editor);
+        if editor.changed {
+            self.edit_draft();
+        }
+        Some(result)
+    }
+
     fn execute(&mut self, action: Action, w: &mut Window, cx: &mut Context<Self>) {
         if self.busy {
             return;
@@ -481,7 +506,7 @@ impl Studio {
                 self.pending = None;
                 self.draft.keep_editing();
                 if self.colors.open() {
-                    self.focus_color(w, cx);
+                    self.with_colors(|e| e.focus_color(w, cx));
                 } else {
                     self.focus_editor(w, cx);
                 }
@@ -507,14 +532,17 @@ impl Studio {
             return;
         }
         if let Action::Color(command) = action {
-            self.color_command(command, w, cx);
+            if command == ColorCommand::Open && self.design.is_some() {
+                self.library.open = false;
+            }
+            self.with_colors(|e| e.color_command(command, w, cx));
             return;
         }
         if self.colors.open() {
             match action {
-                Action::Save | Action::NameTheme if self.finish_colors(w, cx) => (),
+                Action::Save | Action::NameTheme if self.with_colors(|e| e.finish_colors(w, cx)) == Some(true) => (),
                 Action::Mode(_) => {
-                    self.color_command(ColorCommand::Companion, w, cx);
+                    self.with_colors(|e| e.color_command(ColorCommand::Companion, w, cx));
                     return;
                 }
                 _ => return,
@@ -646,7 +674,6 @@ impl Studio {
                 StudioControl::CreateTheme | StudioControl::CancelTheme => self.naming_theme,
                 _ => !self.draft.confirming_close && self.confirm_delete.is_none() && !self.naming_theme,
             };
-        let danger = matches!(spec.key, StudioControl::ConfirmDelete | StudioControl::DiscardClose);
         let scroll = matches!(
             spec.key,
             StudioControl::Extract
@@ -655,18 +682,45 @@ impl Studio {
                 | StudioControl::RemoveBackground
                 | StudioControl::Color(_)
         ) || spec.key == StudioControl::Blank && self.design.is_none();
-        let focus = self.controls.handle(spec.key, cx).tab_stop(enabled);
+        spec.enabled(enabled)
+            .draw(&mut self.controls, self.palette, scroll, w, cx)
+    }
+}
+fn toggled(on: bool) -> Toggled {
+    if on { Toggled::True } else { Toggled::False }
+}
+
+struct ControlSpec {
+    id: ElementId,
+    key: StudioControl,
+    label: ButtonLabel,
+    action: Action,
+    enabled: bool,
+    primary: bool,
+}
+impl ControlSpec {
+    fn draw(
+        self,
+        controls: &mut FocusPool<StudioControl>,
+        palette: UiPalette,
+        scroll: bool,
+        w: &Window,
+        cx: &mut Context<Studio>,
+    ) -> Stateful<Div> {
+        let enabled = self.enabled;
+        let danger = matches!(self.key, StudioControl::ConfirmDelete | StudioControl::DiscardClose);
+        let focus = controls.handle(self.key, cx).tab_stop(enabled);
         let entity = cx.entity().downgrade();
-        let action = spec.action;
+        let action = self.action;
         action_button(
-            spec.id,
+            self.id,
             &focus,
-            spec.label,
-            self.palette,
+            self.label,
+            palette,
             w,
             if danger {
                 ButtonVariant::Danger
-            } else if spec.primary {
+            } else if self.primary {
                 ButtonVariant::Primary
             } else {
                 ButtonVariant::Ghost
@@ -683,16 +737,7 @@ impl Studio {
         .flex_shrink_0()
         .map(|button| crowbar_ui::scroll::target(button, scroll && focus.is_focused(w)))
     }
-}
-struct ControlSpec {
-    id: ElementId,
-    key: StudioControl,
-    label: ButtonLabel,
-    action: Action,
-    enabled: bool,
-    primary: bool,
-}
-impl ControlSpec {
+
     fn new(id: impl Into<ElementId>, key: StudioControl, label: impl Into<ButtonLabel>, action: Action) -> Self {
         Self {
             id: id.into(),
