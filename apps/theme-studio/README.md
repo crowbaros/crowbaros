@@ -35,6 +35,33 @@ of gray. Ctrl+1 through Ctrl+4 choose the studies in order. **Dark**,
 16. Select a thumbnail to make it the first wallpaper. Scroll the row or
 use Tab to reach more pictures. Removing a picture keeps the palette.
 
+## Agent artwork
+
+For a new picture, choose **Agent artwork…** (Ctrl+Shift+I) at the
+start or below **Wallpapers**. The check shares no pictures. Without
+a Model or a suitable generator, choose [**Generate**](#generate-a-wallpaper)
+to draw a wallpaper locally. You can also use the local tools without
+checking first.
+
+Ask the Agent in a thread, for example “Draw a sunset over a bay for
+my desktop.” The Agent [checks that thread](../../libs/crowbar-actions/README.md#agent-artwork)
+and its generator. Share only the words and pictures you want it to use.
+Opening a local picture here keeps it on this computer.
+
+1. Open **Drafts** (Ctrl+B). Press Ctrl+R if Studio was already open.
+   Choose the name the Agent gave you, marked **Review artwork**.
+2. Inspect the picture and try the color studies. **Keep draft** (Ctrl+S)
+   saves this private draft with your edits. **Discard…** asks before
+   removing the trial, including any unsaved edits. Cancel returns to
+   the review. In a small window, use **Keep** or the trash button.
+3. To change the desktop, [review and apply](#apply-a-draft) the kept
+   draft separately. A pinned picture stays in place.
+
+The trial stays in **Drafts** if you close Studio. Both choices work
+offline and leave the original file alone. If another window already
+made a choice, use **Edit a copy** to keep your changes independently.
+Imported artwork stays private when you [export a theme](#export-a-theme).
+
 ## Compare warmer versions
 
 In **Themes** (Ctrl+Shift+B), select Nord and choose **Warmer**

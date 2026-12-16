@@ -533,7 +533,12 @@ works without a running desktop. A live preview is a separate request for a
 verified, saved draft and tone. It never acquires the appearance writer.
 The [suggestion action](appearance/architecture.md#warmer-suggestions)
 prepares three editable drafts from a palette without reading pictures
-or changing the desktop. A catalog save leaves activation separate.
+or changing the desktop. [Agent artwork](appearance/architecture.md#agent-artwork)
+checks the asking thread through Lever's existing status, list and
+commands requests. The harness handles generation. The action imports a
+returned file as a private trial through the local picture decoder. The
+person reviews and keeps the draft before applying it.
+A catalog save leaves activation separate.
 Applying a chosen draft checks its saved design and the reviewed desktop
 revision under the same writer lock, then installs the personal theme and
 publishes one appearance change. See [editable drafts](appearance/architecture.md#editable-drafts).

@@ -34,6 +34,8 @@ conventions:
        (`mutates: true`, `needs_root: false`) start and end a desktop trial.
      - [`theme suggest`](#warmer-suggestions) (`mutates: true`, `needs_root: false`)
        prepares three private drafts or dismisses a set.
+     - [`theme artwork`](#agent-artwork) (`mutates: true`, `needs_root: false`)
+       checks for generation in the asking thread and handles a returned picture.
      - `theme apply`, `wallpaper set` and `wallpaper next`
        (`mutates: true`, `needs_root: false`) apply a catalog design,
        [add and apply a chosen draft](#apply-a-draft) or choose a background.
@@ -1163,6 +1165,60 @@ and [`preview --draft`](#preview-a-saved-draft). A conflict leaves the
 newer version untouched. Check `theme drafts` before retrying. These
 numbers belong to each draft and are independent of `appearance get`.
 A draft recreated under the same ID can start over at revision 1.
+
+#### Agent artwork
+
+For a request like “Draw a sunset over a bay for my desktop”, start in
+the asking Agent thread. The first call takes no arguments or just `{}`.
+
+```sh
+crowbar theme artwork --json
+```
+
+| `status` | Next step |
+| --- | --- |
+| `no-model` | No Model is available for the request. Offer local **Generate**. |
+| `unavailable` | The Agent or harness is unavailable. Offer **Generate**. |
+| `ask-agent` | Ask in a working Agent thread. A desktop app has no thread to pick on the person's behalf. |
+| `unknown` | The harness could not confirm its commands. Check again later. |
+| `unsupported` | This thread advertises no recognized image generator. Use **Generate**. |
+| `offered` | Check that the advertised generator is actually available to the Agent in this turn. |
+
+The [Agent guide](../../base/desktop/skills/crowbaros/system.md#wallpaper-requests)
+describes the sharing choice. The harness handles the request using only
+the chosen brief and any picture expressly shared for that purpose.
+The action never takes a prompt or gathers context from the desktop.
+If the person cancels, stop generation and ignore late results.
+
+For an `offered` reply, pass back its `offer` and the absolute local path
+to **one result** in the same turn. The JSON form takes
+`{"returned":{"offer":"…","image":"/path/to/result.png"}}`.
+
+```sh
+crowbar theme artwork --offer "$offer" --image "$picture" --json
+crowbar theme drafts --json
+```
+
+A changed offer gives a conflict. The [picture limits](../crowbar-theme/src/images.rs)
+are those for a local draft, including 64 MiB of source data, 16,384
+pixels per side and 40 megapixels. A successful return reports `review`,
+a unique `id`, a name and revision 1. The private trial appears in
+`theme drafts` with `artwork: true`. The summary omits the path, pixels
+and harness details. The trial stays available offline across restarts.
+
+Review it in [Theme Studio](../../apps/theme-studio/README.md#agent-artwork).
+Use the ID for **one** of these decisions, even after the thread ends.
+
+- `crowbar theme artwork --cancel "$id"` or `{"cancel":"…"}` returns
+  `discarded`. It ends the caller's matching desktop preview and removes
+  this trial. The supplied file and other drafts stay put.
+- `crowbar theme artwork --keep "$id"` or `{"keep":"…"}` returns
+  `kept` with the same ID and revision 2. The draft becomes an ordinary
+  private design. Keep before a CLI edit, catalog save, export or
+  [Apply](#apply-a-draft). Imported artwork stays out of portable exports.
+
+Neither choice commits a desktop change. Review the saved draft and
+desktop revisions separately if the person wants to apply it.
 
 #### Warmer suggestions
 

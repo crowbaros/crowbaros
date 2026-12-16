@@ -41,6 +41,12 @@ to dismiss the temporary choices. After choosing one, end any preview and
 use [`theme apply --draft ID --expected-revision N --expected-appearance M`](../README.md#apply-a-draft)
 to add and select it in one reversible desktop change.
 
+[`crowbar theme artwork --json`](../README.md#agent-artwork) checks the
+asking thread for an advertised image generator. The Agent returns a
+picture for review in Theme Studio. Use `theme artwork --keep ID` to
+save the trial as a private draft or `theme artwork --cancel ID` to
+discard it. Both work offline and leave the saved desktop alone.
+
 ## Build and test
 
 ```sh

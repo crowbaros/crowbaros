@@ -630,6 +630,41 @@ replacement for review. Under the lock it verifies the design, each
 personal wallpaper's digest or absence, and which theme is active before
 removing anything. Canceling keeps the library and desktop intact.
 
+### Agent artwork
+
+The [artwork action](../../libs/crowbar-actions/src/appearance/drafts/artwork.rs)
+checks on demand. It gives the same-user Lever connection two seconds
+for the handshake and requests. `status` checks Model availability.
+`list` locates the working, unarchived thread named by
+`CROWBAR_THREAD_ID`. It reads thread metadata locally and returns none
+of the titles, paths or identities. With no calling thread, Studio
+directs the person to ask the Agent. It never chooses a recent thread.
+
+`commands` must identify that thread and harness instance and report
+a known list containing the skill or slash command `imagegen` or
+`generate-image`. Lever may start its usual discovery when commands
+are unknown. Model names and support for taking images as input say
+nothing about generation. The [shipped guide](../../base/desktop/skills/crowbaros/system.md#wallpaper-requests)
+requires a working native generator in this turn and limits its input
+to the chosen brief and expressly shared images. The harness owns
+generation and stopping it. The action sends no prompt or picture.
+
+The offer is a digest of the thread, turn count, instance, Model and
+command. It detects a changed request. It grants no access. A return
+checks the offer before and after the same bounded picture import as
+a local study. The draft store copies the bytes under a generic name,
+checks the digest and publishes revision 1 under a random ID. The
+`artwork` marker distinguishes this trial from a saved draft. Like
+other imported pictures it stays out of [portable export](#portable-export).
+
+Keep and Discard work without a harness. Both check the saved record,
+picture digest and file list under the appearance writer lock. Keep
+publishes an ordinary draft with the reviewed edits at revision 2.
+Discard ends a matching preview for this caller and removes just
+the temporary draft. Another client's Keep or Discard invalidates an
+open decision. Studio can save the open edits as a separate copy.
+Applying the kept draft uses the same review as any saved design.
+
 ### Warmer suggestions
 
 The [shared action](../../libs/crowbar-actions/src/appearance/drafts/suggestions.rs)
@@ -750,6 +785,7 @@ drops it and `theme apply ID --trial TRIAL_ID` keeps that exact selection.
 `theme preview --draft ID --expected-revision N [--variant TONE]`
 tries a private draft with its selected picture. Only a catalog preview
 can be kept. `appearance get` includes the caller's trial when one is active.
+`theme artwork` checks for generation and handles an artwork trial.
 `theme suggest [--from ID]` prepares three editable drafts.
 `theme suggest --cancel REQUEST` dismisses the remaining temporary drafts.
 `theme apply --draft ID --expected-revision N --expected-appearance M`
@@ -777,6 +813,7 @@ Update the command, generated catalog and readers together.
 | `appearance sync` | No arguments | Current revision and status for each app |
 | `theme list`, `theme validate` | Catalog filters or local bundle | IDs, variants, favorites and coverage, or validation findings |
 | `theme preview`, `theme cancel` | Catalog choice, saved draft revision and optional tone, or trial ID | Trial ID, sequence, base revision and any draft choice, or restored current revision |
+| [`theme artwork`](../../libs/crowbar-actions/README.md#agent-artwork) | No input, an offer and returned picture, or a trial ID to keep or cancel | Availability, a private draft for review, or the result of the decision |
 | [`theme suggest`](../../libs/crowbar-actions/README.md#warmer-suggestions) | Optional catalog ID, or a request ID to dismiss | Three private draft choices with changed colors, fonts, locks and desktop revision, or a dismissal count |
 | `theme apply`, `theme random` | Catalog selection, trial ID, chosen draft with both revisions, or favorites filter | Actual chosen ID, revision and integration results |
 | `wallpaper set`, `wallpaper next` | Named theme background or no arguments | Source, pin state and effective background |
