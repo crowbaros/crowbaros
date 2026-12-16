@@ -2,25 +2,31 @@
 """Measure CrowbarOS app launch and shell launcher open times from Fulcrum's
 `first frame shown:` log lines.
 
-Run against a fresh Base VM:
+Time app launches or opening the shell launcher in a fresh Base VM:
+  lab/void/launch_timing.py --only editor,viewer
+  lab/void/launch_timing.py --only launcher
+
+Compare two saved reports offline:
+  lab/void/launch_timing.py compare before.json after.json [--json]
+
+Run all modes against a fresh Base VM:
   lab/void/launch_timing.py --apps chromium,calculator --runs 6
 
 Run against an already-booted VM or hardware over SSH:
   CROWBAR_UNLOCK_PASSWORD=... lab/void/launch_timing.py --ssh root@example.org --apps chromium,calculator --runs 6
 
-Writes `launch-timing.json` with median, min, max, and every run for each app
-in three modes (through the launcher service, directly via `crowbar-launcher
-as-app`, and cold with the guest page cache dropped), plus the shell launcher's
-open time idle and with a stalled launcher-service connection.
+Writes `launch-timing.json` with the first sample, median, range and every
+run for each selected mode. The default includes launcher service, direct
+and cold app launches plus idle and stalled shell launcher opens.
 """
 import argparse
+from contextlib import redirect_stdout
 from datetime import datetime, timezone
 import json
 import os
 from pathlib import Path
 import re
 import shlex
-import statistics
 import subprocess
 import sys
 import tempfile
@@ -30,6 +36,8 @@ if (here := str(Path(__file__).resolve().parent)) not in sys.path:
 
 import desktop_session
 import guest
+from evidence import EvidenceLog
+from launch_report import compare_reports, format_comparison, format_summary, summarize_runs
 
 void_base = guest.void_base
 
@@ -621,19 +629,6 @@ def resolve_password(password_arg, password_stdin, environ=None, stdin_stream=No
     return env.get(UNLOCK_PASSWORD_ENV)
 
 
-def summarize_runs(runs):
-    """Compute median, min, max, and full run list for a series of timed runs."""
-    values = [run['ms'] for run in runs]
-    if not values:
-        raise ValueError('cannot summarize an empty list of runs')
-    return {
-        'median_ms': round(statistics.median(values), 1),
-        'min_ms': round(min(values), 1),
-        'max_ms': round(max(values), 1),
-        'runs': runs,
-    }
-
-
 class SshTarget:
     """Adapter exposing an already-running SSH target with `DesktopSession`'s VM surface."""
 
@@ -952,25 +947,20 @@ def measure_all(session, app_names, runs, modes=ALL_MODES, include_launcher_open
     return report
 
 
-def format_summary(report):
-    """Format a compact plain-text summary of a timing report."""
-    lines = []
-    for app_name, modes in report.get('apps', {}).items():
-        for mode, stats in modes.items():
-            lines.append(
-                f"{app_name:16s} {mode:10s} "
-                f"median={stats['median_ms']:7.1f} ms  "
-                f"min={stats['min_ms']:7.1f} ms  "
-                f"max={stats['max_ms']:7.1f} ms"
-            )
-    for kind, stats in report.get('launcher_open', {}).items():
-        lines.append(
-            f"{'launcher-open':16s} {kind:10s} "
-            f"median={stats['median_ms']:7.1f} ms  "
-            f"min={stats['min_ms']:7.1f} ms  "
-            f"max={stats['max_ms']:7.1f} ms"
-        )
-    return '\n'.join(lines)
+def compare(argv):
+    parser = argparse.ArgumentParser(prog='launch_timing.py compare',
+                                     description='Compare first-frame medians offline. Positive changes mean slower.')
+    parser.add_argument('before', type=Path)
+    parser.add_argument('after', type=Path)
+    parser.add_argument('--json', action='store_true', help='print the comparison as JSON')
+    args = parser.parse_args(argv)
+    try:
+        reports = [json.loads(path.read_text(encoding='utf-8')) for path in (args.before, args.after)]
+        result = compare_reports(*reports)
+        print(json.dumps(result, indent=2) if args.json else format_comparison(result))
+    except (OSError, ValueError, KeyError, TypeError, AttributeError, OverflowError) as error:
+        parser.error(f'cannot compare launch reports: {error}')
+    return 0
 
 
 def build_parser():
@@ -980,10 +970,13 @@ def build_parser():
         formatter_class=argparse.RawDescriptionHelpFormatter,
     )
     guest.add_arguments(parser)
-    parser.add_argument(
+    selection = parser.add_mutually_exclusive_group()
+    selection.add_argument('--only', metavar='APPS|launcher',
+                           help='time just these apps via the launcher service, or just opening the launcher')
+    selection.add_argument(
         '--apps',
         default='chromium,calculator',
-        help='comma-separated apps to time (default: chromium,calculator)',
+        help='comma-separated apps (default: chromium,calculator). Choices: ' + ', '.join(APPS),
     )
     parser.add_argument(
         '--runs',
@@ -999,7 +992,6 @@ def build_parser():
     )
     parser.add_argument(
         '--modes',
-        default=','.join(ALL_MODES),
         help='comma-separated app modes to run: launcher,direct,cold (default: all)',
     )
     parser.add_argument(
@@ -1052,6 +1044,9 @@ def build_parser():
 
 
 def main(argv=None):
+    argv = sys.argv[1:] if argv is None else argv
+    if argv and argv[0] == 'compare':
+        return compare(argv[1:])
     parser = build_parser()
     args = parser.parse_args(argv)
     if args.runs < 1:
@@ -1063,11 +1058,16 @@ def main(argv=None):
             f'--temp-password cannot be used with --ssh; supply --password-stdin or {UNLOCK_PASSWORD_ENV}'
         )
     try:
-        app_names = resolve_app_names(args.apps)
-    except ValueError as error:
-        parser.error(str(error))
-    try:
-        modes = resolve_modes(args.modes)
+        if args.only is not None:
+            if args.modes is not None or args.skip_launcher_open or args.launcher_runs is not None:
+                parser.error('--only takes --runs, omit --modes, --skip-launcher-open and --launcher-runs')
+            app_names = [] if args.only == 'launcher' else resolve_app_names(args.only)
+            modes = ('launcher',)
+            include_launcher_open = not app_names
+        else:
+            app_names = resolve_app_names(args.apps)
+            modes = ALL_MODES if args.modes is None else resolve_modes(args.modes)
+            include_launcher_open = not args.skip_launcher_open
     except ValueError as error:
         parser.error(str(error))
 
@@ -1077,21 +1077,23 @@ def main(argv=None):
     if args.ssh:
         work_dir = args.output.resolve().parent if args.output else Path(tempfile.mkdtemp(prefix='crowbar-launch-timing-'))
         target = SshTarget(args.ssh, work_dir, port=args.port, identity=args.identity)
-        session = desktop_session.DesktopSession(target)
     else:
         void_base.preflight(vm=True, build=args.build)
         vm = guest.Guest.create(guest.ROOT / '.lab/void-launch-timing', 'crowbaros-launch-timing')
-        session = desktop_session.DesktopSession(vm)
-        session.log(f'Launch timing run directory: {vm.work}')
+        target = vm
+    session = desktop_session.DesktopSession(target, evidence=EvidenceLog(target.work / 'desktop.log', echo=False))
+    print(f'Launch timing run directory: {target.work}', flush=True)
 
     failed = False
     try:
         if vm is not None:
             build_log = vm.work / 'build.log'
             if not args.build:
+                print(guest.NOT_EVIDENCE, flush=True)
                 session.log(guest.NOT_EVIDENCE)
             guest.build_base(build_log, build=args.build)
-            vm.start()
+            with redirect_stdout(session.logfile):
+                vm.start()
             vm.wait_ssh()
         unlock_session(
             session,
@@ -1104,9 +1106,10 @@ def main(argv=None):
             app_names,
             args.runs,
             modes=modes,
-            include_launcher_open=not args.skip_launcher_open,
+            include_launcher_open=include_launcher_open,
             launcher_runs=args.launcher_runs,
         )
+        report['build'] = 'external' if vm is None else ('fresh' if args.build else 'reused')
         out_path = args.output or (session.work / 'launch-timing.json')
         out_path.parent.mkdir(parents=True, exist_ok=True)
         out_path.write_text(json.dumps(report, indent=2) + '\n', encoding='utf-8')

@@ -56,6 +56,8 @@ the Agent do its work. The first investigation is code review.
 
 For UI/UX work, the [desktop feature map](lab/void/README.md#check-a-desktop-change)
 pairs each interaction with a command and the captures to inspect.
+To [measure launch performance](lab/void/README.md#measure-launch-performance),
+run `lab/void/launch_timing.py --only editor` with the app you are changing.
 
 ```sh
 python3 -m unittest discover -s base -p "test_*.py"
