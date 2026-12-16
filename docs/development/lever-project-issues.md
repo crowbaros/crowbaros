@@ -1,0 +1,175 @@
+# Delivering projects in Lever
+
+These are proposed implementation issues for the [projects plan](lever-projects.md).
+Each row gives a change a person can use, what it needs and the evidence
+that would close it. The seven stages group related outcomes. Follow the
+dependencies for each row. P numbers refer to project decisions. L numbers
+refer to the [delegation deliveries](lever-issues.md).
+
+[1. Start](#1-projects-and-new-threads) · [2. Drawer](#2-the-project-drawer) ·
+[3. Knowledge](#3-project-knowledge-and-preferences) · [4. Related threads](#4-related-threads) ·
+[5. Copies](#5-concurrent-work) · [6. Desktop](#6-desktop-integration) ·
+[7. Fleet](#7-the-fleet) · [Evidence](#evidence-for-each-delivery)
+
+Start with **1a** and **1b**. They let someone open an existing folder and
+start another independent thread there. Finish [the first milestone](#first-milestone-walkthrough)
+before treating the experience as ready. A project picker alone would
+still leave the person searching for work after switching projects.
+
+## How this fits existing work
+
+[Issue #737](https://github.com/crowbaros/crowbaros/issues/737) proposes
+a catalog, projects and copies, cross-thread operations and drawer links.
+Keep those responsibilities connected across deliveries. These choices
+matter when splitting the proposal into issues.
+
+| Work | Where it belongs |
+| --- | --- |
+| Catalog and independent launches | Keep catalog caching and the general launch, send, wait and stop operations in #737. Use existing directory-aware first sends in stage 1. Stage 4 shares the launch and link operations. For a fresh thread use explicit choices, destination project preferences and then Lever Settings. Carrying the caller's Model requires a choice. |
+| Persistent projects | Stage 1 gives the folder record stable identity. Recognize known roots and offer candidates. Registering every non-home working directory would turn unrelated terminal visits into permanent projects. Preserve uncertain history for the person to place. |
+| Discovery and links | Establish scoped reads with membership. Reuse the same check for search, direct IDs, snippets and links. [Today's history tools](../../lever/README.md#the-harness) can reach other threads by ID. A project filter in the drawer alone cannot enforce the design. |
+| Defaults, project actions and copies | Stages 3, 5 and 6 cover the project settings, copy facility and scripts proposed in #737. Start copies from intended current work, including uncommitted edits. Keep unique work even when its thread goes away. |
+| Attached work | [Tracker #1046](https://github.com/crowbaros/crowbaros/issues/1046) owns delegation, task evidence and returns. Reuse its access, Stop, recovery and promotion checks. An independent launch or Side question creates no assignment. |
+| Desktop and fleet | Use the existing shell, Lever Settings, action layer, Agent's home and pairing work in the [OS milestones](../VISION.md#what-we-build-first). Reuse the [activity](lever-issues.md#5-managing-activity) and [remote assignment](lever-issues.md#8-working-across-machines) work where it applies. |
+
+## 1. Projects and new threads
+
+[P01–06, P11, P13, P15–16, P35, P44, P47, P51–53](lever-projects.md#start-a-thread)
+
+| Issue | Needs | Acceptance check |
+| --- | --- | --- |
+| **1a. Open a folder and return to its project** | Existing thread records and folder picker | Create a folder or open an existing one. Add a second root. Reopen through an alias without duplicates. Preserve two projects with identical names. Restart with an empty project and one with only archived history. Associate known subfolders, suggest repository roots and offer a choice for ambiguous terminal work. Repeat the migration without changes to files or thread IDs. |
+| **1b. Start in this project from the first message** | 1a | Choose **+** on a folded project. Verify focus, destination, available Models and first harness directory. Retarget a draft before sending. Confirm that the original thread, including a running turn, stays untouched. Try an unavailable folder and an incompatible Model. Preserve the draft without sending elsewhere. Repeat from the terminal. |
+| **1c. Keep several drafts through a restart** | 1b | Type in two drafts in the same project and one outside it. Include a quote, attachment and distinct choices. Restart the shell and Lever. Restore each draft exactly once. Disconnect just before and just after send acknowledgement. Reconcile the first turn without duplicating work or reviving a share. |
+| **1d. Reach a request in folded work** | 1b | Group threads by project with compact rows, keyboard navigation and a global waiting count. Open the right request even when two threads use the same request ID. Withdraw it during navigation. Preserve the previous draft, reading position and focus. Share request identity and navigation with [L23](lever-issues.md#l23-go-from-the-agents-mark-to-a-waiting-child). |
+| **1e. Enforce project history boundaries** | 1a | Exercise the person's list and the Agent's list and direct reads with two projects, overlapping folders and two unrelated threads without projects. Prevent disclosure through a guessed ID or stale link. Verify deliberate cross-project references and existing authorized task returns. Include these checks when enabling membership for Agent reads. |
+
+### First milestone walkthrough
+
+**Needs 1a–1e.** Use scripted harnesses and fixture data. Keep a plain
+folder and a repository with recognizable, different files. Give the
+harnesses different choices by directory. Record what each actually
+received, including whether a first message arrived at all.
+
+1. Summon the Agent on a fresh desktop. Ask an ordinary question without
+   choosing a project. Check where it ran.
+2. Open the existing repository as **CrowbarOS**. Inspect the folder
+   before and after. Opening it should start no Model or write any files.
+3. Start three independent threads from its heading. Check separate
+   histories and the folder of each first turn.
+4. Keep one working. Start a fourth and leave another message in draft.
+   Confirm the working thread received neither the new question nor a Stop.
+5. Switch to **Manuscript**, an ordinary folder. Ask a question there
+   and return to CrowbarOS. Verify both projects' selection and history.
+6. Continue typing in the draft. Check the first keystroke, text, staged
+   material and destination.
+7. Fold CrowbarOS. Have a thread ask a question. Find it from the
+   summary, answer it and return. Only that request receives the answer.
+8. Restart Lever and the desktop. Recover the same projects, threads,
+   drafts and reading positions. Inspect interrupted work without replay.
+9. Repeat the essential paths using only the keyboard. Check accessible
+   names, focus order, escape and return. Include a folded heading's **+**.
+10. Repeat in narrow, wide and popped-out layouts in light and dark
+    themes. Include the [scale and timing checks](#evidence-for-each-delivery).
+
+## 2. The project drawer
+
+[P07–14, P30–31, P38–41, P44, P48](lever-projects.md#the-project-drawer)
+
+| Issue | Needs | Acceptance check |
+| --- | --- | --- |
+| **2a. Organize and focus** | 1c, 1d | Pin, reorder, rename and identify projects. Keep five recent rows plus the selection and requests without duplicates. Page through older work. Enter and leave a focused project with the keyboard. Background updates leave the target under the pointer or focus in place. |
+| **2b. Find a message and return** | 2a, 1e | Use Ctrl+K to find a project, action and passage on an older page. Open the exact message, then return to results. Compare scoped and global searches with no Model running. Remove stale excerpts on archive, move and deletion. |
+| **2c. Finish, archive, restore and undo** | 2a | Finish and reopen a thread with a message. Preview a project archive with running work, waits, a schedule and a pending request. Cancel it, then confirm. Check [archive and restore](../../lever/README.md#archive-and-delete) without restarting any work. Undo reversible changes and discarded drafts. Verify files and unique work survive. |
+| **2d. Move work and recover a missing folder** | 1c, 1e | Compare moving an idle thread with starting fresh from an excerpt. Recheck search visibility, prior links, handoff, waits, new rules and revoked allowances. Test a replaced folder, a disconnected drive and an interrupted move. Preserve history and require a deliberate destination. |
+
+## 3. Project knowledge and preferences
+
+[P04, P17–20, P37, P49](lever-projects.md#what-a-thread-knows)
+
+| Issue | Needs | Acceptance check |
+| --- | --- | --- |
+| **3a. Choose project defaults** | 1b, existing Lever Settings | Open the project's settings from its menu. Verify explicit, inherited and reset choices, unavailable capabilities and intersecting folder limits. An existing thread keeps its choices. Coordinate with [L25–26](lever-issues.md#5-managing-activity) for resource controls. |
+| **3b. Inspect optional instructions** | 3a, Agent's home | Start with no instructions, then configure them for one project. Show applicable sources across two harnesses. Preserve repository instructions and enforce tighter access limits. Check a second project for leakage. Share scope resolution with [L19–22](lever-issues.md#4-teams-and-roles). |
+| **3c. Consult notes and earlier decisions** | 1e, 2b | Record a decision with a source. Find it from a fresh thread and inspect the citation. Correct it, then forget it and check derived search results. Inspect what was actually supplied on unrelated turns. No mandatory note read, summary or extra Model call. |
+
+## 4. Related threads
+
+[P22, P25–29, P34, P49–50](lever-projects.md#related-threads)
+
+| Issue | Needs | Acceptance check |
+| --- | --- | --- |
+| **4a. Ask on the side** | 1c–1e, verified harness access | Exercise Side, both slash commands and a selected passage during a live turn. Compare a native fork, a bounded handoff and an unsupported read-only start. Verify the original draft and turn survive. Check Back, split view, switching, search privacy, explicit return, promotion and Stop. |
+| **4b. Branch at a chosen message** | 1b, 1e, verified history boundary | Branch before a later correction. Verify the exact history boundary and disclose any omissions. Stop the source and continue the branch. Check source links after a restart. File isolation is a separate choice. |
+| **4c. Launch independent work by name** | 1b, 1e, #737 launch and link operations | Start by project from the drawer, terminal and a verified Agent caller. Resolve ambiguous names deliberately. Repeat a request after disconnect. Expect one thread and a working link without focus theft. Contrast with an attached task, a native helper and Side. Verify local Stop and Super+Escape. |
+
+## 5. Concurrent work
+
+[P21, P32–33, P51](lever-projects.md#working-on-the-same-files)
+
+| Issue | Needs | Acceptance check |
+| --- | --- | --- |
+| **5a. Choose where to work** | 1b, project copy facility from #737 | Show simultaneous writers and potential overlap. Exercise Git and ordinary copies, intended uncommitted edits, exclusions, several roots and an existing copy. Cancel creation or exhaust space. The original remains intact. Verify the actual location and applicable limits before launch. |
+| **5b. Compare, combine and recover** | 5a, project history | Try two versions. Keep one change, combine another and preserve an intervening edit. Interrupt integration, undo and cleanup separately. Recover unique work, including an unpushed commit and a plain document. Recheck retained storage after restart. |
+
+Share the copy facility with [L31–38](lever-issues.md#7-room-to-experiment).
+The project work supplies independent threads and the common operations.
+L32 attaches a copy to an assignment. L33–38 exercise the assignment,
+integration, undo and retention paths. System copies remain with L39.
+
+## 6. Desktop integration
+
+[P23–24, P34, P36–37, P45](lever-projects.md#managing-projects)
+
+| Issue | Needs | Acceptance check |
+| --- | --- | --- |
+| **6a. Open work from the desktop** | 1b, existing OS and app actions | Reach the project from the launcher. Open Files and a terminal in its folder. Start a thread from Files, Editor and Viewer. Route a selection to an existing thread. Arrange windows, test denial of a share and confirm no window content arrives without permission. |
+| **6b. Run a named project action** | 3a, action layer and #737 script operations | Prepare **Build PDF** and **Run tests**. Compare the drawer and Agent paths, including the command, working folder, output, cancellation and failure. Verify that opening a project runs nothing. Change a trusted command or destination and check trust again. Repeat in a copy once 5a lands. |
+| **6c. Clone and open** | 1a, Git operation through the action layer | Name the remote and destination. Exercise cancellation, an occupied folder and a failed clone. Preserve existing files. On success open the project once, without automatically running supplied code. |
+
+## 7. The fleet
+
+[P42–43, P51](lever-projects.md#paired-machines)
+
+| Issue | Needs | Acceptance check |
+| --- | --- | --- |
+| **7a. Link places on paired machines** | 1a, 3a, pairing and the Agent's home | Associate two repositories, link ordinary folders and undo a mistaken match. Use different paths on each machine. Verify portable preferences, local limits and separate trust. No implicit file transfer. |
+| **7b. Start and return on the chosen machine** | 7a, 1c–1e, remote thread access | Open a thread link on its owner. Check request routing with matching IDs on both machines. Disconnect before and after launch. Show incomplete search results, preserve the draft or reconcile the launch and never substitute a local run. Check unavailable harnesses and destination permissions alongside [L40–41](lever-issues.md#8-working-across-machines). |
+
+## Evidence for each delivery
+
+Apply [P46 and P53](lever-projects.md#delivery-standard) and the
+[repository checks](../../AGENTS.md#checks). Review the proposed interaction
+in context, including empty, busy and unavailable states. Preserve the
+[design system](../../DESIGN.md), [desktop focus behavior](../../apps/shell/README.md#how-it-behaves-on-the-desktop)
+and access to Stop. For each issue, keep the implementation, tests,
+user-facing guidance and relevant evidence together.
+
+- **Behavior.** Use deterministic fixtures in CI for record migration,
+  permissions, request routing, recovery, client parity and refusal paths.
+  Verify both what Lever supplied and what the harness received. For a
+  missing capability, check that work did not start. A stub can prove
+  routing. Report native harness support only for a verified version and
+  interface. Follow the [Lever defaults](lever-plan.md#defaults-for-building-lever)
+  for claims about which guidance helps.
+- **Desktop.** Start with the [feature map](../../lab/void/README.md#check-a-desktop-change).
+  The existing `lab/void/desktop_check.py --only drawer` covers the ordinary
+  drawer. Extend the scripted desktop checks to reach the new states. Use
+  a fresh build. Inspect numbered captures in order at 360 pixels, around
+  the 760-pixel two-column and 1,024-pixel three-column transitions where
+  applicable, pinned and in a separate window. Check light and dark,
+  long and duplicate names, larger text, contrast, clipping, keyboard
+  focus, accessible names, expanded states, first keystrokes and Back.
+  Use a recording for motion.
+- **Scale.** Use the same small fixture and a repeatable larger one, for
+  example 30 projects and 600 threads, on baseline and candidate builds.
+  Time input to visible result for opening the list, expanding, switching,
+  focusing a draft, typing, scrolling, finding a passage and reaching a
+  request during background activity. Verify the result of each input.
+  Report sample counts, median, p95 and baseline variation for comparable
+  paths. Establish a first measurement for new paths. Check that idle
+  navigation spawns no harness and that activity cannot starve Stop.
+- **Record.** Identify the tested revision and base, inputs, actual results,
+  unreachable states, relevant logs and captures. Separate scripted and
+  live evidence. Add a fresh record for each validation. Use synthetic data
+  and omit personal paths, machine details and credentials.

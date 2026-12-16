@@ -95,12 +95,13 @@ Nothing else is installed.
    default apps, and the person at a terminal call the same ones.
 3. **One Agent, many threads.** A thread is one piece of work. Each has a
    harness and a Model, which the person picks as they pick anything else
-   about it, and many threads work at once. The OS knows what is each
-   thread's: its processes, its windows, and its copies. A thread needs no project: it
-   starts as talk, and becomes a project when the work needs a place, with a
-   folder or a git repository the Agent sets up.
-   The Agent's surface is a drawer. It lists the threads and shows the one in
-   front, and where a thread has subagents the person can look into each.
+   about it, and many threads work at once. The OS knows which processes,
+   windows and copies belong to each thread. A person can
+   start talking at once, start a thread in a [project](#projects) or
+   give a thread a project later.
+   The Agent's surface is a drawer. It lists threads by project, keeps
+   those without a project in reach and shows the thread in front.
+   Where a thread has subagents the person can look into each.
    Pinned, the drawer stays, and the windows are laid out beside it.
    The person can drag the drawer wider or narrower, and pop it out into a
    window of its own, laid out with their other windows.
@@ -186,6 +187,36 @@ Nothing else is installed.
     person decides what the Agent may learn, remember, change and share.
     They can see what it used, correct it and have it forget.
 
+## Projects
+
+A project is a place to come back to. A person can open a folder, create
+one or bring a thread into a project when the work needs a place. A book
+can live in one folder. A software project can span several repositories.
+The project lasts when the last thread is put away. Asking the Agent a
+question never requires setting one up.
+
+From the project's name in the drawer the person can start another
+thread, even while others work. They see where it will work before they
+send anything. They can work in the same files or try a change in a copy.
+They can focus on one project and still see what needs them elsewhere.
+They can return to their drafts, search earlier work and read project
+notes without starting a Model.
+
+**New thread** starts fresh. The person can set instructions and starting
+choices for a project. The Agent can look up relevant decisions in the
+project's notes and threads and point back to the source. The person
+decides what to keep, correct, forget or bring across projects. Moving a
+thread can change who can find its history. The person can start fresh
+there with just the material they choose. Files stay where they are.
+
+The person and the Agent can run the same named project actions. Each
+can tell which machine, folder or copy will be used. A project can have a
+place on several paired machines. Linking those places leaves files and
+thread records on their own machines.
+
+The [projects plan](development/lever-projects.md) describes the drawer,
+the choices in Lever Settings and how to check the work in stages.
+
 ## Hone
 
 [Hone](development/hone-plan.md) is how we plan to find out what makes
@@ -201,6 +232,15 @@ It adds no requirement to install or use CrowbarOS. Personal learning is
 a goal. What we can offer a person depends on what the experiments show.
 
 ## When threads work together
+
+The person can ask a question on the side while a thread keeps working.
+**Side** opens beside the parent when there is room. It starts with the
+parent's context and read-only access. The person can bring an answer
+back, keep it on the side or make the thread independent. The Agent
+doesn't find Side threads in a general search of the project.
+**Branch from here** starts independent work from a chosen message.
+Starting an independent thread, even at another thread's request, gives
+the originating thread no power to stop it.
 
 A person can ask for a second opinion without setting up a team. A harness
 can use its own subagents. Through Lever, a thread can also give a task to
@@ -281,10 +321,11 @@ Agent's reach makes a real risk, a new record decides what to do about it.
 - **Models.** Whether CrowbarOS helps a person run a model on the machine
   itself, and on what hardware. The rest is decided: each harness reaches the
   Models its person signed it in to, and CrowbarOS holds no sign-in.
-- **Life without a model.** What does the desktop do when no model is
-  reachable?
-- **What the Agent remembers.** Whether one memory serves every harness,
-  where it lives, and who may read it.
+- **Life without a model.** Beyond browsing projects, reading saved work
+  and preparing drafts, what can the person do when no Model is reachable?
+- **What the Agent remembers.** Beyond the project notes the person keeps,
+  should one memory serve every harness? Where would it live, and who
+  could read it?
 - **The accessibility interface.** Base runs the accessibility bus, and the
   Agent reads the tree of a window it may see.
   Our own apps must each give a tree.
@@ -298,5 +339,5 @@ Agent's reach makes a real risk, a new record decides what to do about it.
   A call from outside it?
 - **Away from the desk.** Whether the person can watch and answer threads
   from a phone or a browser.
-- **What leaves the machine.** Where threads and the Agent's memory live,
-  and what each harness sends to a model provider.
+- **What leaves the machine.** What each harness sends to a model provider
+  and what the person may choose to share beyond a thread's own machine.

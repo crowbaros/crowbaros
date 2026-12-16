@@ -778,6 +778,73 @@ the protocol code `fulcrum-codegen` writes from the XML in
 `fulcrum-sys`. [Fulcrum's README](../compositor/README.md#layout) and
 [Lever's](../lever/README.md) say what each module holds.
 
+### Projects in Lever
+
+This is the design for [projects](VISION.md#projects). The
+[projects plan](development/lever-projects.md) distinguishes what works
+today from the deliveries that establish these guarantees.
+
+- **Lever owns project identity.** Its local store relates a durable project
+  ID to a name, a primary folder and any additional folders. A thread has
+  at most one project ID. Keep its actual working directory, machine and
+  any copy separately. A terminal can start in a subfolder. A copy can
+  live outside every project folder. Neither changes the project's identity.
+  The shell never reconstructs membership by grouping paths or titles.
+- **Resolve the destination before acting.** Match known roots by path
+  components and verified folder identity, accounting for aliases and
+  nested or overlapping roots. Ambiguity needs a choice. Recheck the
+  destination and all applicable limits at dispatch, including enclosing
+  limits and the source rules for a copy. Hold work on a missing or replaced
+  folder. An explicit creation can make a folder. A retry cannot substitute
+  a different folder, machine, harness or level of access.
+- **One operation serves each entry point.** Use the existing Lever ports
+  and typed contracts in `crowbar-protocol` for the drawer, terminal,
+  Lever Settings and bridge. Check caller authority separately from who
+  requested the work. Resolve available Models and modes for the chosen
+  directory. Commit the destination and first turn together before launch.
+  Reconcile retries by request identity. Publish changes to authorized clients.
+  Opening a draft, project or saved record starts no harness session.
+- **The local record serves navigation.** Persist independent drafts and
+  their staged material privately, distinct from sent turns, queues and
+  live shares. Acknowledge a send before retiring its draft. After a
+  disconnect, reconcile the send before retrying. The shell keeps focus,
+  selection and reading position by stable identity. Read bounded pages
+  and activity summaries, including requests off the visible page.
+  Keep filesystem discovery, copies and long searches off the service
+  loop so that Stop and waiting requests remain responsive.
+- **Check access before returning history.** Apply one visibility decision
+  to lists, counts, snippets, direct reads, links, search and handoffs.
+  A person's search can find their Side threads. General Agent discovery
+  stays within the caller's project and excludes Side. A reference from
+  the person authorizes only the material they chose. A link in a Model's
+  output grants no access. Two threads without a
+  project have no common project authority. Preserve the narrower rules
+  for assignments. Recheck at use after a move, archive or deletion and
+  invalidate stale results. This governs what Lever supplies under the
+  [shared account](#what-is-not-separated).
+- **Origin, control and delivery are separate.** A branch records its
+  source message. An independent launch records its origin. Neither adds
+  a Stop link. Side adds a Stop link and no result delivery. An assignment
+  uses the [delegation rules](#delegation-between-threads). Promotion
+  removes control without rewriting history or broadening access. A new
+  thread gets its own session, control group and thread socket under the
+  person's account. Shares and root allowances never follow a link, a
+  project move or a restored draft.
+- **Verify what the harness offers.** Keep native Side and fork support
+  behind `Harness`. Verify the history boundary, actual access, isolation
+  of replies and independent cancellation. Otherwise use a separate
+  session with a bounded handoff if it can meet the same required limits.
+  Report missing context and refuse an unsafe start. A prompt cannot
+  enforce a read-only session.
+- **Keep portable choices apart from execution.** The Agent's home holds
+  portable definitions and preferences. Each Lever owns its local folder
+  associations, credentials through the existing secret store, permissions,
+  threads, copies and execution records. A link names the owner and target.
+  Resolve it there and enforce that machine's limits. A project action uses
+  the [action layer](#the-action-layer) for acts on the machine. Record
+  trust for the actual command and destination before running supplied
+  code. Pairing or opening a folder grants no such trust.
+
 ### Delegation between threads
 
 Design for [threads working together](VISION.md#when-threads-work-together).

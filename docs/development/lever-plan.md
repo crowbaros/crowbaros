@@ -13,6 +13,10 @@ returned a complete group and a group with one reviewer stopped.
 The [desktop walkthrough](lever-drawer-2026-12-14.md) followed three
 scripted reviewers through a disconnect, a question and a partial return.
 
+[Projects in Lever](lever-projects.md) covers independent threads, Side,
+branching and how to find work in the drawer. The two plans share
+[project identity, access checks and copies](lever-project-issues.md#how-this-fits-existing-work).
+
 [Defaults](#defaults-for-building-lever) · [Where to start](#where-to-start) ·
 [Eight goals](#eight-goals) · [Merged work](#merged-work) ·
 [65 decisions](#design-decisions) · [Next deliveries](lever-issues.md) ·

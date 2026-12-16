@@ -131,7 +131,25 @@ Instructions for one kind of work, such as reviewing a change. Different harness
 A named set of roles and the choices of harness and Model for them, kept for reuse. Each time a team takes work it gets new tasks.
 
 **Project**:
-A thread, or several, tied to the folder where their work is kept. A thread becomes one when its work needs a place; none is set up beforehand.
+A named place for work with the Agent. It has a primary folder and can include other folders. A thread belongs to one project or none. A project can have many threads and lasts even when it has none.
+
+**Project notes**:
+Facts, decisions, questions and sources the person keeps for work across a project's threads. They are available to consult. Project instructions are the directions the person wants followed.
+
+**Project action**:
+A named operation the person or the Agent can run for a project, such as building a book. It runs in the chosen folder or copy.
+
+**Side**:
+A thread for a question alongside another thread. It stays attached to its parent and returns nothing automatically. The person can bring an answer back or make the Side thread independent.
+
+**Branch from here**:
+Start an independent thread with the history up to a chosen message. The choice of files to work on is separate from where the history branches.
+
+**Finished thread**:
+A thread the person has put aside as complete for now. It stays searchable and becomes active again on a new message. A turn ending does not finish a thread.
+
+**Archived project or thread**:
+Work put away until the person restores it. Its record remains readable. Restoring it starts no work.
 
 **Harness**:
 A program that runs a Model for the Agent: it holds a session, calls the Model, and carries out acts as the person. OpenCode, Codex, Claude Code, and Pi are harnesses. CrowbarOS builds none.
@@ -170,7 +188,7 @@ A program the person runs to talk with the Agent, as themselves. It relays what 
 _Avoid_: Frontend, chat app
 
 **Lever Settings**:
-The app where the person sets the Agent up: its harness instances, where a new thread starts, which Model writes a thread's title, and where the Agent's surface opens. It opens from the Agent's surface. Studio Settings is for the OS.
+The app where the person sets up the Agent, including harness instances, project preferences, where a new thread starts, which Model writes a thread's title and where the Agent's surface opens. It opens from the Agent's surface. Studio Settings is for the OS.
 _Avoid_: Agent settings, preferences
 
 **Person socket**:
@@ -231,7 +249,7 @@ A message the person sent while a thread works that its harness did not take int
 _Avoid_: Draft, pending message
 
 **Draft**:
-Unsent words or staged quotes kept in a thread's message box in the Agent's surface before the person sends them, or a new unsent thread waiting in the thread list until its first message goes. Distinct from a queued message, which has already been sent.
+An unsent message with its words, quotes and attachments, kept in a thread or waiting in the list for its first send. Each new draft keeps its own project choice and starting preferences.
 _Avoid_: Queued message
 
 **Quote**:
