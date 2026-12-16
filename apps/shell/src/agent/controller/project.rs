@@ -81,6 +81,9 @@ impl ProjectFormState {
         if self.saving || self.browse_loading || !state.connected() || !state.configured() {
             return;
         }
+        if self.browse_open && !self.can_use_folder() {
+            return;
+        }
         let (name, place, path) = match validate_project_form(&self.name, &self.folder, self.place.as_deref()) {
             Ok(checked) => checked,
             Err(why) => {
@@ -255,6 +258,7 @@ impl ProjectFormState {
     pub(super) fn disconnected(&mut self) -> bool {
         let pending = self.saving || self.browse_loading;
         self.saving = false;
+        self.browse_failed |= self.browse_loading;
         self.browse_loading = false;
         self.browse_again = false;
         pending

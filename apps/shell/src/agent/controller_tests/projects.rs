@@ -298,3 +298,32 @@ fn a_make_project_refusal_cannot_be_mistaken_for_a_browse_error() {
     act(&mut ctrl, ThreadAction::AddProject);
     assert!(ctrl.project_form_open());
 }
+
+#[test]
+fn interrupted_navigation_cannot_confirm_the_previous_folder_after_reconnecting() {
+    let mut ctrl = connected_controller();
+    ctrl.handle_intent(AgentIntent::DrawerOpened);
+    act(&mut ctrl, ThreadAction::AddProject);
+    act(&mut ctrl, ThreadAction::ToggleProjectBrowse);
+    ctrl.handle_event(listing("/work/A", None));
+    assert!(ctrl.project().can_use_folder());
+    act(&mut ctrl, ThreadAction::BrowseProjectDir("/work/B".into()));
+    ctrl.handle_event(AgentEvent::Disconnected);
+    ctrl.handle_event(AgentEvent::Connected {
+        status: status(true, true),
+        resumed: None,
+        preserved_thread: None,
+        resume_error: None,
+    });
+    assert!(!ctrl.project().can_use_folder());
+    assert!(!has_command(
+        &act(&mut ctrl, ThreadAction::UseProjectFolder("/work/A".into())),
+        |_| true
+    ));
+    act(&mut ctrl, ThreadAction::BrowseProjectDir("/work/B".into()));
+    ctrl.handle_event(listing("/work/B", None));
+    assert!(has_command(
+        &act(&mut ctrl, ThreadAction::UseProjectFolder("/work/B".into())),
+        |cmd| matches!(cmd, AgentCommand::OpenProject {path, create: false} if path == "/work/B")
+    ));
+}
