@@ -110,3 +110,89 @@ fn review_binds_permissions_variant_files_and_artwork_then_apply_uses_the_author
     let next = success(&home, &["wallpaper", "next", "--json"]);
     assert_eq!(next["selected_background"], "bay.png");
 }
+
+#[test]
+fn collisions_include_secondary_ids_and_an_alias_preserves_the_authors_files() {
+    let home = TempHome::new("release-collision");
+    let mut family = harbor();
+    family["variants"]["day"] = family["variants"]["dark"].clone();
+    let root = bundle(&home, "author", &family);
+    let path = root.to_str().unwrap();
+    let store = home.appearance_paths().theme_store();
+    let personal = store.user_themes_dir().join("harbor-day");
+    fs::create_dir_all(&personal).unwrap();
+    fs::write(personal.join("name"), "unrelated").unwrap();
+    let command = ["theme", "install", path, "--json"];
+    let message = refuse(&home, &command, "conflict");
+    assert!(message.contains("harbor-day") && message.contains("--as"));
+    assert!(store.get_theme("harbor").is_none());
+    let taken = ["theme", "install", path, "--as", "nord", "--json"];
+    refuse(&home, &taken, "conflict");
+    let command = ["theme", "install", path, "--as", "harbor-study", "--json"];
+    let installed = success(&home, &command);
+    assert_eq!(installed["id"], "harbor-study");
+    assert_eq!(installed["variants"]["day"], "harbor-study-day");
+    assert_eq!(fs::read_to_string(personal.join("name")).unwrap(), "unrelated");
+    assert_eq!(
+        fs::read(root.join("theme.json")).unwrap(),
+        serde_json::to_vec(&family).unwrap()
+    );
+    let before = success(&home, &["theme", "list", "--json"]);
+    refuse(&home, &command, "conflict");
+    assert_eq!(success(&home, &["theme", "list", "--json"]), before);
+}
+
+#[test]
+fn invalid_files_and_malformed_pins_cannot_change_an_installed_or_active_design() {
+    use std::os::unix::fs::{PermissionsExt, symlink};
+    let home = TempHome::new("install-refused");
+    success(&home, &["theme", "apply", "nord", "--json"]);
+    let root = bundle(&home, "source", &harbor());
+    let path = root.to_str().unwrap();
+    let before = success(&home, &["theme", "list", "--json"]);
+    let check = || {
+        let message = refuse(&home, &["theme", "install", path, "--json"], "invalid-input");
+        assert!(!message.contains(path));
+        assert_eq!(success(&home, &["theme", "list", "--json"]), before);
+    };
+    let manifest = root.join("theme.json");
+    let original = fs::read(&manifest).unwrap();
+    for (name, data) in [
+        ("install.sh", "echo no"),
+        ("MIT.txt", "#!/bin/sh"),
+        ("README.md", "a\0b"),
+    ] {
+        fs::write(root.join(name), data).unwrap();
+        check();
+        fs::remove_file(root.join(name)).unwrap();
+    }
+    fs::set_permissions(&manifest, fs::Permissions::from_mode(0o700)).unwrap();
+    check();
+    fs::set_permissions(&manifest, fs::Permissions::from_mode(0o600)).unwrap();
+    let alias = home.root.join("file");
+    fs::hard_link(&manifest, &alias).unwrap();
+    check();
+    fs::remove_file(&alias).unwrap();
+    fs::rename(&manifest, &alias).unwrap();
+    symlink(&alias, &manifest).unwrap();
+    check();
+    fs::remove_file(&manifest).unwrap();
+    fs::write(&manifest, original).unwrap();
+    let art = root.join("wallpapers");
+    fs::create_dir(&art).unwrap();
+    fs::write(art.join("undeclared.png"), picture(&home)).unwrap();
+    check();
+    fs::remove_file(art.join("undeclared.png")).unwrap();
+    fs::create_dir(art.join("nested")).unwrap();
+    check();
+    fs::remove_dir_all(art).unwrap();
+    for bad in ["", "not-a-digest", &"0".repeat(63), &"A".repeat(64)] {
+        let args = json!({"source":path,"sha256":bad}).to_string();
+        refuse(
+            &home,
+            &["theme", "install", "--input", &args, "--json"],
+            "invalid-input",
+        );
+    }
+    assert_eq!(success(&home, &["theme", "list", "--json"]), before);
+}

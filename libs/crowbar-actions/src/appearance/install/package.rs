@@ -35,7 +35,7 @@ pub(super) fn directory(name: &str) -> bool {
 }
 
 fn limits(path: &str) -> Result<(u64, bool), ActionError> {
-    let (dir, name) = path.split_once('/').map_or(("", path), |(dir, name)| (dir, name));
+    let (dir, name) = path.split_once('/').unwrap_or(("", path));
     if validate_filename(name).is_err()
         || name.contains(':')
         || name.contains(char::is_control)

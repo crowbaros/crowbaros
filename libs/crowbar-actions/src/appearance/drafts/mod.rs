@@ -23,6 +23,7 @@ pub use pictures::{PICTURE_LIMIT, Picture, PictureUse, WallpaperStudy};
 pub use storage::{cancel_suggestions, open_draft, save_draft, summaries};
 pub use suggestions::{Suggestion, SuggestionResult, Suggestions, ThemeSuggestArgs, suggest};
 
+use super::hex;
 use crate::{ActionError, appearance::AppearancePaths};
 use crowbar_theme::{Appearance, ThemeColors, editing::ColorPlan, extract::Study, personalization::Accent, slugify};
 use serde::{Deserialize, Serialize};
@@ -70,10 +71,6 @@ struct Original {
     colors: ThemeColors,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     credit: Option<String>,
-}
-
-fn hex(value: &str, length: usize) -> bool {
-    value.len() == length && value.bytes().all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
 }
 
 fn artwork_id(id: &str) -> bool {

@@ -87,6 +87,14 @@ pub fn install(
     args: &ThemeInstallArgs,
     cancelled: &dyn Fn() -> bool,
 ) -> Result<InstallReport, ActionError> {
+    if args.sha256.as_ref().is_some_and(|pin| !super::hex(pin, 64)) {
+        return Err(ActionError::invalid_input(
+            "Use a SHA-256 digest of 64 lowercase hex digits.",
+        ));
+    }
+    if args.alias.as_ref().is_some_and(|id| validate_slug(id).is_err()) {
+        return Err(ActionError::invalid_input("Choose a valid catalog ID."));
+    }
     let store = paths.theme_store();
     let package = Package::folder(Path::new(&args.source))?;
     let sha256 = package.digest();
@@ -97,7 +105,6 @@ pub fn install(
         resolve_package(&package.files, &LocalCatalog::new()).map_err(|e| ActionError::invalid_input(e.to_string()))?;
     let report = resolved.report;
     let id = args.alias.as_ref().unwrap_or(&report.id).clone();
-    validate_slug(&id).map_err(|_| ActionError::invalid_input("Choose a valid catalog ID."))?;
     let mut variants = BTreeMap::new();
     for (key, variant) in resolved.variants {
         let choice = choice_id(&id, &key, &report.default_variant);

@@ -158,7 +158,7 @@ fn run(
     opened: Option<&DraftSummary>,
 ) -> Result<ExportReport, ActionError> {
     if let Some(key) = &args.confirm
-        && (key.len() != 64 || !key.bytes().all(|b| b.is_ascii_hexdigit() && !b.is_ascii_uppercase()))
+        && !super::hex(key, 64)
     {
         return Err(ActionError::invalid_input("Use the review code from theme export."));
     }
