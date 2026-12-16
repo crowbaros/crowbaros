@@ -153,8 +153,8 @@ pub(super) fn artwork(id: ActionId) -> ActionDescriptor {
         "description":"Your current harness kind only. Use the same value on return. Do not guess or try another."});
     action(
         id,
-        "Check with your current harness kind or {}. Only on request with an offer and a working native generator in this turn, use just the chosen brief or expressly shared image. Stop on cancel. Return one picture for review. Ask before keeping or applying.",
-        "Check one enabled harness for an advertised command. If several are enabled, pass your own harness kind. Confirm access in this turn or offer local Generate. Return the image and offer with the same harness in this turn. Review in Theme Studio. Keep or cancel one trial offline by ID. Applying a kept draft is a separate decision.",
+        "Pass your own harness kind if known, otherwise {}. Only on request with an offer and a working native generator in this turn, use just the chosen brief or expressly shared image. Stop on cancel. Return one picture for review. Ask before keeping or applying.",
+        "Check for a listed generator. Pass your own harness kind if you know it. Confirm access in this turn or offer local Generate. Return the image and offer with the same harness in this turn. Review in Theme Studio. Keep or cancel one trial offline by ID. Applying a kept draft is a separate decision.",
         json!({"type":"object","additionalProperties":false,"maxProperties":1,"properties":{
             "harness":harness,
             "returned":{"type":"object","required":["image","offer"],"additionalProperties":false,

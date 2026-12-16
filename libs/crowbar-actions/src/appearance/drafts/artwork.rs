@@ -171,7 +171,9 @@ impl ArtworkResult {
             Self::Unavailable => "The Agent is unavailable.",
             Self::NoModel => "No Model is available for this request.",
             Self::AskAgent => "Ask the Agent in a thread to check for image generation.",
-            Self::Unknown => "The Agent could not confirm image generation. Ask in a thread.",
+            Self::Unknown => {
+                "The harness is ambiguous or its commands are unconfirmed. If you know your harness kind, pass it with --harness."
+            }
             Self::Unsupported => "No image generator is listed.",
             Self::Offered { offer } => {
                 return format!("An image generator is listed. Check access in this turn. Offer {offer}");

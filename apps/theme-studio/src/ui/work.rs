@@ -158,6 +158,8 @@ impl Job {
                 let detail = match status {
                     drafts::ArtworkResult::AskAgent =>
                         "Ask the Agent in a thread to check image generation. Share only the words or picture you choose. Review the result in Drafts. Generate works offline.".to_owned(),
+                    drafts::ArtworkResult::Unknown =>
+                        "The Agent could not confirm image generation. Ask in a thread. Use Generate for local wallpapers.".to_owned(),
                     drafts::ArtworkResult::Offered { .. } =>
                         "An image generator is listed. Ask the Agent to check access. Share only the words or picture you choose. Review the result in Drafts. Generate works offline.".to_owned(),
                     reason => reason.message(),

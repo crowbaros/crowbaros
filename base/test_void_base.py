@@ -1079,6 +1079,19 @@ class Desktop(BuildFixture):
             self.assertIn(f'`{tool}`', delegation)
             self.assertIn(f'`{tool}`', council)
 
+    def test_installed_guides_name_the_calling_harness_on_both_artwork_commands(self):
+        self.install_skills()
+        guide = self.work / 'staging/usr/share/crowbaros/skills/crowbaros/system.md'
+        wallpaper = guide.read_text().split('## Wallpaper requests\n', 1)[1].split('\n## ', 1)[0]
+        commands = [shlex.split(cmd) for cmd in re.findall(r'`(crowbar theme artwork [^`]+)`', wallpaper)]
+        check, returned = [cmd for cmd in commands if '--json' in cmd]
+        self.assertNotIn('--offer', check)
+        self.assertIn('--offer', returned)
+        for command in (check, returned):
+            self.assertIn('--harness', command)
+            self.assertEqual(command[command.index('--harness') + 1], '$kind')
+        self.assertNotIn('several harnesses', ' '.join(wallpaper.lower().split()))
+
     def test_the_image_step_has_a_mount_namespace_to_lend_the_lab_packages_dev(self):
         self.root(['6.18.64_1'], nvidia=['6.18.64_1'])
         image.build(lab_account=True)

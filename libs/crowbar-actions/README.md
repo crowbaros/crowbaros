@@ -1169,25 +1169,24 @@ A draft recreated under the same ID can start over at revision 1.
 #### Agent artwork
 
 For a request like “Draw a sunset over a bay for my desktop”, start in
-the asking Agent thread. With a single enabled harness, the first call
-takes no arguments or just `{}`.
+the asking Agent thread. Pass your own harness kind whenever you know
+it. Use the spelling in `crowbar describe`. For example, an Agent running
+in Codex can use `{"harness":"codex"}` or the following command.
 
 ```sh
-crowbar theme artwork --json
+crowbar theme artwork --harness codex --json
 ```
 
-With several enabled harnesses, pass the kind of the current one.
-For example, an Agent running in Codex can use `--harness codex` or
-`{"harness":"codex"}`. The allowed kinds are in `crowbar describe`.
-If the kind is unclear or more than one instance matches, offer local
-**Generate**. Never guess a harness or try another.
+If you don't know your kind, omit `--harness` on both calls. The check
+then takes no arguments or just `{}` and needs one enabled harness.
+Never guess a harness or try another.
 
 | `status` | Next step |
 | --- | --- |
 | `no-model` | No Model is available for the request. Offer local **Generate**. |
 | `unavailable` | The Agent or harness is unavailable. Offer **Generate**. |
 | `ask-agent` | Ask in a working Agent thread. A desktop app has no thread to pick on the person's behalf. |
-| `unknown` | The harness is ambiguous or the list is unconfirmed. Use **Generate** or check again later. |
+| `unknown` | The harness is ambiguous or the list is unconfirmed. If you omitted a known kind, pass it with `--harness`. Otherwise offer **Generate**. |
 | `unsupported` | No recognized generator is listed for this harness. Use **Generate**. |
 | `offered` | Check that the advertised generator is actually available to the Agent in this turn. |
 
@@ -1198,12 +1197,14 @@ The action never takes a prompt or gathers context from the desktop.
 If the person cancels, stop generation and ignore late results.
 
 For an `offered` reply, pass back its `offer` and the absolute local path
-to **one result** in the same turn. The JSON form takes
-`{"returned":{"offer":"…","image":"/path/to/result.png"}}`. Repeat
-`--harness` if you supplied it, or put `harness` inside `returned` in JSON.
+to **one result** in the same turn. Repeat the same `--harness` if you
+supplied it, or put `harness` inside `returned` in JSON. The Codex
+example continues with
+`{"returned":{"harness":"codex","offer":"…","image":"/path/to/result.png"}}`
+or these commands.
 
 ```sh
-crowbar theme artwork --offer "$offer" --image "$picture" --json
+crowbar theme artwork --harness codex --offer "$offer" --image "$picture" --json
 crowbar theme drafts --json
 ```
 

@@ -132,6 +132,10 @@ fn the_agent_can_identify_its_harness_kind_but_never_guess_between_instances() {
     let plain = ["theme", "artwork", "--json"];
     let check = ["theme", "artwork", "--harness", "codex", "--json"];
     assert_eq!(success(&run(&replies[..1], &plain))["status"], "unknown");
+    let hint = run(&replies[..1], &["theme", "artwork"]);
+    assert!(hint.status.success());
+    let text = String::from_utf8(hint.stdout).unwrap();
+    assert!(text.contains("--harness") && text.contains("Generate"), "{text}");
     let result = success(&run(&replies, &check));
     assert_eq!(result["status"], "offered");
     let offer = result["offer"].as_str().unwrap();
