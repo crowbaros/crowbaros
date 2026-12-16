@@ -3315,6 +3315,11 @@ before the attempt, even if Lever or the drawer restarted.
 
 ```json
 {"op":"resolve-draft","key":"0123456789abcdef0123456789abcdef"}
+```
+
+Lever returns the same key and the result of the attempt.
+
+```json
 {"reply":"draft-resolved","key":"0123456789abcdef0123456789abcdef","thread":"t-01a2b3c4d5e6"}
 ```
 
