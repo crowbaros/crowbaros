@@ -5,6 +5,7 @@
 //! `crowbar-ui`, `apps/shell`, `apps/studio-settings`, `apps/files`, CLI tools, and tests.
 
 pub mod accessibility;
+pub mod artwork;
 pub mod builtin;
 pub mod color;
 pub mod cursor;
@@ -15,6 +16,7 @@ pub mod generators;
 pub mod icons;
 #[cfg(feature = "images")]
 pub mod images;
+mod json;
 pub mod personalization;
 pub mod preferences;
 #[cfg(feature = "procedural")]

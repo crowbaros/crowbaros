@@ -37,7 +37,12 @@
       }
     },
     "wallpapers": { "$ref": "#/$defs/artwork" },
-    "previews": { "$ref": "#/$defs/artwork" }
+    "previews": {
+      "$ref": "#/$defs/artwork",
+      "additionalProperties": {
+        "properties": { "file": { "not": { "pattern": "\\.([cC][bB][aA][rR][tT])$" } } }
+      }
+    }
   },
   "if": { "not": { "anyOf": [{ "required": ["extends"] }, { "required": ["defaults"] }] } },
   "then": {
@@ -166,7 +171,7 @@
         "additionalProperties": false,
         "required": ["file"],
         "properties": {
-          "file": { "$ref": "#/$defs/filename", "pattern": "\\.([pP][nN][gG]|[jJ][pP][eE]?[gG]|[wW][eE][bB][pP]|[bB][mM][pP]|[gG][iI][fF]|[tT][iI][fF][fF]?)$" },
+          "file": { "$ref": "#/$defs/filename", "pattern": "\\.([pP][nN][gG]|[jJ][pP][eE]?[gG]|[wW][eE][bB][pP]|[bB][mM][pP]|[gG][iI][fF]|[tT][iI][fF][fF]?|[cC][bB][aA][rR][tT])$" },
           "author": { "$ref": "#/$defs/label" },
           "license": { "$ref": "#/$defs/label" },
           "credits": { "$ref": "#/$defs/label" }

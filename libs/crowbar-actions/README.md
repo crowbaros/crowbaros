@@ -1069,6 +1069,7 @@ crowbar theme create "Sea Mist copy" --from sea-mist
 - `theme edit ID` accepts `--name` and at most one picture operation.
   `--image PATH` replaces the selected picture and extracts new colors.
   `--add PATH` keeps the palette and selects the new wallpaper.
+  [`--generate`](#generate-a-wallpaper) draws from the draft palette.
   `--select INDEX` and `--remove INDEX` count from zero. Each draft
   holds up to 16 pictures. Use absolute local paths in JSON input.
   Terminal arguments also accept relative paths.
@@ -1087,6 +1088,37 @@ and [`preview --draft`](#preview-a-saved-draft). A conflict leaves the
 newer version untouched. Check `theme drafts` before retrying. These
 numbers belong to each draft and are independent of `appearance get`.
 A draft recreated under the same ID can start over at revision 1.
+
+#### Generate a wallpaper
+
+```sh
+crowbar theme create "Headland"
+crowbar theme edit headland --expected-revision 1 --generate waves --seed 104729 \
+  --composition left --contrast low --complexity high
+crowbar theme drafts --wallpapers headland --json
+crowbar theme edit headland --expected-revision 2 --variant light \
+  --generate waves --seed 104729 --replace 0 --recolor
+```
+
+Supply a style and an integer seed from 0 through 4294967295.
+Choose `gradient`, `geometry`, `contours`, `landscape`, `grain`, `waves` or
+`patterns`. Composition takes `left`, `center` or `right` (default).
+Contrast and complexity take `low`, `medium` (default) or `high`.
+
+Generation counts as one picture operation. A new wallpaper takes its
+colors after any study, tone, sample and color edits in the same command.
+It becomes the selected picture. `--replace INDEX` updates a generated
+picture in place, keeping omitted settings and captured colors. Add
+`--recolor` to take the current colors on replacement. An exact duplicate
+of another recipe in the draft is refused.
+
+The JSON edit takes a `generate` object with `generator`, `seed` and
+optional `composition`, `contrast`, `complexity` and `replace` fields.
+With `replace`, `recolor` is an optional boolean. The wallpaper query
+returns a summary and an ordered `wallpapers` array with one
+[recipe](../../docs/appearance/theme-spec.md#wallpaper-recipes) per
+generated picture and `null` for each import. It checks recipe digests
+and the saved manifest without drawing the pictures.
 
 #### Inspect and edit the palette
 
@@ -1109,9 +1141,10 @@ crowbar theme edit lagoon --expected-revision 5 --companion
 crowbar theme edit lagoon --expected-revision 6 --relink accent
 ```
 
-An edit accepts one color operation, after any picture, variant, study
-and sample changes. `--accent` chooses the study sample. `--color ROLE=#rrggbb`
-sets an exact color in the current tone. Use the role keys returned by
+An edit accepts one color operation after any image, variant, study
+and sample changes and before wallpaper generation. `--accent` chooses
+the study sample. `--color ROLE=#rrggbb` sets an exact color in the
+current tone. Use the role keys returned by
 the report, including `on-accent`, `elevated` and `ansi0` through `ansi15`.
 `--lock-color ROLE` holds the current value in every tone. Unlock it
 before setting or relinking it. `--relink ROLE` removes that tone's

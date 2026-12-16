@@ -13,11 +13,11 @@ pub use catalog::{ThemeRemoval, delete_custom_theme, delete_reviewed_theme, revi
 
 use super::{
     Appearance, AppearanceError, AppearanceField, AppearanceIdentity, AppearancePaths, AppearanceRevision, SaveResult,
-    ThemeEntry, ThemeList, ThemeListArgs, WallpaperOrigin, get, load_for_edit, pictures, revision,
+    ThemeEntry, ThemeList, ThemeListArgs, get, load_for_edit, pictures, revision,
 };
 use crate::error::ActionError;
 use crowbar_theme::store::{AppearanceLock, WallpaperEdit};
-use crowbar_theme::{ActiveTheme, Theme, ThemeStore, images, wallpaper};
+use crowbar_theme::{ActiveTheme, Theme, ThemeStore, wallpaper};
 use sha2::{Digest, Sha256};
 use std::path::PathBuf;
 
@@ -184,10 +184,9 @@ impl Background {
         let source = store
             .resolve_background_path(theme, Some(&name))
             .ok_or_else(|| ActionError::invalid_input("Theme background is missing."))?;
-        let bytes = images::read(&source).map_err(ActionError::io)?;
+        let bytes = pictures::read_background(&source).map_err(ActionError::io)?;
         let digest = Sha256::digest(&bytes).into();
-        let image = images::wallpaper_pixels(bytes).map_err(ActionError::invalid_input)?;
-        let pixels = pictures::encode(WallpaperOrigin::Bundled, image.width(), image.height(), image.as_raw())?;
+        let pixels = pictures::bundled_pixels(&source, bytes)?;
         Ok(Self {
             name,
             source,
@@ -198,7 +197,8 @@ impl Background {
 
     fn matches(&self, store: &ThemeStore, theme: &Theme) -> bool {
         store.resolve_background_path(theme, Some(&self.name)).as_ref() == Some(&self.source)
-            && images::read(&self.source).is_ok_and(|bytes| <[u8; 32]>::from(Sha256::digest(bytes)) == self.digest)
+            && pictures::read_background(&self.source)
+                .is_ok_and(|bytes| <[u8; 32]>::from(Sha256::digest(bytes)) == self.digest)
     }
 }
 

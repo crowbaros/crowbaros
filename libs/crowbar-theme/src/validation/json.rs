@@ -1,9 +1,10 @@
 // SPDX-License-Identifier: MIT
 
 use super::{Result, ValidationError};
-use serde::de::{self, DeserializeSeed, MapAccess, SeqAccess, Visitor};
+use crate::json::{Unique, append_key};
+use serde::de::DeserializeSeed;
 use serde_json::{Map, Value};
-use std::fmt::{self, Write as _};
+use std::fmt;
 
 pub(super) fn parse(bytes: &[u8], path: &str) -> Result<Value> {
     let mut decoder = serde_json::Deserializer::from_slice(bytes);
@@ -13,83 +14,6 @@ pub(super) fn parse(bytes: &[u8], path: &str) -> Result<Value> {
         .and_then(|value| decoder.end().map(|()| value))
         .map_err(|error| ValidationError::invalid(&path, error))?;
     Ok(value)
-}
-
-struct Unique<'a>(&'a mut String);
-
-impl<'de> DeserializeSeed<'de> for Unique<'_> {
-    type Value = Value;
-
-    fn deserialize<D: de::Deserializer<'de>>(self, deserializer: D) -> std::result::Result<Value, D::Error> {
-        deserializer.deserialize_any(self)
-    }
-}
-
-impl<'de> Visitor<'de> for Unique<'_> {
-    type Value = Value;
-
-    fn expecting(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-        formatter.write_str("a theme object, list, string or schema version")
-    }
-
-    fn visit_str<E>(self, value: &str) -> std::result::Result<Value, E> {
-        Ok(Value::from(value))
-    }
-
-    fn visit_u64<E>(self, value: u64) -> std::result::Result<Value, E> {
-        Ok(Value::from(value))
-    }
-
-    fn visit_bool<E>(self, value: bool) -> std::result::Result<Value, E> {
-        Ok(Value::from(value))
-    }
-
-    fn visit_unit<E: de::Error>(self) -> std::result::Result<Value, E> {
-        Err(E::custom("null is not allowed"))
-    }
-
-    fn visit_map<M: MapAccess<'de>>(self, mut input: M) -> std::result::Result<Value, M::Error> {
-        let mut fields = Map::new();
-        let base = self.0.len();
-        while let Some(key) = input.next_key::<String>()? {
-            append_key(self.0, &key);
-            if fields.contains_key(&key) {
-                return Err(de::Error::custom("duplicate key"));
-            }
-            fields.insert(key, input.next_value_seed(Unique(self.0))?);
-            self.0.truncate(base);
-        }
-        Ok(Value::Object(fields))
-    }
-
-    fn visit_seq<S: SeqAccess<'de>>(self, mut input: S) -> std::result::Result<Value, S::Error> {
-        let mut items = Vec::new();
-        let base = self.0.len();
-        loop {
-            let _ = write!(self.0, "[{}]", items.len());
-            let next = input.next_element_seed(Unique(self.0))?;
-            self.0.truncate(base);
-            let Some(item) = next else {
-                return Ok(Value::Array(items));
-            };
-            items.push(item);
-        }
-    }
-}
-
-fn append_key(path: &mut String, key: &str) {
-    if key.is_empty()
-        || !key
-            .bytes()
-            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_'))
-    {
-        let _ = write!(path, "[{:?}]", key.chars().take(80).collect::<String>());
-        return;
-    }
-    if !path.is_empty() {
-        path.push('.');
-    }
-    path.extend(key.chars().take(80));
 }
 
 pub(super) struct Field<'a> {

@@ -26,6 +26,9 @@ revision for the next edit or catalog save. `crowbar theme drafts
 --colors ID --json` shows the [role values, links and correction preview](../README.md#inspect-and-edit-the-palette).
 Pass one color operation to `theme edit` with the reviewed revision.
 Creating a companion or correcting colors affects only the draft.
+[Generate a wallpaper](../README.md#generate-a-wallpaper) with
+`theme edit ID --expected-revision N --generate landscape --seed 37`.
+Use `theme drafts --wallpapers ID --json` to inspect the saved settings.
 Use [`crowbar theme preview --draft ID --expected-revision N`](../README.md#preview-a-saved-draft)
 to try it on the desktop for up to 30 seconds. Add `--variant light` to
 try another tone. Cancel in the same terminal with the trial ID from

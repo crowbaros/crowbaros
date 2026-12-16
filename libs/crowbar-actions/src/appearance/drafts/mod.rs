@@ -11,11 +11,11 @@ pub(super) use storage::summary;
 mod tests;
 
 pub use actions::{
-    DraftPage, SavedTheme, ThemeCreateArgs, ThemeDraftsArgs, ThemeEditArgs, ThemeSaveArgs, create, edit, list, save,
-    save_as_theme,
+    DraftPage, GenerateArgs, SavedTheme, ThemeCreateArgs, ThemeDraftsArgs, ThemeEditArgs, ThemeSaveArgs, create, edit,
+    list, save, save_as_theme,
 };
 pub use colors::{ColorChange, ColorReport, RoleColor};
-pub use pictures::{PICTURE_LIMIT, Picture, PictureUse};
+pub use pictures::{PICTURE_LIMIT, Picture, PictureUse, WallpaperStudy};
 pub use storage::{open_draft, save_draft, summaries};
 
 use crate::{ActionError, appearance::AppearancePaths};
@@ -112,6 +112,9 @@ impl Draft {
         let theme = store
             .get_theme(id)
             .ok_or_else(|| ActionError::unavailable("Theme not found."))?;
+        if theme.backgrounds.len() > PICTURE_LIMIT {
+            return Err(ActionError::invalid_input("A draft holds at most 16 wallpapers."));
+        }
         let mut pictures = Vec::new();
         for name in &theme.backgrounds {
             let path = store

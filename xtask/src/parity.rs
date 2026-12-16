@@ -677,6 +677,10 @@ const COVERED_SURFACES: &[ParityRule] = &[
         ],
         required_calls: &[
             (
+                "apps/theme-studio/src/ui/wallpapers/render.rs",
+                &["crowbar_actions::appearance::drafts::WallpaperStudy::render"],
+            ),
+            (
                 "apps/theme-studio/src/ui/compare/trial.rs",
                 &["crowbar_actions::appearance::connect_draft_trial"],
             ),

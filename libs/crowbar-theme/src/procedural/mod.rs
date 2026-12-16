@@ -2,6 +2,7 @@
 //! Trusted, deterministic artwork drawn at the physical display size.
 
 mod afterglow;
+mod artwork;
 mod bloom;
 mod color;
 mod dusk;

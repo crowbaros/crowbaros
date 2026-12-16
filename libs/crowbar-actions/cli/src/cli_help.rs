@@ -70,14 +70,14 @@ pub(crate) fn action_help(id: ActionId) -> String {
             desc.description
         ),
         ActionId::ThemeDrafts => format!(
-            "Usage: crowbar theme drafts [--offset <number> | --colors <draft-id>] [--json] [--input <json|->]\n\n{}\n",
+            "Usage: crowbar theme drafts [--offset <number> | --colors <draft-id> | --wallpapers <draft-id>] [--json] [--input <json|->]\n\n{}\n",
             desc.description
         ),
         ActionId::ThemeCreate | ActionId::ThemeEdit => {
             let arguments = if id == ActionId::ThemeCreate {
                 "<name> [--from <theme-id> | --image <path>]"
             } else {
-                "<draft-id> --expected-revision <number> [--name <name>]\n       [--image <path> | --add <path> | --select <index> | --remove <index>]\n       [--color <role>=#rrggbb | --lock-color <role> | --unlock-color <role>\n        | --relink <role> | --companion | --correct]"
+                "<draft-id> --expected-revision <number> [--name <name>]\n       [--image <path> | --add <path> | --select <index> | --remove <index>\n        | --generate gradient|geometry|contours|landscape|grain|waves|patterns --seed <0..4294967295>\n          [--composition left|center|right] [--contrast low|medium|high]\n          [--complexity low|medium|high] [--replace <index> [--recolor]]]\n       [--color <role>=#rrggbb | --lock-color <role> | --unlock-color <role>\n        | --relink <role> | --companion | --correct]"
             };
             format!(
                 "Usage: crowbar theme {} {arguments}\n       [--variant dark|light|warm-paper] [--study natural|muted|vivid|monochrome]\n       [--accent '#rrggbb'] [--json]\n       crowbar theme {} --input <json|-> [--json]\n\n{}\n\nUse absolute paths in JSON input. Command arguments may use relative paths.\n",

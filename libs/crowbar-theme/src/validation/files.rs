@@ -5,15 +5,16 @@ use super::{
     json::{self, Field},
 };
 use crate::{
+    artwork::{self, MAX_RECIPE_BYTES, Recipe},
     images,
     preferences::Wallpaper,
-    store::{MAX_JSON_BYTES, ShellAssetName, builtin_background_path},
+    store::{MAX_JSON_BYTES, ShellAssetName, builtin_background_path, read_bundle_file as read},
     validate_filename,
 };
-use crowbar_fs::{ReadError, open_regular_beneath_nofollow};
+use crowbar_fs::ReadError;
 use image::ImageFormat;
 use serde_json::Value;
-use std::{io::Read, os::unix::fs::MetadataExt, path::Path};
+use std::path::Path;
 
 pub(super) struct Bundle<'a> {
     pub(super) manifest: Value,
@@ -64,6 +65,17 @@ impl<'a> Bundle<'a> {
 
     pub(super) fn image(&self, folder: &str, file: &Field<'_>, limit: u64) -> Result<Vec<u8>> {
         let name = filename(file)?;
+        let local = Path::new(folder).join(name);
+        let read_error = |error, file_limit| match error {
+            ReadError::TooLarge { .. } if limit < file_limit => file.invalid("images across the chain exceed 128 MiB"),
+            error => ValidationError::read(&file.path, error),
+        };
+        if folder != "previews" && artwork::is_recipe(&local) {
+            let bytes = read(self.root, &local, limit.min(MAX_RECIPE_BYTES))
+                .map_err(|error| read_error(error, MAX_RECIPE_BYTES))?;
+            Recipe::decode(&bytes).map_err(|error| file.invalid(error))?;
+            return Ok(bytes);
+        }
         let extension = Path::new(name).extension().and_then(|s| s.to_str()).unwrap_or_default();
         let format = match extension.to_ascii_lowercase().as_str() {
             "png" => ImageFormat::Png,
@@ -74,7 +86,6 @@ impl<'a> Bundle<'a> {
             "tif" | "tiff" => ImageFormat::Tiff,
             _ => return Err(file.invalid("expected a PNG, JPEG, BMP, GIF, WebP or TIFF image")),
         };
-        let local = Path::new(folder).join(name);
         let bytes = read(self.root, &local, limit)
             .or_else(|error| {
                 if folder == "backgrounds"
@@ -89,12 +100,7 @@ impl<'a> Bundle<'a> {
                 }
                 Err(error)
             })
-            .map_err(|error| match error {
-                ReadError::TooLarge { .. } if limit < images::MAX_FILE => {
-                    file.invalid("images across the chain exceed 128 MiB")
-                }
-                error => ValidationError::read(&file.path, error),
-            })?;
+            .map_err(|error| read_error(error, images::MAX_FILE))?;
         if image::guess_format(&bytes).ok() != Some(format) {
             return Err(file.invalid("image data does not match the filename"));
         }
@@ -109,17 +115,4 @@ fn filename<'a>(field: &Field<'a>) -> Result<&'a str> {
         return Err(field.invalid("expected a plain local filename of at most 255 bytes"));
     }
     Ok(name)
-}
-
-fn read(root: &Path, name: &Path, limit: u64) -> std::result::Result<Vec<u8>, ReadError> {
-    let (file, meta) = open_regular_beneath_nofollow(root, name, Some(limit))?;
-    if meta.nlink() != 1 {
-        return Err(ReadError::NotRegularFile);
-    }
-    let mut bytes = Vec::with_capacity(meta.len() as usize);
-    file.take(limit + 1).read_to_end(&mut bytes)?;
-    if bytes.len() as u64 > limit {
-        return Err(ReadError::TooLarge { max_bytes: limit });
-    }
-    Ok(bytes)
 }

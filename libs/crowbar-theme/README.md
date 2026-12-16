@@ -14,6 +14,7 @@ Pure Rust theming library for CrowbarOS with zero GPUI or Wayland dependencies.
 - **Built-in choices** ([`src/preferences.rs`](src/preferences.rs)) give Studio Settings and the command their theme, wallpaper, motion and Studio Mode values. The saved record also keeps the selected design and its unmasked palette.
 - **Appearance identity** (`ThemeStore::load_identity`) pairs the active catalog ID and theme background with the built-in wallpaper choice or the revision and origin of the displayed pixels. Studio Mode neutralizes colors and keeps the catalog selection. The [shared cases](tests/fixtures/saved-appearance/README.md) cover two dark IDs, personal and bundled images, a retained image from a different theme and unmarked pixels.
 - **Wallpaper** ([`src/wallpaper.rs`](src/wallpaper.rs)) defines bounded RGBA files. The 32-byte header holds an eight-byte signature, two little-endian 32-bit dimensions and a fresh 16-byte revision. Catalog apply uses `CBWPBG02` and Viewer uses `CBWPPH02`. An unmarked `CBWPRG01` image has unknown origin. Viewer can restore the built-in selection through the appearance actions.
+- **[Wallpaper recipes](#wallpaper-recipes)** keep generated designs editable with a seed, bounded controls and six sRGB colors.
 - **[Procedural wallpaper](#procedural-wallpaper)** draws bundled artwork at the physical display size with the optional `procedural` feature.
 - **Per-app config renderers** (`src/generators.rs`): `render_ghostty` (`crowbaros/ghostty.conf`), `render_foot_ini` (`foot/theme.ini`), `render_gtk_css` (`gtk-3.0/colors.css`, `gtk-4.0/colors.css`), and `render_gtk_settings`, which sets GTK 3's dark preference, `gtk-application-prefer-dark-theme`, in `gtk-3.0/settings.ini` and keeps the person's other GTK settings.
 
@@ -482,7 +483,9 @@ bundle is independent of the person's saved appearance.
 - The manifest and each variant file are limited to 256 KiB each. A bundle
   can name up to 16 variants, 16 wallpapers and 16 previews. References use
   plain filenames of at most 255 bytes. The
-  [image limits](../../apps/theme-studio/README.md) apply to each file.
+  [image limits](../../apps/theme-studio/README.md#pictures-and-contrast) apply
+  to raster images. A [wallpaper recipe](#wallpaper-recipes) has its own
+  1 KiB limit. Previews must be raster images.
   The validator refuses links, special files, missing or corrupt images
   and repeated file destinations within a group. V1 retains `backgrounds/`
   and the built-in wallpaper mapping.
@@ -519,6 +522,27 @@ selected wallpapers or combined credits longer than 128 characters.
 The private draft keeps the child's ID and version. Give a changed design a
 new release and review rights before publication. V1 imports have no release
 version and cannot be flattened directly.
+
+## Wallpaper recipes
+
+Use [`artwork::Recipe`](src/artwork.rs) with a resolved palette and
+[settings](../../docs/appearance/theme-spec.md#wallpaper-recipes) to capture
+a design. `encode` and `decode` work without a renderer. Both bundle
+versions allow the same recipe as a wallpaper. The v2 mapping and
+attribution rules also apply to recipes.
+
+Enable `procedural` to call `recipe.render(width, height, &cancelled)`
+on a worker. The [painters](src/procedural/artwork.rs) sample a centered
+16:9 cover crop and return opaque sRGB RGBA8. Choose 1 to 4,096 pixels
+per edge and at most 4,194,304 pixels altogether. One frame takes up to
+16 MiB for pixels plus a table of up to 4,096 columns. The renderer
+checks cancellation before allocating, while preparing columns and on
+each row. Invalid sizes, failed allocation and cancellation return `None`.
+The caller owns the finished image.
+
+The [fixtures](tests/artwork.rs) pin all seven version 1 results at
+160 × 90 with Nord and seed 104729. Preserve the drawing rules for
+existing recipes. Give incompatible drawing rules a new recipe version.
 
 ## Procedural wallpaper
 

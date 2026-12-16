@@ -49,9 +49,13 @@ Aim for five images per original family. Include a signature composition,
 landscape, abstraction, minimal study and restrained branded artwork.
 Offer a solid color too. Judge each under a working window, behind the
 dock and on wide and narrow crops. Keep high-detail regions away from
-busy controls. Use local procedural gradients, geometry, contours,
-landscapes, grain, waves and patterns with reproducible seeds and controls
-for complexity, contrast and placement. A static result costs no idle frames.
+busy controls. [Generate](../../apps/theme-studio/README.md#generate-a-wallpaper)
+offers gradients, geometry, contours, landscapes, grain, waves and patterns.
+Show all seven with the same controls and colors in a wide window. A
+narrow window keeps the preview visible as the person moves through
+the controls. A check marks the chosen style and a dashed outline marks
+keyboard focus. Changing the seed, composition, contrast or complexity
+requests a fresh preview. A finished picture costs no idle frames.
 
 ## Independent choices
 

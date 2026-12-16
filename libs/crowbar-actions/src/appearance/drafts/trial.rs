@@ -3,10 +3,10 @@
 use super::{DraftSummary, storage};
 use crate::{
     ActionError,
-    appearance::{AppearancePaths, ThemeTrial, WallpaperOrigin, load_for_edit, pictures},
+    appearance::{AppearancePaths, ThemeTrial, load_for_edit},
 };
 use crowbar_protocol::launcher::{DraftChoice, DraftReview};
-use crowbar_theme::{Appearance, SCHEMA_VERSION, Theme, images};
+use crowbar_theme::{Appearance, SCHEMA_VERSION, Theme};
 use sha2::{Digest, Sha256};
 
 impl DraftSummary {
@@ -29,9 +29,7 @@ impl DraftSummary {
             return Ok(None);
         };
         let dir = storage::directory(paths)?.join(&self.info.id);
-        let bytes = self.assets[index].verified_bytes(&dir, index)?;
-        let image = images::wallpaper_pixels(bytes).map_err(ActionError::invalid_input)?;
-        pictures::encode(WallpaperOrigin::Bundled, image.width(), image.height(), image.as_raw()).map(Some)
+        self.assets[index].wallpaper(&dir, index).map(Some)
     }
 }
 

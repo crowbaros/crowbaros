@@ -1,0 +1,97 @@
+// SPDX-License-Identifier: MIT
+
+use super::{Column, Rgb, Study, clamp, falloff, noise, random, smooth, wave};
+
+pub(super) fn ridges(study: &Study, x: f32) -> [f32; 7] {
+    let count = 3 + study.detail * 2;
+    let mut lines = [0.; 7];
+    for (i, line) in lines.iter_mut().take(count).enumerate() {
+        let k = i as f32 / (count - 1) as f32;
+        let seed = study.seed.wrapping_add(i as u32);
+        let pitch = 2.8 + 2. * random(seed, 1, 2);
+        let mut h = 0.0;
+        let mut scale = pitch;
+        let mut amplitude = 0.16;
+        for octave in 0..(6 + study.detail) {
+            let a = x * scale + study.phase;
+            let j = a.floor() as i32;
+            let t = a - a.floor();
+            let value = random(seed, j, octave as i32) * (1. - t) + random(seed, j + 1, octave as i32) * t;
+            h += (value - 0.5) * amplitude;
+            scale *= 2.12;
+            amplitude *= 0.55;
+        }
+        let slope = 0.09 * wave(x * 0.64 + study.phase + i as f32 * 0.37);
+        let low = study.horizon + 0.095 + (0.77 - study.horizon) * k;
+        *line = low + h + slope * (0.42 + 0.6 * k) - 0.22 * x.abs().min(0.86);
+    }
+    lines
+}
+
+pub(super) fn landscape(study: &Study, column: &Column, y: f32) -> Rgb {
+    let x = column.x;
+    let v = y - study.horizon;
+    let day = smooth(-0.56, 0.22, v);
+    let sun = study.gold.mix(study.light, 0.24);
+    let high = study.paper.mix(study.sky, 0.085 + 0.34 * day);
+    let mut color = high.mix(study.accent, 0.39 * day);
+    let glow = falloff(x * 1.88, (v - 0.05) * 3.8);
+    color = color.mix(study.plum, 0.24 * day + 0.16 * glow);
+    color = color.mix(sun, 0.62 * glow);
+    let rim = (x * x + v * v).sqrt() - 0.108 * study.size;
+    let disk = sun.mix(study.light, 0.52 * smooth(0.1, -0.1, v));
+    color = color.mix(disk, study.cover(rim));
+    let cloud = noise(study.seed, x * 4.4, v * 53.);
+    color = color.mix(study.ink, 0.105 * day * smooth(0.07, 0.47, cloud));
+    let count = 3 + study.detail * 2;
+    let drift = 0.036 * wave(x * 0.83 + study.phase) + 0.017 * cloud;
+    for (i, &ridge) in column.lines.iter().take(count).enumerate() {
+        let k = i as f32 / (count - 1) as f32;
+        let base = study.horizon + 0.1 + (0.77 - study.horizon) * k;
+        let fog = smooth(-0.08, 0.1, y - base + drift) * (1. - k);
+        let stone = study.sky.mix(study.accent, 0.14 + 0.68 * k);
+        let face = stone.mix(study.plum, 0.24 * (1. - k)).mix(sun, glow * 0.32);
+        let depth = 0.49 * (1. - k) + 0.21 * fog + 0.035;
+        color = color.mix(study.paper.mix(face, depth), study.cover(ridge - y));
+    }
+    color
+}
+
+pub(super) fn crests(study: &Study, x: f32) -> [f32; 7] {
+    let mut lines = [0.; 7];
+    for (i, sample) in lines.iter_mut().take(3 + 2 * study.detail).enumerate() {
+        let k = i as f32 / (2 + study.detail * 2) as f32;
+        let phase = study.phase + 0.24 * k;
+        let rise = wave(x * (0.55 + study.tilt * 0.35) + phase);
+        let ripple = wave(x * 1.17 + 0.6 - k * 0.16 + study.phase);
+        *sample = study.horizon + 0.34 * k + study.size * (0.156 * rise + 0.064 * ripple);
+    }
+    lines
+}
+
+pub(super) fn waves(study: &Study, column: &Column, y: f32) -> Rgb {
+    let x = column.x;
+    let light = falloff(x * 1.22, (y - study.horizon - 0.1) * 1.6);
+    let mut color = study.paper.mix(study.sky, 0.16 * light);
+    let count = 3 + 2 * study.detail;
+    for (i, &edge) in column.lines.iter().take(count).enumerate() {
+        let k = i as f32 / (count - 1) as f32;
+        let d = y - edge;
+        let height = 0.27 - 0.09 * k;
+        if d < -study.pixel || d > height {
+            continue;
+        }
+        let t = clamp(d / height);
+        let hue = study
+            .plum
+            .mix(study.accent, smooth(0., 0.65, k))
+            .mix(study.sky, smooth(0.62, 1., k));
+        let sheen = 0.68 + 0.32 * wave(x * 0.59 + 0.07 + study.phase - 0.21 * k);
+        let silk = hue.mix(study.paper, 0.95 * smooth(0., 0.68, t));
+        let lip = 0.85 * study.keyline(d, 0.0026) + 0.25 * falloff(0., t * 38.);
+        let face = silk.mix(study.ink, lip);
+        let fade = (1. - t) * (0.22 + 0.76 * light) * (0.35 + 0.65 * sheen);
+        color = color.mix(face, fade * study.cover(-d));
+    }
+    color
+}

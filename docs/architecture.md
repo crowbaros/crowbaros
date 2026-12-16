@@ -520,6 +520,10 @@ result through the same bounded decoder. The color editor samples that
 local preview or the draft's own palette. [Color plans](../libs/crowbar-theme/src/editing/)
 resolve role links, locks, companion tones and correction proposals in
 `crowbar-theme`. The desktop and Editor draw the shared readable colors.
+[Generated wallpapers](appearance/theme-spec.md#wallpaper-recipes) keep
+a versioned recipe with the settings and source colors. Theme Studio
+draws previews on a worker. The appearance actions prepare static pixels
+for a trial or Apply. The shell uses the usual bounded wallpaper transfer.
 The [draft simulator](../apps/theme-studio/README.md#compare-drafts)
 renders the shared review scenes with two palettes. Browsing the scenes
 works without a running desktop. A live preview is a separate request for a

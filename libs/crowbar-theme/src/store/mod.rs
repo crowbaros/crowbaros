@@ -17,7 +17,7 @@ pub use revisions::{
     Personalization, PersonalizationDraft, SavedAppearance, ThemeFavorite, WallpaperEdit,
 };
 
-pub use backgrounds::{SHELL_ASSETS_DIR, ShellAssetName, builtin_background_path, shell_asset_path};
+pub use backgrounds::{SHELL_ASSETS_DIR, ShellAssetName, builtin_background_path, read_recipe, shell_asset_path};
 
 use crate::{
     ActiveTheme, SCHEMA_VERSION, Theme,
@@ -29,6 +29,7 @@ use std::{
     collections::BTreeMap,
     ffi::OsStr,
     fs, io,
+    io::Read,
     os::unix::fs::MetadataExt,
     path::{Path, PathBuf},
 };
@@ -312,6 +313,20 @@ fn scan_theme_dir(dir: &Path) -> Vec<Theme> {
         out.push(theme);
     }
     out
+}
+
+pub(crate) fn read_bundle_file(root: &Path, name: &Path, limit: u64) -> Result<Vec<u8>, crowbar_fs::ReadError> {
+    use crowbar_fs::{ReadError, open_regular_beneath_nofollow};
+    let (file, meta) = open_regular_beneath_nofollow(root, name, Some(limit))?;
+    if meta.nlink() != 1 {
+        return Err(ReadError::NotRegularFile);
+    }
+    let mut bytes = Vec::with_capacity(meta.len() as usize);
+    file.take(limit.saturating_add(1)).read_to_end(&mut bytes)?;
+    if bytes.len() as u64 > limit {
+        return Err(ReadError::TooLarge { max_bytes: limit });
+    }
+    Ok(bytes)
 }
 
 pub(super) fn read_bounded(path: &Path, max_bytes: u64) -> Result<Vec<u8>, String> {

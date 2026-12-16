@@ -193,6 +193,29 @@ pub fn format_human(id: ActionId, output: &Value) -> String {
             |_| output.to_string(),
             |page| {
                 let mut lines = page.drafts.iter().map(draft).collect::<Vec<_>>();
+                if let Some(wallpapers) = page.wallpapers {
+                    for (index, art) in wallpapers.iter().enumerate() {
+                        let selected = if page.drafts.first().and_then(|row| row.selected) == Some(index) {
+                            " · first"
+                        } else {
+                            ""
+                        };
+                        lines.push(art.map_or_else(
+                            || format!("{index}  Image{selected}"),
+                            |recipe| {
+                                let s = recipe.settings;
+                                format!(
+                                    "{index}  {} · seed {} · {} · {} contrast · {} complexity{selected}",
+                                    s.generator.label(),
+                                    s.seed,
+                                    s.composition.label(),
+                                    s.contrast.label(),
+                                    s.complexity.label()
+                                )
+                            },
+                        ));
+                    }
+                }
                 if let Some(colors) = page.colors {
                     if let Some(tone) = colors.partner {
                         lines.push(format!("Companion · {}", tone.label()));

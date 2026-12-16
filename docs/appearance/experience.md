@@ -185,6 +185,14 @@ the accent and choose Dark, Light or Paper. Name the result and choose
 **Save draft**. Reopen it from **Drafts**. **Save as new theme…** copies
 the design to **Themes**, where **Apply** is a separate action.
 
+Choose [**Generate**](../../apps/theme-studio/README.md#generate-a-wallpaper)
+to draw a wallpaper from the draft colors. Pick a style and change the
+seed to explore layouts. Move the main detail with **Composition**,
+then set **Contrast** and **Complexity**. **Add wallpaper** selects
+the result in the draft. **Edit wallpaper** reopens the saved settings
+and colors. Try the current draft colors, update the wallpaper or keep
+both with **Add as new**. Escape discards the preview.
+
 Open [**Edit colors**](../../apps/theme-studio/README.md#edit-colors)
 to choose a role and see its uses. Inspect the linked value, type a
 color, pick a tone or sample the draft picture. Lock colors to hold them

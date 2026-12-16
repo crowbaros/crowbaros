@@ -364,4 +364,18 @@ fn aggregate_image_limit_counts_previews_and_ancestor_bytes_before_decode() {
     let validation = validate_bundle(&path, Some(&parent)).unwrap_err();
     assert_eq!(validation.path(), error.path());
     assert_eq!(validation.to_string(), error.to_string());
+
+    let recipe = crate::artwork::Recipe::new(crate::artwork::Settings::default(), &builtin::nord().colors)
+        .encode()
+        .unwrap();
+    child["wallpapers"]["scene"] = json!({"file":"ridge.cbart"});
+    write(&path, &child);
+    fs::write(path.join("wallpapers/ridge.cbart"), &recipe).unwrap();
+    let remaining = size - recipe.len() as u64;
+    last.set_len(remaining).unwrap();
+    assert!(resolve_bundle(&path, &catalog).is_ok());
+    last.set_len(remaining + 1).unwrap();
+    let error = validate_bundle(&path, Some(&parent)).unwrap_err();
+    assert_eq!(error.path(), "wallpapers.scene.file");
+    assert!(error.to_string().contains("128 MiB"), "{error}");
 }

@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MIT
 
 use super::{SYSTEM_THEMES_DIR, ThemeStore, atomic_write, collection, contained, read_bounded};
-use crate::{Theme, is_builtin_id, preferences::Wallpaper, slugify, validate_filename, validate_slug};
+use crate::{Theme, artwork, is_builtin_id, preferences::Wallpaper, slugify, validate_filename, validate_slug};
 use std::{
     fs,
     path::{Path, PathBuf},
@@ -192,6 +192,18 @@ impl BuiltinFolders {
     }
 }
 
+/// Read a bounded wallpaper recipe without following links for parsing or a digest comparison.
+pub fn read_recipe(path: &Path) -> Result<Vec<u8>, String> {
+    let invalid = || "Choose a local wallpaper recipe of at most 1 KiB without links.".to_owned();
+    let root = path
+        .parent()
+        .filter(|dir| !dir.as_os_str().is_empty())
+        .unwrap_or(Path::new("."));
+    let name = path.file_name().ok_or_else(invalid)?;
+    crowbar_fs::refuse_symlink_ancestors(root).map_err(|_| invalid())?;
+    super::read_bundle_file(root, Path::new(name), artwork::MAX_RECIPE_BYTES).map_err(|_| invalid())
+}
+
 pub(super) fn copy_background_image(src: &Path, dest_dir: &Path, existing: &[String]) -> Result<String, String> {
     if !src.is_file() {
         return Err(format!(
@@ -203,7 +215,7 @@ pub(super) fn copy_background_image(src: &Path, dest_dir: &Path, existing: &[Str
         .extension()
         .and_then(|e| e.to_str())
         .map(str::to_ascii_lowercase)
-        .filter(|e| SUPPORTED_IMAGE_EXTS.contains(&e.as_str()))
+        .filter(|e| SUPPORTED_IMAGE_EXTS.contains(&e.as_str()) || e == artwork::EXTENSION)
         .ok_or_else(|| {
             format!(
                 "Unsupported background image format '{}': expected png, jpg, jpeg, webp, bmp, gif, tif, or tiff.",
@@ -230,7 +242,13 @@ pub(super) fn copy_background_image(src: &Path, dest_dir: &Path, existing: &[Str
     }
     validate_filename(&candidate)?;
 
-    let bytes = read_bounded(src, 64 * 1024 * 1024)?;
+    let bytes = if ext == artwork::EXTENSION {
+        let bytes = read_recipe(src)?;
+        artwork::Recipe::decode(&bytes)?;
+        bytes
+    } else {
+        read_bounded(src, 64 * 1024 * 1024)?
+    };
     atomic_write(&dest_dir.join(&candidate), &bytes)?;
     Ok(candidate)
 }
