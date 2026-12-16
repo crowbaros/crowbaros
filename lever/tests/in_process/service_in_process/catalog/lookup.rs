@@ -1,3 +1,5 @@
+mod project_probes;
+
 use super::*;
 use serde_json::Value;
 use std::time::Instant;
@@ -694,31 +696,35 @@ fn a_harness_search_cannot_follow_an_alias_out_of_both_unresolved_projects() {
 }
 
 #[test]
-fn a_harness_search_rechecks_the_folder_before_returning_choices_or_probing_efforts() {
-    for search in ["", "org/neon-8"] {
-        let dir = TempDir::new();
-        let book = TempDir::new();
-        let (mut svc, handle, mut log, caller) = in_project(&dir, &book);
-        caller.begin(&mut svc, &mut log, 5, json!({"search":search}));
-        let deadline = Instant::now() + Duration::from_secs(3);
-        while handle.spawns() == 1 {
-            assert!(svc.on_wake(&mut log).replies.is_empty());
-            assert!(Instant::now() < deadline);
-            std::thread::yield_now();
-        }
-        replace_project(&dir, &book);
-        finish_models(&mut svc, &handle, &mut log, &book, neon());
-        let refused = received(&mut svc, &mut log, 5);
-        assert_eq!(refused["ok"], false, "{refused}");
-        assert!(refused["text"].as_str().unwrap().contains("folder"));
-        assert!(!refused.to_string().contains("neon"));
-        assert!(handle.take_calls().is_empty());
-        std::fs::remove_dir(&book.0).unwrap();
-        std::fs::rename(dir.0.join("Original"), &book.0).unwrap();
-        caller.begin(&mut svc, &mut log, 6, json!({}));
-        let result = payload(&received(&mut svc, &mut log, 6));
-        assert_eq!(result["instances"][0]["default_model"], "org/neon-8");
-    }
+fn a_refresh_without_a_registered_project_keeps_efforts_seen_during_the_read() {
+    let dir = TempDir::new();
+    let (mut svc, handle, mut log, _) = build_service(&dir, full_capabilities(), None);
+    let caller = Caller::start(&mut svc, &handle, &mut log, &dir);
+    let refresh = json!({"op":"models","cwd":dir.0,"refresh":true});
+    assert!(svc.handle_request(2, true, false, &refresh, &mut log).reply.is_none());
+    handle.push_event(HarnessEvent::Initialized);
+    svc.on_harness_readable(&mut log);
+    let mut live = neon();
+    live.efforts.insert("org/neon-8".into(), levels("high"));
+    handle.push_event(HarnessEvent::CatalogUpdated {
+        thread_id: caller.thread,
+        catalog: Some(live),
+        current_model: None,
+        current_mode: None,
+        effort_changed: false,
+    });
+    svc.on_harness_readable(&mut log);
+    handle.push_event(HarnessEvent::ModelsProbed {
+        cwd: dir.0.to_str().unwrap().into(),
+        result: Ok(neon()),
+    });
+    assert_eq!(
+        svc.on_harness_readable(&mut log).replies[0].message["default"],
+        "org/neon-8"
+    );
+    let query = json!({"op":"efforts","cwd":dir.0,"model":"org/neon-8"});
+    let reply = svc.handle_request(3, true, false, &query, &mut log).reply.unwrap();
+    assert_eq!(reply["efforts"][0]["id"], "high");
 }
 
 #[test]

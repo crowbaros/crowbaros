@@ -111,8 +111,12 @@ impl CatalogChoice {
         &mut self,
         service: &mut Service,
         peer: u64,
+        folders: Option<&[crate::project::Folder]>,
         log: &mut Log,
     ) -> Poll<Result<(), RequestOutcome>> {
+        if let Some(reason) = service.catalog.folder_errors.get(&peer) {
+            return Poll::Ready(Err(error_outcome(ErrorCode::ProjectError, reason)));
+        }
         if service.checking_instances() {
             return Poll::Pending;
         }
@@ -127,8 +131,8 @@ impl CatalogChoice {
             if service
                 .catalog
                 .instance(&self.instance)
-                .and_then(|cat| cat.lookups.get(probe))
-                .is_some_and(|peers| peers.contains_key(&peer))
+                .and_then(|cat| cat.probe(probe))
+                .is_some_and(|pending| pending.waiting(peer))
             {
                 return Poll::Pending;
             }
@@ -143,7 +147,7 @@ impl CatalogChoice {
         } else {
             self.read_models = true;
         }
-        service.probe_catalog(peer, &self.instance, probe.clone(), refresh, log)?;
+        service.probe_catalog(peer, &self.instance, probe.clone(), folders, refresh, log)?;
         self.waiting = Some(probe);
         Poll::Pending
     }

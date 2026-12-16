@@ -85,17 +85,20 @@ fn validation_joins_one_recheck_per_miss_and_never_changes_a_thread() {
     service.update_model_catalog("acp", "/sparse", sparse, true);
     for mode in [None, Some("ask-first")] {
         let mut valid = CatalogChoice::new("acp", "/sparse", Some("neon"), None, mode);
-        assert!(matches!(valid.validate(&mut service, 1, &mut log), Poll::Ready(Ok(()))));
+        assert!(matches!(
+            valid.validate(&mut service, 1, None, &mut log),
+            Poll::Ready(Ok(()))
+        ));
     }
     let mut absent = CatalogChoice::new("absent", "/project", None, None, None);
     refusal(
-        absent.validate(&mut service, 1, &mut log),
+        absent.validate(&mut service, 1, None, &mut log),
         ErrorCode::NoInstance,
         "enabled",
     );
     let mut invalid = CatalogChoice::new("acp", "/project", None, None, Some("unrestricted"));
     refusal(
-        invalid.validate(&mut service, 1, &mut log),
+        invalid.validate(&mut service, 1, None, &mut log),
         ErrorCode::InvalidMode,
         "modes",
     );
@@ -115,18 +118,15 @@ fn validation_joins_one_recheck_per_miss_and_never_changes_a_thread() {
             model: effort.map(|_| model.into()),
         };
         let mut choice = CatalogChoice::new("acp", "/project", Some(model), effort, Some(mode));
-        service
-            .catalog
-            .instance_mut("acp")
-            .lookups
-            .insert(probe.clone(), [(3, false)].into());
-        assert!(choice.validate(&mut service, 1, &mut log).is_pending());
-        assert!(choice.validate(&mut service, 1, &mut log).is_pending());
+        let lookup = |peer| super::super::probes::Reader::Lookup { peer, refresh: false };
+        service.request_probe("acp", probe.clone(), None, lookup(3));
+        assert!(choice.validate(&mut service, 1, None, &mut log).is_pending());
+        assert!(choice.validate(&mut service, 1, None, &mut log).is_pending());
         assert_eq!(
-            service.catalog.instance_mut("acp").lookups.remove(&probe),
-            Some([(1, false), (3, false)].into())
+            service.catalog.instance_mut("acp").take_readers(&probe),
+            [lookup(3), lookup(1)]
         );
-        refusal(choice.validate(&mut service, 1, &mut log), code, hint);
+        refusal(choice.validate(&mut service, 1, None, &mut log), code, hint);
     }
     for (cwd, model, effort) in [
         ("/other", Some("neon"), Some("high")),
@@ -134,13 +134,16 @@ fn validation_joins_one_recheck_per_miss_and_never_changes_a_thread() {
         ("/project", Some("neon"), None),
     ] {
         let mut valid = CatalogChoice::new("acp", cwd, model, effort, Some("plan"));
-        assert!(matches!(valid.validate(&mut service, 1, &mut log), Poll::Ready(Ok(()))));
+        assert!(matches!(
+            valid.validate(&mut service, 1, None, &mut log),
+            Poll::Ready(Ok(()))
+        ));
     }
     service.update_model_catalog("acp", "/project", catalog(None), true);
     let mut empty = CatalogChoice::new("acp", "/project", Some("neon"), Some("low"), None);
     empty.read_efforts = true;
     refusal(
-        empty.validate(&mut service, 1, &mut log),
+        empty.validate(&mut service, 1, None, &mut log),
         ErrorCode::InvalidEffort,
         "low",
     );

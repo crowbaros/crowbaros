@@ -886,6 +886,7 @@ impl Service {
         folders: Option<&[Folder]>,
         log: &mut Log,
     ) -> RequestOutcome {
+        use super::catalog::CatalogDirectory;
         match request {
             ClientRequest::Models {
                 instance,
@@ -895,14 +896,24 @@ impl Service {
             } => self.handle_models(
                 client.peer_id,
                 instance.as_deref(),
-                cwd.as_deref(),
+                CatalogDirectory {
+                    cwd: cwd.as_deref(),
+                    folders,
+                },
                 refresh,
                 include_hidden,
                 log,
             ),
-            ClientRequest::Efforts { instance, model, cwd } => {
-                self.handle_efforts(client.peer_id, instance.as_deref(), cwd.as_deref(), &model, log)
-            }
+            ClientRequest::Efforts { instance, model, cwd } => self.handle_efforts(
+                client.peer_id,
+                instance.as_deref(),
+                CatalogDirectory {
+                    cwd: cwd.as_deref(),
+                    folders,
+                },
+                &model,
+                log,
+            ),
             ClientRequest::Send {
                 thread,
                 project,

@@ -386,7 +386,7 @@ impl Service {
         effort: Option<&str>,
     ) -> impl FnMut(&mut Self, &mut Log) -> std::task::Poll<Result<(), RequestOutcome>> + use<> {
         let mut choice = super::catalog::CatalogChoice::new(instance, cwd, Some(model), effort, None);
-        move |service, log| choice.validate(service, peer, log).map_err(Into::into)
+        move |service, log| choice.validate(service, peer, None, log).map_err(Into::into)
     }
 
     pub fn thread_harness_stale(&self, thread: &str) -> bool {

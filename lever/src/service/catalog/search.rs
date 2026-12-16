@@ -1,6 +1,7 @@
 mod matches;
 
 use super::super::instances::ProjectCheck;
+use super::probes::{FOLDER_BUSY, FOLDER_CHANGED};
 use super::{CatalogChoice, DirectoryOffers, HarnessKey, Log, Service};
 use crate::project::Folder;
 use crowbar_protocol::lever::{HarnessKind, InstanceModelsConfig, InstanceState, is_valid_instance_id};
@@ -180,15 +181,14 @@ impl Search {
         thread: &str,
         cwd: &str,
     ) -> Poll<Result<(), &'static str>> {
-        let changed = "The working folder is missing or changed. Check its location and try again.";
         match &mut self.check {
             FolderCheck::Waiting => Poll::Pending,
             FolderCheck::Checked(result) => {
-                let folders = result.take().ok_or(changed)?;
+                let folders = result.take().ok_or(FOLDER_CHANGED)?;
                 if self.folder.as_ref().is_some_and(|expected| *expected != folders)
                     || !service.recorded().catalog_folder_matches(thread, &folders)
                 {
-                    return Poll::Ready(Err(changed));
+                    return Poll::Ready(Err(FOLDER_CHANGED));
                 }
                 self.folder = Some(folders);
                 self.check = FolderCheck::Needed;
@@ -204,7 +204,7 @@ impl Search {
                     reserved,
                 };
                 if service.check_project_folders(peer, check).reply.is_some() {
-                    return Poll::Ready(Err("Lever could not check the working folder. Try again shortly."));
+                    return Poll::Ready(Err(FOLDER_BUSY));
                 }
                 self.check = FolderCheck::Waiting;
                 Poll::Pending
@@ -272,7 +272,10 @@ impl Search {
             Phase::Probing { .. } | Phase::Matching(_) => {}
         }
         if let Phase::Probing { checks, lazy } = &mut self.phase {
-            checks.retain_mut(|choice| choice.validate(service, peer, log).is_pending());
+            checks.retain_mut(|choice| choice.validate(service, peer, self.folder.as_deref(), log).is_pending());
+            if let Some(reason) = service.catalog.folder_errors.get(&peer) {
+                return Poll::Ready(Err(reason));
+            }
             if checks.is_empty() {
                 let mut snapshot = service.catalog_snapshot(cwd, &self.query)?;
                 if self.query.refresh {

@@ -1,4 +1,8 @@
-use super::{CatalogState, ErrorCode, HarnessKey, Log, RequestOutcome, Service, error_outcome};
+use super::super::instances::ProjectCheck;
+use super::{
+    EffortOption, EffortTarget, ErrorCode, Folder, HarnessKey, InstanceCatalog, Log, ModelCatalog, ModelChange,
+    PeerReply, RequestOutcome, Service, default_cwd, error_outcome, error_reply,
+};
 use crate::keyring::Keyring;
 use crowbar_protocol::lever::SecretValue;
 use std::os::fd::{AsRawFd, RawFd};
@@ -28,28 +32,369 @@ impl ReadingKeys {
     }
 }
 
-#[derive(Clone, Eq, Hash, PartialEq)]
+#[derive(Clone, Eq, PartialEq)]
 pub(super) struct Probe {
     pub(super) dir: String,
     pub(super) model: Option<String>,
 }
 
-impl CatalogState {
-    pub(super) fn stop_lookup(&mut self, peer: u64) {
-        for cat in self.by_instance.values_mut() {
-            cat.refreshed.remove(&peer);
-            cat.lookups.retain(|_, peers| {
-                peers.remove(&peer);
-                !peers.is_empty()
-            });
-            if cat.lookups.is_empty() {
-                cat.reading_keys = None;
-            }
+pub(super) const FOLDER_CHANGED: &str = "The working folder is missing or changed. Check its location and try again.";
+pub(super) const FOLDER_BUSY: &str = "Lever could not check the working folder. Try again shortly.";
+
+pub(in crate::service) enum ProbeAnswer {
+    Models(String, Result<ModelCatalog, String>),
+    Efforts(EffortTarget, Result<Vec<EffortOption>, String>),
+}
+
+enum Stage {
+    Starting,
+    Checking(u64, Option<Box<ProbeAnswer>>),
+    Reading,
+    Discard,
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub(super) enum Reader {
+    Models {
+        peer: u64,
+        include_hidden: bool,
+        refresh: bool,
+    },
+    Efforts(u64),
+    Lookup {
+        peer: u64,
+        refresh: bool,
+    },
+    SetModel(ModelChange),
+    Background(Option<String>),
+}
+
+impl Reader {
+    pub(super) fn peer(&self) -> Option<u64> {
+        match self {
+            Self::Models { peer, .. } | Self::Lookup { peer, .. } | Self::Efforts(peer) => Some(*peer),
+            Self::SetModel(change) => Some(change.peer_id),
+            Self::Background(_) => None,
+        }
+    }
+
+    pub(super) fn lookup(&self) -> Option<u64> {
+        match self {
+            Self::Lookup { peer, .. } => Some(*peer),
+            _ => None,
+        }
+    }
+
+    fn thread(&self) -> Option<&str> {
+        match self {
+            Self::SetModel(change) => Some(&change.thread_id),
+            Self::Background(thread) => thread.as_deref(),
+            _ => None,
+        }
+    }
+
+    pub(super) fn refusal(&self, code: &ErrorCode, reason: &str) -> Option<PeerReply> {
+        if self.lookup().is_some() {
+            return None;
+        }
+        Some(PeerReply {
+            peer_id: self.peer()?,
+            message: error_reply(code.clone(), reason),
+            subscribe: None,
+        })
+    }
+}
+
+pub(super) struct PendingProbe {
+    pub(super) target: Probe,
+    pub(super) readers: Vec<Reader>,
+    expected: Option<Vec<Folder>>,
+    stage: Stage,
+}
+
+impl PendingProbe {
+    pub(super) fn forget(&mut self, remove: &impl Fn(&Reader) -> bool) -> bool {
+        self.readers.retain(|r| !remove(r));
+        if !self.readers.is_empty() {
+            return true;
+        }
+        if matches!(self.stage, Stage::Reading | Stage::Discard) && self.target.dir != default_cwd() {
+            self.stage = Stage::Discard;
+            self.expected = None;
+            return true;
+        }
+        false
+    }
+
+    pub(super) fn waiting(&self, peer: u64) -> bool {
+        self.readers.iter().any(|r| r.lookup() == Some(peer))
+    }
+
+    pub(super) fn refreshing(&self) -> bool {
+        self.readers.iter().any(|r| {
+            matches!(
+                r,
+                Reader::Models { refresh: true, .. } | Reader::Lookup { refresh: true, .. }
+            )
+        })
+    }
+}
+
+impl InstanceCatalog {
+    pub(super) fn probe(&self, target: &Probe) -> Option<&PendingProbe> {
+        self.probes.iter().find(|p| p.target == *target)
+    }
+
+    fn probe_mut(&mut self, target: &Probe) -> Option<&mut PendingProbe> {
+        self.probes.iter_mut().find(|p| p.target == *target)
+    }
+
+    pub(super) fn take_readers(&mut self, target: &Probe) -> Vec<Reader> {
+        let Some(pos) = self.probes.iter().position(|p| p.target == *target) else {
+            return Vec::new();
+        };
+        self.probes.remove(pos).readers
+    }
+
+    pub(super) fn forget_lookups(&mut self) {
+        self.reading_keys = None;
+        self.probes.retain_mut(|p| {
+            p.readers
+                .retain(|r| !matches!(r, Reader::Lookup { .. } | Reader::Background(_)));
+            !p.readers.is_empty()
+        });
+    }
+}
+
+impl Probe {
+    pub(super) fn models(dir: String) -> Self {
+        Self { dir, model: None }
+    }
+
+    pub(super) fn efforts(target: &EffortTarget) -> Self {
+        Self {
+            dir: target.cwd.clone(),
+            model: Some(target.model.clone()),
         }
     }
 }
 
 impl Service {
+    fn refuse_folder_reader(&mut self, reader: &Reader, reason: &'static str) {
+        if let Some(peer) = reader.lookup() {
+            self.catalog.folder_errors.insert(peer, reason);
+        } else if let Some(reply) = reader.refusal(&ErrorCode::ProjectError, reason) {
+            self.reply_later(reply);
+        }
+    }
+
+    fn refuse_folder_probe(&mut self, instance: &str, probe: &Probe, reason: &'static str) {
+        for reader in self.catalog.instance_mut(instance).take_readers(probe) {
+            self.refuse_folder_reader(&reader, reason);
+        }
+    }
+
+    pub(super) fn request_probe(&mut self, instance: &str, target: Probe, folders: Option<&[Folder]>, reader: Reader) {
+        let expected = folders.filter(|_| target.dir != default_cwd());
+        let cat = self.catalog.instance_mut(instance);
+        if let Some(pending) = cat.probe_mut(&target) {
+            if let (Some(first), Some(next)) = (&pending.expected, expected)
+                && first != next
+            {
+                self.refuse_folder_reader(&reader, FOLDER_CHANGED);
+                return;
+            }
+            if pending.expected.is_none() && !matches!(pending.stage, Stage::Reading) {
+                pending.expected = expected.map(<[_]>::to_vec);
+            }
+            if !matches!(reader, Reader::Background(_) | Reader::Lookup { .. }) || !pending.readers.contains(&reader) {
+                pending.readers.push(reader);
+            }
+            return;
+        }
+        cat.probes.push(PendingProbe {
+            target: target.clone(),
+            readers: vec![reader],
+            expected: expected.map(<[_]>::to_vec),
+            stage: Stage::Starting,
+        });
+        if self
+            .probe_harness(instance)
+            .is_some_and(crate::harness::Harness::is_initialized)
+        {
+            if expected.is_some() {
+                self.send_probe(instance, &target);
+            } else {
+                self.begin_probe(instance, target);
+            }
+        }
+    }
+
+    pub(in crate::service) fn start_probes(&mut self, instance: &str) {
+        let cat = self.catalog.instance_mut(instance);
+        cat.reading_keys = None;
+        let probes: Vec<_> = cat
+            .probes
+            .iter()
+            .filter(|p| matches!(p.stage, Stage::Starting))
+            .map(|p| p.target.clone())
+            .collect();
+        for probe in probes {
+            self.begin_probe(instance, probe);
+        }
+    }
+
+    fn begin_probe(&mut self, instance: &str, probe: Probe) {
+        if probe.dir == default_cwd() {
+            self.send_probe(instance, &probe);
+            return;
+        }
+        let Ok(reserved) = self.recorded().reserved_project_folders() else {
+            self.refuse_folder_probe(instance, &probe, FOLDER_BUSY);
+            return;
+        };
+        if reserved.is_empty()
+            && self
+                .catalog
+                .instance(instance)
+                .and_then(|c| c.probe(&probe))
+                .is_none_or(|p| p.expected.is_none())
+        {
+            self.send_probe(instance, &probe);
+        } else {
+            self.check_probe_folder(instance, probe, reserved, None);
+        }
+    }
+
+    fn send_probe(&mut self, instance: &str, probe: &Probe) {
+        if self.slot_is_stale(&HarnessKey::Probe(instance.to_owned())) || self.any_free_models_stale_for(instance) {
+            let readers = self.catalog.instance_mut(instance).take_readers(probe);
+            self.reply_later_all(readers.iter().filter_map(|r| {
+                r.refusal(
+                    &ErrorCode::Working,
+                    "The harness settings are changing. Try again shortly.",
+                )
+            }));
+            return;
+        }
+        let Some(pending) = self.catalog.instance_mut(instance).probe_mut(probe) else {
+            return;
+        };
+        pending.stage = Stage::Reading;
+        if let Some(harness) = self.probe_harness_mut(instance) {
+            match &probe.model {
+                Some(model) => harness.probe_efforts(&probe.dir, model),
+                None => harness.probe_models(&probe.dir),
+            }
+        }
+    }
+
+    fn check_probe_folder(
+        &mut self,
+        instance: &str,
+        probe: Probe,
+        reserved: Vec<Folder>,
+        answer: Option<Box<ProbeAnswer>>,
+    ) {
+        self.catalog.next_folder_check += 1;
+        let check = self.catalog.next_folder_check;
+        let job = ProjectCheck::Probe {
+            instance: instance.to_owned(),
+            cwd: probe.dir.clone(),
+            check,
+            reserved,
+        };
+        if self.start_project_check(None, job).reply.is_some() {
+            self.refuse_folder_probe(instance, &probe, FOLDER_BUSY);
+        } else if let Some(work) = self.catalog.instance_mut(instance).probe_mut(&probe) {
+            work.stage = Stage::Checking(check, answer);
+        }
+    }
+
+    pub(in crate::service) fn check_probe_answer(
+        &mut self,
+        instance: &str,
+        answer: ProbeAnswer,
+    ) -> Option<ProbeAnswer> {
+        let probe = match &answer {
+            ProbeAnswer::Models(dir, _) => Probe::models(dir.clone()),
+            ProbeAnswer::Efforts(target, _) => Probe::efforts(target),
+        };
+        if probe.dir == default_cwd() {
+            return Some(answer);
+        }
+        let cat = self.catalog.instance_mut(instance);
+        if let Some(pending) = cat.probe_mut(&probe) {
+            match pending.stage {
+                Stage::Discard => {
+                    if pending.readers.is_empty() {
+                        cat.take_readers(&probe);
+                    } else {
+                        pending.stage = Stage::Starting;
+                        self.begin_probe(instance, probe);
+                    }
+                    return None;
+                }
+                Stage::Reading => {}
+                Stage::Starting | Stage::Checking(..) => return None,
+            }
+        }
+        let Ok(reserved) = self.recorded().reserved_project_folders() else {
+            self.refuse_folder_probe(instance, &probe, FOLDER_BUSY);
+            return None;
+        };
+        if self
+            .catalog
+            .instance(instance)?
+            .probe(&probe)
+            .is_some_and(|p| p.expected.is_some())
+        {
+            self.check_probe_folder(instance, probe, reserved, Some(Box::new(answer)));
+            None
+        } else if reserved.is_empty() {
+            Some(answer)
+        } else {
+            self.refuse_folder_probe(instance, &probe, FOLDER_CHANGED);
+            None
+        }
+    }
+
+    pub(in crate::service) fn finish_probe_check(
+        &mut self,
+        instance: &str,
+        check: u64,
+        folders: Option<Vec<Folder>>,
+    ) -> Option<ProbeAnswer> {
+        let pending = &self.catalog.instance(instance)?.probes;
+        let index = pending
+            .iter()
+            .position(|p| matches!(p.stage, Stage::Checking(id, _) if id == check))?;
+        let work = &pending[index];
+        let probe = work.target.clone();
+        let Some(folders) = folders.filter(|f| {
+            work.expected.as_ref().is_none_or(|expected| expected == f)
+                && work
+                    .readers
+                    .iter()
+                    .filter_map(Reader::thread)
+                    .all(|thread| self.recorded().catalog_folder_matches(thread, f))
+        }) else {
+            self.refuse_folder_probe(instance, &probe, FOLDER_CHANGED);
+            return None;
+        };
+        let work = &mut self.catalog.instance_mut(instance).probes[index];
+        let Stage::Checking(_, answer) = &mut work.stage else {
+            return None;
+        };
+        if let Some(answer) = answer.take() {
+            Some(*answer)
+        } else {
+            work.expected = Some(folders);
+            self.send_probe(instance, &probe);
+            None
+        }
+    }
+
     pub(in super::super) fn checking_instances(&self) -> bool {
         self.instances.checking()
     }
@@ -65,12 +410,12 @@ impl Service {
         let mut ready = Vec::new();
         for (id, cat) in &mut self.catalog.by_instance {
             if let Some(keys) = &cat.reading_keys
-                && cat.lookups.values().any(|peers| peers.contains_key(&peer))
+                && cat.probes.iter().any(|p| p.waiting(peer))
             {
                 match keys.result.try_recv() {
                     Err(mpsc::TryRecvError::Empty) => continue,
                     Ok(Some(values)) => ready.push((id.clone(), values)),
-                    _ => cat.lookups.clear(),
+                    _ => cat.forget_lookups(),
                 }
                 cat.reading_keys = None;
             }
@@ -83,13 +428,13 @@ impl Service {
                 .filter(|_| !self.slot_is_stale(&key) && !self.any_free_models_stale_for(&id))
                 .map(|inst| crate::settings::to_harness_config_with_secrets(&inst, &values));
             if config.is_none() || self.ensure_harness_with_config(key, &id, config, log).is_err() {
-                self.catalog.instance_mut(&id).lookups.clear();
+                self.catalog.instance_mut(&id).forget_lookups();
             }
         }
     }
 
     pub(in super::super) fn cancel_catalog_lookup(&mut self, peer: u64) {
-        self.catalog.stop_lookup(peer);
+        self.catalog.forget_readers(peer, |r| r.lookup() == Some(peer));
     }
 
     pub(super) fn probe_catalog(
@@ -97,6 +442,7 @@ impl Service {
         peer: u64,
         instance: &str,
         probe: Probe,
+        folders: Option<&[Folder]>,
         refresh: bool,
         log: &mut Log,
     ) -> Result<(), RequestOutcome> {
@@ -109,36 +455,23 @@ impl Service {
         if self.any_free_models_stale_for(instance) || self.slot_is_stale(&key) {
             return Err(failed("The harness is unavailable."));
         }
-        let pending_selection = self
-            .catalog
-            .pending_set_models
-            .iter()
-            .any(|m| !m.in_flight_on_session && m.instance_id == instance && m.dir == probe.dir);
         let cat = self.catalog.instance_mut(instance);
-        if let Some(peers) = cat.lookups.get_mut(&probe) {
-            if refresh && !peers.values().any(|v| *v) {
+        let reader = Reader::Lookup { peer, refresh };
+        if let Some(pending) = cat.probe(&probe)
+            && (pending.readers.iter().any(|r| r.lookup().is_some()) || pending.refreshing())
+        {
+            if refresh && !pending.refreshing() {
                 return Err(busy());
             }
-            *peers.entry(peer).or_default() |= refresh;
+            self.request_probe(instance, probe, folders, reader);
             return Ok(());
         }
-        let pending = match &probe.model {
-            None => {
-                pending_selection
-                    || cat.pending_models.iter().any(|(_, _, dir)| *dir == probe.dir)
-                    || cat.probe_wanted.contains(&probe.dir)
-            }
-            Some(model) => {
-                let target = super::EffortTarget::new(&probe.dir, model);
-                cat.pending_efforts.iter().any(|(_, t)| t == &target) || cat.background_effort_probes.contains(&target)
-            }
-        };
         let reread = cat.offers.get(&probe.dir).is_some_and(|offers| match &probe.model {
             Some(model) => offers.efforts().contains_key(model),
             None => offers.models().is_some(),
         });
         if (refresh || reread) && self.probe_harness(instance).is_some() {
-            if !pending && !self.slot_has_active_work(&key) {
+            if !self.slot_has_active_work(&key) {
                 self.stop_harness_slot(&key, "to read the current harness choices", log);
             } else {
                 return Err(busy());
@@ -150,27 +483,12 @@ impl Service {
                 cat.reading_keys =
                     Some(ReadingKeys::start(self.instances.keyring(), inst.id, inst.sensitive_env).map_err(failed)?);
             }
-            cat.lookups.entry(probe).or_default().insert(peer, refresh);
-            return Ok(());
+        } else {
+            self.ensure_harness(key.clone(), instance, log)
+                .map_err(|_| failed("The harness could not start."))?;
+            self.clear_idle_since(&key);
         }
-        self.ensure_harness(key.clone(), instance, log)
-            .map_err(|_| failed("The harness could not start."))?;
-        self.clear_idle_since(&key);
-        self.catalog
-            .instance_mut(instance)
-            .lookups
-            .entry(probe.clone())
-            .or_default()
-            .insert(peer, refresh);
-        if !pending
-            && let Some(harness) = self.probe_harness_mut(instance)
-            && harness.is_initialized()
-        {
-            match &probe.model {
-                Some(model) => harness.probe_efforts(&probe.dir, model),
-                None => harness.probe_models(&probe.dir),
-            }
-        }
+        self.request_probe(instance, probe, folders, reader);
         Ok(())
     }
 }

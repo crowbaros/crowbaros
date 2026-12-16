@@ -6,6 +6,8 @@ mod probes;
 mod search;
 mod selection;
 
+pub(super) use probes::ProbeAnswer;
+use probes::{Probe, Reader};
 pub(super) use search::Search;
 pub(super) use selection::CatalogChoice;
 
@@ -18,6 +20,7 @@ use super::{HarnessKey, SendClient, Service};
 use crate::factory;
 use crate::harness::{self, EffortOption, EffortSelector, EffortTarget, HarnessCommand, ModelCatalog};
 use crate::log::Log;
+use crate::project::Folder;
 use crate::store::{PendingMoveUpdate, SameSessionTarget, ThreadMeta};
 use crowbar_protocol::lever::{
     AccessMode, CHOOSE_ACCESS, CONFIGURED_ACCESS, ClientRequest, ErrorCode, Event as WireEvent, HarnessInstanceConfig,
@@ -51,11 +54,6 @@ pub(super) struct PendingSetModel {
     pub(super) instance_id: String,
     pub(super) thread_id: String,
     pub(super) model: String,
-    /// The working directory whose Models the change waits for.
-    dir: String,
-    /// True when `session/set_config_option` is already in flight on an active
-    /// session; false when waiting on the harness's Model catalogue probe.
-    in_flight_on_session: bool,
     /// True when the client explicitly passed `instance` in `SetModel`.
     pub(super) requested_instance: bool,
     /// The Model the session goes back to if the change lands after the turn
@@ -66,7 +64,26 @@ pub(super) struct PendingSetModel {
     pub(super) reverting: bool,
 }
 
+#[derive(Debug, PartialEq, Eq)]
+pub(super) struct ModelChange {
+    pub(super) peer_id: u64,
+    pub(super) thread_id: String,
+    pub(super) model: String,
+    pub(super) requested_instance: bool,
+}
+
+#[derive(Default)]
+pub(super) struct ModelReaders {
+    pub(super) queries: Vec<(u64, bool)>,
+    pub(super) changes: Vec<ModelChange>,
+}
+
 type Efforts = HashMap<String, Vec<EffortOption>>;
+
+pub(super) struct CatalogDirectory<'a> {
+    pub(super) cwd: Option<&'a str>,
+    pub(super) folders: Option<&'a [Folder]>,
+}
 
 #[derive(Clone, serde::Serialize, serde::Deserialize)]
 enum DirectoryOffers {
@@ -129,31 +146,23 @@ struct InstanceCatalog {
     /// The Models offered in each working directory Lever has read them for.
     offers: HashMap<String, Arc<DirectoryOffers>>,
     models_refresh_pending: BTreeSet<Option<String>>,
-    /// Peers waiting for a `models` reply on this instance:
-    /// `(peer_id, include_hidden, dir)`.
-    pending_models: Vec<(u64, bool, String)>,
-    lookups: HashMap<probes::Probe, HashMap<u64, bool>>,
+    probes: Vec<probes::PendingProbe>,
     reading_keys: Option<probes::ReadingKeys>,
     /// The harness last started for this instance says it can take a message
     /// into a turn under way.
     steering: bool,
-    /// Peers that wait for a Model's effort levels on this instance.
-    pending_efforts: Vec<(u64, EffortTarget)>,
-    /// Models whose effort levels are being probed in the background to
-    /// reconcile a tentative effort held across a pending move.
-    background_effort_probes: HashSet<EffortTarget>,
     /// The commands this instance's probe session last reported.
     commands: Option<Vec<HarnessCommand>>,
     /// Whether this instance's probe harness has already completed a probe for
     /// what it offers.
     commands_probed: bool,
-    /// What this instance offers is to be read once its probe harness is initialized.
-    probe_wanted: BTreeSet<String>,
 }
 
 #[derive(Default)]
 pub(super) struct CatalogState {
     by_instance: HashMap<String, InstanceCatalog>,
+    next_folder_check: u64,
+    folder_errors: HashMap<u64, &'static str>,
     checking: Vec<(SendClient, ClientRequest)>,
     /// Commands each thread's own session last reported.
     thread_commands: HashMap<String, Vec<HarnessCommand>>,
@@ -196,16 +205,13 @@ impl CatalogState {
         if let Some(cat) = self.by_instance.get_mut(instance_id) {
             cat.offers.clear();
             cat.unverified.clear();
-            cat.lookups.clear();
-            cat.reading_keys = None;
+            cat.forget_lookups();
             cat.fingerprint = None;
             cat.suspended = None;
             cat.probed_defaults.clear();
             cat.refreshed.clear();
-            cat.background_effort_probes.clear();
             cat.commands = None;
             cat.commands_probed = false;
-            cat.probe_wanted.clear();
             cat.models_refresh_pending.clear();
         }
     }
@@ -218,36 +224,22 @@ impl CatalogState {
     pub(super) fn has_active_work_for(&self, key: &HarnessKey) -> bool {
         match key {
             HarnessKey::Thread(tid) => {
-                self.pending_set_models
-                    .iter()
-                    .any(|p| p.in_flight_on_session && p.thread_id == *tid)
+                self.pending_set_models.iter().any(|p| p.thread_id == *tid)
                     || self.pending_set_modes.iter().any(|p| p.thread_id == *tid)
                     || self.has_mode_in_flight(tid)
             }
-            HarnessKey::Probe(instance_id) => {
-                self.by_instance.get(instance_id).is_some_and(|cat| {
-                    !cat.lookups.is_empty()
-                        || !cat.pending_models.is_empty()
-                        || !cat.pending_efforts.is_empty()
-                        || !cat.background_effort_probes.is_empty()
-                        || !cat.probe_wanted.is_empty()
-                }) || self
-                    .pending_set_models
-                    .iter()
-                    .any(|p| !p.in_flight_on_session && p.instance_id == *instance_id)
-            }
+            HarnessKey::Probe(instance_id) => self
+                .instance(instance_id)
+                .is_some_and(|cat| cat.probes.iter().any(|p| !p.readers.is_empty())),
             HarnessKey::Title(_) => false,
         }
     }
 
     pub(super) fn clear_on_all_harnesses_stopped_for(&mut self, instance_id: &str) {
         if let Some(cat) = self.by_instance.get_mut(instance_id) {
-            cat.lookups.clear();
-            cat.reading_keys = None;
-            cat.background_effort_probes.clear();
+            cat.forget_lookups();
             cat.commands = None;
             cat.commands_probed = false;
-            cat.probe_wanted.clear();
             cat.models_refresh_pending.clear();
         }
     }
@@ -258,198 +250,99 @@ impl CatalogState {
     }
 
     pub(super) fn on_peer_gone(&mut self, peer_id: u64) {
-        self.stop_lookup(peer_id);
         self.checking.retain(|(client, _)| client.peer_id != peer_id);
         for pending in &mut self.pending_set_modes {
             if pending.peer_id == Some(peer_id) {
                 pending.peer_id = None;
             }
         }
-        for cat in self.by_instance.values_mut() {
-            cat.pending_models.retain(|(id, _, _)| *id != peer_id);
-            cat.pending_efforts.retain(|(id, _)| *id != peer_id);
-        }
-        self.pending_set_models.retain_mut(|p| {
-            if p.peer_id == Some(peer_id) {
-                if p.in_flight_on_session {
-                    p.peer_id = None;
-                    true
-                } else {
-                    false
-                }
-            } else {
-                true
+        for pending in &mut self.pending_set_models {
+            if pending.peer_id == Some(peer_id) {
+                pending.peer_id = None;
             }
-        });
+        }
+        self.forget_readers(peer_id, |r| r.peer() == Some(peer_id));
+    }
+
+    fn forget_readers(&mut self, peer: u64, remove: impl Fn(&Reader) -> bool) {
+        self.folder_errors.remove(&peer);
+        for cat in self.by_instance.values_mut() {
+            cat.refreshed.remove(&peer);
+            cat.probes.retain_mut(|p| p.forget(&remove));
+            if !cat
+                .probes
+                .iter()
+                .any(|p| p.readers.iter().any(|r| r.lookup().is_some()))
+            {
+                cat.reading_keys = None;
+            }
+        }
     }
 
     pub(super) fn fail_pending_probe(&mut self, instance_id: &str, message: &str, replies: &mut Vec<PeerReply>) {
         self.refuse_probe_waiters(instance_id, ErrorCode::HarnessError, message, replies);
     }
 
-    /// Refuses each peer that waits on an instance's probe harness: for its
-    /// Models, for a Model's effort levels, or to set a thread's Model once
-    /// the Models are read.
     pub(super) fn refuse_probe_waiters(
         &mut self,
-        instance_id: &str,
+        instance: &str,
         code: ErrorCode,
         message: &str,
         replies: &mut Vec<PeerReply>,
     ) {
-        if let Some(cat) = self.by_instance.get_mut(instance_id) {
-            cat.lookups.clear();
+        if let Some(cat) = self.by_instance.get_mut(instance) {
             cat.reading_keys = None;
-            for (peer_id, _, _) in cat.pending_models.drain(..) {
-                replies.push(PeerReply {
-                    peer_id,
-                    message: error_reply(code.clone(), message),
-                    subscribe: None,
-                });
-            }
-            for (peer_id, _) in cat.pending_efforts.drain(..) {
-                replies.push(PeerReply {
-                    peer_id,
-                    message: error_reply(code.clone(), message),
-                    subscribe: None,
-                });
+            for pending in std::mem::take(&mut cat.probes) {
+                replies.extend(pending.readers.iter().filter_map(|r| r.refusal(&code, message)));
             }
         }
-        self.refuse_set_models_waiting_on_models(instance_id, &code, message, replies);
     }
 
-    /// Refuses each peer that waits for an instance's Models, or to set a
-    /// thread's Model once they are read. A peer that waits for a Model's
-    /// effort levels waits on.
-    pub(super) fn refuse_models_waiters(
-        &mut self,
-        instance_id: &str,
-        code: ErrorCode,
-        message: &str,
-        replies: &mut Vec<PeerReply>,
-    ) {
-        if let Some(cat) = self.by_instance.get_mut(instance_id) {
-            cat.lookups.retain(|probe, _| probe.model.is_some());
-            for (peer_id, _, _) in cat.pending_models.drain(..) {
-                replies.push(PeerReply {
-                    peer_id,
-                    message: error_reply(code.clone(), message),
-                    subscribe: None,
-                });
-            }
-        }
-        self.refuse_set_models_waiting_on_models(instance_id, &code, message, replies);
-    }
-
-    fn refuse_set_models_waiting_on_models(
-        &mut self,
-        instance_id: &str,
-        code: &ErrorCode,
-        message: &str,
-        replies: &mut Vec<PeerReply>,
-    ) {
-        let mut remaining = Vec::new();
-        for item in std::mem::take(&mut self.pending_set_models) {
-            if item.in_flight_on_session || item.instance_id != instance_id {
-                remaining.push(item);
-            } else if let Some(peer_id) = item.peer_id {
-                replies.push(PeerReply {
-                    peer_id,
-                    message: error_reply(code.clone(), message),
-                    subscribe: None,
-                });
-            }
-        }
-        self.pending_set_models = remaining;
-    }
-
-    /// Refuses each peer that waits for an instance's Models in `dir`, or to
-    /// set a thread's Model once they are read.
     pub(super) fn refuse_models_waiters_in(
         &mut self,
-        instance_id: &str,
+        instance: &str,
         dir: &str,
-        code: &ErrorCode,
+        code: ErrorCode,
         message: &str,
         replies: &mut Vec<PeerReply>,
     ) {
-        let mut refused: Vec<u64> = self
-            .take_models_waiters(instance_id, dir)
-            .into_iter()
-            .map(|(peer_id, _)| peer_id)
-            .collect();
-        let mut remaining = Vec::new();
-        for item in std::mem::take(&mut self.pending_set_models) {
-            if !item.in_flight_on_session && item.instance_id == instance_id && item.dir == dir {
-                refused.extend(item.peer_id);
-            } else {
-                remaining.push(item);
-            }
-        }
-        self.pending_set_models = remaining;
-        replies.extend(refused.into_iter().map(|peer_id| PeerReply {
-            peer_id,
-            message: error_reply(code.clone(), message),
-            subscribe: None,
-        }));
+        let readers = self.instance_mut(instance).take_readers(&Probe::models(dir.into()));
+        replies.extend(readers.iter().filter_map(|r| r.refusal(&code, message)));
     }
 
-    pub(super) fn replace_refreshed_offers(&mut self, instance: &str, dir: &str) {
-        let Some(cat) = self.by_instance.get_mut(instance) else {
-            return;
-        };
-        for (probe, readers) in &cat.lookups {
-            if probe.dir == dir && probe.model.is_none() && readers.values().any(|refresh| *refresh) {
-                cat.refreshed
-                    .extend(readers.iter().filter_map(|(&peer, &refresh)| refresh.then_some(peer)));
-                cat.offers.remove(dir);
-                cat.unverified.remove(dir);
-                cat.probed_defaults.remove(dir);
+    pub(super) fn take_models_waiters(&mut self, instance: &str, dir: &str) -> ModelReaders {
+        let cat = self.instance_mut(instance);
+        let mut replace = false;
+        let mut waiters = ModelReaders::default();
+        for reader in cat.take_readers(&Probe::models(dir.into())) {
+            match reader {
+                Reader::Models {
+                    peer,
+                    include_hidden,
+                    refresh,
+                } => {
+                    waiters.queries.push((peer, include_hidden));
+                    replace |= refresh;
+                }
+                Reader::Lookup { peer, refresh: true } => {
+                    cat.refreshed.insert(peer);
+                    replace = true;
+                }
+                Reader::SetModel(change) => waiters.changes.push(change),
+                _ => {}
             }
         }
-    }
-
-    /// Takes the peers that wait for an instance's Models in `dir`, each with
-    /// whether it asked for the hidden ones too.
-    pub(super) fn take_models_waiters(&mut self, instance_id: &str, dir: &str) -> Vec<(u64, bool)> {
-        let Some(cat) = self.by_instance.get_mut(instance_id) else {
-            return Vec::new();
-        };
-        cat.lookups.retain(|probe, _| probe.dir != dir || probe.model.is_some());
-        let mut waiting = Vec::new();
-        cat.pending_models.retain(|(peer_id, include_hidden, wanted)| {
-            if wanted == dir {
-                waiting.push((*peer_id, *include_hidden));
-                false
-            } else {
-                true
-            }
-        });
-        waiting
-    }
-
-    /// Takes each change of a thread's Model that waited for an instance's
-    /// Models in `dir` to be read, in the order they were asked.
-    pub(super) fn take_set_models_waiting_on_models(&mut self, instance_id: &str, dir: &str) -> Vec<PendingSetModel> {
-        let mut waiting = Vec::new();
-        let mut remaining = Vec::new();
-        for item in std::mem::take(&mut self.pending_set_models) {
-            if item.in_flight_on_session || item.instance_id != instance_id || item.dir != dir {
-                remaining.push(item);
-            } else {
-                waiting.push(item);
-            }
+        if replace {
+            cat.offers.remove(dir);
+            cat.unverified.remove(dir);
+            cat.probed_defaults.remove(dir);
         }
-        self.pending_set_models = remaining;
-        waiting
+        waiters
     }
 
     /// Takes the change of Model that is on its way to a thread's session.
     pub(super) fn take_set_model_on_session(&mut self, thread_id: &str) -> Option<PendingSetModel> {
-        let pos = self
-            .pending_set_models
-            .iter()
-            .position(|p| p.in_flight_on_session && p.thread_id == thread_id)?;
+        let pos = self.pending_set_models.iter().position(|p| p.thread_id == thread_id)?;
         Some(self.pending_set_models.remove(pos))
     }
 
@@ -459,7 +352,7 @@ impl CatalogState {
         let pos = self
             .pending_set_models
             .iter()
-            .position(|p| p.in_flight_on_session && p.peer_id.is_none() && p.thread_id == thread_id)?;
+            .position(|p| p.peer_id.is_none() && p.thread_id == thread_id)?;
         Some(self.pending_set_models.remove(pos))
     }
 
@@ -471,8 +364,6 @@ impl CatalogState {
             instance_id,
             thread_id: thread_id.to_string(),
             model,
-            dir: String::new(),
-            in_flight_on_session: true,
             requested_instance: false,
             revert_to: None,
             reverting: true,
@@ -494,64 +385,18 @@ impl CatalogState {
             instance_id,
             thread_id: thread_id.to_string(),
             model,
-            dir: String::new(),
-            in_flight_on_session: true,
             requested_instance: false,
             revert_to,
             reverting: false,
         });
     }
 
-    /// What an instance's probe harness, now initialized, is to read: the
-    /// working directories whose Models are wanted, and each Model whose
-    /// effort levels a peer or background reconciliation waits for.
-    pub(super) fn take_probe_wants(&mut self, instance_id: &str) -> (Vec<String>, Vec<EffortTarget>) {
-        let mut dirs: Vec<String> = self
-            .pending_set_models
-            .iter()
-            .filter(|p| !p.in_flight_on_session && p.instance_id == instance_id)
-            .map(|p| p.dir.clone())
-            .collect();
-        let cat = self.instance_mut(instance_id);
-        cat.reading_keys = None;
-        dirs.extend(std::mem::take(&mut cat.probe_wanted));
-        dirs.extend(cat.pending_models.iter().map(|(_, _, dir)| dir.clone()));
-        dirs.extend(cat.lookups.keys().filter(|p| p.model.is_none()).map(|p| p.dir.clone()));
-        let mut unique = Vec::new();
-        for dir in dirs {
-            if !unique.contains(&dir) {
-                unique.push(dir);
-            }
-        }
-        let mut models = Vec::new();
-        let lookups = cat
-            .lookups
-            .keys()
-            .filter_map(|p| Some(EffortTarget::new(&p.dir, p.model.as_ref()?)));
-        for model in cat
-            .pending_efforts
-            .iter()
-            .map(|(_, m)| m)
-            .chain(&cat.background_effort_probes)
-            .cloned()
-            .chain(lookups)
-        {
-            if !models.contains(&model) {
-                models.push(model);
-            }
-        }
-        (unique, models)
-    }
-
     /// Nothing waits to be read by an instance's probe harness, which is
     /// gone.
     pub(super) fn probe_harness_gone(&mut self, instance_id: &str) {
         if let Some(cat) = self.by_instance.get_mut(instance_id) {
-            cat.lookups.clear();
-            cat.reading_keys = None;
-            cat.probe_wanted.clear();
+            cat.forget_lookups();
             cat.models_refresh_pending.clear();
-            cat.background_effort_probes.clear();
         }
     }
 
@@ -574,12 +419,6 @@ impl CatalogState {
 
     pub(super) fn forget_thread_commands(&mut self, thread_id: &str) {
         self.thread_commands.remove(thread_id);
-    }
-
-    pub(super) fn finish_background_effort_probe(&mut self, instance_id: &str, target: &EffortTarget) {
-        if let Some(cat) = self.by_instance.get_mut(instance_id) {
-            cat.background_effort_probes.remove(target);
-        }
     }
 
     pub(super) fn take_matching_tentative_efforts(
@@ -617,19 +456,15 @@ impl CatalogState {
     }
 
     /// Takes the peers that wait for a Model's effort levels on an instance.
-    pub(super) fn take_efforts_waiters(&mut self, instance_id: &str, target: &EffortTarget) -> Vec<u64> {
-        self.by_instance.get_mut(instance_id).map_or_default(|cat| {
-            cat.lookups
-                .retain(|probe, _| probe.dir != target.cwd || probe.model.as_ref() != Some(&target.model));
-            let w: Vec<u64> = cat
-                .pending_efforts
-                .iter()
-                .filter(|(_, wanted)| wanted == target)
-                .map(|(peer_id, _)| *peer_id)
-                .collect();
-            cat.pending_efforts.retain(|(_, wanted)| wanted != target);
-            w
-        })
+    pub(super) fn take_efforts_waiters(&mut self, instance: &str, target: &EffortTarget) -> Vec<u64> {
+        self.instance_mut(instance)
+            .take_readers(&Probe::efforts(target))
+            .into_iter()
+            .filter_map(|r| match r {
+                Reader::Efforts(peer) => Some(peer),
+                _ => None,
+            })
+            .collect()
     }
 
     pub(super) fn commands_for(&self, thread: &str) -> Option<&[HarnessCommand]> {
@@ -707,7 +542,7 @@ impl CatalogState {
     pub(super) fn fail_pending_for_thread(&mut self, thread_id: &str, message: &str, replies: &mut Vec<PeerReply>) {
         let mut remaining_set_models = Vec::new();
         for item in self.pending_set_models.drain(..) {
-            if item.in_flight_on_session && item.thread_id == thread_id {
+            if item.thread_id == thread_id {
                 if let Some(peer_id) = item.peer_id {
                     replies.push(PeerReply {
                         peer_id,
@@ -759,6 +594,12 @@ impl CatalogState {
 
     pub(super) fn has_pending_set_model(&self, thread_id: &str) -> bool {
         self.pending_set_models.iter().any(|p| p.thread_id == thread_id)
+            || self
+                .by_instance
+                .values()
+                .flat_map(|c| &c.probes)
+                .flat_map(|p| &p.readers)
+                .any(|r| matches!(r, Reader::SetModel(change) if change.thread_id == thread_id))
     }
 
     pub(super) fn has_mode_in_flight(&self, thread_id: &str) -> bool {
@@ -985,7 +826,7 @@ impl Service {
         &mut self,
         peer_id: u64,
         requested_instance: Option<&str>,
-        cwd: Option<&str>,
+        destination: CatalogDirectory<'_>,
         refresh: bool,
         include_hidden: bool,
         log: &mut Log,
@@ -995,6 +836,7 @@ impl Service {
             Err(outcome) => return outcome,
         };
         let instance_id = inst.id.clone();
+        let CatalogDirectory { cwd, folders } = destination;
         let dir = self.models_dir(&instance_id, cwd);
 
         if self.any_free_models_stale_for(&instance_id) {
@@ -1014,9 +856,19 @@ impl Service {
         });
         let restart =
             refresh || (empty_cached && (!factory::describe(inst.kind).models_follow_cwd || !others_hold_models));
+        let checked = folders.is_some() && dir != default_cwd();
         if restart && !self.slot_has_active_work(&probe_key) {
             if self.probe_harness(&instance_id).is_some() {
                 self.stop_harness_slot(&probe_key, "to refresh Models", log);
+            }
+        } else if refresh && checked {
+            if !self
+                .catalog
+                .instance(&instance_id)
+                .and_then(|c| c.probe(&Probe::models(dir.clone())))
+                .is_some_and(probes::PendingProbe::refreshing)
+            {
+                return error_outcome(ErrorCode::Working, "The harness is busy. Try again shortly.");
             }
         } else if refresh && self.probe_harness(&instance_id).is_some() {
             self.catalog
@@ -1024,7 +876,7 @@ impl Service {
                 .models_refresh_pending
                 .insert(cwd.map(|_| dir.clone()));
         }
-        if refresh || empty_cached {
+        if !checked && (refresh || empty_cached) {
             let scope = (!refresh || cwd.is_some()).then_some(dir.as_str());
             self.forget_offers(&instance_id, scope, log);
         }
@@ -1045,15 +897,16 @@ impl Service {
             return error_outcome(ErrorCode::HarnessError, &err);
         }
         self.clear_idle_since(&probe_key);
-        self.catalog
-            .instance_mut(&instance_id)
-            .pending_models
-            .push((peer_id, include_hidden, dir.clone()));
-        if let Some(harness) = self.probe_harness_mut(&instance_id)
-            && harness.is_initialized()
-        {
-            harness.probe_models(&dir);
-        }
+        self.request_probe(
+            &instance_id,
+            Probe::models(dir),
+            folders,
+            Reader::Models {
+                peer: peer_id,
+                include_hidden,
+                refresh: checked && (refresh || empty_cached),
+            },
+        );
         RequestOutcome {
             reply: None,
             subscribe: None,
@@ -1070,12 +923,7 @@ impl Service {
             return;
         }
         self.clear_idle_since(&probe_key);
-        match self.probe_harness_mut(instance_id) {
-            Some(harness) if harness.is_initialized() => harness.probe_models(&dir),
-            _ => {
-                self.catalog.instance_mut(instance_id).probe_wanted.insert(dir);
-            }
-        }
+        self.request_probe(instance_id, Probe::models(dir), None, Reader::Background(None));
     }
 
     pub(super) fn handle_commands(
@@ -1124,7 +972,7 @@ impl Service {
         let probing = self
             .catalog
             .instance(&instance_id)
-            .is_some_and(|c| !c.probe_wanted.is_empty())
+            .is_some_and(|c| c.probes.iter().any(|p| p.target.model.is_none()))
             || self
                 .probe_harness(&instance_id)
                 .is_some_and(crate::harness::Harness::probing_models);
@@ -1142,7 +990,7 @@ impl Service {
         &mut self,
         peer_id: u64,
         requested_instance: Option<&str>,
-        cwd: Option<&str>,
+        destination: CatalogDirectory<'_>,
         model: &str,
         log: &mut Log,
     ) -> RequestOutcome {
@@ -1158,6 +1006,7 @@ impl Service {
                 "Lever is restarting the harness after its settings changed; try again when active turns finish.",
             );
         }
+        let CatalogDirectory { cwd, folders } = destination;
         let dir = self.models_dir(&instance_id, cwd);
         if let Some(catalog) = self.model_catalog(&instance_id, &dir)
             && catalog.supported
@@ -1178,15 +1027,15 @@ impl Service {
             return error_outcome(ErrorCode::HarnessError, &err);
         }
         self.clear_idle_since(&probe_key);
-        self.catalog
-            .instance_mut(&instance_id)
-            .pending_efforts
-            .push((peer_id, EffortTarget::new(&dir, model)));
-        if let Some(harness) = self.probe_harness_mut(&instance_id)
-            && harness.is_initialized()
-        {
-            harness.probe_efforts(&dir, model);
-        }
+        self.request_probe(
+            &instance_id,
+            Probe {
+                dir,
+                model: Some(model.into()),
+            },
+            folders,
+            Reader::Efforts(peer_id),
+        );
         RequestOutcome {
             reply: None,
             subscribe: None,
@@ -1565,32 +1414,31 @@ impl Service {
         }
         let target = EffortTarget::new(dir, model_id);
         self.catalog.set_tentative_effort(thread_id, target_id, &target, effort);
-        self.trigger_background_effort_probe(target_id, &target, log);
+        self.trigger_background_effort_probe(thread_id, target_id, &target, log);
         Some(effort.to_string())
     }
 
-    fn trigger_background_effort_probe(&mut self, instance_id: &str, target: &EffortTarget, log: &mut Log) {
+    fn trigger_background_effort_probe(
+        &mut self,
+        thread: &str,
+        instance_id: &str,
+        target: &EffortTarget,
+        log: &mut Log,
+    ) {
         if self.any_free_models_stale_for(instance_id) {
             return;
         }
-        let already = self.catalog.instance(instance_id).is_some_and(|c| {
-            c.background_effort_probes.contains(target) || c.pending_efforts.iter().any(|(_, m)| m == target)
-        });
         let probe_key = HarnessKey::Probe(instance_id.to_string());
         if self.ensure_harness(probe_key.clone(), instance_id, log).is_err() {
             return;
         }
         self.clear_idle_since(&probe_key);
-        self.catalog
-            .instance_mut(instance_id)
-            .background_effort_probes
-            .insert(target.clone());
-        if !already
-            && let Some(harness) = self.probe_harness_mut(instance_id)
-            && harness.is_initialized()
-        {
-            harness.probe_efforts(&target.cwd, &target.model);
-        }
+        self.request_probe(
+            instance_id,
+            Probe::efforts(target),
+            None,
+            Reader::Background(Some(thread.into())),
+        );
     }
 
     /// Reconciles threads holding a tentative effort for `(instance_id, model)`
@@ -1705,8 +1553,6 @@ impl Service {
                 instance_id: target_id,
                 thread_id: thread_id.to_string(),
                 model: model.to_string(),
-                dir,
-                in_flight_on_session: true,
                 requested_instance: requested_instance.is_some(),
                 revert_to: None,
                 reverting: false,
@@ -1736,22 +1582,13 @@ impl Service {
             return error_outcome(ErrorCode::HarnessError, &err);
         }
         self.clear_idle_since(&probe_key);
-        self.catalog.pending_set_models.push(PendingSetModel {
-            peer_id: Some(peer_id),
-            instance_id: target_id.clone(),
+        let change = ModelChange {
+            peer_id,
             thread_id: thread_id.to_string(),
             model: model.to_string(),
-            dir: dir.clone(),
-            in_flight_on_session: false,
             requested_instance: requested_instance.is_some(),
-            revert_to: None,
-            reverting: false,
-        });
-        if let Some(harness) = self.probe_harness_mut(&target_id)
-            && harness.is_initialized()
-        {
-            harness.probe_models(&dir);
-        }
+        };
+        self.request_probe(&target_id, Probe::models(dir), None, Reader::SetModel(change));
         RequestOutcome {
             reply: None,
             subscribe: None,

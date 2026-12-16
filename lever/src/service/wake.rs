@@ -151,6 +151,11 @@ impl Service {
                     }
                     continue;
                 }
+                ProjectCheck::Probe { instance, check, .. } => {
+                    let answer = self.finish_probe_check(&instance, check, result.destination.and_then(Result::ok));
+                    effects.extend(self.apply_probe_answer(&HarnessKey::Probe(instance), answer, log));
+                    continue;
+                }
                 ProjectCheck::Folders(_) => self.checked_folders(result.folders, log),
                 ProjectCheck::Make(pending) => self.checked_make_project(&pending, result.prepared, log),
                 ProjectCheck::Assign {

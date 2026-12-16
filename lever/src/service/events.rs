@@ -2,6 +2,7 @@
 //! updates, SQLite writes, and outbound [`Effects`], and sends a thread's
 //! harness what waited for it to start or for the one before it to end.
 
+use super::catalog::ProbeAnswer;
 use super::compaction::shows_usage;
 use super::slots::Held;
 use super::turns::TurnDispatch;
@@ -122,7 +123,9 @@ impl Service {
             HarnessEvent::SteerUncertain { steer } => self.steer_uncertain(steer, log),
             HarnessEvent::Initialized => self.on_initialized(key, log),
             HarnessEvent::InitializeFailed { message } => self.on_initialize_failed(key, &message, log),
-            HarnessEvent::ModelsProbed { cwd, result } => self.on_models_probed(key, &cwd, result, log),
+            HarnessEvent::ModelsProbed { cwd, result } => {
+                self.on_probe_answer(key, ProbeAnswer::Models(cwd, result), log)
+            }
             HarnessEvent::SessionReady {
                 thread_id,
                 session_id,
@@ -166,7 +169,9 @@ impl Service {
                 turn,
                 message,
             } => self.on_effort_set_failed(&thread_id, turn, &message, log),
-            HarnessEvent::EffortsProbed { target, result } => self.on_efforts_probed(key, target, result, log),
+            HarnessEvent::EffortsProbed { target, result } => {
+                self.on_probe_answer(key, ProbeAnswer::Efforts(target, result), log)
+            }
             HarnessEvent::Commands { thread_id, commands } => self.on_commands(key, thread_id, commands),
             HarnessEvent::PermissionRequested {
                 thread_id,
@@ -322,16 +327,7 @@ impl Service {
                 effects.extend(self.dispatch_deletes_for(key, log));
             }
             HarnessKey::Probe(inst_id) => {
-                let inst_id = inst_id.clone();
-                let (dirs, effort_models) = self.catalog.take_probe_wants(&inst_id);
-                if let Some(harness) = self.probe_harness_mut(&inst_id) {
-                    for dir in dirs {
-                        harness.probe_models(&dir);
-                    }
-                    for target in effort_models {
-                        harness.probe_efforts(&target.cwd, &target.model);
-                    }
-                }
+                self.start_probes(inst_id);
                 effects.extend(self.dispatch_deletes_for(key, log));
             }
             HarnessKey::Title(_) => {}
@@ -398,6 +394,27 @@ impl Service {
         effects
     }
 
+    fn on_probe_answer(&mut self, key: &HarnessKey, answer: ProbeAnswer, log: &mut Log) -> Effects {
+        let Some(instance) = self.slot_instance_id(key) else {
+            return Effects::default();
+        };
+        let answer = self.check_probe_answer(&instance, answer);
+        self.apply_probe_answer(key, answer, log)
+    }
+
+    pub(super) fn apply_probe_answer(
+        &mut self,
+        key: &HarnessKey,
+        answer: Option<ProbeAnswer>,
+        log: &mut Log,
+    ) -> Effects {
+        match answer {
+            Some(ProbeAnswer::Models(dir, result)) => self.on_models_probed(key, &dir, result, log),
+            Some(ProbeAnswer::Efforts(target, result)) => self.on_efforts_probed(key, target, result, log),
+            None => Effects::default(),
+        }
+    }
+
     fn on_models_probed(
         &mut self,
         key: &HarnessKey,
@@ -413,20 +430,19 @@ impl Service {
         if self.harnesses.is_env_stale(key) || self.any_free_models_stale_for(&instance_id) {
             let msg = "Lever is restarting the harness after its settings changed; try again when active turns finish.";
             self.catalog
-                .refuse_models_waiters(&instance_id, ErrorCode::Working, msg, &mut effects.replies);
+                .refuse_models_waiters_in(&instance_id, dir, ErrorCode::Working, msg, &mut effects.replies);
             return effects;
         }
         match result {
             Ok(catalog) => {
-                self.catalog.replace_refreshed_offers(&instance_id, dir);
-                self.apply_model_catalog(&instance_id, dir, catalog, true, log, &mut effects);
                 let waiters = self.catalog.take_models_waiters(&instance_id, dir);
+                self.apply_model_catalog(&instance_id, dir, catalog, true, log, &mut effects);
                 let Some(catalog) = self.model_catalog(&instance_id, dir) else {
                     return effects;
                 };
                 let free = self.free_hosted_models_for(&instance_id);
                 let steering = self.catalog.steering(&instance_id);
-                for (peer_id, include_hidden) in waiters {
+                for (peer_id, include_hidden) in waiters.queries {
                     let models = self.customized_models_for(&instance_id, catalog, include_hidden);
                     effects.replies.push(PeerReply {
                         peer_id,
@@ -434,11 +450,9 @@ impl Service {
                         subscribe: None,
                     });
                 }
-                let waiting = self.catalog.take_set_models_waiting_on_models(&instance_id, dir);
-                if !waiting.is_empty()
-                    && let Some(catalog) = self.model_catalog(&instance_id, dir).cloned()
-                {
-                    for item in waiting {
+                if !waiters.changes.is_empty() {
+                    let catalog = catalog.clone();
+                    for item in waiters.changes {
                         let outcome = self.finish_set_model_with_catalog(
                             &instance_id,
                             &item.thread_id,
@@ -447,14 +461,7 @@ impl Service {
                             item.requested_instance,
                             log,
                         );
-                        effects.broadcasts.extend(outcome.broadcasts);
-                        if let (Some(peer_id), Some(reply)) = (item.peer_id, outcome.reply) {
-                            effects.replies.push(PeerReply {
-                                peer_id,
-                                message: reply,
-                                subscribe: outcome.subscribe,
-                            });
-                        }
+                        effects.push_outcome(Some(item.peer_id), outcome);
                     }
                 }
                 if home {
@@ -465,7 +472,7 @@ impl Service {
                 self.catalog.refuse_models_waiters_in(
                     &instance_id,
                     dir,
-                    &ErrorCode::HarnessError,
+                    ErrorCode::HarnessError,
                     &msg,
                     &mut effects.replies,
                 );
@@ -1197,7 +1204,6 @@ impl Service {
             return effects;
         };
         let EffortTarget { cwd: dir, model } = &target;
-        self.catalog.finish_background_effort_probe(&instance_id, &target);
         let waiting = self.catalog.take_efforts_waiters(&instance_id, &target);
         if self.harnesses.is_env_stale(key) || self.any_free_models_stale_for(&instance_id) {
             let msg = "Lever is restarting the harness after its settings changed; try again when active turns finish.";
