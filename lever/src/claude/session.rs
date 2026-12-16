@@ -5,7 +5,7 @@ use super::format::redact_claude_text;
 use super::protocol::{initialize_request, new_uuid_v4};
 use super::transport::{self, ClaudeTransport, prepare_spawn_env, thread_args, unsaved_args, write_private_mcp_config};
 use super::{ClaudeHarness, PendingControl, PendingSessionSpawn};
-use crate::harness::{EffortSelector, HarnessEvent, HarnessSpawnError};
+use crate::harness::{EffortSelector, EffortTarget, HarnessEvent, HarnessSpawnError};
 use crate::mcp;
 use std::path::PathBuf;
 
@@ -185,11 +185,10 @@ impl ClaudeHarness {
         }
     }
 
-    pub(super) fn enqueue_probe_efforts_result(&mut self, model: &str) {
-        self.probing_efforts.remove(model);
-        let levels = self.model_efforts.get(model).cloned().unwrap_or_default();
+    pub(super) fn enqueue_probe_efforts_result(&mut self, target: EffortTarget) {
+        let levels = self.model_efforts.get(&target.model).cloned().unwrap_or_default();
         self.pending_events.push_back(HarnessEvent::EffortsProbed {
-            model: model.to_string(),
+            target,
             result: Ok(levels),
         });
     }

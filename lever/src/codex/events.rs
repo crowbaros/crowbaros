@@ -5,14 +5,14 @@ impl Codex {
         let p = &mut self.protocol;
         while p.work.is_none() {
             let Some(probe) = p.probes.pop_front() else { return };
-            if let Work::Effort(model) = &probe
-                && !p.models.is_empty()
-            {
-                p.report_efforts(model);
-                continue;
-            }
-            if let Work::Probe(cwd) = &probe {
-                p.cwd.clone_from(cwd);
+            match &probe {
+                Work::Effort(target) if p.cwd == target.cwd && !p.models.is_empty() => {
+                    p.report_efforts(target.clone());
+                    continue;
+                }
+                Work::Effort(target) => p.cwd.clone_from(&target.cwd),
+                Work::Probe(cwd) => p.cwd.clone_from(cwd),
+                _ => {}
             }
             p.cursors.clear();
             p.pending.retain(|_, task| !matches!(task, Pending::Extra(_)));
@@ -134,10 +134,10 @@ impl Codex {
                 if let Some(cursor) = result["nextCursor"].as_str() {
                     self.protocol.advance(cursor)?;
                     self.models(Some(cursor));
-                } else if let Some(Work::Effort(model)) = &self.protocol.work {
-                    let model = model.clone();
+                } else if let Some(Work::Effort(target)) = &self.protocol.work {
+                    let target = target.clone();
                     self.protocol.work = None;
-                    self.protocol.report_efforts(&model);
+                    self.protocol.report_efforts(target);
                 } else {
                     if let Some(review) = &self.protocol.review {
                         review.check_models(&self.protocol.models)?;

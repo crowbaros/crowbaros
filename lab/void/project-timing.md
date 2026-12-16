@@ -38,9 +38,9 @@ draft outside the timed interval. Inspect the first trial's captures in order.
 
 | Input | Capture | Expected result |
 | --- | --- | --- |
-| Ctrl+L from an empty draft | `project-01-list.png` | The list shows saved threads. |
+| Ctrl+L from an empty draft | `project-01-list.png` | The list starts with saved project headings when there are any. With 30 projects they fill the visible area. |
 | One wheel step down | `project-02-scroll.png` | The same visible rows move up. |
-| Ctrl+N | `project-03-draft.png` | The message box is empty and ready for input. |
+| Ctrl+N | `project-03-draft.png` | The empty message box has the keyboard and the destination is **No project**. |
 | Type `m` | `project-04-type.png` | The first letter appears without a click. Backspace resets the trial. |
 
 Keep `--runs` (1–30) the same across builds. With eight trials the nearest-rank

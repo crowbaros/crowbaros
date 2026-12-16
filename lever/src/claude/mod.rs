@@ -17,8 +17,9 @@ mod tests;
 use crate::actions::ActionPermission;
 use crate::discovery::SessionDiscoverer;
 use crate::harness::{
-    Departing, EffortOption, EffortSelector, FirstTitleTiming, Harness, HarnessCapabilities, HarnessCommand,
-    HarnessConfig, HarnessEvent, HarnessKindSpec, HarnessLaunchOptions, HarnessSpawnError, ModelCatalog, TurnOutcome,
+    Departing, EffortOption, EffortSelector, EffortTarget, FirstTitleTiming, Harness, HarnessCapabilities,
+    HarnessCommand, HarnessConfig, HarnessEvent, HarnessKindSpec, HarnessLaunchOptions, HarnessSpawnError,
+    ModelCatalog, TurnOutcome,
 };
 use crate::keyring::Keyring;
 use crate::mcp::McpServerSpec;
@@ -271,7 +272,7 @@ pub(crate) struct ClaudeHarness {
     probing_models: bool,
     /// The working directory the last probe for Models was asked for.
     probe_cwd: String,
-    probing_efforts: HashSet<String>,
+    probing_efforts: HashSet<EffortTarget>,
 
     thread_to_session: HashMap<String, String>,
     session_to_thread: HashMap<String, String>,
@@ -1020,12 +1021,12 @@ impl Harness for ClaudeHarness {
         }
     }
 
-    fn probe_efforts(&mut self, _cwd: &str, model: &str) {
-        if !self.probing_efforts.insert(model.to_string()) {
-            return;
-        }
+    fn probe_efforts(&mut self, cwd: &str, model: &str) {
+        let target = EffortTarget::new(cwd, model);
         if self.initialized {
-            self.enqueue_probe_efforts_result(model);
+            self.enqueue_probe_efforts_result(target);
+        } else {
+            self.probing_efforts.insert(target);
         }
     }
 

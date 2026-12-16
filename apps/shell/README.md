@@ -909,11 +909,19 @@ historical behavior evidence, not a current Fedora workflow.
   `thread-menu:copy-thread`, `thread-menu:copy-id`, `thread-menu:archive`,
   and `thread-menu:delete` while it is up, and `thread-rename` is the field a
   title is named in. The drawer offers `add-project`, `project:<id>` for a
-  known project and `choose-project` for an uncertain thread. The project
-  picker adds `project-source:new`, `project-source:folder`,
+  known project and `choose-project` for an uncertain thread. A project
+  heading has `project-heading:<id>` and `new-thread-in:<id>`, with
+  `project-details:<id>` when expanded. A draft has `draft-destination`.
+  The destination picker offers `destination:<id>` and `destination:none`.
+  The project picker adds `project-source:new`, `project-source:folder`,
   `project-source:add-folder`, `project-back`, `project-close`, `project-search`,
   `project-name`, `confirm-make-project`, `project-dir:<path>`,
   `project-use-folder`, `choose-project:<id>` and `choose-project:none`.
+  `project-source:clone` opens `project-clone-remote` and
+  `project-clone-destination`. The steps offer `project-clone-review`,
+  `project-clone-edit`, `project-clone-confirm`, `project-clone-cancel`,
+  `project-clone-error` and `project-clone-open`. Control IDs carry no
+  remote or other input from the form.
   When there are saved projects, `projects` holds their IDs, names, primary
   paths and any additional folders. While the picker shows a project’s
   folders, `inspected_project` holds its ID. A control scrolled out of view
@@ -921,8 +929,9 @@ historical behavior evidence, not a current Fedora workflow.
   While the surface is a window, `popped_out` is true, `drawer_output` is
   null, and the bounds are from the window's corner.
 - The drawer has a thread list and a thread view. **Threads**, `/threads`, or
-  `Ctrl+L` returns to the list: one list of every thread, newest activity
-  first. Each row has three lines. The first names the thread's project
+  `Ctrl+L` returns to the list. Saved project headings come first, then
+  drafts and threads in order of latest activity. Each thread row has
+  three lines. The first names the thread's project
   or says **Choose project** or **No project**. Lever supplies membership
   with the thread list. A thread can work outside home and still have no
   project. At the right the row says how the thread stands: working, waiting for the
@@ -958,9 +967,10 @@ historical behavior evidence, not a current Fedora workflow.
   the thread in front stays in front. An item that cannot be taken now stays
   in its place, dimmed. Up, Down, Enter, Right, Left, and Escape work the menu, a press off
   it puts it away, and it opens inside the surface at any width.
-  **New thread**, `/new`, or `Ctrl+N` starts in the person's home; terminal
-  threads keep their
-  terminal's working directory. Summoning returns to the view left behind.
+- **New thread**, `/new`, or `Ctrl+N` opens a draft in **No project**.
+  Its first message starts in the person's home, even after working in a
+  project. A terminal thread keeps its terminal's working directory.
+  Summoning returns to the view left behind.
   Opening a record reads Lever's history without starting its harness. Tab and
   Shift+Tab move among controls; Enter activates the focused control.
 - A thread's waits that outlast their turn, and its schedules, are listed
@@ -999,9 +1009,48 @@ historical behavior evidence, not a current Fedora workflow.
   **Create folder** asks for a name and shows the destination under
   `~/Projects` before Enter confirms creation. Escape goes back one step.
   The close button or a click outside the picker closes it.
-- Opening a project leaves the current thread and its draft in place.
-  A question in a new thread still starts at home. When Lever finds more
-  than one possible project for a thread, **Choose project** or
+- **Clone a Git repository** accepts an HTTPS or Git SSH address without
+  credentials, or an absolute local path. The field hides an incomplete
+  or invalid address. Tab moves to the suggested folder under home.
+  Enter a different path starting with `/` or `~/` to put the clone
+  elsewhere. The parent folder must exist and the destination must be new.
+  **Review clone** or Enter shows the remote and full destination.
+  Use Page Up and Page Down to read long paths. **Edit** or Escape
+  returns to the form. **Clone and open** or `Ctrl+Enter` asks the
+  [launcher service](../../base/launcher/README.md#cloning-a-repository)
+  to run the [Git action](../../libs/crowbar-actions/README.md#clone-a-git-repository)
+  as the person. The checkout is private.
+  **Cancel clone** or Escape stops Git. A cancellation or failure keeps
+  the fields for another attempt. On success the drawer opens the saved
+  project at its primary folder. If Git finished before cancellation,
+  the folder stays on disk and **Open project** is optional. If Lever
+  could not open the checkout, **Open project** or Enter retries that
+  step without running Git again. If Lever disconnected, wait for the
+  button to become available. If the checkout moved or another folder
+  took its place, Lever leaves both alone.
+  Restore the checkout to the destination and retry, or press Escape
+  and choose **Open folder** to open it elsewhere.
+- **New thread in** followed by the project name is the **+** beside
+  that name. Press it even on a folded heading to type straight into a
+  draft in the project's primary folder. Pressing the name folds or
+  unfolds the path. Open the path to inspect the project.
+  `Ctrl+L` focuses the first row. Up and Down move between controls,
+  Left and Right fold and unfold, and Enter activates the focused control.
+  `Ctrl+Shift+N` starts in the project of the focused row or the thread
+  in front. With no such project it opens a destination picker.
+- Press the destination in the draft header or use `Ctrl+Shift+P` to
+  find a project by name or path, or choose **No project**. The draft
+  keeps its text and attachments. The header counts threads working in
+  the same folder. Opening a project draft starts no harness. Asking
+  for choices or sending checks the Models, modes and effort levels for
+  that folder. Changing the destination cancels the old lookup and
+  checks the choices again. Picking a replacement Model on the same
+  harness keeps the access mode you chose. If the folder or a choice is
+  unavailable, the draft stays open. Correct the choice, select another
+  destination or try sending again. If the folder picker is still
+  waiting for a listing, let it finish and send again.
+- Inspecting a project leaves the current thread and its draft in place.
+  When Lever finds more than one possible project for a thread, **Choose project** or
   `Ctrl+Shift+P` offers the candidates and **No project**. This choice
   keeps the thread’s working folder. Stop remains available in the picker.
 - **Make a project** in a thread’s bar or menu, or `/project`, changes that

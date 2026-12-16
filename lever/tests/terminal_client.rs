@@ -642,6 +642,41 @@ fn an_act_that_ends_after_the_next_turn_began_is_still_shown() {
 }
 
 #[test]
+fn the_terminal_lists_and_opens_saved_work_only_for_the_person() {
+    let mut lab = Lab::empty();
+    let runtime = lab.directory.join("runtime");
+    std::os::unix::fs::symlink(client(), runtime.join("agent")).unwrap();
+    let inspect = r#"
+        cd "$XDG_RUNTIME_DIR" || exit 1
+        read -r thread < saved
+        ./agent --list </dev/null > list 2>&1
+        ./agent --resume "$thread" </dev/null > resume 2>&1
+        echo done > checked
+    "#;
+    let script = json!({"turns": [
+        {"match":"Chapter notes","steps":[{"kind":"text","text":"The last chapter."}]},
+        {"match":"Check the route","steps":[
+            {"kind":"spawn","pid_file":runtime.join("probe.pid"),"command":inspect},
+            {"kind":"text","text":"I checked."}
+        ]}
+    ]});
+    lab.start_lever(uid(), Some(&script));
+    assert_eq!(lab.run(&["Chapter notes"], "").status, 0);
+    let saved = only_thread(&lab);
+    fs::write(runtime.join("saved"), format!("{saved}\n")).unwrap();
+    assert_eq!(lab.run(&["Check the route"], "").status, 0);
+    wait_for("the harness's two client requests", || runtime.join("checked").exists());
+    for operation in ["list", "resume"] {
+        let reply = fs::read_to_string(runtime.join(operation)).unwrap();
+        assert_eq!(reply, "crowbar-agent: This thread is unavailable.\n", "{operation}");
+    }
+    let listed = lab.run(&["--list"], "");
+    assert_eq!(listed.out.lines().count(), 2);
+    assert!(listed.out.contains("Chapter notes"));
+    assert!(lab.run(&["--resume", &saved], "").out.contains("The last chapter."));
+}
+
+#[test]
 fn a_thread_goes_a_line_at_a_time_and_is_listed_and_resumed() {
     let lab = Lab::with_script(json!({
         "turns": [
@@ -1698,6 +1733,69 @@ fn a_message_after_the_thread_was_deleted_starts_a_new_thread() {
     assert_eq!(running.ended(), 0);
     let second = only_thread(&lab);
     assert_ne!(second, first);
+}
+
+#[test]
+fn terminal_starts_use_home_or_the_exact_folder_inside_a_project() {
+    let mut lab = Lab::empty();
+    let home = lab.directory.join("home");
+    let book = home.join("Book");
+    let chapter = book.join("Chapter");
+    fs::create_dir_all(&chapter).unwrap();
+    lab.start_lever(
+        uid(),
+        Some(&json!({
+            "models":[{"id":"writer","name":"Writer","efforts":["high"]}],
+            "default_model":"writer",
+            "turns":[{"steps":[{"kind":"text","text":"{cwd} {prompt}"}]}]
+        })),
+    );
+    let mut person = UnixStream::connect(lab.directory.join("runtime/crowbar-lever/person")).unwrap();
+    write_framed(&mut person, &json!({"version":1}));
+    assert_eq!(read_framed(&mut person)["version"], 1);
+    write_framed(&mut person, &json!({"op":"open-project","path":book}));
+    let saved = read_framed(&mut person);
+    assert_eq!(saved["reply"], "project-saved");
+    for (cwd, message) in [(&home, "Independent"), (&book, "Whole"), (&chapter, "Section")] {
+        let mut command = lab.agent(&[message]);
+        command.current_dir(cwd);
+        let result = Ran::of(run(command, ""));
+        assert_eq!(result.status, 0, "{result:?}");
+        assert_eq!(result.out, format!("{} {message}\n", cwd.display()));
+        write_framed(&mut person, &json!({"op":"list"}));
+        let listed = read_framed(&mut person);
+        let thread = listed["threads"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|t| t["cwd"] == json!(cwd))
+            .unwrap();
+        if cwd == &home {
+            assert!(thread["project"].is_null());
+        } else {
+            assert_eq!(thread["project"], saved["project"]);
+        }
+        assert_eq!(thread["turns"], 1);
+    }
+    let mut command = lab.agent(&["efforts", "writer"]);
+    command.current_dir(&chapter);
+    let result = Ran::of(run(command, ""));
+    assert_eq!(result.status, 0, "{result:?}");
+    assert!(result.out.contains("high"));
+}
+
+#[test]
+fn a_terminal_that_cannot_name_its_folder_never_sends_at_home() {
+    use std::os::unix::ffi::OsStrExt;
+    let lab = Lab::with_script(json!({"turns":[{"steps":[{"kind":"text","text":"unexpected"}]}]}));
+    let folder = lab.directory.join(std::ffi::OsStr::from_bytes(b"draft-\xff"));
+    fs::create_dir(&folder).unwrap();
+    let mut command = lab.agent(&["hello"]);
+    command.current_dir(&folder);
+    let result = Ran::of(run(command, ""));
+    assert_ne!(result.status, 0);
+    assert!(result.err.contains("current folder"), "{result:?}");
+    assert!(!lab.rpc_messages().contains("session/prompt"));
 }
 
 #[test]

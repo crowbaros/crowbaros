@@ -179,6 +179,15 @@ def _default_stub_script(tmp, home, foot_id=None, non_foot_id=None):
                 'reply': 'Continued from drawer on {model}.',
             },
             {
+                'match': 'project-hold',
+                'hold_until': f'{tmp}/project-release',
+                'tool_call': {'name': 'shell', 'arguments': {
+                    'command': 'pwd',
+                    'description': 'Print the first thread working directory',
+                }},
+                'after_tool': 'PROJECT_PWD={tool_output}',
+            },
+            {
                 'match': 'project-pwd-check',
                 'tool_call': {
                     'name': 'shell',
@@ -353,7 +362,9 @@ def _default_stub_script(tmp, home, foot_id=None, non_foot_id=None):
 class StubModelSession:
     """Context manager for the local stub Model + OpenCode + Lever test harness."""
 
-    def __init__(self, session, tmp='/tmp/crowbar-drawer-check', *, seed_clipboard=True):
+    def __init__(self, session, tmp='/tmp/crowbar-drawer-check', *, seed_clipboard=True, rules=(), forbidden=()):
+        self.rules = rules
+        self.forbidden = forbidden
         self.seed_clipboard = seed_clipboard
         self.session = session
         self.tmp = tmp
@@ -381,6 +392,7 @@ class StubModelSession:
                 foot_id=self.foot['address'] if self.foot is not None else None,
                 non_foot_id=self.non_foot['address'] if self.non_foot is not None else None,
             )
+            stub_script['rules'][:0] = self.rules
             if self.foot is not None:
                 s.click_v1(680, 935)
                 s.wait('foot focused for window secret',
@@ -399,10 +411,12 @@ class StubModelSession:
 
             # Start stub Model early so tests can assert zero requests arrive before first-summon model choice.
             s.run(f"cat > {self.tmp}/script.json <<'EOF'\n{json.dumps(stub_script, indent=2)}\nEOF")
+            sentinels = (self.window_secret, self.clipboard_secret, *self.forbidden)
+            flags = ' '.join(f'--forbid {shlex.quote(term)}' for term in sentinels)
             s.run(
                 f"setsid -f python3 /usr/local/lib/crowbar-lab/stub-model.py "
                 f"--script {self.tmp}/script.json --port-file {self.tmp}/port --log {self.tmp}/stub.jsonl "
-                f"--forbid {shlex.quote(self.window_secret)} --forbid {shlex.quote(self.clipboard_secret)} "
+                f"{flags} "
                 f">{self.tmp}/stub.out 2>&1 </dev/null"
             )
             self.port = s.wait('stub Model port ready',
@@ -508,7 +522,7 @@ class StubModelSession:
             timeout=10,
         )
 
-    def write_opencode_cfg(self, include_spare):
+    def write_opencode_cfg(self, include_spare, *, folder=None, allow_spare=False):
         providers = {
             'stub': {
                 'npm': '@ai-sdk/openai-compatible',
@@ -526,6 +540,7 @@ class StubModelSession:
                 'options': {'baseURL': f'http://127.0.0.1:{self.port}/v1', 'apiKey': 'stub-key'},
                 'models': {'spare-1': {'name': 'Spare One'}},
             }
+        if include_spare or allow_spare:
             enabled.append('spare')
         cfg = {
             'provider': providers,
@@ -534,11 +549,12 @@ class StubModelSession:
             # A refusal of the person's own, which Ask first must keep.
             'permission': {'bash': {'echo DENIED_*': 'deny'}},
         }
-        self.session.run(f"install -d -o {self.person} -g {self.person} -m 700 {self.home}/.config/opencode")
-        self.session.run(
-            f"cat > {self.home}/.config/opencode/opencode.json <<'EOF'\n{json.dumps(cfg, indent=2)}\nEOF"
-        )
-        self.session.run(f"chown {self.person}:{self.person} {self.home}/.config/opencode/opencode.json")
+        if folder is None:
+            folder = self.home + '/.config/opencode'
+            self.session.run(f"install -d -o {self.person} -g {self.person} -m 700 {folder}")
+        path = shlex.quote(folder + '/opencode.json')
+        self.session.run(f"cat > {path} <<'EOF'\n{json.dumps(cfg, indent=2)}\nEOF")
+        self.session.run(f"chown {self.person}:{self.person} {path}")
 
     def crowbar_agent(self, args):
         return self.session.run(
@@ -577,18 +593,18 @@ print(json.dumps({name: sorted(ids) for name, ids in found.items()}))
 """.replace('ROOT_PID', repr(root))
         return json.loads(self.session.python(code))
 
-    def finish_pwd_turn(self, tid, expected_dir, label):
+    def finish_pwd_turn(self, tid, expected_dir, label, *, first=False, click=None):
         deadline = time.monotonic() + 60
         answered = set()
         while time.monotonic() < deadline:
             v = self.session.agent_view()
             turns = v['state'].get('turns', [])
-            if v['state'].get('thread') == tid and len(turns) >= 2:
+            if v['state'].get('thread') == tid and len(turns) >= (1 if first else 2):
                 t2 = turns[-1]
                 for r in t2.get('requests', []):
                     if r.get('state') == 'waiting' and r['request'] not in answered:
                         answered.add(r['request'])
-                        self.click_control(f"answer:{r['request']}:once")
+                        self.click_control(f"answer:{r['request']}:once", click=click)
                 kind = t2['state']['kind']
                 if kind == 'done':
                     return v

@@ -883,9 +883,9 @@ ACP today:
   `CROWBAR_MCP_SESSION` (requiring an active in-flight turn on that thread).
   Eligible parents also have [review tools](#reviews-through-the-crowbar-bridge).
   The ordinary tools include `make_project(name, place?)` (main thread
-  only; subagents are refused), which creates
-  `~/Projects/<name>` (or `<place>/<name>` when `place` is given, using an
-  existing directory as-is) and ties the calling thread to it; read-only
+  only). It creates `~/Projects/<name>` or `<place>/<name>`
+  and ties the calling thread to it. An existing folder must already
+  belong only to this thread's project. Other tools include read-only
   `desktop_context()`, which returns Fulcrum's full enriched snapshot
   (workspaces, active window, all windows with stable IDs/display/mode/rect/attention/minimized,
   displays, `pointer_display`, and `locked`); Fulcrum-gated `read_clipboard(source?)`,
@@ -1215,12 +1215,13 @@ ACP today:
   session) finishes on the old session and Lever detaches that session once all
   of its work settles so the next turn opens in the project folder.
 - **Reading and waiting for a thread.**
-  `read_thread` and `list_threads` let the Model read thread history from
-  Lever's SQLite record (same-thread by default, or any thread by `thread_id`,
-  in `messages` or `activity` view with `before_turn`/`after_turn`/`limit`
-  pagination and `text_offset`/`max_chars` slicing, capped at 64 KiB per
-  response). Both are read-only and allowed by default in Ask first
-  (`crowbar_read_thread`, `crowbar_list_threads`).
+  `list_threads` lists this thread and other available threads in the
+  [same project](#who-can-read-a-thread). `read_thread` reads this thread
+  by default. Give a `thread_id` to read another available thread. Use
+  `messages` or `activity` with `before_turn`, `after_turn` and `limit` for
+  pages, or `text_offset` and `max_chars` for part of a turn. Both tools
+  read Lever's saved record, cap replies at 64 KiB and are allowed by
+  default in Ask first (`crowbar_read_thread`, `crowbar_list_threads`).
 
   `wait_thread(thread_id, timeout_ms?)` waits in the caller's turn for an
   independent thread. A main session or its native subagent may use it.
@@ -1344,20 +1345,14 @@ ACP today:
   Stop leave the hold in place. A message with a capture lifts it only
   after the capture succeeds and the message goes through. Lever keeps
   the original caller through both a history read and a capture.
-  A message whose sender (`SO_PEERCRED`, with the start time Lever read when it
-  connected) is in a thread's control group, or in a thread's process group
-  where control groups are not there, goes as any message does, and lifts no
-  hold, so a thread cannot undo the person's Stop. So does one whose sender is
-  gone, or whose process ID another process has now: Lever cannot tell it
-  from a thread's. A thread's process that leaves its control group, as one
-  started with `systemd-run --user` or one that moves itself into another
-  group the person's account may write to, is not told from the person's,
-  and neither, where control groups are not there, is one that leaves its
-  process group (`setsid`): control groups are lifecycle here, not a
-  boundary against the person's own account. No wait
-  is set after a Stop, until that message. A hold, and the Stop's bar on new
-  waits, are kept in the database, and outlast a restart. An event a wait's
-  record could not take is kept and offered again every 5 s.
+  A process in a thread can send a message only to its own ordinary
+  thread. Its message lifts no hold and subscribes it to no events.
+  Lever refuses a send if the process that connected is gone or its
+  identity cannot be checked. See [who can read a thread](#who-can-read-a-thread)
+  for the limits of this check. After a Stop, Lever allows no new waits
+  until the person's next message. Both the hold and the bar on new waits
+  survive a restart. An event a wait's record could not take is kept and
+  offered again every 5 s.
 - **A Stop the harness does not carry out is carried out by Lever.** Lever
   sends `session/cancel` and waits up to `--stop-timeout-ms` (5 seconds) for
   the turn to end. When it has not, Lever ends the turn as `stopped`, withdraws
@@ -1623,6 +1618,58 @@ accessibility bus that Base keeps beside the session bus (#530).
   at a time, so it runs only where Lever's service does not. Lever's own tests
   read no accessibility bus: the bridge is tested against a fake bus, and the
   bus itself in the guest.
+
+### Who can read a thread
+
+You can open your work across projects in the drawer or from a terminal.
+That includes questions at home and saved assignments. The person's
+[`list`](#list) can include archived threads. The Agent's history tools
+work during a live turn and follow the calling thread's current project.
+
+- An ordinary thread can read itself. Two threads need the same saved
+  project ID to read each other. Matching titles, folder names, paths
+  or links grant no access. Two questions without a project stay separate.
+- Lever withholds shared history while checking an inferred match, when
+  the folder is unavailable or while you choose between overlapping
+  projects. You may still see the saved project name. An alias keeps the
+  same folder limits. Choosing a project leaves delegation restrictions
+  on enclosing folders in force.
+- The Agent's `make_project` can create a new folder or reuse one
+  that belongs only to its current project. If a saved thread's working
+  folder is missing, the Agent cannot recreate it or make an enclosing
+  folder a project. Only you can make an existing folder a project,
+  resolve an overlap, change an explicit **No project** choice or move
+  the thread into another saved project. An inferred match stays open
+  to rechecking.
+- Lever checks both ends before counting or paging the list and before
+  returning a title, excerpt, message or activity. It checks again on
+  each request, even with a saved ID, cursor or text offset. Archiving or
+  starting deletion removes a thread from Agent history. A session being
+  retired on a move cannot use the destination's history.
+- A task stays out of general discovery and reads in both directions,
+  including after promotion. The verified parent can still ask for the
+  assigned answer through [`task_result`](#reviews-through-the-crowbar-bridge).
+  General history and fresh-session handoffs omit saved history and
+  assignment tool payloads. A result turn shows its heading and the
+  parent's answer.
+
+To use a passage from another project, open the source, copy the passage
+and paste it into the destination's message box. Check the wording before
+you send. For example, copy a single code block from Manuscript into a
+CrowbarOS question. The Agent receives that text as part of your message.
+The source stays in Manuscript. A link the Model writes in its answer
+gives the Agent no authority to open the source. Material already sent
+or quoted in a reply remains part of that conversation.
+
+On both client sockets Lever checks the connecting process and its start
+time, then its thread control group or fallback process group. A thread
+process or an unverified sender cannot get the person's list, watches,
+transcripts, task details, attachments or live updates. A thread uses its
+authenticated bridge for history. These checks govern what Lever supplies
+under the [shared account](../docs/architecture.md#what-is-not-separated).
+The account can read its own files, including Lever's database. A process
+outside the groups Lever tracks can look like a person's client. Projects
+do not isolate programs running as that account.
 
 ## Channels and framing
 
@@ -2392,7 +2439,9 @@ offered in that working directory: OpenCode and ACP harnesses read their
 Models and default per directory, so a project with its own provider offers
 Models the person's home may not. Without `cwd`, or for Claude Code, the Models
 are those of the person's home. A thread's Model and its checks follow the
-Models of the thread's own `cwd`.
+Models of the thread's own `cwd`. The drawer also supplies the working
+folder of an unsent project draft. Lever checks saved project folders
+before using their catalogs, including on a cache hit.
 
 Request:
 
@@ -2420,7 +2469,8 @@ Reply:
 - `steering`: `true` when the harness last started said it can take a message
   into a turn under way (see `send`).
 
-Errors: `no-harness`, `working`, `harness-error`, `invalid-request`.
+Errors include `no-harness`, `working`, `harness-error`, `project-error`
+and `invalid-request`.
 
 #### `set-free-models`
 
@@ -2487,6 +2537,11 @@ Errors: `no-harness`, `no-thread`, `working`, `needs-history`, `instance-off`,
 Says the effort levels of one Model the harness offers, starting the harness
 on demand if needed. A Model with none has an empty list. A level's `id` is
 what `send` and `set-effort` take, and its `name` is the harness's.
+Pass the same optional `instance` and `cwd` as for [`models`](#models).
+Omitting `cwd` asks for the levels at home. For a harness whose Models
+depend on the working folder, even the same Model ID can have different
+levels in two folders. Lever keeps both the probe and its answer with the
+instance, folder and Model they belong to.
 
 Request:
 
@@ -2500,8 +2555,8 @@ Reply:
 {"reply":"efforts","instance":"opencode","model":"stub/stub-1","efforts":[{"id":"low","name":"Low"},{"id":"high","name":"High"},{"id":"default","name":"Default"}]}
 ```
 
-Errors: `no-harness`, `working`, `invalid-model` (a Model the harness is known
-not to offer), `harness-error`, `invalid-request`.
+Errors include `no-harness`, `working`, `invalid-model` (a Model the harness
+is known not to offer), `harness-error`, `project-error` and `invalid-request`.
 
 #### `set-effort`
 
@@ -2761,7 +2816,8 @@ harness. Each project has an ID, a display name, a primary folder and
 optionally more folders. Two projects can have the same name. Follow
 the ID when selecting one and show the path to tell them apart.
 Home and the filesystem root cannot be project folders. A question at
-home stays outside projects.
+home stays outside projects. [Who can read a thread](#who-can-read-a-thread)
+explains how a choice changes what the Agent can find.
 
 - `{"op":"projects","watch":true}` returns `reply: "projects"` with
   `projects` and the home directory in `home`. It subscribes to
@@ -2776,8 +2832,17 @@ home stays outside projects.
   folder it creates. Check the project list before retrying.
   Reopening a known folder checks its identity. A missing or replaced
   folder needs attention before it can be used.
+  On the first open of a clone and every retry, the drawer sends the
+  reviewed absolute path and passes the launcher’s checkout identity
+  as `expected_identity`. Lever refuses a different folder, a redirected
+  path or a request to create a folder with that identity. Ordinary
+  opens and creations omit this field.
 - `{"op":"add-project-folder","project":"p-book","path":"~/Artwork"}`
   adds an existing folder. A folder can belong to several projects.
+- To start a thread in a project, pass its ID and primary path together
+  in [`send`](#send). This chooses the project even if another project
+  also includes that folder. A terminal sends its actual working directory
+  and lets Lever find matching projects, including for a subfolder.
 - The thread list has `project` for a known owner or `project_choices`
   for several possible owners. Lever checks existing and incoming
   working directories, including terminal sessions in subfolders, in
@@ -2922,9 +2987,13 @@ existing folder is used as-is and nothing inside changes), ties the thread to
 it in Lever's record, emits `thread-updated` with the new `cwd` (and refreshes
 list watches), and schedules a new harness session in the project folder with a
 `<thread-history>` handoff on the next turn. Either `name` (with optional
-`place`, defaulting to `~/Projects`) or an exact `path` is given. Making
-the current folder a project keeps the existing session and registers
-that folder even when the thread matched an enclosing project.
+`place`, defaulting to `~/Projects`) or an exact `path` is given. You can
+register the current folder as a new project even when the thread
+matched an enclosing project. If the thread had no project or pending
+choice, making its current folder a new project keeps its session.
+Changing owners retires the session even in the same folder. A project
+created through the Agent's tool during a turn also starts a fresh
+session on the next turn.
 
 Lever prepares the folder in a worker. Before moving a thread it checks
 that the thread, session and turn still match. If another turn has
@@ -2932,8 +3001,9 @@ started, the thread stays in place. A folder created by the first
 request can be used again without changing its contents. Lever refuses
 a missing or replaced project folder. It saves the verified project,
 thread location and session handoff together. A refusal leaves the
-original session in place. When several projects share the destination,
-the thread moves to the folder and the person chooses its project.
+original session in place. When an existing project folder belongs to
+several projects, including through an enclosing root, the thread
+moves to the folder and you choose its project.
 A move blocked on a folder prevents another move of that thread until
 the worker finishes or Lever restarts.
 
@@ -2972,8 +3042,10 @@ That request fails if the directory is missing or unreadable.
 
 #### `send`
 
-Sends a message to a thread, starting a new thread when `thread` is omitted or
-`null`, and subscribes this connection to events for that thread.
+For the person, this sends a message to a thread, starts a thread when
+`thread` is omitted or `null`, and subscribes the connection to its events.
+A [thread process](#who-can-read-a-thread) must supply its own ordinary
+thread ID and receives no subscription.
 
 Request:
 
@@ -2982,6 +3054,13 @@ Request:
 ```
 
 - `thread`: existing thread ID, or `null`/omitted to start a new thread.
+- `project` is an optional saved project ID for a new thread only.
+  Include its absolute primary path in `cwd`. Lever checks the folder's
+  identity and saves the project, working directory and first turn
+  together. An unknown ID, mismatched path or missing or replaced folder
+  gives `project-error` before a thread starts. Omit both fields for an
+  ordinary start at home outside projects. Resuming a thread keeps its
+  destination.
 - `text`: message text (may be empty when `images` is non-empty).
 - `images`: optional array of up to 6 attached PNG images (`{"mime_type":"image/png","data_base64":"...","label":"..."}`, each ≤ 2 MiB raw PNG). Lever validates, downscales to ≤ 1920 px, persists full PNGs under `<store_dir>/attachments/<thread>/<id>.png` (`0700`/`0600`, removed on unqueue or thread deletion), stores compact ≤ 240 px PNG thumbnails in SQLite and broadcasts them on `message`/`steered`/`queued` and `resume`, and forwards images to vision harnesses (or file paths to non-vision harnesses).
 - `{"op":"read-attachment","thread":"...","id":"..."}` reads a persisted attachment back as `{"reply":"attachment","id":"...","mime_type":"image/png","width":...,"height":...,"data_base64":"..."}`.
@@ -2997,7 +3076,10 @@ Request:
   [move a parent](#moving-a-parent) while its children work.
 - `model`: optional Model ID to select for the thread before sending the turn.
 - `effort`: optional effort for the thread from this turn on, one of the
-  levels `efforts` gives for its Model.
+  levels `efforts` gives for its Model. Lever refuses a first turn when
+  it knows an explicit Model or effort is unavailable in the working
+  folder. An inherited effort that the Model does not offer there
+  gives way to the harness default.
 - `mode`: optional mode for the thread from this turn on (`ask-first`,
   `full-access`, or `plan`). A new thread without one starts in the starting
   mode. One that changes an existing thread's mode comes with a
@@ -3084,7 +3166,8 @@ says to send it again, and what the harness says is a turn of its own. If the
 harness had already begun answering in that turn, the message took that
 answer over: the turn keeps it, and its prompt goes once the request ends.
 
-Errors: `no-harness`, `no-model`, `no-thread`, `working`, `refused`, `subagent-asks`, `invalid-mode`, `invalid-effort`,
+Errors include `no-harness`, `no-model`, `no-thread`, `working`, `refused`, `subagent-asks`,
+`project-error`, `invalid-model`, `invalid-mode`, `invalid-effort`,
 `invalid-request`, and `storage-error` when Lever's database does not take the turn, or has yet to
 take how the thread's last turn ended.
 

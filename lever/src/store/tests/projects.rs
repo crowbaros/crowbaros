@@ -1,5 +1,5 @@
 use super::*;
-use crate::project::{CheckedFolders, Folder, FolderJob};
+use crate::project::{CheckedFolders, Folder, FolderJob, ProjectMaker, ProjectTarget};
 use std::fs;
 
 fn index(store: &Store, home: &Path) -> usize {
@@ -136,11 +136,55 @@ fn incoming_sessions_use_known_folders_in_bounded_batches_without_importing_hist
     assert_eq!(store.projects().unwrap().len(), 30);
     let rows = store.list_threads().unwrap();
     assert_eq!(rows.len(), 600);
+    let (page, total) = store.agent_history_page("t-7-0", &[], 15, 10).unwrap();
+    assert_eq!(total, 20);
+    assert_eq!(page.len(), 5);
+    assert!(page.iter().all(|row| row.id.starts_with("t-7-")));
     for row in rows {
         assert_eq!(row.turns, 0);
         assert_eq!(row.project, expected.remove(&row.id));
         assert!(row.project_choices.is_empty());
     }
+    store.close().unwrap();
+    fs::remove_dir_all(home).unwrap();
+}
+
+#[test]
+fn a_redirected_alias_keeps_the_saved_owner_without_sharing_history_after_rematching() {
+    let store = store_in_temp("project-history-alias");
+    let home = store.path().parent().unwrap().to_owned();
+    let book = home.join("Book");
+    let trip = home.join("Trip");
+    let alias = home.join("Current");
+    fs::create_dir(&book).unwrap();
+    fs::create_dir(&trip).unwrap();
+    std::os::unix::fs::symlink(&book, &alias).unwrap();
+    let owner = store.open_project(&folder(&book), None).unwrap();
+    for (id, path) in [("book", &book), ("alias", &alias), ("trip", &trip)] {
+        store
+            .create_discovered_thread(id, id, path.to_str().unwrap(), None, None, id, STARTING_MODE, 1, 1)
+            .unwrap();
+    }
+    let allowed = |a, b| store.agent_history_access(a, b).unwrap().is_some();
+    index(&store, &home);
+    assert!(allowed("book", "alias"));
+    fs::remove_file(&alias).unwrap();
+    std::os::unix::fs::symlink(&trip, &alias).unwrap();
+    store.open_project(&folder(&trip), None).unwrap();
+    assert!(!allowed("alias", "book"));
+    index(&store, &home);
+    assert_eq!(summary_of(&store, "alias").project, Some(owner));
+    for other in ["book", "trip"] {
+        assert!(!allowed("alias", other));
+        assert!(!allowed(other, "alias"));
+    }
+    assert_eq!(store.agent_history_page("alias", &[], 0, 10).unwrap().1, 1);
+    fs::remove_file(&alias).unwrap();
+    std::os::unix::fs::symlink(&book, &alias).unwrap();
+    store.open_project(&folder(&book), None).unwrap();
+    index(&store, &home);
+    assert!(allowed("alias", "book"));
+    assert!(!allowed("alias", "trip"));
     store.close().unwrap();
     fs::remove_dir_all(home).unwrap();
 }
@@ -205,15 +249,15 @@ fn a_parent_alias_cannot_hide_a_redirected_saved_folder() {
     fs::create_dir_all(&saved).unwrap();
     fs::create_dir(&other).unwrap();
     std::os::unix::fs::symlink(&parent, &alias).unwrap();
-    let target = crate::project::ProjectTarget::Exact("~/Link/Book".into());
+    let target = ProjectTarget::Exact("~/Link/Book".into());
     let reserved = [folder(&saved)];
-    let original = target.clone().prepare(&home, &reserved).unwrap();
+    let original = target.clone().prepare(&home, &reserved, ProjectMaker::Person).unwrap();
     assert_eq!(original.folder, folder(&saved));
     fs::rename(&saved, home.join("Original")).unwrap();
     std::os::unix::fs::symlink(&other, &saved).unwrap();
-    assert!(target.prepare(&home, &reserved).is_err());
-    let nested = crate::project::ProjectTarget::Exact("~/Link/Book/Notes".into());
-    assert!(nested.prepare(&home, &reserved).is_err());
+    assert!(target.prepare(&home, &reserved, ProjectMaker::Person).is_err());
+    let nested = ProjectTarget::Exact("~/Link/Book/Notes".into());
+    assert!(nested.prepare(&home, &reserved, ProjectMaker::Person).is_err());
     assert!(!other.join("Notes").exists());
     store.close().unwrap();
     fs::remove_dir_all(home).unwrap();
@@ -221,7 +265,6 @@ fn a_parent_alias_cannot_hide_a_redirected_saved_folder() {
 
 #[test]
 fn every_hop_to_a_saved_project_keeps_the_original_location() {
-    use crate::project::ProjectTarget;
     use std::os::unix::fs::symlink;
     for redirect in ["parent", "book", "replacement"] {
         let store = store_in_temp("project-hops");
@@ -250,7 +293,7 @@ fn every_hop_to_a_saved_project_keeps_the_original_location() {
                     name: "Book".into(),
                     place: Some("~/Again/Sub/..".into())
                 }
-                .prepare(&home, &reserved)
+                .prepare(&home, &reserved, ProjectMaker::Person)
                 .is_err()
             );
         }
@@ -264,6 +307,7 @@ fn every_hop_to_a_saved_project_keeps_the_original_location() {
                     reserved: reserved.clone(),
                 },
                 FolderJob::Open {
+                    expected_identity: None,
                     path: path.into(),
                     project: None,
                     reserved: reserved.clone(),
@@ -272,7 +316,9 @@ fn every_hop_to_a_saved_project_keeps_the_original_location() {
                 assert!(job.run(&home).is_err(), "{redirect} {path}");
             }
             assert!(
-                ProjectTarget::Exact(path.into()).prepare(&home, &reserved).is_err(),
+                ProjectTarget::Exact(path.into())
+                    .prepare(&home, &reserved, ProjectMaker::Person)
+                    .is_err(),
                 "{redirect} {path}"
             );
         }
@@ -373,11 +419,9 @@ fn a_move_to_a_shared_root_leaves_the_choice_to_the_person() {
     store.open_project(&folder(&book), Some(&two)).unwrap();
     let turn = begin_thread(&store, "work", "hello");
     store.finish_turn("work", turn, &TurnState::Done, None, 31).unwrap();
-    let destination = crate::project::PreparedProject {
-        cwd: book.to_str().unwrap().into(),
-        folder: folder(&book),
-        created: false,
-    };
+    let destination = ProjectTarget::Exact(book.to_str().unwrap().into())
+        .prepare(&home, &[], ProjectMaker::Person)
+        .unwrap();
     store
         .move_thread_to_project("work", &destination, true, None, 32)
         .unwrap();
@@ -402,11 +446,9 @@ fn a_failed_session_handoff_rolls_back_the_folder_and_the_thread() {
     let home = store.path().parent().unwrap().to_owned();
     let path = home.join("Book");
     fs::create_dir(&path).unwrap();
-    let destination = crate::project::PreparedProject {
-        cwd: path.to_str().unwrap().into(),
-        folder: folder(&path),
-        created: false,
-    };
+    let destination = ProjectTarget::Exact(path.to_str().unwrap().into())
+        .prepare(&home, &[], ProjectMaker::Person)
+        .unwrap();
     let turn = begin_thread(&store, "book", "keep this");
     store.finish_turn("book", turn, &TurnState::Done, None, 31).unwrap();
     store.set_harness_session_id("book", "original").unwrap();
@@ -450,11 +492,9 @@ fn promoting_a_current_subfolder_replaces_only_that_threads_inferred_owner() {
     index(&store, &home);
     assert_eq!(summary_of(&store, "pages").project, Some(outer.clone()));
     for (id, path) in [("pages", &pages), ("chapter", &chapter)] {
-        let destination = crate::project::PreparedProject {
-            cwd: path.to_str().unwrap().into(),
-            folder: folder(path),
-            created: false,
-        };
+        let destination = ProjectTarget::Exact(path.to_str().unwrap().into())
+            .prepare(&home, &[], ProjectMaker::Person)
+            .unwrap();
         store.move_thread_to_project(id, &destination, false, None, 3).unwrap();
         index(&store, &home);
         let row = summary_of(&store, id);
@@ -480,6 +520,7 @@ fn the_home_folder_and_its_alias_stay_outside_projects_and_invalid_names_create_
     std::os::unix::fs::symlink(&home, home.join("link")).unwrap();
     for path in ["~", "~/link"] {
         let job = FolderJob::Open {
+            expected_identity: None,
             path: path.into(),
             reserved: Vec::new(),
             project: None,

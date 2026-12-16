@@ -28,7 +28,7 @@ matter when splitting the proposal into issues.
 | --- | --- |
 | Catalog and independent launches | Keep catalog caching and the general launch, send, wait and stop operations in #737. Use existing directory-aware first sends in stage 1. Stage 4 shares the launch and link operations. For a fresh thread use explicit choices, destination project preferences and then Lever Settings. Carrying the caller's Model requires a choice. |
 | Persistent projects | Stage 1 gives the folder record stable identity. Recognize known roots and offer candidates. Registering every non-home working directory would turn unrelated terminal visits into permanent projects. Preserve uncertain history for the person to place. |
-| Discovery and links | Establish scoped reads with membership. Reuse the same check for search, direct IDs, snippets and links. [Today's history tools](../../lever/README.md#the-harness) can reach other threads by ID. A project filter in the drawer alone cannot enforce the design. |
+| Discovery and links | Establish scoped reads with membership. Reuse the same check for search, direct IDs, snippets and links. [Lever's history tools](../../lever/README.md#who-can-read-a-thread) check the live caller and both threads before returning history. A link grants no authority. |
 | Defaults, project actions and copies | Stages 3, 5 and 6 cover the project settings, copy facility and scripts proposed in #737. Start copies from intended current work, including uncommitted edits. Keep unique work even when its thread goes away. |
 | Attached work | [Tracker #1046](https://github.com/crowbaros/crowbaros/issues/1046) owns delegation, task evidence and returns. Reuse its access, Stop, recovery and promotion checks. An independent launch or Side question creates no assignment. |
 | Desktop and fleet | Use the existing shell, Lever Settings, action layer, Agent's home and pairing work in the [OS milestones](../VISION.md#what-we-build-first). Reuse the [activity](lever-issues.md#5-managing-activity) and [remote assignment](lever-issues.md#8-working-across-machines) work where it applies. |
@@ -40,10 +40,10 @@ matter when splitting the proposal into issues.
 | Issue | Needs | Acceptance check |
 | --- | --- | --- |
 | [#1319](https://github.com/crowbaros/crowbaros/issues/1319) **1a. Open a folder and return to its project** | Existing thread records and folder picker | Create a folder or open an existing one. Add a second root. Reopen through an alias without duplicates. Preserve two projects with identical names. Restart with an empty project and one with only archived history. Associate known subfolders, suggest repository roots and offer a choice for ambiguous terminal work. Repeat the migration without changes to files or thread IDs. [Walkthrough and timings](lever-projects-2026-12-16.md) · [Folder recovery and contrast](lever-project-recovery-2026-12-16.md). |
-| [#1320](https://github.com/crowbaros/crowbaros/issues/1320) **1b. Start in this project from the first message** | 1a | Choose **+** on a folded project. Verify focus, destination, available Models and first harness directory. Retarget a draft before sending. Confirm that the original thread, including a running turn, stays untouched. Try an unavailable folder and an incompatible Model. Preserve the draft without sending elsewhere. Repeat from the terminal. |
+| [#1320](https://github.com/crowbaros/crowbaros/issues/1320) **1b. Start in this project from the first message** | 1a | Choose **+** on a folded project. Verify focus, destination, available Models and first harness directory. Retarget a draft before sending. Confirm that the original thread, including a running turn, stays untouched. Try an unavailable folder and an incompatible Model. Preserve the draft without sending elsewhere. Repeat from the terminal. [Walkthrough and timing](lever-project-starts-2026-12-16.md). |
 | [#1321](https://github.com/crowbaros/crowbaros/issues/1321) **1c. Keep several drafts through a restart** | 1b | Type in two drafts in the same project and one outside it. Include a quote, attachment and distinct choices. Restart the shell and Lever. Restore each draft exactly once. Disconnect just before and just after send acknowledgement. Reconcile the first turn without duplicating work or reviving a share. |
 | [#1322](https://github.com/crowbaros/crowbaros/issues/1322) **1d. Reach a request in folded work** | 1b | Group threads by project with compact rows, keyboard navigation and a global waiting count. Open the right request even when two threads use the same request ID. Withdraw it during navigation. Preserve the previous draft, reading position and focus. Share request identity and navigation with [L23](lever-issues.md#l23-go-from-the-agents-mark-to-a-waiting-child). |
-| [#1323](https://github.com/crowbaros/crowbaros/issues/1323) **1e. Enforce project history boundaries** | 1a | Exercise the person's list and the Agent's list and direct reads with two projects, overlapping folders and two unrelated threads without projects. Prevent disclosure through a guessed ID or stale link. Verify deliberate cross-project references and existing authorized task returns. Include these checks when enabling membership for Agent reads. |
+| [#1323](https://github.com/crowbaros/crowbaros/issues/1323) **1e. Enforce project history boundaries** | 1a | Exercise the person's list and the Agent's list and direct reads with two projects, overlapping folders and two unrelated threads without projects. Prevent disclosure through a guessed ID or stale link. Verify deliberate cross-project references and existing authorized task returns. Include these checks when enabling membership for Agent reads. [History walkthrough](lever-project-history-2026-12-16.md) and [folder and tool checks](lever-project-history-recheck-2026-12-16.md). |
 
 ### First milestone walkthrough
 
@@ -51,17 +51,40 @@ matter when splitting the proposal into issues.
 folder and a repository with recognizable, different files. Give the
 harnesses different choices by directory. Record what each actually
 received, including whether a first message arrived at all.
+The [drawer check](../../lab/void/README.md#review-a-drawer-change)
+exercises the folder and first-turn paths with a local scripted Model.
 
 1. Summon the Agent on a fresh desktop. Ask an ordinary question without
    choosing a project. Check where it ran.
 2. Open the existing repository as **CrowbarOS**. Inspect the folder
    before and after. Opening it should start no Model or write any files.
-3. Start three independent threads from its heading. Check separate
-   histories and the folder of each first turn.
-4. Keep one working. Start a fourth and leave another message in draft.
-   Confirm the working thread received neither the new question nor a Stop.
+3. Fold CrowbarOS. Press **+** beside its name and type immediately.
+   Check the accessible name **New thread in CrowbarOS**, keyboard focus,
+   primary folder and offered Models. Pick a Model specific to that folder
+   and an effort. Type a message. Use Ctrl+Shift+P to find Manuscript by
+   path. Try to send with the incompatible Model, then try a missing
+   folder. Each refusal should explain the problem and keep the text.
+   Return to CrowbarOS and send. Verify the first harness turn's working
+   directory, Model, effort and message.
+4. Keep that turn working. Start three more from the folded heading,
+   including Ctrl+L, Down to **+**, Enter and the Ctrl+Shift+N shortcut.
+   Check each first turn's directory and separate history. The original
+   receives none of the other questions and no Stop. Leave another
+   message in draft. From all projects, use **New thread** or Ctrl+N
+   and check **No project** and the home Models. Start a terminal thread
+   at home and another in a CrowbarOS subfolder. Check that only the
+   second belongs to CrowbarOS and keeps the exact subfolder.
 5. Switch to **Manuscript**, an ordinary folder. Ask a question there
    and return to CrowbarOS. Verify both projects' selection and history.
+   Run the [history check](../../lab/void/README.md#review-project-history)
+   with two unrelated questions at home. Compare the person's rows with
+   the Agent's count, titles, excerpts and direct reads. Paste one selected
+   passage across projects. Check that the harness gets just that passage
+   and a Model-written link grants no access. Repeat a read after adding
+   an overlapping root, choosing an owner, archiving and deleting the
+   source. Check that the verified parent still gets its assigned answer
+   and that neither side can browse through the assignment. Repeat with
+   search and Side when they land.
 6. Continue typing in the draft. Check the first keystroke, text, staged
    material and destination.
 7. Fold CrowbarOS. Have a thread ask a question. Find it from the
@@ -134,7 +157,7 @@ integration, undo and retention paths. System copies remain with L39.
 | --- | --- | --- |
 | [#1336](https://github.com/crowbaros/crowbaros/issues/1336) **6a. Open work from the desktop** | 1b, existing OS and app actions | Reach the project from the launcher. Open Files and a terminal in its folder. Start a thread from Files, Editor and Viewer. Route a selection to an existing thread. Arrange windows, test denial of a share and confirm no window content arrives without permission. |
 | [#1337](https://github.com/crowbaros/crowbaros/issues/1337) **6b. Run a named project action** | 3a, action layer and #737 script operations | Prepare **Build PDF** and **Run tests**. Compare the drawer and Agent paths, including the command, working folder, output, cancellation and failure. Verify that opening a project runs nothing. Change a trusted command or destination and check trust again. Repeat in a copy once 5a lands. |
-| [#1338](https://github.com/crowbaros/crowbaros/issues/1338) **6c. Clone and open** | 1a, Git operation through the action layer | Name the remote and destination. Exercise cancellation, an occupied folder and a failed clone. Preserve existing files. On success open the project once, without automatically running supplied code. |
+| [#1338](https://github.com/crowbaros/crowbaros/issues/1338) **6c. Clone and open** | 1a, Git operation through the action layer | Name the remote and destination. Exercise cancellation, an occupied folder and a failed clone. Preserve existing files. On success open the project once, without automatically running supplied code. [Clone walkthrough](lever-project-clone-2026-12-16.md) · [Recovery and restart](lever-project-clone-recovery-2026-12-16.md). |
 
 ## 7. The fleet
 

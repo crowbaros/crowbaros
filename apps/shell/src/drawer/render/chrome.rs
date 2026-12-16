@@ -369,7 +369,7 @@ impl AgentSurface {
             palette: p,
         } = meta;
         let state = &controller.state;
-        let free = state.connected() && !state.loading() && !state.sending();
+        let free = !state.is_busy() && !controller.project.saving;
         let back_to = state
             .attached_parent()
             .filter(|_| view == View::Thread)
@@ -839,7 +839,7 @@ impl AgentSurface {
 
     /// The list of threads beside the thread, when the drawer is wide.
     pub(super) fn sidebar(
-        &self,
+        &mut self,
         controller: &AgentRenderSnapshot,
         mark: ImageSource,
         width: f32,
@@ -848,7 +848,7 @@ impl AgentSurface {
         cx: &mut Context<Self>,
     ) -> Div {
         let state = &controller.state;
-        let free = state.connected() && !state.loading() && !state.sending() && !state.needs_first_run_card();
+        let free = !state.is_busy() && !controller.project.saving;
         let fill = if p.is_dark() {
             style::mix(p.canvas, p.surface, 0.3)
         } else {
@@ -856,6 +856,7 @@ impl AgentSurface {
         };
         let mut list = div()
             .id("agent-sidebar")
+            .track_scroll(&self.navigation().sidebar)
             .flex_1()
             .min_h_0()
             .overflow_y_scroll()
@@ -1244,6 +1245,7 @@ impl AgentSurface {
         let review = state.task_parent().is_some();
         // Enter takes a row of an open list, so the send control is quiet then.
         let can_send = state.can_send()
+            && !controller.checking_start
             && (!controller.draft.trim().is_empty()
                 || !controller.staged_quotes.is_empty()
                 || !controller.staged_images.is_empty()
@@ -1451,6 +1453,14 @@ impl AgentSurface {
                     |d| d.child(self.visual_share_menu_panel(controller, true, p, cx)),
                 )
                 .when_some(self.waits_strip(controller, p, cx), gpui::ParentElement::child)
+                .when(controller.checking_start, |area| {
+                    area.child(
+                        div()
+                            .text_color(rgb(p.muted))
+                            .text_size(px(style::SMALL))
+                            .child("Checking choices for this folder…"),
+                    )
+                })
                 .child(
                     div()
                         .w_full()

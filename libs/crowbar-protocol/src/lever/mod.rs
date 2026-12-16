@@ -7,6 +7,7 @@
 mod access;
 mod copies;
 mod desktop;
+mod directory;
 mod harness;
 mod messages;
 mod serde_helpers;
@@ -23,6 +24,7 @@ mod tests;
 pub use access::*;
 pub use copies::*;
 pub use desktop::*;
+pub use directory::DirectoryIdentity;
 pub use harness::*;
 pub use messages::*;
 pub use share_kind::*;

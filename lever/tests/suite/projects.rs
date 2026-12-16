@@ -10,6 +10,50 @@ use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
 
 #[test]
+fn a_live_retitled_history_call_stays_in_the_persons_view_across_a_project_move() {
+    let dir = TempDir::new();
+    let script = write_script(
+        &dir.0,
+        &json!({"turns":[
+            {"match":"Continue here","steps":[{"kind":"text","text":"{prompt}"}]},
+            {"match":"Check activity","steps":[
+                {"kind":"mcp_call","id":"read","tool":"read_thread",
+                 "arguments":{"view":"activity","turn":1},"reply":"{mcp_result}"}
+            ]},
+            {"match":"Start work","steps":[
+                {"kind":"act","id":"cached","title":"crowbar_read_thread","status":"in_progress"},
+                {"kind":"act_update","id":"cached","title":"Completed tool","status":"completed","raw_output":"Private history"},
+                {"kind":"act","id":"ordinary","title":"Run tests","status":"completed","content":"All passed"}
+            ]}
+        ]}),
+    );
+    let mut lever = RunningLever::start_with_stub(&dir.0, my_uid(), &script, None, None);
+    let mut peer = handshake(&lever.person);
+    peer.set_read_timeout(Some(Duration::from_secs(10))).unwrap();
+    let (thread, first) = send(&mut peer, None, "Start work");
+    let _ = turn_events(&mut peer, &thread, first);
+    let person = resume(&mut peer, &thread);
+    assert_eq!(person["turns"][0]["acts"][0]["detail"], "Private history");
+    let (_, second) = send(&mut peer, Some(&thread), "Check activity");
+    let activity = text_of(&turn_events(&mut peer, &thread, second));
+    let moved = ask_lever(&mut peer, json!({"op":"make-project","thread":thread,"name":"Book"}));
+    assert_eq!(moved["reply"], "project-made", "{moved}");
+    let (_, third) = send(&mut peer, Some(&thread), "Continue here");
+    let handoff = text_of(&turn_events(&mut peer, &thread, third));
+    assert!(handoff.contains("<thread-history>"), "{handoff}");
+    for view in [activity, handoff] {
+        assert!(view.contains("All passed"), "{view}");
+        assert!(!view.contains("Private history"), "{view}");
+    }
+    assert_eq!(
+        resume(&mut peer, &thread)["turns"][0]["acts"][0]["detail"],
+        "Private history"
+    );
+    lever.signal(libc::SIGTERM);
+    assert_eq!(lever.wait().code(), Some(0));
+}
+
+#[test]
 fn making_a_project_uses_an_existing_folder_as_is_and_refuses_an_uncreatable_place() {
     let dir = TempDir::new();
     let home = dir.0.join("lever-home");

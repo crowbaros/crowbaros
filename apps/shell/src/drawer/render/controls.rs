@@ -45,11 +45,21 @@ pub(crate) fn button_colors(p: Palette, primary: bool) -> ButtonColors {
 pub(super) fn control_id(action: &ThreadAction) -> String {
     match action {
         ThreadAction::New => "new-thread".to_string(),
+        ThreadAction::NewInProject(id) => format!("new-thread-in:{id}"),
+        ThreadAction::FindDestination { new_thread: true } => "new-thread-in".into(),
+        ThreadAction::FindDestination { new_thread: false } => "draft-destination".into(),
+        ThreadAction::SetDestination(id) => format!("destination:{}", id.as_deref().unwrap_or("none")),
         ThreadAction::List => "threads".into(),
         ThreadAction::Open(thread) => format!("thread:{thread}"),
         ThreadAction::OpenAssignment { thread, turn } => format!("assignment:{thread}:{turn}"),
         ThreadAction::Archive => "archive".into(),
         ThreadAction::AddProject => "add-project".into(),
+        ThreadAction::CloneProject => "project-source:clone".into(),
+        ThreadAction::ReviewClone => "project-clone-review".into(),
+        ThreadAction::ConfirmClone => "project-clone-confirm".into(),
+        ThreadAction::EditClone => "project-clone-edit".into(),
+        ThreadAction::CancelClone => "project-clone-cancel".into(),
+        ThreadAction::OpenClone => "project-clone-open".into(),
         ThreadAction::InspectProject(id) => format!("project:{id}"),
         ThreadAction::AskChooseProject => "choose-project".into(),
         ThreadAction::ChooseProject(id) => format!("choose-project:{}", id.as_deref().unwrap_or("none")),
@@ -288,6 +298,13 @@ impl AgentSurface {
         let in_thread = !matches!(
             action,
             ThreadAction::AddProject
+                | ThreadAction::CloneProject
+                | ThreadAction::ReviewClone
+                | ThreadAction::ConfirmClone
+                | ThreadAction::EditClone
+                | ThreadAction::CancelClone
+                | ThreadAction::OpenClone
+                | ThreadAction::FindDestination { .. }
                 | ThreadAction::InspectProject(_)
                 | ThreadAction::AskChooseProject
                 | ThreadAction::ConfirmMakeProject

@@ -57,6 +57,13 @@ links none of what is here (`xtask` checks it,
   `BrightnessReply`, `WifiReply`, and `BluetoothReply`. Each `Request` names
   the type of its reply.
 
+  Only the shell's socket accepts [`clone_repository`](../../base/launcher/README.md#cloning-a-repository).
+  Its `GitCloneArgs` carry the reviewed remote and destination in one
+  bounded line. The shell can close its write half to cancel and still
+  read the final `Reply<GitCloneReply>` on that connection. Success
+  requires the checkout’s `identity`. The shell sends it to Lever as
+  `expected_identity` in `open-project` for this checkout.
+
   On the shell's socket, `watch_appearance` returns a stream of
   `Reply<AppearanceChanged>` lines, at most 128 bytes each. The first
   confirms that the watch is armed. Each carries a connection sequence and

@@ -126,6 +126,7 @@ fn preview(info: &TrialInfo) -> String {
 /// Format an action's typed JSON output for a person at a terminal.
 pub fn format_human(id: ActionId, output: &Value) -> String {
     match id {
+        ActionId::GitClone => format!("Cloned into {}", output["destination"].as_str().unwrap_or_default()),
         ActionId::AppearanceGet
         | ActionId::AppearanceSet
         | ActionId::AppearanceReset

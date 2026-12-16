@@ -19,6 +19,7 @@ use crate::handoff;
 use crate::harness::REVIEW_ACCESS;
 use crate::harness::{HarnessConfig, ModelCatalog, SessionHistory};
 use crate::log::Log;
+use crate::project::{Folder, ProjectError};
 use crate::store::{
     HandoffKind, NewThread, ReviewFolder, ReviewGroup, ReviewPlan, ReviewReturn, TaskEvidence, ThreadMeta,
     ThreadRecord, WaitRecord,
@@ -26,7 +27,7 @@ use crate::store::{
 use crate::sys;
 use crate::version::LEVER_VERSION;
 use crowbar_protocol::lever::{
-    AccessMode, CHOOSE_ACCESS, CONFIGURED_ACCESS, DocumentAttachmentWire, ErrorCode, Event as WireEvent,
+    AccessMode, CHOOSE_ACCESS, CONFIGURED_ACCESS, ClientRequest, DocumentAttachmentWire, ErrorCode, Event as WireEvent,
     HarnessInstanceConfig, ImageAttachmentWire, MAX_ACTIVE_REVIEWS, QueuedState, Reply as WireReply, ResumedWire,
     SendShare, SubagentState, TextName, TextSliceWire, ThreadSummary, TurnOrigin, TurnState, TurnsWire, WaitMessage,
 };
@@ -824,6 +825,128 @@ impl Service {
         }
     }
 
+    pub(super) fn route_in_directory(
+        &mut self,
+        client: SendClient,
+        request: ClientRequest,
+        log: &mut Log,
+    ) -> RequestOutcome {
+        let cwd = match &request {
+            ClientRequest::Send { thread: None, cwd, .. }
+            | ClientRequest::Models { cwd, .. }
+            | ClientRequest::Efforts { cwd, .. } => cwd.as_deref(),
+            _ => None,
+        };
+        if let Some(cwd) = cwd.filter(|cwd| *cwd != default_cwd()) {
+            let reserved = match self.recorded().reserved_project_folders() {
+                Ok(folders) => folders,
+                Err(error) => return error_outcome(error.code(), error.message()),
+            };
+            if !reserved.is_empty() {
+                let cwd = cwd.to_string();
+                return self.check_project_folders(
+                    client.peer_id,
+                    ProjectCheck::Destination {
+                        client,
+                        request: Box::new(request),
+                        cwd,
+                        reserved,
+                    },
+                );
+            }
+        }
+        self.send_or_query(client, request, None, log)
+    }
+
+    pub(super) fn checked_destination(
+        &mut self,
+        client: SendClient,
+        request: ClientRequest,
+        destination: Option<Result<Vec<Folder>, ProjectError>>,
+        log: &mut Log,
+    ) -> RequestOutcome {
+        match destination {
+            Some(Ok(folders)) => self.send_or_query(client, request, Some(&folders), log),
+            Some(Err(error)) => error_outcome(error.code(), error.message()),
+            None => error_outcome(
+                ErrorCode::ProjectError,
+                "Lever could not check the folder in time. Try again.",
+            ),
+        }
+    }
+
+    fn send_or_query(
+        &mut self,
+        client: SendClient,
+        request: ClientRequest,
+        folders: Option<&[Folder]>,
+        log: &mut Log,
+    ) -> RequestOutcome {
+        match request {
+            ClientRequest::Models {
+                instance,
+                cwd,
+                refresh,
+                include_hidden,
+            } => self.handle_models(
+                client.peer_id,
+                instance.as_deref(),
+                cwd.as_deref(),
+                refresh,
+                include_hidden,
+                log,
+            ),
+            ClientRequest::Efforts { instance, model, cwd } => {
+                self.handle_efforts(client.peer_id, instance.as_deref(), cwd.as_deref(), &model, log)
+            }
+            ClientRequest::Send {
+                thread,
+                project,
+                text,
+                cwd,
+                instance,
+                mode,
+                model,
+                effort,
+                shares,
+                images,
+                documents,
+            } => {
+                let project = match folders {
+                    Some(checked) => match self.recorded().starting_project(project.as_deref(), checked) {
+                        Ok(membership) => Some(membership),
+                        Err(error) => return error_outcome(error.code(), error.message()),
+                    },
+                    None if project.is_some() => {
+                        return error_outcome(ErrorCode::ProjectError, "Choose an available project folder.");
+                    }
+                    None => None,
+                };
+                let request = SendRequest {
+                    recheck: None,
+                    thread,
+                    project,
+                    text,
+                    cwd,
+                    instance,
+                    mode,
+                    model,
+                    effort,
+                    shares,
+                    images,
+                    documents,
+                    pre_saved_images: Vec::new(),
+                    pre_saved_documents: Vec::new(),
+                };
+                self.send_from_client(client, &request, None, None, log)
+            }
+            _ => error_outcome(
+                ErrorCode::InvalidRequest,
+                "Choose a destination only when checking choices or starting a thread.",
+            ),
+        }
+    }
+
     pub(super) fn send_from_client(
         &mut self,
         client: SendClient,
@@ -1319,6 +1442,12 @@ impl Service {
                     (lp.instance.as_deref() == Some(&instance_id) && lp.model == desired_model && nt.model.is_none())
                         .then(|| lp.effort.clone())
                         .flatten()
+                })
+                .filter(|effort| {
+                    parsed.requested_effort.is_some()
+                        || self
+                            .check_effort(Some(&instance_id), &cwd, desired_model.as_deref(), effort)
+                            .is_ok()
                 });
             let tid = pre_thread_id.unwrap_or_else(|| format!("t-{}", sys::random_hex(6)));
             let mode = parsed
@@ -1547,7 +1676,8 @@ impl Service {
                         self.model_for_message(&instance_id, &meta.cwd, parsed.requested_model, None)
                     };
                 if let Some(effort) = parsed.requested_effort
-                    && let Err(outcome) = self.check_effort(Some(&instance_id), desired_model.as_deref(), effort)
+                    && let Err(outcome) =
+                        self.check_effort(Some(&instance_id), &meta.cwd, desired_model.as_deref(), effort)
                 {
                     return Err(outcome);
                 }
@@ -1932,14 +2062,13 @@ impl Service {
         if self.offers_no_model(plan.instance_id(), plan.cwd()) {
             return Err(self.no_model(plan.instance_id()));
         }
-        if !plan.new_thread()
-            && parsed.requested_instance.is_some()
+        if (plan.new_thread() || parsed.requested_instance.is_some())
             && let Some(model) = parsed.requested_model
         {
             self.check_cached_model(plan.instance_id(), plan.cwd(), model)?;
         }
         if let Some(effort) = parsed.requested_effort {
-            self.check_effort(Some(plan.instance_id()), plan.desired_model(), effort)?;
+            self.check_effort(Some(plan.instance_id()), plan.cwd(), plan.desired_model(), effort)?;
         }
 
         let attached = if let Some(pre) = queued_share {
@@ -2072,6 +2201,7 @@ impl Service {
         };
         let title = target.new_thread.then(|| files.title(&request.text));
         let thread = title.as_deref().map(|title| NewThread {
+            project: request.project.as_ref(),
             title,
             cwd: &target.cwd,
             harness_instance: Some(&target.instance_id),
@@ -2103,7 +2233,7 @@ impl Service {
         };
         match written {
             Ok(turn) => {
-                if target.new_thread {
+                if target.new_thread && request.project.is_none() {
                     self.schedule_project_matches();
                 }
                 Ok(RecordedTurn { prepared, files, turn })
@@ -2610,7 +2740,7 @@ impl Service {
                 }
                 .into(),
             ),
-            subscribe: Some(target.thread_id),
+            subscribe: origin.is_person_message().then_some(target.thread_id),
             broadcasts,
         }
     }

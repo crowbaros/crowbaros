@@ -287,13 +287,12 @@ that takes no other program's word for who is asking.
   [`policy.rs`](../compositor/src/policy.rs) is the one table that says which
   identity is offered which global.
 - **The shell is apart from the person.** It cannot read or write the
-  person's home, so the launcher service, which runs as the person, saves and
-  reads the person's settings for it, opens files in
-  their default app, runs the file chooser portal, and inspects private
-  attachment paths (metadata only for documents, magic-verified bytes for real
-  images). The root helper
-  refuses the shell's account, so the shell reaches power acts through the
-  launcher service.
+  person's home. The launcher service runs as the person. It reads and
+  saves settings for the shell, opens files in their default app, clones
+  repositories, runs the file chooser portal and inspects private attachment
+  paths (metadata only for documents, magic-verified bytes for real images).
+  The root helper refuses the shell's account, so the shell reaches power
+  acts through the launcher service.
 - **The Model is not part of what CrowbarOS trusts.**
 
 ### An act as root
@@ -862,10 +861,27 @@ today from the deliveries that establish these guarantees.
 - **One operation serves each entry point.** Use the existing Lever ports
   and typed contracts in `crowbar-protocol` for the drawer, terminal,
   Lever Settings and bridge. Check caller authority separately from who
-  requested the work. Resolve available Models and modes for the chosen
-  directory. Commit the destination and first turn together before launch.
+  requested the work. A drawer start sends the chosen project ID and
+  primary folder together. A terminal start sends its exact working
+  directory for Lever to match. Keep Model, mode and effort lookups with
+  the draft or thread's working directory. Discard late answers after
+  the destination or harness changes. Commit the verified destination
+  and first turn together before launch.
   Reconcile retries by request identity. Publish changes to authorized clients.
   Opening a draft, project or saved record starts no harness session.
+- **Cloning and opening are separate operations.** The drawer confirms the
+  remote and destination together. A shell worker sends them over the
+  [launcher service's shell socket](../base/launcher/README.md#cloning-a-repository).
+  The launcher runs the [Git action](../libs/crowbar-actions/README.md#clone-a-git-repository)
+  as the person, who owns both the private staging folder and the checkout.
+  Closing the write half cancels work until publication. Only a successful
+  reply to the current attempt lets the drawer open the reviewed destination
+  through Lever's `open-project` with creation off. The action takes the
+  directory identity from the private checkout before publication. The
+  launcher returns it to the shell, which supplies it on the first open
+  and every retry. Lever's folder worker verifies the reviewed path and
+  identity before registration. A moved or replaced checkout needs a
+  deliberate choice. The remote stays out of the project definition.
 - **The local record serves navigation.** Persist independent drafts and
   their staged material privately, distinct from sent turns, queues and
   live shares. Acknowledge a send before retiring its draft. After a
@@ -879,11 +895,16 @@ today from the deliveries that establish these guarantees.
   A person's search can find their Side threads. General Agent discovery
   stays within the caller's project and excludes Side. A reference from
   the person authorizes only the material they chose. A link in a Model's
-  output grants no access. Two threads without a
-  project have no common project authority. Preserve the narrower rules
-  for assignments. Recheck at use after a move, archive or deletion and
-  invalidate stale results. This governs what Lever supplies under the
-  [shared account](#what-is-not-separated).
+  output grants no access. Two threads without a project have no common
+  project authority. Preserve the narrower rules for assignments. Recheck
+  at use after a move, archive or deletion and invalidate stale results.
+  Verify the live bridge, session and turn. The [store](../lever/src/store/threads/projects.rs)
+  checks both threads against the same saved membership before counting,
+  paging or reading. Keep pending deletions and retiring sessions out of
+  results. Do not replay earlier history or task tool payloads through
+  activity or a handoff. On client sockets, keep the person's broad reads
+  and subscriptions out of thread processes. These [history checks](../lever/README.md#who-can-read-a-thread)
+  govern what Lever supplies under the [shared account](#what-is-not-separated).
 - **Wait on the observed turn.** Lever keeps a `wait_thread` call with
   the caller's in-turn waits. Its deadline bounds the service loop's
   sleep. On every wake, check the live caller and both threads through
@@ -1249,9 +1270,9 @@ record.
   them prints breaks its reader, and the reader's tests know only the text
   they were written against. The check that gives each program an owner
   reads names, so it cannot tell when a program changes what it prints.
-- **The shell cannot reach the person's files.** It runs as an account of its own. The cost: every
-  act of the shell's on the person's settings, a screenshot, or the wallpaper
-  is a request to the launcher service.
+- **The shell cannot reach the person's files.** It runs as an account of its own.
+  The shell asks the launcher service to act on the person's settings, save
+  screenshots, read the wallpaper and clone repositories.
 - **The helpers are one binary.** The root helper shares the snapshot and
   password code with `crowbar-snapshots` and the unlock helper in one
   process image, with no second program, lockfile, or CI job. The cost: the

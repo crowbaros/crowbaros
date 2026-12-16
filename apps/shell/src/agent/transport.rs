@@ -3,7 +3,7 @@
 //! command writer, and runtime-directory persistence for active thread & picks.
 
 use crowbar_ipc::frames::{FrameError, FramedStream, encode_frame};
-use crowbar_protocol::lever::{ClientRequest, LEVER_SOCKET_ENV, Reply, read_reply};
+use crowbar_protocol::lever::{ClientRequest, LEVER_SOCKET_ENV, Reply, ServerMessage, read_reply};
 use std::{
     io::{self, ErrorKind, Write},
     os::unix::net::UnixStream,
@@ -12,7 +12,9 @@ use std::{
     time::{Duration, Instant},
 };
 
-use super::types::{AgentCommand, AgentEvent, DISCONNECTED, ErrorCode, ResumedThread, StatusInfo, calm_turn_error};
+use super::types::{
+    AgentCommand, AgentEvent, CatalogScope, DISCONNECTED, ErrorCode, ResumedThread, StatusInfo, calm_turn_error,
+};
 use super::wire::{
     MAX_FRAME, SURFACE_VERSION, agent_event_of_event, agent_event_of_reply, decode_server_message,
     frame_error_to_anyhow, read_agent_event, resumed_from_wire, status_from_wire,
@@ -43,6 +45,7 @@ impl CommandSender {
     #[cfg(test)]
     pub(crate) fn send_message(&self, thread: Option<String>, text: String, mode: Option<String>) {
         self.dispatch(AgentCommand::Send {
+            project: None,
             thread,
             instance: None,
             text,
@@ -127,6 +130,109 @@ pub(super) fn start_with_options(
     start_with_stream_clone(path, events, init_deadline, state_path, UnixStream::try_clone)
 }
 
+#[derive(Default)]
+struct CatalogLookup {
+    scope: CatalogScope,
+    peer: Option<UnixStream>,
+}
+
+impl CatalogLookup {
+    fn select(&mut self, scope: &CatalogScope) {
+        if self.scope != *scope {
+            if let Some(peer) = self.peer.take() {
+                let _ = peer.shutdown(std::net::Shutdown::Both);
+            }
+            self.scope.clone_from(scope);
+        }
+    }
+}
+
+fn catalog_reply(
+    path: &Path,
+    request: &ClientRequest,
+    scope: &CatalogScope,
+    active: &Mutex<CatalogLookup>,
+) -> Option<AgentEvent> {
+    let deadline = Instant::now() + Duration::from_secs(30);
+    let peer = UnixStream::connect(path).ok()?;
+    {
+        let mut lookup = active.lock().ok()?;
+        if lookup.scope != *scope {
+            return None;
+        }
+        lookup.peer = Some(peer.try_clone().ok()?);
+    }
+    let mut stream = FramedStream::from_stream(peer, MAX_FRAME);
+    stream.handshake_before(SURFACE_VERSION, deadline).ok()?;
+    stream.write_frame_before(request, deadline).ok()?;
+    let reply = read_reply(
+        &mut stream,
+        |stream| read_message_before(stream, deadline),
+        |_, _| Ok(()),
+    )
+    .ok()?;
+    match (request, &reply) {
+        (ClientRequest::Models { instance, .. }, Reply::Models(offer))
+            if instance.is_none() || instance == &offer.instance => {}
+        (
+            ClientRequest::Efforts { instance, model, .. },
+            Reply::Efforts {
+                instance: source,
+                model: offered,
+                ..
+            },
+        ) if model == offered && (instance.is_none() || instance == source) => {}
+        (_, Reply::Error { .. }) => {}
+        _ => return None,
+    }
+    agent_event_of_reply(reply)
+}
+
+fn catalog_requests(path: PathBuf, events: Sender<AgentEvent>) -> impl Fn(CatalogScope, ClientRequest) {
+    let (tx, rx) = mpsc::channel::<(CatalogScope, ClientRequest)>();
+    let lookup = Arc::new(Mutex::new(CatalogLookup::default()));
+    let active = lookup.clone();
+    std::thread::spawn(move || {
+        for (scope, request) in rx {
+            if !active.lock().is_ok_and(|lookup| lookup.scope == scope) {
+                continue;
+            }
+            let instance = match &request {
+                ClientRequest::Models { instance, .. } | ClientRequest::Efforts { instance, .. } => instance.clone(),
+                _ => continue,
+            };
+            let reply = catalog_reply(&path, &request, &scope, &active).unwrap_or_else(|| AgentEvent::Error {
+                code: DISCONNECTED.into(),
+                message: "Could not check choices for this folder. Try again.".into(),
+                request: None,
+            });
+            {
+                let Ok(mut lookup) = active.lock() else { break };
+                lookup.peer = None;
+                if lookup.scope != scope {
+                    continue;
+                }
+            }
+            if events
+                .send(AgentEvent::Catalog {
+                    scope,
+                    instance,
+                    reply: Box::new(reply),
+                })
+                .is_err()
+            {
+                break;
+            }
+        }
+    });
+    move |scope, request| {
+        if let Ok(mut lookup) = lookup.lock() {
+            lookup.select(&scope);
+        }
+        let _ = tx.send((scope, request));
+    }
+}
+
 pub(super) fn start_with_stream_clone(
     path: PathBuf,
     events: Sender<AgentEvent>,
@@ -139,6 +245,7 @@ pub(super) fn start_with_stream_clone(
     let initial_thread = load_saved_thread(state_path.as_deref());
     let active_thread: Arc<Mutex<Option<String>>> = Arc::new(Mutex::new(initial_thread));
 
+    let catalog = catalog_requests(path.clone(), events.clone());
     let writer_for_cmds = writer.clone();
     let events_for_cmds = events.clone();
     let active_for_cmds = active_thread.clone();
@@ -218,7 +325,15 @@ pub(super) fn start_with_stream_clone(
                 AgentCommand::MarkUnread { thread, unread: true } => ClientRequest::MarkUnread { thread },
                 AgentCommand::MarkUnread { thread, unread: false } => ClientRequest::Seen { thread },
                 AgentCommand::Transcript { thread } => ClientRequest::Transcript { thread },
-                AgentCommand::OpenProject { path, create } => ClientRequest::OpenProject { path, create },
+                AgentCommand::OpenProject {
+                    path,
+                    create,
+                    expected_identity,
+                } => ClientRequest::OpenProject {
+                    path,
+                    create,
+                    expected_identity,
+                },
                 AgentCommand::AddProjectFolder { project, path } => ClientRequest::AddProjectFolder { project, path },
                 AgentCommand::ChooseProject { thread, project } => ClientRequest::ChooseProject { thread, project },
                 AgentCommand::MakeProject {
@@ -234,6 +349,7 @@ pub(super) fn start_with_stream_clone(
                 },
                 AgentCommand::ListDirs { path, exact } => ClientRequest::ListDirs { path, exact },
                 AgentCommand::Send {
+                    project,
                     thread,
                     instance,
                     text,
@@ -244,9 +360,10 @@ pub(super) fn start_with_stream_clone(
                     images,
                     documents,
                 } => ClientRequest::Send {
+                    cwd: project.as_ref().map(|p| p.primary.clone()),
+                    project: project.map(|p| p.id),
                     thread,
                     text,
-                    cwd: None,
                     instance,
                     mode,
                     model,
@@ -266,7 +383,15 @@ pub(super) fn start_with_stream_clone(
                     instance,
                 },
                 AgentCommand::SetEffort { thread, effort } => ClientRequest::SetEffort { thread, effort },
-                AgentCommand::FetchEfforts { instance, model } => ClientRequest::Efforts { instance, model },
+                AgentCommand::FetchEfforts { instance, model, scope } => {
+                    let request = ClientRequest::Efforts {
+                        instance,
+                        model,
+                        cwd: scope.cwd.clone(),
+                    };
+                    catalog(scope, request);
+                    continue;
+                }
                 AgentCommand::FetchCommands { thread, instance } => ClientRequest::Commands { thread, instance },
                 AgentCommand::Answer {
                     thread,
@@ -316,12 +441,20 @@ pub(super) fn start_with_stream_clone(
                     enabled,
                 },
                 AgentCommand::FetchInstances => ClientRequest::Instances,
-                AgentCommand::FetchModes { instance, refresh } => ClientRequest::Models {
+                AgentCommand::FetchModes {
                     instance,
-                    cwd: None,
                     refresh,
-                    include_hidden: false,
-                },
+                    scope,
+                } => {
+                    let request = ClientRequest::Models {
+                        instance,
+                        cwd: scope.cwd.clone(),
+                        refresh,
+                        include_hidden: false,
+                    };
+                    catalog(scope, request);
+                    continue;
+                }
                 AgentCommand::Stop { thread, turn } => ClientRequest::Stop { thread, turn },
                 AgentCommand::StopAll => ClientRequest::StopAll,
                 AgentCommand::RefreshStatus => ClientRequest::Status,
@@ -666,17 +799,19 @@ enum NoReply {
     Other(Option<Box<AgentEvent>>),
 }
 
+fn read_message_before(stream: &mut FramedStream, deadline: Instant) -> Result<ServerMessage, NoReply> {
+    let bytes = stream.read_frame_bytes_before(deadline).map_err(NoReply::Frame)?;
+    decode_server_message(&bytes)
+        .map_err(NoReply::Invalid)?
+        .ok_or(NoReply::Other(None))
+}
+
 /// Reads the reply to a request made at bootstrap. Nothing else may come
 /// before it: an event, or a message the shell does not know, ends the wait.
 fn read_bootstrap_reply(stream: &mut FramedStream, deadline: Instant) -> Result<Reply, NoReply> {
     read_reply(
         stream,
-        |stream| {
-            let bytes = stream.read_frame_bytes_before(deadline).map_err(NoReply::Frame)?;
-            decode_server_message(&bytes)
-                .map_err(NoReply::Invalid)?
-                .ok_or(NoReply::Other(None))
-        },
+        |stream| read_message_before(stream, deadline),
         |_, event| Err(NoReply::Other(agent_event_of_event(event).map(Box::new))),
     )
 }

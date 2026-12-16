@@ -285,7 +285,7 @@ pub(crate) fn ensure_model_choice(
 ) -> Result<Option<Ended>> {
     let reply = lever.request(&ClientRequest::Models {
         instance: instance.map(str::to_string),
-        cwd: crate::connection::current_cwd(),
+        cwd: Some(crate::connection::current_cwd()?),
         refresh: false,
         include_hidden: false,
     })?;
@@ -362,7 +362,7 @@ pub(crate) fn ensure_model_choice(
             eprintln!("Enabled OpenCode's free hosted Models.");
             let refreshed = lever.request(&ClientRequest::Models {
                 instance: resolved_instance.clone(),
-                cwd: crate::connection::current_cwd(),
+                cwd: Some(crate::connection::current_cwd()?),
                 refresh: true,
                 include_hidden: false,
             })?;
@@ -389,7 +389,7 @@ pub(crate) fn ensure_model_choice(
             });
             let refreshed = lever.request(&ClientRequest::Models {
                 instance: resolved_instance,
-                cwd: crate::connection::current_cwd(),
+                cwd: Some(crate::connection::current_cwd()?),
                 refresh: true,
                 include_hidden: false,
             })?;

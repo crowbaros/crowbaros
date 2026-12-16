@@ -1,7 +1,9 @@
 // SPDX-License-Identifier: MIT
 use super::super::controls::{FolderRowSpec, control_id};
 use super::*;
-use crate::agent::controller::{ProjectFormState, ProjectPanel};
+use crate::agent::controller::{CloneStep, ProjectFormState, ProjectPanel};
+
+mod clone;
 
 enum Pick {
     Source(&'static str),
@@ -30,7 +32,10 @@ impl ProjectItem {
         cx: &mut Context<AgentSurface>,
     ) {
         let agent = &surface.model.read(cx).agent;
-        if agent.project().saving || agent.state().is_busy() || !agent.state().connected() {
+        if agent.project().saving
+            || agent.state().is_busy()
+            || (!agent.state().connected() && !agent.project().picking_destination())
+        {
             return;
         }
         match &self.pick {
@@ -40,7 +45,7 @@ impl ProjectItem {
     }
 }
 
-pub(in crate::drawer::render) fn project_items(proj: &ProjectFormState) -> Vec<ProjectItem> {
+pub(in crate::drawer::render) fn project_items(proj: &ProjectFormState, query: &str) -> Vec<ProjectItem> {
     let source = |key, glyph, name: &str, detail: &str| ProjectItem {
         glyph,
         name: name.into(),
@@ -54,7 +59,31 @@ pub(in crate::drawer::render) fn project_items(proj: &ProjectFormState) -> Vec<P
         pick: Pick::Action(action),
     };
     match &proj.panel {
-        ProjectPanel::Closed => Vec::new(),
+        ProjectPanel::Closed | ProjectPanel::Clone(_) => Vec::new(),
+        ProjectPanel::Destination { .. } => {
+            let query = query.trim().to_lowercase();
+            let mut items = proj
+                .saved
+                .iter()
+                .filter(|p| {
+                    p.name.to_lowercase().contains(&query)
+                        || p.primary.to_lowercase().contains(&query)
+                        || display_folder_path(&p.primary, proj.browse_home.as_deref())
+                            .to_lowercase()
+                            .contains(&query)
+                })
+                .map(|p| entry(p, ThreadAction::SetDestination(Some(p.id.clone()))))
+                .collect::<Vec<_>>();
+            if "no project".contains(&query) || "~".contains(&query) {
+                items.push(ProjectItem {
+                    glyph: "reply",
+                    name: "No project".into(),
+                    detail: "Start in your home folder".into(),
+                    pick: Pick::Action(ThreadAction::SetDestination(None)),
+                });
+            }
+            items
+        }
         ProjectPanel::Make(_) => project_sources("")
             .into_iter()
             .map(|(key, glyph, name, detail)| source(key, glyph, name, detail))
@@ -73,6 +102,12 @@ pub(in crate::drawer::render) fn project_items(proj: &ProjectFormState) -> Vec<P
                     "Create folder",
                     "Start a new folder in ~/Projects",
                 ),
+                ProjectItem {
+                    glyph: "copy",
+                    name: "Clone a Git repository".into(),
+                    detail: "Open the clone as a project".into(),
+                    pick: Pick::Action(ThreadAction::CloneProject),
+                },
             ];
             items.extend(
                 proj.saved
@@ -110,6 +145,44 @@ pub(in crate::drawer::render) fn project_items(proj: &ProjectFormState) -> Vec<P
     }
 }
 
+fn project_label(text: &'static str, p: Palette) -> Div {
+    div()
+        .text_size(px(style::SMALL))
+        .font_weight(FontWeight::SEMIBOLD)
+        .text_color(rgb(p.muted))
+        .child(text)
+}
+
+fn project_field(
+    frame: &std::rc::Rc<std::cell::RefCell<ControlFrame>>,
+    input: Entity<crowbar_ui::TextInput>,
+    control: &'static str,
+    glyph: Option<&'static str>,
+    p: Palette,
+    window: &Window,
+    cx: &App,
+) -> Div {
+    let focused = input.focus_handle(cx).is_focused(window);
+    div()
+        .relative()
+        .w_full()
+        .h(px(34.))
+        .pl(px(8.))
+        .pr(px(4.))
+        .rounded(px(style::RADIUS_M))
+        .bg(rgb(field_fill(p)))
+        .border_1()
+        .border_color(rgb(if focused { p.focus } else { p.line }))
+        .flex()
+        .items_center()
+        .gap(px(6.))
+        .when_some(glyph, |d, glyph| {
+            d.child(div().flex_none().child(icon(glyph, p.muted, 14.)))
+        })
+        .child(div().flex_1().min_w_0().child(input))
+        .child(tracked(frame, control.into(), false))
+}
+
 impl AgentSurface {
     pub(in crate::drawer::render) fn project_bar(
         &self,
@@ -133,7 +206,46 @@ impl AgentSurface {
             .flex()
             .items_center()
             .gap(px(6.));
-        if let Some(project) = thread.and_then(|t| t.project.as_deref()).and_then(|id| proj.get(id)) {
+        if state.thread().is_none() && !state.list_view() {
+            let (name, label) = state.draft_project().map_or_else(
+                || ("No project".to_string(), "No project, home folder".to_string()),
+                |project| {
+                    let busy = state
+                        .threads()
+                        .iter()
+                        .filter(|t| t.working && t.cwd == project.primary)
+                        .count();
+                    let name = rows::project_name(project, &proj.saved);
+                    let name = if busy > 0 {
+                        format!("{name} · {busy} working")
+                    } else {
+                        name
+                    };
+                    (name.clone(), format!("{name}, {}", project.primary))
+                },
+            );
+            let help = format!("Change destination · {label} (Ctrl+Shift+P)");
+            bar = bar.child(
+                self.button(
+                    "draft-destination",
+                    "",
+                    ThreadAction::FindDestination { new_thread: false },
+                    !state.is_busy() && !proj.saving,
+                    p,
+                    cx,
+                )
+                .min_w_0()
+                .px(px(6.))
+                .gap(px(6.))
+                .aria_label(format!("Change destination, {label}"))
+                .aria_keyshortcuts("Control+Shift+P")
+                .aria_expanded(proj.picking_destination())
+                .child(icon("folder", p.muted, 14.).flex_none())
+                .child(div().min_w_0().text_ellipsis().child(name))
+                .child(icon("chevron-down", p.muted, 12.).flex_none())
+                .tooltip(move |_, cx| cx.new(|_| style::Tip::new(help.clone(), p)).into()),
+            );
+        } else if let Some(project) = thread.and_then(|t| t.project.as_deref()).and_then(|id| proj.get(id)) {
             let action = ThreadAction::InspectProject(project.id.clone());
             let name = rows::project_name(project, &proj.saved);
             let label = format!("Project {}, {}", project.name, project.primary);
@@ -206,44 +318,21 @@ impl AgentSurface {
         let query = self.project_search.read(cx).text().to_string();
         let busy = state.loading() || proj.saving;
         let available = state.connected() && !busy && (!proj.making() || !state.mode_locked());
-        let label = |text: &'static str| {
-            div()
-                .text_size(px(style::SMALL))
-                .font_weight(FontWeight::SEMIBOLD)
-                .text_color(rgb(p.muted))
-                .child(text)
-        };
+        let label = |text| project_label(text, p);
         let stop = state.can_stop().then(|| self.stop_control(state, true, p, cx));
-        let field = |input: Entity<crowbar_ui::TextInput>, control: &'static str, glyph: Option<&'static str>| {
-            let focused = input.focus_handle(cx).is_focused(window);
-            div()
-                .relative()
-                .w_full()
-                .h(px(34.))
-                .pl(px(8.))
-                .pr(px(4.))
-                .rounded(px(style::RADIUS_M))
-                .bg(rgb(field_fill(p)))
-                .border_1()
-                .border_color(rgb(if focused { p.focus } else { p.line }))
-                .flex()
-                .items_center()
-                .gap(px(6.))
-                .when_some(glyph, |d, glyph| {
-                    d.child(div().flex_none().child(icon(glyph, p.muted, 14.)))
-                })
-                .child(div().flex_1().min_w_0().child(input))
-                .child(tracked(&self.frame, control.into(), false))
-        };
+        let field = |input, control, glyph| project_field(&self.frame, input, control, glyph, p, window, cx);
         let inspecting = matches!(proj.panel, ProjectPanel::Inspect(_));
         let title = match (step, &proj.panel) {
             (ProjectStep::Sources, ProjectPanel::Make(_)) => "Make this thread a project".to_string(),
             (ProjectStep::Sources, ProjectPanel::Choose { .. }) => "Choose project".into(),
+            (ProjectStep::Sources, ProjectPanel::Destination { new_thread: true }) => "New thread in…".into(),
+            (ProjectStep::Sources, ProjectPanel::Destination { new_thread: false }) => "Change destination".into(),
             (ProjectStep::Sources, ProjectPanel::Inspect(id)) => {
                 proj.get(id).map_or_else(|| "Project".into(), |p| p.name.clone())
             }
             (ProjectStep::Sources, _) => "Projects".into(),
             (ProjectStep::Name, _) => "New project".into(),
+            (ProjectStep::Clone, _) => "Clone a Git repository".into(),
             (ProjectStep::Folder, ProjectPanel::Inspect(id)) => proj
                 .get(id)
                 .map_or_else(|| "Add folder".into(), |p| format!("Add folder to {}", p.name)),
@@ -357,8 +446,23 @@ impl AgentSurface {
                         display_folder_path(&t.cwd, home)
                     )));
                 }
-                let items = project_items(proj);
-                let on = self.project_row.min(items.len().saturating_sub(1));
+                if proj.picking_destination() {
+                    card = card.child(div().px(px(12.)).pb(px(6.)).child(field(
+                        self.project_search.clone(),
+                        "destination-search",
+                        Some("search"),
+                    )));
+                }
+                let items = project_items(proj, &query);
+                if proj.picking_destination() && items.is_empty() {
+                    card = card.child(
+                        div()
+                            .p(px(14.))
+                            .text_color(rgb(p.muted))
+                            .child("No matching project. Try a name or folder path."),
+                    );
+                }
+                let on = self.project_row.index.min(items.len().saturating_sub(1));
                 let mut rows = div()
                     .id("project-options")
                     .role(Role::List)
@@ -368,7 +472,7 @@ impl AgentSurface {
                     .min_h_0()
                     .max_h(px(520.))
                     .overflow_y_scroll()
-                    .track_scroll(&self.project_scroll)
+                    .track_scroll(&self.project_row.scroll)
                     .p(px(6.))
                     .flex()
                     .flex_col()
@@ -377,9 +481,12 @@ impl AgentSurface {
                     let id = item.id();
                     let title = format!("{}, {}", item.name, item.detail);
                     let selected = at == on;
-                    let selecting = matches!(item.pick, Pick::Action(ThreadAction::ChooseProject(_)));
+                    let selecting = matches!(
+                        item.pick,
+                        Pick::Action(ThreadAction::ChooseProject(_) | ThreadAction::SetDestination(_))
+                    );
                     let open_saved = matches!(item.pick, Pick::Action(ThreadAction::InspectProject(_)));
-                    let enabled = !busy && state.connected();
+                    let enabled = !busy && (state.connected() || proj.picking_destination());
                     rows = rows.child(
                         div()
                             .id(SharedString::from(id.clone()))
@@ -390,7 +497,7 @@ impl AgentSurface {
                             .relative()
                             .w_full()
                             .flex_none()
-                            .when(at == 2 && open_saved, |r| r.mt(px(10.)))
+                            .when(at == 3 && open_saved, |r| r.mt(px(10.)))
                             .px(px(10.))
                             .py(px(8.))
                             .rounded(px(style::RADIUS_M))
@@ -450,6 +557,12 @@ impl AgentSurface {
                     );
                 }
                 card = card.child(rows);
+            }
+            ProjectStep::Clone => {
+                if let ProjectPanel::Clone(stage) = &proj.panel {
+                    let (body, actions) = self.clone_panel(controller, stage, p, window, cx);
+                    card = card.child(body).child(actions);
+                }
             }
             ProjectStep::Name => {
                 let name = proj.name.trim();
@@ -524,13 +637,13 @@ impl AgentSurface {
                 )));
                 if let Some(dir) = proj.browse_dir.clone() {
                     let listed = folder_rows(proj, &query);
-                    let on = self.project_row.min(listed.len().saturating_sub(1));
+                    let on = self.project_row.index.min(listed.len().saturating_sub(1));
                     let mut rows = div()
                         .id("agent-project-folders")
                         .w_full()
                         .max_h(px(280.))
                         .overflow_y_scroll()
-                        .track_scroll(&self.project_scroll)
+                        .track_scroll(&self.project_row.scroll)
                         .px(px(6.))
                         .flex()
                         .flex_col()
@@ -707,17 +820,32 @@ impl AgentSurface {
                 }
             }
         }
-        if let Some(err) = proj.error.clone().or_else(|| state.error().map(str::to_string)) {
+        if step != ProjectStep::Clone
+            && let Some(err) = proj.error.clone().or_else(|| state.error().map(str::to_string))
+        {
             card = card.child(div().w_full().px(px(12.)).pb(px(12.)).child(failure_card(err, p)));
         }
         let shortcuts: &[&str] = match step {
             ProjectStep::Sources if inspecting => &["Enter add folder", "Esc back"],
             ProjectStep::Sources => &["↑↓ move", "Enter pick", "Esc close"],
+            ProjectStep::Clone => match &proj.panel {
+                ProjectPanel::Clone(CloneStep::Edit(_)) => &["Tab next", "Enter review", "Esc back"],
+                ProjectPanel::Clone(CloneStep::Review(_)) if proj.clone_available(state) => {
+                    &["Ctrl+Enter clone", "Esc edit"]
+                }
+                ProjectPanel::Clone(CloneStep::Review(_)) => &["Esc edit"],
+                ProjectPanel::Clone(CloneStep::Running(_)) => &["Esc cancel"],
+                ProjectPanel::Clone(CloneStep::Cloned(_)) if proj.clone_available(state) => &["Enter open", "Esc back"],
+                _ => &["Esc back"],
+            },
             ProjectStep::Name => &["Enter confirm", "Esc back"],
             ProjectStep::Folder => &["↑↓ move", "Enter open", "Ctrl+Enter use", "Esc back"],
         };
         card = card.child(
             div()
+                .id("project-shortcuts")
+                .role(Role::Label)
+                .aria_label(shortcuts.join(" · "))
                 .w_full()
                 .px(px(14.))
                 .py(px(8.))

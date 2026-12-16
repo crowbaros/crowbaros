@@ -16,6 +16,13 @@ vendor app. It links [`crowbar-vendor-apps`](../../crowbar-vendor-apps/README.md
 and hands that engine to the dispatch context as its vendor-apps port, which
 the library cannot do without depending on the engine itself.
 
+[`crowbar git clone`](../README.md#clone-a-git-repository) checks out a
+repository at an unused path. For example,
+`crowbar git clone https://example.org/team/book.git "$HOME/Book" --json`
+returns the new folder. Leave credentials out of the address. Ctrl+C
+cancels a running clone. Use **Add project** in the drawer to open a
+checkout as a project.
+
 [Spelling commands](../README.md#spelling) read and set the preference
 or add and remove a single learned word. For a private word, pass JSON
 on standard input with `--input -`.

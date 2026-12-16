@@ -150,6 +150,11 @@ pub(crate) enum ReviewTarget {
 pub(crate) enum ThreadAction {
     List,
     New,
+    NewInProject(String),
+    FindDestination {
+        new_thread: bool,
+    },
+    SetDestination(Option<String>),
     Open(String),
     OpenAssignment {
         thread: String,
@@ -157,6 +162,12 @@ pub(crate) enum ThreadAction {
     },
     Archive,
     AddProject,
+    CloneProject,
+    ReviewClone,
+    ConfirmClone,
+    EditClone,
+    CancelClone,
+    OpenClone,
     InspectProject(String),
     AskChooseProject,
     ChooseProject(Option<String>),
@@ -530,6 +541,10 @@ pub(crate) struct StagedQuote {
 /// An unsent new thread with typed text or staged quotes, shown as a `Draft` row at the top of the thread list.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct UnsentThreadDraft {
+    pub(crate) destination_chosen: bool,
+    pub(crate) project: Option<crowbar_protocol::lever::ProjectSummary>,
+    pub(crate) effort: Option<String>,
+    pub(crate) mode: Option<String>,
     pub(crate) id: String,
     pub(crate) text: String,
     pub(crate) fallback_title: Option<String>,
@@ -619,6 +634,7 @@ pub(crate) enum FocusTarget {
     Surface,
     Composer,
     ProjectName,
+    ProjectRemote,
     ProjectFolder,
 }
 
@@ -645,6 +661,7 @@ pub(crate) enum AgentIntent {
     DraftChanged(String),
     AcceptSuggestion(String),
     ProjectNameChanged(String),
+    ProjectRemoteChanged(String),
     ProjectFolderChanged(String),
     Enter,
     TakeMenuRow,
@@ -820,6 +837,7 @@ pub(crate) enum RootOp {
 /// runtime and GPUI view to carry out.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) enum AgentEffect {
+    CloneRepository(super::super::types::CloneJob),
     SendLeverCommand(AgentCommand),
     /// Grants a human-verified Share in Fulcrum.
     GrantShare(ShareGrant),

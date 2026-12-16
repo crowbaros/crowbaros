@@ -117,6 +117,7 @@ fn build_send_request(
     message: &str,
 ) -> ClientRequest {
     ClientRequest::Send {
+        project: None,
         thread: thread.map(str::to_string),
         text: message.to_string(),
         cwd: if thread.is_none() { cwd } else { None },
@@ -144,7 +145,7 @@ fn turn(
 ) -> Result<TurnOutcome> {
     let req = build_send_request(
         thread.as_deref(),
-        crate::connection::current_cwd(),
+        thread.is_none().then(crate::connection::current_cwd).transpose()?,
         instance,
         model,
         mode,
@@ -1450,6 +1451,7 @@ mod tests {
                 "continue",
             ),
             ClientRequest::Send {
+                project: None,
                 thread: Some("t-1".into()),
                 text: "continue".into(),
                 cwd: None,
@@ -1473,6 +1475,7 @@ mod tests {
                 "start",
             ),
             ClientRequest::Send {
+                project: None,
                 thread: None,
                 text: "start".into(),
                 cwd: Some("/tmp/work".into()),
@@ -1541,6 +1544,7 @@ mod tests {
         assert_eq!(
             handle.join().unwrap(),
             vec![ClientRequest::Send {
+                project: None,
                 thread: Some("t-1".into()),
                 text: "continue here".into(),
                 cwd: None,

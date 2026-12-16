@@ -6,9 +6,9 @@ use super::super::decode::{ReviewCaller, SendRequest};
 use super::super::wire::{PeerReply, RequestOutcome, error_outcome, error_reply};
 use super::super::{SendClient, Service};
 use crate::observation::Observation;
-use crate::project::{CheckedFolders, FolderJob, PreparedProject, ProjectError, ProjectTarget, directory_identity};
+use crate::project::{CheckedFolders, Folder, FolderJob, PreparedProject, ProjectError, ProjectMaker, ProjectTarget};
 use crate::store::{ReviewFolder, ReviewGroup, TaskResultPage};
-use crowbar_protocol::lever::{ErrorCode, ProjectDelegation};
+use crowbar_protocol::lever::{ClientRequest, DirectoryIdentity, ErrorCode, ProjectDelegation};
 use std::os::fd::{AsRawFd, RawFd};
 use std::os::unix::fs::MetadataExt;
 use std::os::unix::net::UnixStream;
@@ -25,7 +25,7 @@ pub(in super::super) struct ReviewFolders {
 pub(in super::super) struct ProjectCaller {
     pub(in super::super) auth: String,
     pub(in super::super) turn: u64,
-    pub(in super::super) token: Option<String>,
+    pub(in super::super) token: String,
     pub(in super::super) session: Option<String>,
 }
 
@@ -59,6 +59,12 @@ pub(in super::super) struct ProjectMove {
 }
 
 pub(in super::super) enum ProjectCheck {
+    Destination {
+        client: SendClient,
+        request: Box<ClientRequest>,
+        cwd: String,
+        reserved: Vec<Folder>,
+    },
     Make(Box<ProjectMove>),
     Folders(FolderJob),
     Evidence {
@@ -111,7 +117,7 @@ pub(in super::super) enum ProjectCheck {
 impl ProjectCheck {
     fn folders(&self) -> (Option<PathBuf>, Vec<PathBuf>) {
         match self {
-            Self::Folders(_) | Self::Make(_) => (None, Vec::new()),
+            Self::Destination { .. } | Self::Folders(_) | Self::Make(_) => (None, Vec::new()),
             Self::Evidence { cwd, .. } | Self::Parent { cwd, .. } | Self::Result { cwd, .. } => {
                 (Some(PathBuf::from(cwd)), Vec::new())
             }
@@ -211,7 +217,7 @@ fn resolve(
         }
         Some(ReviewFolder {
             cwd: cwd.into_os_string().into_string().ok()?,
-            identity: directory_identity(project.dev(), project.ino(), project.created().ok()),
+            identity: DirectoryIdentity::from(&project).0,
         })
     } else {
         None
@@ -224,6 +230,7 @@ fn resolve(
 
 #[derive(Default)]
 pub(in super::super) struct ProjectResult {
+    pub(in super::super) destination: Option<Result<Vec<Folder>, ProjectError>>,
     pub(in super::super) prepared: Option<Result<PreparedProject, ProjectError>>,
     pub(in super::super) folders: Option<Result<CheckedFolders, ProjectError>>,
     resolved: Option<FolderCheck>,
@@ -378,6 +385,18 @@ impl Service {
     pub(in super::super) fn cancel_reviews(&mut self, thread: Option<&str>, turn: Option<u64>) {
         let mut replies = Vec::new();
         for pending in &mut self.instances.projects {
+            if thread.is_none()
+                && let Some((Some(peer), ProjectCheck::Destination { request, .. })) = &pending.request
+                && matches!(request.as_ref(), ClientRequest::Send { .. })
+            {
+                replies.push(PeerReply {
+                    peer_id: *peer,
+                    message: error_reply(ErrorCode::Refused, "The new thread was stopped before it began."),
+                    subscribe: None,
+                });
+                pending.request = None;
+                continue;
+            }
             if let Some((Some(peer), ProjectCheck::Assign { request, .. })) = &pending.request
                 && thread.is_none_or(|id| id == request.thread)
                 && turn.is_none_or(|n| n == request.turn)
@@ -393,7 +412,11 @@ impl Service {
         self.reply_later_all(replies);
     }
 
-    pub(in super::super) fn start_project_check(&mut self, peer: Option<u64>, check: ProjectCheck) -> RequestOutcome {
+    pub(in super::super) fn start_project_check(
+        &mut self,
+        peer: Option<u64>,
+        mut check: ProjectCheck,
+    ) -> RequestOutcome {
         let process_cwd = match &check {
             ProjectCheck::Prompt { child, .. }
             | ProjectCheck::Parent { thread: child, .. }
@@ -403,7 +426,7 @@ impl Service {
             _ => None,
         };
         let evidence = matches!(check, ProjectCheck::Evidence { .. });
-        let pending = &mut self.instances.projects;
+        let pending = &self.instances.projects;
         let moving = match &check {
             ProjectCheck::Make(request) => Some(request.thread.clone()),
             _ => None,
@@ -416,7 +439,7 @@ impl Service {
         }
         if !PendingProject::has_room(pending, peer, evidence) {
             return error_outcome(
-                if matches!(check, ProjectCheck::Folders(_)) {
+                if matches!(check, ProjectCheck::Folders(_) | ProjectCheck::Destination { .. }) {
                     ErrorCode::ProjectError
                 } else {
                     ErrorCode::Refused
@@ -430,12 +453,26 @@ impl Service {
         };
         let (tx, result) = mpsc::channel();
         let (cwd, folders) = check.folders();
+        let destination = match &mut check {
+            ProjectCheck::Destination { cwd, reserved, .. } => Some((cwd.clone(), std::mem::take(reserved))),
+            _ => None,
+        };
         let job = match &check {
             ProjectCheck::Folders(job) => Some(job.clone()),
             _ => None,
         };
         let target = match &check {
-            ProjectCheck::Make(request) => Some((request.target.clone(), request.reserved.clone())),
+            ProjectCheck::Make(request) => {
+                let maker = if request.caller.is_some() {
+                    match self.recorded().agent_project_folders(&request.thread) {
+                        Ok(working_folders) => ProjectMaker::Agent { working_folders },
+                        Err(error) => return error_outcome(error.code(), error.message()),
+                    }
+                } else {
+                    ProjectMaker::Person
+                };
+                Some((request.target.clone(), request.reserved.clone(), maker))
+            }
             _ => None,
         };
         let require_real = matches!(
@@ -451,8 +488,9 @@ impl Service {
         if std::thread::Builder::new()
             .spawn(move || {
                 let home = PathBuf::from(super::super::wire::default_cwd());
+                let destination = destination.map(|(path, reserved)| Folder::for_start(&path, &home, &reserved));
                 let folders_result = job.map(|job| job.run(&home));
-                let prepared = target.map(|(target, reserved)| target.prepare(&home, &reserved));
+                let prepared = target.map(|(target, reserved, maker)| target.prepare(&home, &reserved, maker));
                 let observation = cwd
                     .as_deref()
                     .filter(|_| observe)
@@ -463,6 +501,7 @@ impl Service {
                     resolve(cwd, folders, require_real, process_cwd)
                 };
                 let _ = tx.send(ProjectResult {
+                    destination,
                     prepared,
                     resolved,
                     observation,
@@ -474,7 +513,7 @@ impl Service {
         {
             return failed();
         }
-        pending.push(PendingProject {
+        self.instances.projects.push(PendingProject {
             moving,
             evidence,
             request: Some((peer, check)),
@@ -517,21 +556,6 @@ impl Service {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::time::SystemTime;
-
-    #[test]
-    fn a_recycled_directory_inode_with_a_new_creation_time_has_another_identity() {
-        let first = SystemTime::UNIX_EPOCH + Duration::from_secs(1);
-        let second = first + Duration::from_nanos(1);
-        assert_ne!(
-            directory_identity(2, 8, Some(first)),
-            directory_identity(2, 8, Some(second))
-        );
-        assert_ne!(directory_identity(2, 8, Some(first)), directory_identity(2, 8, None));
-        assert_ne!(directory_identity(2, 8, None), directory_identity(3, 8, None));
-        assert_ne!(directory_identity(2, 8, None), directory_identity(2, 9, None));
-    }
-
     #[test]
     fn a_slow_folder_has_a_deadline_and_cannot_block_unrelated_matches() {
         let start = Instant::now();
@@ -580,7 +604,7 @@ mod tests {
             caller: Some(ProjectCaller {
                 auth: String::new(),
                 turn: 1,
-                token: None,
+                token: String::new(),
                 session: None,
             }),
             expected: ProjectSource {
@@ -608,8 +632,12 @@ mod tests {
         assert!(result.prepared.is_none());
         tx.send(ProjectResult {
             prepared: Some(Ok(PreparedProject {
+                maker: ProjectMaker::Agent {
+                    working_folders: Default::default(),
+                },
                 cwd: "/work/Book".into(),
                 created: false,
+                enclosing: Vec::new(),
                 folder: crate::project::Folder {
                     path: "/work/Book".into(),
                     identity: "1:2".into(),

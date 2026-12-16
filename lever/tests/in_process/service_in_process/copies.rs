@@ -37,6 +37,9 @@ fn a_copy_needs_an_identified_person_even_on_an_authorized_socket() {
         json!({"op":"cancel-project-copy","project":project,"key":"new"}),
     ] {
         for is_person in [true, false] {
+            let denied = svc.handle_thread_request(4, is_person, "t-book", &op, &mut log);
+            assert_eq!(denied.reply.unwrap()["code"], "unauthorized");
+            assert!(denied.broadcasts.is_empty() && denied.subscribe.is_none());
             for peer in [
                 None,
                 Some(PeerProcess {
@@ -90,7 +93,7 @@ fn cancellation_and_disconnect_before_recording_release_workers_and_preserve_the
     let wrong = json!({"op":"cancel-project-copy","project":one,"key":"other"});
     assert_eq!(request(&mut svc, &mut log, 3, &wrong).unwrap()["code"], "refused");
     let cancel = json!({"op":"cancel-project-copy","project":one,"key":"draft"});
-    let denied = svc.handle_request(3, true, false, &cancel, &mut log);
+    let denied = svc.handle_request_from(3, true, false, None, &cancel, &mut log);
     assert_eq!(denied.reply.unwrap()["code"], "unauthorized");
     assert_eq!(request(&mut svc, &mut log, 3, &cancel).unwrap()["reply"], "ok");
     svc.on_peer_gone(2);

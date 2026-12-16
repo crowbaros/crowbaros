@@ -3,11 +3,13 @@ mod promotion;
 
 fn prepared(path: &str) -> crate::project::PreparedProject {
     crate::project::PreparedProject {
+        maker: crate::project::ProjectMaker::Person,
         cwd: path.into(),
         folder: crate::project::Folder {
             path: path.into(),
             identity: path.into(),
         },
+        enclosing: Vec::new(),
         created: false,
     }
 }
@@ -557,6 +559,7 @@ fn retired_sessions_respect_deletion_and_reassignment() {
     let store = Store::open(&dir.join("lever.db"), 10).unwrap();
 
     let new_thread = NewThread {
+        project: None,
         title: "Move me",
         cwd: "/home/p",
         harness_instance: Some("stub-1"),
@@ -592,6 +595,7 @@ fn retired_sessions_respect_deletion_and_reassignment() {
     );
 
     let other_thread = NewThread {
+        project: None,
         title: "Other",
         cwd: "/home/p",
         harness_instance: Some("stub-1"),
@@ -841,6 +845,7 @@ fn sqlite_redacts_json_escaped_wrapped_pngs_in_notes_and_harness_titles() {
         .begin_turn(
             tid,
             Some(NewThread {
+                project: None,
                 title: "notes",
                 cwd: "/tmp",
                 harness_instance: Some("opencode"),
@@ -1071,6 +1076,7 @@ fn session_ids_are_scoped_per_harness_instance_and_v12_migrates_to_opencode() {
     assert!(store.quiet_sessions("opencode").unwrap().contains_key("ses-q"));
 
     let second = NewThread {
+        project: None,
         title: "Work chat",
         cwd: "/tmp",
         harness_instance: Some("work-acp"),
@@ -1136,6 +1142,7 @@ fn requests_table_persists_structured_questions() {
         .begin_turn(
             "t-q",
             Some(NewThread {
+                project: None,
                 title: "Question test",
                 cwd: "/tmp",
                 harness_instance: Some("claude-code"),
@@ -1223,6 +1230,7 @@ fn begin_thread(store: &Store, id: &str, title: &str) -> u64 {
         .begin_turn(
             id,
             Some(NewThread {
+                project: None,
                 title,
                 cwd: "/tmp",
                 harness_instance: Some("claude-code"),
@@ -1759,6 +1767,7 @@ fn zero_turn_thread_initializes_session_instance_only_on_first_turn_or_discovery
         .create_thread(
             "t-zero",
             &NewThread {
+                project: None,
                 title: "Draft",
                 cwd: "/tmp",
                 harness_instance: Some("opencode"),
@@ -1831,6 +1840,7 @@ fn pending_move_enter_retarget_and_cancel_preserve_and_restore_snapshot() {
         .begin_turn_with_attachments(
             "t-pm",
             Some(NewThread {
+                project: None,
                 title: "Pending move",
                 cwd: "/tmp/proj",
                 harness_instance: Some("claude-code"),
@@ -1979,6 +1989,7 @@ fn atomic_commit_thread_move_handles_shared_non_shared_composed_handoff_and_fail
         .begin_turn_with_attachments(
             "t-cm",
             Some(NewThread {
+                project: None,
                 title: "Commit move",
                 cwd: "/tmp/a",
                 harness_instance: Some("claude-a"),
@@ -2182,6 +2193,7 @@ fn peer_group_discovery_and_ignored_sessions_survive_source_instance_removal() {
         .begin_turn_with_attachments(
             "t-a1",
             Some(NewThread {
+                project: None,
                 title: "Peer thread",
                 cwd: "/tmp",
                 harness_instance: Some("claude-a"),
@@ -2304,6 +2316,7 @@ fn retired_sessions_span_multiple_instances_and_exclude_live_sibling_ownership()
         .begin_turn_with_attachments(
             "t-multi",
             Some(NewThread {
+                project: None,
                 title: "Multi move",
                 cwd: "/tmp",
                 harness_instance: Some("inst-a"),
@@ -2412,6 +2425,7 @@ fn retired_sessions_span_multiple_instances_and_exclude_live_sibling_ownership()
         .begin_turn_with_attachments(
             "t-unrelated",
             Some(NewThread {
+                project: None,
                 title: "Unrelated",
                 cwd: "/tmp",
                 harness_instance: Some("inst-d"),
@@ -2439,6 +2453,7 @@ fn retired_sessions_span_multiple_instances_and_exclude_live_sibling_ownership()
         .begin_turn_with_attachments(
             "t-sibling",
             Some(NewThread {
+                project: None,
                 title: "Sibling",
                 cwd: "/tmp",
                 harness_instance: Some("inst-a2"),
@@ -2479,8 +2494,8 @@ fn listing_threads_does_not_scan_finished_requests() {
     let store = store_in_temp("list-requests");
     begin_thread(&store, "t-1", "Review");
     let scan_steps = |store: &Store| {
-        let mut list = store.prepare_thread_summaries().unwrap();
-        list.query_one(params![true, -1, 0], |_| Ok(())).unwrap();
+        let mut list = store.prepare_thread_summaries("1").unwrap();
+        list.query_one(params![-1, 0], |_| Ok(())).unwrap();
         list.get_status(rusqlite::StatementStatus::FullscanStep)
     };
     let empty = scan_steps(&store);
@@ -2514,7 +2529,7 @@ fn listing_threads_does_not_scan_finished_requests() {
 }
 
 #[test]
-fn list_threads_page_filters_archived_and_paginates() {
+fn agent_history_pages_filter_before_counting_and_leave_the_persons_list_intact() {
     let store = store_in_temp("list-threads-page");
     for (idx, (id, ts, archived)) in [
         ("t-1", 10, false),
@@ -2529,6 +2544,7 @@ fn list_threads_page_filters_archived_and_paginates() {
             .begin_turn(
                 id,
                 Some(NewThread {
+                    project: None,
                     title: &format!("Thread {idx}"),
                     cwd: "/tmp",
                     harness_instance: Some("opencode"),
@@ -2546,18 +2562,29 @@ fn list_threads_page_filters_archived_and_paginates() {
         }
     }
 
-    let (page1, total_active) = store.list_threads_page(false, 0, 2).unwrap();
+    store
+        .conn
+        .execute_batch(
+            "INSERT INTO projects VALUES ('p-book','Book');
+         UPDATE threads SET project_id='p-book', project_state='matched';",
+        )
+        .unwrap();
+    let (page1, total_active) = store.agent_history_page("t-1", &[], 0, 2).unwrap();
     assert_eq!(total_active, 3);
     assert_eq!(
         page1.iter().map(|t| t.id.as_str()).collect::<Vec<_>>(),
         vec!["t-4", "t-3"]
     );
 
-    let (page2, _) = store.list_threads_page(false, 2, 2).unwrap();
+    let (page2, _) = store.agent_history_page("t-1", &[], 2, 2).unwrap();
     assert_eq!(page2.iter().map(|t| t.id.as_str()).collect::<Vec<_>>(), vec!["t-1"]);
 
-    let (all_page, total_all) = store.list_threads_page(true, 0, 10).unwrap();
-    assert_eq!(total_all, 4);
+    let (partial, total) = store.agent_history_page("t-1", &["t-3", "t-4"], 0, 2).unwrap();
+    assert_eq!(total, 1);
+    assert_eq!(partial[0].id, "t-1");
+    assert_eq!(store.agent_history_page("t-1", &["t-1"], 0, 2).unwrap().1, 0);
+    let all_page = store.list_threads().unwrap();
+    assert_eq!(all_page.len(), 4);
     assert_eq!(
         all_page.iter().map(|t| t.id.as_str()).collect::<Vec<_>>(),
         vec!["t-4", "t-3", "t-2", "t-1"]
@@ -2891,6 +2918,7 @@ fn parent_with_confirmed_access(store: &Store) -> u64 {
         .begin_turn(
             "parent",
             Some(NewThread {
+                project: None,
                 title: "Parent",
                 cwd: "/tmp",
                 harness_instance: Some("codex"),

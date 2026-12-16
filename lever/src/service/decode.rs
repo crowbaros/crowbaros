@@ -52,6 +52,7 @@ pub(super) struct ReviewCaller {
 /// checks Lever makes of a `send` request.
 #[derive(Clone)]
 pub(super) struct SendRequest {
+    pub(super) project: Option<crate::store::ThreadProject>,
     pub(super) thread: Option<String>,
     pub(super) recheck: Option<String>,
     pub(super) text: String,
@@ -72,6 +73,7 @@ impl SendRequest {
     /// or one a wait starts a turn with. It is checked as a client's is.
     pub(super) fn to_thread(thread: &str, text: &str) -> Result<Self, RequestOutcome> {
         let frame = to_wire(&ClientRequest::Send {
+            project: None,
             thread: Some(thread.to_string()),
             text: text.to_string(),
             cwd: None,
@@ -100,6 +102,7 @@ impl SendRequest {
         }
         Ok(Self {
             recheck: None,
+            project: None,
             thread: Some(thread.to_string()),
             text: text.to_string(),
             cwd: None,
@@ -119,6 +122,10 @@ impl SendRequest {
 impl From<SendRequest> for ClientRequest {
     fn from(request: SendRequest) -> Self {
         Self::Send {
+            project: match request.project {
+                Some(crate::store::ThreadProject::Chosen(id)) => Some(id),
+                _ => None,
+            },
             thread: request.thread,
             text: request.text,
             cwd: request.cwd,
@@ -668,6 +675,7 @@ fn decode(op: &str, value: &Value) -> Decoded<ClientRequest> {
                 return refused("Expected a non-empty string model field.");
             };
             ClientRequest::Efforts {
+                cwd: optional_absolute(value, "cwd")?,
                 instance: optional_filled(value, "instance", INSTANCE_OR_NULL)?,
                 model: model.to_string(),
             }
@@ -933,6 +941,10 @@ fn send(value: &Value) -> Decoded<SendRequest> {
         _ => return refused("Expected thread to be a string or null."),
     };
     let cwd = optional_absolute(value, "cwd")?;
+    let project = optional_filled(value, "project", "Expected a project ID or null.")?;
+    if project.is_some() && (thread.is_some() || cwd.is_none()) {
+        return refused("Choose a project and its folder only on a new thread.");
+    }
     let instance = optional_filled(value, "instance", INSTANCE_OR_NULL)?;
     let model = optional_filled(value, "model", "Expected model to be a non-empty string or null.")?;
     let mode = match value.get("mode") {
@@ -952,6 +964,7 @@ fn send(value: &Value) -> Decoded<SendRequest> {
     let shares = send_shares(value)?;
     Ok(SendRequest {
         recheck: None,
+        project: project.map(crate::store::ThreadProject::Chosen),
         thread,
         text: text.to_string(),
         cwd,
@@ -1140,6 +1153,7 @@ mod tests {
                 offset: 0,
             },
             ClientRequest::Send {
+                project: None,
                 thread: some("t-1"),
                 text: "hello".into(),
                 cwd: some("/tmp"),
@@ -1174,9 +1188,10 @@ mod tests {
                 }],
             },
             ClientRequest::Send {
+                project: some("p-book"),
                 thread: None,
                 text: "hello".into(),
-                cwd: None,
+                cwd: some("/work/Book"),
                 instance: None,
                 mode: None,
                 model: None,
@@ -1256,10 +1271,12 @@ mod tests {
                 key: "draft".into(),
             }),
             ClientRequest::OpenProject {
+                expected_identity: None,
                 path: "~/book".into(),
                 create: true,
             },
             ClientRequest::OpenProject {
+                expected_identity: None,
                 path: "~/book".into(),
                 create: false,
             },
@@ -1353,10 +1370,12 @@ mod tests {
                 instance: None,
             },
             ClientRequest::Efforts {
+                cwd: some("/work/Book"),
                 instance: some("opencode"),
                 model: "a/model".into(),
             },
             ClientRequest::Efforts {
+                cwd: None,
                 instance: None,
                 model: "a/model".into(),
             },

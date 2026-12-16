@@ -2826,13 +2826,15 @@ fn surface_client_watches_answers_and_sets_modes() {
             .unwrap();
         answer_waits_and_projects(&mut peer);
 
-        assert_eq!(read_frame(&mut peer).unwrap(), serde_json::json!({ "op": "models" }));
-        peer.write_all(&encode_frame(&serde_json::json!({
-            "reply": "models", "supported": true, "models": [], "default": null,
-            "free_hosted_models": false,
-            "modes": [{ "id": "ask-first", "name": "Ask first" }, { "id": "full-access", "name": "Full access" }]
-        })))
-        .unwrap();
+        let mut catalog = catalog_peer(&listener);
+        assert_eq!(read_frame(&mut catalog).unwrap(), serde_json::json!({ "op": "models" }));
+        catalog
+            .write_all(&encode_frame(&serde_json::json!({
+                "reply": "models", "supported": true, "models": [], "default": null,
+                "free_hosted_models": false,
+                "modes": [{ "id": "ask-first", "name": "Ask first" }, { "id": "full-access", "name": "Full access" }]
+            })))
+            .unwrap();
         assert_eq!(
             read_frame(&mut peer).unwrap(),
             serde_json::json!({ "op": "send", "thread": null, "text": "run it", "mode": "full-access" })
@@ -2902,6 +2904,7 @@ fn surface_client_watches_answers_and_sets_modes() {
             step = 1;
             assert!(state.ask_offer());
             sender.dispatch(AgentCommand::FetchModes {
+                scope: state.catalog_scope(),
                 instance: None,
                 refresh: false,
             });
@@ -4036,6 +4039,151 @@ fn a_thread_has_the_commands_its_session_named_and_else_the_harness_s() {
     assert_eq!(state.harness_commands(), [named("review")]);
 }
 
+fn catalog_peer(listener: &UnixListener) -> UnixStream {
+    let (mut peer, _) = listener.accept().unwrap();
+    peer.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
+    let version = serde_json::json!({"version":1});
+    assert_eq!(read_frame(&mut peer).unwrap(), version);
+    peer.write_all(&encode_frame(&version)).unwrap();
+    peer
+}
+
+#[test]
+fn changing_folders_disconnects_the_old_lookup_and_skips_its_queued_efforts() {
+    use serde_json::json;
+    let dir = short_temp_dir("cs-recheck");
+    let socket = dir.join("surface");
+    let listener = UnixListener::bind(&socket).unwrap();
+    let (tx, mut rx) = events::channel();
+    let sender = start(socket, tx.carrying());
+    let mut peer = accept_status_request(&listener);
+    send_bootstrap_status(&mut peer);
+    assert_eq!(read_frame(&mut peer).unwrap()["op"], "list");
+    peer.write_all(&encode_frame(&json!({"reply":"list","threads":[]})))
+        .unwrap();
+    answer_watches(&mut peer);
+    let old = CatalogScope {
+        cwd: Some("/work/Old".into()),
+        epoch: 1,
+    };
+    let current = CatalogScope {
+        cwd: Some("/work/New".into()),
+        epoch: 2,
+    };
+    let models = |scope| AgentCommand::FetchModes {
+        scope,
+        instance: None,
+        refresh: false,
+    };
+    sender.dispatch(models(old.clone()));
+    let mut first = catalog_peer(&listener);
+    assert_eq!(read_frame(&mut first).unwrap()["cwd"], "/work/Old");
+    sender.dispatch(AgentCommand::FetchEfforts {
+        scope: old.clone(),
+        instance: None,
+        model: "writer".into(),
+    });
+    sender.dispatch(models(current.clone()));
+    assert_eq!(first.read(&mut [0]).unwrap(), 0);
+    let mut next = catalog_peer(&listener);
+    assert_eq!(read_frame(&mut next).unwrap(), json!({"op":"models","cwd":"/work/New"}));
+    next.write_all(&encode_frame(&json!({
+        "reply":"models","supported":true,"free_hosted_models":false,
+        "models":[{"id":"new","name":"New"}],"default":"new","modes":[]
+    })))
+    .unwrap();
+    run_with_deadline(&mut rx, &tx, Duration::from_secs(5), |event| {
+        if let AgentEvent::Catalog { scope, reply, .. } = event {
+            assert_eq!(scope, current);
+            assert!(matches!(&*reply, AgentEvent::Offer(offer) if offer.default_model.as_deref()==Some("new")));
+            return true;
+        }
+        false
+    });
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn a_folder_lookup_does_not_hold_up_stop_or_accept_another_models_efforts() {
+    use serde_json::json;
+    let dir = short_temp_dir("cs-folder-offer");
+    let socket = dir.join("surface");
+    let listener = UnixListener::bind(&socket).unwrap();
+    let server = std::thread::spawn(move || {
+        let mut peer = accept_status_request(&listener);
+        send_bootstrap_status(&mut peer);
+        assert_eq!(read_frame(&mut peer).unwrap()["op"], "list");
+        peer.write_all(&encode_frame(&json!({"reply":"list","threads":[]})))
+            .unwrap();
+        answer_watches(&mut peer);
+        let mut models = catalog_peer(&listener);
+        assert_eq!(
+            read_frame(&mut models).unwrap(),
+            json!({"op":"models","cwd":"/work/Book","instance":"book"})
+        );
+        assert_eq!(read_frame(&mut peer).unwrap()["op"], "stop-all");
+        models
+            .write_all(&encode_frame(&json!({"event":"activity","working":[],"waiting":[]})))
+            .unwrap();
+        models
+            .write_all(&encode_frame(&json!({
+                "reply":"models","instance":"book","supported":true,"free_hosted_models":false,
+                "models":[{"id":"writer","name":"Writer"}],"default":"writer","modes":[]
+            })))
+            .unwrap();
+        let mut efforts = catalog_peer(&listener);
+        assert_eq!(
+            read_frame(&mut efforts).unwrap(),
+            json!({"op":"efforts","cwd":"/work/Book","instance":"book","model":"writer"})
+        );
+        efforts
+            .write_all(&encode_frame(
+                &json!({"reply":"efforts","instance":"book","model":"other","efforts":[]}),
+            ))
+            .unwrap();
+    });
+    let (tx, mut rx) = events::channel();
+    let sender = start(socket, tx.carrying());
+    let folder = CatalogScope {
+        cwd: Some("/work/Book".into()),
+        epoch: 4,
+    };
+    let mut offered = false;
+    run_with_deadline(&mut rx, &tx, Duration::from_secs(10), |event| {
+        match event {
+            AgentEvent::Projects(..) => {
+                sender.dispatch(AgentCommand::FetchModes {
+                    scope: folder.clone(),
+                    instance: Some("book".into()),
+                    refresh: false,
+                });
+                sender.dispatch(AgentCommand::StopAll);
+            }
+            AgentEvent::Catalog { scope, instance, reply } => {
+                assert_eq!(scope, folder);
+                assert_eq!(instance.as_deref(), Some("book"));
+                if offered {
+                    assert!(matches!(*reply, AgentEvent::Error { .. }), "{reply:?}");
+                    return true;
+                }
+                assert!(
+                    matches!(&*reply, AgentEvent::Offer(offer) if offer.default_model.as_deref() == Some("writer"))
+                );
+                offered = true;
+                sender.dispatch(AgentCommand::FetchEfforts {
+                    scope: folder.clone(),
+                    instance,
+                    model: "writer".into(),
+                });
+            }
+            _ => {}
+        }
+        false
+    });
+    server.join().unwrap();
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
 #[test]
 fn the_surface_client_asks_lever_for_models_efforts_and_commands_and_sets_them() {
     let dir = short_temp_dir("picks");
@@ -4059,10 +4207,19 @@ fn the_surface_client_asks_lever_for_models_efforts_and_commands_and_sets_them()
                 }),
                 "list" => serde_json::json!({ "reply": "list", "threads": [] }),
                 "watch" => serde_json::json!({ "reply": "activity", "working": [], "waiting": [] }),
-                "efforts" => serde_json::json!({ "reply": "efforts", "model": request["model"], "efforts": [] }),
                 "commands" => serde_json::json!({ "reply": "commands", "known": true, "commands": [] }),
                 "waits" => serde_json::json!({ "reply": "waits", "waits": [] }),
-                "projects" => serde_json::json!({ "reply": "projects", "projects": [] }),
+                "projects" => {
+                    let mut catalog = catalog_peer(&listener);
+                    let efforts = read_frame(&mut catalog).unwrap();
+                    catalog
+                        .write_all(&encode_frame(
+                            &serde_json::json!({ "reply": "efforts", "model": efforts["model"], "efforts": [] }),
+                        ))
+                        .unwrap();
+                    asked.push(efforts);
+                    serde_json::json!({ "reply": "projects", "projects": [] })
+                }
                 "set-model" => serde_json::json!({ "reply": "model-set", "thread": "t-1", "model": request["model"] }),
                 "set-effort" => {
                     serde_json::json!({ "reply": "effort-set", "thread": "t-1", "effort": request["effort"] })
@@ -4088,6 +4245,10 @@ fn the_surface_client_asks_lever_for_models_efforts_and_commands_and_sets_them()
         matches!(event, AgentEvent::Connected { .. })
     });
     sender.dispatch(AgentCommand::FetchEfforts {
+        scope: super::types::CatalogScope {
+            cwd: Some("/work/Book".into()),
+            epoch: 3,
+        },
         instance: None,
         model: "acme/small".into(),
     });
@@ -4113,6 +4274,12 @@ fn the_surface_client_asks_lever_for_models_efforts_and_commands_and_sets_them()
         effort: None,
     });
     sender.dispatch(AgentCommand::Send {
+        project: Some(Box::new(crowbar_protocol::lever::ProjectSummary {
+            id: "book".into(),
+            name: "Book".into(),
+            primary: "/work/Book".into(),
+            folders: vec![],
+        })),
         thread: None,
         instance: None,
         text: "hello".into(),
@@ -4126,14 +4293,14 @@ fn the_surface_client_asks_lever_for_models_efforts_and_commands_and_sets_them()
     assert_eq!(
         server.join().unwrap(),
         [
-            serde_json::json!({ "op": "efforts", "model": "acme/small" }),
+            serde_json::json!({ "op": "efforts", "model": "acme/small","cwd":"/work/Book" }),
             serde_json::json!({ "op": "commands" }),
             serde_json::json!({ "op": "commands", "thread": "t-1" }),
             serde_json::json!({ "op": "set-model", "thread": "t-1", "model": "acme/large" }),
             serde_json::json!({ "op": "set-effort", "thread": "t-1", "effort": "high" }),
             serde_json::json!({ "op": "set-effort", "thread": "t-1", "effort": null }),
             serde_json::json!({
-                "op": "send", "thread": null, "text": "hello",
+                "op": "send", "thread": null, "text": "hello", "cwd":"/work/Book", "project":"book",
                 "mode": "plan", "model": "acme/large", "effort": "high"
             }),
         ]
@@ -5272,6 +5439,17 @@ fn format_context_summary_renders_deltas_clearly() {
     assert_eq!(state.turns()[0].context.as_ref(), Some(&ctx));
 }
 
+fn answer_watches(peer: &mut UnixStream) {
+    use serde_json::json;
+    assert_eq!(read_frame(peer).unwrap(), json!({"op":"watch"}));
+    peer.write_all(&encode_frame(&json!({"reply":"activity","working":[],"waiting":[]})))
+        .unwrap();
+    assert_eq!(read_frame(peer).unwrap(), json!({"op":"list","watch":true}));
+    peer.write_all(&encode_frame(&json!({"reply":"list","threads":[]})))
+        .unwrap();
+    answer_waits_and_projects(peer);
+}
+
 fn answer_waits_and_projects(peer: &mut std::os::unix::net::UnixStream) {
     assert_eq!(
         read_frame(peer).unwrap(),
@@ -6234,6 +6412,20 @@ fn an_action_card_shows_its_fields_and_never_a_secret_one() {
 }
 
 #[test]
+fn a_git_clone_card_omits_the_unvalidated_remote_even_if_the_arguments_are_incomplete() {
+    let card = action_request(
+        "crowbar_git_clone",
+        r#"{"remote":"https://name:private@example.org/book","destination":"/work/Book"}"#,
+        |_| None,
+    )
+    .unwrap();
+    assert_eq!(card.fields, vec![field("Destination", &["/work/Book"])]);
+    assert!(!card.shows_detail);
+    let card = action_request("crowbar_git_clone", "private", |_| None).unwrap();
+    assert!(card.fields.is_empty() && !card.shows_detail);
+}
+
+#[test]
 fn a_request_for_no_action_is_no_action_card() {
     assert_eq!(action_request("crowbar_desktop_context", "{}", |_| None), None);
     assert_eq!(action_request("grep -n PS1 /etc/bash/bashrc", "", |_| None), None);
@@ -6920,16 +7112,6 @@ fn redirecting_a_pending_move_respects_an_explicit_mode_choice_but_cancelling_re
         true,
     );
 
-    let mut oc2_offer = offer();
-    oc2_offer.instance = Some("opencode-2".into());
-    oc2_offer.modes = vec![mode_info("ask-first"), mode_info("plan"), mode_info("full-access")];
-    state.apply(AgentEvent::Offer(oc2_offer), true);
-
-    let mut acp_offer = offer();
-    acp_offer.instance = Some("acp-only".into());
-    acp_offer.modes = vec![mode_info("ask-first")];
-    state.apply(AgentEvent::Offer(acp_offer), true);
-
     let tightened_pending = PendingMoveWire {
         from_instance: "claude-code".into(),
         from_harness_name: "Claude Code".into(),
@@ -6966,6 +7148,16 @@ fn redirecting_a_pending_move_respects_an_explicit_mode_choice_but_cancelling_re
         }),
         true,
     );
+
+    let mut oc2_offer = offer();
+    oc2_offer.instance = Some("opencode-2".into());
+    oc2_offer.modes = vec![mode_info("ask-first"), mode_info("plan"), mode_info("full-access")];
+    state.apply(AgentEvent::Offer(oc2_offer), true);
+
+    let mut acp_offer = offer();
+    acp_offer.instance = Some("acp-only".into());
+    acp_offer.modes = vec![mode_info("ask-first")];
+    state.apply(AgentEvent::Offer(acp_offer), true);
 
     assert_eq!(state.mode_after_move("opencode-2"), Some("ask-first"));
     assert_eq!(state.mode_after_move("acp-only"), Some("ask-first"));
@@ -7285,7 +7477,7 @@ fn the_drawer_does_not_show_full_access_for_an_antigravity_draft() {
     for model in [Some("one"), None] {
         assert_eq!(state.picker_modes(), ["ask-first", "plan", "full-access"]);
         assert_eq!(state.pick_mode("full-access"), ModePick::Pending);
-        state.restore_new_thread_pick(Some("work"), model);
+        state.restore_new_thread_pick(Some("work"), model, None, None);
         assert!(state.modes().is_empty());
         assert_eq!(state.picker_modes(), ["ask-first"]);
         assert_eq!(state.pending_mode(), None);
@@ -7592,16 +7784,7 @@ fn project_watch_reconnects_and_only_an_explicit_new_folder_sends_create() {
         assert_eq!(read_frame(&mut peer).unwrap()["op"], "list");
         peer.write_all(&encode_frame(&json!({"reply":"list","threads":[]})))
             .unwrap();
-        let watch = |peer: &mut UnixStream| {
-            assert_eq!(read_frame(peer).unwrap(), json!({"op":"watch"}));
-            peer.write_all(&encode_frame(&json!({"reply":"activity","working":[],"waiting":[]})))
-                .unwrap();
-            assert_eq!(read_frame(peer).unwrap(), json!({"op":"list","watch":true}));
-            peer.write_all(&encode_frame(&json!({"reply":"list","threads":[]})))
-                .unwrap();
-            answer_waits_and_projects(peer);
-        };
-        watch(&mut peer);
+        answer_watches(&mut peer);
         assert_eq!(
             read_frame(&mut peer).unwrap(),
             json!({"op":"open-project","path":"/work/Books"})
@@ -7609,6 +7792,10 @@ fn project_watch_reconnects_and_only_an_explicit_new_folder_sends_create() {
         assert_eq!(
             read_frame(&mut peer).unwrap(),
             json!({"op":"open-project","path":"~/Projects/Notes","create":true})
+        );
+        assert_eq!(
+            read_frame(&mut peer).unwrap(),
+            json!({"op":"open-project","path":"/work/Reading","expected_identity":"2:8:42"})
         );
         assert_eq!(
             read_frame(&mut peer).unwrap(),
@@ -7627,7 +7814,7 @@ fn project_watch_reconnects_and_only_an_explicit_new_folder_sends_create() {
         drop(peer);
         let mut peer = accept_status_request(&listener);
         send_bootstrap_status(&mut peer);
-        watch(&mut peer);
+        answer_watches(&mut peer);
     });
     let (tx, mut rx) = events::channel();
     let sender = start(socket, tx.carrying());
@@ -7640,10 +7827,17 @@ fn project_watch_reconnects_and_only_an_explicit_new_folder_sends_create() {
                     sender.dispatch(AgentCommand::OpenProject {
                         path: "/work/Books".into(),
                         create: false,
+                        expected_identity: None,
                     });
                     sender.dispatch(AgentCommand::OpenProject {
                         path: "~/Projects/Notes".into(),
                         create: true,
+                        expected_identity: None,
+                    });
+                    sender.dispatch(AgentCommand::OpenProject {
+                        path: "/work/Reading".into(),
+                        create: false,
+                        expected_identity: Some(crowbar_protocol::lever::DirectoryIdentity("2:8:42".into())),
                     });
                     sender.dispatch(AgentCommand::AddProjectFolder {
                         project: "one".into(),

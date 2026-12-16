@@ -241,7 +241,18 @@ fn run(raw_args: &[String]) -> Result<(String, bool), (ActionError, bool)> {
     let fulcrum = SocketFulcrumBridge::from_env();
     let windows = SocketWindows::from_env();
     let socket = root_helper::default_socket_path();
+    let _signals = if id == ActionId::GitClone {
+        Some(terminal::CaughtSignals::catch().ok_or_else(|| {
+            (
+                ActionError::unavailable("Could not listen for cancellation."),
+                json_requested,
+            )
+        })?)
+    } else {
+        None
+    };
     let ctx = DispatchContext {
+        cancelled: &|| terminal::caught_signal().is_some(),
         appearance_paths: appearance_paths.as_ref(),
         input_paths: input_paths.as_ref(),
         spelling_paths: spelling_paths.as_ref(),

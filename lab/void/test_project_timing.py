@@ -135,6 +135,13 @@ class Observations(unittest.TestCase):
                 stream.write(pixels)
             self.assertEqual(drawer.read_drawer(Mock(), path).count(1), 2)
 
+    def test_folded_headings_can_fill_the_first_screen_before_any_thread(self):
+        view = dict(state=dict(list_view=True), controls=[dict(id='project-heading:book', y=220),
+                                                         dict(id='new-thread-in:book', y=220)])
+        self.assertEqual(drawer.visible_rows(view), {'project-heading:book': 220})
+        view['state']['list_view'] = False
+        self.assertEqual(drawer.visible_rows(view), {})
+
     def test_a_replaced_or_stationary_row_does_not_confirm_a_scroll(self):
         before = {'one': 200, 'two': 280}
         self.assertEqual(drawer.displacement(before, {'two': 240}), 40)
@@ -145,6 +152,9 @@ class Observations(unittest.TestCase):
         view = dict(state=dict(list_view=False, thread=None, turns=[]), controls=[dict(id='send')], draft='m')
         self.assertTrue(drawer.composer(view, 'm'))
         self.assertFalse(drawer.composer(view, 'mm'))
+        view['state']['cwd'] = '/work/Book'
+        self.assertFalse(drawer.composer(view, 'm'))
+        view['state']['cwd'] = None
         view['state']['thread'] = 'timing-0001'
         self.assertFalse(drawer.composer(view, 'm'))
 

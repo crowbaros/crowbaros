@@ -205,7 +205,7 @@ extern "C" fn note_signal(signal: libc::c_int) {
 }
 
 /// The signal caught while the terminal was held quiet, if any.
-fn caught_signal() -> Option<i32> {
+pub(crate) fn caught_signal() -> Option<i32> {
     match CAUGHT.load(Ordering::SeqCst) {
         0 => None,
         signal => Some(signal),
@@ -227,14 +227,14 @@ pub(crate) fn reraise_caught_signal() {
 
 /// The handlers [`CAUGHT_SIGNALS`] had, put back when dropped, and the pipe
 /// the new ones wake waits through.
-struct CaughtSignals {
+pub(crate) struct CaughtSignals {
     old: Vec<(libc::c_int, libc::sigaction)>,
     wake_read: OwnedFd,
     _wake_write: OwnedFd,
 }
 
 impl CaughtSignals {
-    fn catch() -> Option<Self> {
+    pub(crate) fn catch() -> Option<Self> {
         use rustix::pipe::{PipeFlags, pipe_with};
         let (wake_read, wake_write) = pipe_with(PipeFlags::CLOEXEC | PipeFlags::NONBLOCK).ok()?;
         WAKE.store(wake_write.as_raw_fd(), Ordering::SeqCst);

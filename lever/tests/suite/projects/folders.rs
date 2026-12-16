@@ -1,4 +1,5 @@
 use crate::common::*;
+use crowbar_protocol::lever::DirectoryIdentity;
 use serde_json::{Value, json};
 use std::fs;
 use std::os::unix::fs::symlink;
@@ -95,6 +96,61 @@ fn projects_open_without_a_model_and_survive_aliases_extra_folders_and_restart()
         "project-error"
     );
     assert_eq!(ask_lever(&mut drawer, json!({"op":"projects"})), saved);
+    assert!(threads(&mut drawer).is_empty());
+}
+
+#[test]
+fn opening_a_clone_refuses_a_replacement_until_the_original_folder_returns() {
+    let dir = TempDir::new();
+    let home = dir.0.join("lever-home");
+    let target = home.join("Book");
+    let moved = home.join("Original");
+    fs::create_dir_all(&target).unwrap();
+    fs::write(target.join("text"), "original").unwrap();
+    let identity = DirectoryIdentity::from(&target.symlink_metadata().unwrap());
+    let request = json!({"op":"open-project","path":target,"expected_identity":identity});
+    let mut lever = RunningLever::start(&dir.0, my_uid(), my_uid());
+    let mut drawer = handshake(&lever.surface);
+    fs::rename(&target, &moved).unwrap();
+    fs::create_dir(&target).unwrap();
+    fs::write(target.join("text"), "replacement").unwrap();
+    for _ in 0..2 {
+        let refused = ask_lever(&mut drawer, request.clone());
+        assert_eq!(refused["code"], "project-error");
+        assert!(refused["message"].as_str().unwrap().contains("cloned folder"));
+        assert!(!refused.to_string().contains(&identity.0));
+        assert_eq!(ask_lever(&mut drawer, json!({"op":"projects"}))["projects"], json!([]));
+    }
+    assert_eq!(fs::read_to_string(moved.join("text")).unwrap(), "original");
+    assert_eq!(fs::read_to_string(target.join("text")).unwrap(), "replacement");
+    fs::rename(&target, home.join("Replacement")).unwrap();
+    let mut create = request.clone();
+    create["create"] = json!(true);
+    assert_eq!(ask_lever(&mut drawer, create)["code"], "project-error");
+    assert!(!target.exists());
+    symlink(&moved, &target).unwrap();
+    assert_eq!(ask_lever(&mut drawer, request.clone())["code"], "project-error");
+    assert_eq!(target.read_link().unwrap(), moved);
+    assert_eq!(ask_lever(&mut drawer, json!({"op":"projects"}))["projects"], json!([]));
+    fs::remove_file(&target).unwrap();
+    fs::rename(&moved, &target).unwrap();
+    let saved = ask_lever(&mut drawer, request.clone());
+    assert_eq!(saved["reply"], "project-saved");
+    assert!(!saved.to_string().contains(&identity.0));
+    assert_eq!(ask_lever(&mut drawer, request.clone()), saved);
+    let projects = ask_lever(&mut drawer, json!({"op":"projects"}));
+    assert_eq!(
+        projects["projects"],
+        json!([{"id":saved["project"],"name":"Book","primary":target}])
+    );
+    assert!(threads(&mut drawer).is_empty());
+    lever.signal(libc::SIGTERM);
+    assert!(lever.wait().success());
+    let restarted = RunningLever::start(&dir.0, my_uid(), my_uid());
+    let mut drawer = handshake(&restarted.surface);
+    assert_eq!(ask_lever(&mut drawer, json!({"op":"projects"})), projects);
+    assert_eq!(ask_lever(&mut drawer, request), saved);
+    assert_eq!(ask_lever(&mut drawer, json!({"op":"projects"})), projects);
     assert!(threads(&mut drawer).is_empty());
 }
 
@@ -291,4 +347,156 @@ fn a_first_explicit_creation_prepares_the_drawers_default_location() {
     assert_eq!(fs::read_dir(&projects).unwrap().count(), 1);
     assert_eq!(open(&mut peer, &projects.join("Manuscript")), created["project"]);
     assert!(threads(&mut peer).is_empty());
+}
+
+#[test]
+fn project_starts_check_the_folder_and_model_before_turn_one() {
+    let dir = TempDir::new();
+    let home = dir.0.join("lever-home");
+    let book = home.join("Book");
+    let other = home.join("Other");
+    fs::create_dir_all(&book).unwrap();
+    fs::create_dir_all(&other).unwrap();
+    let script = write_script(
+        &dir.0,
+        &json!({
+            "models_only_in":book,
+            "models":[{"id":"book/writer","name":"Writer","efforts":["high"]}],
+            "default_model":"book/writer",
+            "turns":[{"steps":[{"kind":"text","text":"{cwd} {model} {effort}"}]}]
+        }),
+    );
+    let log = dir.0.join("harness.log");
+    let lever = RunningLever::start_with_stub(&dir.0, my_uid(), &script, Some(&log), None);
+    let mut drawer = handshake(&lever.surface);
+    let project = open(&mut drawer, &book);
+    let second = open(&mut drawer, &other);
+    let send = json!({"op":"send","text":"Read","project":project,"cwd":book,"model":"book/writer","effort":"high"});
+    let models = json!({"op":"models","cwd":book});
+    let levels = json!({"op":"efforts","cwd":book,"model":"book/writer"});
+    assert_eq!(ask_lever(&mut drawer, models.clone())["default"], "book/writer");
+    assert_eq!(ask_lever(&mut drawer, levels.clone())["efforts"][0]["id"], "high");
+    for (field, choice, code) in [
+        ("project", second, "project-error"),
+        ("project", json!("missing"), "project-error"),
+        ("project", json!(""), "invalid-request"),
+        ("cwd", Value::Null, "invalid-request"),
+        ("model", json!("other/editor"), "invalid-model"),
+        ("effort", json!("unknown"), "invalid-effort"),
+    ] {
+        let mut attempt = send.clone();
+        attempt[field] = choice;
+        let result = ask_lever(&mut drawer, attempt);
+        assert_eq!(result["code"], code, "{result}");
+    }
+    let saved = home.join("Saved");
+    fs::rename(&book, &saved).unwrap();
+    for replace in [false, true] {
+        if replace {
+            fs::create_dir(&book).unwrap();
+        }
+        for request in [models.clone(), levels.clone(), send.clone()] {
+            let refused = ask_lever(&mut drawer, request);
+            assert_eq!(refused["code"], "project-error", "{refused}");
+            assert!(refused["message"].as_str().unwrap().contains("folder"));
+        }
+        assert_eq!(book.exists(), replace);
+    }
+    assert!(threads(&mut drawer).is_empty());
+    assert!(live_log_entries(&log).iter().all(|m| m["method"] != "session/prompt"));
+    fs::remove_dir(&book).unwrap();
+    fs::rename(saved, &book).unwrap();
+    let reply = ask_lever(&mut drawer, send);
+    let thread = reply["thread"].as_str().unwrap();
+    assert_eq!(reply["turn"], 1);
+    let events = turn_events(&mut drawer, thread, 1);
+    assert_eq!(
+        text_of(&events),
+        format!("{} book/writer high", book.display()),
+        "{events:?}"
+    );
+    let rows = threads(&mut drawer);
+    assert_eq!(rows.len(), 1);
+    assert_eq!(rows[0]["project"], project);
+    assert_eq!(rows[0]["cwd"], book.to_str().unwrap());
+    let refused = ask_lever(
+        &mut drawer,
+        json!({"op":"send","thread":thread,"text":"again","project":project,"cwd":book}),
+    );
+    assert_eq!(refused["code"], "invalid-request");
+}
+
+#[test]
+fn three_independent_first_messages_share_a_folder_while_the_original_keeps_working() {
+    let dir = TempDir::new();
+    let home = dir.0.join("lever-home");
+    let book = home.join("Book");
+    let other = home.join("Other");
+    fs::create_dir_all(&book).unwrap();
+    fs::create_dir_all(&other).unwrap();
+    let script = write_script(
+        &dir.0,
+        &json!({
+            "turns":[
+                {"match":"original","stall":true,"steps":[{"kind":"text","text":"Working"}]},
+                {"steps":[{"kind":"text","text":"{cwd} {prompt}"}]}
+            ]
+        }),
+    );
+    let log = dir.0.join("harness.log");
+    let lever = RunningLever::start_with_stub(&dir.0, my_uid(), &script, Some(&log), None);
+    let mut drawer = handshake(&lever.surface);
+    let mut observer = handshake(&lever.person);
+    let project = open(&mut drawer, &book);
+    let second = open(&mut drawer, &other);
+    let shared = ask_lever(
+        &mut drawer,
+        json!({"op":"add-project-folder","project":second,"path":book}),
+    );
+    assert_eq!(shared["project"], second);
+    let names = ["original", "sources", "ending", "spelling"];
+    let mut ids = Vec::new();
+    for message in names {
+        let reply = ask_lever(
+            &mut drawer,
+            json!({"op":"send","text":message,"project":project,"cwd":book}),
+        );
+        let id = reply["thread"].as_str().unwrap();
+        assert_eq!(reply["turn"], 1);
+        assert!(!ids.iter().any(|previous| previous == id));
+        ids.push(id.to_owned());
+        let rows = threads(&mut observer);
+        let row = rows.iter().find(|t| t["thread"] == id).unwrap();
+        assert_eq!(row["project"], project, "{row}");
+        assert_eq!(row["cwd"], book.to_str().unwrap());
+        assert!(row["project_choices"].is_null() && row["parent"].is_null());
+        if message == "original" {
+            read_until(&mut drawer, |f| f["thread"] == id && f["event"] == "text");
+        } else {
+            let events = turn_events(&mut drawer, id, 1);
+            let answer = text_of(&events);
+            assert!(
+                answer.starts_with(book.to_str().unwrap()) && answer.contains(message),
+                "{events:?}"
+            );
+            assert!(names.iter().all(|s| *s == message || !answer.contains(s)), "{answer}");
+        }
+    }
+    for (index, id) in ids.iter().enumerate() {
+        let history = resume(&mut observer, id);
+        assert_eq!(history["working"], index == 0);
+        assert_eq!(history["turns"].as_array().unwrap().len(), 1);
+        assert_eq!(history["turns"][0]["message"], names[index]);
+    }
+    let entries = live_log_entries(&log);
+    assert_eq!(entries.iter().filter(|e| e["method"] == "session/prompt").count(), 4);
+    assert!(
+        entries
+            .iter()
+            .all(|e| e["method"] != "session/cancel" && e["method"] != "_session/steering")
+    );
+    assert_eq!(
+        ask_lever(&mut drawer, json!({"op":"stop","thread":ids[0]}))["reply"],
+        "ok"
+    );
 }

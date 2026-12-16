@@ -46,10 +46,19 @@ pub(crate) struct NewQueuedTurn<'a> {
 
 impl Store {
     pub(super) fn create_thread(&self, id: &str, thread: &NewThread<'_>, now: i64) -> Result<(), String> {
+        let (state, project, choices) = match thread.project {
+            None => ("pending", None, None),
+            Some(ThreadProject::Chosen(id)) => ("chosen", Some(id), None),
+            Some(ThreadProject::Matched(ids)) => match ids.as_slice() {
+                [] => ("matched", None, None),
+                [id] => ("matched", Some(id), None),
+                _ => ("matched", None, Some(ids.join(","))),
+            },
+        };
         self.conn
             .execute(
-                "INSERT INTO threads (id, title, cwd, harness_instance, harness_name, mode, created_at, updated_at) \
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?7)",
+                "INSERT INTO threads (id, title, cwd, harness_instance, harness_name, mode, created_at, updated_at, \
+                 project_state, project_id, project_choices) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?7, ?8, ?9, ?10)",
                 params![
                     id,
                     thread.title,
@@ -57,7 +66,10 @@ impl Store {
                     thread.harness_instance,
                     thread.harness_name,
                     thread.mode,
-                    now
+                    now,
+                    state,
+                    project,
+                    choices
                 ],
             )
             .map_err(|e| format!("could not create thread: {e}"))?;
@@ -528,11 +540,11 @@ impl Store {
         let safe_detail = super::sanitize_act_detail_for_storage(patch.detail.filter(|_| !personal));
         let safe_title = patch.title.map(|t| super::strip_base64_png_payloads(t).into_owned());
         let redact_existing = personal || patch.detail.is_some_and(super::contains_base64_png_payload);
-        let (recorded_turn, record) = if let Some((id, orig_turn, cur_kind, cur_title, cur_state, cur_detail, at)) =
+        let (recorded_turn, record) = if let Some((id, orig_turn, cur_kind, mut new_title, cur_state, cur_detail, at)) =
             existing
         {
             let new_kind = patch.kind.map_or(cur_kind, str::to_string);
-            let new_title = safe_title.unwrap_or(cur_title);
+            crate::mcp::update_act_title(&mut new_title, safe_title);
             let new_state = patch.state.cloned().unwrap_or(cur_state);
             let new_detail = if patch.replace_detail || redact_existing {
                 safe_detail

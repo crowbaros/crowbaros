@@ -7,7 +7,7 @@ use super::wire::{
 };
 use super::{HarnessKey, Service};
 use crate::factory;
-use crate::harness::{self, EffortOption, EffortSelector, HarnessCommand, ModelCatalog};
+use crate::harness::{self, EffortOption, EffortSelector, EffortTarget, HarnessCommand, ModelCatalog};
 use crate::log::Log;
 use crate::store::{PendingMoveUpdate, SameSessionTarget, ThreadMeta};
 use crowbar_protocol::lever::{
@@ -73,12 +73,12 @@ struct InstanceCatalog {
     steering: bool,
     /// The effort levels of each Model, as this instance's harness said them.
     /// A Model with none has an empty list.
-    efforts: HashMap<String, Vec<EffortOption>>,
+    efforts: HashMap<EffortTarget, Vec<EffortOption>>,
     /// Peers that wait for a Model's effort levels on this instance.
-    pending_efforts: Vec<(u64, String)>,
+    pending_efforts: Vec<(u64, EffortTarget)>,
     /// Models whose effort levels are being probed in the background to
     /// reconcile a tentative effort held across a pending move.
-    background_effort_probes: HashSet<String>,
+    background_effort_probes: HashSet<EffortTarget>,
     /// The commands this instance's probe session last reported.
     commands: Option<Vec<HarnessCommand>>,
     /// Whether this instance's probe harness has already completed a probe for
@@ -100,7 +100,7 @@ pub(super) struct CatalogState {
     pending_effort_threads: HashSet<String>,
     /// Threads holding a tentative effort while an uncached target Model's
     /// efforts are probed in the background: `thread_id -> (instance_id, model, effort)`.
-    tentative_efforts: HashMap<String, (String, String, String)>,
+    tentative_efforts: HashMap<String, (String, EffortTarget, String)>,
     /// Threads whose session the harness is setting to a mode or effort with
     /// no turn waiting on it.
     modes_in_flight: Vec<(String, Instant)>,
@@ -411,7 +411,7 @@ impl CatalogState {
     /// What an instance's probe harness, now initialized, is to read: the
     /// working directories whose Models are wanted, and each Model whose
     /// effort levels a peer or background reconciliation waits for.
-    pub(super) fn take_probe_wants(&mut self, instance_id: &str, home: &str) -> (Vec<String>, Vec<String>) {
+    pub(super) fn take_probe_wants(&mut self, instance_id: &str, home: &str) -> (Vec<String>, Vec<EffortTarget>) {
         let mut dirs: Vec<String> = self
             .pending_set_models
             .iter()
@@ -429,8 +429,13 @@ impl CatalogState {
                 unique.push(dir);
             }
         }
-        let mut models: Vec<String> = cat.pending_efforts.iter().map(|(_, m)| m.clone()).collect();
-        for model in &cat.background_effort_probes {
+        let mut models = Vec::new();
+        for model in cat
+            .pending_efforts
+            .iter()
+            .map(|(_, m)| m)
+            .chain(&cat.background_effort_probes)
+        {
             if !models.contains(model) {
                 models.push(model.clone());
             }
@@ -448,10 +453,16 @@ impl CatalogState {
         }
     }
 
-    pub(super) fn set_tentative_effort(&mut self, thread_id: &str, instance_id: &str, model: &str, effort: &str) {
+    pub(super) fn set_tentative_effort(
+        &mut self,
+        thread_id: &str,
+        instance_id: &str,
+        target: &EffortTarget,
+        effort: &str,
+    ) {
         self.tentative_efforts.insert(
             thread_id.to_string(),
-            (instance_id.to_string(), model.to_string(), effort.to_string()),
+            (instance_id.to_string(), target.clone(), effort.to_string()),
         );
     }
 
@@ -463,16 +474,20 @@ impl CatalogState {
         self.thread_commands.remove(thread_id);
     }
 
-    pub(super) fn finish_background_effort_probe(&mut self, instance_id: &str, model: &str) {
+    pub(super) fn finish_background_effort_probe(&mut self, instance_id: &str, target: &EffortTarget) {
         if let Some(cat) = self.by_instance.get_mut(instance_id) {
-            cat.background_effort_probes.remove(model);
+            cat.background_effort_probes.remove(target);
         }
     }
 
-    pub(super) fn take_matching_tentative_efforts(&mut self, instance_id: &str, model: &str) -> Vec<(String, String)> {
+    pub(super) fn take_matching_tentative_efforts(
+        &mut self,
+        instance_id: &str,
+        target: &EffortTarget,
+    ) -> Vec<(String, String)> {
         let mut matched = Vec::new();
         self.tentative_efforts.retain(|tid, (inst, m, eff)| {
-            if inst == instance_id && m == model {
+            if inst == instance_id && m == target {
                 matched.push((tid.clone(), eff.clone()));
                 false
             } else {
@@ -500,20 +515,20 @@ impl CatalogState {
     }
 
     /// Keeps the effort levels an instance's harness says a Model has.
-    pub(super) fn note_efforts(&mut self, instance_id: &str, model: String, levels: Vec<EffortOption>) {
-        self.instance_mut(instance_id).efforts.insert(model, levels);
+    pub(super) fn note_efforts(&mut self, instance_id: &str, target: EffortTarget, levels: Vec<EffortOption>) {
+        self.instance_mut(instance_id).efforts.insert(target, levels);
     }
 
     /// Takes the peers that wait for a Model's effort levels on an instance.
-    pub(super) fn take_efforts_waiters(&mut self, instance_id: &str, model: &str) -> Vec<u64> {
+    pub(super) fn take_efforts_waiters(&mut self, instance_id: &str, target: &EffortTarget) -> Vec<u64> {
         self.by_instance.get_mut(instance_id).map_or_default(|cat| {
             let w: Vec<u64> = cat
                 .pending_efforts
                 .iter()
-                .filter(|(_, wanted)| *wanted == model)
+                .filter(|(_, wanted)| wanted == target)
                 .map(|(peer_id, _)| *peer_id)
                 .collect();
-            cat.pending_efforts.retain(|(_, wanted)| *wanted != model);
+            cat.pending_efforts.retain(|(_, wanted)| wanted != target);
             w
         })
     }
@@ -679,8 +694,8 @@ impl Service {
         self.catalog.catalog(instance_id, dir)
     }
 
-    pub(super) fn effort_levels(&self, instance: &str, model: &str) -> Option<&[EffortOption]> {
-        self.catalog.instance(instance)?.efforts.get(model).map(Vec::as_slice)
+    pub(super) fn effort_levels(&self, instance: &str, target: &EffortTarget) -> Option<&[EffortOption]> {
+        self.catalog.instance(instance)?.efforts.get(target).map(Vec::as_slice)
     }
 
     /// The Models an instance's harness offers in the person's home.
@@ -985,6 +1000,7 @@ impl Service {
         &mut self,
         peer_id: u64,
         requested_instance: Option<&str>,
+        cwd: Option<&str>,
         model: &str,
         log: &mut Log,
     ) -> RequestOutcome {
@@ -993,6 +1009,7 @@ impl Service {
             Err(outcome) => return outcome,
         };
         let instance_id = inst.id.clone();
+        let dir = self.models_dir(&instance_id, cwd);
 
         if self.any_free_models_stale_for(&instance_id) {
             return error_outcome(
@@ -1000,14 +1017,15 @@ impl Service {
                 "Lever is restarting the harness after its settings changed; try again when active turns finish.",
             );
         }
-        if let Some(levels) = self.effort_levels(&instance_id, model) {
+        let target = EffortTarget::new(&dir, model);
+        if let Some(levels) = self.effort_levels(&instance_id, &target) {
             return RequestOutcome {
                 reply: Some(efforts_reply(Some(&instance_id), model, levels)),
                 subscribe: None,
                 broadcasts: Vec::new(),
             };
         }
-        if let Some(catalog) = self.home_catalog(&instance_id)
+        if let Some(catalog) = self.model_catalog(&instance_id, &dir)
             && catalog.supported
             && !catalog.models.is_empty()
             && !catalog.models.iter().any(|m| m.id == model)
@@ -1026,11 +1044,11 @@ impl Service {
         self.catalog
             .instance_mut(&instance_id)
             .pending_efforts
-            .push((peer_id, model.to_string()));
+            .push((peer_id, target));
         if let Some(harness) = self.probe_harness_mut(&instance_id)
             && harness.is_initialized()
         {
-            harness.probe_efforts(&default_cwd(), model);
+            harness.probe_efforts(&dir, model);
         }
         RequestOutcome {
             reply: None,
@@ -1043,18 +1061,17 @@ impl Service {
     pub(super) fn check_effort(
         &self,
         instance_id: Option<&str>,
+        cwd: &str,
         model: Option<&str>,
         effort: &str,
     ) -> Result<(), RequestOutcome> {
-        let Some(cat) = instance_id.and_then(|id| self.catalog.instance(id)) else {
-            return Ok(());
-        };
+        let Some(instance) = instance_id else { return Ok(()) };
+        let dir = self.models_dir(instance, Some(cwd));
         let model = model.or_else(|| {
-            cat.model_catalogs
-                .get(&default_cwd())
+            self.model_catalog(instance, &dir)
                 .and_then(|c| c.default_model.as_deref())
         });
-        if let Some(levels) = model.and_then(|m| cat.efforts.get(m))
+        if let Some(levels) = model.and_then(|m| self.effort_levels(instance, &EffortTarget::new(dir, m)))
             && !levels.iter().any(|level| level.id == effort)
         {
             return Err(error_outcome(
@@ -1079,7 +1096,7 @@ impl Service {
         };
         let instance_id = self.resolve_thread_instance(&meta);
         if let Some(effort) = effort
-            && let Err(outcome) = self.check_effort(instance_id.as_deref(), meta.model.as_deref(), effort)
+            && let Err(outcome) = self.check_effort(instance_id.as_deref(), &meta.cwd, meta.model.as_deref(), effort)
         {
             return outcome;
         }
@@ -1161,9 +1178,10 @@ impl Service {
         let selector = harness.session_effort(session_id).cloned();
         let model = harness.session_current_model(session_id).map(str::to_string);
         if let Some(model) = model {
+            let target = EffortTarget::new(self.thread_models_dir(thread_id, &instance_id), model);
             self.catalog.note_efforts(
                 &instance_id,
-                model,
+                target,
                 selector.as_ref().map_or_default(|s| s.options.clone()),
             );
         }
@@ -1376,34 +1394,34 @@ impl Service {
             self.catalog.clear_tentative_effort(thread_id);
             return None;
         };
-        let resolved_model = model
-            .map(str::to_string)
-            .or_else(|| self.home_catalog(target_id).and_then(|c| c.default_model.clone()));
+        let dir = self.thread_models_dir(thread_id, target_id);
+        let resolved_model = model.map(str::to_string).or_else(|| {
+            self.model_catalog(target_id, &dir)
+                .and_then(|c| c.default_model.clone())
+        });
         let Some(model_id) = resolved_model else {
             self.catalog.clear_tentative_effort(thread_id);
             return Some(effort.to_string());
         };
+        let target = EffortTarget::new(dir, model_id);
         if let Some(supported) = self
-            .catalog
-            .instance(target_id)
-            .and_then(|c| c.efforts.get(&model_id))
+            .effort_levels(target_id, &target)
             .map(|levels| levels.iter().any(|l| l.id == effort))
         {
             self.catalog.clear_tentative_effort(thread_id);
             return supported.then(|| effort.to_string());
         }
-        self.catalog
-            .set_tentative_effort(thread_id, target_id, &model_id, effort);
-        self.trigger_background_effort_probe(target_id, &model_id, log);
+        self.catalog.set_tentative_effort(thread_id, target_id, &target, effort);
+        self.trigger_background_effort_probe(target_id, &target, log);
         Some(effort.to_string())
     }
 
-    fn trigger_background_effort_probe(&mut self, instance_id: &str, model: &str, log: &mut Log) {
+    fn trigger_background_effort_probe(&mut self, instance_id: &str, target: &EffortTarget, log: &mut Log) {
         if self.any_free_models_stale_for(instance_id) {
             return;
         }
         let already = self.catalog.instance(instance_id).is_some_and(|c| {
-            c.background_effort_probes.contains(model) || c.pending_efforts.iter().any(|(_, m)| m == model)
+            c.background_effort_probes.contains(target) || c.pending_efforts.iter().any(|(_, m)| m == target)
         });
         let probe_key = HarnessKey::Probe(instance_id.to_string());
         if self.ensure_harness(probe_key.clone(), instance_id, log).is_err() {
@@ -1413,12 +1431,12 @@ impl Service {
         self.catalog
             .instance_mut(instance_id)
             .background_effort_probes
-            .insert(model.to_string());
+            .insert(target.clone());
         if !already
             && let Some(harness) = self.probe_harness_mut(instance_id)
             && harness.is_initialized()
         {
-            harness.probe_efforts(&default_cwd(), model);
+            harness.probe_efforts(&target.cwd, &target.model);
         }
     }
 
@@ -1427,12 +1445,13 @@ impl Service {
     pub(super) fn reconcile_tentative_efforts(
         &mut self,
         instance_id: &str,
-        model: &str,
+        target: &EffortTarget,
         levels: &[EffortOption],
         log: &mut Log,
     ) -> Vec<Broadcast> {
         let mut broadcasts = Vec::new();
-        for (tid, tentative) in self.catalog.take_matching_tentative_efforts(instance_id, model) {
+        let model = target.model.as_str();
+        for (tid, tentative) in self.catalog.take_matching_tentative_efforts(instance_id, target) {
             let Ok(Some(meta)) = self.recorded().meta(&tid) else {
                 continue;
             };
@@ -1440,6 +1459,7 @@ impl Service {
                 continue;
             }
             if self.resolve_thread_instance(&meta).as_deref() != Some(instance_id)
+                || self.models_dir(instance_id, Some(&meta.cwd)) != target.cwd
                 || meta.model.as_deref() != Some(model)
                 || meta.effort.as_deref() != Some(tentative.as_str())
             {

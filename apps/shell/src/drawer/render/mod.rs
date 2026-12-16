@@ -352,9 +352,12 @@ impl Render for AgentSurface {
                         ),
                 ),
             );
+            if !split && state.list_view() && !controller.project.saved.is_empty() {
+                body = body.child(self.thread_rows(&controller, true, p, cx));
+            }
         } else if state.list_view() {
             if split {
-                let free = state.connected() && !state.loading() && !state.sending();
+                let free = !state.is_busy() && !controller.project.saving;
                 body = body.child(
                     div()
                         .pt(px(12.))
@@ -607,17 +610,21 @@ impl Render for AgentSurface {
         let error = if showing_project_form {
             None
         } else {
-            state.error().map(str::to_string).or_else(|| {
-                if state.turns().is_empty() {
-                    None
-                } else if !state.configured() || !state.connected() {
-                    Some("The Agent is not reachable. Reconnecting automatically.".into())
-                } else if state.no_harness() || state.instance_unusable().is_some() {
-                    None
-                } else {
-                    state.missing_model().map(str::to_string)
-                }
-            })
+            state
+                .error()
+                .map(str::to_string)
+                .or_else(|| state.draft_problem())
+                .or_else(|| {
+                    if state.turns().is_empty() {
+                        None
+                    } else if !state.configured() || !state.connected() {
+                        Some("The Agent is not reachable. Reconnecting automatically.".into())
+                    } else if state.no_harness() || state.instance_unusable().is_some() {
+                        None
+                    } else {
+                        state.missing_model().map(str::to_string)
+                    }
+                })
         };
         let composer_focused = self.input.focus_handle(cx).is_focused(window);
         self.scroll.composer_focused = composer_focused;
@@ -940,7 +947,10 @@ impl Render for AgentSurface {
                     && this.renaming.is_none()
                 {
                     cx.stop_propagation();
-                    let action = if modifiers.shift {
+                    let state = this.model.read(cx).agent.state();
+                    let action = if modifiers.shift && state.thread().is_none() && !state.list_view() {
+                        ThreadAction::FindDestination { new_thread: false }
+                    } else if modifiers.shift {
                         ThreadAction::AskChooseProject
                     } else {
                         ThreadAction::AddProject
@@ -955,14 +965,15 @@ impl Render for AgentSurface {
                         (_, "escape") => this.project_back(w, cx),
                         (ProjectStep::Sources | ProjectStep::Folder, "up" | "down") => {
                             let rows = if this.project_step == ProjectStep::Sources {
-                                project_items(this.model.read(cx).agent.project()).len()
+                                project_items(this.model.read(cx).agent.project(), this.project_search.read(cx).text())
+                                    .len()
                             } else {
                                 folder_rows(this.model.read(cx).agent.project(), this.project_search.read(cx).text())
                                     .len()
                             };
                             if rows > 0 {
-                                this.project_row = stepped_row(this.project_row, rows, key == "up");
-                                this.project_scroll.scroll_to_item(this.project_row);
+                                this.project_row.index = stepped_row(this.project_row.index, rows, key == "up");
+                                this.project_row.scroll.scroll_to_item(this.project_row.index);
                                 cx.notify();
                             }
                         }
@@ -976,22 +987,52 @@ impl Render for AgentSurface {
                         (ProjectStep::Folder, "enter") if plain => {
                             let rows =
                                 folder_rows(this.model.read(cx).agent.project(), this.project_search.read(cx).text());
-                            if let Some((_, _, path)) = rows.get(this.project_row.min(rows.len().saturating_sub(1))) {
+                            if let Some((_, _, path)) =
+                                rows.get(this.project_row.index.min(rows.len().saturating_sub(1)))
+                            {
                                 this.action(ThreadAction::BrowseProjectDir(path.clone()), w, cx);
                             }
                         }
                         (ProjectStep::Sources, "enter") if plain => {
-                            let items = project_items(this.model.read(cx).agent.project());
-                            if let Some(item) = items.get(this.project_row.min(items.len().saturating_sub(1))) {
+                            let items =
+                                project_items(this.model.read(cx).agent.project(), this.project_search.read(cx).text());
+                            if let Some(item) = items.get(this.project_row.index.min(items.len().saturating_sub(1))) {
                                 item.activate(this, w, cx);
                             }
                         }
+                        (ProjectStep::Clone, "enter") if !event.is_held => {
+                            use agent::controller::{CloneStep, ProjectPanel};
+                            match &this.model.read(cx).agent.project().panel {
+                                ProjectPanel::Clone(CloneStep::Edit(_))
+                                    if plain && this.clone_fields().can_review(w, cx) =>
+                                {
+                                    this.action(ThreadAction::ReviewClone, w, cx);
+                                }
+                                ProjectPanel::Clone(CloneStep::Review(_))
+                                    if modifiers.control
+                                        && !modifiers.shift
+                                        && !modifiers.alt
+                                        && !modifiers.platform =>
+                                {
+                                    this.action(ThreadAction::ConfirmClone, w, cx);
+                                }
+                                ProjectPanel::Clone(CloneStep::Cloned(_)) if plain => {
+                                    this.action(ThreadAction::OpenClone, w, cx);
+                                }
+                                _ => {}
+                            }
+                        }
+                        (ProjectStep::Clone, _) if !modifiers.modified() => taken = this.scroll_clone(key, cx),
                         (ProjectStep::Name, "enter") if plain => this.action(ThreadAction::ConfirmMakeProject, w, cx),
                         _ => taken = false,
                     }
                     if taken {
                         cx.stop_propagation();
                     }
+                    return;
+                }
+                if !this.picker_open && this.renaming.is_none() && !confirm_delete && this.list_key(event, w, cx) {
+                    cx.stop_propagation();
                     return;
                 }
                 if needs_choice {
@@ -1035,14 +1076,6 @@ impl Render for AgentSurface {
                         "c" if has_sel && !composer_focused && !modifiers.alt && !modifiers.platform => {
                             cx.stop_propagation();
                             this.copy_text_selection(modifiers.shift, cx);
-                        }
-                        "n" => {
-                            cx.stop_propagation();
-                            this.action(ThreadAction::New, w, cx);
-                        }
-                        "l" => {
-                            cx.stop_propagation();
-                            this.action(ThreadAction::List, w, cx);
                         }
                         _ => {}
                     }
@@ -1192,6 +1225,9 @@ impl Render for AgentSurface {
                 )
             })
         };
+        if !showing_project_form && state.list_view() {
+            self.focus_list_start(window, cx);
+        }
         root.child({
             let surface = this.clone();
             canvas(

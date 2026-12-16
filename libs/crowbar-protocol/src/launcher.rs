@@ -249,6 +249,31 @@ pub struct SpellingSnapshot {
 /// A 64 KiB settings file plus the reply envelope and newline.
 pub const MAX_SPELLING_REPLY_BYTES: usize = 64 * 1024 + 64;
 
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct GitCloneArgs {
+    pub remote: String,
+    pub destination: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct GitCloneReply {
+    pub identity: crate::lever::DirectoryIdentity,
+}
+
+impl fmt::Debug for GitCloneArgs {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("GitCloneArgs")
+    }
+}
+
+impl GitCloneArgs {
+    pub fn shell_request(&self) -> Option<Request> {
+        let request = Request::CloneRepository { args: self.clone() };
+        (serde_json::to_vec(&request).ok()?.len() < MAX_SHELL_REQUEST_BYTES).then_some(request)
+    }
+}
+
 /// One request on the shell's socket. `op` names it, and a field it does not
 /// name is refused. The reply is a [`Reply`] of the type each request names.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -332,6 +357,11 @@ pub enum Request {
     },
     /// Save the widths inside the Agent's surface. Replies with [`Done`].
     SaveDrawerColumns { columns: crate::lever::DrawerColumns },
+    /// Clone as the person. Closing the write half cancels pending work. Replies with [`GitCloneReply`] after publication.
+    CloneRepository {
+        #[serde(deserialize_with = "object")]
+        args: GitCloneArgs,
+    },
     /// The apps the person keeps in the dock. Replies with
     /// [`SavedDockPins`].
     DockPins {},
@@ -565,7 +595,7 @@ where
 fn object<'de, D: Deserializer<'de>, T: DeserializeOwned>(deserializer: D) -> Result<T, D::Error> {
     let value = Value::deserialize(deserializer)?;
     if !value.is_object() {
-        return Err(serde::de::Error::custom("Expected a preferences object"));
+        return Err(serde::de::Error::custom("Expected a JSON object"));
     }
     T::deserialize(value).map_err(serde::de::Error::custom)
 }
@@ -1058,7 +1088,7 @@ mod tests {
     use serde_json::json;
     use std::collections::BTreeSet;
 
-    const REQUEST_VARIANTS: usize = 40;
+    const REQUEST_VARIANTS: usize = 41;
 
     fn variant(request: &Request) -> usize {
         match request {
@@ -1101,6 +1131,7 @@ mod tests {
             Request::SaveDrawerColumns { .. } => 37,
             Request::WatchSpelling {} => 38,
             Request::ChangeSpelling { .. } => 39,
+            Request::CloneRepository { .. } => 40,
             Request::OpenTerminal {} => 0,
         }
     }
@@ -1173,6 +1204,15 @@ mod tests {
             (Request::Appearance {}, json!({"op": "appearance"})),
             (Request::WatchAppearance {}, json!({"op": "watch_appearance"})),
             (Request::WatchSpelling {}, json!({"op": "watch_spelling"})),
+            (
+                Request::CloneRepository {
+                    args: GitCloneArgs {
+                        remote: "https://example.org/Book.git".into(),
+                        destination: "/home/alex/Book".into(),
+                    },
+                },
+                json!({"op":"clone_repository","args":{"remote":"https://example.org/Book.git","destination":"/home/alex/Book"}}),
+            ),
             (
                 Request::ChangeSpelling {
                     edit: SpellingEdit::Add("Northwind".into()),
@@ -1739,6 +1779,34 @@ mod tests {
     }
 
     #[test]
+    fn only_the_shell_can_request_a_clone_with_the_two_reviewed_fields() {
+        let mut args = GitCloneArgs {
+            remote: "/work/Books.git".into(),
+            destination: "/home/alex/Reading".into(),
+        };
+        let request = args.shell_request().unwrap();
+        let debug = format!("{request:?}");
+        assert!(!debug.contains("Books") && !debug.contains("Reading"));
+        let wire = serde_json::to_value(&request).unwrap();
+        assert!(serde_json::from_value::<PersonRequest>(wire.clone()).is_err());
+        for invalid in [
+            json!({"remote":args.remote}),
+            json!({"destination":args.destination}),
+            json!({"remote":args.remote,"destination":args.destination,"options":[]}),
+            json!([args.remote, args.destination]),
+        ] {
+            let mut line = wire.clone();
+            line["args"] = invalid;
+            assert!(serde_json::from_value::<Request>(line).is_err());
+        }
+        let remaining = MAX_SHELL_REQUEST_BYTES - 1 - serde_json::to_vec(&wire).unwrap().len();
+        args.remote.push_str(&"a".repeat(remaining));
+        assert!(args.shell_request().is_some());
+        args.destination.push('"');
+        assert!(args.shell_request().is_none());
+    }
+
+    #[test]
     fn spelling_changes_carry_one_private_edit_and_never_a_draft() {
         let edit = Request::ChangeSpelling {
             edit: SpellingEdit::Remove("Northwind".into()),
@@ -1927,6 +1995,12 @@ mod tests {
         let saved = json!({"schema_version": 1, "layout": "gb"});
         for (written, line) in [
             (accepted(Done {}), json!({"ok": true})),
+            (
+                accepted(GitCloneReply {
+                    identity: crate::lever::DirectoryIdentity("2:8:42".into()),
+                }),
+                json!({"ok":true,"identity":"2:8:42"}),
+            ),
             (
                 accepted(AppearanceChanged {
                     sequence: 5,
@@ -2129,6 +2203,10 @@ mod tests {
             assert_eq!(serde_json::from_str::<Reply<T>>(&line).unwrap(), Reply::Accepted(body));
         }
         back(Done {});
+        back(GitCloneReply {
+            identity: crate::lever::DirectoryIdentity("2:8".into()),
+        });
+        assert!(read::<GitCloneReply>(json!({"ok":true})).is_err());
         for revision in [None, Some(0), Some(u64::MAX)] {
             let event = AppearanceChanged {
                 sequence: u64::MAX,

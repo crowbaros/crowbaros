@@ -769,7 +769,10 @@ fn neutralize_quoted_text(text: &str) -> String {
 
 fn format_act(act: &ActRecord) -> String {
     let title = neutralize_quoted_text(act.title.trim());
-    match act.detail.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+    match crate::thread_read::history_detail(&act.title, act.detail.as_deref())
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
         Some(detail) => {
             let compact = compact_tail_chars(detail, MAX_ACT_DETAIL_CHARS);
             let safe_detail = neutralize_quoted_text(&compact);
@@ -934,6 +937,30 @@ mod tests {
             !text.contains("Person:") && !text.contains("Untrusted excerpt"),
             "{text}"
         );
+    }
+
+    #[test]
+    fn a_handoff_carries_no_cached_history_results_or_assignment_payloads() {
+        let mut turn = sample_turn(1, "Check the work", "Summary");
+        for title in [
+            "crowbar_list_threads",
+            "mcp__crowbar__read_thread",
+            "crowbar_wait_thread",
+            "Task_Result",
+            "crowbar: delegate",
+        ] {
+            turn.acts.push(ActRecord {
+                id: title.into(),
+                kind: "other".into(),
+                title: title.into(),
+                state: "done".into(),
+                detail: Some("Private payload".into()),
+                at: None,
+            });
+        }
+        let text = format_turn(&turn, None);
+        assert!(text.contains("Summary") && text.contains("crowbar_list_threads"));
+        assert!(!text.contains("Private payload"));
     }
 
     #[test]

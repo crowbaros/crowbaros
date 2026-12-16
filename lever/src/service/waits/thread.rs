@@ -5,11 +5,11 @@ use super::{PeerReply, RequestOutcome, Service, mcp_result};
 use crate::fulcrum::strip_share_fences;
 use crate::mcp::{DEFAULT_THREAD_WAIT_MS, MAX_THREAD_WAIT_MS};
 use crate::store::HistoryAccess;
+use crate::thread_read::UNAVAILABLE;
 use crowbar_protocol::lever::{ThreadState, thread_link};
 use serde::{Deserialize, Serialize};
 use std::time::{Duration, Instant};
 
-const UNAVAILABLE: &str = "This thread is unavailable.";
 const BAD_INPUT: &str = "Give a thread_id and optionally timeout_ms from 0 to 180000.";
 
 #[derive(Deserialize)]

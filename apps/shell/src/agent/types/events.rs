@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: MIT
-use crowbar_protocol::lever::{ProjectSummary, TaskParent, TaskSummary, TurnOrigin};
+pub(crate) use crate::launcher_client::git::CloneJob;
+use crowbar_protocol::lever::{DirectoryIdentity, ProjectSummary, TaskParent, TaskSummary, TurnOrigin};
 use serde::Serialize;
 use std::collections::BTreeMap;
 
@@ -50,6 +51,12 @@ pub(crate) struct ResumedThread {
     pub(crate) pending_move: Option<PendingMoveWire>,
     pub(crate) moves: Vec<ThreadMoveWire>,
     pub(crate) turns: Vec<Turn>,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub(crate) struct CatalogScope {
+    pub(crate) cwd: Option<String>,
+    pub(crate) epoch: u64,
 }
 
 /// Events sent from the surface-socket client to the shell's UI loop
@@ -208,6 +215,7 @@ pub(crate) enum AgentEvent {
         moved: ThreadMoveWire,
     },
     Projects(Vec<ProjectSummary>, Option<String>),
+    CloneFinished(CloneJob, Result<DirectoryIdentity, crowbar_actions::ActionError>),
     ProjectSaved(Option<String>),
     ProjectMade {
         thread: String,
@@ -232,6 +240,12 @@ pub(crate) enum AgentEvent {
         thread: String,
         turn: u64,
     },
+    Catalog {
+        scope: CatalogScope,
+        instance: Option<String>,
+        reply: Box<AgentEvent>,
+    },
+    HomeOffer(Offer),
     Offer(Offer),
     FreeModels {
         instance: Option<String>,
@@ -363,6 +377,7 @@ pub(crate) enum AgentCommand {
     OpenProject {
         path: String,
         create: bool,
+        expected_identity: Option<DirectoryIdentity>,
     },
     AddProjectFolder {
         project: String,
@@ -383,6 +398,7 @@ pub(crate) enum AgentCommand {
         exact: bool,
     },
     Send {
+        project: Option<Box<ProjectSummary>>,
         thread: Option<String>,
         instance: Option<String>,
         text: String,
@@ -407,6 +423,7 @@ pub(crate) enum AgentCommand {
         effort: Option<String>,
     },
     FetchEfforts {
+        scope: CatalogScope,
         instance: Option<String>,
         model: String,
     },
@@ -456,6 +473,7 @@ pub(crate) enum AgentCommand {
     },
     FetchInstances,
     FetchModes {
+        scope: CatalogScope,
         instance: Option<String>,
         refresh: bool,
     },
