@@ -403,8 +403,8 @@ impl QuoteSource {
             && let Some(app) = self.app_label()
         {
             return match self.page.filter(|&n| n > 0) {
-                Some(page) => format!("{app} · {path} p.{page}"),
-                None => format!("{app} · {path}"),
+                Some(page) => format!("{app}\n{path} p.{page}"),
+                None => format!("{app}\n{path}"),
             };
         }
         self.card_label()
