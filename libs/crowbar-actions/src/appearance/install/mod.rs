@@ -274,6 +274,7 @@ impl Prepared {
             let staging = Staging::prepare(&store.releases_dir(), self.staged)?;
             let _writer = revision::lock(paths)?;
             check_ids(&store, &self.release)?;
+            family::check_parents(&store, &self.release.parents)?;
             if let Publication::Taken = staging.publish(&self.id, cancelled)? {
                 return Err(ActionError::conflict("This name is taken. Choose another ID."));
             }

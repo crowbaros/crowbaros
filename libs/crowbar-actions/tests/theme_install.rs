@@ -162,3 +162,35 @@ fn staged_bytes_permissions_and_directory_contents_are_checked_before_publicatio
         assert!(store.saved_appearance().unwrap().is_none());
     }
 }
+
+#[test]
+fn an_install_waiting_for_the_writer_must_still_have_its_reviewed_parent() {
+    let temp = tempfile::tempdir().unwrap();
+    let paths = AppearancePaths::in_dir(temp.path().join("config"), temp.path().join("system"));
+    let store = paths.theme_store();
+    let parent = family(temp.path());
+    install(&paths, &parent, None, &|| false).unwrap();
+    let child = temp.path().join("derived");
+    fs::create_dir(&child).unwrap();
+    fs::write(
+        child.join("theme.json"),
+        include_bytes!("../../crowbar-theme/tests/fixtures/theme-v2/valid/harbor-amber/theme.json"),
+    )
+    .unwrap();
+    let args = ThemeInstallArgs {
+        source: child.to_str().unwrap().into(),
+        ..parent
+    };
+    let writer = store.lock_appearance().unwrap();
+    let releases = store.releases_dir();
+    let result = thread::scope(|scope| {
+        let worker = scope.spawn(|| install(&paths, &args, None, &|| false));
+        prepared(&releases, 1);
+        fs::rename(releases.join("harbor"), temp.path().join("away")).unwrap();
+        drop(writer);
+        worker.join().unwrap()
+    });
+    assert_eq!(result.unwrap_err().kind, ErrorKind::Conflict);
+    assert!(!releases.join("harbor-amber").exists());
+    assert!(store.saved_appearance().unwrap().is_none());
+}
