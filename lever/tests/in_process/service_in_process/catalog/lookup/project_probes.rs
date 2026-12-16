@@ -842,3 +842,48 @@ fn a_project_refresh_keeps_the_verified_offers_when_the_folder_changes_during_th
         assert_eq!(handle.spawns(), 0);
     }
 }
+
+#[test]
+fn project_preferences_and_first_send_receipts_require_the_current_folder_and_ancestors() {
+    let dir = TempDir::new();
+    let book = TempDir(dir.0.join("Shelf/Book"));
+    std::fs::create_dir_all(&book.0).unwrap();
+    let cwd = book.0.to_str().unwrap();
+    let (mut svc, handle, mut log, _) = build_service(&dir, full_capabilities(), None);
+    read_catalog(&mut svc, &handle, &mut log, cwd, "writer", "high");
+    let project = register(&mut svc, &mut log, &book);
+    let start = json!({"instance":"fake","model":"writer","effort":"high"});
+    let save = json!({"op":"set-project-start","project":project,"expected":{},"start":start});
+    assert!(svc.handle_request(1, true, false, &save, &mut log).reply.is_none());
+    let refused = project_reply(&mut svc, &mut log, 1);
+    assert_eq!(refused["code"], "invalid-model", "{refused}");
+    read_catalog(&mut svc, &handle, &mut log, cwd, "writer", "high");
+    assert!(svc.handle_request(1, true, false, &save, &mut log).reply.is_none());
+    let saved = project_reply(&mut svc, &mut log, 1);
+    assert_eq!(saved["reply"], "project-saved", "{saved}");
+    replace_parent(&book);
+    for attempt in 1..=2 {
+        let key = format!("{attempt:032x}");
+        let send = json!({
+            "op":"send","project":project,"cwd":cwd,"text":"Write",
+            "expected_start":start,"draft_key":key
+        });
+        assert!(svc.handle_request(2, false, false, &send, &mut log).reply.is_none());
+        let reply = project_reply(&mut svc, &mut log, 2);
+        let lookup = json!({"op":"resolve-draft","key":key});
+        let receipt = svc.handle_request(3, false, false, &lookup, &mut log).reply.unwrap();
+        assert_eq!(receipt["reply"], "draft-resolved", "{receipt}");
+        if attempt == 1 {
+            assert_eq!(reply["code"], "invalid-model", "{reply}");
+            assert!(receipt["thread"].is_null());
+            let listed = svc.handle_request(4, true, false, &json!({"op":"list"}), &mut log);
+            assert_eq!(listed.reply.unwrap()["threads"], json!([]));
+            assert_eq!(handle.spawns(), 1);
+            read_catalog(&mut svc, &handle, &mut log, cwd, "writer", "high");
+        } else {
+            assert_eq!(reply["reply"], "sent", "{reply}");
+            assert_eq!(receipt["thread"], reply["thread"]);
+            assert_eq!(handle.spawns(), 2);
+        }
+    }
+}

@@ -160,8 +160,12 @@ fn preferences_survive_restart_and_only_apply_to_fresh_threads_in_the_chosen_pro
     assert_eq!(choices(&mut settings, &book)["project_start"], start);
     assert_eq!(choices(&mut settings, &chapter)["project_start"], start);
     assert!(choices(&mut settings, &other).get("project_start").is_none());
-    let first = json!({"op":"send","project":project,"cwd":book,"expected_start":start,"text":"begin"});
+    let key = |attempt: usize| format!("{attempt:032x}");
+    let check = |attempt| json!({"op":"resolve-draft","key":key(attempt)});
+    let mut first =
+        json!({"op":"send","project":project,"cwd":book,"expected_start":start,"text":"begin","draft_key":key(1)});
     let thread = send(&mut drawer, first.clone(), "writer high");
+    assert_eq!(ask_lever(&mut drawer, check(1))["thread"], thread);
     let resumed = ask_lever(&mut settings, json!({"op":"resume","thread":thread}));
     assert_eq!(resumed["mode"], "ask-first");
     assert_eq!(resumed["cwd"], json!(book));
@@ -174,10 +178,13 @@ fn preferences_survive_restart_and_only_apply_to_fresh_threads_in_the_chosen_pro
     assert_eq!(after["new_thread"], global);
     assert_eq!(after["last_pick"], snapshot["last_pick"]);
     let mut explicit = first.clone();
+    explicit["draft_key"] = json!(key(2));
     explicit["model"] = json!("reader");
     explicit["effort"] = json!("low");
     explicit["mode"] = json!("full-access");
     let chosen = send(&mut drawer, explicit, "reader low");
+    assert_eq!(ask_lever(&mut drawer, check(2))["thread"], chosen);
+    assert_ne!(thread, chosen);
     assert_eq!(
         ask_lever(&mut settings, json!({"op":"resume","thread":chosen}))["mode"],
         "full-access"
@@ -189,12 +196,17 @@ fn preferences_survive_restart_and_only_apply_to_fresh_threads_in_the_chosen_pro
     );
     let reset = ask_lever(&mut settings, change(&project, &start, &json!({})));
     assert_eq!(reset["reply"], "project-saved");
+    first["draft_key"] = json!(key(3));
     assert_eq!(ask_lever(&mut drawer, first)["code"], "project-error");
-    send(
+    let stale = ask_lever(&mut drawer, check(3));
+    assert_eq!(stale["reply"], "draft-resolved");
+    assert!(stale["thread"].is_null());
+    let retried = send(
         &mut drawer,
-        json!({"op":"send","project":project,"cwd":book,"text":"again"}),
+        json!({"op":"send","project":project,"cwd":book,"text":"again","draft_key":key(4)}),
         "reader low",
     );
+    assert_eq!(ask_lever(&mut drawer, check(4))["thread"], retried);
     send(
         &mut drawer,
         json!({"op":"send","thread":thread,"text":"continue"}),

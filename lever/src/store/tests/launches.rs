@@ -470,6 +470,7 @@ fn upgrading_version_32_keeps_catalogs_launch_receipts_and_the_projects_one_set_
             .unwrap();
         assert!(launch.configured_access);
         assert!(launch.project_baseline.is_none());
+        assert!(launch.fingerprint == crate::project::FolderFingerprint::checked(std::slice::from_ref(&folder)));
         assert_eq!(store.projects().unwrap()[0].start, start);
         assert_eq!(
             store.project_start(&project).unwrap(),
