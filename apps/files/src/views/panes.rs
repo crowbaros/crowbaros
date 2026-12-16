@@ -2,7 +2,7 @@
 //! Center pane views (List, Grid, Miller Columns), inline rename/new-folder prompt bar, and footer
 //! notice bar. Reads strictly from cached state snapshots with zero paint-time disk I/O.
 
-use super::elide_end;
+use super::{elide_end, icons::icon_button};
 use crate::{
     FilesApp,
     fs_model::{self, Entry},
@@ -698,13 +698,17 @@ pub(crate) fn render_footer_notice(app: &FilesApp, p: UiPalette, cx: &mut Contex
             })
             .when_some(notice, |bar, (msg, color)| {
                 bar.child(div().flex_1().text_color(rgb(color)).child(msg)).child(
-                    div()
-                        .id("dismiss-notice")
-                        .cursor_pointer()
-                        .child(p.icon(Icon::Close, p.muted, 12.))
-                        .on_click(cx.listener(|this, _, _, cx| {
-                            this.dismiss_notice(cx);
-                        })),
+                    icon_button(
+                        "dismiss-notice",
+                        "Dismiss notice",
+                        24.,
+                        p.icon(Icon::Close, p.muted, 12.),
+                    )
+                    .rounded(px(4.))
+                    .hover(move |s| s.bg(rgb(p.canvas)))
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        this.dismiss_notice(cx);
+                    })),
                 )
             }),
     )

@@ -9,6 +9,8 @@ mod picker;
 mod save;
 mod state;
 mod transfer;
+#[cfg(test)]
+mod tree_tests;
 mod views;
 
 pub(crate) use app::FilesApp;

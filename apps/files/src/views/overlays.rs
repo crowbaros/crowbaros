@@ -2,10 +2,11 @@
 //! Modal and popover overlays: View menu, Sort menu, Context menu, Delete confirmation,
 //! Quick Preview, and Keyboard Shortcuts help sheet.
 
+use super::icons::icon_button;
 use crate::{
     FilesApp,
     fs_model::{
-        Entry, SortField, SortOrder,
+        Entry, SortField,
         archive::{Action, Format},
     },
     state::{Overlay, QuickPreviewContent, ViewMode},
@@ -52,6 +53,9 @@ fn render_view_menu(app: &FilesApp, p: UiPalette, cx: &mut Context<FilesApp>) ->
         menu = menu.child(
             div()
                 .id(("view-opt", mode as usize))
+                .role(gpui::Role::RadioButton)
+                .aria_label(mode.label())
+                .aria_toggled(active.into())
                 .h(px(30.))
                 .px(px(10.))
                 .rounded(px(4.))
@@ -87,6 +91,9 @@ fn render_view_menu(app: &FilesApp, p: UiPalette, cx: &mut Context<FilesApp>) ->
         menu = menu.child(div().my(px(4.)).h(px(1.)).bg(rgb(p.line))).child(
             div()
                 .id("view-split-toggle")
+                .role(gpui::Role::Switch)
+                .aria_label("Split pane")
+                .aria_toggled(is_split.into())
                 .h(px(30.))
                 .px(px(10.))
                 .rounded(px(4.))
@@ -150,12 +157,9 @@ fn render_sort_menu(app: &FilesApp, p: UiPalette, cx: &mut Context<FilesApp>) ->
         .flex()
         .flex_col()
         .gap(px(2.));
+    let (arrow, order) = ctrl.sort_order.indicator();
     for field in SortField::ALL {
         let active = ctrl.sort_field == field;
-        let (arrow, order) = match ctrl.sort_order {
-            SortOrder::Asc => (Icon::ArrowUp, "Ascending"),
-            SortOrder::Desc => (Icon::ArrowDown, "Descending"),
-        };
         menu = menu.child(
             div()
                 .id(("sort-opt", field as usize))
@@ -186,6 +190,9 @@ fn render_sort_menu(app: &FilesApp, p: UiPalette, cx: &mut Context<FilesApp>) ->
     menu = menu.child(div().my(px(4.)).h(px(1.)).bg(rgb(p.line))).child(
         div()
             .id("sort-hidden-toggle")
+            .role(gpui::Role::Switch)
+            .aria_label("Show hidden")
+            .aria_toggled(ctrl.saved.show_hidden.into())
             .h(px(30.))
             .px(px(10.))
             .rounded(px(4.))
@@ -689,17 +696,16 @@ fn render_quick_preview(
                                 ),
                         )
                         .child(
-                            div()
-                                .id("close-preview")
-                                .size(px(24.))
-                                .flex()
-                                .items_center()
-                                .justify_center()
-                                .rounded(px(4.))
-                                .cursor_pointer()
-                                .hover(move |s| s.bg(rgb(p.surface)))
-                                .child(p.icon(Icon::Close, p.muted, 14.))
-                                .on_click(cx.listener(|this, _, _, cx| this.dismiss_overlay(cx))),
+                            icon_button(
+                                "close-preview",
+                                "Close quick preview",
+                                24.,
+                                p.icon(Icon::Close, p.muted, 14.),
+                            )
+                            .aria_keyshortcuts("Escape")
+                            .rounded(px(4.))
+                            .hover(move |s| s.bg(rgb(p.surface)))
+                            .on_click(cx.listener(|this, _, _, cx| this.dismiss_overlay(cx))),
                         ),
                 )
                 .child(body),
@@ -794,11 +800,16 @@ fn render_help(p: UiPalette, cx: &mut Context<FilesApp>) -> Stateful<Div> {
                                 .child("Keyboard Shortcuts"),
                         )
                         .child(
-                            div()
-                                .id("close-help")
-                                .cursor_pointer()
-                                .child(p.icon(Icon::Close, p.muted, 14.))
-                                .on_click(cx.listener(|this, _, _, cx| this.dismiss_overlay(cx))),
+                            icon_button(
+                                "close-help",
+                                "Close keyboard shortcuts",
+                                24.,
+                                p.icon(Icon::Close, p.muted, 14.),
+                            )
+                            .aria_keyshortcuts("Escape")
+                            .rounded(px(4.))
+                            .hover(move |s| s.bg(rgb(p.surface)))
+                            .on_click(cx.listener(|this, _, _, cx| this.dismiss_overlay(cx))),
                         ),
                 )
                 .child(rows),

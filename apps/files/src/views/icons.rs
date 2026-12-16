@@ -1,11 +1,25 @@
 // SPDX-License-Identifier: MIT
 
 use crate::{
-    fs_model::{Entry, FileCategory},
+    fs_model::{Entry, FileCategory, SortOrder},
     state::ViewMode,
 };
 use crowbar_ui::{Icon, UiPalette};
-use gpui::Svg;
+use gpui::{Div, Role, Stateful, Svg, div, prelude::*, px};
+
+pub(super) fn icon_button(id: &'static str, name: &'static str, side: f32, icon: Svg) -> Stateful<Div> {
+    div()
+        .id(id)
+        .role(Role::Button)
+        .aria_label(name)
+        .size(px(side))
+        .flex_none()
+        .flex()
+        .items_center()
+        .justify_center()
+        .cursor_pointer()
+        .child(icon)
+}
 
 pub(super) fn folder(name: &str) -> Icon {
     match name {
@@ -36,6 +50,15 @@ impl Entry {
     pub(super) fn icon(&self, p: UiPalette, ink: u32, size: f32) -> Svg {
         let (symbol, color) = entry_icon(self.category, &self.name, p, ink);
         p.icon(symbol, color, size)
+    }
+}
+
+impl SortOrder {
+    pub(super) fn indicator(self) -> (Icon, &'static str) {
+        match self {
+            Self::Asc => (Icon::ArrowUp, "Ascending"),
+            Self::Desc => (Icon::ArrowDown, "Descending"),
+        }
     }
 }
 

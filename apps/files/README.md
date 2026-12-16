@@ -100,6 +100,10 @@ Choose the [icon treatment and folder color](../studio-settings/README.md#icons)
 in Studio Settings. The sidebar, columns, list, grid, inspector, quick
 preview and file picker follow the saved choice while open.
 
+In Files and the picker, the header buttons tell assistive technology
+which view and sort order are active and whether the inspector is open.
+Back and Forward report when they are unavailable.
+
 Documents, Downloads, Music, Pictures and Videos have distinct folder
 symbols. A video file keeps a play symbol without a folder tab. You can
 tell them apart even with neutral colors.

@@ -2,7 +2,7 @@
 //! Left navigation sidebar: Pinned folders, Home directories, Views (Recents/Trash), Drives,
 //! and footer shortcuts/new-folder buttons.
 
-use super::elide_end;
+use super::{elide_end, icons::icon_button};
 use crate::{
     FilesApp, NewFolder,
     state::{Location, Overlay},
@@ -223,35 +223,34 @@ pub(crate) fn render_sidebar(app: &FilesApp, p: UiPalette, cx: &mut Context<File
                     .border_t_1()
                     .border_color(rgb(p.line))
                     .child(
-                        div()
-                            .id("btn-help")
-                            .size(px(24.))
-                            .flex()
-                            .items_center()
-                            .justify_center()
-                            .rounded_full()
-                            .cursor_pointer()
-                            .when(help_open, |d| d.bg(rgb(p.surface)))
-                            .hover(move |s| s.bg(rgb(p.surface)))
-                            .child(p.icon(Icon::Help, if help_open { p.text } else { p.muted }, 15.))
-                            .on_click(cx.listener(|this, _, _, cx| {
-                                this.toggle_simple_overlay(Overlay::Help, cx);
-                            })),
+                        icon_button(
+                            "btn-help",
+                            "Keyboard shortcuts",
+                            24.,
+                            p.icon(Icon::Help, if help_open { p.text } else { p.muted }, 15.),
+                        )
+                        .aria_expanded(help_open)
+                        .aria_keyshortcuts("?")
+                        .rounded_full()
+                        .when(help_open, |d| d.bg(rgb(p.surface)))
+                        .hover(move |s| s.bg(rgb(p.surface)))
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            this.toggle_simple_overlay(Overlay::Help, cx);
+                        })),
                     )
                     .child(
-                        div()
-                            .id("btn-new-folder")
-                            .size(px(24.))
-                            .flex()
-                            .items_center()
-                            .justify_center()
-                            .rounded(px(4.))
-                            .cursor_pointer()
-                            .hover(move |s| s.bg(rgb(p.surface)))
-                            .child(p.icon(Icon::FolderPlus, p.muted, 14.5))
-                            .on_click(cx.listener(|this, _, w, cx| {
-                                this.on_new_folder(&NewFolder, w, cx);
-                            })),
+                        icon_button(
+                            "btn-new-folder",
+                            "New folder",
+                            24.,
+                            p.icon(Icon::FolderPlus, p.muted, 14.5),
+                        )
+                        .aria_keyshortcuts("Control+Shift+N")
+                        .rounded(px(4.))
+                        .hover(move |s| s.bg(rgb(p.surface)))
+                        .on_click(cx.listener(|this, _, w, cx| {
+                            this.on_new_folder(&NewFolder, w, cx);
+                        })),
                     ),
             )
         })
