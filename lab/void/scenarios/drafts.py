@@ -144,7 +144,8 @@ def intact(record, first, second, home, project, folder, note):
         return False
     one, two, outside = rows[first], rows[second], rows[home]
     return (all(d['project'] and d['project']['id'] == project and d['project']['primary'] == folder for d in (one, two))
-            and outside['project'] is None and outside['model'] is None and outside['effort'] is None
+            and outside['project'] is None and outside['instance'] == 'opencode'
+            and outside['model'] is None and outside['effort'] is None
             and (one['instance'], one['model'], one['effort']) == ('opencode', 'spare/spare-1', 'high')
             and (two['instance'], two['model'], two['effort']) == ('work', 'stub/stub-1', 'low')
             and list(record['quotes']) == [first] and len(record['quotes'][first]) == 1
@@ -169,7 +170,9 @@ Path({note!r}).write_text({SOURCE!r})
 """, stub.person)
     stub.write_opencode_cfg(include_spare=False, allow_spare=True)
     stub.refresh_lever_models()
-    session.wait('the local stub is ready', lambda: stub.control(session.agent_view(), 'send'))
+    session.wait('the local stub is the only home Model',
+                 lambda: (v := session.agent_view()) and stub.control(v, 'send')
+                 and [m['id'] for m in v['state']['models']] == ['stub/stub-1'])
     stub.write_opencode_cfg(include_spare=True, folder=folder)
     projects = register_projects(stub.lever_surface, [folder, other])
     project = projects[folder]
@@ -197,7 +200,7 @@ Path({note!r}).write_text({SOURCE!r})
     listing(stub, ids)
     session.check('each Draft has an independent destination, harness, Model and staged material',
                   intact(archive(session), *ids, project, folder, note))
-    drawer.frame(session, 'drafts-02-list')
+    drawer.frame(session, 'drafts-02-list', min_canvas=0.30)
     stub.click_control('new-thread-in:' + projects[other], click=session.click)
     composer(session, '', other)
     listing(stub, ids)
@@ -318,9 +321,10 @@ def cut(stub, when, text):
                             lambda: (v := session.agent_view()) and v['state'].get('thread') == result['thread']
                             and len(v['state']['turns']) == 1 and v['state']['turns'][0]['state']['kind'] == 'done'
                             and not v['draft'] and v, timeout=60)
-        session.check('one first turn reached the local Model and no grant was restored',
+        prompts = [r for r in drawer.first_messages(stub.stub_requests()) if text in r['prompt']]
+        session.check('one first turn reached the home Model and no grant was restored',
                       no_access(view) and view['state']['turns'][0]['message'] == text
-                      and sum(r.get('has_tools', False) and text in r['prompt'] for r in stub.stub_requests()) == 1)
+                      and [r['model'] for r in prompts] == ['stub-1'])
     return result
 
 
@@ -356,12 +360,13 @@ def interruptions(stub, ids):
         session.check('three deliberate sends used distinct keys and only two created a thread',
                       sends == keys and len(set(keys)) == 3 and lookups == keys[:2] and len(threads) == 2
                       and {t['thread'] for t in threads} == {before['thread'], after['thread']}
-                      and all(t['turns'] == 1 and not t.get('project') for t in threads))
+                      and all(t['turns'] == 1 and t.get('cwd') == stub.home and not t.get('project') for t in threads)
+                      and drawer.separate_starts(stub.stub_requests(), [text, last]))
         listing(stub, [first, second])
         session.check('the two untouched project drafts still have their own work',
                       row(archive(session), FIRST + 'abcd')['id'] == first
                       and row(archive(session), SECOND + 'xy')['id'] == second)
-        drawer.frame(session, 'drafts-09-remaining')
+        drawer.frame(session, 'drafts-09-remaining', min_canvas=0.30)
 
 
 def run(session):

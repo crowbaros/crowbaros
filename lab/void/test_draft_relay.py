@@ -117,7 +117,7 @@ class DraftJourney(unittest.TestCase):
         note = '/work/intro.txt'
         first = dict(id=a, project=project, instance='opencode', model='spare/spare-1', effort='high')
         second = dict(id=b, project=project, instance='work', model='stub/stub-1', effort='low')
-        home = dict(id=c, project=None, model=None, effort=None)
+        home = dict(id=c, project=None, instance='opencode', model=None, effort=None)
         quotes = [dict(markdown=drafts.SOURCE, source=dict(file_path=note))]
         record = dict(drafts=[first, second, home], quotes={a: quotes}, documents={a: [dict(path=note)]}, pending=None)
 
@@ -129,6 +129,7 @@ class DraftJourney(unittest.TestCase):
         self.assertFalse(intact(drafts=[first, second, home, home]))
         self.assertFalse(intact(drafts=[first, dict(second, project=None), home]))
         self.assertFalse(intact(drafts=[first, dict(second, instance='opencode'), home]))
+        self.assertFalse(intact(drafts=[first, second, dict(home, instance='work')]))
         self.assertFalse(intact(drafts=[first, second, dict(home, model='spare/spare-1')]))
         self.assertFalse(intact(drafts=[first, second, dict(home, effort='high')]))
         self.assertFalse(intact(quotes={b: quotes}))
