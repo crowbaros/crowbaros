@@ -2747,7 +2747,10 @@ home stays outside projects.
 - The thread list has `project` for a known owner or `project_choices`
   for several possible owners. Lever checks existing and incoming
   working directories, including terminal sessions in subfolders, in
-  the background. The actual working directory stays with the thread.
+  the background. Lever checks up to 64 paths at once. After five seconds
+  it can continue with other paths while a slow check finishes. At most
+  three of eight folder workers can be matching threads at a time.
+  The actual working directory stays with the thread.
   `{"op":"choose-project","thread":"t-book","project":"p-book"}` chooses
   an offered project after checking its folder again. A new overlapping
   project can turn a single inferred match into a choice. If a folder

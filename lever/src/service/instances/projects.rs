@@ -227,6 +227,23 @@ impl PendingProject {
         matches!(self.request, Some((_, ProjectCheck::Folders(FolderJob::Match(_)))))
     }
 
+    fn next_matches(pending: &mut [Self], scheduled: &mut bool, now: Instant) -> Option<Vec<String>> {
+        let mut deferred = Vec::new();
+        for job in pending.iter_mut() {
+            if let Some((_, ProjectCheck::Folders(FolderJob::Match(batch)))) = &mut job.request {
+                if batch.deferred().is_none() && now >= job.deadline {
+                    batch.defer();
+                    *scheduled = true;
+                }
+                deferred.push(batch.deferred()?.to_owned());
+            }
+        }
+        if deferred.len() >= 3 || !Self::has_room(pending, None, false) {
+            return None;
+        }
+        std::mem::take(scheduled).then_some(deferred)
+    }
+
     fn has_room(pending: &[Self], peer: Option<u64>, evidence: bool) -> bool {
         pending.len() < 8
             && (!evidence || pending.iter().filter(|job| job.evidence).count() < 3)
@@ -244,8 +261,10 @@ impl PendingProject {
     }
 
     fn deadline(&self) -> Option<Instant> {
-        let (peer, _) = self.request.as_ref()?;
-        if self.matching() || (peer.is_none() && self.creating()) {
+        let (peer, check) = self.request.as_ref()?;
+        if matches!(check, ProjectCheck::Folders(FolderJob::Match(batch)) if batch.deferred().is_some())
+            || (peer.is_none() && self.creating())
+        {
             return None;
         }
         Some(self.deadline)
@@ -271,7 +290,7 @@ impl PendingProject {
     ) -> bool {
         let result = self.result.try_recv();
         let pending = matches!(result, Err(TryRecvError::Empty));
-        let timed_out = self.deadline().is_some_and(|deadline| now >= deadline);
+        let timed_out = !self.matching() && self.deadline().is_some_and(|deadline| now >= deadline);
         if pending && timed_out && self.creating() {
             if let Some((peer, _)) = &mut self.request
                 && let Some(peer_id) = peer.take()
@@ -304,13 +323,12 @@ impl Service {
         self.instances.match_projects = true;
     }
 
-    pub(in super::super) fn take_project_matches(&mut self) -> bool {
-        if self.instances.projects.iter().any(PendingProject::matching)
-            || !PendingProject::has_room(&self.instances.projects, None, false)
-        {
-            return false;
-        }
-        std::mem::take(&mut self.instances.match_projects)
+    pub(in super::super) fn take_project_matches(&mut self) -> Option<Vec<String>> {
+        PendingProject::next_matches(
+            &mut self.instances.projects,
+            &mut self.instances.match_projects,
+            Instant::now(),
+        )
     }
 
     pub(in super::super) fn check_project_folders(&mut self, peer: u64, check: ProjectCheck) -> RequestOutcome {
@@ -484,6 +502,41 @@ mod tests {
         assert_ne!(directory_identity(2, 8, Some(first)), directory_identity(2, 8, None));
         assert_ne!(directory_identity(2, 8, None), directory_identity(3, 8, None));
         assert_ne!(directory_identity(2, 8, None), directory_identity(2, 9, None));
+    }
+
+    #[test]
+    fn a_slow_folder_has_a_deadline_and_cannot_block_unrelated_matches() {
+        let now = Instant::now();
+        let (tx, result) = mpsc::channel();
+        let folders = FolderJob::Match(vec!["/work/slow".into(), "/work/local".into()].into());
+        let pending = PendingProject {
+            evidence: false,
+            request: Some((None, ProjectCheck::Folders(folders.clone()))),
+            deadline: now,
+            wake: UnixStream::pair().unwrap().0,
+            result,
+        };
+        assert_eq!(pending.deadline(), Some(now));
+        let mut jobs = [pending];
+        let mut scheduled = false;
+        assert!(PendingProject::next_matches(&mut jobs, &mut scheduled, now - Duration::from_millis(1)).is_none());
+        assert_eq!(
+            PendingProject::next_matches(&mut jobs, &mut scheduled, now),
+            Some(vec!["/work/slow".into()])
+        );
+        assert!(jobs[0].deadline().is_none());
+        assert!(PendingProject::next_matches(&mut jobs, &mut scheduled, now).is_none());
+        tx.send(ProjectResult {
+            folders: Some(folders.run(Path::new("/home/person"))),
+            ..Default::default()
+        })
+        .unwrap();
+        let mut ready = Vec::new();
+        assert!(!jobs[0].poll(now, &mut ready, &mut Vec::new()));
+        let Some(Ok(CheckedFolders::Matches(paths))) = ready.pop().unwrap().2.folders else {
+            panic!("late folder was not checked");
+        };
+        assert_eq!(paths.keys().collect::<Vec<_>>(), ["/work/slow"]);
     }
 
     #[test]

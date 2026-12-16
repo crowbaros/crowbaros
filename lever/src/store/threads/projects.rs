@@ -119,14 +119,19 @@ impl Store {
         Ok(())
     }
 
-    pub(crate) fn pending_project_folders(&self) -> Result<Vec<String>, ProjectError> {
+    pub(crate) fn pending_project_folders(&self, deferred: &[String]) -> Result<Vec<String>, ProjectError> {
         let mut query = self.conn.prepare_cached(
             "SELECT DISTINCT cwd FROM threads WHERE project_state IN ('opening','pending')
              AND (project_state='opening' OR EXISTS(SELECT 1 FROM projects))
-             ORDER BY project_state LIMIT 64",
+             ORDER BY project_state LIMIT ?1",
         )?;
-        let rows = query.query_map([], |r| r.get(0))?;
-        Ok(rows.collect::<rusqlite::Result<Vec<_>>>()?)
+        let rows = query.query_map([64 + i64::try_from(deferred.len()).unwrap_or_default()], |r| {
+            r.get::<_, String>(0)
+        })?;
+        let mut paths = rows.collect::<rusqlite::Result<Vec<_>>>()?;
+        paths.retain(|path| !deferred.contains(path));
+        paths.truncate(64);
+        Ok(paths)
     }
 
     pub(crate) fn match_projects(&self, paths: BTreeMap<String, Vec<Folder>>) -> Result<bool, ProjectError> {

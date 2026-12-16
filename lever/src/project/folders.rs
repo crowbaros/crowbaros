@@ -4,6 +4,8 @@ use std::collections::BTreeMap;
 use std::fs;
 use std::os::unix::fs::MetadataExt;
 use std::path::{Component, Path};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::SystemTime;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -192,6 +194,56 @@ impl ProjectTarget {
 }
 
 #[derive(Clone)]
+pub(crate) struct MatchBatch {
+    paths: Vec<String>,
+    progress: Arc<AtomicUsize>,
+    deferred: Option<String>,
+}
+
+impl From<Vec<String>> for MatchBatch {
+    fn from(paths: Vec<String>) -> Self {
+        Self {
+            paths,
+            progress: Arc::default(),
+            deferred: None,
+        }
+    }
+}
+
+impl MatchBatch {
+    pub(crate) fn defer(&mut self) {
+        let index = self.progress.swap(usize::MAX, Ordering::Relaxed);
+        self.deferred = self.paths.get(index).cloned();
+    }
+
+    pub(crate) fn deferred(&self) -> Option<&str> {
+        self.deferred.as_deref()
+    }
+
+    fn run(self, home: &Path) -> BTreeMap<String, Vec<Folder>> {
+        let mut matches = BTreeMap::new();
+        for (index, path) in self.paths.into_iter().enumerate() {
+            let mut folders = Folder::ancestors(&path);
+            if folders
+                .first()
+                .is_some_and(|folder| check_root(Path::new(&folder.path), home).is_err())
+            {
+                folders.clear();
+            }
+            if self
+                .progress
+                .compare_exchange(index, index + 1, Ordering::Relaxed, Ordering::Relaxed)
+                .is_err()
+            {
+                return BTreeMap::from([(path, folders)]);
+            }
+            matches.insert(path, folders);
+        }
+        matches
+    }
+}
+
+#[derive(Clone)]
 pub(crate) enum FolderJob {
     Browse {
         path: Option<String>,
@@ -210,7 +262,7 @@ pub(crate) enum FolderJob {
         cwd: String,
         project: Option<String>,
     },
-    Match(Vec<String>),
+    Match(MatchBatch),
 }
 
 pub(crate) enum CheckedFolders {
@@ -237,21 +289,7 @@ impl FolderJob {
                 cwd,
                 project,
             },
-            Self::Match(paths) => CheckedFolders::Matches(
-                paths
-                    .into_iter()
-                    .map(|path| {
-                        let mut folders = Folder::ancestors(&path);
-                        if folders
-                            .first()
-                            .is_some_and(|folder| check_root(Path::new(&folder.path), home).is_err())
-                        {
-                            folders.clear();
-                        }
-                        (path, folders)
-                    })
-                    .collect(),
-            ),
+            Self::Match(batch) => CheckedFolders::Matches(batch.run(home)),
         })
     }
 }

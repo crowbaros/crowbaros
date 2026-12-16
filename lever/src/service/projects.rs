@@ -67,12 +67,12 @@ impl Service {
     }
 
     pub(super) fn match_known_projects(&mut self, log: &mut Log) {
-        if !self.take_project_matches() {
+        let Some(deferred) = self.take_project_matches() else {
             return;
-        }
-        match self.recorded().pending_project_folders() {
+        };
+        match self.recorded().pending_project_folders(&deferred) {
             Ok(paths) if !paths.is_empty() => {
-                self.start_project_check(None, ProjectCheck::Folders(FolderJob::Match(paths)));
+                self.start_project_check(None, ProjectCheck::Folders(FolderJob::Match(paths.into())));
             }
             Ok(_) => {}
             Err(error) => store_failed(log, error.message()),

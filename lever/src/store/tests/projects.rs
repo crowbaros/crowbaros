@@ -5,14 +5,14 @@ use std::fs;
 fn index(store: &Store, home: &Path) -> usize {
     let mut count = 0;
     loop {
-        let batch = store.pending_project_folders().unwrap();
+        let batch = store.pending_project_folders(&[]).unwrap();
         if batch.is_empty() {
             return count;
         }
         assert!(batch.len() <= 64);
         count += batch.len();
         assert!(count <= 1000);
-        let CheckedFolders::Matches(paths) = FolderJob::Match(batch).run(home).unwrap() else {
+        let CheckedFolders::Matches(paths) = FolderJob::Match(batch.into()).run(home).unwrap() else {
             panic!("expected folder matches");
         };
         store.match_projects(paths).unwrap();
@@ -126,6 +126,11 @@ fn incoming_sessions_use_known_folders_in_bounded_batches_without_importing_hist
             expected.insert(thread, project.clone());
         }
     }
+    let batch = store.pending_project_folders(&[]).unwrap();
+    let deferred = &batch[0..2];
+    let next = store.pending_project_folders(deferred).unwrap();
+    assert_eq!(next.len(), 64);
+    assert!(next.iter().all(|path| !deferred.contains(path)));
     assert_eq!(index(&store, &home), 600);
     assert_eq!(index(&store, &home), 0);
     assert_eq!(store.projects().unwrap().len(), 30);

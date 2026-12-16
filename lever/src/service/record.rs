@@ -59,8 +59,8 @@ impl<'a> Recorded<'a> {
         self.store.projects()
     }
 
-    pub(super) fn pending_project_folders(&self) -> Result<Vec<String>, ProjectError> {
-        self.store.pending_project_folders()
+    pub(super) fn pending_project_folders(&self, deferred: &[String]) -> Result<Vec<String>, ProjectError> {
+        self.store.pending_project_folders(deferred)
     }
 
     pub(super) fn attached_children(&self, thread: &str, turn: Option<u64>) -> Result<Vec<String>, String> {
