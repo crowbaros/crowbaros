@@ -583,7 +583,26 @@ fn restored_drafts_keep_their_place_and_keyboard_after_a_request_without_a_harne
     win.simulate_keystrokes("ctrl-l right");
     assert!(control_bounds(&view, win, &first.id).is_some());
     assert!(control_bounds(&view, win, &second.id).is_some());
-    win.simulate_keystrokes("down down down enter");
+    win.simulate_keystrokes("down");
+    let focus = crowbar_ui::capture_window_tree(win).unwrap().focus;
+    for several in [false, true] {
+        deliver(&view, win, waiting_threads(several, true));
+        win.simulate_keystrokes("ctrl-shift-l");
+        if several {
+            win.simulate_keystrokes("down enter");
+        }
+        deliver(&view, win, request_source("second"));
+        assert!(control_bounds(&view, win, "request-back").is_some());
+        if several {
+            click_drawer_control(&view, win, "request-back");
+        } else {
+            win.simulate_keystrokes("alt-left");
+        }
+        assert!(model.read_with(win, |m, _| m.agent.state().list_view()));
+        assert_eq!(crowbar_ui::capture_window_tree(win).unwrap().focus, focus);
+    }
+    deliver(&view, win, waiting_threads(false, true));
+    win.simulate_keystrokes("down down enter");
     win.update(|w, cx| assert!(view.read(cx).input.focus_handle(cx).is_focused(w)));
     win.simulate_input("!");
     deliver(&view, win, waiting_threads(false, true));

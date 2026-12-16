@@ -48,6 +48,9 @@ impl AgentSurface {
     }
 
     pub(super) fn show_requests(&mut self, links: &[RequestLink], w: &mut Window, cx: &mut Context<Self>) {
+        if !links.is_empty() && self.model.read(cx).agent.state().list_view() {
+            self.remember_list(Some(w), cx);
+        }
         let agent = &self.model.read(cx).agent;
         let state = agent.state();
         if !state.connected() || state.is_busy() || links.is_empty() {

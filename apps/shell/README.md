@@ -961,7 +961,8 @@ historical behavior evidence, not a current Fedora workflow.
   One request opens directly. For several, click a request or use Up,
   Down and Enter. A withdrawn request stays in its place as **No longer
   waiting**. Escape closes the chooser. **Back** or `Alt+Left` returns
-  from a request to the draft or passage you left.
+  from a request to the draft or passage you left. If the drawer reopened
+  on the list after a restart, Back returns to your place in the list.
 - A right click on a row, or the Menu key or `Shift+F10` on a row that has
   the keyboard, brings up the row's menu. **Rename thread**, or `F2` on the
   row, turns the title into a field with all of it selected: Enter, or

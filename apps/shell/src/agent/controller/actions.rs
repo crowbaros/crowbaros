@@ -209,10 +209,15 @@ impl AgentController {
                     ThreadAction::NewInProject(id) => self.project.get(id).is_some(),
                     _ => true,
                 };
-                if available && let (ThreadAction::Open(thread), Some(place)) = (&previous, place) {
+                if !available || previous == ThreadAction::List {
+                    let listed = self.apply_action(ThreadAction::List, effects);
+                    self.in_hand.before_list = None;
+                    return listed;
+                }
+                if let (ThreadAction::Open(thread), Some(place)) = (&previous, place) {
                     self.in_hand.remember(thread.clone(), place);
                 }
-                return self.apply_action(if available { previous } else { ThreadAction::List }, effects);
+                return self.apply_action(previous, effects);
             }
             ThreadAction::OpenDraft(draft_id) => {
                 if self.project.saving {
@@ -775,8 +780,8 @@ impl AgentController {
     }
 
     fn current_destination(&self) -> ThreadAction {
-        if let Some(action) = &self.in_hand.before_list {
-            return action.clone();
+        if self.state.list_view() {
+            return self.in_hand.before_list.clone().unwrap_or(ThreadAction::List);
         }
         if let Some(thread) = self.state.thread() {
             return ThreadAction::Open(thread.to_owned());

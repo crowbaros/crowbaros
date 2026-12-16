@@ -50,6 +50,11 @@ impl Navigation {
         }
     }
 
+    pub(super) fn restore_position(&mut self, place: &agent::controller::ListPlace) {
+        self.restore_focus.clone_from(&place.focus);
+        self.restore_offset = Some(place.offset);
+    }
+
     pub(super) fn place(
         &self,
         window: Option<&Window>,

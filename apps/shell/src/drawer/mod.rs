@@ -915,7 +915,12 @@ impl AgentSurface {
             self.project_search.update(cx, |input, cx| input.set_text("", cx));
             window.focus(&self.project_search.focus_handle(cx), cx);
         }
+        let back = matches!(action, ThreadAction::BackFromRequest);
         self.dispatch_intent(AgentIntent::Action(action), window, cx);
+        if back && self.model.read(cx).agent.state().list_view() {
+            let place = self.model.read(cx).agent.list_place();
+            self.navigation_mut().restore_position(place);
+        }
     }
 
     /// Sends a failed turn's message again, as the person would: the same
