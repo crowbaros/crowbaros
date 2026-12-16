@@ -24,7 +24,7 @@ requirements](../../base/README.md#what-the-host-needs). The build replaces
 | App color scheme and file picker | `lab/void/desktop_check.py --only portal` | `portal-*.png`, app colors after Save and returned path |
 | Packages and playback from Files | `lab/void/desktop_check.py --only default-apps` | `packages-*.png`, `files-audio.png`, `files-video.png`, payload and mpv positions in `results.json` |
 | Settings launch latency | `lab/void/launch_timing.py --apps studio-settings --skip-launcher-open` | Compare the same modes in `launch-timing.json` across revisions |
-| [Drawer requests and recovery, plain text, Viewer panning and wallpaper, other Settings pages and reboot](#the-desktop-check) | `lab/void/desktop_check.py` | Scenario captures and checks in `desktop.log` and `results.json` |
+| [Drawer requests and recovery, Editor plain text, Viewer panning and wallpaper, other Settings pages and reboot](#the-desktop-check) | `lab/void/desktop_check.py` | Scenario captures and checks in `desktop.log` and `results.json` |
 | [Fulcrum input, displays and window trees](#the-compositor-check) | `lab/void/compositor_check.py` | Compositor evidence log and screen crops |
 
 Headless tests can check a control while leaving shell focus, window

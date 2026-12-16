@@ -120,7 +120,7 @@ class DocumentChecks(unittest.TestCase):
         with self.assertRaisesRegex(AssertionError, 'reopened buffer'):
             self.editor(stale=True)
 
-    def viewer(self, *, page=12, size=(200, 320), last_thumbnail=12, second_page=1):
+    def viewer(self, *, page=12, size=(200, 320), missing_thumbnails=(), second_page=1):
         def window(filename):
             return {'active': {'class': 'com.crowbaros.Viewer', 'address': 'one', 'title': filename + ' — Viewer'}}
 
@@ -133,7 +133,7 @@ class DocumentChecks(unittest.TestCase):
                 log.append(f'VIEWER search match=2 page={second_page} offset=54')
 
         self.session.tap.side_effect = tap
-        log.extend(f'VIEWER thumbnail page={i}' for i in range(1, last_thumbnail + 1))
+        log.extend(f'VIEWER thumbnail page={i}' for i in range(1, 13) if i not in missing_thumbnails)
         self.session.run.side_effect = lambda cmd: '\n'.join(log)
         png = b'\x89PNG\r\n\x1a\n' + bytes(8) + struct.pack('!2I', *size)
         text = f'CrowbarOS Viewer - page {page}\nCrowbarOS makes room to read.'.encode()
@@ -162,8 +162,9 @@ class DocumentChecks(unittest.TestCase):
             self.viewer(second_page=2)
 
     def test_viewer_waits_for_the_whole_last_thumbnail_group(self):
-        with self.assertRaisesRegex(AssertionError, 'thumbnails starting at page 9'):
-            self.viewer(last_thumbnail=11)
+        for missing in [(7, 8, 9, 10), (12,)]:
+            with self.subTest(missing=missing), self.assertRaisesRegex(AssertionError, 'thumbnails starting at page 9'):
+                self.viewer(missing_thumbnails=missing)
 
     def test_viewer_rejects_a_copy_from_page_one(self):
         with self.assertRaisesRegex(AssertionError, 'last page'):
